@@ -48,6 +48,12 @@ public final class DebugVars {
      */
     public static final float idleDuration = f("idleDuration", 2f);
 
+    /**
+     * GPU pass timers. Off, so the harbor is not waiting on timer queries.
+     * Set jvmmw.debug.gpuTimers to 1 to turn them on.
+     */
+    public static boolean gpuTimers = b("gpuTimers", false);
+
     private static Properties localProps;
 
     private DebugVars() {
@@ -61,13 +67,24 @@ public final class DebugVars {
             .append(" nodeWanderRadius=").append(nodeWanderRadius)
             .append(" wanderFrequency=").append(wanderFrequency)
             .append(" idleDuration=").append(idleDuration)
+            .append(" gpuTimers=").append(gpuTimers ? 1 : 0)
             .append('\n');
     }
 
     public static String hudLine() {
-        return String.format(Locale.US, "debug spd=%.2g crea=%.2g turn=%.2g r=%.0f node=%.0f freq=%.2g idle=%.2g",
+        return String.format(Locale.US,
+            "debug spd=%.2g crea=%.2g turn=%.2g r=%.0f node=%.0f freq=%.2g idle=%.2g gpu=%d",
             wanderSpeed, creaWanderSpeed, wanderTurn, wanderRadius, nodeWanderRadius, wanderFrequency,
-            idleDuration);
+            idleDuration, gpuTimers ? 1 : 0);
+    }
+
+    private static boolean b(String name, boolean fallback) {
+        String raw = value(name);
+        if (raw == null) {
+            return fallback;
+        }
+        return raw.equals("1") || raw.equalsIgnoreCase("true") || raw.equalsIgnoreCase("yes")
+            || raw.equalsIgnoreCase("on");
     }
 
     private static float f(String name, float fallback) {

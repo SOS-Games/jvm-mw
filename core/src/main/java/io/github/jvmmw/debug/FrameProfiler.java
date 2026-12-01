@@ -7,8 +7,8 @@ import java.util.Locale;
  * How long each part of the frame took, plus draw counts, for F3 Dump and
  * the F4 overlay. Wait until n=60 before treating fps as settled.
  * Drawing passes also keep a GPU time when the driver can measure one.
- * The overlay prints that as cpu/gpu milliseconds. The GPU sample is a
- * frame or two behind and is never waited on.
+ * The overlay prints that as cpu/gpu milliseconds. The GPU half stays on
+ * the latest finished frame that drew the water cameras.
  */
 public final class FrameProfiler {
     public static final int WALK_STEP = 0;
@@ -72,6 +72,8 @@ public final class FrameProfiler {
     public boolean hadWalk;
     private final float[] gpuMs = new float[SECTION_COUNT];
     private boolean gpuOn;
+    /** True once a finished frame drew the refraction and reflection passes. */
+    private boolean gpuWaterFrame;
 
     public void beginFrame() {
         Arrays.fill(sectionNs, 0L);
@@ -188,6 +190,11 @@ public final class FrameProfiler {
         gpuOn = on;
     }
 
+    /** The gpu line is from a frame that drew the water cameras. */
+    public void setGpuWaterFrame(boolean water) {
+        gpuWaterFrame = water;
+    }
+
     public String fattestName() {
         return NAMES[fattestIndex()];
     }
@@ -243,6 +250,7 @@ public final class FrameProfiler {
                 sb.append('.').append(NAMES[section]).append('=')
                     .append(String.format(Locale.US, "%.1f", gpuMs[section]));
             }
+            sb.append(" gpu.water=").append(gpuWaterFrame ? 1 : 0);
             sb.append('\n');
         } else {
             sb.append("gpu=off\n");

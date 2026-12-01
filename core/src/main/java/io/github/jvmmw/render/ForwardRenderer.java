@@ -31,8 +31,8 @@ import java.util.List;
  * after a short hold. The water plane itself still draws, and the depth test hides
  * it under land. Then sky, land, solid meshes, the water plane, leaves, and glass.
  * Interiors skip the water cameras and usually skip sky.
- * Each of those draws is timed on the GPU when the driver allows it. The numbers
- * land in the F4 overlay a frame or two later.
+ * Each of those draws is timed on the GPU only while debug.gpuTimers is on.
+ * The numbers land in the F4 overlay a few frames later.
  *
  * Meshes off-camera, smaller than 2 pixels, or small and farther than 7168
  * are skipped. Sky and the water plane always draw. Never ModelBatch.

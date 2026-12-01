@@ -83,7 +83,7 @@ flowchart TD
 
 If there is no water node, or `waterInView` is false, refraction and reflection are skipped. The water plane still draws whenever a water node exists (`369`). Interiors never get a water node (`CellSceneBuilder.java:164`), so they skip both RTTs. Sky runs when a water node exists or `lighting.exterior` (`334`). An interior with no water draws no sky.
 
-There is no occlusion pass, no shadow pass, and no post pass. Drawing passes are wrapped in `GL_TIME_ELAPSED` queries (`GpuPassTimer`). There is no `glClipControl`.
+There is no occlusion pass, no shadow pass, and no post pass. Drawing passes can be timestamped while `debug.gpuTimers` is on (`GpuPassTimer`). There is no `glClipControl`.
 
 ## Pass numbers
 
@@ -319,7 +319,7 @@ F3 prints `eyeY`, `waterY`, `fogUnder`, and `shaderUnder`. In Town, dip the eye 
 
 `FrameProfiler` sections: `walkStep`, `update`, `rttRefract`, `rttReflect`, `sky`, `terrain`, `opaque`, `water`, `alpha`, `hud`, plus `FRAME` which is not in `NAMES`. `begin`/`end` store `System.nanoTime` deltas. A section is CPU time around the submits, including driver time spent inside those calls, not GPU completion. The fattest overlay name is the max among `NAMES` only, and it stays a CPU time.
 
-`GpuPassTimer` wraps refraction, reflection, sky, terrain, opaque, water, and transparent with `GL_TIME_ELAPSED`. Two query objects per pass. A sample is stored only when `GL_QUERY_RESULT_AVAILABLE` is true, then read with `glGetQueryObjectuiv` (the nanosecond count fits in 32 bits for a single pass). The other slot is what the frame is filling, so the GPU number is one or two frames behind the CPU number. If both slots are still pending, that frame is not timed and the last sample stays. The result is never waited on. The overlay prints `cpu/gpu` for those passes (`refract 2.1/8.4`). The dump keeps `ms.<name>=` as a single float and adds `gpu.<name>=` for the same passes. No timer support (below GL 3.3, or the probe `glBeginQuery` fails) leaves the overlay unchanged and writes `gpu=off`. A startup probe drains its own GL errors so the frame's `glError` is not the probe.
+`GpuPassTimer` is off unless `DebugVars.gpuTimers` is on (`jvmmw.debug.gpuTimers=1`, default off). Bracketing each pass with `GL_TIME_ELAPSED` made the first pass of the frame wait on the GPU: F3 showed refraction at about 2 ms on the GPU and tens of milliseconds on the CPU. Timers now write a `GL_TIMESTAMP` at the start and end of refraction, reflection, sky, terrain, opaque, water, and transparent, and read it back with the 64-bit getter. Four frames of stamps are kept. The scan uses the newest frame that is at least three frames old and whose stamps are ready. `GL_QUERY_RESULT` is used only after `GL_QUERY_RESULT_AVAILABLE` is true. A stamp still pending after eight frames is dropped so it cannot hide a later one. Once a finished frame drew the water cameras, the overlay’s GPU half and the `gpu.*` line stay on that frame until a newer look at the water replaces it. `gpu.water=1` marks that line. The CPU half (`ms.*`, and the left number in `refract 9.5/1.8`) is still the current frame. Toggle off, or no timer support, leaves the overlay without those lines and writes `gpu=off`. The debug line shows `gpuTimers=0` or `1`.
 
 `addDraw` (`126`): while `setRtt(true)`, increment `draws.rtt` and return (no tri count). Else `draws` and `tris`, and bucket pass 1 / 2 / 0. Pass `-1` (the water plane) counts in `draws` and `tris` only. Sky draws are uncounted. `drawsCulled` is unbucketed.
 
@@ -349,7 +349,7 @@ Useful if a change is about to chase the C++ viewer. This renderer is one forwar
 
 Not implemented, except (a), which has shipped. Do not start the rest inside an unrelated change. (c) and anything in (e) that shrinks an RTT or skips refraction need a new phase doc that supersedes [phase33-water-rtt.md](phase33-water-rtt.md). Read the local OpenMW pin before copying a constant from it. Do not fetch that tree from GitHub.
 
-(a) Shipped as [phase58-gpu-timers.md](phase58-gpu-timers.md). `GL_TIME_ELAPSED` sits beside the CPU sections. It does not replace F3. `glGetError` still runs once after `render`, outside the named sections.
+(a) Shipped as [phase58-gpu-timers.md](phase58-gpu-timers.md). Pass times are `GL_TIMESTAMP` pairs, off unless `gpuTimers` is on. They do not replace F3. `glGetError` still runs once after `render`, outside the named sections.
 
 (b) In the water passes, skip objects whose world AABB is entirely on the wrong side of the plane. Refraction would skip objects fully above the water; reflection would skip objects fully below. Flip that when the camera is under the plane. Today only `gl_ClipDistance` drops fragments, after the draw is submitted (`1259`). There is no plane offset in the uniform (`479`, `515`). A bias, if one is added, has to be read from the pin's water clip code. Do not invent the epsilon.
 
@@ -376,7 +376,7 @@ Not implemented, except (a), which has shipped. Do not start the rest inside an 
 5. Do not enable `GL_CLIP_DISTANCE0` on the main view. The shader's zero-plane guard is not a license to leave the clip enable on; sky and the HUD do not set `gl_ClipDistance`.
 6. Do not sample the framebuffer you are drawing into. The water maps exist for that reason.
 7. New profiler sections mean editing `FrameProfiler` `NAMES`, `SECTION_COUNT`, and `appendDump` together. A new GPU pass also goes in `GPU_SECTIONS` so the overlay and the `gpu.*` line stay in step. Dump text is what agents compare across runs. Leave `n=60` as the settle point. Leave `ms.*` as one float per name.
-8. F3 after a change: `glError=0`, and the `ms.*` / `draws.*` lines still parse. `ms.rttRefract=0` means the gate skipped the pass, not that the GPU was fast. `gpu.rttRefract=0` means the same once the timer slot for that frame has been read. `gpu=off` means the driver has no timer queries.
+8. F3 after a change: `glError=0`, and the `ms.*` / `draws.*` lines still parse. `ms.rttRefract=0` means the gate skipped the pass, not that the GPU was fast. `gpu.water=1` means the `gpu.*` numbers are from a frame that did draw the water cameras, even when this dump’s `draws.rtt` is 0. `gpu.rttRefract=0` with `gpu.water=0` means no water frame has been read yet. `gpu=off` means `gpuTimers` is off or the driver has no timer queries. `debug.gpuTimers` on the debug line is the toggle.
 9. `gradlew.bat :core:debugCli` does not compile or run these shaders.
 10. Cell-root rotation, NIF 3×3 copy, and skin packed order are load-time. A render-pass change that "corrects" them will open seams or flatten actors. Those rules are in the `NifSceneBuilder` and `Skinning` class comments.
 11. `RTT_SIZE`, "skip refraction", and "skip the water cameras" are phase-33 constraints. Write a phase doc before changing them.
