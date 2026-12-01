@@ -6,6 +6,9 @@ import java.util.Locale;
 /**
  * How long each part of the frame took, plus draw counts, for F3 Dump and
  * the F4 overlay. Wait until n=60 before treating fps as settled.
+ * Drawing passes also keep a GPU time when the driver can measure one.
+ * The overlay prints that as cpu/gpu milliseconds. The GPU sample is a
+ * frame or two behind and is never waited on.
  */
 public final class FrameProfiler {
     public static final int WALK_STEP = 0;
@@ -23,6 +26,10 @@ public final class FrameProfiler {
     private static final int WINDOW = 60;
     private static final String[] NAMES = {
         "walkStep", "update", "rttRefract", "rttReflect", "sky", "terrain", "opaque", "water", "alpha", "hud"
+    };
+    /** Passes that submit draws. GPU times line up with these CPU sections. */
+    public static final int[] GPU_SECTIONS = {
+        RTT_REFRACT, RTT_REFLECT, SKY, TERRAIN, OPAQUE, WATER, ALPHA
     };
 
     private final long[] sectionStart = new long[SECTION_COUNT];
@@ -63,6 +70,8 @@ public final class FrameProfiler {
     public float walkGpuMs;
     public float walkSwapMs;
     public boolean hadWalk;
+    private final float[] gpuMs = new float[SECTION_COUNT];
+    private boolean gpuOn;
 
     public void beginFrame() {
         Arrays.fill(sectionNs, 0L);
@@ -170,6 +179,15 @@ public final class FrameProfiler {
         return lastSectionNs[section] / 1_000_000f;
     }
 
+    /** Latest finished GPU sample for a drawing pass, in milliseconds. */
+    public void setGpuMs(int section, float ms) {
+        gpuMs[section] = ms;
+    }
+
+    public void setGpuEnabled(boolean on) {
+        gpuOn = on;
+    }
+
     public String fattestName() {
         return NAMES[fattestIndex()];
     }
@@ -183,6 +201,15 @@ public final class FrameProfiler {
         sb.append("tex ").append(texGpu).append("  nif ").append(nifGpu).append('\n');
         sb.append("fat ").append(fattestName()).append(' ')
             .append(String.format(Locale.US, "%.1f", sectionMs(fattestIndex())));
+        if (gpuOn) {
+            sb.append('\n').append(gpuPair(RTT_REFRACT, "refract"))
+                .append("  ").append(gpuPair(RTT_REFLECT, "reflect"));
+            sb.append('\n').append(gpuPair(SKY, "sky"))
+                .append("  ").append(gpuPair(TERRAIN, "terrain"))
+                .append("  ").append(gpuPair(OPAQUE, "opaque"));
+            sb.append('\n').append(gpuPair(WATER, "water"))
+                .append("  ").append(gpuPair(ALPHA, "alpha"));
+        }
         String slow = PerfTrace.hudLine();
         if (!slow.isEmpty()) {
             sb.append('\n').append(slow);
@@ -205,6 +232,21 @@ public final class FrameProfiler {
             sb.append('.').append(NAMES[i]).append('=').append(String.format(Locale.US, "%.1f", sectionMs(i)));
         }
         sb.append('\n');
+        if (gpuOn) {
+            sb.append("gpu");
+            boolean firstGpu = true;
+            for (int section : GPU_SECTIONS) {
+                if (!firstGpu) {
+                    sb.append(" gpu");
+                }
+                firstGpu = false;
+                sb.append('.').append(NAMES[section]).append('=')
+                    .append(String.format(Locale.US, "%.1f", gpuMs[section]));
+            }
+            sb.append('\n');
+        } else {
+            sb.append("gpu=off\n");
+        }
         sb.append("draws=").append(lastDraws)
             .append(" tris=").append(lastTris)
             .append(" draws.terrain=").append(lastDrawsTerrain)
@@ -227,6 +269,10 @@ public final class FrameProfiler {
                 walkParseMs, walkGpuMs, walkSwapMs));
         }
         PerfTrace.appendDump(sb);
+    }
+
+    private String gpuPair(int section, String name) {
+        return name + String.format(Locale.US, " %.1f/%.1f", sectionMs(section), gpuMs[section]);
     }
 
     private int fattestIndex() {

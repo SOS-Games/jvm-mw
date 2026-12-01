@@ -1367,9 +1367,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" fogStart=").append(fog.fogStart)
                 .append(" fogEnd=").append(fog.fogEnd)
                 .append(" fogEnabled=").append(fog.fogEnabled)
-                .append(" underwater=").append(eye.y < WaterMesh.HEIGHT && loadedCell != null && !loadedCell.interior)
+                .append(" underwater=").append(renderer.fogUnder ? 1 : 0)
                 .append(" lights=").append(fog.lights.size())
                 .append(" hour=").append(renderer.cycle.hour).append('\n');
+            snapshotBuf.append(String.format(java.util.Locale.US,
+                "eyeY=%.3f waterY=%.3f fogUnder=%d shaderUnder=%d%n",
+                renderer.surfaceEyeY, WaterMesh.HEIGHT,
+                renderer.fogUnder ? 1 : 0, renderer.shaderUnder ? 1 : 0));
             if (loadedCell != null && loadedCell.hasSpawn) {
                 snapshotBuf.append("spawn inbound tes=(").append(loadedCell.spawnPos[0]).append(',')
                     .append(loadedCell.spawnPos[1]).append(',').append(loadedCell.spawnPos[2]).append(")\n");

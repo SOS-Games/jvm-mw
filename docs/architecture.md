@@ -316,7 +316,8 @@ Aim name: `syncAimName` (`1162`) → `CellSceneBuilder.aimName` → `NpcMannequi
 | --- | --- | --- |
 | `DebugCli` | `debug/DebugCli.java` | Headless. Same ESM/NIF parsers as the viewer. |
 | `DebugVars` | `debug/DebugVars.java` | `wanderSpeed` default 3, `creaWanderSpeed` 9, `wanderTurn` 270, `wanderRadius` 900, `nodeWanderRadius` 900, `wanderFrequency` 5, `idleDuration` 2 (`24–49`). 0 radius means ESM `AI_W`. Do not revert defaults a user changed. |
-| `FrameProfiler` | `debug/FrameProfiler.java` | Sections: walkStep, update, rttRefract, rttReflect, sky, terrain, opaque, water, alpha, hud (`24`). Overlay averages 60 frames (`WINDOW`, `23`). Wait until `n=60` before reading fps. |
+| `FrameProfiler` | `debug/FrameProfiler.java` | Sections: walkStep, update, rttRefract, rttReflect, sky, terrain, opaque, water, alpha, hud. Overlay averages 60 frames. Wait until `n=60` before reading fps. Drawing passes also show cpu/gpu ms. |
+| `GpuPassTimer` | `debug/GpuPassTimer.java` | Double-buffered `GL_TIME_ELAPSED` around those drawing passes. No sample is waited on. `gpu=off` if the driver cannot time. |
 | `PerfTrace` | `debug/PerfTrace.java` | Nested spans. `traceFrame` is this frame. Spans over 50 ms stay in `traceSlow` (16 kept). Over 100 ms logs `perf`. `traceLoad` sums `load.parse`, `load.dispose`, `load.land`, `load.place`, `load.cook`, `load.prep`, `load.adopt`, `walk.parse` (`29`). |
 | `NifDump` | `debug/NifDump.java` | `nif` command text. |
 | `KitSeams` | `debug/KitSeams.java` | `cell` command: `seam meet` / `gap` / `island` from kit AABBs. |

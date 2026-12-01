@@ -16,7 +16,14 @@ import com.badlogic.gdx.math.Vector3;
  * what’s under and what’s mirrored. A view full of land skips those cameras.
  */
 public final class WaterMesh {
+    /** GL Y of the plane. The only underwater height. On the plane is above water. */
     public static final float HEIGHT = -1f;
+
+    /** True when the eye is strictly under the plane. Level with the plane is above water. */
+    public static boolean eyeBelow(float eyeY) {
+        return eyeY < HEIGHT;
+    }
+
     public static final int RTT_SIZE = 512;
     public static final float RTT_FEATURE_PIXELS = 20f;
     public static final float REPEATS_PER_CELL = 900f / 150f;

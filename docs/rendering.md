@@ -15,7 +15,8 @@ Window: `Lwjgl3Launcher` requests GL 3.3, 1280×720, RGBA8, depth 24, no stencil
 | --- | --- | --- |
 | Frame, 3 programs, 2 water FBOs | `ForwardRenderer` | `core/src/main/java/io/github/jvmmw/render/ForwardRenderer.java` |
 | Water plane mesh | `WaterMesh` | `render/WaterMesh.java` |
-| CPU timings, draw counters | `FrameProfiler` | `debug/FrameProfiler.java` |
+| CPU timings, draw counters, GPU ms | `FrameProfiler` | `debug/FrameProfiler.java` |
+| Per-pass GPU timer queries | `GpuPassTimer` | `debug/GpuPassTimer.java` |
 | Nested CPU spans | `PerfTrace` | `debug/PerfTrace.java` |
 | VAO / material flags | `MeshGpu`, `MeshInstance` | `render/MeshGpu.java`, `render/MeshInstance.java` |
 | Node tree | `SceneNode` | `render/SceneNode.java` |
@@ -44,7 +45,7 @@ After the cell root, GL Y is up. The water plane is GL `y = -1` (`WaterMesh.HEIG
 | Water shader `v_tesPos`, `u_cameraTes`, `u_sunDirTes` | `(x, -z, y)` (`1406`, `756`, `763`) |
 | F3 `tes=` | `(eye.x, -eye.z, eye.y - eyeHeight)` (`JvmMwApp.java:1341`) |
 
-The water shader's TES Z is the eye's GL Y. It is not the feet, and it is not compared to `HEIGHT`. Java "underwater" is `cam.position.y < -1` (`307`). The fragment shader's above/below split is `u_cameraTes.z > 0`, i.e. GL Y > 0 (`1494`, `1521`). Between GL Y −1 and 0 the Java fog path is the above-water path and the shader takes the below-water branch.
+The water shader's TES Z is the eye's GL Y. It is not the feet. The only underwater height is `WaterMesh.HEIGHT` (GL Y −1). The plane is not at Y 0. Java fog uses `WaterMesh.eyeBelow(eyeY)`, which is `eyeY < HEIGHT`. The shader uses `u_cameraTes.z < u_waterHeight`, and `u_waterHeight` is that same `HEIGHT` uploaded every water draw. `u_cameraTes.z` is the eye's GL Y. On the plane, both are above water.
 
 `WaterMesh.follow` writes local translation `(eye.x, -eye.z, 0)` (`WaterMesh.java:45`). The node is a child of the −90° root, so the plane stays centered on the camera at GL y = −1. `attach`'s grid arguments are unused (`29`).
 
@@ -82,7 +83,7 @@ flowchart TD
 
 If there is no water node, or `waterInView` is false, refraction and reflection are skipped. The water plane still draws whenever a water node exists (`369`). Interiors never get a water node (`CellSceneBuilder.java:164`), so they skip both RTTs. Sky runs when a water node exists or `lighting.exterior` (`334`). An interior with no water draws no sky.
 
-There is no occlusion pass, no shadow pass, no post pass, and no GPU timer query. Grep of the Java tree finds no `GL_TIME_ELAPSED`, `glBeginQuery`, or `glClipControl`.
+There is no occlusion pass, no shadow pass, and no post pass. Drawing passes are wrapped in `GL_TIME_ELAPSED` queries (`GpuPassTimer`). There is no `glClipControl`.
 
 ## Pass numbers
 
@@ -209,9 +210,9 @@ Samplers: 0 normal map, 1 reflection color, 2 refraction color, 3 refraction dep
 
 Normal: six samples of `textures/omw/water_nm.png` (`assets/textures/omw/water_nm.png`, loaded `218`, linear, repeat). World NIFs do not use a normal map. Texture slots 3, 5, and 6 are logged and dropped (`NifSceneBuilder.java:454`). `NiSpecularProperty` is ignored (`358`).
 
-Fresnel dielectric (`1461`) mixes refraction (0) toward reflection (1). IOR is `1.333` above GL Y 0 and `1/1.333` below (`1494`). Specular is a separate add from the sun direction (`1508`), then optional fog (`1531`). `gl_FragDepth` with no bias. Alpha is 1. The plane is drawn with cull off, blend off, depth `LEQUAL`, depth write on (`788`).
+Fresnel dielectric mixes refraction (0) toward reflection (1). IOR is `1.333` at or above `u_waterHeight` and `1/1.333` below it. Specular is a separate add from the sun direction, then optional fog. `gl_FragDepth` with no bias. Alpha is 1. The plane is drawn with cull off, blend off, depth `LEQUAL`, depth write on.
 
-Refraction color is shifted by the normal, then suppressed in shallow water (`1504`, `1514`). Depth tint toward `WATER_COLOR` `(0.090195, 0.115685, 0.12745)` applies only when `cameraPos.z >= 0` (`1523`). Below that the refraction sample is multiplied by 1.5 and clamped. The refraction FBO is cleared to the same `WATER_COLOR` (`505`).
+Refraction color is shifted by the normal, then suppressed in shallow water. Depth tint toward `WATER_COLOR` `(0.090195, 0.115685, 0.12745)` applies when the eye is at or above `u_waterHeight`. Below it the refraction sample is multiplied by 1.5 and clamped. The refraction FBO is cleared to the same `WATER_COLOR`.
 
 ### Sky program
 
@@ -256,10 +257,10 @@ Sun direction for the world shader is GL (`ClearCycle.lightDirGl`). The water sh
 ```mermaid
 flowchart TD
   subgraph gate ["waterInView"]
-    box["water AABB vs player frustum"]
+    plane["water rectangle vs frustum edges"]
     rays["center ray + far corners 4..7"]
     bullet["BulletWorld.readyAtGl / blockedSegment"]
-    box --> rays --> bullet
+    plane --> rays --> bullet
   end
   subgraph rtt ["only if seeWater"]
     r1["refraction: same view, clip y <= -1, fog off, passes 1 and 0, actors on, no sky, no alpha"]
@@ -288,33 +289,43 @@ Both color targets are 512×512 RGBA8, linear, clamp (`1140`, `WaterMesh.RTT_SIZ
 
 ### Gate
 
-`collectWater` (`821`) fills `waterBox` from every `waterShader` mesh's world AABB. `waterInView` (`849`):
+`collectWater` fills `waterBox` from every `waterShader` mesh's world AABB. `waterInView`:
 
-- If `waterBox` is outside the player frustum, `holdWater(false)`.
-- Else five segments, each from the eye to a far point: `direction * far`, plus `cam.frustum.planePoints[4..7]`. In libGDX 1.14 those four are the far corners (`Frustum` comment: 0..3 near, 4..7 far).
-- `classifyWaterRay` (`910`): `t = (HEIGHT - eyeY) / dy` along that segment. Miss (0) if `dy ~ 0`, `t <= 0.02`, `t > 1`, or the hit is outside `waterBox`. If the TES cell under the hit has no Bullet yet (`readyAtGl`, `290`), return 3 (pending). If `blockedSegment` hits with fraction `< 0.97` (`770`), return 2 (blocked). Else 1 (water).
+- `waterPlaneInFrustum` tests the twelve frustum edges against the plane `y = HEIGHT` and keeps a hit that lands inside `waterBox` (1 unit of slack). The 80000×80000 box still overlaps a look straight up, so `boundsInFrustum` on that box is not the test. Pitch is clamped to ±89°, and at a steep look up every corner is above the plane, so this returns false.
+- If the rectangle misses the frustum, `holdWater(false)`. That is the straight-up case: the rays would only miss, and nothing would be blocked.
+- Else five segments, each from the eye to a far point: `direction * far`, plus `cam.frustum.planePoints[4..7]`. In libGDX 1.14 those four are the far corners (0..3 near, 4..7 far).
+- `classifyWaterRay`: `t = (HEIGHT - eyeY) / dy` along that segment. Miss (0) if `dy ~ 0`, `t <= 0.02`, `t > 1`, or the hit is outside `waterBox`. If the TES cell under the hit has no Bullet yet (`readyAtGl`), return 3 (pending). If `blockedSegment` hits with fraction `< 0.97`, return 2 (blocked). Else 1 (water).
 
-Combine: any 1 sets `waterHold = 45`, `waterShown = true`, and returns true. If none saw, none pending, and at least one blocked, `holdWater(false)` decrements the hold and returns the old `waterShown` until it hits 0. Any other miss (all rays miss, or some pending) returns `waterShown` unchanged and does not decrement.
+Combine, only when the rectangle is in the frustum: any 1 sets `waterHold = 45`, `waterShown = true`, and returns true. If none saw, none pending, and at least one blocked, `holdWater(false)` decrements the hold and returns the old `waterShown` until it hits 0. If the rectangle is in view but every ray misses (a hit closer than `0.02 * far` is a miss) and none is pending, `waterShown` stays as it was. A pending cell does not decrement.
 
-The world AABB is a flat 80000×80000 square at GL y = −1, recentered on the eye in XZ. It contains the eye only when the eye is on the plane. `boundsInFrustum` fails when that whole square is outside the player frustum. A steep look away from the plane can do that; the pitch where it starts was not measured. That path is the one that calls `holdWater(false)` without a blocked ray.
+`ms.rttRefract == 0` in an F3 dump means this frame did not enter the passes (`beginFrame` zeros sections that are not begun). `gpu.rttRefract` reaches 0 a frame or two later, when that skipped frame's timer slot is read. The read never waits.
 
-When the square still intersects the frustum and every ray misses (looking above the plane, so `t` is outside `(0.02, 1]`), nothing is blocked, and nothing is pending, the method returns `waterShown` and does not decrement the hold. After the first hit, those frames leave `waterShown` true, so both RTTs keep running. `ms.rttRefract == 0` in an F3 dump means this frame did not enter the passes (`beginFrame` zeros sections that are not begun).
-
-The plane is drawn either way (`366`). The gate only skips the two scene redraws. There is no occlusion query and no coverage estimate.
+The plane is drawn either way. The gate only skips the two scene redraws. There is no occlusion query and no coverage estimate.
 
 ### Underwater
 
-Java fog and the `underwater` flag use GL Y < −1. Reflection and refraction both call `bindFog` with `underwater` false (`480`, `516`). Refraction also forces fog off. The shader's underwater look is the `cameraPos.z < 0` branch (GL Y < 0), which is a different test. Clip planes are not flipped when the camera is under the water. Refraction still keeps `y <= -1` and reflection still keeps `y >= -1`.
+One threshold: `WaterMesh.HEIGHT` (GL Y −1). The plane is not at 0.
+
+- Fog flag: `water && WaterMesh.eyeBelow(cam.position.y)`, and `eyeBelow` is `eyeY < HEIGHT`. That boolean is what `bindFog` receives for the world pass and the water pass.
+- Shader: `u_cameraTes.z < u_waterHeight`. `u_waterHeight` is `HEIGHT`, uploaded in `drawWater`. `u_cameraTes.z` is the eye's GL Y. Strictly below is the underwater look (IOR `1/1.333`, refraction × 1.5, no depth tint). At or above is the above-water look.
+
+On the plane both are above water. They are computed from the same eye Y in the same frame, so they flip together. The near plane does not move the cut. It is 1 unit in front of the eye along the look (`camera.near = 1`), not 1 unit of height. Sitting exactly on the surface (`eyeY == -1`) keeps both flags off: above-water fog and the above-water shader. The surface passes through the eye, and the near clip hides the first unit along the look, so the water you see starts about 1 unit ahead and is still shaded as above water. A step strictly below −1 turns fog and the shader on that same frame, even if you are looking up and the near plane is already in the air.
+
+Reflection and refraction both call `bindFog` with `underwater` false. Refraction also forces fog off. Clip planes are not flipped when the camera is under the water. Refraction still keeps `y <= -1` and reflection still keeps `y >= -1`.
+
+F3 prints `eyeY`, `waterY`, `fogUnder`, and `shaderUnder`. In Town, dip the eye just under the surface: `waterY=-1.000`, and both flags are 1 only when `eyeY` is below that. On the surface both are 0.
 
 ## Profiling and F3
 
-`FrameProfiler` sections (`10`): `walkStep`, `update`, `rttRefract`, `rttReflect`, `sky`, `terrain`, `opaque`, `water`, `alpha`, `hud`, plus `FRAME` which is not in `NAMES`. `begin`/`end` store `System.nanoTime` deltas (`114`). No `glFinish`, no `GL_TIME_ELAPSED`. A section is CPU time around the submits, including driver time spent inside those calls, not GPU completion. The fattest overlay name is the max among `NAMES` only (`232`).
+`FrameProfiler` sections: `walkStep`, `update`, `rttRefract`, `rttReflect`, `sky`, `terrain`, `opaque`, `water`, `alpha`, `hud`, plus `FRAME` which is not in `NAMES`. `begin`/`end` store `System.nanoTime` deltas. A section is CPU time around the submits, including driver time spent inside those calls, not GPU completion. The fattest overlay name is the max among `NAMES` only, and it stays a CPU time.
+
+`GpuPassTimer` wraps refraction, reflection, sky, terrain, opaque, water, and transparent with `GL_TIME_ELAPSED`. Two query objects per pass. A sample is stored only when `GL_QUERY_RESULT_AVAILABLE` is true, then read with `glGetQueryObjectuiv` (the nanosecond count fits in 32 bits for a single pass). The other slot is what the frame is filling, so the GPU number is one or two frames behind the CPU number. If both slots are still pending, that frame is not timed and the last sample stays. The result is never waited on. The overlay prints `cpu/gpu` for those passes (`refract 2.1/8.4`). The dump keeps `ms.<name>=` as a single float and adds `gpu.<name>=` for the same passes. No timer support (below GL 3.3, or the probe `glBeginQuery` fails) leaves the overlay unchanged and writes `gpu=off`. A startup probe drains its own GL errors so the frame's `glError` is not the probe.
 
 `addDraw` (`126`): while `setRtt(true)`, increment `draws.rtt` and return (no tri count). Else `draws` and `tris`, and bucket pass 1 / 2 / 0. Pass `-1` (the water plane) counts in `draws` and `tris` only. Sky draws are uncounted. `drawsCulled` is unbucketed.
 
 `fps` is `1000 / mean(frameMs)` over up to 60 frames (`97`). `n` in the overlay is `histCount`. Treat fps as settled at `n=60`.
 
-F3 and the Dump button call `debugSnapshot` (`186`, `1434`): clipboard, log, and `build/debug-snapshot.txt`. Text is camera, fog, `underwater=` (eye below `HEIGHT` and an exterior cell, `1370`), Bullet, nav, `glError`, then `profiler.appendDump`. The dump does not include `waterHold` or `seeWater`. `PerfTrace` adds nested spans (`water.test`, `update.skin`, `load.*`) and keeps spans over 50 ms.
+F3 and the Dump button call `debugSnapshot`: clipboard, log, and `build/debug-snapshot.txt`. Text is camera, fog, `underwater=` (the fog flag), then `eyeY` / `waterY` / `fogUnder` / `shaderUnder`, Bullet, nav, `glError`, then `profiler.appendDump`. The dump does not include `waterHold` or `seeWater`. `PerfTrace` adds nested spans (`water.test`, `update.skin`, `load.*`) and keeps spans over 50 ms.
 
 The headless `debugCli` does not create a GL context. It cannot validate a shader or a pass.
 
@@ -336,9 +347,9 @@ Useful if a change is about to chase the C++ viewer. This renderer is one forwar
 
 ## Proposals
 
-Not implemented. Do not start these inside an unrelated change. (c) and anything in (e) that shrinks an RTT or skips refraction need a new phase doc that supersedes [phase33-water-rtt.md](phase33-water-rtt.md). Read the local OpenMW pin before copying a constant from it. Do not fetch that tree from GitHub.
+Not implemented, except (a), which has shipped. Do not start the rest inside an unrelated change. (c) and anything in (e) that shrinks an RTT or skips refraction need a new phase doc that supersedes [phase33-water-rtt.md](phase33-water-rtt.md). Read the local OpenMW pin before copying a constant from it. Do not fetch that tree from GitHub.
 
-(a) GPU timer queries (`GL_TIME_ELAPSED`) per pass. Today every `ms.*` is CPU `nanoTime`. A query would not replace F3; it would add GPU time the CPU sections cannot see. `glGetError` already serializes the frame and sits outside the named sections.
+(a) Shipped as [phase58-gpu-timers.md](phase58-gpu-timers.md). `GL_TIME_ELAPSED` sits beside the CPU sections. It does not replace F3. `glGetError` still runs once after `render`, outside the named sections.
 
 (b) In the water passes, skip objects whose world AABB is entirely on the wrong side of the plane. Refraction would skip objects fully above the water; reflection would skip objects fully below. Flip that when the camera is under the plane. Today only `gl_ClipDistance` drops fragments, after the draw is submitted (`1259`). There is no plane offset in the uniform (`479`, `515`). A bias, if one is added, has to be read from the pin's water clip code. Do not invent the epsilon.
 
@@ -348,11 +359,11 @@ Not implemented. Do not start these inside an unrelated change. (c) and anything
 
 (e) Cheaper reflection only. Actors are already skipped. Both RTTs already use a 20px cull on a 512 viewport (`659`). Still open: a higher reflection-only pixel threshold, a target whose aspect matches the window (today 512×512 with a window-aspect projection), and skipping the reflection pass when the eye is under the plane (today it still runs). Half-resolution or any `RTT_SIZE` under 512 is a phase-33 change, not a drive-by.
 
-(f) Replace the five Bullet rays with a GPU occlusion query of the water plane, and scale reflection quality from the visible coverage. The rays miss the "looking at the sky" case described above, and they do not measure how many pixels of water survived the depth test.
+(f) Replace the five Bullet rays with a GPU occlusion query of the water plane, and scale reflection quality from the visible coverage. A look that leaves the plane outside the frustum now ends the hold. The rays still do not measure how many pixels of water survived the depth test.
 
 (g) Reversed-Z with a float depth buffer (`glClipControl`) so the fragment shaders can stop writing `gl_FragDepth` and the early depth test can run. The window is a 24-bit fixed depth (`Lwjgl3Launcher.java:21`). The log formula is what makes far Morrowind distances usable in that buffer (`1355`). Removing the write without replacing the distribution will z-fight at the current far planes (8000 interior, 40000 exterior).
 
-(h) Update the reflection map on a fraction of frames, as a quality option. Today, when `seeWater` is true, both maps are redrawn every frame. The gate already fails to turn them off when rays miss.
+(h) Update the reflection map on a fraction of frames, as a quality option. Today, when `seeWater` is true, both maps are redrawn every frame. The gate turns them off after the hold when the plane leaves the frustum.
 
 (i) Long-term: screen-space planar reflections, with the sky or a low-detail planar pass where the mirror looks off screen. Nothing in the tree gathers screen-space reflection. Not worth doing first: oblique near-plane clipping. Clip is `gl_ClipDistance` in world space (`1258`). An oblique projection matrix would change the near plane the log-depth term does not use (`v_viewZ` is view z, not window z) and would have to be kept in sync with `reflectMat`.
 
@@ -364,8 +375,8 @@ Not implemented. Do not start these inside an unrelated change. (c) and anything
 4. Calling `drawNode` again re-walks the tree, re-culls, and adds to `drawsCulled` / `draws` or `draws.rtt`. That is the current pattern. A shared visible list is proposal (d), not a silent refactor inside a feature.
 5. Do not enable `GL_CLIP_DISTANCE0` on the main view. The shader's zero-plane guard is not a license to leave the clip enable on; sky and the HUD do not set `gl_ClipDistance`.
 6. Do not sample the framebuffer you are drawing into. The water maps exist for that reason.
-7. New profiler sections mean editing `FrameProfiler` `NAMES`, `SECTION_COUNT`, and `appendDump` together. Dump text is what agents compare across runs. Leave `n=60` as the settle point.
-8. F3 after a change: `glError=0`, and the `ms.*` / `draws.*` lines still parse. `ms.rttRefract=0` means the gate skipped the pass, not that the GPU was fast.
+7. New profiler sections mean editing `FrameProfiler` `NAMES`, `SECTION_COUNT`, and `appendDump` together. A new GPU pass also goes in `GPU_SECTIONS` so the overlay and the `gpu.*` line stay in step. Dump text is what agents compare across runs. Leave `n=60` as the settle point. Leave `ms.*` as one float per name.
+8. F3 after a change: `glError=0`, and the `ms.*` / `draws.*` lines still parse. `ms.rttRefract=0` means the gate skipped the pass, not that the GPU was fast. `gpu.rttRefract=0` means the same once the timer slot for that frame has been read. `gpu=off` means the driver has no timer queries.
 9. `gradlew.bat :core:debugCli` does not compile or run these shaders.
 10. Cell-root rotation, NIF 3×3 copy, and skin packed order are load-time. A render-pass change that "corrects" them will open seams or flatten actors. Those rules are in the `NifSceneBuilder` and `Skinning` class comments.
 11. `RTT_SIZE`, "skip refraction", and "skip the water cameras" are phase-33 constraints. Write a phase doc before changing them.

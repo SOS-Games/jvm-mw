@@ -12,6 +12,7 @@ import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.utils.BufferUtils;
 
 import io.github.jvmmw.debug.FrameProfiler;
+import io.github.jvmmw.debug.GpuPassTimer;
 import io.github.jvmmw.debug.PerfTrace;
 
 import java.nio.FloatBuffer;
@@ -26,9 +27,12 @@ import java.util.List;
  *
  * If the water surface is in view, the frame first draws a 512 map of what’s under
  * it, then a 512 map of what’s mirrored (no people). Land in the way skips those
- * two draws. The water plane itself still draws, and the depth test hides it under land.
- * Then sky, land, solid meshes, the water plane, leaves, and glass.
+ * two draws, and so does a look that leaves the plane outside the camera frustum,
+ * after a short hold. The water plane itself still draws, and the depth test hides
+ * it under land. Then sky, land, solid meshes, the water plane, leaves, and glass.
  * Interiors skip the water cameras and usually skip sky.
+ * Each of those draws is timed on the GPU when the driver allows it. The numbers
+ * land in the F4 overlay a frame or two later.
  *
  * Meshes off-camera, smaller than 2 pixels, or small and farther than 7168
  * are skipped. Sky and the water plane always draw. Never ModelBatch.
@@ -44,6 +48,12 @@ public final class ForwardRenderer {
     private static final float LANDMARK_EXTENT = 128f;
     private static final int GL_CLIP_DISTANCE0 = 0x3000;
     private static final int GL_TEXTURE_COMPARE_MODE = 0x884C;
+    /** Near-face edges, far-face edges, then the four edges from near to far. */
+    private static final int[] FRUSTUM_EDGE = {
+        0, 1, 1, 2, 2, 3, 3, 0,
+        4, 5, 5, 6, 6, 7, 7, 4,
+        0, 4, 1, 5, 2, 6, 3, 7
+    };
 
     /** World-mesh program: land, statics, NPCs. */
     private final int program;
@@ -92,6 +102,7 @@ public final class ForwardRenderer {
     private final int uWaterReflection;
     private final int uWaterTime;
     private final int uWaterCamTes;
+    private final int uWaterHeight;
     private final int uWaterSunDir;
     private final int uWaterSunDiffuse;
     private final int uWaterSunVis;
@@ -123,6 +134,11 @@ public final class ForwardRenderer {
     /** Clear-day hour: sky color, sun position, land lighting. HUD slider drives this. */
     public final ClearCycle cycle = new ClearCycle();
     public FrameProfiler profiler;
+    /** Last frame's eye Y and the two underwater flags, for the F3 line. */
+    public float surfaceEyeY;
+    public boolean fogUnder;
+    public boolean shaderUnder;
+    private final GpuPassTimer gpuTimer = new GpuPassTimer();
     private final Matrix4 skyView = new Matrix4();
     private final Matrix4 skyCombined = new Matrix4();
     private final Matrix4 origCombined = new Matrix4();
@@ -203,6 +219,7 @@ public final class ForwardRenderer {
         uWaterReflection = Gdx.gl.glGetUniformLocation(waterProgram, "u_reflectionMap");
         uWaterTime = Gdx.gl.glGetUniformLocation(waterProgram, "u_time");
         uWaterCamTes = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraTes");
+        uWaterHeight = Gdx.gl.glGetUniformLocation(waterProgram, "u_waterHeight");
         uWaterSunDir = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunDirTes");
         uWaterSunDiffuse = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunDiffuse");
         uWaterSunVis = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunVis");
@@ -302,95 +319,118 @@ public final class ForwardRenderer {
         if (clouds != null) {
             clouds.setFromHour(cycle.hour);
         }
-        boolean water = collectWater(root);
-        // GL Y is up; water plane sits at y = −1.
-        boolean underwater = water && cam.position.y < WaterMesh.HEIGHT;
-        boolean seeWater = water && waterInView(cam);
-        if (seeWater) {
-            waterRtt = true;
-            if (profiler != null) {
-                profiler.setRtt(true);
-                profiler.begin(FrameProfiler.RTT_REFRACT);
+        gpuTimer.beginFrame(profiler);
+        try {
+            boolean water = collectWater(root);
+            // One cut: eye strictly under WaterMesh.HEIGHT. The shader uses that same height.
+            surfaceEyeY = cam.position.y;
+            shaderUnder = WaterMesh.eyeBelow(cam.position.y);
+            boolean underwater = water && shaderUnder;
+            fogUnder = underwater;
+            boolean seeWater = water && waterInView(cam);
+            if (seeWater) {
+                waterRtt = true;
+                if (profiler != null) {
+                    profiler.setRtt(true);
+                }
+                beginTimed(FrameProfiler.RTT_REFRACT);
+                try {
+                    renderRefraction(cam, root, lighting);
+                } finally {
+                    endTimed(FrameProfiler.RTT_REFRACT);
+                }
+                beginTimed(FrameProfiler.RTT_REFLECT);
+                try {
+                    renderReflection(cam, root, lighting);
+                } finally {
+                    endTimed(FrameProfiler.RTT_REFLECT);
+                }
+                if (profiler != null) {
+                    profiler.setRtt(false);
+                }
+                waterRtt = false;
             }
-            renderRefraction(cam, root, lighting);
-            if (profiler != null) {
-                profiler.end(FrameProfiler.RTT_REFRACT);
-                profiler.begin(FrameProfiler.RTT_REFLECT);
+            // Main view. Clip plane off; water cameras used it to hide the other side of the surface.
+            Gdx.gl.glViewport(0, 0, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
+            Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glEnable(GL20.GL_CULL_FACE);
+            Gdx.gl.glCullFace(GL20.GL_BACK);
+            if (water || (lighting != null && lighting.exterior)) {
+                beginTimed(FrameProfiler.SKY);
+                try {
+                    drawSky(cam, false);
+                } finally {
+                    endTimed(FrameProfiler.SKY);
+                }
             }
-            renderReflection(cam, root, lighting);
-            if (profiler != null) {
-                profiler.end(FrameProfiler.RTT_REFLECT);
-                profiler.setRtt(false);
+            Gdx.gl.glUseProgram(program);
+            upload(uView, cam.view);
+            Gdx.gl.glUniform4f(uClipPlane, 0f, 0f, 0f, 1f);
+            bindLighting(lighting, false, underwater);
+            Gdx.gl.glUniform1i(uBase, 0);
+            Gdx.gl.glUniform1i(uDark, 1);
+            Gdx.gl.glUniform1i(uDetail, 2);
+            Gdx.gl.glUniform1i(uGlow, 3);
+            Gdx.gl.glUniform1i(uBlendMap, 4);
+            Gdx.gl.glUniform1f(uCameraFar, cam.far);
+            // Pass 1 = land layers (polygon offset so they lose to statics on the same plane).
+            beginTimed(FrameProfiler.TERRAIN);
+            try {
+                drawNode(cam, root, 1, lighting, false);
+            } finally {
+                endTimed(FrameProfiler.TERRAIN);
             }
-            waterRtt = false;
+            beginTimed(FrameProfiler.OPAQUE);
+            try {
+                drawNode(cam, root, 0, lighting, false);
+            } finally {
+                endTimed(FrameProfiler.OPAQUE);
+            }
+            // The plane always draws. Depth hides it under land, so a flickering
+            // visibility test cannot make the ocean vanish. The test only skips the
+            // two extra scene draws.
+            if (water) {
+                beginTimed(FrameProfiler.WATER);
+                try {
+                    drawWater(cam, root, lighting, underwater);
+                } finally {
+                    endTimed(FrameProfiler.WATER);
+                }
+            }
+            Gdx.gl.glUseProgram(program);
+            upload(uView, cam.view);
+            Gdx.gl.glUniform4f(uClipPlane, 0f, 0f, 0f, 1f);
+            bindLighting(lighting, false, underwater);
+            // Pass 2 last: alpha blend (leaves, glass). Depth is already filled.
+            beginTimed(FrameProfiler.ALPHA);
+            try {
+                drawNode(cam, root, 2, lighting, false);
+            } finally {
+                endTimed(FrameProfiler.ALPHA);
+            }
+            Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+            Gdx.gl.glFrontFace(GL20.GL_CCW);
+            Gdx.gl.glUseProgram(0);
+            Gdx.gl30.glBindVertexArray(0);
+        } finally {
+            gpuTimer.finishFrame();
         }
-        // Main view. Clip plane off; water cameras used it to hide the other side of the surface.
-        Gdx.gl.glViewport(0, 0, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
-        Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
-        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
-        Gdx.gl.glDepthMask(true);
-        Gdx.gl.glEnable(GL20.GL_CULL_FACE);
-        Gdx.gl.glCullFace(GL20.GL_BACK);
-        if (water || (lighting != null && lighting.exterior)) {
-            if (profiler != null) {
-                profiler.begin(FrameProfiler.SKY);
-            }
-            drawSky(cam, false);
-            if (profiler != null) {
-                profiler.end(FrameProfiler.SKY);
-            }
-        }
-        Gdx.gl.glUseProgram(program);
-        upload(uView, cam.view);
-        Gdx.gl.glUniform4f(uClipPlane, 0f, 0f, 0f, 1f);
-        bindLighting(lighting, false, underwater);
-        Gdx.gl.glUniform1i(uBase, 0);
-        Gdx.gl.glUniform1i(uDark, 1);
-        Gdx.gl.glUniform1i(uDetail, 2);
-        Gdx.gl.glUniform1i(uGlow, 3);
-        Gdx.gl.glUniform1i(uBlendMap, 4);
-        Gdx.gl.glUniform1f(uCameraFar, cam.far);
-        // Pass 1 = land layers (polygon offset so they lose to statics on the same plane).
+    }
+
+    private void beginTimed(int section) {
         if (profiler != null) {
-            profiler.begin(FrameProfiler.TERRAIN);
+            profiler.begin(section);
         }
-        drawNode(cam, root, 1, lighting, false);
+        gpuTimer.begin(section);
+    }
+
+    private void endTimed(int section) {
+        gpuTimer.end(section);
         if (profiler != null) {
-            profiler.end(FrameProfiler.TERRAIN);
-            profiler.begin(FrameProfiler.OPAQUE);
+            profiler.end(section);
         }
-        drawNode(cam, root, 0, lighting, false);
-        if (profiler != null) {
-            profiler.end(FrameProfiler.OPAQUE);
-        }
-        // The plane always draws. Depth hides it under land, so a flickering
-        // visibility test cannot make the ocean vanish. The test only skips the
-        // two extra scene draws.
-        if (water) {
-            if (profiler != null) {
-                profiler.begin(FrameProfiler.WATER);
-            }
-            drawWater(cam, root, lighting, underwater);
-            if (profiler != null) {
-                profiler.end(FrameProfiler.WATER);
-            }
-        }
-        Gdx.gl.glUseProgram(program);
-        upload(uView, cam.view);
-        Gdx.gl.glUniform4f(uClipPlane, 0f, 0f, 0f, 1f);
-        bindLighting(lighting, false, underwater);
-        // Pass 2 last: alpha blend (leaves, glass). Depth is already filled.
-        if (profiler != null) {
-            profiler.begin(FrameProfiler.ALPHA);
-        }
-        drawNode(cam, root, 2, lighting, false);
-        if (profiler != null) {
-            profiler.end(FrameProfiler.ALPHA);
-        }
-        Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
-        Gdx.gl.glFrontFace(GL20.GL_CCW);
-        Gdx.gl.glUseProgram(0);
-        Gdx.gl30.glBindVertexArray(0);
     }
 
     /** Sun + ambient on the world program. Point lights are bound per mesh. */
@@ -752,8 +792,9 @@ public final class ForwardRenderer {
         Gdx.gl.glUniform1i(uWaterRefraction, 2);
         Gdx.gl.glUniform1i(uWaterRefractionDepth, 3);
         Gdx.gl.glUniform1f(uWaterTime, waterTime);
-        // Water shader is TES3 Z-up: GL (x,y,z) → TES (x, −z, y).
+        // Water shader is TES3 Z-up: GL (x,y,z) → TES (x, −z, y). u_cameraTes.z is GL eye Y.
         Gdx.gl.glUniform3f(uWaterCamTes, cam.position.x, -cam.position.z, cam.position.y);
+        Gdx.gl.glUniform1f(uWaterHeight, WaterMesh.HEIGHT);
         if (lighting == null) {
             Gdx.gl.glUniform3f(uWaterSunDir, 0.35f, -0.45f, 0.8f);
             Gdx.gl.glUniform3f(uWaterSunDiffuse, 1f, 1f, 1f);
@@ -844,10 +885,12 @@ public final class ForwardRenderer {
     /**
      * Extra scene draws when a view ray reaches the plane before land or a building.
      * They stay on briefly after that, so one odd ray does not drop the reflection.
-     * The water surface itself is drawn every frame and hidden by the depth test.
+     * A look that leaves the plane outside the camera frustum starts that same hold,
+     * including when every ray misses and none is blocked. The water surface itself
+     * is drawn every frame and hidden by the depth test.
      */
     private boolean waterInView(PerspectiveCamera cam) {
-        if (!cam.frustum.boundsInFrustum(waterBox)) {
+        if (!waterPlaneInFrustum(cam)) {
             return holdWater(false);
         }
         PerfTrace.begin("water.test");
@@ -901,6 +944,41 @@ public final class ForwardRenderer {
         }
         waterShown = false;
         return false;
+    }
+
+    /**
+     * True when the water rectangle crosses the view volume. The flat 80000 box
+     * still overlaps a look straight up, so the box test cannot decide this.
+     */
+    private boolean waterPlaneInFrustum(PerspectiveCamera cam) {
+        Vector3[] pts = cam.frustum.planePoints;
+        float h = WaterMesh.HEIGHT;
+        for (int i = 0; i < FRUSTUM_EDGE.length; i += 2) {
+            Vector3 a = pts[FRUSTUM_EDGE[i]];
+            Vector3 b = pts[FRUSTUM_EDGE[i + 1]];
+            float da = a.y - h;
+            float db = b.y - h;
+            if (da == 0f && inWaterRect(a.x, a.z)) {
+                return true;
+            }
+            if (db == 0f && inWaterRect(b.x, b.z)) {
+                return true;
+            }
+            if ((da > 0f && db < 0f) || (da < 0f && db > 0f)) {
+                float t = da / (da - db);
+                float x = a.x + (b.x - a.x) * t;
+                float z = a.z + (b.z - a.z) * t;
+                if (inWaterRect(x, z)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean inWaterRect(float x, float z) {
+        return x >= waterBox.min.x - 1f && x <= waterBox.max.x + 1f
+            && z >= waterBox.min.z - 1f && z <= waterBox.max.z + 1f;
     }
 
     /**
@@ -1100,6 +1178,7 @@ public final class ForwardRenderer {
             clouds.dispose();
             clouds = null;
         }
+        gpuTimer.dispose();
         Gdx.gl.glDeleteProgram(program);
         Gdx.gl.glDeleteProgram(waterProgram);
         Gdx.gl.glDeleteProgram(skyProgram);
@@ -1420,6 +1499,7 @@ public final class ForwardRenderer {
         uniform sampler2D u_refractionDepthMap;
         uniform float u_time;
         uniform vec3 u_cameraTes;
+        uniform float u_waterHeight;
         uniform vec3 u_sunDirTes;
         uniform vec3 u_sunDiffuse;
         uniform float u_sunVis;
@@ -1491,7 +1571,9 @@ public final class ForwardRenderer {
             vec3 cameraPos = u_cameraTes;
             vec3 viewDir = normalize(v_tesPos - cameraPos);
             float sunFade = length(u_ambientLight);
-            float ior = (cameraPos.z > 0.0) ? (1.333 / 1.0) : (1.0 / 1.333);
+            // Same cut as WaterMesh.eyeBelow: strictly under the plane.
+            bool underWater = cameraPos.z < u_waterHeight;
+            float ior = underWater ? (1.0 / 1.333) : (1.333 / 1.0);
             // Looking down → fresnel ~0 (see the bottom). Grazing → ~1 (see the sky/docks).
             float fresnel = clamp(fresnel_dielectric(viewDir, normal, ior), 0.0, 1.0);
             vec2 reflOffset = normal.xy * REFL_BUMP;
@@ -1511,14 +1593,14 @@ public final class ForwardRenderer {
             float phongTerm = max(dot(viewReflectDir, sunWorldDir), 0.0);
             float specular = pow(atan(phongTerm * SPEC_MAGIC), SPEC_HARDNESS) * SPEC_BRIGHTNESS;
             specular = clamp(specular, 0.0, 1.0) * min(1.0, u_sunVis / SUN_SPEC_FADING_THRESHOLD);
-            if (cameraPos.z > 0.0 && realWaterDepth <= VISIBILITY_DEPTH && waterDepthDistorted > VISIBILITY_DEPTH) {
+            if (!underWater && realWaterDepth <= VISIBILITY_DEPTH && waterDepthDistorted > VISIBILITY_DEPTH) {
                 refrOffset = vec2(0.0);
             }
             depthSampleDistorted = logDepthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x);
             waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
             waterDepthDistorted = mix(waterDepthDistorted, realWaterDepth, min(surfaceDepth / REFR_FOG_DISTORT_DISTANCE, 1.0));
             vec3 refraction = texture(u_refractionMap, screenCoords - refrOffset).rgb;
-            if (cameraPos.z < 0.0) {
+            if (underWater) {
                 refraction = clamp(refraction * 1.5, 0.0, 1.0);
             } else {
                 float depthCorrection = sqrt(1.0 + 4.0 * DEPTH_FADE * DEPTH_FADE);
