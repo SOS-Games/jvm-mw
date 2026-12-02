@@ -81,7 +81,7 @@ flowchart TD
   sky --> land --> opaque --> water --> alpha --> hud
 ```
 
-If there is no water node, or `waterInView` is false, refraction and reflection are skipped. The water plane still draws whenever a water node exists (`369`). Interiors never get a water node (`CellSceneBuilder.java:164`), so they skip both RTTs. Sky runs when a water node exists or `lighting.exterior` (`334`). An interior with no water draws no sky.
+If there is no water node, or `waterInView` is false, the reflection redraw and the refraction copy are skipped. The water plane still draws whenever a water node exists. Interiors never get a water node (`CellSceneBuilder.java:164`), so they skip both. Sky runs when a water node exists or `lighting.exterior`. An interior with no water draws no sky.
 
 There is no occlusion pass, no shadow pass, and no post pass. Drawing passes can be timestamped while `debug.gpuTimers` is on (`GpuPassTimer`). There is no `glClipControl`.
 
@@ -101,15 +101,15 @@ terrainPass ? 1 : alphaBlend ? 2 : 0
 | sky | Own program, before pass 1 | Not a `drawNode` pass. `skyShader` meshes are skipped in `drawNode` (`554`). |
 | water | Own program, between pass 0 and pass 2 | `waterShader` only (`798`). |
 
-Scene-graph order inside a pass. There is no back-to-front sort. `noSorter` only changes whether a blended mesh writes depth (`616`).
+Scene-graph order inside a pass. There is no back-to-front sort. `noSorter` only changes whether a blended mesh writes depth.
 
-Each pass is a full tree walk. Refraction walks pass 1 and 0. Reflection walks pass 1 and 0. The main view walks 1, 0, and 2. No shared visible list.
+One walk fills three lists (land, opaque, alpha). The main frame draws those lists. The reflection walk is separate and does not keep alpha. There is no refraction scene walk.
 
 ### State set per world mesh (`573`)
 
 - `u_mvp = cam.combined * node.world`, `u_model = node.world`. `u_view` and lighting and fog are once per pass, not per mesh.
-- Textures: unit 0 base, 1 dark, 2 detail, 3 glow, 4 blend map (only if `useBlendMap`). `bindUnit` (`1072`) binds and sets wrap S/T every call. It does not set min/mag filter. There are no sampler objects.
-- Material uniforms every mesh: use-flags, `u_uvScale`, ambient/diffuse/emissive, alpha, color mode, alpha test, coverage adjust, depth bias.
+- Textures: unit 0 base, 1 dark, 2 detail, 3 glow, 4 blend map (only if `useBlendMap`). `bindUnit` binds a unit only when the texture changed, and sets wrap S/T only when that texture is not already in the requested mode. Filter is set at upload. There are no sampler objects.
+- Material uniforms and the eight nearest lights upload only when the value changed since the previous mesh in that pass. `u_mvp` and `u_model` upload when the node changes. Locations are cached at startup.
 - Eight nearest lights, recomputed per mesh (`1018`).
 - Cull on unless `mesh.cull` is false. Front face is `frontClockwise` (`MeshInstance`, default false → `GL_CCW`). Reflection flips it (`601`) because the mirror reverses winding.
 - Depth test on if `depthTest || depthWrite`, function `mesh.depthFunc` (default `GL_LEQUAL`, `MeshGpu.java:72`) or `GL_ALWAYS` if the test flag is off.
@@ -143,9 +143,9 @@ Frustum: `MeshGpu.expandWorldAabb` (`224`) transforms the 8 corners by `node.wor
 
 Not culled: sky (`drawSkyNode` has no test), the water plane (`drawWaterNode` has no test).
 
-No GPU occlusion. No object-vs-water-plane test. A mesh entirely above the water is still submitted in the refraction pass; `gl_ClipDistance` drops its fragments.
+No GPU occlusion. The reflection walk skips a mesh whose world box is entirely below `y = HEIGHT`. The clip keeps that side from either eye position. A box that touches the plane still draws, and `gl_ClipDistance` drops the fragments under the plane. There is no epsilon.
 
-`drawsCulled` sums every skipped submission this frame, main and RTT together (`FrameProfiler.java:144`). An opaque or land mesh can be counted up to three times (main + refraction + reflection). An alpha mesh is only in the main pass 2 walk. Actors are not visited on the reflection walk (`535` returns before children).
+`drawsCulled` sums every skipped mesh this frame, main and reflection together. Each mesh is tested once per walk. Actors are not visited on the reflection walk.
 
 ## Depth
 
@@ -206,7 +206,7 @@ Vertex outputs TES position and view z. No clip distance.
 
 Samplers: 0 normal map, 1 reflection color, 2 refraction color, 3 refraction depth (`750`). `u_screenRes` is the window size, not 512 (`769`). `u_time` accumulates `getDeltaTime` (`294`). `u_sunVis` is `cycle.sunVis` outdoors and 1 otherwise (`765`).
 
-`screenCoords = gl_FragCoord.xy / u_screenRes` (`1479`). The RTT viewport is 512×512 and the projection is the window-aspect camera, so the square texture stores that frustum's NDC. Sampling with window UV hits the same NDC. It is not a 512-pixel photograph stretched onto the window. Distortion offsets are in that UV space (`REFL_BUMP` 0.10, `REFR_BUMP` 0.07 at `1441`) and are not scaled by `512/window`.
+`screenCoords = gl_FragCoord.xy / u_screenRes`. `u_screenRes` is the window size. The reflection map is 512×512 with the window-aspect projection, so that square stores the mirror's NDC and the same UV hits it. The refraction map is a 1:1 copy of the window, so the same UV is the screen pixel. Distortion offsets stay in that UV space (`REFL_BUMP` 0.10, `REFR_BUMP` 0.07).
 
 Normal: six samples of `textures/omw/water_nm.png` (`assets/textures/omw/water_nm.png`, loaded `218`, linear, repeat). World NIFs do not use a normal map. Texture slots 3, 5, and 6 are logged and dropped (`NifSceneBuilder.java:454`). `NiSpecularProperty` is ignored (`358`).
 
@@ -262,30 +262,25 @@ flowchart TD
     bullet["BulletWorld.readyAtGl / blockedSegment"]
     plane --> rays --> bullet
   end
-  subgraph rtt ["only if seeWater"]
-    r1["refraction: same view, clip y <= -1, fog off, passes 1 and 0, actors on, no sky, no alpha"]
-    r2["reflection: view * reflectMat, clip y >= -1, sky without sun, passes 1 and 0, actors off, no alpha"]
-  end
-  gate --> rtt
-  rtt --> main["main view, clip off, draws the seafloor too"]
-  main --> shade["water shader reads the two maps"]
+  gate --> mirror["reflection 512: view * reflectMat, clip y >= -1, actors off"]
+  mirror --> main["main view: sky, land, opaque"]
+  main --> copy["blit window color and depth into the refraction textures"]
+  copy --> shade["water plane, then alpha"]
 ```
 
-### Why two extra renders
+### Why the mirror is still a redraw
 
-The main pass draws the seafloor. Pass 1 and pass 0 have no clip plane (`345`, `380`). The water shader still needs a picture of what is under the surface, because it cannot sample the framebuffer it is drawing into. Those RTTs also run before the main pass (`309` then `328`), so the window image does not exist yet.
+The water shader cannot sample the framebuffer it is drawing into. Refraction does not need its own scene: sky, land, and solid meshes are already in the window, and a blit copies that color and depth before the water plane is drawn. [phase59-main-refraction.md](phase59-main-refraction.md) supersedes the phase 33 ban on removing that scene pass. Leaves and glass stay after the water plane, so they are not in the copy.
 
-The reflection cannot be copied from the main frame. `reflectMat` (`232`, `130`) is column-major Y scale −1 and Y translation `2 * HEIGHT` (−2). `cam.view` and `cam.combined` are multiplied by it for the reflection pass only (`466`). The camera position does not move. The reflected view sees mirrored, often off-screen geometry. The player framebuffer never contained that image. Sun is skipped so the disc is not in the mirror; the shader still adds a sun specular.
+The reflection cannot be copied from the main frame. `reflectMat` is column-major Y scale −1 and Y translation `2 * HEIGHT` (−2). `cam.view` and `cam.combined` are multiplied by it for the reflection pass only. The camera position does not move. The reflected view sees mirrored, often off-screen geometry. Sun is skipped so the disc is not in the mirror; the shader still adds a sun specular. A mesh whose world box is entirely on the clipped side of the plane is not submitted.
 
-Refraction uses the player view, fog forced off (`516`), clip `y <= -1`, passes 1 and 0 only. No sky, no alpha, actors included (`501`). So the refraction image is unfogged seafloor (and anything else below the plane), not a copy of the main color. The main color, when the water later wins the depth test, is replaced by the shader output. Where land is closer, the water fragments fail `LEQUAL` and the main-pass pixel stays. The shader still runs on those fragments because of `gl_FragDepth`.
-
-Fog is applied once, on the water shader's final color, using the same `bindFog` as the world (`770`). The refraction image itself has fog off. A future copy of the main opaque color would already contain fog, and this shader would fog it again.
+The copy already contains whatever fog the world pass wrote. Above water, Town fog is off, and the water shader may still fog. Underwater, the water shader fogs too: the fresnel ring is the mirror, and that mirror is not in the copy. A distorted refraction sample whose depth is nearer than the water pixel is dropped, so the shore does not smear into the waves. Where land is closer than the plane, the water fragments fail `LEQUAL` and the main-pass pixel stays.
 
 ### Targets
 
-Both color targets are 512×512 RGBA8, linear, clamp (`1140`, `WaterMesh.RTT_SIZE`). Reflection depth is a renderbuffer. Refraction depth is a texture. FBOs are checked complete at startup (`1191`). They are allocated once in the constructor and reused. Contents stay until the next pass that binds them; a cell swap does not clear them.
+Reflection color is 512×512 RGBA8, linear, clamp (`WaterMesh.RTT_SIZE`). Reflection depth is a renderbuffer. Refraction color and depth match the window, RGBA8 and a 24-bit depth texture, and they are reallocated when the window size changes. The depth texture is nearest, compare mode none, so the shader reads the stored log depth. FBOs are checked complete. Contents stay until the next copy or reflection pass; a cell swap does not clear them.
 
-`u_cameraFar` on the refraction draw and on the water draw is the same `cam.far` in one frame. `logDepthToView` uses the water draw's far. Changing far between the two breaks the depth tint.
+`u_cameraFar` on the main draw and on the water draw is the same `cam.far` in one frame. `logDepthToView` uses the water draw's far. Changing far between the two breaks the depth tint.
 
 ### Gate
 
@@ -298,9 +293,9 @@ Both color targets are 512×512 RGBA8, linear, clamp (`1140`, `WaterMesh.RTT_SIZ
 
 Combine, only when the rectangle is in the frustum: any 1 sets `waterHold = 45`, `waterShown = true`, and returns true. If none saw, none pending, and at least one blocked, `holdWater(false)` decrements the hold and returns the old `waterShown` until it hits 0. If the rectangle is in view but every ray misses (a hit closer than `0.02 * far` is a miss) and none is pending, `waterShown` stays as it was. A pending cell does not decrement.
 
-`ms.rttRefract == 0` in an F3 dump means this frame did not enter the passes (`beginFrame` zeros sections that are not begun). `gpu.rttRefract` reaches 0 a frame or two later, when that skipped frame's timer slot is read. The read never waits.
+`ms.rttRefract == 0` in an F3 dump means this frame did not blit (`beginFrame` zeros sections that are not begun). The blit is the whole section. `gpu.rttRefract` reaches 0 a frame or two later, when that skipped frame's timer slot is read. The read never waits.
 
-The plane is drawn either way. The gate only skips the two scene redraws. There is no occlusion query and no coverage estimate.
+The plane is drawn either way. The gate skips the mirror redraw and the blit. There is no occlusion query and no coverage estimate.
 
 ### Underwater
 
@@ -311,7 +306,7 @@ One threshold: `WaterMesh.HEIGHT` (GL Y −1). The plane is not at 0.
 
 On the plane both are above water. They are computed from the same eye Y in the same frame, so they flip together. The near plane does not move the cut. It is 1 unit in front of the eye along the look (`camera.near = 1`), not 1 unit of height. Sitting exactly on the surface (`eyeY == -1`) keeps both flags off: above-water fog and the above-water shader. The surface passes through the eye, and the near clip hides the first unit along the look, so the water you see starts about 1 unit ahead and is still shaded as above water. A step strictly below −1 turns fog and the shader on that same frame, even if you are looking up and the near plane is already in the air.
 
-Reflection and refraction both call `bindFog` with `underwater` false. Refraction also forces fog off. Clip planes are not flipped when the camera is under the water. Refraction still keeps `y <= -1` and reflection still keeps `y >= -1`.
+The world pass, the mirror, and the water pass all receive the underwater fog flag. Looking straight up stays inside the dark window (the fog-colored sky in the copy). Looking up at an angle crosses the fresnel ring and samples the mirror. The mirror flips up and down, so that view looks out the open bottom of the sky dome, and the hole is the reflection clear color. Underwater that clear is the underwater fog, not the daytime fog (noon daytime fog is nearly white). The mirror still keeps `y >= -1`. The sun and clouds stay off while the eye is below the plane. Underwater, the glint is off and both the mirror sample and the copied view are the underwater fog, so the wave normal cannot paint a lighter ceiling.
 
 F3 prints `eyeY`, `waterY`, `fogUnder`, and `shaderUnder`. In Town, dip the eye just under the surface: `waterY=-1.000`, and both flags are 1 only when `eyeY` is below that. On the surface both are 0.
 
@@ -336,7 +331,7 @@ The headless `debugCli` does not create a GL context. It cannot validate a shade
 - `GL_CLIP_DISTANCE0` is enabled only around the RTT world draws (`475`, `508`) and forced off before the HUD (`1125`). Sky in the reflection pass is drawn with clip disabled (`470`).
 - Do not rebuild the reflection frustum from the reflected matrix (`468`).
 - Do not frustum-cull sky or the water plane.
-- Do not drop refraction or set `RTT_SIZE` below 512 without a new phase doc. [phase33-water-rtt.md](phase33-water-rtt.md) lines 33–34 and the out-of-scope list forbid both. The behavior is shipped.
+- Do not shrink the reflection map below 512 without a new phase doc. The separate refraction scene pass is gone: [phase59-main-refraction.md](phase59-main-refraction.md) supersedes that rule in [phase33-water-rtt.md](phase33-water-rtt.md). Refraction is a window-sized copy.
 - Shared `MeshGpu` means shared materials. Per-placement data is the `SceneNode` transform and `MeshInstance.frontClockwise` / skin fields.
 - DDS and blend maps must be complete before the first sample or the first outdoor frame flashes white (`DdsTexture.java:16`, `LandMesh.java:34`).
 - `glGetError` after `render` is the frame's `glError=` (`1250`). A non-zero value is a failed invariant, not a profiler section.
@@ -351,11 +346,11 @@ Not implemented, except (a), which has shipped. Do not start the rest inside an 
 
 (a) Shipped as [phase58-gpu-timers.md](phase58-gpu-timers.md). Pass times are `GL_TIMESTAMP` pairs, off unless `gpuTimers` is on. They do not replace F3. `glGetError` still runs once after `render`, outside the named sections.
 
-(b) In the water passes, skip objects whose world AABB is entirely on the wrong side of the plane. Refraction would skip objects fully above the water; reflection would skip objects fully below. Flip that when the camera is under the plane. Today only `gl_ClipDistance` drops fragments, after the draw is submitted (`1259`). There is no plane offset in the uniform (`479`, `515`). A bias, if one is added, has to be read from the pin's water clip code. Do not invent the epsilon.
+(b) Shipped for the reflection walk in [phase59-main-refraction.md](phase59-main-refraction.md). A world box entirely on the clipped side of the plane is not submitted. There is no plane epsilon.
 
-(c) Build refraction from a copy of the main view's opaque color and depth, and delete the refraction pass. That means rendering the main view into an FBO (the window image does not exist yet when today's RTTs run), blitting after the opaque pass, and rejecting a distorted sample whose depth is nearer than the water surface. Fog is already in that color, and `WATER_FRAG` fogs again (`1531`). The current refraction pass avoids both by drawing a clipped, unfogged scene into its own texture. Phase 33 forbids skipping refraction until a phase doc says otherwise.
+(c) Shipped in that same phase. After sky, land, and opaque, the window color and depth are blitted into window-sized refraction textures. A distorted sample nearer than the water pixel is rejected. Underwater fog is not applied a second time. The reflection redraw remains.
 
-(d) Fewer CPU calls per draw. `bindUnit` sets wrap with `glTexParameteri` on every texture of every mesh (`1072`). Sampler objects, or setting wrap once at upload when every user of a texture agrees, would move that off the draw. Material and matrix uniforms are uploaded per mesh with no UBO (`571`, `1079`). `frustumCulled` and `bindClosestLights` run again for every pass, including both RTTs. Draws are in tree order, not sorted by program, texture, or blend state.
+(d) Partly shipped in that same phase. `bindUnit` skips a bind and a wrap change when they are already set. Per-mesh uniforms, the model matrix, and the eight lights upload only when the value changed inside the pass. The main scene is walked once. Draws are still in tree order, not sorted by texture.
 
 (e) Cheaper reflection only. Actors are already skipped. Both RTTs already use a 20px cull on a 512 viewport (`659`). Still open: a higher reflection-only pixel threshold, a target whose aspect matches the window (today 512×512 with a window-aspect projection), and skipping the reflection pass when the eye is under the plane (today it still runs). Half-resolution or any `RTT_SIZE` under 512 is a phase-33 change, not a drive-by.
 
@@ -379,7 +374,7 @@ Not implemented, except (a), which has shipped. Do not start the rest inside an 
 8. F3 after a change: `glError=0`, and the `ms.*` / `draws.*` lines still parse. `ms.rttRefract=0` means the gate skipped the pass, not that the GPU was fast. `gpu.water=1` means the `gpu.*` numbers are from a frame that did draw the water cameras, even when this dump’s `draws.rtt` is 0. `gpu.rttRefract=0` with `gpu.water=0` means no water frame has been read yet. `gpu=off` means `gpuTimers` is off or the driver has no timer queries. `debug.gpuTimers` on the debug line is the toggle.
 9. `gradlew.bat :core:debugCli` does not compile or run these shaders.
 10. Cell-root rotation, NIF 3×3 copy, and skin packed order are load-time. A render-pass change that "corrects" them will open seams or flatten actors. Those rules are in the `NifSceneBuilder` and `Skinning` class comments.
-11. `RTT_SIZE`, "skip refraction", and "skip the water cameras" are phase-33 constraints. Write a phase doc before changing them.
+11. Reflection `RTT_SIZE` stays 512 unless a phase doc says otherwise. Refraction is the window-sized copy from phase 59, not a second scene.
 12. Never `ModelBatch`.
 
 ## Glossary

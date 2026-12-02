@@ -122,7 +122,7 @@ Bytes the GPU needs are extracted to gitignored `testdata/` (`TestData.openPath`
 
 `Lwjgl3Launcher.main` (`lwjgl3/.../Lwjgl3Launcher.java:13`) may return immediately if `StartupHelper.startNewJvmIfRequired()` spawned a child. Otherwise it builds a `JvmMwApp` and a focus listener that calls `setWindowFocused`.
 
-`JvmMwApp.create` (`166`): `BulletWorld.initNatives()`, camera 50° / near 1 / far 8000 (far is replaced when a cell frames), `new ForwardRenderer()` (compiles three programs, allocates two 512 water FBOs, loads sky), `buildUi()`, then `requestLoad("ext:-2,-9")` (Seyda Neen). Input is an `InputMultiplexer`: key adapter, click-to-capture, then the Scene2D stage (`269`).
+`JvmMwApp.create` (`166`): `BulletWorld.initNatives()`, camera 50° / near 1 / far 8000 (far is replaced when a cell frames), `new ForwardRenderer()` (compiles three programs, allocates the 512 reflection FBO and the refraction copy, loads sky), `buildUi()`, then `requestLoad("ext:-2,-9")` (Seyda Neen). Input is an `InputMultiplexer`: key adapter, click-to-capture, then the Scene2D stage (`269`).
 
 `JvmMwApp.render` (`1217`) order: `FrameProfiler.beginFrame` (which calls `PerfTrace.beginFrame`), `pumpLoad`, `pumpWalkLoad`, `handleCamera`, `maybeRecenterGrid`, `camera.update`, clear, `CellSceneBuilder.update` when not loading, `ForwardRenderer.render`, one `glGetError`, `ForwardRenderer.resetForScene2d`, Scene2D, `endFrame`. On frame 20 after a load, `dumpFrame` writes `build/phase6-<name>.png` (cell) or `build/phase2-<name>.png` (single mesh) (`1314`). That is not F3.
 
@@ -159,8 +159,8 @@ What the GL pass does (water maps, pass 0/1/2, sky, depth): [rendering.md](rende
 | Lines | What |
 | --- | --- |
 | `36–158` | Constants (`MAX_LIGHTS` 8, 2 px cull, 7168 view distance) and GL locations for three programs. Water hold flag, reflect matrix, FBO ids. `ClearCycle cycle` is public; the HUD slider writes it. |
-| `160–286` | Constructor. Compile world, water, sky. Load `textures/omw/water_nm.png` from `assets/` (the only shipped texture). Alloc 512 reflection and refraction FBOs. Load four sky pieces; a failure nulls that piece and the frame continues. |
-| `288–394` | `render`. Evaluate the hour, optional refraction then reflection, sky, pass 1, pass 0, water plane, pass 2. Profiler section ids match `FrameProfiler`. |
+| Constructor | Compile world, water, sky. Load `textures/omw/water_nm.png` from `assets/` (the only shipped texture). Alloc a 512 reflection FBO and a window-sized refraction copy. Load four sky pieces; a failure nulls that piece and the frame continues. |
+| `render` | Evaluate the hour, optional reflection, sky, one walk, land, opaque, refraction blit, water plane, alpha. Profiler section ids match `FrameProfiler`. |
 | `397–446` | `bindLighting`, `bindFog`. Exterior density 0 leaves fog off. Underwater fog is a separate branch. |
 | `454–532` | `renderReflection`, `renderRefraction`. |
 | `534–747` | `drawNode` and cull helpers (`frustumCulled`, `featureCulled`, `beyondViewDistance`). |

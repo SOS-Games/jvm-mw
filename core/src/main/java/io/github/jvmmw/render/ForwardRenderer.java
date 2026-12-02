@@ -9,7 +9,9 @@ import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
+import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.BufferUtils;
+import com.badlogic.gdx.utils.IntIntMap;
 
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.GpuPassTimer;
@@ -25,11 +27,12 @@ import java.util.List;
  * rotates −90° so the GPU sees Y-up. Water at −1 and clip planes live in
  * that Y-up world.
  *
- * If the water surface is in view, the frame first draws a 512 map of what’s under
- * it, then a 512 map of what’s mirrored (no people). Land in the way skips those
- * two draws, and so does a look that leaves the plane outside the camera frustum,
- * after a short hold. The water plane itself still draws, and the depth test hides
- * it under land. Then sky, land, solid meshes, the water plane, leaves, and glass.
+ * If the water surface is in view, the frame draws a 512 map of what’s mirrored
+ * (no people), then sky, land, and solid meshes. A copy of that image becomes
+ * the refraction texture, and then the water plane draws. Land in the way skips
+ * the mirror and the copy, and so does a look that leaves the plane outside the
+ * camera frustum, after a short hold. The water plane itself still draws, and
+ * the depth test hides it under land. Leaves and glass come last.
  * Interiors skip the water cameras and usually skip sky.
  * Each of those draws is timed on the GPU only while debug.gpuTimers is on.
  * The numbers land in the F4 overlay a few frames later.
@@ -93,7 +96,7 @@ public final class ForwardRenderer {
     private final int uCameraFar;
     private final int uDepthBias;
     private final int uClipPlane;
-    /** Harbor shader: waves plus the two 512 maps. */
+    /** Harbor shader: waves, the 512 mirror, and a copy of the main frame. */
     private final int waterProgram;
     private final int uWaterMvp;
     private final int uWaterModel;
@@ -172,6 +175,30 @@ public final class ForwardRenderer {
     private final float[] pickD2 = new float[MAX_LIGHTS];
     private final Vector3 meshCenter = new Vector3();
     private final Matrix4 mvp = new Matrix4();
+    /** One walk fills these. Reflection and the main view each collect, then draw. */
+    private final Array<Visible> pool = new Array<>(512);
+    private int pooled;
+    private final Array<Visible> landList = new Array<>(128);
+    private final Array<Visible> opaqueList = new Array<>(1024);
+    private final Array<Visible> alphaList = new Array<>(512);
+    /** Last texture bound on units 0–4. −1 means unknown. */
+    private final int[] unitTex = { -1, -1, -1, -1, -1 };
+    /** Wrap already set on a texture id, packed as wrapS | (wrapT << 16). */
+    private final IntIntMap texWrap = new IntIntMap();
+    private boolean meshUniformValid;
+    private final int[] iCache = new int[8];
+    private final float[] fCache = new float[13];
+    private SceneNode lastModelNode;
+    private int lastLightCount = -1;
+    private final int[] lastPick = new int[MAX_LIGHTS];
+    private int refractW;
+    private int refractH;
+
+    /** A mesh the walk decided to draw. Reused across frames. */
+    private static final class Visible {
+        SceneNode node;
+        MeshInstance inst;
+    }
 
     public ForwardRenderer() {
         program = compile(VERT, FRAG);
@@ -237,14 +264,16 @@ public final class ForwardRenderer {
         nmPix.dispose();
         waterNm.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
         waterNm.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat);
-        // Two 512 off-screen cameras. Refraction stores depth as a texture so the
-        // water shader can measure how deep the seafloor is under each pixel.
+        // Reflection is a 512 mirror. Refraction starts small and grows to the
+        // window on the first copy, so the blit is one texel per screen pixel.
         reflectColor = allocColor(WaterMesh.RTT_SIZE);
         reflectDepth = allocDepth(WaterMesh.RTT_SIZE);
         reflectFbo = allocFbo(reflectColor, reflectDepth, false);
-        refractColor = allocColor(WaterMesh.RTT_SIZE);
-        refractDepth = allocDepthTex(WaterMesh.RTT_SIZE);
+        refractColor = allocColor(1);
+        refractDepth = allocDepthTex(1);
         refractFbo = allocFbo(refractColor, refractDepth, true);
+        refractW = 1;
+        refractH = 1;
         // Column-major: scale Y by −1, translate Y by 2 * waterHeight.
         reflectMat.idt();
         reflectMat.val[5] = -1f;
@@ -333,12 +362,6 @@ public final class ForwardRenderer {
                 if (profiler != null) {
                     profiler.setRtt(true);
                 }
-                beginTimed(FrameProfiler.RTT_REFRACT);
-                try {
-                    renderRefraction(cam, root, lighting);
-                } finally {
-                    endTimed(FrameProfiler.RTT_REFRACT);
-                }
                 beginTimed(FrameProfiler.RTT_REFLECT);
                 try {
                     renderReflection(cam, root, lighting);
@@ -360,7 +383,7 @@ public final class ForwardRenderer {
             if (water || (lighting != null && lighting.exterior)) {
                 beginTimed(FrameProfiler.SKY);
                 try {
-                    drawSky(cam, false);
+                    drawSky(cam, false, underwater ? lighting : null);
                 } finally {
                     endTimed(FrameProfiler.SKY);
                 }
@@ -375,22 +398,30 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform1i(uGlow, 3);
             Gdx.gl.glUniform1i(uBlendMap, 4);
             Gdx.gl.glUniform1f(uCameraFar, cam.far);
-            // Pass 1 = land layers (polygon offset so they lose to statics on the same plane).
+            // One walk for land, solid meshes, and leaves. Pass 1 draws first.
             beginTimed(FrameProfiler.TERRAIN);
             try {
-                drawNode(cam, root, 1, lighting, false);
+                collectVisible(cam, root, false);
+                drawCollected(cam, 1, lighting, false);
             } finally {
                 endTimed(FrameProfiler.TERRAIN);
             }
             beginTimed(FrameProfiler.OPAQUE);
             try {
-                drawNode(cam, root, 0, lighting, false);
+                drawCollected(cam, 0, lighting, false);
             } finally {
                 endTimed(FrameProfiler.OPAQUE);
             }
-            // The plane always draws. Depth hides it under land, so a flickering
-            // visibility test cannot make the ocean vanish. The test only skips the
-            // two extra scene draws.
+            // The seafloor is in the window now. Copy it before the water plane
+            // covers those pixels. The plane still draws when the copy is skipped.
+            if (seeWater) {
+                beginTimed(FrameProfiler.RTT_REFRACT);
+                try {
+                    copyMainToRefraction();
+                } finally {
+                    endTimed(FrameProfiler.RTT_REFRACT);
+                }
+            }
             if (water) {
                 beginTimed(FrameProfiler.WATER);
                 try {
@@ -406,7 +437,7 @@ public final class ForwardRenderer {
             // Pass 2 last: alpha blend (leaves, glass). Depth is already filled.
             beginTimed(FrameProfiler.ALPHA);
             try {
-                drawNode(cam, root, 2, lighting, false);
+                drawCollected(cam, 2, lighting, false);
             } finally {
                 endTimed(FrameProfiler.ALPHA);
             }
@@ -494,7 +525,13 @@ public final class ForwardRenderer {
     private void renderReflection(PerspectiveCamera cam, SceneNode root, CellLighting lighting) {
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, reflectFbo);
         Gdx.gl.glViewport(0, 0, WaterMesh.RTT_SIZE, WaterMesh.RTT_SIZE);
-        if (lighting != null) {
+        // The mirror flips up and down, so this view looks out the open bottom of the
+        // sky dome. The clear color is what that hole shows. Day fog is nearly white.
+        boolean below = WaterMesh.eyeBelow(cam.position.y);
+        if (below && lighting != null) {
+            lighting.underwaterFogColor(uwFog);
+            Gdx.gl.glClearColor(uwFog[0], uwFog[1], uwFog[2], 1f);
+        } else if (lighting != null) {
             Gdx.gl.glClearColor(lighting.fogColor[0], lighting.fogColor[1], lighting.fogColor[2], 1f);
         } else {
             Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
@@ -511,21 +548,23 @@ public final class ForwardRenderer {
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
         Gdx.gl.glEnable(GL20.GL_CULL_FACE);
         Gdx.gl.glCullFace(GL20.GL_BACK);
-        drawSky(cam, true);
+        // Same fog dome as the main view. A clear-day sky here is the bright ring.
+        drawSky(cam, true, below ? lighting : null);
         Gdx.gl.glEnable(GL_CLIP_DISTANCE0);
         Gdx.gl.glUseProgram(program);
         upload(uView, cam.view);
         // Keep fragments with world.y >= water height (the side that should appear in the mirror).
         Gdx.gl.glUniform4f(uClipPlane, 0f, 1f, 0f, -WaterMesh.HEIGHT);
-        bindLighting(lighting, false, false);
+        bindLighting(lighting, false, below);
         Gdx.gl.glUniform1i(uBase, 0);
         Gdx.gl.glUniform1i(uDark, 1);
         Gdx.gl.glUniform1i(uDetail, 2);
         Gdx.gl.glUniform1i(uGlow, 3);
         Gdx.gl.glUniform1i(uBlendMap, 4);
         Gdx.gl.glUniform1f(uCameraFar, cam.far);
-        drawNode(cam, root, 1, lighting, true);
-        drawNode(cam, root, 0, lighting, true);
+        collectVisible(cam, root, true);
+        drawCollected(cam, 1, lighting, true);
+        drawCollected(cam, 0, lighting, true);
         cam.combined.set(origCombined);
         cam.view.set(origView);
         syncFrustum(cam);
@@ -535,45 +574,62 @@ public final class ForwardRenderer {
     }
 
     /**
-     * Draw what is under the water from the player camera. Clip keeps geometry below
-     * the plane. Fog is off so the seafloor stays readable; the water shader tints it.
-     * Actors still draw here (you can see someone swimming).
+     * Copy the window after land and solid meshes into the refraction textures.
+     * The water shader reads that picture. It is not a second scene.
      */
-    private void renderRefraction(PerspectiveCamera cam, SceneNode root, CellLighting lighting) {
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, refractFbo);
-        Gdx.gl.glViewport(0, 0, WaterMesh.RTT_SIZE, WaterMesh.RTT_SIZE);
-        Gdx.gl.glClearColor(0.090195f, 0.115685f, 0.12745f, 1f);
-        Gdx.gl.glDepthMask(true);
-        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
-        Gdx.gl.glEnable(GL_CLIP_DISTANCE0);
-        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
-        Gdx.gl.glEnable(GL20.GL_CULL_FACE);
-        Gdx.gl.glCullFace(GL20.GL_BACK);
-        Gdx.gl.glUseProgram(program);
-        upload(uView, cam.view);
-        // Keep fragments with world.y <= water height (the seafloor).
-        Gdx.gl.glUniform4f(uClipPlane, 0f, -1f, 0f, WaterMesh.HEIGHT);
-        bindLighting(lighting, true, false);
-        Gdx.gl.glUniform1i(uBase, 0);
-        Gdx.gl.glUniform1i(uDark, 1);
-        Gdx.gl.glUniform1i(uDetail, 2);
-        Gdx.gl.glUniform1i(uGlow, 3);
-        Gdx.gl.glUniform1i(uBlendMap, 4);
-        Gdx.gl.glUniform1f(uCameraFar, cam.far);
-        drawNode(cam, root, 1, lighting, false);
-        drawNode(cam, root, 0, lighting, false);
+    private void copyMainToRefraction() {
+        int w = Gdx.graphics.getWidth();
+        int h = Gdx.graphics.getHeight();
+        if (w < 1 || h < 1 || !ensureRefractSize(w, h)) {
+            return;
+        }
+        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
+        Gdx.gl30.glReadBuffer(GL20.GL_BACK);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, refractFbo);
+        Gdx.gl30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
+            GL30.GL_COLOR_BUFFER_BIT | GL30.GL_DEPTH_BUFFER_BIT, GL30.GL_NEAREST);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-        Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
-        Gdx.gl.glFrontFace(GL20.GL_CCW);
+    }
+
+    /** Grow the refraction textures to the window. A failed FBO leaves the old size. */
+    private boolean ensureRefractSize(int w, int h) {
+        if (w == refractW && h == refractH) {
+            return true;
+        }
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractColor);
+        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, null);
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractDepth);
+        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL30.GL_DEPTH_COMPONENT24, w, h, 0, GL20.GL_DEPTH_COMPONENT,
+            GL20.GL_UNSIGNED_INT, null);
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
+        dirtyTextureUnits();
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, refractFbo);
+        int status = Gdx.gl30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            Gdx.app.log("ForwardRenderer", "refraction copy FBO: " + status);
+            return false;
+        }
+        refractW = w;
+        refractH = h;
+        return true;
     }
 
     /**
-     * One tree walk for one bucket: 1 = land, 0 = solid objects, 2 = alpha blend.
-     * Sky and water meshes are skipped; they have their own draws.
+     * One tree walk. Land, solid meshes, and leaves land in three lists.
+     * The reflection walk skips people, leaves, and boxes entirely on the
+     * clipped side of the water plane.
      */
-    private void drawNode(PerspectiveCamera cam, SceneNode node, int pass, CellLighting lighting, boolean reflection) {
+    private void collectVisible(PerspectiveCamera cam, SceneNode root, boolean reflection) {
+        pooled = 0;
+        landList.clear();
+        opaqueList.clear();
+        alphaList.clear();
+        collectNode(cam, root, reflection);
+    }
+
+    private void collectNode(PerspectiveCamera cam, SceneNode node, boolean reflection) {
         if (reflection && node.actor) {
-            // OpenMW reflection detail 2: sky + land + statics, not NPCs or creatures.
             return;
         }
         if (node.debugDraw && (reflection || waterRtt)) {
@@ -595,7 +651,7 @@ public final class ForwardRenderer {
                     continue;
                 }
                 int meshPass = mesh.terrainPass ? 1 : mesh.alphaBlend ? 2 : 0;
-                if (meshPass != pass) {
+                if (reflection && meshPass == 2) {
                     continue;
                 }
                 if (frustumCulled(cam, node, mesh, reflection)) {
@@ -604,78 +660,146 @@ public final class ForwardRenderer {
                     }
                     continue;
                 }
-                if (lighting != null) {
-                    bindClosestLights(node, mesh, lighting.lights);
-                }
-                mvp.set(cam.combined).mul(node.world);
-                upload(uMvp, mvp);
-                upload(uModel, node.world);
-                bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
-                bindUnit(GL20.GL_TEXTURE1, mesh.darkTex, mesh.darkWrapS, mesh.darkWrapT);
-                bindUnit(GL20.GL_TEXTURE2, mesh.detailTex, mesh.detailWrapS, mesh.detailWrapT);
-                bindUnit(GL20.GL_TEXTURE3, mesh.glowTex, mesh.glowWrapS, mesh.glowWrapT);
-                if (mesh.useBlendMap) {
-                    bindUnit(GL20.GL_TEXTURE4, mesh.blendMapTex, mesh.blendMapWrapS, mesh.blendMapWrapT);
-                }
-                Gdx.gl.glUniform1i(uUseDark, mesh.useDark ? 1 : 0);
-                Gdx.gl.glUniform1i(uUseDetail, mesh.useDetail ? 1 : 0);
-                Gdx.gl.glUniform1i(uUseGlow, mesh.useGlow ? 1 : 0);
-                Gdx.gl.glUniform1i(uUseBlendMap, mesh.useBlendMap ? 1 : 0);
-                Gdx.gl.glUniform1f(uUvScale, mesh.uvScale);
-                Gdx.gl.glUniform3f(uAmbient, mesh.ambient[0], mesh.ambient[1], mesh.ambient[2]);
-                Gdx.gl.glUniform3f(uDiffuse, mesh.diffuse[0], mesh.diffuse[1], mesh.diffuse[2]);
-                Gdx.gl.glUniform3f(uEmissive, mesh.emissive[0], mesh.emissive[1], mesh.emissive[2]);
-                Gdx.gl.glUniform1f(uMatAlpha, mesh.matAlpha);
-                Gdx.gl.glUniform1i(uColorMode, mesh.colorMode);
-                Gdx.gl.glUniform1i(uAlphaTest, mesh.alphaTest ? 1 : 0);
-                Gdx.gl.glUniform1i(uAlphaFunc, mesh.alphaFunc);
-                Gdx.gl.glUniform1f(uAlphaRef, mesh.alphaRef);
-                Gdx.gl.glUniform1i(uAdjustCoverage, mesh.alphaTest && !mesh.alphaBlend ? 1 : 0);
-                Gdx.gl.glUniform1f(uDepthBias, mesh.terrainPass ? 4e-5f : 0f);
-                if (mesh.cull) {
-                    Gdx.gl.glEnable(GL20.GL_CULL_FACE);
+                Visible vis = takeVisible();
+                vis.node = node;
+                vis.inst = inst;
+                if (meshPass == 1) {
+                    landList.add(vis);
+                } else if (meshPass == 2) {
+                    alphaList.add(vis);
                 } else {
-                    Gdx.gl.glDisable(GL20.GL_CULL_FACE);
-                }
-                boolean cw = inst.frontClockwise;
-                if (reflection) {
-                    // Mirror flips winding; without this, back-faces become front.
-                    cw = !cw;
-                }
-                Gdx.gl.glFrontFace(cw ? GL20.GL_CW : GL20.GL_CCW);
-                if (mesh.depthTest || mesh.depthWrite) {
-                    Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
-                    Gdx.gl.glDepthFunc(mesh.depthTest ? mesh.depthFunc : GL20.GL_ALWAYS);
-                } else {
-                    Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
-                }
-                if (mesh.alphaBlend) {
-                    Gdx.gl.glEnable(GL20.GL_BLEND);
-                    Gdx.gl.glBlendFunc(mesh.blendSrc, mesh.blendDst);
-                    // Land: first layer SRC_ALPHA,ZERO then later SRC_ALPHA,ONE. Leaves: typical alpha.
-                    Gdx.gl.glDepthMask(mesh.terrainPass ? mesh.depthWrite : mesh.noSorter && mesh.depthWrite);
-                } else {
-                    Gdx.gl.glDisable(GL20.GL_BLEND);
-                    Gdx.gl.glDepthMask(mesh.depthWrite);
-                }
-                if (mesh.terrainPass) {
-                    // Land layers share one heightfield. Offset so later blend layers do not z-fight.
-                    Gdx.gl.glEnable(GL20.GL_POLYGON_OFFSET_FILL);
-                    Gdx.gl.glPolygonOffset(1f, 1f);
-                } else {
-                    Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
-                }
-                Gdx.gl30.glBindVertexArray(mesh.vao);
-                Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
-                if (profiler != null) {
-                    profiler.addDraw(pass, mesh.indexCount);
+                    opaqueList.add(vis);
                 }
             }
         }
         for (SceneNode child : node.children) {
-            drawNode(cam, child, pass, lighting, reflection);
+            collectNode(cam, child, reflection);
         }
     }
+
+    private Visible takeVisible() {
+        Visible vis;
+        if (pooled < pool.size) {
+            vis = pool.get(pooled);
+        } else {
+            vis = new Visible();
+            pool.add(vis);
+        }
+        pooled++;
+        return vis;
+    }
+
+    /** Draw one bucket from the lists the walk just filled. */
+    private void drawCollected(PerspectiveCamera cam, int pass, CellLighting lighting, boolean reflection) {
+        Array<Visible> list = pass == 1 ? landList : pass == 2 ? alphaList : opaqueList;
+        meshUniformValid = false;
+        lastModelNode = null;
+        lastLightCount = -1;
+        dirtyTextureUnits();
+        for (int i = 0; i < list.size; i++) {
+            Visible vis = list.get(i);
+            submitMesh(cam, vis.node, vis.inst, pass, lighting, reflection);
+        }
+    }
+
+    private void submitMesh(PerspectiveCamera cam, SceneNode node, MeshInstance inst, int pass,
+        CellLighting lighting, boolean reflection) {
+        MeshGpu mesh = inst.mesh;
+        if (lighting != null) {
+            bindClosestLights(node, mesh, lighting.lights);
+        }
+        if (node != lastModelNode) {
+            mvp.set(cam.combined).mul(node.world);
+            upload(uMvp, mvp);
+            upload(uModel, node.world);
+            lastModelNode = node;
+        }
+        bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
+        bindUnit(GL20.GL_TEXTURE1, mesh.darkTex, mesh.darkWrapS, mesh.darkWrapT);
+        bindUnit(GL20.GL_TEXTURE2, mesh.detailTex, mesh.detailWrapS, mesh.detailWrapT);
+        bindUnit(GL20.GL_TEXTURE3, mesh.glowTex, mesh.glowWrapS, mesh.glowWrapT);
+        if (mesh.useBlendMap) {
+            bindUnit(GL20.GL_TEXTURE4, mesh.blendMapTex, mesh.blendMapWrapS, mesh.blendMapWrapT);
+        }
+        uniform1i(uUseDark, mesh.useDark ? 1 : 0, 0);
+        uniform1i(uUseDetail, mesh.useDetail ? 1 : 0, 1);
+        uniform1i(uUseGlow, mesh.useGlow ? 1 : 0, 2);
+        uniform1i(uUseBlendMap, mesh.useBlendMap ? 1 : 0, 3);
+        uniform1f(uUvScale, mesh.uvScale, 0);
+        uniform3f(uAmbient, mesh.ambient[0], mesh.ambient[1], mesh.ambient[2], 4);
+        uniform3f(uDiffuse, mesh.diffuse[0], mesh.diffuse[1], mesh.diffuse[2], 7);
+        uniform3f(uEmissive, mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 10);
+        uniform1f(uMatAlpha, mesh.matAlpha, 1);
+        uniform1i(uColorMode, mesh.colorMode, 4);
+        uniform1i(uAlphaTest, mesh.alphaTest ? 1 : 0, 5);
+        uniform1i(uAlphaFunc, mesh.alphaFunc, 6);
+        uniform1f(uAlphaRef, mesh.alphaRef, 2);
+        uniform1i(uAdjustCoverage, mesh.alphaTest && !mesh.alphaBlend ? 1 : 0, 7);
+        uniform1f(uDepthBias, mesh.terrainPass ? 4e-5f : 0f, 3);
+        meshUniformValid = true;
+        if (mesh.cull) {
+            Gdx.gl.glEnable(GL20.GL_CULL_FACE);
+        } else {
+            Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        }
+        boolean cw = inst.frontClockwise;
+        if (reflection) {
+            cw = !cw;
+        }
+        Gdx.gl.glFrontFace(cw ? GL20.GL_CW : GL20.GL_CCW);
+        if (mesh.depthTest || mesh.depthWrite) {
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glDepthFunc(mesh.depthTest ? mesh.depthFunc : GL20.GL_ALWAYS);
+        } else {
+            Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+        }
+        if (mesh.alphaBlend) {
+            Gdx.gl.glEnable(GL20.GL_BLEND);
+            Gdx.gl.glBlendFunc(mesh.blendSrc, mesh.blendDst);
+            Gdx.gl.glDepthMask(mesh.terrainPass ? mesh.depthWrite : mesh.noSorter && mesh.depthWrite);
+        } else {
+            Gdx.gl.glDisable(GL20.GL_BLEND);
+            Gdx.gl.glDepthMask(mesh.depthWrite);
+        }
+        if (mesh.terrainPass) {
+            Gdx.gl.glEnable(GL20.GL_POLYGON_OFFSET_FILL);
+            Gdx.gl.glPolygonOffset(1f, 1f);
+        } else {
+            Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+        }
+        Gdx.gl30.glBindVertexArray(mesh.vao);
+        Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+        if (profiler != null) {
+            profiler.addDraw(pass, mesh.indexCount);
+        }
+    }
+
+    private void uniform1i(int loc, int value, int slot) {
+        if (meshUniformValid && iCache[slot] == value) {
+            return;
+        }
+        iCache[slot] = value;
+        Gdx.gl.glUniform1i(loc, value);
+    }
+
+    private void uniform1f(int loc, float value, int slot) {
+        if (meshUniformValid && fCache[slot] == value) {
+            return;
+        }
+        fCache[slot] = value;
+        Gdx.gl.glUniform1f(loc, value);
+    }
+
+    private void uniform3f(int loc, float x, float y, float z, int slot) {
+        if (meshUniformValid && fCache[slot] == x && fCache[slot + 1] == y && fCache[slot + 2] == z) {
+            return;
+        }
+        fCache[slot] = x;
+        fCache[slot + 1] = y;
+        fCache[slot + 2] = z;
+        Gdx.gl.glUniform3f(loc, x, y, z);
+    }
+
 
     private void syncFrustum(PerspectiveCamera cam) {
         frustumInv.set(cam.combined).inv();
@@ -695,6 +819,9 @@ public final class ForwardRenderer {
         if (node.debugDraw) {
             return !cam.frustum.boundsInFrustum(cullBox);
         }
+        if (reflection && waterPlaneClipped()) {
+            return true;
+        }
         boolean tiny;
         if (waterRtt) {
             tiny = !mesh.terrainPass && featureCulled(cam, WaterMesh.RTT_SIZE, WaterMesh.RTT_FEATURE_PIXELS);
@@ -709,6 +836,16 @@ public final class ForwardRenderer {
             return true;
         }
         return tiny || tooFar;
+    }
+
+    /**
+     * The mirror clip keeps {@code y >= HEIGHT} from either side of the surface.
+     * A box entirely below that is thrown away after submit. Flipping this when
+     * the eye is underwater drops the docks and leaves the clear sky, which the
+     * fresnel ring then paints around the dark window.
+     */
+    private boolean waterPlaneClipped() {
+        return cullBox.max.y < WaterMesh.HEIGHT;
     }
 
     /** Mirror the world AABB over the water plane so it can be tested against the player frustum. */
@@ -1010,13 +1147,17 @@ public final class ForwardRenderer {
     /**
      * Sky NIFs sit at the origin. Zeroing the view translation makes them follow the
      * camera so they never look like a painted lid over Seyda Neen. Depth writes off
-     * so world meshes always win. Sun is skipped in the reflection map.
+     * so world meshes always win. Sun is skipped in the reflection map. Underwater,
+     * the dome is the fog color and the sun and clouds stay off, on the main view
+     * and in the mirror, so the sea floor does not open onto a clear day.
      */
-    private void drawSky(PerspectiveCamera cam, boolean reflection) {
+    private void drawSky(PerspectiveCamera cam, boolean reflection, CellLighting underwater) {
         boolean haveSky = sky != null && sky.root != null;
-        boolean haveClouds = clouds != null && clouds.root != null;
-        boolean haveSun = !reflection && sun != null && sun.root != null && cycle.sunAlpha > 0.01f;
-        boolean haveStars = stars != null && stars.root != null && cycle.night && cycle.nightFade > 0.01f;
+        boolean haveClouds = underwater == null && clouds != null && clouds.root != null;
+        boolean haveSun = underwater == null && !reflection && sun != null && sun.root != null
+            && cycle.sunAlpha > 0.01f;
+        boolean haveStars = underwater == null && stars != null && stars.root != null
+            && cycle.night && cycle.nightFade > 0.01f;
         if (!haveSky && !haveClouds && !haveSun && !haveStars) {
             return;
         }
@@ -1037,7 +1178,12 @@ public final class ForwardRenderer {
         Gdx.gl.glDisable(GL20.GL_CULL_FACE);
         if (haveSky) {
             Gdx.gl.glUniform1i(uSkyPass, 0);
-            Gdx.gl.glUniform3f(uSkyEmission, cycle.sky[0], cycle.sky[1], cycle.sky[2]);
+            if (underwater != null) {
+                underwater.underwaterFogColor(uwFog);
+                Gdx.gl.glUniform3f(uSkyEmission, uwFog[0], uwFog[1], uwFog[2]);
+            } else {
+                Gdx.gl.glUniform3f(uSkyEmission, cycle.sky[0], cycle.sky[1], cycle.sky[2]);
+            }
             drawSkyNode(sky.root, reflection);
         }
         if (haveStars) {
@@ -1122,6 +1268,19 @@ public final class ForwardRenderer {
                 pickIdx[worst] = i;
             }
         }
+        boolean sameLights = countLights() == lastLightCount;
+        if (sameLights) {
+            for (int s = 0; s < MAX_LIGHTS; s++) {
+                if (pickIdx[s] != lastPick[s]) {
+                    sameLights = false;
+                    break;
+                }
+            }
+        }
+        if (sameLights) {
+            return;
+        }
+        System.arraycopy(pickIdx, 0, lastPick, 0, MAX_LIGHTS);
         pointPosBuf.clear();
         pointDiffBuf.clear();
         pointAttenBuf.clear();
@@ -1136,6 +1295,7 @@ public final class ForwardRenderer {
             pointAttenBuf.put(light.constant).put(light.linear).put(light.quadratic).put(light.radius);
             count++;
         }
+        lastLightCount = count;
         Gdx.gl.glUniform1i(uPointCount, count);
         if (count > 0) {
             pointPosBuf.flip();
@@ -1147,11 +1307,43 @@ public final class ForwardRenderer {
         }
     }
 
-    private static void bindUnit(int unit, int tex, int wrapS, int wrapT) {
+    private int countLights() {
+        int n = 0;
+        for (int s = 0; s < MAX_LIGHTS; s++) {
+            if (pickIdx[s] >= 0) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Bind when the unit changed. Set wrap when this texture is not already in that mode. */
+    private void bindUnit(int unit, int tex, int wrapS, int wrapT) {
+        int slot = unit - GL20.GL_TEXTURE0;
+        int packed = wrapS | (wrapT << 16);
+        boolean bound = slot >= 0 && slot < unitTex.length && unitTex[slot] == tex;
+        int prevWrap = texWrap.get(tex, Integer.MIN_VALUE);
+        if (bound && prevWrap == packed) {
+            return;
+        }
         Gdx.gl.glActiveTexture(unit);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, tex);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, wrapS);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, wrapT);
+        if (!bound) {
+            Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, tex);
+            if (slot >= 0 && slot < unitTex.length) {
+                unitTex[slot] = tex;
+            }
+        }
+        if (prevWrap != packed) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, wrapS);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, wrapT);
+            texWrap.put(tex, packed);
+        }
+    }
+
+    private void dirtyTextureUnits() {
+        for (int i = 0; i < unitTex.length; i++) {
+            unitTex[i] = -1;
+        }
     }
 
     private void upload(int loc, Matrix4 m) {
@@ -1586,6 +1778,11 @@ public final class ForwardRenderer {
             refrOffset *= clamp(realWaterDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0);
             // Reflection bump stays on; only refraction is calmed in shallow water (shores).
             vec3 reflection = texture(u_reflectionMap, screenCoords + reflOffset).rgb;
+            // Underwater the mirror is the sunlit shore. Wave offsets turn that into
+            // the rippled ceiling. The murk is the reflection from down here.
+            if (underWater && u_fogEnabled != 0) {
+                reflection = u_fogColor;
+            }
             vec3 waterColor = WATER_COLOR * sunFade;
             const float SPEC_MAGIC = 1.55;
             vec3 specNormal = normalize(vec3(normal.x * SPEC_BUMPINESS, normal.y * SPEC_BUMPINESS, normal.z));
@@ -1593,7 +1790,15 @@ public final class ForwardRenderer {
             float phongTerm = max(dot(viewReflectDir, sunWorldDir), 0.0);
             float specular = pow(atan(phongTerm * SPEC_MAGIC), SPEC_HARDNESS) * SPEC_BRIGHTNESS;
             specular = clamp(specular, 0.0, 1.0) * min(1.0, u_sunVis / SUN_SPEC_FADING_THRESHOLD);
+            // Any glint left on the underside is a rippled sheet after the fog.
+            if (underWater) {
+                specular = 0.0;
+            }
             if (!underWater && realWaterDepth <= VISIBILITY_DEPTH && waterDepthDistorted > VISIBILITY_DEPTH) {
+                refrOffset = vec2(0.0);
+            }
+            // The copy includes the shore. A sample nearer than this water pixel slid onto it.
+            if (logDepthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x) < surfaceDepth) {
                 refrOffset = vec2(0.0);
             }
             depthSampleDistorted = logDepthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x);
@@ -1601,7 +1806,9 @@ public final class ForwardRenderer {
             waterDepthDistorted = mix(waterDepthDistorted, realWaterDepth, min(surfaceDepth / REFR_FOG_DISTORT_DISTANCE, 1.0));
             vec3 refraction = texture(u_refractionMap, screenCoords - refrOffset).rgb;
             if (underWater) {
-                refraction = clamp(refraction * 1.5, 0.0, 1.0);
+                // The copy is already the fog. Brightening it, then mixing by the
+                // wave normal, draws the rippled ceiling.
+                refraction = u_fogColor;
             } else {
                 float depthCorrection = sqrt(1.0 + 4.0 * DEPTH_FADE * DEPTH_FADE);
                 float factor = DEPTH_FADE * DEPTH_FADE / (-0.5 * depthCorrection + 0.5 - waterDepthDistorted / VISIBILITY)
@@ -1610,6 +1817,9 @@ public final class ForwardRenderer {
             }
             vec3 rgb = mix(refraction, reflection, fresnel);
             rgb += specular * u_sunDiffuse;
+            // The ring outside the dark window is this reflection. It is not in the
+            // copied frame, so it still needs the underwater fog. The window itself
+            // is already that fog color, and mixing toward it again stays dark.
             if (u_fogEnabled != 0) {
                 float fogValue = clamp((abs(v_viewZ) - u_fogStart) * u_fogScale, 0.0, 1.0);
                 rgb = mix(rgb, u_fogColor, fogValue);

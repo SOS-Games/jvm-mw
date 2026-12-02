@@ -160,6 +160,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean walkStepping;
     private final Set<String> takenKeys = new HashSet<>();
     private final float[] doorArrivalPos = new float[3];
+    /** Reused so the underwater clear does not allocate. */
+    private final float[] underFog = new float[3];
     private float doorArrivalYaw;
 
     @Override
@@ -1239,7 +1241,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             profiler.begin(FrameProfiler.UPDATE);
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed);
             profiler.end(FrameProfiler.UPDATE);
-            Gdx.gl.glClearColor(mood.fogColor[0], mood.fogColor[1], mood.fogColor[2], 1f);
+            if (mood.exterior && WaterMesh.eyeBelow(eye.y)) {
+                mood.underwaterFogColor(underFog);
+                Gdx.gl.glClearColor(underFog[0], underFog[1], underFog[2], 1f);
+            } else {
+                Gdx.gl.glClearColor(mood.fogColor[0], mood.fogColor[1], mood.fogColor[2], 1f);
+            }
         } else {
             Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
         }

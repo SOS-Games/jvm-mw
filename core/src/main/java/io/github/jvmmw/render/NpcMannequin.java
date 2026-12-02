@@ -720,27 +720,17 @@ public final class NpcMannequin {
 
     /** Walk the current polyline. Wander and travel both use this. */
     private void stepPath(NpcActor actor, float dt, float scale) {
-        float range = actor.destRange;
-        float range2 = range * range;
+        float range2 = actor.destRange * actor.destRange;
         float remaining = walkClip(actor) * scale * dt;
         boolean turned = false;
         int hops = 0;
         while (actor.walking && remaining > 0.001f && hops++ < 16) {
-            if (!actor.onGrid && !actor.travelWalk) {
-                float ddx = actor.destX - actor.spawnX;
-                float ddy = actor.destY - actor.spawnY;
-                if (ddx * ddx + ddy * ddy > range2) {
-                    actor.waypoints.clear();
-                    pickWanderDest(actor);
-                    if (!actor.walking) {
-                        actor.idleChosen = false;
-                        actor.idleLeft = pause(2f, 3f);
-                        break;
-                    }
-                    range = actor.destRange;
-                    range2 = range * range;
-                    continue;
-                }
+            if (!actor.onGrid && !actor.travelWalk
+                && outsideSpawn(actor, actor.destX, actor.destY, range2)) {
+                // A carpet corner past the wander circle used to ask Detour again,
+                // every frame, for every swimmer. Stand and wait instead.
+                dropWalk(actor);
+                break;
             }
             float dx = actor.destX - actor.tesPos[0];
             float dy = actor.destY - actor.tesPos[1];
@@ -750,21 +740,10 @@ public final class NpcMannequin {
                 actor.tesPos[1] = actor.destY;
                 if (!actor.waypoints.isEmpty()) {
                     float[] next = actor.waypoints.remove(0);
-                    if (!actor.onGrid && !actor.travelWalk) {
-                        float ndx = next[0] - actor.spawnX;
-                        float ndy = next[1] - actor.spawnY;
-                        if (ndx * ndx + ndy * ndy > range2) {
-                            actor.waypoints.clear();
-                            pickWanderDest(actor);
-                            if (!actor.walking) {
-                                actor.idleChosen = false;
-                                actor.idleLeft = pause(2f, 3f);
-                                break;
-                            }
-                            range = actor.destRange;
-                            range2 = range * range;
-                            continue;
-                        }
+                    if (!actor.onGrid && !actor.travelWalk
+                        && outsideSpawn(actor, next[0], next[1], range2)) {
+                        dropWalk(actor);
+                        break;
                     }
                     actor.destX = next[0];
                     actor.destY = next[1];
@@ -1227,7 +1206,26 @@ public final class NpcMannequin {
         actor.walking = false;
     }
 
+    /** Carpet corner left the wander circle. Stop and wait, do not ask for another path. */
+    private void dropWalk(NpcActor actor) {
+        actor.waypoints.clear();
+        actor.walking = false;
+        actor.moving = false;
+        actor.idleChosen = false;
+        actor.idleLeft = pause(2f, 3f);
+    }
+
+    private static boolean outsideSpawn(NpcActor actor, float x, float y, float range2) {
+        float dx = x - actor.spawnX;
+        float dy = y - actor.spawnY;
+        return dx * dx + dy * dy > range2;
+    }
+
     private void followDetour(NpcActor actor, float destX, float destY, float destZ) {
+        float straightX = actor.destX;
+        float straightY = actor.destY;
+        boolean limit = !actor.travelWalk;
+        float range2 = actor.destRange * actor.destRange;
         List<float[]> path = NavmeshQuery.wanderPath(
             navWorld, actor.tesPos[0], actor.tesPos[1], actor.tesPos[2], destX, destY, destZ);
         if (path.size() < 2) {
@@ -1251,6 +1249,23 @@ public final class NpcMannequin {
         actor.waypoints.clear();
         for (int n = i + 1; n < path.size(); n++) {
             actor.waypoints.add(path.get(n));
+        }
+        if (!limit) {
+            return;
+        }
+        if (outsideSpawn(actor, actor.destX, actor.destY, range2)) {
+            actor.destX = straightX;
+            actor.destY = straightY;
+            actor.waypoints.clear();
+            return;
+        }
+        for (float[] corner : actor.waypoints) {
+            if (outsideSpawn(actor, corner[0], corner[1], range2)) {
+                actor.destX = straightX;
+                actor.destY = straightY;
+                actor.waypoints.clear();
+                return;
+            }
         }
     }
 

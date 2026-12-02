@@ -12,8 +12,9 @@ import com.badlogic.gdx.math.Vector3;
 /**
  * The water plane, sitting at height −1 in the Y-up cell. It follows the
  * camera and extends past the far clip, so a cell stream does not slide its
- * edge through the view. When the surface is in view, two 512 cameras capture
- * what’s under and what’s mirrored. A view full of land skips those cameras.
+ * edge through the view. When the surface is in view, a 512 camera captures
+ * the mirror, and refraction is a copy of the main frame. A view full of land
+ * skips both.
  */
 public final class WaterMesh {
     /** GL Y of the plane. The only underwater height. On the plane is above water. */
