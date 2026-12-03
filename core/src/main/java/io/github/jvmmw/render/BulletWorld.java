@@ -780,7 +780,7 @@ public final class BulletWorld {
 
     /**
      * True when land or a static mesh sits strictly between the two points.
-     * Water uses this so a view full of ground does not redraw the world into the reflection maps.
+     * The crosshair uses this so a wall hides an NPC's name.
      */
     public static boolean blockedSegment(float x0, float y0, float z0, float x1, float y1, float z1) {
         if (world == null || bodies.isEmpty() || rayCb == null) {

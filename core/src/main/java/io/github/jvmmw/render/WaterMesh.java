@@ -12,9 +12,9 @@ import com.badlogic.gdx.math.Vector3;
 /**
  * The water plane, sitting at height −1 in the Y-up cell. It follows the
  * camera and extends past the far clip, so a cell stream does not slide its
- * edge through the view. When the surface is in view, a 512 camera captures
- * the mirror, and refraction is a copy of the main frame. A view full of land
- * skips both.
+ * edge through the view. When the surface is in view and the eye is above it,
+ * a camera half the window captures the mirror. Refraction is a copy of the
+ * main frame. A view full of land skips both. Underwater skips the mirror.
  */
 public final class WaterMesh {
     /** GL Y of the plane. The only underwater height. On the plane is above water. */
@@ -25,7 +25,7 @@ public final class WaterMesh {
         return eyeY < HEIGHT;
     }
 
-    public static final int RTT_SIZE = 512;
+    /** Meshes smaller than this on the reflection map are not drawn into it. */
     public static final float RTT_FEATURE_PIXELS = 20f;
     public static final float REPEATS_PER_CELL = 900f / 150f;
     /** Covers the exterior far clip (40000) in every direction from the camera. */

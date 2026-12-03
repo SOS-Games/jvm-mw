@@ -122,7 +122,7 @@ Bytes the GPU needs are extracted to gitignored `testdata/` (`TestData.openPath`
 
 `Lwjgl3Launcher.main` (`lwjgl3/.../Lwjgl3Launcher.java:13`) may return immediately if `StartupHelper.startNewJvmIfRequired()` spawned a child. Otherwise it builds a `JvmMwApp` and a focus listener that calls `setWindowFocused`.
 
-`JvmMwApp.create` (`166`): `BulletWorld.initNatives()`, camera 50° / near 1 / far 8000 (far is replaced when a cell frames), `new ForwardRenderer()` (compiles three programs, allocates the 512 reflection FBO and the refraction copy, loads sky), `buildUi()`, then `requestLoad("ext:-2,-9")` (Seyda Neen). Input is an `InputMultiplexer`: key adapter, click-to-capture, then the Scene2D stage (`269`).
+`JvmMwApp.create` (`166`): `BulletWorld.initNatives()`, camera 50° / near 1 / far 8000 (far is replaced when a cell frames), `new ForwardRenderer()` (compiles the world, water, and sky programs, allocates the half-window reflection FBO and the refraction copy, loads sky), `buildUi()`, then `requestLoad("ext:-2,-9")` (Seyda Neen). Input is an `InputMultiplexer`: key adapter, click-to-capture, then the Scene2D stage (`269`).
 
 `JvmMwApp.render` (`1217`) order: `FrameProfiler.beginFrame` (which calls `PerfTrace.beginFrame`), `pumpLoad`, `pumpWalkLoad`, `handleCamera`, `maybeRecenterGrid`, `camera.update`, clear, `CellSceneBuilder.update` when not loading, `ForwardRenderer.render`, one `glGetError`, `ForwardRenderer.resetForScene2d`, Scene2D, `endFrame`. On frame 20 after a load, `dumpFrame` writes `build/phase6-<name>.png` (cell) or `build/phase2-<name>.png` (single mesh) (`1314`). That is not F3.
 
@@ -161,12 +161,12 @@ What the GL pass does (water maps, pass 0/1/2, sky, depth): [rendering.md](rende
 | Lines | What |
 | --- | --- |
 | `36–158` | Constants (`MAX_LIGHTS` 8, 2 px cull, 7168 view distance) and GL locations. Water hold flag, reflect matrix, FBO ids. `ClearCycle cycle` is public; the HUD slider writes it. |
-| Constructor | Compile two world programs (solid and cutout), water, and sky. Load `textures/omw/water_nm.png` from `assets/` (the only shipped texture). Alloc a 512 reflection FBO, a float scene-depth target, and a window-sized refraction copy. Load four sky pieces; a failure nulls that piece and the frame continues. |
+| Constructor | Compile two world programs (solid and cutout), water, sky, and the small occlusion program. Load `textures/omw/water_nm.png` from `assets/` (the only shipped texture). Alloc a half-window reflection FBO, a float scene-depth target, and a window-sized refraction copy. Load four sky pieces; a failure nulls that piece and the frame continues. |
 | `render` | Evaluate the hour, optional reflection, then sky, land, opaque, refraction blit, water, and alpha into the float target. Color is blitted to the window for the HUD. Profiler section ids match `FrameProfiler`. |
 | `397–446` | `bindLighting`, `bindFog`. Exterior density 0 leaves fog off. Underwater fog is a separate branch. Point lights are per mesh: at most eight whose radius reaches the box. |
 | `454–532` | `renderReflection`, `renderRefraction`. |
 | `534–747` | `drawNode` and cull helpers (`frustumCulled`, `featureCulled`, `beyondViewDistance`). |
-| `747–935` | Water draw, water AABB, `waterInView`, ray classify. |
+| `747–935` | Water draw, water AABB, frustum test, occlusion query. |
 | `937–1078` | `drawSky`, `bindClosestLights` (up to 8 in radius), texture unit bind. |
 | `1086–1136` | `dispose` deletes programs, FBOs, sky, then `GpuCache.dispose` (`1120`). `resetForScene2d` (`1124`) so the HUD batch is not left in the 3D GL state. |
 | `1140–1232` | FBO alloc, shader compile. |
@@ -310,7 +310,7 @@ Keys and the HUD are `JvmMwApp`, not a separate input class. Polling of WASD is 
 
 Hour: `ClearCycle` (`render/ClearCycle.java`). Slider, `[` `]`, and Play. `hoursPassed` counts hours moved forward only. Exteriors copy the cycle into `CellLighting` via `applyExteriorCycle`. Stars after sunset. No other weather. Sunglare is not drawn (`SkySun` class comment: “No sunglare flash yet”).
 
-Aim name: `syncAimName` (`1162`) → `CellSceneBuilder.aimName` → `NpcMannequin.lookName` (`1433`). The look ray hits an actor AABB, then `BulletWorld.blockedSegment` (`770`) hides the name when a world or heightfield triangle sits between the eye and that hit. `nearestPackages` (`1416`, the E key) does not call `blockedSegment`. `blockedSegment` is also the water-view test (`ForwardRenderer.java:926`). The method comment on `770` mentions only water.
+Aim name: `syncAimName` (`1162`) → `CellSceneBuilder.aimName` → `NpcMannequin.lookName` (`1433`). The look ray hits an actor AABB, then `BulletWorld.blockedSegment` (`770`) hides the name when a world or heightfield triangle sits between the eye and that hit. `nearestPackages` (`1416`, the E key) does not call `blockedSegment`. Whether the harbor mirror runs is an occlusion query of the water plane, not this ray.
 
 ## Debug
 

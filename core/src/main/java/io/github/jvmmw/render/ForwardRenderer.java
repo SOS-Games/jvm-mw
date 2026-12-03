@@ -29,12 +29,14 @@ import java.util.List;
  * rotates −90° so the GPU sees Y-up. Water at −1 and clip planes live in
  * that Y-up world.
  *
- * If the water surface is in view, the frame draws a 512 map of what’s mirrored
- * (no people), then sky, land, and solid meshes. A copy of that image becomes
- * the refraction texture, and then the water plane draws. Land in the way skips
- * the mirror and the copy, and so does a look that leaves the plane outside the
- * camera frustum, after a short hold. The water plane itself still draws, and
- * the depth test hides it under land. Leaves and glass come last.
+ * If the water surface is in view and the eye is above it, the frame draws a
+ * half-window map of what’s mirrored (no people), then sky, land, and solid
+ * meshes. A copy of that image becomes the refraction texture, and then the
+ * water plane draws. The mirror is skipped when the eye is under the plane.
+ * Land in the way skips the mirror and the copy, and so does a look that
+ * leaves the plane outside the camera frustum, after a short hold. The water
+ * plane itself still draws, and the depth test hides it under land. Leaves
+ * and glass come last.
  * Interiors skip the water cameras and usually skip sky.
  * Each of those draws is timed on the GPU only while debug.gpuTimers is on.
  * The numbers land in the F4 overlay a few frames later.
@@ -194,8 +196,11 @@ public final class ForwardRenderer {
     private int waterHold;
     private final Vector3 aabbMin = new Vector3();
     private final Vector3 aabbMax = new Vector3();
-    /** True while filling a water map so tiny-mesh cull uses 20 px on 512, not 2 px on the window. */
+    /** True while filling the reflection map so tiny-mesh cull uses 20 px on that map. */
     private boolean waterRtt;
+    /** True once an occlusion result has arrived. Until then the frustum test keeps the mirror. */
+    private boolean occlusionKnown;
+    private final WaterOcclusion occlusion = new WaterOcclusion();
     private final int reflectFbo;
     private final int reflectColor;
     private final int reflectDepth;
@@ -231,6 +236,10 @@ public final class ForwardRenderer {
     private final int[] lastPick = new int[MAX_LIGHTS];
     private int refractW;
     private int refractH;
+    private int reflectW;
+    private int reflectH;
+    private final int occProgram;
+    private final int uOccMvp;
 
     /** A mesh the walk decided to draw. Reused across frames. */
     private static final class Visible {
@@ -362,12 +371,15 @@ public final class ForwardRenderer {
         nmPix.dispose();
         waterNm.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
         waterNm.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat);
-        // Reflection is a 512 mirror. Refraction starts small and grows to the
-        // window on the first copy, so the blit is one texel per screen pixel.
-        reflectColor = allocColor(WaterMesh.RTT_SIZE);
-        reflectDepth = allocDepth(WaterMesh.RTT_SIZE);
+        // Reflection starts tiny and grows to half the window. Refraction grows
+        // to the full window on the first copy, so the blit is one texel per pixel.
+        reflectColor = allocColor(1, 1);
+        reflectDepth = allocDepth(1, 1);
         reflectFbo = allocFbo(reflectColor, reflectDepth, false);
-        refractColor = allocColor(1);
+        refractColor = allocColor(1, 1);
+        occProgram = compile(OCC_VERT, OCC_FRAG);
+        uOccMvp = Gdx.gl.glGetUniformLocation(occProgram, "u_mvp");
+        occlusion.init();
         refractDepth = allocDepthTex(1);
         refractFbo = allocFbo(refractColor, refractDepth, true);
         refractW = 1;
@@ -457,8 +469,21 @@ public final class ForwardRenderer {
             shaderUnder = WaterMesh.eyeBelow(cam.position.y);
             boolean underwater = water && shaderUnder;
             fogUnder = underwater;
-            boolean seeWater = water && waterInView(cam);
-            if (seeWater) {
+            occlusion.advanceFrame();
+            PerfTrace.begin("water.query");
+            try {
+                noteOcclusion(occlusion.poll());
+            } finally {
+                PerfTrace.end();
+            }
+            boolean plane = water && waterPlaneInFrustum(cam);
+            if (!plane) {
+                holdWater(false);
+            }
+            // Until the first answer, a plane inside the camera still gets a mirror.
+            boolean seeSurface = plane && (waterShown || !occlusion.supported() || !occlusionKnown);
+            boolean seeReflect = seeSurface && !underwater;
+            if (seeReflect && ensureReflectSize()) {
                 waterRtt = true;
                 if (profiler != null) {
                     profiler.setRtt(true);
@@ -505,9 +530,20 @@ public final class ForwardRenderer {
             } finally {
                 endTimed(FrameProfiler.OPAQUE);
             }
+            // Depth is land and buildings. Ask whether the water quad is in front
+            // of that, without writing color or depth. The answer is used next frames.
+            if (plane) {
+                PerfTrace.begin("water.occlude");
+                try {
+                    queryWater(root);
+                } finally {
+                    PerfTrace.end();
+                }
+            }
             // The seafloor is in the window now. Copy it before the water plane
             // covers those pixels. The plane still draws when the copy is skipped.
-            if (seeWater) {
+            // Underwater still copies: the shader samples that picture, not the mirror.
+            if (seeSurface) {
                 beginTimed(FrameProfiler.RTT_REFRACT);
                 try {
                     copyMainToRefraction();
@@ -690,7 +726,7 @@ public final class ForwardRenderer {
      */
     private void renderReflection(PerspectiveCamera cam, SceneNode root, CellLighting lighting) {
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, reflectFbo);
-        Gdx.gl.glViewport(0, 0, WaterMesh.RTT_SIZE, WaterMesh.RTT_SIZE);
+        Gdx.gl.glViewport(0, 0, reflectW, reflectH);
         // The mirror flips up and down, so this view looks out the open bottom of the
         // sky dome. The clear color is what that hole shows. Day fog is nearly white.
         boolean below = WaterMesh.eyeBelow(cam.position.y);
@@ -749,6 +785,35 @@ public final class ForwardRenderer {
         Gdx.gl30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
             GL30.GL_COLOR_BUFFER_BIT | GL30.GL_DEPTH_BUFFER_BIT, GL30.GL_NEAREST);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, floatDepth ? sceneFbo : 0);
+    }
+
+    /**
+     * Half the window, same aspect as the screen. The reflection camera uses the
+     * window projection, so a screen UV lands on the same place in this map.
+     */
+    private boolean ensureReflectSize() {
+        int w = Math.max(1, Gdx.graphics.getWidth() / 2);
+        int h = Math.max(1, Gdx.graphics.getHeight() / 2);
+        if (w == reflectW && h == reflectH) {
+            return true;
+        }
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, reflectColor);
+        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, null);
+        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, reflectDepth);
+        Gdx.gl30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH_COMPONENT32F, w, h);
+        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
+        dirtyTextureUnits();
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, reflectFbo);
+        int status = Gdx.gl30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            Gdx.app.log("ForwardRenderer", "reflection FBO: " + status);
+            return false;
+        }
+        reflectW = w;
+        reflectH = h;
+        return true;
     }
 
     /** Grow the refraction textures to the window. A failed FBO leaves the old size. */
@@ -1061,7 +1126,7 @@ public final class ForwardRenderer {
         }
         boolean tiny;
         if (waterRtt) {
-            tiny = !mesh.terrainPass && featureCulled(cam, WaterMesh.RTT_SIZE, WaterMesh.RTT_FEATURE_PIXELS);
+            tiny = !mesh.terrainPass && featureCulled(cam, reflectH, WaterMesh.RTT_FEATURE_PIXELS);
         } else {
             tiny = featureCulled(cam, Gdx.graphics.getHeight(), CAMERA_FEATURE_PIXELS);
         }
@@ -1098,7 +1163,7 @@ public final class ForwardRenderer {
 
     /**
      * How many pixels the mesh's bounding sphere covers. OpenMW uses viewport height.
-     * Water maps pass 512 and 20 px; the main view passes window height and 2 px.
+     * The reflection map passes its own height and 20 px; the main view passes window height and 2 px.
      */
     private boolean featureCulled(PerspectiveCamera cam, float viewportPx, float pixelSize) {
         if (viewportPx < 1f) {
@@ -1256,52 +1321,59 @@ public final class ForwardRenderer {
         return any;
     }
 
-    /**
-     * Extra scene draws when a view ray reaches the plane before land or a building.
-     * They stay on briefly after that, so one odd ray does not drop the reflection.
-     * A look that leaves the plane outside the camera frustum starts that same hold,
-     * including when every ray misses and none is blocked. The water surface itself
-     * is drawn every frame and hidden by the depth test.
-     */
-    private boolean waterInView(PerspectiveCamera cam) {
-        if (!waterPlaneInFrustum(cam)) {
-            return holdWater(false);
+    /** A ready occlusion answer. Visible refreshes the hold. Hidden starts it counting down. */
+    private void noteOcclusion(WaterOcclusion.Result result) {
+        if (result == WaterOcclusion.Result.VISIBLE) {
+            occlusionKnown = true;
+            waterHold = 45;
+            waterShown = true;
+        } else if (result == WaterOcclusion.Result.HIDDEN) {
+            occlusionKnown = true;
+            holdWater(false);
         }
-        PerfTrace.begin("water.test");
+    }
+
+    /**
+     * Draw the water quad into the current depth buffer with color and depth
+     * writes off. Samples that pass are water in front of land. The result is
+     * not read this frame.
+     */
+    private void queryWater(SceneNode root) {
+        if (!occlusion.begin()) {
+            return;
+        }
+        Gdx.gl.glColorMask(false, false, false, false);
+        Gdx.gl.glDepthMask(false);
+        Gdx.gl.glDisable(GL20.GL_BLEND);
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
+        Gdx.gl.glUseProgram(occProgram);
         try {
-            boolean saw = false;
-            boolean blocked = false;
-            boolean pending = false;
-            float far = cam.far;
-            int hit = classifyWaterRay(cam, cam.direction.x * far, cam.direction.y * far, cam.direction.z * far);
-            if (hit == 1) {
-                saw = true;
-            } else if (hit == 2) {
-                blocked = true;
-            } else if (hit == 3) {
-                pending = true;
-            }
-            Vector3[] farPts = cam.frustum.planePoints;
-            for (int i = 4; i <= 7; i++) {
-                Vector3 p = farPts[i];
-                hit = classifyWaterRay(cam, p.x - cam.position.x, p.y - cam.position.y, p.z - cam.position.z);
-                if (hit == 1) {
-                    saw = true;
-                } else if (hit == 2) {
-                    blocked = true;
-                } else if (hit == 3) {
-                    pending = true;
-                }
-            }
-            if (saw) {
-                waterHold = 45;
-                waterShown = true;
-            } else if (!pending && blocked) {
-                return holdWater(false);
-            }
-            return waterShown;
+            drawOccWater(root);
         } finally {
-            PerfTrace.end();
+            occlusion.end();
+            Gdx.gl.glColorMask(true, true, true, true);
+            Gdx.gl.glDepthMask(true);
+        }
+    }
+
+    private void drawOccWater(SceneNode node) {
+        if (!node.skipMeshes) {
+            for (MeshInstance inst : node.meshes) {
+                MeshGpu mesh = inst.mesh;
+                if (!mesh.waterShader) {
+                    continue;
+                }
+                mvp.set(drawCombined).mul(node.world);
+                upload(uOccMvp, mvp);
+                Gdx.gl30.glBindVertexArray(mesh.vao);
+                Gdx.gl.glDrawElements(GL20.GL_TRIANGLES, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+            }
+        }
+        for (SceneNode child : node.children) {
+            drawOccWater(child);
         }
     }
 
@@ -1353,32 +1425,6 @@ public final class ForwardRenderer {
     private boolean inWaterRect(float x, float z) {
         return x >= waterBox.min.x - 1f && x <= waterBox.max.x + 1f
             && z >= waterBox.min.z - 1f && z <= waterBox.max.z + 1f;
-    }
-
-    /**
-     * 0 = the ray misses the plane. 1 = it reaches water. 2 = land or a building is in front.
-     * 3 = it would hit the plane in a tile that has no collision yet.
-     */
-    private int classifyWaterRay(PerspectiveCamera cam, float dx, float dy, float dz) {
-        if (Math.abs(dy) < 1e-6f) {
-            return 0;
-        }
-        float t = (WaterMesh.HEIGHT - cam.position.y) / dy;
-        if (t <= 0.02f || t > 1f) {
-            return 0;
-        }
-        float x = cam.position.x + dx * t;
-        float z = cam.position.z + dz * t;
-        if (x < waterBox.min.x || x > waterBox.max.x || z < waterBox.min.z || z > waterBox.max.z) {
-            return 0;
-        }
-        if (!BulletWorld.readyAtGl(x, z)) {
-            return 3;
-        }
-        if (BulletWorld.blockedSegment(cam.position.x, cam.position.y, cam.position.z, x, WaterMesh.HEIGHT, z)) {
-            return 2;
-        }
-        return 1;
     }
 
     /**
@@ -1618,10 +1664,12 @@ public final class ForwardRenderer {
             clouds = null;
         }
         gpuTimer.dispose();
+        occlusion.dispose();
         Gdx.gl.glDeleteProgram(solid.program);
         Gdx.gl.glDeleteProgram(cutout.program);
         Gdx.gl.glDeleteProgram(waterProgram);
         Gdx.gl.glDeleteProgram(skyProgram);
+        Gdx.gl.glDeleteProgram(occProgram);
         if (waterNm != null) {
             waterNm.dispose();
         }
@@ -1862,10 +1910,10 @@ public final class ForwardRenderer {
     }
 
     /** Color target for a water camera. */
-    private static int allocColor(int size) {
+    private static int allocColor(int w, int h) {
         int tex = Gdx.gl.glGenTexture();
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, tex);
-        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, size, size, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE,
+        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE,
             null);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_LINEAR);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_LINEAR);
@@ -1876,12 +1924,12 @@ public final class ForwardRenderer {
     }
 
     /** Depth renderbuffer for the reflection map (not sampled later). */
-    private static int allocDepth(int size) {
+    private static int allocDepth(int w, int h) {
         IntBuffer ids = BufferUtils.newIntBuffer(1);
         Gdx.gl30.glGenRenderbuffers(1, ids);
         int rb = ids.get(0);
         Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, rb);
-        Gdx.gl30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH_COMPONENT32F, size, size);
+        Gdx.gl30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH_COMPONENT32F, w, h);
         Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
         return rb;
     }
@@ -2116,6 +2164,23 @@ public final class ForwardRenderer {
         }
         """;
 
+    private static final String OCC_VERT = """
+        #version 330
+        layout(location = 0) in vec3 a_pos;
+        uniform mat4 u_mvp;
+        void main() {
+            gl_Position = u_mvp * vec4(a_pos, 1.0);
+        }
+        """;
+
+    private static final String OCC_FRAG = """
+        #version 330
+        out vec4 frag;
+        void main() {
+            frag = vec4(1.0);
+        }
+        """;
+
     private static final String WATER_VERT = """
         #version 330
         layout(location = 0) in vec3 a_pos;
@@ -2238,6 +2303,8 @@ public final class ForwardRenderer {
             float waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
             refrOffset *= clamp(realWaterDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0);
             // Reflection bump stays on; only refraction is calmed in shallow water (shores).
+            // The mirror is half the window and the same aspect, drawn with the window
+            // projection, so this screen UV is the mirror's UV.
             vec3 reflection = texture(u_reflectionMap, screenCoords + reflOffset).rgb;
             // Underwater the mirror is the sunlit shore. Wave offsets turn that into
             // the rippled ceiling. The murk is the reflection from down here.

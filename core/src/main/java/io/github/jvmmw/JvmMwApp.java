@@ -1566,7 +1566,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell != null && !loadedCell.interior) {
             speed *= shift ? 30f : 9f;
         } else {
-            speed *= shift ? 10f : 1f;
+            speed *= shift ? 10f : 3f;
         }
         float radYaw = (float) Math.toRadians(yaw);
         float sin = (float) Math.sin(radYaw);
