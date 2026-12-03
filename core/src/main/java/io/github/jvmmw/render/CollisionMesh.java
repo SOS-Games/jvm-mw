@@ -13,9 +13,9 @@ import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Triangle collision for one .nif, in that file’s root space. Shared by every
@@ -26,7 +26,7 @@ import java.util.Map;
 public final class CollisionMesh {
     static final CollisionMesh EMPTY = new CollisionMesh(new float[0]);
 
-    private static final Map<String, CollisionMesh> interned = new HashMap<>();
+    private static final Map<String, CollisionMesh> interned = new ConcurrentHashMap<>();
 
     /** Packed xyz triples, three verts per triangle. */
     public final float[] tris;
@@ -49,20 +49,24 @@ public final class CollisionMesh {
         return tris.length < 9;
     }
 
+    /** Worker path: the file is already parsed. No GL. */
+    public static void offer(String model, NifFile nif) {
+        if (model == null || model.isEmpty() || nif == null) {
+            return;
+        }
+        String vfs = TexturePaths.normalizeMeshPath(model);
+        interned.computeIfAbsent(vfs, k -> build(nif));
+    }
+
     public static CollisionMesh intern(String model) {
         String vfs = TexturePaths.normalizeMeshPath(model);
-        CollisionMesh hit = interned.get(vfs);
-        if (hit != null) {
-            return hit;
-        }
-        CollisionMesh built = EMPTY;
-        try {
-            built = build(GpuCache.nif(vfs).nif());
-        } catch (Exception ignored) {
-            built = EMPTY;
-        }
-        interned.put(vfs, built);
-        return built;
+        return interned.computeIfAbsent(vfs, k -> {
+            try {
+                return build(GpuCache.nifFile(k));
+            } catch (Exception ignored) {
+                return EMPTY;
+            }
+        });
     }
 
     static CollisionMesh build(NifFile nif) {

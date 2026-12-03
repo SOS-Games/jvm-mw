@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Puts one cell on screen: land, water, furniture, doors, chests, pickups,
@@ -37,7 +38,10 @@ import java.util.TreeMap;
  * the new ring starts at spawn. F5 shows the cell’s pathgrid as spheres and lines. F6 shows the
  * Recast walkable carpet for the loaded cells (OpenMW navmesh.db when present).
  * F7 shows orange Bullet dock/kit colliders.
- * Sqlite and Recast run on a worker. Already-fetched tiles stay when the
+ * Parsing the plugin, .nif files, textures, and land arrays happens on a
+ * worker. This builder only uploads to the GPU and inserts Bullet bodies,
+ * and it stops when the frame budget runs out. Sqlite and Recast run on a
+ * worker. Already-fetched tiles stay when the
  * walk grid moves; only the new ring is loaded. After sqlite is in, a
  * second thread rebakes Recast tiles that fail coverage at TES cell edges
  * (the thinner/fatter cracks). Those patches stay too. Random wander dests
@@ -95,6 +99,14 @@ public final class CellSceneBuilder {
     private boolean bulletLive;
     /** Walk-grid builds must not wipe the live Bullet world until swap. */
     public boolean deferBullet;
+    private final Matrix4 worldId = new Matrix4();
+    private final AtomicInteger bakeGen = new AtomicInteger();
+    private int prepStage;
+    private int boundIndex;
+    private int adoptIndex;
+    private boolean bulletRebuilt;
+    private volatile boolean navBakeDone;
+    private boolean navStarted;
     private final List<BulletWorld.Staged> staged = new ArrayList<>();
     private final List<EsmFile.GridTile> colOrder = new ArrayList<>();
     private boolean finished;
@@ -174,12 +186,16 @@ public final class CellSceneBuilder {
         if (finished) {
             return true;
         }
+        pollNav();
         long start = System.nanoTime();
         if (gpu == 0) {
             if (!cell.interior) {
                 while (landIndex < landCount()) {
-                    PerfTrace.begin("load.land");
                     LandRecord land = cell.lands.isEmpty() ? cell.land : cell.lands.get(landIndex);
+                    if (!LandMesh.ready(land) && AssetPrep.pending()) {
+                        return false;
+                    }
+                    PerfTrace.begin("load.land");
                     List<LandRecord> neighbors = cell.lands.isEmpty() ? List.of(land) : cell.lands;
                     landMesh.attach(buildingRoot, land, cell.landTextures, neighbors);
                     PerfTrace.end();
@@ -193,11 +209,15 @@ public final class CellSceneBuilder {
         }
         if (gpu == 1) {
             while (refIndex < cell.refs.size()) {
+                CellRef ref = cell.refs.get(refIndex);
                 PerfTrace.begin("load.place");
-                CellRef ref = cell.refs.get(refIndex++);
                 PerfTrace.detail(ref.refId);
-                place(ref);
+                boolean took = place(ref);
                 PerfTrace.end();
+                if (!took) {
+                    return false;
+                }
+                refIndex++;
                 if (System.nanoTime() - start >= budgetNanos) {
                     return false;
                 }
@@ -205,12 +225,9 @@ public final class CellSceneBuilder {
             gpu = 2;
         }
         if (gpu == 2) {
-            PerfTrace.begin("load.prep");
-            finishPrep();
-            if (!deferBullet) {
-                BulletWorld.rebuild();
+            if (!finishPrepBudget(start, budgetNanos)) {
+                return false;
             }
-            PerfTrace.end();
             gpu = 3;
             return false;
         }
@@ -223,13 +240,21 @@ public final class CellSceneBuilder {
                 finished = true;
                 return true;
             }
-            if (!fillCurrentCollision(start, budgetNanos, false, false)) {
+            if (colTile == 0) {
+                if (!fillCurrentCollision(start, budgetNanos, false, false)) {
+                    return false;
+                }
+                bulletLive = true;
+                colTile = Math.min(1, colOrder.size());
+                colObj = 0;
+                colLandDone = false;
+                if (System.nanoTime() - start >= budgetNanos) {
+                    return false;
+                }
+            }
+            if (!cell.interior && !cookPendingTiles(start, budgetNanos)) {
                 return false;
             }
-            bulletLive = true;
-            colTile = Math.min(1, colOrder.size());
-            colObj = 0;
-            colLandDone = false;
             finishLog();
             finished = true;
             return true;
@@ -242,22 +267,39 @@ public final class CellSceneBuilder {
         if (bulletLive || cell == null) {
             return;
         }
-        BulletWorld.rebuild();
-        PerfTrace.begin("load.adopt");
-        if (!staged.isEmpty()) {
-            for (BulletWorld.Staged body : staged) {
-                BulletWorld.adopt(body);
-            }
-            staged.clear();
-            if (cell.interior) {
-                BulletWorld.markInteriorReady();
-            } else {
-                BulletWorld.markReady(cell.gridX, cell.gridY);
-            }
-        } else {
-            fillCurrentCollision(System.nanoTime(), Long.MAX_VALUE, true, false);
+        if (!bulletRebuilt) {
+            BulletWorld.rebuild();
+            bulletRebuilt = true;
         }
-        PerfTrace.end();
+        PerfTrace.begin("load.adopt");
+        boolean done = false;
+        try {
+            if (staged.isEmpty() && adoptIndex == 0) {
+                fillCurrentCollision(System.nanoTime(), Long.MAX_VALUE, true, false);
+                done = true;
+            } else {
+                long start = System.nanoTime();
+                while (adoptIndex < staged.size()) {
+                    BulletWorld.adopt(staged.get(adoptIndex++));
+                    if (System.nanoTime() - start >= 3_000_000L) {
+                        return;
+                    }
+                }
+                staged.clear();
+                adoptIndex = 0;
+                if (cell.interior) {
+                    BulletWorld.markInteriorReady();
+                } else {
+                    BulletWorld.markReady(cell.gridX, cell.gridY);
+                }
+                done = true;
+            }
+        } finally {
+            PerfTrace.end();
+        }
+        if (!done) {
+            return;
+        }
         bulletLive = true;
         colTile = Math.min(1, colOrder.size());
         colObj = 0;
@@ -281,6 +323,10 @@ public final class CellSceneBuilder {
     }
 
     public void update(float dt, Vector3 eye, float hoursPassed, PerspectiveCamera cam) {
+        pollNav();
+        if (deferBullet && finished && !bulletLive) {
+            attachLiveCollision();
+        }
         syncDebugOverlays();
         PerfTrace.begin("update.col");
         pumpCollision(4_000_000L);
@@ -380,28 +426,59 @@ public final class CellSceneBuilder {
         }
     }
 
-    private void finishPrep() {
-        Matrix4 id = new Matrix4();
-        buildingRoot.updateWorld(id);
-        for (int i = 0; i < buildingRoot.children.size(); i++) {
-            buildingRoot.children.get(i).rebuildChunkBounds();
+    /** World matrices, chunk boxes, then a background triangle bake. False means the budget ran out. */
+    private boolean finishPrepBudget(long start, long budgetNanos) {
+        PerfTrace.begin("load.prep");
+        try {
+            if (prepStage == 0) {
+                worldId.idt();
+                buildingRoot.updateWorld(worldId);
+                prepStage = 1;
+                boundIndex = 0;
+                if (System.nanoTime() - start >= budgetNanos) {
+                    return false;
+                }
+            }
+            if (prepStage == 1) {
+                List<SceneNode> kids = buildingRoot.children;
+                while (boundIndex < kids.size()) {
+                    kids.get(boundIndex++).rebuildChunkBounds();
+                    if (System.nanoTime() - start >= budgetNanos) {
+                        return false;
+                    }
+                }
+                prepStage = 2;
+            }
+            if (prepStage == 2) {
+                int gen = bakeGen.incrementAndGet();
+                AssetPrep.bake(recastTris, AssetPrep.snapshot(pendingCol), gen, bakeGen, () -> navBakeDone = true);
+                if (!deferBullet) {
+                    BulletWorld.rebuild();
+                    bulletRebuilt = true;
+                }
+                PerfTrace.begin("prep.lights");
+                finishLights();
+                PerfTrace.end();
+                buildColOrder();
+                colTile = 0;
+                colObj = 0;
+                colLandDone = false;
+                prepStage = 3;
+            }
+            return true;
+        } finally {
+            PerfTrace.end();
         }
-        PerfTrace.begin("prep.recast");
-        recastTris.bake(pendingCol);
-        PerfTrace.end();
-        if (!deferBullet) {
-            BulletWorld.rebuild();
+    }
+
+    private void pollNav() {
+        if (!navBakeDone || navStarted || cell == null) {
+            return;
         }
-        PerfTrace.begin("prep.lights");
-        finishLights();
-        PerfTrace.end();
         PerfTrace.begin("prep.nav");
         startNavmesh();
         PerfTrace.end();
-        buildColOrder();
-        colTile = 0;
-        colObj = 0;
-        colLandDone = false;
+        navStarted = true;
     }
 
     private void finishLog() {
@@ -547,7 +624,11 @@ public final class CellSceneBuilder {
         if (!finished || !bulletLive || cell == null || cell.interior || colTile >= colOrder.size()) {
             return;
         }
-        long start = System.nanoTime();
+        cookPendingTiles(System.nanoTime(), budgetNanos);
+    }
+
+    /** Cook the tiles still waiting. False when the frame budget ran out first. */
+    private boolean cookPendingTiles(long start, long budgetNanos) {
         while (colTile < colOrder.size()) {
             if (addTileCollision(colOrder.get(colTile), start, budgetNanos, false)) {
                 colTile++;
@@ -555,9 +636,10 @@ public final class CellSceneBuilder {
                 colLandDone = false;
             }
             if (System.nanoTime() - start >= budgetNanos) {
-                return;
+                return false;
             }
         }
+        return true;
     }
 
     public String activateLooking(Vector3 origin, Vector3 direction) {
@@ -631,6 +713,10 @@ public final class CellSceneBuilder {
             if (gpu <= 1 && refIndex < refCount()) {
                 return "loading models " + refIndex + "/" + Math.max(1, refCount());
             }
+            if (!cell.interior && colOrder.size() > 1) {
+                int done = Math.min(colTile, colOrder.size());
+                return "loading collision " + done + "/" + colOrder.size();
+            }
             return "loading collision";
         }
         if (bulletLive && colTile < colOrder.size()) {
@@ -669,24 +755,28 @@ public final class CellSceneBuilder {
         return 0.25f + 0.75f * (done / (float) tile.refs);
     }
 
-    private void place(CellRef ref) {
+    /** False means this ref is waiting on the worker. The caller retries it next frame. */
+    private boolean place(CellRef ref) {
         if (ref.deleted) {
             skippedDeleted++;
-            return;
+            return true;
         }
         if (ref.refId.isEmpty()) {
             skippedUnknown++;
-            return;
+            return true;
         }
         String key = ref.refId.toLowerCase(Locale.ROOT);
         if (EsmFile.isHiddenMarker(ref.refId)) {
             skippedUnknown++;
             log.append("skip marker=").append(ref.refId).append('\n');
-            return;
+            return true;
         }
         if (cell.actorIds.contains(key)) {
             EsmNpc npc = cell.npcs.get(key);
             if (npc != null) {
+                if (waitForMesh(NpcMannequin.skeletonPath(npc, cell))) {
+                    return false;
+                }
                 try {
                     SceneNode inst = mannequin.build(npc, ref, cell);
                     buildingRoot.addChild(inst);
@@ -698,13 +788,17 @@ public final class CellSceneBuilder {
                     log.append("npc fail ").append(ref.refId).append(" ").append(e.getMessage()).append('\n');
                     Gdx.app.error("CellSceneBuilder", "NPC " + ref.refId, e);
                 }
-                return;
+                return true;
             }
             EsmCreature crea = cell.creatures.get(key);
             if (crea == null) {
                 skippedActor++;
                 log.append("skip actor=").append(ref.refId).append('\n');
-                return;
+                return true;
+            }
+            String creaMesh = TexturePaths.normalizeMeshPath(crea.model);
+            if (waitForMesh(TexturePaths.correctActorModelPath(creaMesh, TestData::vfsExists))) {
+                return false;
             }
             try {
                 SceneNode inst = mannequin.buildCreature(crea, ref, cell);
@@ -717,25 +811,23 @@ public final class CellSceneBuilder {
                 log.append("crea fail ").append(ref.refId).append(" ").append(e.getMessage()).append('\n');
                 Gdx.app.error("CellSceneBuilder", "CREA " + ref.refId, e);
             }
-            return;
+            return true;
         }
         EsmLevc list = cell.levc.get(key);
         if (list != null) {
-            placeLevc(ref, list);
-            return;
+            return placeLevc(ref, list);
         }
         EsmObject obj = cell.objects.get(key);
         if (obj == null) {
             skippedUnknown++;
             log.append("skip id=").append(ref.refId).append('\n');
-            return;
+            return true;
         }
         if ((EsmObject.isTakeable(obj) || EsmObject.isBook(obj)) && takenKeys.contains(ref.takeKey())) {
-            return;
+            return true;
         }
         if (obj.model.isEmpty()) {
             skippedEmpty++;
-            log.append("skip empty=").append(obj.rec).append(' ').append(ref.refId).append('\n');
             if (isEmittingLight(obj)) {
                 SceneNode inst = new SceneNode();
                 inst.name = ref.refId;
@@ -743,10 +835,13 @@ public final class CellSceneBuilder {
                 buildingRoot.addChild(inst);
                 pendingLights.add(new PendingLight(inst, obj, ref.refId));
             }
-            return;
+            return true;
+        }
+        String mesh = placeMesh(obj);
+        if (waitForMesh(mesh)) {
+            return false;
         }
         try {
-            String mesh = placeMesh(obj);
             SceneNode inst = instance(mesh);
             EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
             inst.name = ref.refId;
@@ -787,20 +882,30 @@ public final class CellSceneBuilder {
                 pendingLights.add(new PendingLight(inst, obj, ref.refId));
             }
         }
+        return true;
     }
 
-    private void placeLevc(CellRef ref, EsmLevc list) {
+    /** True when the worker has not parsed this file yet, so the caller should wait. */
+    private static boolean waitForMesh(String mesh) {
+        return mesh != null && !mesh.isEmpty() && !GpuCache.isParsed(mesh) && AssetPrep.pending();
+    }
+
+    private boolean placeLevc(CellRef ref, EsmLevc list) {
         String id = LevelledCreatures.pickOrRemember(ref, list, EsmLevc.PLAYER_LEVEL, levcRng, cell.levc,
             cell.creatures);
         if (id.isEmpty()) {
             skippedLevcNone++;
-            return;
+            return true;
         }
         EsmCreature crea = cell.creatures.get(id.toLowerCase(Locale.ROOT));
         if (crea == null) {
             skippedLevcNone++;
             log.append("levc miss ").append(ref.refId).append(" -> ").append(id).append('\n');
-            return;
+            return true;
+        }
+        String creaMesh = TexturePaths.normalizeMeshPath(crea.model);
+        if (waitForMesh(TexturePaths.correctActorModelPath(creaMesh, TestData::vfsExists))) {
+            return false;
         }
         try {
             SceneNode inst = mannequin.buildCreature(crea, ref, cell);
@@ -814,6 +919,7 @@ public final class CellSceneBuilder {
             log.append("levc fail ").append(ref.refId).append(" ").append(e.getMessage()).append('\n');
             Gdx.app.error("CellSceneBuilder", "LEVC " + ref.refId, e);
         }
+        return true;
     }
 
     private static boolean isEmittingLight(EsmObject obj) {
@@ -856,20 +962,6 @@ public final class CellSceneBuilder {
             }
             lighting.lights.add(light);
             items.bindLight(pending.node, light);
-            log.append("light ").append(pending.refId).append(" r=").append((int) radius)
-                .append(" rgb=").append(light.baseDiffuse[0]).append(',').append(light.baseDiffuse[1]).append(',')
-                .append(light.baseDiffuse[2]);
-            if (light.type != CellLight.TYPE_NORMAL) {
-                log.append(" type=").append(light.type);
-            }
-            if (attach != pending.node) {
-                log.append(" attach=").append(attach.name);
-            }
-            int ignored = pending.obj.lightFlags & EsmObject.LIGH_IGNORABLE;
-            if (ignored != 0) {
-                log.append(" ignoreFlags=0x").append(Integer.toHexString(ignored));
-            }
-            log.append('\n');
         }
     }
 
@@ -927,6 +1019,7 @@ public final class CellSceneBuilder {
     }
 
     public void dispose() {
+        bakeGen.incrementAndGet();
         cancelNavmesh();
         disposeStaged();
         pathgridDebug.dispose();

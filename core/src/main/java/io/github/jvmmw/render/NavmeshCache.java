@@ -51,6 +51,7 @@ public final class NavmeshCache {
     private static final ExecutorService PATCH = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "navmesh-patch");
         t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
         return t;
     });
 
@@ -203,6 +204,12 @@ public final class NavmeshCache {
                 com.badlogic.gdx.Gdx.app.error("JVM-MW", "navmesh-patch", e);
             } finally {
                 patching.remove(id);
+            }
+            try {
+                Thread.sleep(2);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
             }
         }
     }

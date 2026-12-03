@@ -22,12 +22,19 @@ import java.util.Map;
 public final class VfsManager {
     public sealed interface Source permits Loose, Bsa {
         Path open(Path testdataCache) throws IOException;
+
+        byte[] readBytes() throws IOException;
     }
 
     public record Loose(Path file) implements Source {
         @Override
         public Path open(Path testdataCache) {
             return file;
+        }
+
+        @Override
+        public byte[] readBytes() throws IOException {
+            return java.nio.file.Files.readAllBytes(file);
         }
     }
 
@@ -39,6 +46,11 @@ public final class VfsManager {
                 archive.extract(vfsPath, dest);
             }
             return dest;
+        }
+
+        @Override
+        public byte[] readBytes() throws IOException {
+            return archive.read(vfsPath);
         }
     }
 

@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -19,7 +20,7 @@ import java.util.Set;
 /**
  * Finds the Morrowind data folder, mounts BSA plus extra dirs, and names
  * the HUD cells (Census, Cave, Nix, Guild, Town, Zain, Manor, Club). Mesh and texture lookups go through
- * the VFS; files the GPU needs are extracted to loose paths first.
+ * the VFS. The viewer keeps those bytes in memory. Extracting a loose copy is only for tools that need a path.
  */
 public final class TestData {
     public static final String CHAIR = "meshes/f/furn_de_chair_01.nif";
@@ -89,6 +90,35 @@ public final class TestData {
             return vfs().exists(vfsPath);
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    private static final ConcurrentHashMap<String, byte[]> FILE_BYTES = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Object> FILE_LOCKS = new ConcurrentHashMap<>();
+
+    /**
+     * Bytes for a mesh or texture. The first read comes from the BSA or a loose file
+     * and is kept, so a later cell does not seek that file again.
+     */
+    public static byte[] readBytes(String vfsPath) throws IOException {
+        String key = VfsManager.normalize(vfsPath);
+        byte[] hit = FILE_BYTES.get(key);
+        if (hit != null) {
+            return hit;
+        }
+        Object lock = FILE_LOCKS.computeIfAbsent(key, k -> new Object());
+        synchronized (lock) {
+            hit = FILE_BYTES.get(key);
+            if (hit != null) {
+                return hit;
+            }
+            VfsManager.Source src = vfs().get(key);
+            if (src == null) {
+                throw new IOException("Not in VFS: " + vfsPath);
+            }
+            byte[] data = src.readBytes();
+            FILE_BYTES.put(key, data);
+            return data;
         }
     }
 

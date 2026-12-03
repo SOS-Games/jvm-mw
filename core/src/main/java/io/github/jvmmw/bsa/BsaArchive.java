@@ -79,16 +79,22 @@ public final class BsaArchive {
     }
 
     public void extract(String path, Path dest) throws IOException {
+        byte[] data = read(path);
+        Files.createDirectories(dest.getParent());
+        Files.write(dest, data);
+    }
+
+    /** File bytes straight from the archive. Each call uses its own channel, so workers may read in parallel. */
+    public byte[] read(String path) throws IOException {
         Entry e = entries.get(normalize(path));
         if (e == null) {
             throw new IOException("Not in BSA " + file.getFileName() + ": " + path);
         }
-        Files.createDirectories(dest.getParent());
         try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
             ByteBuffer buf = ByteBuffer.allocate(e.size);
             ch.position(e.offset);
             readFully(ch, buf);
-            Files.write(dest, buf.array());
+            return buf.array();
         }
     }
 

@@ -120,6 +120,7 @@ public final class NifFile {
                  "NiParticleRotation", "NiPlanarCollider", "NiSphericalCollider" ->
                 new ParticleModifierStub(rec);
             case "NiAlphaAccumulator", "NiClusterAccumulator" -> new AccumulatorStub();
+            case "NiTextureEffect" -> new NiTextureEffect();
             default -> throw new IllegalArgumentException("Unknown record type " + rec);
         };
     }
@@ -327,6 +328,10 @@ public final class NifFile {
         if (r instanceof AccumulatorStub) {
             return;
         }
+        if (r instanceof NiTextureEffect) {
+            readTextureEffect(nif, (NiAvObject) r);
+            return;
+        }
         throw new IllegalStateException("Unhandled " + r.recordName);
     }
 
@@ -492,6 +497,24 @@ public final class NifFile {
         nif.skip(4); // PS2
         nif.skip(2); // unknown <= 4.1.0.12
         return slot;
+    }
+
+    /** Morrowind environment-map effect. The bytes are consumed so the rest of the file stays aligned. */
+    private static void readTextureEffect(NifStream nif, NiAvObject fx) {
+        readAvObject(nif, fx);
+        int affected = nif.getI32();
+        nif.skip(affected * 4);
+        nif.skip(9 * 4); // projection rotation
+        nif.skip(3 * 4); // projection position
+        nif.getI32(); // filter
+        nif.getI32(); // clamp
+        nif.getI32(); // texture type
+        nif.getI32(); // coord gen
+        nif.getI32(); // source texture
+        nif.getI8(); // clip plane flag
+        nif.skip(16); // clip plane
+        nif.skip(4); // PS2
+        nif.skip(2); // unknown, version <= 4.1.0.12
     }
 
     private static void readPropertyStub(NifStream nif, PropertyStub stub) {
@@ -764,6 +787,9 @@ public final class NifFile {
                 .append(r.name).append('\n');
         }
         return sb.toString();
+    }
+
+    static final class NiTextureEffect extends NiAvObject {
     }
 
     static final class PropertyStub extends NifRecord {

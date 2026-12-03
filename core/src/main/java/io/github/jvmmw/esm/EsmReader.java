@@ -13,7 +13,9 @@ import java.nio.file.Path;
 
 /**
  * Byte stream over Morrowind.esm: record headers, leftover counts,
- * little-endian strings. EsmFile is the only caller.
+ * little-endian strings. EsmFile is the only caller. The file bytes are
+ * kept after the first open so a later cell parse does not read the
+ * plugin from disk again. Each open still has its own cursor.
  */
 public final class EsmReader {
     private final ByteBuffer buf;
@@ -29,8 +31,23 @@ public final class EsmReader {
         leftFile = data.length;
     }
 
+    private static final Object FILE_LOCK = new Object();
+    private static volatile byte[] fileBytes;
+    private static volatile String filePath = "";
+
     public static EsmReader open(Path path) throws Exception {
-        byte[] data = Files.readAllBytes(path);
+        byte[] data = fileBytes;
+        String key = path.toAbsolutePath().normalize().toString();
+        if (data == null || !key.equals(filePath)) {
+            synchronized (FILE_LOCK) {
+                data = fileBytes;
+                if (data == null || !key.equals(filePath)) {
+                    data = Files.readAllBytes(path);
+                    filePath = key;
+                    fileBytes = data;
+                }
+            }
+        }
         EsmReader esm = new EsmReader(data);
         if (!"TES3".equals(esm.getRecName())) {
             throw new IllegalArgumentException("Not a Morrowind ESM: " + path);

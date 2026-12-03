@@ -50,6 +50,7 @@ import io.github.jvmmw.esm.EsmReader;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.LevelledCreatures;
 import io.github.jvmmw.nif.NifFile;
+import io.github.jvmmw.render.AssetPrep;
 import io.github.jvmmw.render.BulletColliderDebug;
 import io.github.jvmmw.render.BulletWorld;
 import io.github.jvmmw.render.CellLighting;
@@ -151,6 +152,15 @@ public final class JvmMwApp extends ApplicationAdapter {
     private int walkPendingGx = Integer.MIN_VALUE;
     private int walkPendingGy;
     private final AtomicInteger walkGen = new AtomicInteger();
+    private final AtomicInteger cellParseGen = new AtomicInteger();
+    private volatile EsmFile.LoadedCell cellParsed;
+    private volatile int cellParsedGen;
+    private volatile String cellParseError;
+    private volatile int cellParseErrorGen;
+    /** Main-thread upload budget while the loading screen is up. */
+    private static final long LOAD_BUDGET_BOOT_NS = 40_000_000L;
+    /** Main-thread upload budget while the player is already in the world. */
+    private static final long LOAD_BUDGET_PLAY_NS = 3_000_000L;
     private volatile EsmFile.LoadedCell walkReady;
     private volatile int walkReadyGen;
     private volatile String walkParseError;
@@ -289,6 +299,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private void requestLoad(String key, boolean keepAuto) {
         cancelWalkLoad();
+        cancelCellParse();
         doorArrival = false;
         keepEye = false;
         pendingKey = key;
@@ -301,6 +312,56 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!keepAuto) {
             autoCycling = false;
         }
+        if (isCellKey(key)) {
+            PerfTrace.finishLoad();
+            PerfTrace.beginLoad(currentVfs);
+            startCellParse(key);
+        }
+    }
+
+    private void cancelCellParse() {
+        cellParseGen.incrementAndGet();
+        cellParsed = null;
+        cellParseError = null;
+    }
+
+    /** ESM read and record parse, then mesh/texture/land CPU prep. Not the GL thread. */
+    private void startCellParse(String key) {
+        int gen = cellParseGen.incrementAndGet();
+        cellParsed = null;
+        cellParseError = null;
+        Thread worker = new Thread(() -> {
+            try {
+                long parseStart = System.nanoTime();
+                EsmFile.LoadedCell cell = parseCellKey(key);
+                PerfTrace.add("load.parse", System.nanoTime() - parseStart);
+                AssetPrep.prefetch(cell);
+                if (gen == cellParseGen.get()) {
+                    cellParsed = cell;
+                    cellParsedGen = gen;
+                }
+            } catch (Exception e) {
+                if (gen == cellParseGen.get()) {
+                    cellParseError = e.getMessage() == null ? e.toString() : e.getMessage();
+                    cellParseErrorGen = gen;
+                    Gdx.app.error("JVM-MW", "cell parse " + key, e);
+                }
+            }
+        }, "cell-parse");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private EsmFile.LoadedCell parseCellKey(String key) throws Exception {
+        if (key.startsWith(CELL_PREFIX)) {
+            String wanted = key.substring(CELL_PREFIX.length());
+            String[] names = wanted.equalsIgnoreCase(TestData.CENSUS_CELL)
+                ? new String[] { TestData.CENSUS_CELL, TestData.PRISON_SHIP }
+                : new String[] { wanted };
+            return EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), names);
+        }
+        int[] xy = parseGrid(key.substring(EXT_PREFIX.length()));
+        return EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), xy[0], xy[1]);
     }
 
     private void pumpLoad() {
@@ -315,7 +376,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void pumpLoadBody() {
         if (cellStepping && cellBuilder != null) {
             try {
-                if (cellBuilder.step(12_000_000L)) {
+                if (cellBuilder.step(LOAD_BUDGET_BOOT_NS)) {
                     root = cellBuilder.end();
                     if (keepEye && loadedCell != null && !loadedCell.interior) {
                         keepWalkCamera();
@@ -325,6 +386,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     keepEye = false;
                     Gdx.app.log("JVM-MW", cellBuilder.log.toString());
                     cellStepping = false;
+                    profiler.resetWindow();
                     PerfTrace.finishLoad();
                 }
             } catch (Exception e) {
@@ -340,6 +402,32 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         if (isCellKey(pendingKey) && pendingVisibleFrames < 2) {
             pendingVisibleFrames++;
+            return;
+        }
+        if (isCellKey(pendingKey)) {
+            if (cellParseError != null && cellParseErrorGen == cellParseGen.get()) {
+                lastError = cellParseError;
+                cellParseError = null;
+                pendingKey = null;
+                cellStepping = false;
+                doorArrival = false;
+                keepEye = false;
+                PerfTrace.finishLoad();
+                return;
+            }
+            if (cellParsed == null || cellParsedGen != cellParseGen.get()) {
+                return;
+            }
+            EsmFile.LoadedCell cell = cellParsed;
+            cellParsed = null;
+            String key = pendingKey;
+            boolean keep = pendingKeepAuto;
+            pendingKey = null;
+            if (key.startsWith(CELL_PREFIX)) {
+                loadCell(cell, keep);
+            } else {
+                loadExterior(cell, keep);
+            }
             return;
         }
         String key = pendingKey;
@@ -383,13 +471,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void load(String key, boolean keepAuto) {
-        if (key.startsWith(CELL_PREFIX)) {
-            loadCell(key.substring(CELL_PREFIX.length()), keepAuto);
-        } else if (key.startsWith(EXT_PREFIX)) {
-            loadExterior(key.substring(EXT_PREFIX.length()), keepAuto);
-        } else {
-            loadMesh(key, keepAuto);
-        }
+        loadMesh(key, keepAuto);
     }
 
     private void disposeScene() {
@@ -438,30 +520,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
-    private void loadCell(String wanted, boolean keepAuto) {
-        PerfTrace.beginLoad(wanted);
+    private void loadCell(EsmFile.LoadedCell cell, boolean keepAuto) {
         if (!keepAuto) {
             autoCycling = false;
         }
         lastError = "";
         dumpedFrame = false;
         framesOnMesh = 0;
-        currentVfs = wanted;
         LevelledCreatures.forget();
         disposeScene();
         try {
-            if (loadedCell == null || !loadedCell.interior || !wanted.equalsIgnoreCase(loadedCell.name)) {
-                Gdx.app.log("JVM-MW", "Parsing " + TestData.esmPath());
-                String[] names = wanted.equalsIgnoreCase(TestData.CENSUS_CELL)
-                    ? new String[] { TestData.CENSUS_CELL, TestData.PRISON_SHIP }
-                    : new String[] { wanted };
-                PerfTrace.begin("load.parse");
-                try {
-                    loadedCell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), names);
-                } finally {
-                    PerfTrace.end();
-                }
-            }
+            loadedCell = cell;
             cellBuilder = new CellSceneBuilder();
             cellBuilder.takenKeys = takenKeys;
             cellBuilder.begin(loadedCell);
@@ -469,38 +538,24 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellStepping = true;
         } catch (Exception e) {
             lastError = e.getMessage() == null ? e.toString() : e.getMessage();
-            Gdx.app.error("JVM-MW", "Cell failed: " + wanted, e);
+            Gdx.app.error("JVM-MW", "Cell failed: " + cell.name, e);
             cellStepping = false;
             doorArrival = false;
             PerfTrace.finishLoad();
         }
     }
 
-    private void loadExterior(String grid, boolean keepAuto) {
-        PerfTrace.beginLoad(grid);
+    private void loadExterior(EsmFile.LoadedCell cell, boolean keepAuto) {
         if (!keepAuto) {
             autoCycling = false;
         }
         lastError = "";
         dumpedFrame = false;
         framesOnMesh = 0;
-        currentVfs = grid;
         LevelledCreatures.forget();
         try {
-            int[] xy = parseGrid(grid);
-            EsmFile.LoadedCell next = loadedCell;
-            if (loadedCell == null || loadedCell.interior
-                || loadedCell.gridX != xy[0] || loadedCell.gridY != xy[1]) {
-                Gdx.app.log("JVM-MW", "Parsing exterior " + TestData.esmPath());
-                PerfTrace.begin("load.parse");
-                try {
-                    next = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), xy[0], xy[1]);
-                } finally {
-                    PerfTrace.end();
-                }
-            }
             disposeScene();
-            loadedCell = next;
+            loadedCell = cell;
             lastWalkGx = loadedCell.gridX;
             lastWalkGy = loadedCell.gridY;
             cellBuilder = new CellSceneBuilder();
@@ -510,7 +565,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellStepping = true;
         } catch (Exception e) {
             lastError = e.getMessage() == null ? e.toString() : e.getMessage();
-            Gdx.app.error("JVM-MW", "Exterior failed: " + grid, e);
+            Gdx.app.error("JVM-MW", "Exterior failed: " + cell.gridX + "," + cell.gridY, e);
             cellStepping = false;
             doorArrival = false;
             keepEye = false;
@@ -603,6 +658,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 EsmFile.LoadedCell cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
                 long parseNs = System.nanoTime() - parseStart;
                 PerfTrace.add("walk.parse", parseNs);
+                AssetPrep.prefetch(cell);
                 if (gen == walkGen.get()) {
                     profiler.setWalkParseNs(parseNs);
                     walkReadyGen = gen;
@@ -683,7 +739,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         try {
             long stepStart = System.nanoTime();
-            boolean done = walkBuilder.step(12_000_000L);
+            boolean done = walkBuilder.step(LOAD_BUDGET_PLAY_NS);
             profiler.addWalkGpuNs(System.nanoTime() - stepStart);
             if (!done) {
                 return;
@@ -1124,6 +1180,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         aimName.setVisible(false);
         stage.addActor(aimShadow);
         stage.addActor(aimName);
+        // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
+        // before the frame timer starts, so the loading screen does not hitch.
+        AwtText.render("Loading …", 42);
+        setLoaderCaption("Loading …");
+        stage.draw();
     }
 
     private TextButton meshButton(String label, String vfs) {

@@ -420,7 +420,7 @@ public final class NifSceneBuilder {
         boolean twoSided = mesh.alphaTest || mesh.alphaBlend;
         mesh.cull = !twoSided && !stencilBoth;
 
-        bindTextures(mesh, tex, path.get(path.size() - 1).name);
+        bindTextures(mesh, tex);
 
         flattenLog.append(path.get(path.size() - 1).name)
             .append(" colorMode=").append(mesh.colorMode)
@@ -434,7 +434,7 @@ public final class NifSceneBuilder {
             .append('\n');
     }
 
-    private void bindTextures(MeshGpu mesh, NiTexturingProperty tex, String nodeName) {
+    private void bindTextures(MeshGpu mesh, NiTexturingProperty tex) {
         mesh.baseTex = whiteTex;
         mesh.darkTex = whiteTex;
         mesh.detailTex = whiteTex;
@@ -443,20 +443,13 @@ public final class NifSceneBuilder {
         if (tex == null) {
             return;
         }
-        if (tex.applyMode != 2) {
-            Gdx.app.log("NifSceneBuilder", "ApplyMode " + tex.applyMode + " on " + nodeName + " (still modulate)");
-        }
         for (int i = 0; i < tex.textures.size(); i++) {
             NiTexturingProperty.TextureSlot slot = tex.textures.get(i);
             if (!slot.enabled) {
                 continue;
             }
-            if (i == 3 || i == 5 || i == 6) {
-                Gdx.app.log("NifSceneBuilder", "Unused texture stage " + i + " on " + nodeName);
-                continue;
-            }
-            if (i != 0 && i != 1 && i != 2 && i != 4) {
-                Gdx.app.log("NifSceneBuilder", "Unhandled texture stage " + i + " on " + nodeName);
+            // Stages 3, 5, and 6 are unused. Anything else is not a base, dark, detail, or glow map.
+            if (i == 3 || i == 5 || i == 6 || (i != 0 && i != 1 && i != 2 && i != 4)) {
                 continue;
             }
             int id = resolveSource(slot);

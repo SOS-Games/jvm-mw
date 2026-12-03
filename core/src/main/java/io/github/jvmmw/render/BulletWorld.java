@@ -28,6 +28,7 @@ import com.badlogic.gdx.utils.BufferUtils;
 import java.nio.FloatBuffer;
 import java.nio.ShortBuffer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -36,8 +37,9 @@ import java.util.Set;
 
 /**
  * JNI Bullet collision world for the loaded cell. Land is one mesh per TES
- * tile; docks, trees, and kit are world-space triangles at load pose, same
- * as F7. WASD sweeps a capsule (not a rigid body) against World and
+ * tile. A static mesh is cooked once per shape and scale, then each copy
+ * only gets a transform. Doors and loose items stay unique because they
+ * move. WASD sweeps a capsule (not a rigid body) against World and
  * HeightMap. NPC feet snap with a down hit on the same world. Swung doors
  * and takeable items follow their SceneNode; trees stay baked at load pose.
  * Chair HUD has no world.
@@ -77,6 +79,7 @@ public final class BulletWorld {
     private static final List<btTriangleIndexVertexArray> objectMeshes = new ArrayList<>();
     private static final List<btIndexedMesh> landIndexed = new ArrayList<>();
     private static final Map<SceneNode, Live> byNode = new IdentityHashMap<>();
+    private static final Map<ShapeKey, SharedShape> sharedShapes = new HashMap<>();
     private static final Set<Long> readyCells = new HashSet<>();
     private static boolean interiorReady;
     private static final Vector3 hit = new Vector3();
@@ -324,8 +327,10 @@ public final class BulletWorld {
             }
             landBodies++;
         } else {
-            objectShapes.add(staged.shape);
-            objectMeshes.add(staged.mesh);
+            if (staged.ownsShape) {
+                objectShapes.add(staged.shape);
+                objectMeshes.add(staged.mesh);
+            }
             worldBodies++;
         }
         if (staged.node != null) {
@@ -384,8 +389,10 @@ public final class BulletWorld {
             return;
         }
         staged.obj.dispose();
-        staged.shape.dispose();
-        staged.mesh.dispose();
+        if (staged.ownsShape) {
+            staged.shape.dispose();
+            staged.mesh.dispose();
+        }
         if (staged.indexed != null) {
             staged.indexed.dispose();
         }
@@ -400,19 +407,26 @@ public final class BulletWorld {
         final SceneNode node;
         final boolean follow;
         final btIndexedMesh indexed;
+        /** False when the shape is shared by every copy of this mesh. Do not dispose it with the body. */
+        final boolean ownsShape;
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land) {
-            this(obj, shape, mesh, group, land, null, false, null);
+            this(obj, shape, mesh, group, land, null, false, null, true);
         }
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow) {
-            this(obj, shape, mesh, group, land, node, follow, null);
+            this(obj, shape, mesh, group, land, node, follow, null, true);
         }
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow, btIndexedMesh indexed) {
+            this(obj, shape, mesh, group, land, node, follow, indexed, true);
+        }
+
+        Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
+            boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, boolean ownsShape) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
@@ -421,6 +435,7 @@ public final class BulletWorld {
             this.node = node;
             this.follow = follow;
             this.indexed = indexed;
+            this.ownsShape = ownsShape;
         }
     }
 
@@ -872,24 +887,25 @@ public final class BulletWorld {
         if (tris.length < 9) {
             return null;
         }
+        if (!pnd.live) {
+            pnd.node.world.getTranslation(tmpT);
+            pnd.node.world.getRotation(tmpQ, true);
+            pnd.node.world.getScale(tmpS);
+            SharedShape shared = sharedShape(pnd.mesh, tmpS);
+            btCollisionObject obj = new btCollisionObject();
+            obj.setCollisionShape(shared.shape);
+            obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
+            tmpMat.set(tmpT, tmpQ, ones);
+            obj.setWorldTransform(tmpMat);
+            return new Staged(obj, shared.shape, shared.mesh, WORLD, false, pnd.node, false, null, false);
+        }
         btTriangleMesh mesh = new btTriangleMesh();
-        if (pnd.live) {
-            for (int i = 0; i + 8 < tris.length; i += 9) {
-                va.set(tris[i], tris[i + 1], tris[i + 2]);
-                vb.set(tris[i + 3], tris[i + 4], tris[i + 5]);
-                vc.set(tris[i + 6], tris[i + 7], tris[i + 8]);
-                mesh.addTriangle(va, vb, vc, false);
-                mesh.addTriangle(va, vc, vb, false);
-            }
-        } else {
-            tmpMat.set(pnd.node.world);
-            for (int i = 0; i + 8 < tris.length; i += 9) {
-                va.set(tris[i], tris[i + 1], tris[i + 2]).mul(tmpMat);
-                vb.set(tris[i + 3], tris[i + 4], tris[i + 5]).mul(tmpMat);
-                vc.set(tris[i + 6], tris[i + 7], tris[i + 8]).mul(tmpMat);
-                mesh.addTriangle(va, vb, vc, false);
-                mesh.addTriangle(va, vc, vb, false);
-            }
+        for (int i = 0; i + 8 < tris.length; i += 9) {
+            va.set(tris[i], tris[i + 1], tris[i + 2]);
+            vb.set(tris[i + 3], tris[i + 4], tris[i + 5]);
+            vc.set(tris[i + 6], tris[i + 7], tris[i + 8]);
+            mesh.addTriangle(va, vb, vc, false);
+            mesh.addTriangle(va, vc, vb, false);
         }
         if (mesh.getNumTriangles() == 0) {
             mesh.dispose();
@@ -899,13 +915,68 @@ public final class BulletWorld {
         btCollisionObject obj = new btCollisionObject();
         obj.setCollisionShape(shape);
         obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
-        if (pnd.live) {
-            followPose(pnd.node, obj, shape);
-        } else {
-            tmpMat.idt();
-            obj.setWorldTransform(tmpMat);
+        followPose(pnd.node, obj, shape);
+        return new Staged(obj, shape, mesh, WORLD, false, pnd.node, true);
+    }
+
+    /** One local-space shape per mesh and scale. Main thread only. Kept for the whole process. */
+    private static SharedShape sharedShape(CollisionMesh col, Vector3 scale) {
+        ShapeKey key = new ShapeKey(col, scale);
+        SharedShape hit = sharedShapes.get(key);
+        if (hit != null) {
+            return hit;
         }
-        return new Staged(obj, shape, mesh, WORLD, false, pnd.node, pnd.live);
+        float[] src = col.tris;
+        btTriangleMesh mesh = new btTriangleMesh();
+        for (int i = 0; i + 8 < src.length; i += 9) {
+            va.set(src[i], src[i + 1], src[i + 2]);
+            vb.set(src[i + 3], src[i + 4], src[i + 5]);
+            vc.set(src[i + 6], src[i + 7], src[i + 8]);
+            mesh.addTriangle(va, vb, vc, false);
+            mesh.addTriangle(va, vc, vb, false);
+        }
+        btBvhTriangleMeshShape shape = new btBvhTriangleMeshShape(mesh, true, true);
+        shape.setLocalScaling(new Vector3(scale));
+        SharedShape shared = new SharedShape(shape, mesh);
+        sharedShapes.put(key, shared);
+        return shared;
+    }
+
+    private static final class SharedShape {
+        final btBvhTriangleMeshShape shape;
+        final btTriangleMesh mesh;
+
+        SharedShape(btBvhTriangleMeshShape shape, btTriangleMesh mesh) {
+            this.shape = shape;
+            this.mesh = mesh;
+        }
+    }
+
+    private static final class ShapeKey {
+        final CollisionMesh mesh;
+        final int sx;
+        final int sy;
+        final int sz;
+
+        ShapeKey(CollisionMesh mesh, Vector3 scale) {
+            this.mesh = mesh;
+            this.sx = Math.round(scale.x * 1000f);
+            this.sy = Math.round(scale.y * 1000f);
+            this.sz = Math.round(scale.z * 1000f);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof ShapeKey key)) {
+                return false;
+            }
+            return mesh == key.mesh && sx == key.sx && sy == key.sy && sz == key.sz;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(mesh) * 31 + sx * 17 + sy * 13 + sz;
+        }
     }
 
     private static void followPose(SceneNode node, Live live) {

@@ -126,6 +126,8 @@ Bytes the GPU needs are extracted to gitignored `testdata/` (`TestData.openPath`
 
 `JvmMwApp.render` (`1217`) order: `FrameProfiler.beginFrame` (which calls `PerfTrace.beginFrame`), `pumpLoad`, `pumpWalkLoad`, `handleCamera`, `maybeRecenterGrid`, `camera.update`, clear, `CellSceneBuilder.update` when not loading, `ForwardRenderer.render`, one `glGetError`, `ForwardRenderer.resetForScene2d`, Scene2D, `endFrame`. On frame 20 after a load, `dumpFrame` writes `build/phase6-<name>.png` (cell) or `build/phase2-<name>.png` (single mesh) (`1314`). That is not F3.
 
+Cell loads do not parse the plugin on the GL thread. `requestLoad` starts `cell-parse`, which reads the ESM (the bytes are cached after the first open), builds a `LoadedCell`, and queues `AssetPrep`. Mesh parse, texture decode, and land vertex arrays run on four `asset-prep` threads. File bytes stay in memory after the first read, so a later cell does not seek the BSA again. `pumpLoad` waits until that cell is published, then `CellSceneBuilder.step` uploads with a 40 ms budget. A walk across a border still parses on `walk-grid`, then steps with a 3 ms budget. If a mesh is not parsed yet and a worker is still going, that ref is retried next frame instead of parsed on the main thread. GL upload and `BulletWorld` insert stay on the main thread. A static mesh's physics shape is built once and reused for every copy; doors and loose items stay unique. The HUD font and UI shader are drawn once from `buildUi`, before the first timed frame. The fps number is a 60-frame average. When the cell finishes, those samples are replaced with a 60 fps average so the counter does not keep the loading screen and does not start from zero. The navmesh gap rebake runs at low priority and gathers triangles into a plain float array, so that pass does not pause the frame.
+
 What the GL pass does (water maps, pass 0/1/2, sky, depth): [rendering.md](rendering.md). Do not re-derive it from `docs/phase21`–`phase35`; two of those already disagree with the code, and [rendering.md](rendering.md) records which.
 
 ## `JvmMwApp` map
@@ -178,18 +180,18 @@ What the GL pass does (water maps, pass 0/1/2, sky, depth): [rendering.md](rende
 
 Builds one `SceneNode` named `cell-root:<name>`. `begin` (`111`) sets that root to −90° X (`129`), copies ambient, configures fog (exteriors force density 0, `156`), and attaches `WaterMesh` only when the cell is exterior (`164`).
 
-`step` (`170`) phases in `gpu`:
+`step` (`170`) phases in `gpu`. The caller passes the frame budget (40 ms on the loading screen, 3 ms while walking). A phase returns early when the budget is spent or when CPU prep for that piece is still on a worker.
 
 | `gpu` | Work |
 | --- | --- |
-| 0 | Exterior land tiles via `LandMesh.attach`, one per budget slice. |
-| 1 | `place` each ref (`652`). |
-| 2 | `finishPrep` (`366`): world matrices, `CollisionTris.bake`, lights, `NavmeshCache.request`, collision tile order. Live loads also `BulletWorld.rebuild` here. Returns false so the next frame does collision. |
-| 3 | Spawn-cell collision. `deferBullet` cooks `BulletWorld.Staged` and does not adopt yet. Otherwise adopt now and set `bulletLive`. |
+| 0 | Exterior land tiles via `LandMesh.attach`. Vertex arrays come from `LandMesh.prepare` on the worker when they are ready. |
+| 1 | `place` each ref. A mesh that is not parsed yet waits. Parsed files and decoded textures are already in `GpuCache`. |
+| 2 | World matrices, then chunk boxes a few per frame. Collision triangles are copied and baked on `asset-bake`. Lights and the collision tile order run on the main thread. `NavmeshCache.request` runs once the bake finishes. Live loads also `BulletWorld.rebuild` here. |
+| 3 | Bullet shapes for every loaded tile, still inside the budget. The loading screen stays up until that finishes, so the first gameplay frames are not spent cooking the outer ring. `deferBullet` (a walk) stages the spawn tile and adopts it a few per frame at the swap; the ring still cooks afterward at 4 ms. |
 
 `place` (`652`): hidden markers skipped; ids in `actorIds` go to `NpcMannequin.build` / `buildCreature`; `LEVC` goes to `placeLevc` (player level `EsmLevc.PLAYER_LEVEL` = 1); other ids need an `EsmObject`. Takeables already in `takenKeys` are not placed. Doors register with `DoorSwing`, containers with `ContainerOpen`, takeables and books with `ItemTake`. Non-empty collision goes to `pendingCol`. `livePose` (`905`) is DOOR, CONT, and takeables, so Bullet follows those nodes; other meshes stay at the load pose.
 
-`update` (`280`): neighbor collision budget 4 ms (`pumpCollision`), F7 meshes, nav pump, NPC/creature tick, water follow, door and chest animation, then world poses only for chunks that moved, then `BulletWorld.syncFollowers`. Static meshes keep the pose from `finishPrep`. A door that hits the player updates those moving chunks again.
+`update` (`280`): any collision a walk left unfinished, at 4 ms (`pumpCollision`). A fresh load finishes that work before `step` returns. Then F7 meshes, nav pump, NPC/creature tick, water follow, door and chest animation, world poses only for chunks that moved, and `BulletWorld.syncFollowers`. Static meshes keep the pose from `finishPrep`. A door that hits the player updates those moving chunks again.
 
 `activateLooking` (`543`) picks the closest of actor, door, container, item. A closer actor only logs packages. `commandEscort` (`572`) is the R key.
 

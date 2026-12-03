@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * One outdoor cell’s ground: a 65×65 heightfield, then one mesh per land
@@ -46,6 +47,19 @@ public final class LandMesh {
 
     private final List<MeshGpu> gpus = new ArrayList<>();
     private final List<Integer> blendIds = new ArrayList<>();
+    private static final ConcurrentHashMap<Long, CpuMesh> CPU = new ConcurrentHashMap<>();
+
+    /** Heightfield arrays for one tile. Built on a worker; uploaded on the main thread. */
+    public static void prepare(LandRecord land) {
+        if (land == null) {
+            return;
+        }
+        CPU.computeIfAbsent(gridKey(land.gridX, land.gridY), k -> buildCpu(land));
+    }
+
+    public static boolean ready(LandRecord land) {
+        return land != null && CPU.containsKey(gridKey(land.gridX, land.gridY));
+    }
 
     public SceneNode attach(SceneNode cellRoot, LandRecord land, Map<Integer, String> palette,
         List<LandRecord> allLands) {
@@ -176,7 +190,17 @@ public final class LandMesh {
         return ((long) x << 32) ^ (y & 0xffffffffL);
     }
 
-    private MeshGpu upload(LandRecord land) {
+    private static final class CpuMesh {
+        final float[] interleaved;
+        final short[] indices;
+
+        CpuMesh(float[] interleaved, short[] indices) {
+            this.interleaved = interleaved;
+            this.indices = indices;
+        }
+    }
+
+    private static CpuMesh buildCpu(LandRecord land) {
         int n = LandRecord.SIZE;
         float step = LandRecord.CELL_SIZE / (float) (n - 1);
         float originX = land.gridX * (float) LandRecord.CELL_SIZE;
@@ -235,7 +259,12 @@ public final class LandMesh {
                 indices[w++] = (short) i01;
             }
         }
-        MeshGpu mesh = new MeshGpu(interleaved, indices);
+        return new CpuMesh(interleaved, indices);
+    }
+
+    private MeshGpu upload(LandRecord land) {
+        CpuMesh cpu = CPU.computeIfAbsent(gridKey(land.gridX, land.gridY), k -> buildCpu(land));
+        MeshGpu mesh = new MeshGpu(cpu.interleaved, cpu.indices);
         mesh.ambient[0] = 0.55f;
         mesh.ambient[1] = 0.58f;
         mesh.ambient[2] = 0.62f;

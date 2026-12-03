@@ -1465,6 +1465,42 @@ public final class NpcMannequin {
         return TexturePaths.correctActorModelPath(base, TestData::vfsExists);
     }
 
+    /** Skeleton and body meshes this NPC attaches. Used to prefetch only those files. */
+    public static void addMeshPaths(EsmNpc npc, EsmFile.LoadedCell cell, java.util.Collection<String> out) {
+        out.add(skeletonPath(npc, cell));
+        boolean female = npc.female();
+        EsmObject[] equipped = autoEquip(npc, cell);
+        for (int[] slot : SLOT_LIST) {
+            EsmObject item = equipped[slot[0]];
+            if (item == null) {
+                continue;
+            }
+            for (EsmPartRef ref : item.parts) {
+                String bodyId = female && !ref.female.isEmpty() ? ref.female : ref.male;
+                if (bodyId.isEmpty() && !ref.male.isEmpty()) {
+                    bodyId = ref.male;
+                }
+                String model = bodyModel(cell, bodyId);
+                if (!model.isEmpty()) {
+                    out.add(model);
+                }
+            }
+        }
+        String head = bodyModel(cell, npc.head);
+        String hair = bodyModel(cell, npc.hair);
+        if (!head.isEmpty()) {
+            out.add(head);
+        }
+        if (!hair.isEmpty()) {
+            out.add(hair);
+        }
+        for (EsmBodyPart skin : racialSkin(npc, cell)) {
+            if (skin != null && skin.model != null && !skin.model.isEmpty()) {
+                out.add(TexturePaths.normalizeMeshPath(skin.model));
+            }
+        }
+    }
+
     /**
      * Same crosshair pick as E. Puts an escort of the player in front, leading
      * 2048 units along the look. Returns the log line, or null when nobody is there.
@@ -1719,6 +1755,9 @@ public final class NpcMannequin {
 
     private void attachPart(int type, String mesh, SceneNode actor, Map<String, Matrix4> boneWorld,
         Map<String, SceneNode> boneNodes) throws Exception {
+        if (mesh == null || mesh.isEmpty() || !TestData.vfsExists(mesh)) {
+            return;
+        }
         String bone = PART_BONE[type];
         String filter = type == PRT_HAIR ? "hair" : bone;
         PartNif part = partNif(mesh);
@@ -1832,8 +1871,7 @@ public final class NpcMannequin {
         }
         KfFile kf = kfs.get(kfPath);
         if (kf == null) {
-            Path file = TestData.ensureNif(kfPath);
-            NifFile nif = NifFile.parse(Files.readAllBytes(file), kfPath);
+            NifFile nif = GpuCache.nifFile(kfPath);
             kf = KfFile.load(nif, kfPath);
             kfs.put(kfPath, kf);
         }

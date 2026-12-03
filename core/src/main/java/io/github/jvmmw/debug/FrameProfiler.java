@@ -122,6 +122,19 @@ public final class FrameProfiler {
         PerfTrace.sealFrame();
     }
 
+    /** Forget the loading-screen samples and show 60 fps until real frames replace them. */
+    public void resetWindow() {
+        float frame = 1000f / 60f;
+        for (int i = 0; i < WINDOW; i++) {
+            frameHist[i] = frame;
+        }
+        histCount = WINDOW;
+        histIndex = 0;
+        frameMs = frame;
+        frameMaxMs = frame;
+        fps = 60f;
+    }
+
     public void begin(int section) {
         sectionStart[section] = System.nanoTime();
     }

@@ -61,7 +61,7 @@ public final class NavmeshBaker {
         if (collision == null || cell == null) {
             return out;
         }
-        List<Float> gl = new ArrayList<>();
+        FloatBuf gl = new FloatBuf();
         float minX;
         float maxX;
         float minZ;
@@ -227,7 +227,7 @@ public final class NavmeshBaker {
         float maxX = (tx + 1) * tileTes + pad;
         float minY = ty * tileTes - pad;
         float maxY = (ty + 1) * tileTes + pad;
-        List<Float> recast = new ArrayList<>();
+        FloatBuf recast = new FloatBuf();
         if (cell != null) {
             if (cell.land != null && landOverlap(cell.land, minX, maxX, minY, maxY)) {
                 addLandTes(cell.land, recast, minX, maxX, minY, maxY);
@@ -239,7 +239,7 @@ public final class NavmeshBaker {
             }
             addSeamStitch(cell, recast, minX, maxX, minY, maxY);
         }
-        List<Float> gl = new ArrayList<>();
+        FloatBuf gl = new FloatBuf();
         if (collision != null) {
             collision.appendObjectTris(minX, maxX, -maxY, -minY, gl);
         }
@@ -248,15 +248,11 @@ public final class NavmeshBaker {
             recast.add(gl.get(i + 1) * SCALE);
             recast.add(-gl.get(i + 2) * SCALE);
         }
-        float[] out = new float[recast.size()];
-        for (int i = 0; i < recast.size(); i++) {
-            out[i] = recast.get(i);
-        }
-        return out;
+        return recast.toArray();
     }
 
     /** Fills the thin TES cell-edge crack Recast otherwise erodes away. */
-    private static void addSeamStitch(EsmFile.LoadedCell cell, List<Float> recast, float minX, float maxX, float minY,
+    private static void addSeamStitch(EsmFile.LoadedCell cell, FloatBuf recast, float minX, float maxX, float minY,
         float maxY) {
         float cellTes = LandRecord.CELL_SIZE;
         float half = 128f;
@@ -287,7 +283,7 @@ public final class NavmeshBaker {
         }
     }
 
-    private static void addStitchQuad(EsmFile.LoadedCell cell, List<Float> recast, float x00, float y00, float x10,
+    private static void addStitchQuad(EsmFile.LoadedCell cell, FloatBuf recast, float x00, float y00, float x10,
         float y10, float x01, float y01, float x11, float y11) {
         addStitchVert(cell, recast, x00, y00);
         addStitchVert(cell, recast, x00, y01);
@@ -297,7 +293,7 @@ public final class NavmeshBaker {
         addStitchVert(cell, recast, x11, y11);
     }
 
-    private static void addStitchVert(EsmFile.LoadedCell cell, List<Float> recast, float tesX, float tesY) {
+    private static void addStitchVert(EsmFile.LoadedCell cell, FloatBuf recast, float tesX, float tesY) {
         recast.add(tesX * SCALE);
         recast.add(tesHeight(cell, tesX, tesY) * SCALE);
         recast.add(tesY * SCALE);
@@ -368,7 +364,7 @@ public final class NavmeshBaker {
         return ox <= maxX && x1 >= minX && oy <= maxY && y1 >= minY;
     }
 
-    private static void addLandTes(LandRecord land, List<Float> recast, float minX, float maxX, float minY,
+    private static void addLandTes(LandRecord land, FloatBuf recast, float minX, float maxX, float minY,
         float maxY) {
         int size = LandRecord.SIZE;
         float step = LandRecord.CELL_SIZE / (float) (size - 1);
@@ -394,7 +390,7 @@ public final class NavmeshBaker {
         }
     }
 
-    private static void addLandTesVert(List<Float> recast, LandRecord land, float ox, float oy, float step, int x,
+    private static void addLandTesVert(FloatBuf recast, LandRecord land, float ox, float oy, float step, int x,
         int y) {
         recast.add((ox + x * step) * SCALE);
         recast.add(land.height(x, y) * SCALE);
@@ -422,7 +418,7 @@ public final class NavmeshBaker {
         return cell.land;
     }
 
-    private static void addLand(LandRecord land, List<Float> gl) {
+    private static void addLand(LandRecord land, FloatBuf gl) {
         int size = LandRecord.SIZE;
         float step = LandRecord.CELL_SIZE / (float) (size - 1);
         float ox = land.gridX * (float) LandRecord.CELL_SIZE;
@@ -439,7 +435,7 @@ public final class NavmeshBaker {
         }
     }
 
-    private static void addLandVert(List<Float> gl, LandRecord land, float ox, float oy, float step, int x, int y) {
+    private static void addLandVert(FloatBuf gl, LandRecord land, float ox, float oy, float step, int x, int y) {
         gl.add(ox + x * step);
         gl.add(land.height(x, y));
         gl.add(-(oy + y * step));
