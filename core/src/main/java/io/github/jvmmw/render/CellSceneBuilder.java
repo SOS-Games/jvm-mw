@@ -13,6 +13,7 @@ import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.PerspectiveCamera;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 
@@ -43,7 +44,9 @@ import java.util.TreeMap;
  * follow that carpet when Detour has a path; pathgrid NPCs stay on F5.
  *
  * Refs with no mesh are skipped. Invisible markers (prison, divine, temple,
- * north) stay out.
+ * north) stay out. Static world poses are computed once when the cell
+ * finishes loading. Each frame only actors in view, the water plane, and
+ * a door or chest that is moving get a new world pose.
  */
 public final class CellSceneBuilder {
     public final StringBuilder log = new StringBuilder();
@@ -277,7 +280,7 @@ public final class CellSceneBuilder {
         mannequin.copyWanderFrom(live.mannequin, cell);
     }
 
-    public void update(float dt, Vector3 eye, float hoursPassed) {
+    public void update(float dt, Vector3 eye, float hoursPassed, PerspectiveCamera cam) {
         syncDebugOverlays();
         PerfTrace.begin("update.col");
         pumpCollision(4_000_000L);
@@ -290,7 +293,7 @@ public final class CellSceneBuilder {
         PerfTrace.end();
         PerfTrace.begin("update.npc");
         mannequin.setPlayer(eye.x, -eye.z, eye.y - BulletWorld.EYE_HEIGHT);
-        mannequin.update(dt, hoursPassed, cell);
+        mannequin.update(dt, hoursPassed, cell, cam);
         PerfTrace.end();
         navPath = NavmeshQuery.lastPath(navWorld);
         waterMesh.follow(eye);
@@ -299,15 +302,29 @@ public final class CellSceneBuilder {
         containers.process(dt);
         PerfTrace.end();
         if (buildingRoot != null) {
-            Matrix4 id = new Matrix4();
             PerfTrace.begin("update.xform");
-            buildingRoot.updateWorld(id);
+            refreshMoved();
             BulletWorld.syncFollowers();
             if (doors.blockOnPlayer(eye)) {
-                buildingRoot.updateWorld(id);
+                refreshMoved();
                 BulletWorld.syncFollowers();
             }
             PerfTrace.end();
+        }
+    }
+
+    /** World pose of chunks whose local pose changed. Static children stay as loaded. */
+    private void refreshMoved() {
+        for (int i = 0; i < buildingRoot.children.size(); i++) {
+            SceneNode child = buildingRoot.children.get(i);
+            if (!child.moved) {
+                continue;
+            }
+            child.updateWorld(buildingRoot.world);
+            if (!child.actor) {
+                child.rebuildChunkBounds();
+            }
+            child.moved = false;
         }
     }
 
@@ -366,6 +383,9 @@ public final class CellSceneBuilder {
     private void finishPrep() {
         Matrix4 id = new Matrix4();
         buildingRoot.updateWorld(id);
+        for (int i = 0; i < buildingRoot.children.size(); i++) {
+            buildingRoot.children.get(i).rebuildChunkBounds();
+        }
         PerfTrace.begin("prep.recast");
         recastTris.bake(pendingCol);
         PerfTrace.end();

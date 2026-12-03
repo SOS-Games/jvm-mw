@@ -66,6 +66,7 @@ public final class PathgridDebug {
             group.meshes.add(new MeshInstance(buildLines(grids, edges)));
         }
         cellRoot.addChild(group);
+        group.moved = true;
     }
 
     public boolean attached() {

@@ -1239,7 +1239,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             applyExteriorCycle(mood);
             mood.updateFlicker(Gdx.graphics.getDeltaTime());
             profiler.begin(FrameProfiler.UPDATE);
-            cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed);
+            cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
             profiler.end(FrameProfiler.UPDATE);
             if (mood.exterior && WaterMesh.eyeBelow(eye.y)) {
                 mood.underwaterFogColor(underFog);

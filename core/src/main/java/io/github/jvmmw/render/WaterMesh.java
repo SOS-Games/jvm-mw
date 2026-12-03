@@ -51,6 +51,7 @@ public final class WaterMesh {
             return;
         }
         node.local.setToTranslation(eye.x, -eye.z, 0f);
+        node.moved = true;
     }
 
     public void dispose() {

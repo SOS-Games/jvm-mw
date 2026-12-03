@@ -18,6 +18,8 @@ public final class Lwjgl3Launcher {
         config.setTitle("JVM-MW");
         config.useVsync(true);
         config.setWindowedMode(1280, 720);
+        // Window depth is 24-bit and unused by the scene. The world draws into a
+        // float depth target. The HUD leaves the depth test off.
         config.setBackBufferConfig(8, 8, 8, 8, 24, 0, 0);
         config.setOpenGLEmulation(Lwjgl3ApplicationConfiguration.GLEmulation.GL30, 3, 3);
         JvmMwApp app = new JvmMwApp();

@@ -61,6 +61,7 @@ public final class BulletColliderDebug {
         addChunks(landTris, RGB_LAND, ALPHA_LAND);
         addChunks(worldTris, RGB_WORLD, ALPHA_WORLD);
         cellRoot.addChild(group);
+        group.moved = true;
     }
 
     public boolean attached() {

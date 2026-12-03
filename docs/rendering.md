@@ -7,13 +7,13 @@ Agent reference for the forward renderer. Verified against `9485d74` (this doc d
 
 OpenMW name pairs live in [NAME_MAP.md](NAME_MAP.md). This file is the Java behavior. Holes that are not in the renderer (shadows, occlusion, distant land, GPU skinning, post) are listed in [big-topics.md](big-topics.md).
 
-Window: `Lwjgl3Launcher` requests GL 3.3, 1280×720, RGBA8, depth 24, no stencil, no MSAA, vsync (`lwjgl3/src/main/java/io/github/jvmmw/lwjgl3/Lwjgl3Launcher.java:19`). libGDX is 1.14.0 (`gradle.properties`). Never `ModelBatch`.
+Window: `Lwjgl3Launcher` requests GL 3.3, 1280×720, RGBA8, depth 24, no stencil, no MSAA, vsync (`lwjgl3/src/main/java/io/github/jvmmw/lwjgl3/Lwjgl3Launcher.java:19`). The scene depth is a float target, not that window buffer. libGDX is 1.14.0 (`gradle.properties`). Never `ModelBatch`.
 
 ## Where it lives
 
 | Piece | Type | File |
 | --- | --- | --- |
-| Frame, 3 programs, 2 water FBOs | `ForwardRenderer` | `core/src/main/java/io/github/jvmmw/render/ForwardRenderer.java` |
+| Frame, 4 programs, scene FBO, 2 water FBOs | `ForwardRenderer` | `core/src/main/java/io/github/jvmmw/render/ForwardRenderer.java` |
 | Water plane mesh | `WaterMesh` | `render/WaterMesh.java` |
 | CPU timings, draw counters, GPU ms | `FrameProfiler` | `debug/FrameProfiler.java` |
 | Per-pass GPU timer queries | `GpuPassTimer` | `debug/GpuPassTimer.java` |
@@ -31,7 +31,7 @@ Window: `Lwjgl3Launcher` requests GL 3.3, 1280×720, RGBA8, depth 24, no stencil
 | Sky domes | `SkyAtmosphere`, `SkyClouds`, `SkySun`, `SkyStars` | `render/Sky*.java` |
 | App frame, HUD, F3 | `JvmMwApp` | `core/src/main/java/io/github/jvmmw/JvmMwApp.java` |
 
-Shader source is Java text blocks at the bottom of `ForwardRenderer`, not separate files: `VERT`/`FRAG` (`1234`, `1263`), `WATER_VERT`/`WATER_FRAG` (`1392`, `1412`), `SKY_VERT`/`SKY_FRAG` (`1542`, `1568`). All `#version 330`. One link each, in the constructor (`161`, `198`, `235`).
+Shader source is Java text blocks at the bottom of `ForwardRenderer`, not separate files. The world fragment shader is compiled twice (solid, and cutout with `ALPHA_TEST`). Water and sky are one link each. All `#version 330`.
 
 ## Coordinates
 
@@ -55,7 +55,7 @@ The water shader's TES Z is the eye's GL Y. It is not the feet. The only underwa
 
 1. `profiler.beginFrame()` zeros section totals and calls `PerfTrace.beginFrame()`.
 2. Walk-grid pump (`WALK_STEP`), camera, `camera.update()` (`1230`). Perspective 50°, near 1 (`167`). Exterior far `40000` (`817`, `860`). Interior far `max(8000, 7168+256)` = 8000 (`858`). A bare mesh preview uses `max(8000, moveScale * 20)` (`843`).
-3. Clear the default framebuffer to the cell fog color, or `(0.08, 0.09, 0.12)` if there is no mood (`1242`). Depth clears only if the depth mask is true. `resetForScene2d` leaves it false (`1128`); libGDX 1.14 `SpriteBatch.end` sets it true again, and `stage.draw()` runs before the next frame. Skipping the HUD batch without setting the mask true skips the depth clear.
+3. Clear the default framebuffer to the cell fog color, or `(0.08, 0.09, 0.12)` if there is no mood (`1242`). The 3D pass then clears its own target, color the same way and depth to 0. `resetForScene2d` leaves the depth mask false (`1128`); libGDX 1.14 `SpriteBatch.end` sets it true again, and `stage.draw()` runs before the next frame. Skipping the HUD batch without setting the mask true skips the window depth clear. The scene clear does not use that mask path: it clears depth with `glClearBuffer`.
 4. `ForwardRenderer.render(cam, root, mood)` if `root != null`.
 5. `glGetError` once (`1250`). That call can wait for the GPU. It is inside `FRAME` and outside every named section.
 6. `resetForScene2d` (`1124`), then HUD (`stage.act` / `stage.draw`).
@@ -101,23 +101,23 @@ terrainPass ? 1 : alphaBlend ? 2 : 0
 | sky | Own program, before pass 1 | Not a `drawNode` pass. `skyShader` meshes are skipped in `drawNode` (`554`). |
 | water | Own program, between pass 0 and pass 2 | `waterShader` only (`798`). |
 
-Scene-graph order inside a pass. There is no back-to-front sort. `noSorter` only changes whether a blended mesh writes depth.
+Scene-graph order inside the alpha pass. Land and solid meshes are sorted front to back so the early depth test can drop hidden pixels. Cutout meshes (alpha test, no blend) draw after the solid ones. `noSorter` only changes whether a blended mesh writes depth.
 
 One walk fills three lists (land, opaque, alpha). The main frame draws those lists. The reflection walk is separate and does not keep alpha. There is no refraction scene walk.
 
 ### State set per world mesh (`573`)
 
-- `u_mvp = cam.combined * node.world`, `u_model = node.world`. `u_view` and lighting and fog are once per pass, not per mesh.
+- `u_mvp = drawCombined * node.world`, `u_model = node.world`. `drawCombined` is the reversed-Z projection times the view. `cam.combined` stays the normal matrix so the frustum does not change. `u_view` and lighting and fog are once per pass, not per mesh.
 - Textures: unit 0 base, 1 dark, 2 detail, 3 glow, 4 blend map (only if `useBlendMap`). `bindUnit` binds a unit only when the texture changed, and sets wrap S/T only when that texture is not already in the requested mode. Filter is set at upload. There are no sampler objects.
-- Material uniforms and the eight nearest lights upload only when the value changed since the previous mesh in that pass. `u_mvp` and `u_model` upload when the node changes. Locations are cached at startup.
-- Eight nearest lights, recomputed per mesh (`1018`).
+- Material uniforms and the lights upload only when the value changed since the previous mesh in that pass. `u_mvp` and `u_model` upload when the node changes. Locations are cached at startup. Solid and cutout are two programs; switching programs sends the mesh uniforms again.
+- Up to eight lights whose doubled radius reaches the mesh AABB (`bindClosestLights`). A light that misses the box is not uploaded. The fragment shader still skips pixels outside `radius * 2`.
 - Cull on unless `mesh.cull` is false. Front face is `frontClockwise` (`MeshInstance`, default false → `GL_CCW`). Reflection flips it (`601`) because the mirror reverses winding.
-- Depth test on if `depthTest || depthWrite`, function `mesh.depthFunc` (default `GL_LEQUAL`, `MeshGpu.java:72`) or `GL_ALWAYS` if the test flag is off.
+- Depth test on if `depthTest || depthWrite`, function `mesh.depthFunc` (default `GL_GEQUAL`, `MeshGpu`) or `GL_ALWAYS` if the test flag is off.
 - Blend off and depth mask = `depthWrite` for opaque. For blend: enable, `blendSrc`/`blendDst`, depth mask = `depthWrite` if `terrainPass`, else `noSorter && depthWrite`.
-- `GL_POLYGON_OFFSET_FILL` factor 1, units 1, only when `terrainPass` (`621`).
+- `GL_POLYGON_OFFSET_FILL` factor −1, units −1, only when `terrainPass`. Negative, because reversed-Z treats a larger depth as closer.
 - `glDrawElements` of `mesh.primitive` (triangles), `GL_UNSIGNED_SHORT`, `indexCount`.
 
-`u_depthBias` is `4e-5` for land and `0` otherwise (`594`). It is added in the log-depth write, on top of the polygon offset.
+Land polygon offset is negative so the ground sits slightly farther than a mesh on top of it. Later land layers use the same offset, so `GL_EQUAL` still matches.
 
 Left body parts get `scale(-1, 1, 1)` and `frontClockwise = true` (`NpcMannequin.java:1641`). Other meshes stay CCW. Normals are `mat3(u_model) * a_normal` with no inverse-transpose (`1256`). A non-uniform scale skews them.
 
@@ -139,31 +139,35 @@ pixels = radius * viewportPx / (abs(viewZ) * 2 * tan(fov/2))
 
 Distance (`717`): squared distance from the camera to the AABB, 0 if the camera is inside. Drop when it exceeds `7168²` (`CellLighting.VIEW_DISTANCE`). Land is exempt. A mesh whose longest world axis is ≥ 128 (`LANDMARK_EXTENT`, `709`) is exempt (trees, shacks). The test uses the unmirrored box and the real camera position. The camera is not moved for the reflection pass.
 
-Frustum: `MeshGpu.expandWorldAabb` (`224`) transforms the 8 corners by `node.world` and tests `cam.frustum.boundsInFrustum` (libGDX: false only when all 8 corners are outside one plane). On the reflection pass the box is mirrored over `y = -1` first (`675`): `y' = 2*HEIGHT - y`. The frustum object stays the player frustum. `renderReflection` does not call `camera.update()` or `syncFrustum` until after the matrices are restored (`490`). Rebuilding the frustum from the reflected `combined` inverts the planes and culls everything but sky; that comment is the constraint.
+Frustum: `MeshGpu.expandWorldAabb` transforms the 8 corners by `node.world` and tests `cam.frustum.boundsInFrustum` (libGDX: false only when all 8 corners are outside one plane). On the reflection pass the box is mirrored over `y = -1` first: `y' = 2*HEIGHT - y`. The frustum object stays the player frustum. `renderReflection` does not call `camera.update()` or `syncFrustum` until after the matrices are restored. Rebuilding the frustum from the reflected `combined` inverts the planes and culls everything but sky; that comment is the constraint.
+
+Before that per-mesh test, each direct child of the cell root is a chunk with one world box (32 units of slack). The walk does not open a chunk outside the frustum. On the main view it also skips a chunk that is small and past 7168, or smaller than 2 pixels, using the same rules as a mesh. Land chunks stay once they touch the frustum. The reflection walk mirrors the chunk box and tests that against the player frustum, and it skips a chunk whose top is below `y = HEIGHT`. Meshes inside a skipped chunk are not visited. `ms.terrain` and `ms.rttReflect` include this walk; the draws themselves are the lists it fills. `tan(fov/2)` is computed once per walk.
 
 Not culled: sky (`drawSkyNode` has no test), the water plane (`drawWaterNode` has no test).
 
 No GPU occlusion. The reflection walk skips a mesh whose world box is entirely below `y = HEIGHT`. The clip keeps that side from either eye position. A box that touches the plane still draws, and `gl_ClipDistance` drops the fragments under the plane. There is no epsilon.
 
-`drawsCulled` sums every skipped mesh this frame, main and reflection together. Each mesh is tested once per walk. Actors are not visited on the reflection walk.
+`drawsCulled` sums meshes the walk visited and rejected, main and reflection together. Meshes inside a skipped chunk are not counted. Actors are not visited on the reflection walk.
 
 ## Depth
 
-All three fragment shaders assign `gl_FragDepth`. World (`1356`), water (`1536`), sky (`1598`):
+The main view draws into a window-sized framebuffer: an RGBA8 color texture and a `GL_DEPTH_COMPONENT32F` depth renderbuffer. After alpha, that color is blitted to the window and the HUD draws with the depth test off. The window’s own depth stays 24-bit (`Lwjgl3Launcher`) and is not the scene depth. If the float target is incomplete, the frame draws to the window instead and the refraction depth stays 24-bit so the blit formats match.
+
+Depth is reversed. Near is 1, far is 0, the clear is 0, and the test is `GL_GEQUAL` (`GL_EQUAL` on later land layers). The camera’s projection is not modified, so the frustum stays the normal [−1, 1] box. Draws use a copy, `drawCombined`.
+
+`glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE)` is on for the 3D passes when the context is GL 4.5 or exposes `GL_ARB_clip_control`, and it is turned off again before the HUD. The reversed matrix is `M22 = near / (far - near)`, `M23 = far * near / (far - near)`. Without clip control, those two elements of the ordinary projection are negated, which still puts near at window depth 1 and far at 0. Both paths store the same window depth. The water shader converts a sample with:
 
 ```text
-log2(max(1e-6, 1 + abs(v_viewZ))) / log2(max(u_cameraFar, 1) + 1) + bias
+viewZ = (near * far) / (depth * (far - near) + near)
 ```
 
-clamped to `[0, 1]`. `v_viewZ` is view-space z (`1255`). libGDX looks down −Z, so the code uses `abs`. `u_cameraFar` is `cam.far` for that draw. At `abs(viewZ) == far` the value is 1, which is also the clear value. Smaller means closer. Tests are `GL_LEQUAL`.
+No fragment shader writes `gl_FragDepth`. That write disables the early depth test. The world shader is compiled twice. Solid meshes and land have no `discard`. Alpha-tested meshes use the other program, which discards, and they are drawn after the solid meshes. Land and solid draws are sorted front to back (closest point on the box, then tree order so land layers stay put). Alpha blend order is unchanged.
 
-`bias` is `u_depthBias` in the world shader only. Water and sky pass 0. Land in the refraction map is stored with `+4e-5`. `logDepthToView` (`1473`) inverts the formula and does not subtract that bias.
+Sky depth writes stay off. The sky vertex shader pins clip z to the far plane (0 with clip control, −w otherwise), so the dome tests at window depth 0 and the clear color shows only where nothing else drew.
 
-A `#version 330` shader that writes `gl_FragDepth` and does not declare a conservative depth layout cannot use the early depth test. Nothing in this tree declares one. The water plane is 80000 on a side (`WaterMesh.EXTENT`) and is submitted every frame a water node exists, so that shader runs for fragments the depth test will later reject.
+Land polygon offset is factor −1, units −1, so the ground is slightly farther than a building on it. Later layers use the same offset and `GL_EQUAL`. There is no log-depth bias.
 
-A new shader that draws into these buffers and leaves `gl_FragDepth` to the fixed function writes the projection's native z. Those values are not comparable to the log values. The window depth and the refraction depth texture are both log depth, not a copy of the hardware 1/z buffer.
-
-There is no reversed-Z and no `glClipControl`. The default framebuffer is cleared to depth 1. Reflection depth is a `GL_DEPTH_COMPONENT24` renderbuffer, not sampled (`1153`). Refraction depth is a 24-bit depth texture, nearest filter, compare mode `GL_NONE` (`1164`, `787`) so the shader reads the stored number.
+Reflection depth is a 32-bit float renderbuffer, not sampled. Refraction depth is a 32-bit float texture when the scene target is float, nearest filter, compare mode `GL_NONE`, so the shader reads the stored reversed-Z value. The copy blit includes depth.
 
 ## Shaders
 
@@ -185,14 +189,14 @@ Attributes, all meshes (`MeshGpu.java:124`): location 0 `vec3` position, 1 `vec3
 | `u_colorMode` | 0 ignore vertex color, 1 emissive, 2 ambient+diffuse and alpha (`1334`) |
 | `u_alphaTest`, `u_alphaFunc`, `u_alphaRef` | Cutout. Func 0..7 is always, `<`, `==`, `<=`, `>`, `!=`, `>=`, never (`1310`). Default func 3, ref 0.5 (`MeshGpu.java:68`). |
 | `u_uvScale` | Land uses 16 (`LandMesh.TILE_COUNT`). Others 1. |
-| `u_adjustCoverage` | 1 when alpha-test and not blending (`593`). Scales alpha by mip level. |
-| `u_cameraFar`, `u_depthBias` | Far once per pass. Bias per mesh. |
+| `u_adjustCoverage` | 1 when alpha-test and not blending. Scales alpha by mip level. |
+| `u_alphaTest` | Set from Java. The solid program has no `discard`. The cutout program discards when the alpha test fails. |
 
-Fragment order (`1327`): sample base, apply color mode, multiply alpha by material alpha, blend-map alpha, dark map multiply, coverage adjust, alpha test `discard`, write `gl_FragDepth`, detail `* 2`, Lambert sun plus points, glow add, fog mix. Output `frag`.
+Fragment order: sample base, apply color mode, multiply alpha by material alpha, blend-map alpha, dark map multiply, coverage adjust, alpha test `discard` on the cutout program only, detail `* 2`, Lambert sun plus points, glow add, fog mix. Output `frag`. Depth is the reversed-Z value from the vertex shader.
 
 Blend map UV is `v_uv * (16/17) + 0.5/17`, red channel (`1344`). That matches the 17×17 `GL_R8` image.
 
-Point loop: skip if `dist > radius * 2`. Else `1/(c + l d + q d²) * (1 - quickstep(d/radius - 1))`. `quickstep` is two smoothstep-like squares (`1304`).
+Point loop: the CPU uploads only lights that reach the mesh, at most eight. In the shader, skip if `dist > radius * 2`. Else `1/(c + l d + q d²) * (1 - quickstep(d/radius - 1))`. `quickstep` is two smoothstep-like squares.
 
 Fog (`1384`): `clamp((abs(v_viewZ) - start) * scale, 0, 1)` mixed toward `u_fogColor`.
 
@@ -210,7 +214,7 @@ Samplers: 0 normal map, 1 reflection color, 2 refraction color, 3 refraction dep
 
 Normal: six samples of `textures/omw/water_nm.png` (`assets/textures/omw/water_nm.png`, loaded `218`, linear, repeat). World NIFs do not use a normal map. Texture slots 3, 5, and 6 are logged and dropped (`NifSceneBuilder.java:454`). `NiSpecularProperty` is ignored (`358`).
 
-Fresnel dielectric mixes refraction (0) toward reflection (1). IOR is `1.333` at or above `u_waterHeight` and `1/1.333` below it. Specular is a separate add from the sun direction, then optional fog. `gl_FragDepth` with no bias. Alpha is 1. The plane is drawn with cull off, blend off, depth `LEQUAL`, depth write on.
+Fresnel dielectric mixes refraction (0) toward reflection (1). IOR is `1.333` at or above `u_waterHeight` and `1/1.333` below it. Specular is a separate add from the sun direction, then optional fog. Depth is the reversed-Z projection, not a shader write. Alpha is 1. The plane is drawn with cull off, blend off, depth `GEQUAL`, depth write on.
 
 Refraction color is shifted by the normal, then suppressed in shallow water. Depth tint toward `WATER_COLOR` `(0.090195, 0.115685, 0.12745)` applies when the eye is at or above `u_waterHeight`. Below it the refraction sample is multiplied by 1.5 and clamped. The refraction FBO is cleared to the same `WATER_COLOR`.
 
@@ -218,7 +222,7 @@ Refraction color is shifted by the normal, then suppressed in shallow water. Dep
 
 `u_pass`: 0 atmosphere (vertex alpha, `u_emission` = `cycle.sky`), 1 stars (`SkyStars.PASS`, texture × `u_opacity` = `nightFade`), 4 sun (`SkySun.PASS`, texture × `sunAlpha`), else clouds (`SkyClouds.PASS` is 2: scroll V by `u_scroll`, multiply by `cloudEmission`, mix with `u_fogColor`). Draw order in `drawSky` (`960`): atmosphere, stars, sun, clouds.
 
-Depth test `LEQUAL`, depth mask false, blend src-alpha / one-minus-src-alpha, cull off (`954`). View translation is zeroed (`945`) so the domes follow the camera. Sun is omitted when `reflection` is true, or when `sunAlpha <= 0.01`. Stars when not `cycle.night` or `nightFade <= 0.01`. `drawSkyNode` does not call `profiler.addDraw`.
+Depth test `GEQUAL`, depth mask false, blend src-alpha / one-minus-src-alpha, cull off. Clip z is forced to the far plane so the dome sits at window depth 0. View translation is zeroed so the domes follow the camera. Sun is omitted when `reflection` is true, or when `sunAlpha <= 0.01`. Stars when not `cycle.night` or `nightFade <= 0.01`. `drawSkyNode` does not call `profiler.addDraw`.
 
 Sky roots are owned by `ForwardRenderer`, not the cell tree. Atmosphere, clouds, and stars are NIFs built with `build(true)` (their own −90°). Sun is a generated quad (`SkySun`).
 
@@ -234,7 +238,7 @@ Sky roots are owned by `ForwardRenderer`, not the cell tree. Atmosphere, clouds,
 
 `NiTriStrips` are expanded to a triangle index list in `NifFile` (`76`, `431`). `skipMeshes` / root collision nodes are not drawn (`SceneNode.java:15`, `drawNode` `551`).
 
-Land (`LandMesh.attach`, `50`): one 65×65 heightfield in local XZ (height in local Z, so GL Y after the cell root), one draw per distinct LTEX. UV 0..1 across the cell, `uvScale` 16. `terrainPass` set. If more than one texture, every layer is `alphaBlend` with a 17×17 mask. First layer `SRC_ALPHA, ZERO`, `GL_LEQUAL`. Later layers `SRC_ALPHA, ONE`, `GL_EQUAL` (`94`). All of them take polygon offset and the `4e-5` bias. One texture: no blend map, opaque pass 1.
+Land (`LandMesh.attach`): one 65×65 heightfield in local XZ (height in local Z, so GL Y after the cell root), one draw per distinct LTEX. UV 0..1 across the cell, `uvScale` 16. `terrainPass` set. If more than one texture, every layer is `alphaBlend` with a 17×17 mask. First layer `SRC_ALPHA, ZERO`, `GL_GEQUAL`. Later layers `SRC_ALPHA, ONE`, `GL_EQUAL`. All of them take the negative polygon offset. One texture: no blend map, opaque pass 1.
 
 Actors: `placed.actor = true` (`288`, `378`). Reflection returns on that node and does not walk children. Skins are CPU `Skinning.apply` then `MeshGpu.updateVertices` (`MeshInstance.reskin`, `31`), which also rebuilds the local AABB. That runs in `NpcMannequin` during `CellSceneBuilder.update`, inside the `UPDATE` section (`update.skin`, `1894`), before `render`. No GPU skinning.
 
@@ -248,7 +252,7 @@ Interiors: `configureFog(cell.fogColor, cell.fogDensity)` (`47`). `fogStart = 71
 
 `bindFog` (`415`): `fogOff` forces off (refraction passes `true`). Else if the eye is below `HEIGHT`, underwater fog is forced on. Start is `7168 * (1 - 2.5)` because `UNDERWATER_DAY_FOG` is 2.5 (`15`, `67`), so the start is negative and the eye is already partway into the ramp. Color is `UNDERWATER_COLOR` mixed 0.85 toward the cell fog color (`75`). Else the cell fog uniforms, or off.
 
-Point lights: positions are GL world translations (`finishLights`, `815`). Attenuation stored as constant `0`, linear `3/radius`, quadratic `0` (`828`). Up to 8 nearest, by distance to the mesh AABB center (`1018`). Negative lights flip the diffuse RGB (`822`). Flicker updates in `CellLighting.updateFlicker` before the draw, from `JvmMwApp`.
+Point lights: positions are GL world translations (`finishLights`). Attenuation stored as constant `0`, linear `3/radius`, quadratic `0`. A light is uploaded only when the distance from the light to the mesh AABB is within `radius * 2` (the shader’s cutoff). Among those, at most eight, the closest. Negative lights flip the diffuse RGB. Flicker updates in `CellLighting.updateFlicker` before the draw, from `JvmMwApp`.
 
 Sun direction for the world shader is GL (`ClearCycle.lightDirGl`). The water shader is handed `(sunDir.x, -sunDir.z, sunDir.y)`.
 
@@ -274,13 +278,13 @@ The water shader cannot sample the framebuffer it is drawing into. Refraction do
 
 The reflection cannot be copied from the main frame. `reflectMat` is column-major Y scale −1 and Y translation `2 * HEIGHT` (−2). `cam.view` and `cam.combined` are multiplied by it for the reflection pass only. The camera position does not move. The reflected view sees mirrored, often off-screen geometry. Sun is skipped so the disc is not in the mirror; the shader still adds a sun specular. A mesh whose world box is entirely on the clipped side of the plane is not submitted.
 
-The copy already contains whatever fog the world pass wrote. Above water, Town fog is off, and the water shader may still fog. Underwater, the water shader fogs too: the fresnel ring is the mirror, and that mirror is not in the copy. A distorted refraction sample whose depth is nearer than the water pixel is dropped, so the shore does not smear into the waves. Where land is closer than the plane, the water fragments fail `LEQUAL` and the main-pass pixel stays.
+The copy already contains whatever fog the world pass wrote. Above water, Town fog is off, and the water shader may still fog. Underwater, the water shader fogs too: the fresnel ring is the mirror, and that mirror is not in the copy. A distorted refraction sample whose depth is nearer than the water pixel is dropped, so the shore does not smear into the waves. Where land is closer than the plane, the water fragments fail `GEQUAL` and the main-pass pixel stays.
 
 ### Targets
 
-Reflection color is 512×512 RGBA8, linear, clamp (`WaterMesh.RTT_SIZE`). Reflection depth is a renderbuffer. Refraction color and depth match the window, RGBA8 and a 24-bit depth texture, and they are reallocated when the window size changes. The depth texture is nearest, compare mode none, so the shader reads the stored log depth. FBOs are checked complete. Contents stay until the next copy or reflection pass; a cell swap does not clear them.
+Reflection color is 512×512 RGBA8, linear, clamp (`WaterMesh.RTT_SIZE`). Reflection depth is a 32-bit float renderbuffer. Refraction color matches the window. Refraction depth is 32-bit float when the scene target is float, else 24-bit, and it is reallocated when the window size changes. The depth texture is nearest, compare mode none, so the shader reads the stored reversed-Z value. FBOs are checked complete. Contents stay until the next copy or reflection pass; a cell swap does not clear them.
 
-`u_cameraFar` on the main draw and on the water draw is the same `cam.far` in one frame. `logDepthToView` uses the water draw's far. Changing far between the two breaks the depth tint.
+`u_cameraNear` and `u_cameraFar` on the water draw are that frame’s camera planes. The scene depth was written with the same planes. Changing far between the scene and the water draw breaks the depth tint.
 
 ### Gate
 
@@ -326,8 +330,10 @@ The headless `debugCli` does not create a GL context. It cannot validate a shade
 
 ## Invariants
 
-- Three programs, two water FBOs, default framebuffer for the main view. No MRT, no MSAA resolve.
-- Pass order on the main view is sky, land, opaque, water, alpha. Alpha is last because it blends against what is already in the color buffer. Land blending happens in pass 1, before opaque, with its own blend func and `GL_EQUAL` on later layers.
+- Four programs (solid, cutout, water, sky), a float scene target, two water FBOs. The HUD is the only pass on the default framebuffer. No MRT, no MSAA resolve.
+- Pass order on the main view is sky, land, opaque, water, alpha. Solid meshes draw before alpha-tested ones. Land and solid are front to back. Alpha is last because it blends against what is already in the color buffer. Land blending happens in pass 1, before opaque, with its own blend func and `GL_EQUAL` on later layers.
+- `glClipControl` zero-to-one is on only for the 3D pass, and only when the driver has it. It is off again before the HUD.
+- Do not write `gl_FragDepth` into the scene or the refraction depth. That disables the early depth test and will not match reversed-Z.
 - `GL_CLIP_DISTANCE0` is enabled only around the RTT world draws (`475`, `508`) and forced off before the HUD (`1125`). Sky in the reflection pass is drawn with clip disabled (`470`).
 - Do not rebuild the reflection frustum from the reflected matrix (`468`).
 - Do not frustum-cull sky or the water plane.
@@ -338,7 +344,7 @@ The headless `debugCli` does not create a GL context. It cannot validate a shade
 
 ## Divergence
 
-Useful if a change is about to chase the C++ viewer. This renderer is one forward pass with CPU skinning, a fixed 512 refraction and reflection, Clear-day hour only, no shadows, no occlusion, no distant land, no interior water plane (water is attached only when `!cell.interior`). Reflection always skips actor roots; that is not a setting. Exterior mesh fog is off. The log depth write is in every fragment shader.
+Useful if a change is about to chase the C++ viewer. This renderer is one forward pass with CPU skinning, a fixed 512 reflection, Clear-day hour only, no shadows, no occlusion, no distant land, no interior water plane (water is attached only when `!cell.interior`). Reflection always skips actor roots; that is not a setting. Exterior mesh fog is off. Depth is reversed-Z in a float target. Shaders do not write `gl_FragDepth`.
 
 ## Proposals
 
@@ -356,17 +362,17 @@ Not implemented, except (a), which has shipped. Do not start the rest inside an 
 
 (f) Replace the five Bullet rays with a GPU occlusion query of the water plane, and scale reflection quality from the visible coverage. A look that leaves the plane outside the frustum now ends the hold. The rays still do not measure how many pixels of water survived the depth test.
 
-(g) Reversed-Z with a float depth buffer (`glClipControl`) so the fragment shaders can stop writing `gl_FragDepth` and the early depth test can run. The window is a 24-bit fixed depth (`Lwjgl3Launcher.java:21`). The log formula is what makes far Morrowind distances usable in that buffer (`1355`). Removing the write without replacing the distribution will z-fight at the current far planes (8000 interior, 40000 exterior).
+(g) Shipped. Reversed-Z in a float depth target, with `glClipControl` when the driver has it. Fragment shaders do not write `gl_FragDepth`. The window depth buffer is still 24-bit and is not the scene depth.
 
 (h) Update the reflection map on a fraction of frames, as a quality option. Today, when `seeWater` is true, both maps are redrawn every frame. The gate turns them off after the hold when the plane leaves the frustum.
 
-(i) Long-term: screen-space planar reflections, with the sky or a low-detail planar pass where the mirror looks off screen. Nothing in the tree gathers screen-space reflection. Not worth doing first: oblique near-plane clipping. Clip is `gl_ClipDistance` in world space (`1258`). An oblique projection matrix would change the near plane the log-depth term does not use (`v_viewZ` is view z, not window z) and would have to be kept in sync with `reflectMat`.
+(i) Long-term: screen-space planar reflections, with the sky or a low-detail planar pass where the mirror looks off screen. Nothing in the tree gathers screen-space reflection. Not worth doing first: oblique near-plane clipping. Clip is `gl_ClipDistance` in world space. An oblique projection would change the reversed-Z near plane and would have to be kept in sync with `reflectMat`.
 
 ## How to change it
 
 1. Read the method you are editing and the pass table above. Phase docs record what a slice intended. `renderReflection`'s frustum comment overrides phase 31.
 2. A new full-screen pass belongs in `ForwardRenderer.render`, with the same state restore the pass you copied ends with (`GL_CLIP_DISTANCE0` off, front face CCW, viewport back to the window, `resetForScene2d` still safe for the HUD).
-3. If the pass draws into the window or the refraction depth texture, its fragment shader writes the same log formula with the same `u_cameraFar`, or it does not share those depth buffers.
+3. A pass that draws into the scene target or the refraction depth texture must use the reversed-Z projection and must not write `gl_FragDepth`. A different depth value will not line up with what is already in those buffers. Restore `glClipControl` to the default range before the HUD if you turned zero-to-one on.
 4. Calling `drawNode` again re-walks the tree, re-culls, and adds to `drawsCulled` / `draws` or `draws.rtt`. That is the current pattern. A shared visible list is proposal (d), not a silent refactor inside a feature.
 5. Do not enable `GL_CLIP_DISTANCE0` on the main view. The shader's zero-plane guard is not a license to leave the clip enable on; sky and the HUD do not set `gl_ClipDistance`.
 6. Do not sample the framebuffer you are drawing into. The water maps exist for that reason.
@@ -385,8 +391,8 @@ Not implemented, except (a), which has shipped. Do not start the rest inside an 
 | RTT | The 512 refraction or reflection framebuffer. |
 | `seeWater` | `collectWater` and `waterInView`. Gates the RTTs, not the water plane draw. |
 | `waterRtt` | True during both RTT passes. Switches the feature cull to 20px on 512. |
-| `reflectMat` | Y-up mirror through `y = -1`, applied to `view` and `combined`. |
-| Log depth | The `gl_FragDepth` formula above. Not the projection's native z. |
+| `reflectMat` | Y-up mirror through `y = -1`, applied to the view. Draws rebuild from that view. `cam.combined` stays the player matrix so the frustum does not flip. |
+| Reversed-Z | Window depth 1 at the near plane and 0 at the far plane. The early depth test can run because shaders do not write `gl_FragDepth`. |
 | `draws` | Submitted main-view draws, including the water plane, excluding sky and RTTs. |
 | `draws.rtt` | Submitted draws inside either RTT. Sky not included. Tris not included. |
 | `drawsCulled` | Skipped mesh submissions, all walks, this frame. |

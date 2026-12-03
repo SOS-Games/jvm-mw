@@ -44,6 +44,7 @@ public final class NavmeshDebug {
         }
         group.removeFromParent();
         cellRoot.addChild(group);
+        group.moved = true;
     }
 
     void detachFrom(SceneNode cellRoot) {
@@ -68,6 +69,7 @@ public final class NavmeshDebug {
             start += n;
         }
         tiled.put(key, made);
+        group.moved = true;
     }
 
     private void drop(long key) {

@@ -158,14 +158,14 @@ What the GL pass does (water maps, pass 0/1/2, sky, depth): [rendering.md](rende
 
 | Lines | What |
 | --- | --- |
-| `36–158` | Constants (`MAX_LIGHTS` 8, 2 px cull, 7168 view distance) and GL locations for three programs. Water hold flag, reflect matrix, FBO ids. `ClearCycle cycle` is public; the HUD slider writes it. |
-| Constructor | Compile world, water, sky. Load `textures/omw/water_nm.png` from `assets/` (the only shipped texture). Alloc a 512 reflection FBO and a window-sized refraction copy. Load four sky pieces; a failure nulls that piece and the frame continues. |
-| `render` | Evaluate the hour, optional reflection, sky, one walk, land, opaque, refraction blit, water plane, alpha. Profiler section ids match `FrameProfiler`. |
-| `397–446` | `bindLighting`, `bindFog`. Exterior density 0 leaves fog off. Underwater fog is a separate branch. |
+| `36–158` | Constants (`MAX_LIGHTS` 8, 2 px cull, 7168 view distance) and GL locations. Water hold flag, reflect matrix, FBO ids. `ClearCycle cycle` is public; the HUD slider writes it. |
+| Constructor | Compile two world programs (solid and cutout), water, and sky. Load `textures/omw/water_nm.png` from `assets/` (the only shipped texture). Alloc a 512 reflection FBO, a float scene-depth target, and a window-sized refraction copy. Load four sky pieces; a failure nulls that piece and the frame continues. |
+| `render` | Evaluate the hour, optional reflection, then sky, land, opaque, refraction blit, water, and alpha into the float target. Color is blitted to the window for the HUD. Profiler section ids match `FrameProfiler`. |
+| `397–446` | `bindLighting`, `bindFog`. Exterior density 0 leaves fog off. Underwater fog is a separate branch. Point lights are per mesh: at most eight whose radius reaches the box. |
 | `454–532` | `renderReflection`, `renderRefraction`. |
 | `534–747` | `drawNode` and cull helpers (`frustumCulled`, `featureCulled`, `beyondViewDistance`). |
 | `747–935` | Water draw, water AABB, `waterInView`, ray classify. |
-| `937–1078` | `drawSky`, `bindClosestLights` (8 nearest), texture unit bind. |
+| `937–1078` | `drawSky`, `bindClosestLights` (up to 8 in radius), texture unit bind. |
 | `1086–1136` | `dispose` deletes programs, FBOs, sky, then `GpuCache.dispose` (`1120`). `resetForScene2d` (`1124`) so the HUD batch is not left in the 3D GL state. |
 | `1140–1232` | FBO alloc, shader compile. |
 | `1234–1603` | Shader source, in the class, not files. `VERT` `1234`, `FRAG` `1263`, `WATER_VERT` `1392`, `WATER_FRAG` `1412`, `SKY_VERT` `1542`, `SKY_FRAG` `1568`. All `#version 330`. |
@@ -189,7 +189,7 @@ Builds one `SceneNode` named `cell-root:<name>`. `begin` (`111`) sets that root 
 
 `place` (`652`): hidden markers skipped; ids in `actorIds` go to `NpcMannequin.build` / `buildCreature`; `LEVC` goes to `placeLevc` (player level `EsmLevc.PLAYER_LEVEL` = 1); other ids need an `EsmObject`. Takeables already in `takenKeys` are not placed. Doors register with `DoorSwing`, containers with `ContainerOpen`, takeables and books with `ItemTake`. Non-empty collision goes to `pendingCol`. `livePose` (`905`) is DOOR, CONT, and takeables, so Bullet follows those nodes; other meshes stay at the load pose.
 
-`update` (`280`): neighbor collision budget 4 ms (`pumpCollision`), F7 meshes, nav pump, NPC/creature tick, water follow, door and chest animation, `updateWorld`, `BulletWorld.syncFollowers`. A door that hits the player updates the world twice (`306`).
+`update` (`280`): neighbor collision budget 4 ms (`pumpCollision`), F7 meshes, nav pump, NPC/creature tick, water follow, door and chest animation, then world poses only for chunks that moved, then `BulletWorld.syncFollowers`. Static meshes keep the pose from `finishPrep`. A door that hits the player updates those moving chunks again.
 
 `activateLooking` (`543`) picks the closest of actor, door, container, item. A closer actor only logs packages. `commandEscort` (`572`) is the R key.
 
@@ -216,7 +216,7 @@ Dressed skeleton, not `NPC_.MODL`. Creatures use `CREA.MODL` (x-prefix when that
 | `1493–1730` | `describe` / `describeCreature` (CLI text), auto-equip, racial skin. |
 | `1743–2017` | kf play, pose, CPU reskin, `cloneTree`. |
 
-Walk clips move `Bip01` / `root bone` in XY; the pose zeros that so the loop does not yank the actor. They still walk through shacks. Feet use Bullet.
+Walk clips move `Bip01` / `root bone` in XY; the pose zeros that so the loop does not yank the actor. They still walk through shacks. Feet use Bullet. People outside the camera are not skinned and their skeleton is not updated; their feet still step, and the frame they enter view places and skins them. Someone near the camera (under 2048) is skinned every frame. Farther people in view are skinned every other frame, and past 4096 every third. At most four new paths start each frame. A walk that already has a path still steps. Visible walkers get a floor ray every frame. Hidden walkers get one every third frame, and someone standing every twelfth.
 
 ### `EsmFile` (`esm/EsmFile.java`, 1176)
 
@@ -257,7 +257,7 @@ VFS build (`TestData.vfs`, `131`): `Morrowind.bsa` if present, then the data dir
 
 `MeshGpu` is the VAO. Stride is 12 floats (`STRIDE_FLOATS`, `84`): position, normal, uv, color. `dynamic` is for skinned copies. Shared chairs and trees are static.
 
-`SceneNode` (`render/SceneNode.java`): `local`, `world = parent * local`, mesh list. `actor` makes water reflection skip the node. `skipMeshes` is collision or marker data. `debugDraw` is pathgrid / nav overlay; water cameras skip it. `updateWorld` is called from the app, not from the renderer.
+`SceneNode` (`render/SceneNode.java`): `local`, `world = parent * local`, mesh list. `actor` makes water reflection skip the node. `skipMeshes` is collision or marker data. `debugDraw` is pathgrid / nav overlay; water cameras skip it. A direct child of the cell root is a `chunk` with one world box (`rebuildChunkBounds`, or `boundAround` for an actor). The renderer rejects that box before it opens the subtree. `moved` marks a chunk whose local pose changed. `updateWorld` runs on those chunks from `CellSceneBuilder`, not on the whole tree, and not from the renderer.
 
 `EsmTransforms.setLocal` (`render/EsmTransforms.java:27`): translate ESM position, then yaw / pitch / roll about `(0,0,-1)`, `(0,-1,0)`, `(-1,0,0)`, as `QX.mul(QY).mul(QZ)`, then scale. Do not swap in the OSG token order.
 

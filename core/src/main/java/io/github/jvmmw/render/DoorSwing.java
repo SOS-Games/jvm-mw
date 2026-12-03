@@ -154,6 +154,7 @@ public final class DoorSwing {
                 door.liveRot[2] = door.rotBefore;
                 door.reached = false;
                 EsmTransforms.setLocal(door.node.local, door.pos, door.liveRot, door.scale);
+                door.node.moved = true;
                 rewound = true;
             } else if (door.reached) {
                 door.state = State.Idle;
@@ -226,6 +227,7 @@ public final class DoorSwing {
         door.liveRot[2] = targetRot;
         door.turned = targetRot != door.rotBefore;
         EsmTransforms.setLocal(door.node.local, door.pos, door.liveRot, door.scale);
+        door.node.moved = true;
         door.reached = (targetRot == maxRot && door.state != State.Idle) || targetRot == minRot;
         return door.reached;
     }

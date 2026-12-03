@@ -69,7 +69,7 @@ public final class MeshGpu {
     public float alphaRef = 0.5f;
     public boolean depthTest = true;
     public boolean depthWrite = true;
-    public int depthFunc = GL20.GL_LEQUAL;
+    public int depthFunc = GL20.GL_GEQUAL;
     public boolean cull = true;
     public int primitive = GL20.GL_TRIANGLES;
     public boolean waterShader;

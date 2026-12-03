@@ -8,6 +8,7 @@ package io.github.jvmmw.nif;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -19,6 +20,14 @@ import java.util.Map;
  * the other order flattens people onto the ground.
  */
 public final class Skinning {
+    private static float[] acc = new float[256];
+    private static final Matrix4 skinT = new Matrix4();
+    private static final Matrix4 invBind = new Matrix4();
+    private static final Matrix4 boneMat = new Matrix4();
+    private static final Matrix4 out = new Matrix4();
+    private static final Matrix4 accM = new Matrix4();
+    private static final Vector3 vert = new Vector3();
+
     private Skinning() {
     }
 
@@ -45,14 +54,15 @@ public final class Skinning {
             return -3;
         }
         int n = verts.length / 3;
-        float[] acc = new float[n * 16];
+        int need = n * 16;
+        if (acc.length < need) {
+            acc = new float[need];
+        }
+        Arrays.fill(acc, 0, need, 0f);
         for (int i = 0; i < n; i++) {
             acc[i * 16 + Matrix4.M33] = 1f;
         }
-        Matrix4 skinT = new Matrix4();
         data.transform.toMatrix(skinT);
-        Matrix4 invBind = new Matrix4();
-        Matrix4 boneMat = new Matrix4();
         int found = 0;
         int missing = 0;
         for (int b = 0; b < skin.bones.size(); b++) {
@@ -61,7 +71,7 @@ public final class Skinning {
                 missing++;
                 continue;
             }
-            Matrix4 world = boneWorld.get(av.name.toLowerCase(Locale.ROOT));
+            Matrix4 world = boneWorld.get(av.nameKey());
             if (world == null) {
                 missing++;
                 continue;
@@ -82,23 +92,20 @@ public final class Skinning {
                 }
             }
         }
-        Matrix4 out = new Matrix4();
-        Matrix4 accM = new Matrix4();
-        Vector3 v = new Vector3();
         for (int i = 0; i < n; i++) {
             int o = i * 16;
             System.arraycopy(acc, o, accM.val, 0, 16);
             out.set(skinT).mul(accM);
             int i3 = i * 3;
-            v.set(verts[i3], verts[i3 + 1], verts[i3 + 2]).mul(out);
-            verts[i3] = v.x;
-            verts[i3 + 1] = v.y;
-            verts[i3 + 2] = v.z;
+            vert.set(verts[i3], verts[i3 + 1], verts[i3 + 2]).mul(out);
+            verts[i3] = vert.x;
+            verts[i3 + 1] = vert.y;
+            verts[i3 + 2] = vert.z;
             if (norms != null && norms.length == n * 3) {
-                v.set(norms[i3], norms[i3 + 1], norms[i3 + 2]);
-                float nx = v.x * out.val[Matrix4.M00] + v.y * out.val[Matrix4.M01] + v.z * out.val[Matrix4.M02];
-                float ny = v.x * out.val[Matrix4.M10] + v.y * out.val[Matrix4.M11] + v.z * out.val[Matrix4.M12];
-                float nz = v.x * out.val[Matrix4.M20] + v.y * out.val[Matrix4.M21] + v.z * out.val[Matrix4.M22];
+                vert.set(norms[i3], norms[i3 + 1], norms[i3 + 2]);
+                float nx = vert.x * out.val[Matrix4.M00] + vert.y * out.val[Matrix4.M01] + vert.z * out.val[Matrix4.M02];
+                float ny = vert.x * out.val[Matrix4.M10] + vert.y * out.val[Matrix4.M11] + vert.z * out.val[Matrix4.M12];
+                float nz = vert.x * out.val[Matrix4.M20] + vert.y * out.val[Matrix4.M21] + vert.z * out.val[Matrix4.M22];
                 norms[i3] = nx;
                 norms[i3 + 1] = ny;
                 norms[i3 + 2] = nz;
@@ -145,7 +152,7 @@ public final class Skinning {
         av.transform.toMatrix(local);
         Matrix4 world = new Matrix4(parent).mul(local);
         if (!av.name.isEmpty()) {
-            worlds.putIfAbsent(av.name.toLowerCase(Locale.ROOT), world);
+            worlds.putIfAbsent(av.nameKey(), world);
         }
         if (av instanceof NiNode node) {
             for (int child : node.children) {

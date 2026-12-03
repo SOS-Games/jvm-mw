@@ -17,9 +17,11 @@ import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.GpuPassTimer;
 import io.github.jvmmw.debug.PerfTrace;
 
+import java.lang.reflect.Method;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -37,8 +39,19 @@ import java.util.List;
  * Each of those draws is timed on the GPU only while debug.gpuTimers is on.
  * The numbers land in the F4 overlay a few frames later.
  *
- * Meshes off-camera, smaller than 2 pixels, or small and farther than 7168
- * are skipped. Sky and the water plane always draw. Never ModelBatch.
+ * Each placed object keeps one world box. A box outside the camera is
+ * skipped with every mesh inside it. The reflection walk does the same
+ * with the box mirrored over the water, and it skips a box that sits
+ * entirely under the water. Meshes that remain are still dropped when
+ * they are off-camera, smaller than 2 pixels, or small and farther than
+ * 7168. Sky and the water plane always draw. Never ModelBatch.
+ *
+ * Depth is reversed: near is 1, far is 0, the test is greater-or-equal, and
+ * the clear is 0. The scene target is a float depth buffer when the driver
+ * allows it. Shaders do not write gl_FragDepth, so the GPU can drop hidden
+ * pixels before the fragment shader. Solid meshes use a program with no
+ * discard. Alpha-tested meshes use a second program. Clip control is put
+ * back before the HUD draws.
  */
 public final class ForwardRenderer {
     /** Morrowind/OpenMW cap: eight dynamic lights per drawable. */
@@ -49,8 +62,15 @@ public final class ForwardRenderer {
         = CellLighting.VIEW_DISTANCE * CellLighting.VIEW_DISTANCE;
     /** Longest AABB axis that still draws past 7168 (trees, shacks). */
     private static final float LANDMARK_EXTENT = 128f;
+    /** Extra world units on a chunk box so a mesh on the edge is not popped. */
+    private static final float CHUNK_PAD = 32f;
     private static final int GL_CLIP_DISTANCE0 = 0x3000;
     private static final int GL_TEXTURE_COMPARE_MODE = 0x884C;
+    /** glClearBuffer target. Not on the libGDX GL30 interface. */
+    private static final int GL_DEPTH = 0x1801;
+    private static final int GL_LOWER_LEFT = 0x8CA1;
+    private static final int GL_ZERO_TO_ONE = 0x935F;
+    private static final int GL_NEGATIVE_ONE_TO_ONE = 0x935E;
     /** Near-face edges, far-face edges, then the four edges from near to far. */
     private static final int[] FRUSTUM_EDGE = {
         0, 1, 1, 2, 2, 3, 3, 0,
@@ -58,44 +78,44 @@ public final class ForwardRenderer {
         0, 4, 1, 5, 2, 6, 3, 7
     };
 
-    /** World-mesh program: land, statics, NPCs. */
-    private final int program;
-    private final int uMvp;
-    private final int uModel;
-    private final int uView;
-    private final int uLightDir;
-    private final int uAmbientLight;
-    private final int uSunDiffuse;
-    private final int uFogEnabled;
-    private final int uFogStart;
-    private final int uFogScale;
-    private final int uFogColor;
-    private final int uPointCount;
-    private final int uPointPos;
-    private final int uPointDiffuse;
-    private final int uPointAtten;
-    private final int uBase;
-    private final int uDark;
-    private final int uDetail;
-    private final int uGlow;
-    private final int uUseDark;
-    private final int uUseDetail;
-    private final int uUseGlow;
-    private final int uAmbient;
-    private final int uDiffuse;
-    private final int uEmissive;
-    private final int uMatAlpha;
-    private final int uColorMode;
-    private final int uAlphaTest;
-    private final int uAlphaFunc;
-    private final int uAlphaRef;
-    private final int uBlendMap;
-    private final int uUseBlendMap;
-    private final int uUvScale;
-    private final int uAdjustCoverage;
-    private final int uCameraFar;
-    private final int uDepthBias;
-    private final int uClipPlane;
+    /** World-mesh programs: solid has no discard, cutout alpha-tests. */
+    private final WorldProg solid;
+    private final WorldProg cutout;
+    private WorldProg world;
+    private int uMvp;
+    private int uModel;
+    private int uView;
+    private int uLightDir;
+    private int uAmbientLight;
+    private int uSunDiffuse;
+    private int uFogEnabled;
+    private int uFogStart;
+    private int uFogScale;
+    private int uFogColor;
+    private int uPointCount;
+    private int uPointPos;
+    private int uPointDiffuse;
+    private int uPointAtten;
+    private int uBase;
+    private int uDark;
+    private int uDetail;
+    private int uGlow;
+    private int uUseDark;
+    private int uUseDetail;
+    private int uUseGlow;
+    private int uAmbient;
+    private int uDiffuse;
+    private int uEmissive;
+    private int uMatAlpha;
+    private int uColorMode;
+    private int uAlphaTest;
+    private int uAlphaFunc;
+    private int uAlphaRef;
+    private int uBlendMap;
+    private int uUseBlendMap;
+    private int uUvScale;
+    private int uAdjustCoverage;
+    private int uClipPlane;
     /** Harbor shader: waves, the 512 mirror, and a copy of the main frame. */
     private final int waterProgram;
     private final int uWaterMvp;
@@ -110,6 +130,7 @@ public final class ForwardRenderer {
     private final int uWaterSunDiffuse;
     private final int uWaterSunVis;
     private final int uWaterAmbient;
+    private final int uWaterNear;
     private final int uWaterFar;
     private final int uWaterScreen;
     private final int uWaterRefraction;
@@ -146,6 +167,23 @@ public final class ForwardRenderer {
     private final Matrix4 skyCombined = new Matrix4();
     private final Matrix4 origCombined = new Matrix4();
     private final Matrix4 origView = new Matrix4();
+    /** Reversed-Z projection. The camera keeps its normal matrix for the frustum. */
+    private final Matrix4 drawProj = new Matrix4();
+    private final Matrix4 drawCombined = new Matrix4();
+    private final Vector3 sortEye = new Vector3();
+    private final BoundingBox lightBox = new BoundingBox();
+    private final FloatBuffer depthClear = BufferUtils.newFloatBuffer(1);
+    private static Method clipControlFn;
+    /** True when glClipControl maps clip z straight to window depth. */
+    private static boolean clipZeroToOne;
+    private boolean floatDepth;
+    private boolean sceneBroken;
+    private boolean depthLogged;
+    private int sceneFbo;
+    private int sceneColor;
+    private int sceneDepth;
+    private int sceneW;
+    private int sceneH;
     /** Flip Y through the water: y' = 2h − y. Multiplied onto view; the camera itself does not move. */
     private final Matrix4 reflectMat = new Matrix4();
     private final Matrix4 frustumInv = new Matrix4();
@@ -198,46 +236,105 @@ public final class ForwardRenderer {
     private static final class Visible {
         SceneNode node;
         MeshInstance inst;
+        /** Closest-point distance squared from the eye. Smaller draws first. */
+        float sortKey;
+        /** Tree order, so equal distances keep land blend layers in place. */
+        int order;
     }
 
+    /** Solid and cutout share uniform names. Locations are copied in when bound. */
+    private final class WorldProg {
+        final int program;
+        final int uMvp;
+        final int uModel;
+        final int uView;
+        final int uLightDir;
+        final int uAmbientLight;
+        final int uSunDiffuse;
+        final int uFogEnabled;
+        final int uFogStart;
+        final int uFogScale;
+        final int uFogColor;
+        final int uPointCount;
+        final int uPointPos;
+        final int uPointDiffuse;
+        final int uPointAtten;
+        final int uBase;
+        final int uDark;
+        final int uDetail;
+        final int uGlow;
+        final int uUseDark;
+        final int uUseDetail;
+        final int uUseGlow;
+        final int uAmbient;
+        final int uDiffuse;
+        final int uEmissive;
+        final int uMatAlpha;
+        final int uColorMode;
+        final int uAlphaTest;
+        final int uAlphaFunc;
+        final int uAlphaRef;
+        final int uBlendMap;
+        final int uUseBlendMap;
+        final int uUvScale;
+        final int uAdjustCoverage;
+        final int uClipPlane;
+
+        WorldProg(boolean alphaTest) {
+            program = compile(VERT, worldFrag(alphaTest));
+            uMvp = Gdx.gl.glGetUniformLocation(program, "u_mvp");
+            uModel = Gdx.gl.glGetUniformLocation(program, "u_model");
+            uView = Gdx.gl.glGetUniformLocation(program, "u_view");
+            uLightDir = Gdx.gl.glGetUniformLocation(program, "u_lightDir");
+            uAmbientLight = Gdx.gl.glGetUniformLocation(program, "u_ambientLight");
+            uSunDiffuse = Gdx.gl.glGetUniformLocation(program, "u_sunDiffuse");
+            uFogEnabled = Gdx.gl.glGetUniformLocation(program, "u_fogEnabled");
+            uFogStart = Gdx.gl.glGetUniformLocation(program, "u_fogStart");
+            uFogScale = Gdx.gl.glGetUniformLocation(program, "u_fogScale");
+            uFogColor = Gdx.gl.glGetUniformLocation(program, "u_fogColor");
+            uPointCount = Gdx.gl.glGetUniformLocation(program, "u_pointCount");
+            uPointPos = Gdx.gl.glGetUniformLocation(program, "u_pointPos");
+            uPointDiffuse = Gdx.gl.glGetUniformLocation(program, "u_pointDiffuse");
+            uPointAtten = Gdx.gl.glGetUniformLocation(program, "u_pointAtten");
+            uBase = Gdx.gl.glGetUniformLocation(program, "u_base");
+            uDark = Gdx.gl.glGetUniformLocation(program, "u_dark");
+            uDetail = Gdx.gl.glGetUniformLocation(program, "u_detail");
+            uGlow = Gdx.gl.glGetUniformLocation(program, "u_glow");
+            uUseDark = Gdx.gl.glGetUniformLocation(program, "u_useDark");
+            uUseDetail = Gdx.gl.glGetUniformLocation(program, "u_useDetail");
+            uUseGlow = Gdx.gl.glGetUniformLocation(program, "u_useGlow");
+            uAmbient = Gdx.gl.glGetUniformLocation(program, "u_ambient");
+            uDiffuse = Gdx.gl.glGetUniformLocation(program, "u_diffuse");
+            uEmissive = Gdx.gl.glGetUniformLocation(program, "u_emissive");
+            uMatAlpha = Gdx.gl.glGetUniformLocation(program, "u_matAlpha");
+            uColorMode = Gdx.gl.glGetUniformLocation(program, "u_colorMode");
+            uAlphaTest = Gdx.gl.glGetUniformLocation(program, "u_alphaTest");
+            uAlphaFunc = Gdx.gl.glGetUniformLocation(program, "u_alphaFunc");
+            uAlphaRef = Gdx.gl.glGetUniformLocation(program, "u_alphaRef");
+            uBlendMap = Gdx.gl.glGetUniformLocation(program, "u_blendMap");
+            uUseBlendMap = Gdx.gl.glGetUniformLocation(program, "u_useBlendMap");
+            uUvScale = Gdx.gl.glGetUniformLocation(program, "u_uvScale");
+            uAdjustCoverage = Gdx.gl.glGetUniformLocation(program, "u_adjustCoverage");
+            uClipPlane = Gdx.gl.glGetUniformLocation(program, "u_clipPlane");
+        }
+    }
+
+    private final Comparator<Visible> frontToBack = (a, b) -> {
+        boolean ac = a.inst.mesh.alphaTest && !a.inst.mesh.terrainPass;
+        boolean bc = b.inst.mesh.alphaTest && !b.inst.mesh.terrainPass;
+        if (ac != bc) {
+            return ac ? 1 : -1;
+        }
+        int dist = Float.compare(a.sortKey, b.sortKey);
+        if (dist != 0) {
+            return dist;
+        }
+        return Integer.compare(a.order, b.order);
+    };
+
     public ForwardRenderer() {
-        program = compile(VERT, FRAG);
-        uMvp = Gdx.gl.glGetUniformLocation(program, "u_mvp");
-        uModel = Gdx.gl.glGetUniformLocation(program, "u_model");
-        uView = Gdx.gl.glGetUniformLocation(program, "u_view");
-        uLightDir = Gdx.gl.glGetUniformLocation(program, "u_lightDir");
-        uAmbientLight = Gdx.gl.glGetUniformLocation(program, "u_ambientLight");
-        uSunDiffuse = Gdx.gl.glGetUniformLocation(program, "u_sunDiffuse");
-        uFogEnabled = Gdx.gl.glGetUniformLocation(program, "u_fogEnabled");
-        uFogStart = Gdx.gl.glGetUniformLocation(program, "u_fogStart");
-        uFogScale = Gdx.gl.glGetUniformLocation(program, "u_fogScale");
-        uFogColor = Gdx.gl.glGetUniformLocation(program, "u_fogColor");
-        uPointCount = Gdx.gl.glGetUniformLocation(program, "u_pointCount");
-        uPointPos = Gdx.gl.glGetUniformLocation(program, "u_pointPos");
-        uPointDiffuse = Gdx.gl.glGetUniformLocation(program, "u_pointDiffuse");
-        uPointAtten = Gdx.gl.glGetUniformLocation(program, "u_pointAtten");
-        uBase = Gdx.gl.glGetUniformLocation(program, "u_base");
-        uDark = Gdx.gl.glGetUniformLocation(program, "u_dark");
-        uDetail = Gdx.gl.glGetUniformLocation(program, "u_detail");
-        uGlow = Gdx.gl.glGetUniformLocation(program, "u_glow");
-        uUseDark = Gdx.gl.glGetUniformLocation(program, "u_useDark");
-        uUseDetail = Gdx.gl.glGetUniformLocation(program, "u_useDetail");
-        uUseGlow = Gdx.gl.glGetUniformLocation(program, "u_useGlow");
-        uAmbient = Gdx.gl.glGetUniformLocation(program, "u_ambient");
-        uDiffuse = Gdx.gl.glGetUniformLocation(program, "u_diffuse");
-        uEmissive = Gdx.gl.glGetUniformLocation(program, "u_emissive");
-        uMatAlpha = Gdx.gl.glGetUniformLocation(program, "u_matAlpha");
-        uColorMode = Gdx.gl.glGetUniformLocation(program, "u_colorMode");
-        uAlphaTest = Gdx.gl.glGetUniformLocation(program, "u_alphaTest");
-        uAlphaFunc = Gdx.gl.glGetUniformLocation(program, "u_alphaFunc");
-        uAlphaRef = Gdx.gl.glGetUniformLocation(program, "u_alphaRef");
-        uBlendMap = Gdx.gl.glGetUniformLocation(program, "u_blendMap");
-        uUseBlendMap = Gdx.gl.glGetUniformLocation(program, "u_useBlendMap");
-        uUvScale = Gdx.gl.glGetUniformLocation(program, "u_uvScale");
-        uAdjustCoverage = Gdx.gl.glGetUniformLocation(program, "u_adjustCoverage");
-        uCameraFar = Gdx.gl.glGetUniformLocation(program, "u_cameraFar");
-        uDepthBias = Gdx.gl.glGetUniformLocation(program, "u_depthBias");
-        uClipPlane = Gdx.gl.glGetUniformLocation(program, "u_clipPlane");
+        solid = new WorldProg(false);
+        cutout = new WorldProg(true);
         waterProgram = compile(WATER_VERT, WATER_FRAG);
         uWaterMvp = Gdx.gl.glGetUniformLocation(waterProgram, "u_mvp");
         uWaterModel = Gdx.gl.glGetUniformLocation(waterProgram, "u_model");
@@ -251,6 +348,7 @@ public final class ForwardRenderer {
         uWaterSunDiffuse = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunDiffuse");
         uWaterSunVis = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunVis");
         uWaterAmbient = Gdx.gl.glGetUniformLocation(waterProgram, "u_ambientLight");
+        uWaterNear = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraNear");
         uWaterFar = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraFar");
         uWaterScreen = Gdx.gl.glGetUniformLocation(waterProgram, "u_screenRes");
         uWaterRefraction = Gdx.gl.glGetUniformLocation(waterProgram, "u_refractionMap");
@@ -282,7 +380,7 @@ public final class ForwardRenderer {
         uSkyMvp = Gdx.gl.glGetUniformLocation(skyProgram, "u_mvp");
         uSkyModel = Gdx.gl.glGetUniformLocation(skyProgram, "u_model");
         uSkyView = Gdx.gl.glGetUniformLocation(skyProgram, "u_view");
-        uSkyFar = Gdx.gl.glGetUniformLocation(skyProgram, "u_cameraFar");
+        uSkyFar = Gdx.gl.glGetUniformLocation(skyProgram, "u_farClip");
         uSkyEmission = Gdx.gl.glGetUniformLocation(skyProgram, "u_emission");
         uSkyPass = Gdx.gl.glGetUniformLocation(skyProgram, "u_pass");
         uSkyDiffuse = Gdx.gl.glGetUniformLocation(skyProgram, "u_diffuse");
@@ -329,6 +427,8 @@ public final class ForwardRenderer {
                 stars = null;
             }
         }
+        initClipControl();
+        setClearDepthZero();
     }
 
     public void render(PerspectiveCamera cam, SceneNode root) {
@@ -350,6 +450,7 @@ public final class ForwardRenderer {
         }
         gpuTimer.beginFrame(profiler);
         try {
+            clipTo(GL_ZERO_TO_ONE);
             boolean water = collectWater(root);
             // One cut: eye strictly under WaterMesh.HEIGHT. The shader uses that same height.
             surfaceEyeY = cam.position.y;
@@ -374,7 +475,8 @@ public final class ForwardRenderer {
                 waterRtt = false;
             }
             // Main view. Clip plane off; water cameras used it to hide the other side of the surface.
-            Gdx.gl.glViewport(0, 0, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
+            bindMainTarget();
+            refreshDrawCombined(cam);
             Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
             Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
             Gdx.gl.glDepthMask(true);
@@ -388,16 +490,7 @@ public final class ForwardRenderer {
                     endTimed(FrameProfiler.SKY);
                 }
             }
-            Gdx.gl.glUseProgram(program);
-            upload(uView, cam.view);
-            Gdx.gl.glUniform4f(uClipPlane, 0f, 0f, 0f, 1f);
-            bindLighting(lighting, false, underwater);
-            Gdx.gl.glUniform1i(uBase, 0);
-            Gdx.gl.glUniform1i(uDark, 1);
-            Gdx.gl.glUniform1i(uDetail, 2);
-            Gdx.gl.glUniform1i(uGlow, 3);
-            Gdx.gl.glUniform1i(uBlendMap, 4);
-            Gdx.gl.glUniform1f(uCameraFar, cam.far);
+            prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f);
             // One walk for land, solid meshes, and leaves. Pass 1 draws first.
             beginTimed(FrameProfiler.TERRAIN);
             try {
@@ -430,10 +523,7 @@ public final class ForwardRenderer {
                     endTimed(FrameProfiler.WATER);
                 }
             }
-            Gdx.gl.glUseProgram(program);
-            upload(uView, cam.view);
-            Gdx.gl.glUniform4f(uClipPlane, 0f, 0f, 0f, 1f);
-            bindLighting(lighting, false, underwater);
+            prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f);
             // Pass 2 last: alpha blend (leaves, glass). Depth is already filled.
             beginTimed(FrameProfiler.ALPHA);
             try {
@@ -445,7 +535,10 @@ public final class ForwardRenderer {
             Gdx.gl.glFrontFace(GL20.GL_CCW);
             Gdx.gl.glUseProgram(0);
             Gdx.gl30.glBindVertexArray(0);
+            presentScene();
         } finally {
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            clipTo(GL_NEGATIVE_ONE_TO_ONE);
             gpuTimer.finishFrame();
         }
     }
@@ -462,6 +555,79 @@ public final class ForwardRenderer {
         if (profiler != null) {
             profiler.end(section);
         }
+    }
+
+    /** View, fog, and samplers on both world programs. Mesh uniforms follow per draw. */
+    private void prepareWorldPrograms(PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
+        boolean underwater, float cx, float cy, float cz, float cw) {
+        prepareOne(solid, cam, lighting, fogOff, underwater, cx, cy, cz, cw);
+        prepareOne(cutout, cam, lighting, fogOff, underwater, cx, cy, cz, cw);
+    }
+
+    private void prepareOne(WorldProg prog, PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
+        boolean underwater, float cx, float cy, float cz, float cw) {
+        bindLocations(prog);
+        Gdx.gl.glUseProgram(prog.program);
+        meshUniformValid = false;
+        lastModelNode = null;
+        lastLightCount = -1;
+        upload(uView, cam.view);
+        Gdx.gl.glUniform4f(uClipPlane, cx, cy, cz, cw);
+        bindLighting(lighting, fogOff, underwater);
+        Gdx.gl.glUniform1i(uBase, 0);
+        Gdx.gl.glUniform1i(uDark, 1);
+        Gdx.gl.glUniform1i(uDetail, 2);
+        Gdx.gl.glUniform1i(uGlow, 3);
+        Gdx.gl.glUniform1i(uBlendMap, 4);
+    }
+
+    private void useWorld(WorldProg prog) {
+        if (world == prog) {
+            return;
+        }
+        bindLocations(prog);
+        Gdx.gl.glUseProgram(prog.program);
+        meshUniformValid = false;
+        lastModelNode = null;
+        lastLightCount = -1;
+    }
+
+    private void bindLocations(WorldProg prog) {
+        world = prog;
+        uMvp = prog.uMvp;
+        uModel = prog.uModel;
+        uView = prog.uView;
+        uLightDir = prog.uLightDir;
+        uAmbientLight = prog.uAmbientLight;
+        uSunDiffuse = prog.uSunDiffuse;
+        uFogEnabled = prog.uFogEnabled;
+        uFogStart = prog.uFogStart;
+        uFogScale = prog.uFogScale;
+        uFogColor = prog.uFogColor;
+        uPointCount = prog.uPointCount;
+        uPointPos = prog.uPointPos;
+        uPointDiffuse = prog.uPointDiffuse;
+        uPointAtten = prog.uPointAtten;
+        uBase = prog.uBase;
+        uDark = prog.uDark;
+        uDetail = prog.uDetail;
+        uGlow = prog.uGlow;
+        uUseDark = prog.uUseDark;
+        uUseDetail = prog.uUseDetail;
+        uUseGlow = prog.uUseGlow;
+        uAmbient = prog.uAmbient;
+        uDiffuse = prog.uDiffuse;
+        uEmissive = prog.uEmissive;
+        uMatAlpha = prog.uMatAlpha;
+        uColorMode = prog.uColorMode;
+        uAlphaTest = prog.uAlphaTest;
+        uAlphaFunc = prog.uAlphaFunc;
+        uAlphaRef = prog.uAlphaRef;
+        uBlendMap = prog.uBlendMap;
+        uUseBlendMap = prog.uUseBlendMap;
+        uUvScale = prog.uUvScale;
+        uAdjustCoverage = prog.uAdjustCoverage;
+        uClipPlane = prog.uClipPlane;
     }
 
     /** Sun + ambient on the world program. Point lights are bound per mesh. */
@@ -537,13 +703,14 @@ public final class ForwardRenderer {
             Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
         }
         Gdx.gl.glDepthMask(true);
-        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
+        clearColorAndDepth();
         origCombined.set(cam.combined);
         origView.set(cam.view);
-        cam.combined.mul(reflectMat);
         cam.view.mul(reflectMat);
-        // Keep the player frustum. Rebuilding it from the reflected combined
+        // Keep the player frustum. Rebuilding it from a mirrored matrix
         // inverts the clip planes, so every mesh fails the cull and only sky remains.
+        // cam.combined stays the normal projection so the frustum rebuild below is safe.
+        refreshDrawCombined(cam);
         Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
         Gdx.gl.glEnable(GL20.GL_CULL_FACE);
@@ -551,22 +718,14 @@ public final class ForwardRenderer {
         // Same fog dome as the main view. A clear-day sky here is the bright ring.
         drawSky(cam, true, below ? lighting : null);
         Gdx.gl.glEnable(GL_CLIP_DISTANCE0);
-        Gdx.gl.glUseProgram(program);
-        upload(uView, cam.view);
         // Keep fragments with world.y >= water height (the side that should appear in the mirror).
-        Gdx.gl.glUniform4f(uClipPlane, 0f, 1f, 0f, -WaterMesh.HEIGHT);
-        bindLighting(lighting, false, below);
-        Gdx.gl.glUniform1i(uBase, 0);
-        Gdx.gl.glUniform1i(uDark, 1);
-        Gdx.gl.glUniform1i(uDetail, 2);
-        Gdx.gl.glUniform1i(uGlow, 3);
-        Gdx.gl.glUniform1i(uBlendMap, 4);
-        Gdx.gl.glUniform1f(uCameraFar, cam.far);
+        prepareWorldPrograms(cam, lighting, false, below, 0f, 1f, 0f, -WaterMesh.HEIGHT);
         collectVisible(cam, root, true);
         drawCollected(cam, 1, lighting, true);
         drawCollected(cam, 0, lighting, true);
         cam.combined.set(origCombined);
         cam.view.set(origView);
+        refreshDrawCombined(cam);
         syncFrustum(cam);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
         Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
@@ -583,12 +742,13 @@ public final class ForwardRenderer {
         if (w < 1 || h < 1 || !ensureRefractSize(w, h)) {
             return;
         }
-        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
-        Gdx.gl30.glReadBuffer(GL20.GL_BACK);
+        int read = floatDepth ? sceneFbo : 0;
+        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, read);
+        Gdx.gl30.glReadBuffer(read == 0 ? GL20.GL_BACK : GL30.GL_COLOR_ATTACHMENT0);
         Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, refractFbo);
         Gdx.gl30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
             GL30.GL_COLOR_BUFFER_BIT | GL30.GL_DEPTH_BUFFER_BIT, GL30.GL_NEAREST);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, floatDepth ? sceneFbo : 0);
     }
 
     /** Grow the refraction textures to the window. A failed FBO leaves the old size. */
@@ -599,8 +759,9 @@ public final class ForwardRenderer {
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractColor);
         Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, null);
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractDepth);
-        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL30.GL_DEPTH_COMPONENT24, w, h, 0, GL20.GL_DEPTH_COMPONENT,
-            GL20.GL_UNSIGNED_INT, null);
+        int internal = floatDepth ? GL30.GL_DEPTH_COMPONENT32F : GL30.GL_DEPTH_COMPONENT24;
+        int type = floatDepth ? GL20.GL_FLOAT : GL20.GL_UNSIGNED_INT;
+        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, internal, w, h, 0, GL20.GL_DEPTH_COMPONENT, type, null);
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
         dirtyTextureUnits();
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, refractFbo);
@@ -615,16 +776,28 @@ public final class ForwardRenderer {
         return true;
     }
 
+    /** Half-angle tangent for the feature-size test. Filled once per walk. */
+    private float tanHalfFov = 1f;
+
     /**
      * One tree walk. Land, solid meshes, and leaves land in three lists.
-     * The reflection walk skips people, leaves, and boxes entirely on the
-     * clipped side of the water plane.
+     * A chunk box outside the frustum is not opened. The reflection walk
+     * skips people, leaves, chunks entirely under the water, and chunks
+     * whose mirrored box misses the player frustum.
      */
     private void collectVisible(PerspectiveCamera cam, SceneNode root, boolean reflection) {
         pooled = 0;
         landList.clear();
         opaqueList.clear();
         alphaList.clear();
+        sortEye.set(cam.position);
+        if (reflection) {
+            sortEye.y = 2f * WaterMesh.HEIGHT - sortEye.y;
+        }
+        tanHalfFov = (float) Math.tan(Math.toRadians(cam.fieldOfView) * 0.5);
+        if (tanHalfFov < 1e-4f) {
+            tanHalfFov = 1e-4f;
+        }
         collectNode(cam, root, reflection);
     }
 
@@ -642,6 +815,9 @@ public final class ForwardRenderer {
             return;
         }
         if ("bullet-debug".equals(node.name) && !BulletColliderDebug.visible) {
+            return;
+        }
+        if (chunkCulled(cam, node, reflection)) {
             return;
         }
         if (!node.skipMeshes) {
@@ -663,6 +839,7 @@ public final class ForwardRenderer {
                 Visible vis = takeVisible();
                 vis.node = node;
                 vis.inst = inst;
+                vis.sortKey = sortKeyFor(mesh);
                 if (meshPass == 1) {
                     landList.add(vis);
                 } else if (meshPass == 2) {
@@ -686,15 +863,20 @@ public final class ForwardRenderer {
             pool.add(vis);
         }
         pooled++;
+        vis.order = pooled;
         return vis;
     }
 
     /** Draw one bucket from the lists the walk just filled. */
     private void drawCollected(PerspectiveCamera cam, int pass, CellLighting lighting, boolean reflection) {
         Array<Visible> list = pass == 1 ? landList : pass == 2 ? alphaList : opaqueList;
+        if (pass != 2 && list.size > 1) {
+            list.sort(frontToBack);
+        }
         meshUniformValid = false;
         lastModelNode = null;
         lastLightCount = -1;
+        world = null;
         dirtyTextureUnits();
         for (int i = 0; i < list.size; i++) {
             Visible vis = list.get(i);
@@ -705,11 +887,12 @@ public final class ForwardRenderer {
     private void submitMesh(PerspectiveCamera cam, SceneNode node, MeshInstance inst, int pass,
         CellLighting lighting, boolean reflection) {
         MeshGpu mesh = inst.mesh;
+        useWorld(mesh.alphaTest ? cutout : solid);
         if (lighting != null) {
             bindClosestLights(node, mesh, lighting.lights);
         }
         if (node != lastModelNode) {
-            mvp.set(cam.combined).mul(node.world);
+            mvp.set(drawCombined).mul(node.world);
             upload(uMvp, mvp);
             upload(uModel, node.world);
             lastModelNode = node;
@@ -735,7 +918,6 @@ public final class ForwardRenderer {
         uniform1i(uAlphaFunc, mesh.alphaFunc, 6);
         uniform1f(uAlphaRef, mesh.alphaRef, 2);
         uniform1i(uAdjustCoverage, mesh.alphaTest && !mesh.alphaBlend ? 1 : 0, 7);
-        uniform1f(uDepthBias, mesh.terrainPass ? 4e-5f : 0f, 3);
         meshUniformValid = true;
         if (mesh.cull) {
             Gdx.gl.glEnable(GL20.GL_CULL_FACE);
@@ -763,7 +945,9 @@ public final class ForwardRenderer {
         }
         if (mesh.terrainPass) {
             Gdx.gl.glEnable(GL20.GL_POLYGON_OFFSET_FILL);
-            Gdx.gl.glPolygonOffset(1f, 1f);
+            // Reversed-Z: a negative offset pushes land toward 0 (farther) so
+            // buildings sitting on it win the greater-or-equal test.
+            Gdx.gl.glPolygonOffset(-1f, -1f);
         } else {
             Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
         }
@@ -804,6 +988,59 @@ public final class ForwardRenderer {
     private void syncFrustum(PerspectiveCamera cam) {
         frustumInv.set(cam.combined).inv();
         cam.frustum.update(frustumInv);
+    }
+
+    /**
+     * True means skip this chunk and every mesh under it. The box is the one
+     * stored at load (or the loose sphere on a moving actor). Reflection
+     * mirrors it over the water and also drops a chunk that is fully below
+     * the surface. Meshes inside a rejected chunk are not counted in drawsCulled.
+     */
+    private boolean chunkCulled(PerspectiveCamera cam, SceneNode node, boolean reflection) {
+        if (!node.chunk || !node.boundReady) {
+            return false;
+        }
+        if (reflection && node.bMaxY < WaterMesh.HEIGHT) {
+            return true;
+        }
+        float minX = node.bMinX - CHUNK_PAD;
+        float minY = node.bMinY - CHUNK_PAD;
+        float minZ = node.bMinZ - CHUNK_PAD;
+        float maxX = node.bMaxX + CHUNK_PAD;
+        float maxY = node.bMaxY + CHUNK_PAD;
+        float maxZ = node.bMaxZ + CHUNK_PAD;
+        if (reflection) {
+            float lo = 2f * WaterMesh.HEIGHT - maxY;
+            float hi = 2f * WaterMesh.HEIGHT - minY;
+            minY = lo;
+            maxY = hi;
+            aabbMin.set(minX, minY, minZ);
+            aabbMax.set(maxX, maxY, maxZ);
+            cullBox.set(aabbMin, aabbMax);
+            return !cam.frustum.boundsInFrustum(cullBox);
+        }
+        aabbMin.set(minX, minY, minZ);
+        aabbMax.set(maxX, maxY, maxZ);
+        cullBox.set(aabbMin, aabbMax);
+        if (!cam.frustum.boundsInFrustum(cullBox)) {
+            return true;
+        }
+        if (node.debugDraw || terrainChunk(node)) {
+            return false;
+        }
+        if (!landmarkMesh() && beyondViewDistance(cam)) {
+            return true;
+        }
+        return featureCulled(cam, Gdx.graphics.getHeight(), CAMERA_FEATURE_PIXELS);
+    }
+
+    private static boolean terrainChunk(SceneNode node) {
+        for (int i = 0; i < node.meshes.size(); i++) {
+            if (node.meshes.get(i).mesh.terrainPass) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -877,8 +1114,7 @@ public final class ForwardRenderer {
         if (dist <= radius) {
             return false;
         }
-        float pixels = radius * viewportPx
-            / (dist * 2f * (float) Math.tan(Math.toRadians(cam.fieldOfView) * 0.5f));
+        float pixels = radius * viewportPx / (dist * 2f * tanHalfFov);
         return pixels < pixelSize;
     }
 
@@ -943,6 +1179,7 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform1f(uWaterSunVis, lighting.exterior ? cycle.sunVis : 1f);
             Gdx.gl.glUniform3f(uWaterAmbient, lighting.ambient[0], lighting.ambient[1], lighting.ambient[2]);
         }
+        Gdx.gl.glUniform1f(uWaterNear, cam.near);
         Gdx.gl.glUniform1f(uWaterFar, cam.far);
         Gdx.gl.glUniform2f(uWaterScreen, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         bindFog(uWaterFogEnabled, uWaterFogStart, uWaterFogScale, uWaterFogColor, lighting, false, underwater);
@@ -966,7 +1203,7 @@ public final class ForwardRenderer {
         Gdx.gl.glDisable(GL20.GL_CULL_FACE);
         Gdx.gl.glDisable(GL20.GL_BLEND);
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
-        Gdx.gl.glDepthFunc(GL20.GL_LEQUAL);
+        Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
         Gdx.gl.glDepthMask(true);
         Gdx.gl.glFrontFace(GL20.GL_CCW);
         drawWaterNode(cam, root);
@@ -980,7 +1217,7 @@ public final class ForwardRenderer {
                 if (!mesh.waterShader) {
                     continue;
                 }
-                mvp.set(cam.combined).mul(node.world);
+                mvp.set(drawCombined).mul(node.world);
                 upload(uWaterMvp, mvp);
                 upload(uWaterModel, node.world);
                 Gdx.gl30.glBindVertexArray(mesh.vao);
@@ -1165,15 +1402,15 @@ public final class ForwardRenderer {
         skyView.val[12] = 0f;
         skyView.val[13] = 0f;
         skyView.val[14] = 0f;
-        skyCombined.set(cam.projection).mul(skyView);
+        skyCombined.set(drawProj).mul(skyView);
         Gdx.gl.glUseProgram(skyProgram);
         upload(uSkyView, skyView);
-        Gdx.gl.glUniform1f(uSkyFar, cam.far);
+        Gdx.gl.glUniform1f(uSkyFar, clipZeroToOne ? 0f : -1f);
         Gdx.gl.glUniform1i(uSkyDiffuse, 0);
         Gdx.gl.glEnable(GL20.GL_BLEND);
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
-        Gdx.gl.glDepthFunc(GL20.GL_LEQUAL);
+        Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
         Gdx.gl.glDepthMask(false);
         Gdx.gl.glDisable(GL20.GL_CULL_FACE);
         if (haveSky) {
@@ -1238,25 +1475,35 @@ public final class ForwardRenderer {
         }
     }
 
-    /** Eight nearest cell lights to this mesh. Morrowind does the same per-object cap. */
+    /** Up to eight lights whose radius reaches this mesh. The shader fades out to twice that radius. */
     private void bindClosestLights(SceneNode node, MeshGpu mesh, List<CellLight> lights) {
-        if (mesh.localMin[0] > mesh.localMax[0]) {
-            node.world.getTranslation(meshCenter);
+        boolean haveBox = mesh.localMin[0] <= mesh.localMax[0];
+        if (haveBox) {
+            lightBox.inf();
+            mesh.expandWorldAabb(node.world, lightBox);
         } else {
-            meshCenter.set(
-                (mesh.localMin[0] + mesh.localMax[0]) * 0.5f,
-                (mesh.localMin[1] + mesh.localMax[1]) * 0.5f,
-                (mesh.localMin[2] + mesh.localMax[2]) * 0.5f);
-            meshCenter.mul(node.world);
+            node.world.getTranslation(meshCenter);
         }
         Arrays.fill(pickD2, Float.POSITIVE_INFINITY);
         Arrays.fill(pickIdx, -1);
         for (int i = 0; i < lights.size(); i++) {
             CellLight light = lights.get(i);
-            float dx = light.pos[0] - meshCenter.x;
-            float dy = light.pos[1] - meshCenter.y;
-            float dz = light.pos[2] - meshCenter.z;
-            float d2 = dx * dx + dy * dy + dz * dz;
+            float reach = light.radius * 2f;
+            if (reach <= 0f) {
+                continue;
+            }
+            float d2;
+            if (haveBox) {
+                d2 = boxDistSq(light.pos[0], light.pos[1], light.pos[2], lightBox);
+            } else {
+                float dx = light.pos[0] - meshCenter.x;
+                float dy = light.pos[1] - meshCenter.y;
+                float dz = light.pos[2] - meshCenter.z;
+                d2 = dx * dx + dy * dy + dz * dz;
+            }
+            if (d2 > reach * reach) {
+                continue;
+            }
             int worst = 0;
             for (int s = 1; s < MAX_LIGHTS; s++) {
                 if (pickD2[s] > pickD2[worst]) {
@@ -1371,7 +1618,8 @@ public final class ForwardRenderer {
             clouds = null;
         }
         gpuTimer.dispose();
-        Gdx.gl.glDeleteProgram(program);
+        Gdx.gl.glDeleteProgram(solid.program);
+        Gdx.gl.glDeleteProgram(cutout.program);
         Gdx.gl.glDeleteProgram(waterProgram);
         Gdx.gl.glDeleteProgram(skyProgram);
         if (waterNm != null) {
@@ -1387,6 +1635,13 @@ public final class ForwardRenderer {
         Gdx.gl30.glDeleteFramebuffers(1, ids);
         ids.put(0, refractFbo);
         Gdx.gl30.glDeleteFramebuffers(1, ids);
+        if (sceneFbo != 0) {
+            Gdx.gl.glDeleteTexture(sceneColor);
+            ids.put(0, sceneDepth);
+            Gdx.gl30.glDeleteRenderbuffers(1, ids);
+            ids.put(0, sceneFbo);
+            Gdx.gl30.glDeleteFramebuffers(1, ids);
+        }
         // Interned DDS / static NIF templates live until the renderer dies.
         GpuCache.dispose();
     }
@@ -1403,8 +1658,207 @@ public final class ForwardRenderer {
         Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
         Gdx.gl.glBindBuffer(GL20.GL_ELEMENT_ARRAY_BUFFER, 0);
         if (Gdx.gl30 != null) {
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             Gdx.gl30.glBindVertexArray(0);
         }
+        clipTo(GL_NEGATIVE_ONE_TO_ONE);
+    }
+
+    /**
+     * Use clip control when the context has it. Otherwise the projection itself
+     * maps near to window 1 and far to window 0 inside the default clip volume.
+     */
+    private void initClipControl() {
+        IntBuffer buf = BufferUtils.newIntBuffer(1);
+        Gdx.gl30.glGetIntegerv(GL30.GL_MAJOR_VERSION, buf);
+        int major = buf.get(0);
+        buf.clear();
+        Gdx.gl30.glGetIntegerv(GL30.GL_MINOR_VERSION, buf);
+        int minor = buf.get(0);
+        boolean core = major > 4 || (major == 4 && minor >= 5);
+        boolean arb = false;
+        if (!core) {
+            buf.clear();
+            Gdx.gl30.glGetIntegerv(GL30.GL_NUM_EXTENSIONS, buf);
+            int n = buf.get(0);
+            for (int i = 0; i < n; i++) {
+                if ("GL_ARB_clip_control".equals(Gdx.gl30.glGetStringi(GL20.GL_EXTENSIONS, i))) {
+                    arb = true;
+                    break;
+                }
+            }
+        }
+        if (!core && !arb) {
+            return;
+        }
+        try {
+            String cls = core ? "org.lwjgl.opengl.GL45" : "org.lwjgl.opengl.ARBClipControl";
+            clipControlFn = Class.forName(cls).getMethod("glClipControl", int.class, int.class);
+            clipControlFn.invoke(null, GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+            clipZeroToOne = true;
+        } catch (ReflectiveOperationException e) {
+            clipZeroToOne = false;
+            clipControlFn = null;
+            Gdx.app.log("ForwardRenderer", "clip control unavailable", e);
+            for (int i = 0; i < 8 && Gdx.gl.glGetError() != GL20.GL_NO_ERROR; i++) {
+                // Drop the error from a missing entry point so the first frame stays clean.
+            }
+        }
+    }
+
+    private static void setClearDepthZero() {
+        try {
+            Class.forName("org.lwjgl.opengl.GL11")
+                .getMethod("glClearDepth", double.class)
+                .invoke(null, 0.0d);
+        } catch (ReflectiveOperationException e) {
+            Gdx.app.log("ForwardRenderer", "glClearDepth", e);
+        }
+    }
+
+    private static void clipTo(int depthMode) {
+        if (!clipZeroToOne || clipControlFn == null) {
+            return;
+        }
+        try {
+            clipControlFn.invoke(null, GL_LOWER_LEFT, depthMode);
+        } catch (ReflectiveOperationException e) {
+            clipZeroToOne = false;
+        }
+    }
+
+    private void clearColorAndDepth() {
+        Gdx.gl.glDepthMask(true);
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+        depthClear.clear();
+        depthClear.put(0f);
+        depthClear.flip();
+        Gdx.gl30.glClearBufferfv(GL_DEPTH, 0, depthClear);
+    }
+
+    /** Draw the main view into a float depth target. Fall back to the window if that FBO fails. */
+    private void bindMainTarget() {
+        int w = Gdx.graphics.getWidth();
+        int h = Gdx.graphics.getHeight();
+        floatDepth = w >= 1 && h >= 1 && ensureScene(w, h);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, floatDepth ? sceneFbo : 0);
+        Gdx.gl.glViewport(0, 0, Math.max(w, 1), Math.max(h, 1));
+        clearColorAndDepth();
+        dirtyTextureUnits();
+        if (!depthLogged) {
+            depthLogged = true;
+            String clip = clipZeroToOne ? "clip control" : "clip fallback";
+            String buf = floatDepth ? "float32" : "window";
+            Gdx.app.log("ForwardRenderer", "depth " + buf + " reversed-Z (" + clip + ")");
+        }
+    }
+
+    private boolean ensureScene(int w, int h) {
+        if (sceneBroken) {
+            return false;
+        }
+        if (sceneFbo != 0 && w == sceneW && h == sceneH) {
+            return true;
+        }
+        if (sceneFbo == 0) {
+            sceneColor = Gdx.gl.glGenTexture();
+            IntBuffer ids = BufferUtils.newIntBuffer(2);
+            Gdx.gl30.glGenRenderbuffers(1, ids);
+            sceneDepth = ids.get(0);
+            ids.clear();
+            Gdx.gl30.glGenFramebuffers(1, ids);
+            sceneFbo = ids.get(0);
+        }
+        Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, sceneColor);
+        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, null);
+        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_NEAREST);
+        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_NEAREST);
+        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
+        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
+        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, sceneDepth);
+        Gdx.gl30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH_COMPONENT32F, w, h);
+        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, sceneFbo);
+        Gdx.gl30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL20.GL_TEXTURE_2D, sceneColor, 0);
+        Gdx.gl30.glFramebufferRenderbuffer(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL30.GL_RENDERBUFFER,
+            sceneDepth);
+        int status = Gdx.gl30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            sceneBroken = true;
+            Gdx.app.log("ForwardRenderer", "float depth FBO: " + status);
+            return false;
+        }
+        sceneW = w;
+        sceneH = h;
+        return true;
+    }
+
+    private void presentScene() {
+        if (!floatDepth || sceneFbo == 0) {
+            return;
+        }
+        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, sceneFbo);
+        Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
+        Gdx.gl30.glBlitFramebuffer(0, 0, sceneW, sceneH, 0, 0, sceneW, sceneH, GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+    }
+
+    /** Near is window depth 1, far is 0. The camera matrix itself is left alone for culling. */
+    private void refreshDrawCombined(PerspectiveCamera cam) {
+        drawProj.set(cam.projection);
+        if (clipZeroToOne) {
+            float n = Math.abs(cam.near);
+            float f = Math.abs(cam.far);
+            if (n < 1e-4f) {
+                n = 1e-4f;
+            }
+            if (!(f > n)) {
+                f = n + 1f;
+            }
+            drawProj.val[Matrix4.M22] = n / (f - n);
+            drawProj.val[Matrix4.M23] = (f * n) / (f - n);
+        } else {
+            drawProj.val[Matrix4.M22] = -drawProj.val[Matrix4.M22];
+            drawProj.val[Matrix4.M23] = -drawProj.val[Matrix4.M23];
+        }
+        drawCombined.set(drawProj).mul(cam.view);
+    }
+
+    private float sortKeyFor(MeshGpu mesh) {
+        if (mesh.localMin[0] > mesh.localMax[0]) {
+            return 0f;
+        }
+        return boxDistSq(sortEye.x, sortEye.y, sortEye.z, cullBox);
+    }
+
+    private static float boxDistSq(float x, float y, float z, BoundingBox box) {
+        float d2 = 0f;
+        if (x < box.min.x) {
+            float d = box.min.x - x;
+            d2 += d * d;
+        } else if (x > box.max.x) {
+            float d = x - box.max.x;
+            d2 += d * d;
+        }
+        if (y < box.min.y) {
+            float d = box.min.y - y;
+            d2 += d * d;
+        } else if (y > box.max.y) {
+            float d = y - box.max.y;
+            d2 += d * d;
+        }
+        if (z < box.min.z) {
+            float d = box.min.z - z;
+            d2 += d * d;
+        } else if (z > box.max.z) {
+            float d = z - box.max.z;
+            d2 += d * d;
+        }
+        return d2;
     }
 
     /** Color target for a water camera. */
@@ -1427,7 +1881,7 @@ public final class ForwardRenderer {
         Gdx.gl30.glGenRenderbuffers(1, ids);
         int rb = ids.get(0);
         Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, rb);
-        Gdx.gl30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH_COMPONENT24, size, size);
+        Gdx.gl30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH_COMPONENT32F, size, size);
         Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
         return rb;
     }
@@ -1465,6 +1919,11 @@ public final class ForwardRenderer {
             throw new IllegalStateException("water RTT FBO: " + status);
         }
         return fbo;
+    }
+
+    private static String worldFrag(boolean alphaTest) {
+        String define = alphaTest ? "#define ALPHA_TEST 1\n" : "";
+        return "#version 330\n" + define + FRAG;
     }
 
     private static int compile(String vert, String frag) {
@@ -1532,8 +1991,9 @@ public final class ForwardRenderer {
         """;
 
     private static final String FRAG = """
-        #version 330
         // Land, statics, actors. NiTexture slots: base, dark, detail, glow.
+        // ALPHA_TEST is set only on the cutout program. Solid meshes have no discard,
+        // so the GPU can run the early depth test.
         in vec3 v_normal;
         in vec3 v_worldPos;
         in float v_viewZ;
@@ -1569,8 +2029,6 @@ public final class ForwardRenderer {
         uniform int u_useBlendMap;
         uniform float u_uvScale;
         uniform int u_adjustCoverage;
-        uniform float u_cameraFar;
-        uniform float u_depthBias;
         out vec4 frag;
         float quickstep(float x) {
             x = clamp(x, 0.0, 1.0);
@@ -1622,11 +2080,9 @@ public final class ForwardRenderer {
                 vec2 ts = vec2(textureSize(u_base, 0));
                 tex.a *= 1.0 + mipmapLevel(baseUV * ts) * 0.25;
             }
-            if (u_alphaTest != 0 && !alphaPass(tex.a, u_alphaRef, u_alphaFunc)) discard;
-            // Log depth: better precision at Morrowind distances than a linear 1/z buffer.
-            gl_FragDepth = clamp(
-                log2(max(1e-6, 1.0 + abs(v_viewZ))) / log2(max(u_cameraFar, 1.0) + 1.0) + u_depthBias,
-                0.0, 1.0);
+            #ifdef ALPHA_TEST
+            if (!alphaPass(tex.a, u_alphaRef, u_alphaFunc)) discard;
+            #endif
             if (u_useDetail != 0) {
                 tex.rgb *= texture(u_detail, baseUV).rgb * 2.0;
             }
@@ -1696,6 +2152,7 @@ public final class ForwardRenderer {
         uniform vec3 u_sunDiffuse;
         uniform float u_sunVis;
         uniform vec3 u_ambientLight;
+        uniform float u_cameraNear;
         uniform float u_cameraFar;
         uniform vec2 u_screenRes;
         uniform int u_fogEnabled;
@@ -1742,8 +2199,12 @@ public final class ForwardRenderer {
             return 1.0;
         }
 
-        float logDepthToView(float d) {
-            return exp2(clamp(d, 0.0, 1.0) * log2(max(u_cameraFar, 1.0) + 1.0)) - 1.0;
+        // Reversed-Z window depth: 1 at the near plane, 0 at the far plane.
+        float depthToView(float d) {
+            d = clamp(d, 0.0, 1.0);
+            float n = max(u_cameraNear, 1e-4);
+            float f = max(u_cameraFar, n + 1e-4);
+            return (n * f) / (d * (f - n) + n);
         }
 
         void main() {
@@ -1771,9 +2232,9 @@ public final class ForwardRenderer {
             vec2 reflOffset = normal.xy * REFL_BUMP;
             vec2 refrOffset = normal.xy * REFR_BUMP;
             float surfaceDepth = abs(v_viewZ);
-            float depthSample = logDepthToView(texture(u_refractionDepthMap, screenCoords).x);
+            float depthSample = depthToView(texture(u_refractionDepthMap, screenCoords).x);
             float realWaterDepth = depthSample - surfaceDepth;
-            float depthSampleDistorted = logDepthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x);
+            float depthSampleDistorted = depthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x);
             float waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
             refrOffset *= clamp(realWaterDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0);
             // Reflection bump stays on; only refraction is calmed in shallow water (shores).
@@ -1798,10 +2259,10 @@ public final class ForwardRenderer {
                 refrOffset = vec2(0.0);
             }
             // The copy includes the shore. A sample nearer than this water pixel slid onto it.
-            if (logDepthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x) < surfaceDepth) {
+            if (depthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x) < surfaceDepth) {
                 refrOffset = vec2(0.0);
             }
-            depthSampleDistorted = logDepthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x);
+            depthSampleDistorted = depthToView(texture(u_refractionDepthMap, screenCoords - refrOffset).x);
             waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
             waterDepthDistorted = mix(waterDepthDistorted, realWaterDepth, min(surfaceDepth / REFR_FOG_DISTORT_DISTANCE, 1.0));
             vec3 refraction = texture(u_refractionMap, screenCoords - refrOffset).rgb;
@@ -1825,9 +2286,6 @@ public final class ForwardRenderer {
                 rgb = mix(rgb, u_fogColor, fogValue);
             }
             frag = vec4(rgb, 1.0);
-            gl_FragDepth = clamp(
-                log2(max(1e-6, 1.0 + abs(v_viewZ))) / log2(max(u_cameraFar, 1.0) + 1.0),
-                0.0, 1.0);
         }
         """;
 
@@ -1841,7 +2299,7 @@ public final class ForwardRenderer {
         uniform mat4 u_view;
         uniform int u_pass;
         uniform float u_scroll;
-        out float v_viewZ;
+        uniform float u_farClip;
         out float v_alpha;
         out vec2 v_uv;
         void main() {
@@ -1851,20 +2309,18 @@ public final class ForwardRenderer {
                 // Clouds: OpenMW scrolls V so they drift.
                 v_uv.y += u_scroll;
             }
-            vec4 world = u_model * vec4(a_pos, 1.0);
-            v_viewZ = (u_view * world).z;
             gl_Position = u_mvp * vec4(a_pos, 1.0);
+            // Far plane. Window depth 0, behind every reversed-Z mesh. Depth write stays off.
+            gl_Position.z = u_farClip * gl_Position.w;
         }
         """;
 
     private static final String SKY_FRAG = """
         #version 330
-        in float v_viewZ;
         in float v_alpha;
         in vec2 v_uv;
         uniform vec3 u_emission;
         uniform vec3 u_fogColor;
-        uniform float u_cameraFar;
         uniform float u_opacity;
         uniform int u_pass;
         uniform sampler2D u_diffuse;
@@ -1887,9 +2343,6 @@ public final class ForwardRenderer {
                 color = mix(vec4(u_fogColor, color.a), color, v_alpha);
             }
             frag = color;
-            gl_FragDepth = clamp(
-                log2(max(1e-6, 1.0 + abs(v_viewZ))) / log2(max(u_cameraFar, 1.0) + 1.0),
-                0.0, 1.0);
         }
         """;
 }

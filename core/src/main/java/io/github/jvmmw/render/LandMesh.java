@@ -94,7 +94,7 @@ public final class LandMesh {
                 if (mesh == geom) {
                     mesh.blendSrc = GL20.GL_SRC_ALPHA;
                     mesh.blendDst = GL20.GL_ZERO;
-                    mesh.depthFunc = GL20.GL_LEQUAL;
+                    mesh.depthFunc = GL20.GL_GEQUAL;
                 } else {
                     mesh.blendSrc = GL20.GL_SRC_ALPHA;
                     mesh.blendDst = GL20.GL_ONE;

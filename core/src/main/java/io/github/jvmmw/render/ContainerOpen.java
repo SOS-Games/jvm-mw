@@ -280,6 +280,7 @@ public final class ContainerOpen {
             }
             bind.node.local.set(tmp, tmpQ, tmpS);
         }
+        c.node.moved = true;
     }
 
     private void xyzQuat(NiKeyframeData data, float time, Quaternion out) {

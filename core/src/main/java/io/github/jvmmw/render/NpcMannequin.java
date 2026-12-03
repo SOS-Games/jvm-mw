@@ -26,6 +26,7 @@ import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.PerspectiveCamera;
 import com.badlogic.gdx.math.Intersector;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Quaternion;
@@ -62,6 +63,10 @@ import java.util.Random;
  * forward — we zero that XY so the loop does not yank them back each
  * stride. Creatures use the same tick with their own mesh. Feet sit on
  * Bullet land, docks, and interior floors. They still walk through shacks.
+ * People in view are skinned every frame when they are near the camera,
+ * and less often when they are far. People outside the camera keep walking
+ * but keep the last pose until they step into view. A few floor rays and
+ * new paths run each frame; a walk that already has a path keeps stepping.
  */
 public final class NpcMannequin {
     public static final int PRT_COUNT = 27;
@@ -189,7 +194,13 @@ public final class NpcMannequin {
     private final Quaternion tmpQ = new Quaternion();
     private final Quaternion tmpQ2 = new Quaternion();
     private final Quaternion tmpQ3 = new Quaternion();
+    private final Quaternion tmpQz = new Quaternion();
     private final Quaternion tmpFromQ = new Quaternion();
+    private final List<float[]> farPool = new ArrayList<>();
+    private final List<float[]> nearPool = new ArrayList<>();
+    /** New pathgrid or carpet queries left this frame. Stepping a path does not use one. */
+    private int navBudget;
+    private int frameIndex;
 
     public NpcMannequin(Path testdata) {
         this.testdata = testdata;
@@ -410,12 +421,17 @@ public final class NpcMannequin {
         playerKnown = true;
     }
 
-    public void update(float dt, float hoursPassed, EsmFile.LoadedCell cell) {
+    public void update(float dt, float hoursPassed, EsmFile.LoadedCell cell, PerspectiveCamera cam) {
+        navBudget = 4;
+        frameIndex++;
+        int index = 0;
         for (NpcActor actor : actors) {
             spendHours(actor, hoursPassed, cell);
             if (BulletWorld.readyAt(actor.tesPos[0], actor.tesPos[1])) {
                 wander(actor, dt, wanderScale(actor), cell);
-                stickLand(actor);
+                if (needsFloor(actor, index, actorInView(actor, cam))) {
+                    stickLand(actor);
+                }
                 EsmTransforms.setActorLocal(actor.placed.local, actor.tesPos, actor.yaw, actor.sx, actor.sy, actor.sz);
             } else {
                 actor.moving = false;
@@ -437,20 +453,85 @@ public final class NpcMannequin {
                 }
             }
             rollStandingIdle(actor);
-            if (actor.idle == null) {
-                continue;
-            }
-            float animDt = walkAnimDt(actor, dt);
-            actor.idle.time += animDt;
-            if (!actor.specialIdle) {
-                float span = actor.idle.loopStop - actor.idle.loopStart;
-                if (span > 0f && actor.idle.time >= actor.idle.loopStop) {
-                    actor.idle.time = actor.idle.loopStart
-                        + ((actor.idle.time - actor.idle.loopStart) % span);
+            boolean view = actorInView(actor, cam);
+            if (actor.idle != null) {
+                float animDt = walkAnimDt(actor, dt);
+                actor.idle.time += animDt;
+                if (!actor.specialIdle) {
+                    float span = actor.idle.loopStop - actor.idle.loopStart;
+                    if (span > 0f && actor.idle.time >= actor.idle.loopStop) {
+                        actor.idle.time = actor.idle.loopStart
+                            + ((actor.idle.time - actor.idle.loopStart) % span);
+                    }
+                }
+                if (view && (!actor.wasInView || skinThisFrame(actor, cam, index))) {
+                    pose(actor, dt);
+                } else if (actor.blendLeft > 0f) {
+                    actor.blendLeft = Math.max(0f, actor.blendLeft - dt);
                 }
             }
-            pose(actor, dt);
+            if (view) {
+                actor.placed.moved = true;
+            }
+            actor.wasInView = view;
+            placeActorBound(actor);
+            index++;
         }
+    }
+
+    /** New path query this frame, or false when the budget is spent. The actor tries again next frame. */
+    private boolean navTake() {
+        if (navBudget <= 0) {
+            return false;
+        }
+        navBudget--;
+        return true;
+    }
+
+    private static float actorRadius(NpcActor actor) {
+        return 256f * Math.max(actor.sx, Math.max(actor.sy, actor.sz));
+    }
+
+    private static void placeActorBound(NpcActor actor) {
+        float r = actorRadius(actor);
+        actor.placed.boundAround(actor.tesPos[0], actor.tesPos[2], -actor.tesPos[1], r);
+    }
+
+    private static boolean actorInView(NpcActor actor, PerspectiveCamera cam) {
+        if (cam == null) {
+            return true;
+        }
+        return cam.frustum.sphereInFrustum(
+            actor.tesPos[0], actor.tesPos[2], -actor.tesPos[1], actorRadius(actor));
+    }
+
+    /** Near people every frame. Mid range every other frame. Far people every third. */
+    private boolean skinThisFrame(NpcActor actor, PerspectiveCamera cam, int index) {
+        if (cam == null) {
+            return true;
+        }
+        float dx = actor.tesPos[0] - cam.position.x;
+        float dy = actor.tesPos[2] - cam.position.y;
+        float dz = -actor.tesPos[1] - cam.position.z;
+        float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < 2048f * 2048f) {
+            return true;
+        }
+        if (d2 < 4096f * 4096f) {
+            return ((frameIndex + index) & 1) == 0;
+        }
+        return (frameIndex + index) % 3 == 0;
+    }
+
+    /** Visible walkers every frame. Hidden walkers every third. Someone standing, every twelfth. */
+    private boolean needsFloor(NpcActor actor, int index, boolean view) {
+        if (actor.moving && view) {
+            return true;
+        }
+        if (actor.moving) {
+            return (frameIndex + index) % 3 == 0;
+        }
+        return (frameIndex + index) % 12 == 0;
     }
 
     private void beginWander(NpcActor actor, float[] spawn, float yaw, float sx, float sy, float sz, int distance,
@@ -967,6 +1048,9 @@ public final class NpcMannequin {
 
     /** Pathgrid to a point, else the carpet, else a straight line. Not clipped to the wander radius. */
     private void armWalkTo(NpcActor actor, float x, float y, float z) {
+        if (!navTake()) {
+            return;
+        }
         actor.travelWalk = true;
         if (!actor.water && actor.graph.usable()) {
             List<float[]> path = actor.graph.pathTo(
@@ -1042,6 +1126,9 @@ public final class NpcMannequin {
     }
 
     private void pickWanderDest(NpcActor actor) {
+        if (!navTake()) {
+            return;
+        }
         if (pickPathgridDest(actor)) {
             return;
         }
@@ -1067,8 +1154,8 @@ public final class NpcMannequin {
         float arrive2 = WANDER_ARRIVE * WANDER_ARRIVE;
         float far2 = range * 0.4f;
         far2 *= far2;
-        List<float[]> far = new ArrayList<>();
-        List<float[]> near = new ArrayList<>();
+        farPool.clear();
+        nearPool.clear();
         for (float[] dest : left) {
             float cdx = dest[0] - actor.tesPos[0];
             float cdy = dest[1] - actor.tesPos[1];
@@ -1077,12 +1164,12 @@ public final class NpcMannequin {
                 continue;
             }
             if (c2 >= far2) {
-                far.add(dest);
+                farPool.add(dest);
             } else {
-                near.add(dest);
+                nearPool.add(dest);
             }
         }
-        return tryPathgridPool(actor, far, range) || tryPathgridPool(actor, near, range);
+        return tryPathgridPool(actor, farPool, range) || tryPathgridPool(actor, nearPool, range);
     }
 
     private boolean tryFarGridDest(NpcActor actor) {
@@ -1101,7 +1188,7 @@ public final class NpcMannequin {
             }
         }
         float far2 = max2 * 0.55f * 0.55f;
-        List<float[]> far = new ArrayList<>();
+        farPool.clear();
         for (float[] dest : all) {
             float dx = dest[0] - actor.tesPos[0];
             float dy = dest[1] - actor.tesPos[1];
@@ -1110,10 +1197,10 @@ public final class NpcMannequin {
                 continue;
             }
             if (c2 >= far2) {
-                far.add(dest);
+                farPool.add(dest);
             }
         }
-        return tryPathgridPool(actor, far, Float.POSITIVE_INFINITY);
+        return tryPathgridPool(actor, farPool, Float.POSITIVE_INFINITY);
     }
 
     private boolean tryPathgridPool(NpcActor actor, List<float[]> pool, float range) {
@@ -1903,7 +1990,6 @@ public final class NpcMannequin {
             }
             bind.node.local.set(tmp, tmpQ, tmpS);
         }
-        actor.boneWorld.clear();
         actor.skeleton.updateWorld(id);
         collectWorlds(actor.skeleton, actor.boneWorld);
         PerfTrace.begin("update.skin");
@@ -1919,14 +2005,14 @@ public final class NpcMannequin {
         float z = data.zRot.empty() ? 0f : data.zRot.interpFloat(time);
         tmpQ2.setFromAxisRad(1, 0, 0, x);
         tmpQ3.setFromAxisRad(0, 1, 0, y);
-        Quaternion zr = new Quaternion().setFromAxisRad(0, 0, 1, z);
+        tmpQz.setFromAxisRad(0, 0, 1, z);
         switch (data.axisOrder) {
-            case 1 -> out.set(tmpQ2).mul(zr).mul(tmpQ3);
-            case 2 -> out.set(tmpQ3).mul(zr).mul(tmpQ2);
-            case 3 -> out.set(tmpQ3).mul(tmpQ2).mul(zr);
-            case 4 -> out.set(zr).mul(tmpQ2).mul(tmpQ3);
-            case 5 -> out.set(zr).mul(tmpQ3).mul(tmpQ2);
-            default -> out.set(tmpQ2).mul(tmpQ3).mul(zr);
+            case 1 -> out.set(tmpQ2).mul(tmpQz).mul(tmpQ3);
+            case 2 -> out.set(tmpQ3).mul(tmpQz).mul(tmpQ2);
+            case 3 -> out.set(tmpQ3).mul(tmpQ2).mul(tmpQz);
+            case 4 -> out.set(tmpQz).mul(tmpQ2).mul(tmpQ3);
+            case 5 -> out.set(tmpQz).mul(tmpQ3).mul(tmpQ2);
+            default -> out.set(tmpQ2).mul(tmpQ3).mul(tmpQz);
         }
     }
 
@@ -1943,10 +2029,16 @@ public final class NpcMannequin {
 
     private static void collectWorlds(SceneNode node, Map<String, Matrix4> world) {
         if (!node.name.isEmpty()) {
-            world.putIfAbsent(node.name.toLowerCase(Locale.ROOT), new Matrix4(node.world));
+            String key = node.nameKey();
+            Matrix4 m = world.get(key);
+            if (m == null) {
+                m = new Matrix4();
+                world.put(key, m);
+            }
+            m.set(node.world);
         }
-        for (SceneNode child : node.children) {
-            collectWorlds(child, world);
+        for (int i = 0; i < node.children.size(); i++) {
+            collectWorlds(node.children.get(i), world);
         }
     }
 
@@ -2093,6 +2185,8 @@ public final class NpcMannequin {
         final List<float[]> waypoints = new ArrayList<>();
         boolean playingWalk;
         boolean moving;
+        /** In the camera last frame. The frame they enter view is skinned immediately. */
+        boolean wasInView;
         boolean noWalk;
         float moved;
         float walkClipSpeed;
