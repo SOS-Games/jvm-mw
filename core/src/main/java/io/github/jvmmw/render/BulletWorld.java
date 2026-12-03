@@ -40,7 +40,10 @@ import java.util.Set;
  * tile. A static mesh is cooked once per shape and scale, then each copy
  * only gets a transform. Doors and loose items stay unique because they
  * move. WASD sweeps a capsule (not a rigid body) against World and
- * HeightMap. NPC feet snap with a down hit on the same world. Swung doors
+ * HeightMap, in short slices that include the jump, and slides along a
+ * corner instead of stepping through it. A hit above the feet is a
+ * ceiling even when the triangle normal points up. NPC feet snap with a down hit
+ * on the same world. Swung doors
  * and takeable items follow their SceneNode; trees stay baked at load pose.
  * Chair HUD has no world.
  */
@@ -59,6 +62,9 @@ public final class BulletWorld {
     public static final float GROUND_OFFSET = 1f;
     public static final float GRAVITY = 627f;
     public static final float MARGIN = 0.2f;
+    /** Longest single sweep. A slower frame is split so it cannot tunnel. */
+    private static final float SLICE = 16f;
+    private static final float MAX_SLICE_DT = 1f / 30f;
     private static final float MAX_SLOPE_COS = (float) Math.cos(Math.toRadians(46));
     private static final int PLAYER_MASK = WORLD | HEIGHT_MAP;
 
@@ -173,6 +179,35 @@ public final class BulletWorld {
         for (LandRecord land : lands) {
             addLandMesh(land);
         }
+    }
+
+    /**
+     * One static World body from world-space triangles (nine floats each).
+     * Both windings are cooked, same as a placed NIF hull. Headless tests use this.
+     */
+    static void addWorldTris(float[] xyz) {
+        if (world == null || xyz == null || xyz.length < 9) {
+            return;
+        }
+        btTriangleMesh mesh = new btTriangleMesh();
+        for (int i = 0; i + 8 < xyz.length; i += 9) {
+            va.set(xyz[i], xyz[i + 1], xyz[i + 2]);
+            vb.set(xyz[i + 3], xyz[i + 4], xyz[i + 5]);
+            vc.set(xyz[i + 6], xyz[i + 7], xyz[i + 8]);
+            mesh.addTriangle(va, vb, vc, true);
+            mesh.addTriangle(va, vc, vb, true);
+        }
+        if (mesh.getNumTriangles() == 0) {
+            mesh.dispose();
+            return;
+        }
+        btBvhTriangleMeshShape shape = new btBvhTriangleMeshShape(mesh, true, true);
+        btCollisionObject obj = new btCollisionObject();
+        obj.setCollisionShape(shape);
+        obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
+        tmpMat.idt();
+        obj.setWorldTransform(tmpMat);
+        adopt(new Staged(obj, shape, mesh, WORLD, false, null, false));
     }
 
     /** One World body. Empty NC meshes are skipped. */
@@ -480,8 +515,9 @@ public final class BulletWorld {
     }
 
     /**
-     * Player camera walk: split WASD, slide along walls, step onto docks, stick
-     * to a walkable floor, fall if there is none. Space and look-dolly stop at
+     * Player camera walk. Each slice sweeps the sideways move and the jump
+     * together, steps onto a low curb only when that higher sweep is clear,
+     * and slides along the crease of two walls. Space and look-dolly stop at
      * roofs and dock undersides. The capsule is not added as a body.
      */
     public static void move(Vector3 eye, float dx, float dy, float dz, float dt) {
@@ -489,21 +525,26 @@ public final class BulletWorld {
             vy = 0f;
             return;
         }
+        if (dt < 0f) {
+            dt = 0f;
+        }
         float x = eye.x;
         float z = eye.z;
         float feet = eye.y - EYE_HEIGHT;
-        float horiz = (float) Math.hypot(dx, dz);
-        int parts = Math.max(1, (int) (horiz / 16f) + 1);
-        float sdx = dx / parts;
-        float sdz = dz / parts;
+        recover(x, feet, z);
+        x = best.px;
+        feet = best.py;
+        z = best.pz;
+        float len = len3(dx, dy, dz);
+        int parts = Math.max(1, (int) Math.ceil(len / SLICE));
+        int timeParts = Math.max(1, (int) Math.ceil(dt / MAX_SLICE_DT));
+        parts = Math.max(parts, timeParts);
+        float inv = 1f / parts;
         for (int i = 0; i < parts; i++) {
-            slide(x, feet, z, sdx, sdz);
+            collide(x, feet, z, dx * inv, dy * inv, dz * inv);
             x = slid[0];
             feet = slid[1];
             z = slid[2];
-        }
-        if (dy != 0f) {
-            feet = sweepY(x, feet, z, dy);
         }
         sweepDown(x, feet + 2f, z, STEP_DOWN + 4f);
         boolean floorHere = best.ok && best.walkable && best.y <= feet + 2f
@@ -515,29 +556,42 @@ public final class BulletWorld {
         } else {
             onGround = false;
             if (dy <= 0f) {
-                vy -= GRAVITY * dt;
-                if (vy > 0f) {
-                    vy = 0f;
-                }
-                feet = sweepY(x, feet, z, vy * dt);
-                sweepDown(x, feet + 2f, z, STEP_DOWN + 4f);
-                if (best.ok && best.walkable && feet - best.y <= GROUND_OFFSET + 4f) {
-                    feet = best.y + GROUND_OFFSET;
-                    onGround = true;
-                    vy = 0f;
+                int gParts = Math.max(1, (int) Math.ceil(dt / MAX_SLICE_DT));
+                float gdt = dt / gParts;
+                for (int i = 0; i < gParts; i++) {
+                    vy -= GRAVITY * gdt;
+                    if (vy > 0f) {
+                        vy = 0f;
+                    }
+                    float fall = vy * gdt;
+                    int fallParts = Math.max(1, (int) Math.ceil(Math.abs(fall) / SLICE));
+                    float slice = fall / fallParts;
+                    for (int s = 0; s < fallParts; s++) {
+                        collide(x, feet, z, 0f, slice, 0f);
+                        x = slid[0];
+                        feet = slid[1];
+                        z = slid[2];
+                    }
+                    sweepDown(x, feet + 2f, z, STEP_DOWN + 4f);
+                    if (best.ok && best.walkable && feet - best.y <= GROUND_OFFSET + 4f) {
+                        feet = best.y + GROUND_OFFSET;
+                        onGround = true;
+                        vy = 0f;
+                        break;
+                    }
                 }
             } else {
                 vy = 0f;
             }
         }
-        sweepUp(x, feet, z, STEP_UP + 8f);
+        sweepUp(x, feet, z, Math.max(STEP_UP + 8f, dy));
         if (best.ok && feet + HEIGHT > best.y - MARGIN) {
             feet = best.y - HEIGHT - MARGIN;
             if (vy > 0f) {
                 vy = 0f;
             }
         }
-        depenetrate(x, feet, z);
+        recover(x, feet, z);
         x = best.px;
         feet = best.py;
         z = best.pz;
@@ -545,92 +599,182 @@ public final class BulletWorld {
         refreshDebug(x, feet, z);
     }
 
-    private static void slide(float x, float feet, float z, float dx, float dz) {
-        if (dx == 0f && dz == 0f) {
-            setSlid(x, feet, z);
-            return;
+    /** One short move. Refuses a destination that starts inside a wall. */
+    private static void collide(float x, float feet, float z, float dx, float dy, float dz) {
+        float vx = dx;
+        float vyMove = dy;
+        float vz = dz;
+        float px = x;
+        float py = feet;
+        float pz = z;
+        float prevNx = 0f;
+        float prevNy = 1f;
+        float prevNz = 0f;
+        boolean havePrev = false;
+        for (int iter = 0; iter < 4; iter++) {
+            float len = len3(vx, vyMove, vz);
+            if (len < 1e-4f) {
+                break;
+            }
+            if (vx != 0f || vz != 0f) {
+                float landAt = rayDown(px + vx, py + 512f, pz + vz, HEIGHT_MAP);
+                if (!Float.isNaN(landAt) && landAt > py + STEP_UP + GROUND_OFFSET + 4f) {
+                    vx = 0f;
+                    vz = 0f;
+                    continue;
+                }
+            }
+            sweepPose(px, py, pz, px + vx, py + vyMove, pz + vz);
+            if (!best.ok) {
+                if (overlaps(px + vx, py + vyMove, pz + vz)
+                    || blockedSegment(px, py + HALF_H, pz, px + vx, py + vyMove + HALF_H, pz + vz)
+                    || blockedSegment(px, py + HEIGHT, pz, px + vx, py + vyMove + HEIGHT, pz + vz)) {
+                    break;
+                }
+                px += vx;
+                py += vyMove;
+                pz += vz;
+                break;
+            }
+            float frac = best.fraction;
+            float nx = best.nx;
+            float ny = best.ny;
+            float nz = best.nz;
+            float hitY = best.y;
+            float travel = Math.max(0f, frac * len - MARGIN);
+            float s = len > 1e-4f ? travel / len : 0f;
+            px += vx * s;
+            py += vyMove * s;
+            pz += vz * s;
+            // Both windings are in the mesh. A roof hit can come back with the
+            // upward normal. That is a ceiling when the contact is at the head,
+            // not a floor to stand on.
+            if (ny > MAX_SLOPE_COS) {
+                if (hitY <= py + STEP_UP) {
+                    break;
+                }
+                nx = -nx;
+                ny = -ny;
+                nz = -nz;
+            }
+            float remain = Math.max(0f, 1f - frac);
+            if (ny > -0.5f && hitY - py < STEP_UP && len3(vx, 0f, vz) >= Math.abs(vyMove)) {
+                if (tryStep(px, py, pz, vx * remain, vz * remain)) {
+                    return;
+                }
+            }
+            float fnx = nx;
+            float fny = ny;
+            float fnz = nz;
+            if (fny > -0.2f && fny < MAX_SLOPE_COS) {
+                fny = 0f;
+                float h = (float) Math.hypot(fnx, fnz);
+                if (h > 1e-4f) {
+                    fnx /= h;
+                    fnz /= h;
+                }
+            }
+            float rvx = vx * remain;
+            float rvy = vyMove * remain;
+            float rvz = vz * remain;
+            if (havePrev && prevNx * fnx + prevNy * fny + prevNz * fnz <= 0f) {
+                float cx = prevNy * fnz - prevNz * fny;
+                float cy = prevNz * fnx - prevNx * fnz;
+                float cz = prevNx * fny - prevNy * fnx;
+                float cl = len3(cx, cy, cz);
+                if (cl < 1e-4f) {
+                    break;
+                }
+                cx /= cl;
+                cy /= cl;
+                cz /= cl;
+                float along = rvx * cx + rvy * cy + rvz * cz;
+                vx = cx * along;
+                vyMove = cy * along;
+                vz = cz * along;
+                float ax = prevNx + fnx;
+                float ay = prevNy + fny;
+                float az = prevNz + fnz;
+                float al = len3(ax, ay, az);
+                if (al > 1e-4f) {
+                    nudge(px, py, pz, ax / al, ay / al, az / al);
+                    px = slid[0];
+                    py = slid[1];
+                    pz = slid[2];
+                }
+            } else {
+                float into = rvx * fnx + rvy * fny + rvz * fnz;
+                if (into < 0f) {
+                    rvx -= fnx * into;
+                    rvy -= fny * into;
+                    rvz -= fnz * into;
+                }
+                vx = rvx;
+                vyMove = rvy;
+                vz = rvz;
+                nudge(px, py, pz, fnx, fny, fnz);
+                px = slid[0];
+                py = slid[1];
+                pz = slid[2];
+            }
+            if (vx * dx + vyMove * dy + vz * dz <= 0f) {
+                break;
+            }
+            havePrev = true;
+            prevNx = nx;
+            prevNy = ny;
+            prevNz = nz;
         }
-        float landAt = rayDown(x + dx, feet + 512f, z + dz, HEIGHT_MAP);
-        if (!Float.isNaN(landAt) && landAt > feet + STEP_UP + GROUND_OFFSET + 4f) {
-            setSlid(x, feet, z);
-            return;
+        setSlid(px, py, pz);
+    }
+
+    /** Step onto a curb. A raised sweep that starts inside geometry is not a clear path. */
+    private static boolean tryStep(float x, float feet, float z, float dx, float dz) {
+        if (Math.abs(dx) < 1e-4f && Math.abs(dz) < 1e-4f) {
+            return false;
         }
-        sweepPose(x, feet, z, x + dx, feet, z + dz);
-        if (!best.ok) {
-            setSlid(x + dx, feet, z + dz);
-            return;
-        }
-        float hitFrac = best.fraction;
-        float hitNx = best.nx;
-        float hitNy = best.ny;
-        float hitNz = best.nz;
         float up = STEP_UP;
         sweepUp(x, feet, z, STEP_UP);
         if (best.ok) {
             up = Math.max(0f, best.y - (feet + HEIGHT) - MARGIN);
         }
-        if (up > MARGIN) {
-            sweepPose(x, feet + up, z, x + dx, feet + up, z + dz);
-            if (!best.ok) {
-                sweepDown(x + dx, feet + up + 2f, z + dz, up + STEP_DOWN);
-                if (best.ok && best.walkable) {
-                    setSlid(x + dx, best.y + GROUND_OFFSET, z + dz);
-                } else {
-                    setSlid(x + dx, feet + up, z + dz);
-                }
-                return;
+        if (up <= MARGIN || overlaps(x, feet + up, z)) {
+            return false;
+        }
+        sweepPose(x, feet + up, z, x + dx, feet + up, z + dz);
+        if (best.ok || overlaps(x + dx, feet + up, z + dz)) {
+            return false;
+        }
+        sweepDown(x + dx, feet + up + 2f, z + dz, up + STEP_DOWN);
+        if (best.ok && best.walkable && best.y <= feet + STEP_UP + 2f) {
+            float land = best.y + GROUND_OFFSET;
+            if (!overlaps(x + dx, land, z + dz)) {
+                setSlid(x + dx, land, z + dz);
+                return true;
             }
         }
-        applyFraction(x, feet, z, dx, dz, hitFrac);
-        if (hitNy > MAX_SLOPE_COS || hitNy < -0.5f) {
-            return;
+        if (overlaps(x + dx, feet, z + dz)) {
+            return false;
         }
-        float px = hitNx;
-        float pz = hitNz;
-        float plen = (float) Math.hypot(px, pz);
-        if (plen < 1e-4f) {
-            return;
-        }
-        px /= plen;
-        pz /= plen;
-        // Leftover step after the hit. The normal points out of the wall, so a
-        // negative dot is still pushing in. Drop that part and keep the slide.
-        float remain = Math.max(0f, 1f - hitFrac);
-        dx *= remain;
-        dz *= remain;
-        float keep = dx * px + dz * pz;
-        if (keep < 0f) {
-            dx -= px * keep;
-            dz -= pz * keep;
-        }
-        if (Math.abs(dx) < 1e-4f && Math.abs(dz) < 1e-4f) {
-            return;
-        }
-        float sx = slid[0];
-        float sz = slid[2];
-        sweepPose(sx, feet, sz, sx + dx, feet, sz + dz);
-        if (best.ok && best.fraction <= 0.001f) {
-            // Already touching, so the sweep starts in the contact and stops.
-            // Step off the wall and try the along-wall move again.
-            sx += px * 2f;
-            sz += pz * 2f;
-            sweepPose(sx, feet, sz, sx + dx, feet, sz + dz);
-        }
-        if (!best.ok) {
-            setSlid(sx + dx, feet, sz + dz);
-            return;
-        }
-        applyFraction(sx, feet, sz, dx, dz, best.fraction);
+        setSlid(x + dx, feet, z + dz);
+        return true;
     }
 
-    private static void applyFraction(float x, float feet, float z, float dx, float dz, float fraction) {
-        float dist = (float) Math.hypot(dx, dz);
-        float travel = fraction * dist - MARGIN;
-        if (travel < 0f) {
-            travel = 0f;
+    /** A couple of units along the contact normal, stopping if that enters another surface. */
+    private static void nudge(float x, float feet, float z, float nx, float ny, float nz) {
+        float d = MARGIN * 2f;
+        sweepPose(x, feet, z, x + nx * d, feet + ny * d, z + nz * d);
+        if (!best.ok) {
+            if (overlaps(x + nx * d, feet + ny * d, z + nz * d)) {
+                setSlid(x, feet, z);
+            } else {
+                setSlid(x + nx * d, feet + ny * d, z + nz * d);
+            }
+            return;
         }
-        float s = dist > 1e-4f ? travel / dist : 0f;
-        setSlid(x + dx * s, feet, z + dz * s);
+        float travel = Math.max(0f, best.fraction * d - MARGIN);
+        float s = d > 1e-4f ? travel / d : 0f;
+        setSlid(x + nx * d * s, feet + ny * d * s, z + nz * d * s);
     }
 
     private static void setSlid(float x, float feet, float z) {
@@ -639,52 +783,75 @@ public final class BulletWorld {
         slid[2] = z;
     }
 
-    private static float sweepY(float x, float feet, float z, float dy) {
-        if (dy == 0f) {
-            return feet;
-        }
-        if (dy > 0f) {
-            sweepUp(x, feet, z, Math.abs(dy) + 4f);
-            if (best.ok) {
-                return Math.min(feet + dy, best.y - HEIGHT - MARGIN);
-            }
-            return feet + dy;
-        }
-        sweepDown(x, feet + 2f, z, Math.abs(dy) + 4f);
-        if (best.ok && best.walkable) {
-            return Math.max(feet + dy, best.y + GROUND_OFFSET);
-        }
-        if (fits(x, feet + dy, z)) {
-            return feet + dy;
-        }
-        return feet;
-    }
-
-    private static boolean fits(float x, float feet, float z) {
+    private static boolean overlaps(float x, float feet, float z) {
         if (!deepest(x, feet, z)) {
-            return true;
+            return false;
         }
-        if (best.walkable || best.ny < -0.5f) {
-            return true;
+        if (best.walkable && best.y <= feet + STEP_UP && best.depth < RADIUS * 0.25f) {
+            return false;
         }
-        return best.depth < MARGIN * 4f;
+        return best.depth > MARGIN * 4f;
     }
 
-    private static void depenetrate(float x, float feet, float z) {
-        best.px = x;
-        best.py = feet;
-        best.pz = z;
-        for (int i = 0; i < 8; i++) {
-            if (!deepest(best.px, best.py, best.pz) || (best.walkable && best.depth < RADIUS * 0.25f)) {
-                return;
+    /**
+     * Push out along the contact normal a short way. A push that does not
+     * reduce the overlap is undone, so a thin wall is not crossed.
+     */
+    private static void recover(float x, float feet, float z) {
+        float px = x;
+        float py = feet;
+        float pz = z;
+        for (int i = 0; i < 4; i++) {
+            if (!deepest(px, py, pz)) {
+                break;
             }
-            if (best.walkable) {
-                best.py = Math.max(best.py, best.y + GROUND_OFFSET);
+            float depth = best.depth;
+            if (depth <= MARGIN * 2f) {
+                break;
+            }
+            boolean underFeet = best.y <= py + STEP_UP;
+            if (best.walkable && underFeet) {
+                py = Math.max(py, best.y + GROUND_OFFSET);
                 continue;
             }
-            best.px += best.nx * (best.depth + MARGIN);
-            best.pz += best.nz * (best.depth + MARGIN);
+            float nx = best.nx;
+            float ny = best.ny;
+            float nz = best.nz;
+            if (best.ny > MAX_SLOPE_COS && !underFeet) {
+                nx = -nx;
+                ny = -ny;
+                nz = -nz;
+            }
+            float push = Math.min(depth + MARGIN, 2f);
+            float tx = px + nx * push;
+            float ty = py + ny * push;
+            float tz = pz + nz * push;
+            sweepPose(px, py, pz, tx, ty, tz);
+            if (best.ok && best.fraction > 0.05f) {
+                float travel = Math.max(0f, best.fraction * push - MARGIN);
+                float s = push > 1e-4f ? travel / push : 0f;
+                px += nx * push * s;
+                py += ny * push * s;
+                pz += nz * push * s;
+                continue;
+            }
+            if (overlaps(tx, ty, tz)) {
+                float worse = best.depth;
+                if (worse >= depth - MARGIN) {
+                    break;
+                }
+            }
+            px = tx;
+            py = ty;
+            pz = tz;
         }
+        best.px = px;
+        best.py = py;
+        best.pz = pz;
+    }
+
+    private static float len3(float x, float y, float z) {
+        return (float) Math.sqrt(x * x + y * y + z * z);
     }
 
     private static void refreshDebug(float x, float feet, float z) {

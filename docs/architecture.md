@@ -4,7 +4,7 @@ Agent map of this repo. Read this before searching for a class. It says where co
 
 Line numbers are the Java tree at `de885af` (same Java as `9485d74`; that commit only added [rendering.md](rendering.md)). If a later commit moves a method, trust the file, not a stale number. If a phase spec or a class comment disagrees with the method, the method wins.
 
-There is no `src/test`. `compileJava` is the compile check. Headless checks are `:core:debugCli`.
+`compileJava` is the compile check. Headless checks are `:core:debugCli`. Capsule corners, jumps, and a long frame are `:core:test` (`BulletWorldMoveTest`).
 
 OpenMW symbol pairs live in [NAME_MAP.md](NAME_MAP.md). Do not add “Maps to …” comments in Java. A file with no port header is not automatically original; see [Port header vs unmarked](#port-header-vs-unmarked).
 

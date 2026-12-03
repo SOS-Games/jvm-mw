@@ -7,6 +7,15 @@ dependencies {
   implementation "org.recast4j:detour:1.5.7"
   implementation "org.xerial:sqlite-jdbc:3.47.1.0"
   implementation "org.lz4:lz4-java:1.8.0"
+  testImplementation "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-desktop"
+  testImplementation "com.badlogicgames.gdx:gdx-bullet-platform:$gdxVersion:natives-desktop"
+  testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
+  testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"
+}
+
+test {
+  useJUnitPlatform()
+  workingDir = rootProject.projectDir
 }
 
 tasks.register('debugCli', JavaExec) {
