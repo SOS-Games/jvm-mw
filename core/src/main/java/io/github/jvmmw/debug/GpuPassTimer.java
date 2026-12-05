@@ -1,15 +1,7 @@
 package io.github.jvmmw.debug;
 
-import com.badlogic.gdx.Gdx;
-import com.badlogic.gdx.graphics.GL20;
-import com.badlogic.gdx.graphics.GL30;
-import com.badlogic.gdx.graphics.glutils.GLVersion;
-import com.badlogic.gdx.utils.BufferUtils;
-
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
-import java.nio.IntBuffer;
+import io.github.sosgames.engine.gl.GlProbe;
+import io.github.sosgames.engine.gl.GpuTimerRing;
 
 /**
  * GPU time for each drawing pass, for the F4 overlay and F3 Dump.
@@ -21,32 +13,50 @@ import java.nio.IntBuffer;
  * picks the newest frame whose stamps are ready, once it is at least
  * three frames old. A frame that drew the water cameras is the one the
  * overlay keeps, until a newer look at the water replaces it.
+ *
+ * The stamp pairs are slots on an engine-gl ring. gl.timers reads the
+ * ready prefix and does not wait. A stamp that never lands is completed
+ * as 0 ns so it cannot sit at the head of that prefix; the overlay does
+ * not publish that 0.
  */
 public final class GpuPassTimer {
-    /** Core in GL 3.3. libGDX’s GL30 constants stop before it. */
-    private static final int GL_TIMESTAMP = 0x8E28;
     private static final int SLOTS = 4;
     /** Do not touch a query younger than this. Polling a fresh one can stall. */
     private static final int MIN_AGE = 3;
     /** A stamp still pending this long is discarded so it cannot hide a later frame. */
     private static final int DROP_AGE = 8;
+    /** In-flight frames plus a kept prefix for gl.timers. */
+    private static final int RING = SLOTS * FrameProfiler.GPU_SECTIONS.length * 2;
+    /** One frame of pass names stays readable after the rest is polled away. */
+    private static final int KEEP = FrameProfiler.GPU_SECTIONS.length;
 
-    private final int[][] startId = new int[SLOTS][FrameProfiler.SECTION_COUNT];
-    private final int[][] endId = new int[SLOTS][FrameProfiler.SECTION_COUNT];
+    private final GpuTimerRing ring = new GpuTimerRing(RING);
+    private final LwjglTimestampQueries queries = new LwjglTimestampQueries(RING);
+    private final int[][] ringSlot = new int[SLOTS][FrameProfiler.SECTION_COUNT];
     private final boolean[][] issued = new boolean[SLOTS][FrameProfiler.SECTION_COUNT];
     private final boolean[] slotLive = new boolean[SLOTS];
     private final int[] serial = new int[SLOTS];
-    private MethodHandle queryCounter;
-    private MethodHandle queryAvailable;
-    private MethodHandle queryResult;
+    private final long[] oneNs = new long[1];
+    private final String[] oneLabel = new String[1];
     private boolean allocated;
     private boolean failed;
     private boolean wasOn;
+    private boolean parked;
     private int write = -1;
     private int open = -1;
     private int frameId;
     private boolean haveWater;
+    private int syntheticZeros;
     private final float[] waterMs = new float[FrameProfiler.SECTION_COUNT];
+
+    public GpuPassTimer() {
+        for (int slot = 0; slot < SLOTS; slot++) {
+            for (int section = 0; section < FrameProfiler.SECTION_COUNT; section++) {
+                ringSlot[slot][section] = -1;
+            }
+        }
+        GlProbe.bind(ring);
+    }
 
     public void beginFrame(FrameProfiler profiler) {
         boolean on = DebugVars.gpuTimers;
@@ -55,6 +65,7 @@ public final class GpuPassTimer {
                 abandon();
             }
             wasOn = false;
+            parked = false;
             write = -1;
             haveWater = false;
             if (profiler != null) {
@@ -64,28 +75,35 @@ public final class GpuPassTimer {
             return;
         }
         wasOn = true;
-        if (failed) {
+        if (failed || queries.failed()) {
+            failed = true;
             write = -1;
+            if (!parked) {
+                abandon();
+                parked = true;
+            }
             if (profiler != null) {
                 profiler.setGpuEnabled(false);
             }
             return;
         }
-        if (!allocated && !failed) {
-            allocated = init();
-            failed = !allocated;
-        }
+        parked = false;
         if (!allocated) {
-            write = -1;
-            if (profiler != null) {
-                profiler.setGpuEnabled(false);
+            allocated = queries.init();
+            failed = !allocated;
+            if (!allocated) {
+                write = -1;
+                if (profiler != null) {
+                    profiler.setGpuEnabled(false);
+                }
+                return;
             }
-            return;
         }
         if (profiler != null) {
             profiler.setGpuEnabled(true);
         }
         frameId++;
+        queries.note(frameId);
         harvest(profiler);
         write = -1;
         for (int slot = 0; slot < SLOTS; slot++) {
@@ -102,10 +120,20 @@ public final class GpuPassTimer {
     }
 
     public void begin(int section) {
-        if (failed || write < 0 || !DebugVars.gpuTimers || startId[write][section] == 0 || open >= 0) {
+        if (failed || write < 0 || !DebugVars.gpuTimers || !queries.ready() || open >= 0) {
             return;
         }
-        if (!stamp(startId[write][section])) {
+        int idx = ringSlot[write][section];
+        if (idx < 0) {
+            idx = ring.tryBegin(gpuName(section));
+            if (idx < 0) {
+                return;
+            }
+            ringSlot[write][section] = idx;
+        }
+        if (!queries.stampBegin(idx) || queries.failed()) {
+            failed = queries.failed();
+            discardRing(write, section);
             return;
         }
         open = section;
@@ -116,7 +144,13 @@ public final class GpuPassTimer {
             return;
         }
         open = -1;
-        if (!stamp(endId[write][section])) {
+        int idx = ringSlot[write][section];
+        if (idx < 0) {
+            return;
+        }
+        if (!queries.stampEnd(idx) || queries.failed()) {
+            failed = queries.failed();
+            discardRing(write, section);
             return;
         }
         issued[write][section] = true;
@@ -134,7 +168,8 @@ public final class GpuPassTimer {
         for (int section : FrameProfiler.GPU_SECTIONS) {
             if (issued[write][section]) {
                 any = true;
-                break;
+            } else {
+                discardRing(write, section);
             }
         }
         if (any) {
@@ -142,30 +177,17 @@ public final class GpuPassTimer {
             serial[write] = frameId;
         }
         write = -1;
+        settleRing();
     }
 
     public void dispose() {
-        if (!allocated || Gdx.gl30 == null) {
-            allocated = false;
-            return;
-        }
-        IntBuffer ids = BufferUtils.newIntBuffer(FrameProfiler.GPU_SECTIONS.length * SLOTS * 2);
-        for (int slot = 0; slot < SLOTS; slot++) {
-            for (int section : FrameProfiler.GPU_SECTIONS) {
-                if (startId[slot][section] != 0) {
-                    ids.put(startId[slot][section]);
-                }
-                if (endId[slot][section] != 0) {
-                    ids.put(endId[slot][section]);
-                }
-            }
-        }
-        int n = ids.position();
-        if (n > 0) {
-            ids.flip();
-            Gdx.gl30.glDeleteQueries(n, ids);
+        if (allocated && com.badlogic.gdx.Gdx.gl30 != null) {
+            queries.dispose();
         }
         allocated = false;
+        if (GlProbe.ring() == ring) {
+            GlProbe.bind(null);
+        }
     }
 
     /** Drop in-flight slots without reading them, so turning timers off cannot stall. */
@@ -173,11 +195,13 @@ public final class GpuPassTimer {
         for (int slot = 0; slot < SLOTS; slot++) {
             slotLive[slot] = false;
             for (int section : FrameProfiler.GPU_SECTIONS) {
+                discardRing(slot, section);
                 issued[slot][section] = false;
             }
         }
         write = -1;
         open = -1;
+        settleRing();
     }
 
     /**
@@ -226,6 +250,7 @@ public final class GpuPassTimer {
         if (chosen >= 0) {
             publish(chosen, profiler);
         }
+        settleRing();
     }
 
     private boolean readyToRead(int slot) {
@@ -237,24 +262,12 @@ public final class GpuPassTimer {
             if (!issued[slot][section]) {
                 continue;
             }
-            if (!available(startId[slot][section]) || !available(endId[slot][section])) {
+            int idx = ringSlot[slot][section];
+            if (idx < 0 || !queries.available(idx)) {
                 return false;
             }
         }
         return true;
-    }
-
-    private boolean available(int id) {
-        if (failed) {
-            return false;
-        }
-        try {
-            return (int) queryAvailable.invokeExact(id, GL30.GL_QUERY_RESULT_AVAILABLE) != 0;
-        } catch (Throwable t) {
-            failed = true;
-            Gdx.app.log("GpuPassTimer", "timestamp queries stopped");
-            return false;
-        }
     }
 
     private void publish(int slot, FrameProfiler profiler) {
@@ -262,11 +275,10 @@ public final class GpuPassTimer {
         for (int section : FrameProfiler.GPU_SECTIONS) {
             float ms = 0f;
             if (issued[slot][section]) {
-                long start = readTicks(startId[slot][section]);
-                long end = readTicks(endId[slot][section]);
-                long delta = end - start;
-                if (delta < 0L) {
-                    delta = 0L;
+                int idx = ringSlot[slot][section];
+                long delta = idx >= 0 ? queries.nanos(idx) : 0L;
+                if (idx >= 0 && ring.awaiting(idx)) {
+                    ring.complete(idx, delta);
                 }
                 ms = delta / 1_000_000f;
             }
@@ -275,6 +287,9 @@ public final class GpuPassTimer {
             } else if (!haveWater && profiler != null) {
                 profiler.setGpuMs(section, ms);
             }
+        }
+        if (queries.failed()) {
+            failed = true;
         }
         if (water) {
             haveWater = true;
@@ -290,164 +305,66 @@ public final class GpuPassTimer {
         release(slot);
     }
 
-    /** Full timestamp. The pass length is end minus start, in nanoseconds. */
-    private long readTicks(int id) {
-        try {
-            return (long) queryResult.invokeExact(id, GL30.GL_QUERY_RESULT);
-        } catch (Throwable t) {
-            failed = true;
-            Gdx.app.log("GpuPassTimer", "timestamp queries stopped");
-            return 0L;
-        }
-    }
-
     private void release(int slot) {
         slotLive[slot] = false;
         for (int section : FrameProfiler.GPU_SECTIONS) {
+            discardRing(slot, section);
             issued[slot][section] = false;
         }
     }
 
     /** Drop a stamp that never became ready. New query ids so the slot can be used again. */
     private void retire(int slot) {
-        int count = FrameProfiler.GPU_SECTIONS.length * 2;
-        IntBuffer ids = BufferUtils.newIntBuffer(count);
         for (int section : FrameProfiler.GPU_SECTIONS) {
-            if (startId[slot][section] != 0) {
-                ids.put(startId[slot][section]);
-            }
-            if (endId[slot][section] != 0) {
-                ids.put(endId[slot][section]);
-            }
-            startId[slot][section] = 0;
-            endId[slot][section] = 0;
-            issued[slot][section] = false;
-        }
-        int n = ids.position();
-        if (n > 0 && Gdx.gl30 != null) {
-            ids.flip();
-            Gdx.gl30.glDeleteQueries(n, ids);
-            ids.clear();
-            Gdx.gl30.glGenQueries(n, ids);
-            ids.position(0);
-            for (int section : FrameProfiler.GPU_SECTIONS) {
-                if (!ids.hasRemaining()) {
-                    break;
-                }
-                startId[slot][section] = ids.get();
-                if (!ids.hasRemaining()) {
-                    break;
-                }
-                endId[slot][section] = ids.get();
+            int idx = ringSlot[slot][section];
+            if (idx >= 0) {
+                queries.recycle(idx);
             }
         }
-        slotLive[slot] = false;
+        release(slot);
     }
 
-    private boolean init() {
-        if (Gdx.gl30 == null || Gdx.graphics == null) {
-            return false;
-        }
-        GLVersion ver = Gdx.graphics.getGLVersion();
-        if (ver == null || !ver.isVersionEqualToOrHigher(3, 3)) {
-            Gdx.app.log("GpuPassTimer", "timer queries need GL 3.3");
-            return false;
-        }
-        if (!bindCounter()) {
-            return false;
-        }
-        if (!probe()) {
-            return false;
-        }
-        int count = FrameProfiler.GPU_SECTIONS.length * SLOTS * 2;
-        IntBuffer ids = BufferUtils.newIntBuffer(count);
-        Gdx.gl30.glGenQueries(count, ids);
-        ids.position(0);
-        boolean idsOk = true;
-        for (int slot = 0; slot < SLOTS; slot++) {
-            for (int section : FrameProfiler.GPU_SECTIONS) {
-                int start = ids.get();
-                int end = ids.get();
-                startId[slot][section] = start;
-                endId[slot][section] = end;
-                if (start == 0 || end == 0) {
-                    idsOk = false;
-                }
-            }
-        }
-        if (!idsOk || Gdx.gl.glGetError() != GL20.GL_NO_ERROR) {
-            drainErrors();
-            allocated = true;
-            dispose();
-            drainErrors();
-            Gdx.app.log("GpuPassTimer", "timer queries unavailable");
-            return false;
-        }
-        return true;
-    }
-
-    private boolean bindCounter() {
-        try {
-            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            queryCounter = lookup.findStatic(
-                Class.forName("org.lwjgl.opengl.GL33"),
-                "glQueryCounter",
-                MethodType.methodType(void.class, int.class, int.class));
-            queryAvailable = lookup.findStatic(
-                Class.forName("org.lwjgl.opengl.GL15"),
-                "glGetQueryObjectui",
-                MethodType.methodType(int.class, int.class, int.class));
-            queryResult = lookup.findStatic(
-                Class.forName("org.lwjgl.opengl.GL33"),
-                "glGetQueryObjectui64",
-                MethodType.methodType(long.class, int.class, int.class));
-            return true;
-        } catch (ReflectiveOperationException e) {
-            Gdx.app.log("GpuPassTimer", "timestamp queries unavailable");
-            return false;
+    /** Free a ring slot with no sample. The overlay never sees this 0. */
+    private void discardRing(int slot, int section) {
+        int idx = ringSlot[slot][section];
+        ringSlot[slot][section] = -1;
+        if (idx >= 0 && ring.awaiting(idx)) {
+            ring.complete(idx, 0L);
+            syntheticZeros++;
         }
     }
 
-    private boolean probe() {
-        IntBuffer one = BufferUtils.newIntBuffer(1);
-        Gdx.gl30.glGenQueries(1, one);
-        int id = one.get(0);
-        if (id == 0) {
-            Gdx.app.log("GpuPassTimer", "timer queries unavailable");
-            return false;
+    private void settleRing() {
+        flushSyntheticZeros();
+        while (ring.readyCount() > KEEP) {
+            pollOne();
         }
-        drainErrors();
-        boolean stamped = stamp(id);
-        int err = Gdx.gl.glGetError();
-        one.position(0);
-        one.limit(1);
-        one.put(0, id);
-        one.position(0);
-        Gdx.gl30.glDeleteQueries(1, one);
-        drainErrors();
-        if (!stamped || err != GL20.GL_NO_ERROR) {
-            Gdx.app.log("GpuPassTimer", "timer queries unavailable (" + err + ")");
-            return false;
-        }
-        return true;
+        flushSyntheticZeros();
     }
 
-    private boolean stamp(int id) {
-        try {
-            queryCounter.invokeExact(id, GL_TIMESTAMP);
-            return true;
-        } catch (Throwable t) {
-            failed = true;
-            Gdx.app.log("GpuPassTimer", "timestamp queries stopped");
-            return false;
+    private void flushSyntheticZeros() {
+        while (syntheticZeros > 0 && ring.readyCount() > 0 && ring.readyNanos(0) == 0L) {
+            pollOne();
         }
     }
 
-    private static void drainErrors() {
-        for (int i = 0; i < 8; i++) {
-            if (Gdx.gl.glGetError() == GL20.GL_NO_ERROR) {
-                return;
-            }
+    private void pollOne() {
+        int n = ring.poll(oneNs, oneLabel);
+        if (n == 1 && oneNs[0] == 0L && syntheticZeros > 0) {
+            syntheticZeros--;
         }
+    }
+
+    private static String gpuName(int section) {
+        return switch (section) {
+            case FrameProfiler.RTT_REFRACT -> "rttRefract";
+            case FrameProfiler.RTT_REFLECT -> "rttReflect";
+            case FrameProfiler.SKY -> "sky";
+            case FrameProfiler.TERRAIN -> "terrain";
+            case FrameProfiler.OPAQUE -> "opaque";
+            case FrameProfiler.WATER -> "water";
+            case FrameProfiler.ALPHA -> "alpha";
+            default -> "pass";
+        };
     }
 }

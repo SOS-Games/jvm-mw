@@ -24,7 +24,13 @@ Headless dumps (no window):
 
 ```bat
 gradlew.bat :core:debugCli --args="help"
+gradlew.bat :core:debugCli --args="engine help"
+gradlew.bat :core:debugCli --args="engine engine.info"
+gradlew.bat :core:debugCli --args="engine debug.vars"
+gradlew.bat :core:debugCli --args="engine gl.timers"
 ```
+
+`engine` prints one JSON object from `engine-console`. `gl.timers` is unbound in that headless run (no window, no pass timer).
 
 ## Morrowind data (required)
 

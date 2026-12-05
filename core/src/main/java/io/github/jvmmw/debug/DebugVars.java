@@ -14,7 +14,8 @@ import java.util.Properties;
  * env JVMMW_DEBUG_NAME (dots to underscores).
  *
  * Dump / F4 list these. Vanilla wander is speed 1, turn 900, radius 0 and
- * node radius 0 (ESM AI_W), frequency 1.
+ * node radius 0 (ESM AI_W), frequency 1. The same names are on the engine
+ * console (debug.vars). That listing does not change this text or the F4 line.
  */
 public final class DebugVars {
     /**
@@ -54,7 +55,34 @@ public final class DebugVars {
      */
     public static boolean gpuTimers = b("gpuTimers", false);
 
+    private static boolean engineRegistered;
     private static Properties localProps;
+
+    static {
+        registerEngine();
+    }
+
+    /** Idempotent. DebugCli and class init both call this. */
+    static void registerEngine() {
+        if (engineRegistered) {
+            return;
+        }
+        io.github.sosgames.engine.core.DebugVars shared = io.github.sosgames.engine.core.DebugVars.shared();
+        shared.register("wanderSpeed", () -> Float.toString(wanderSpeed), null);
+        shared.register("creaWanderSpeed", () -> Float.toString(creaWanderSpeed), null);
+        shared.register("wanderTurn", () -> Float.toString(wanderTurn), null);
+        shared.register("wanderRadius", () -> Float.toString(wanderRadius), null);
+        shared.register("nodeWanderRadius", () -> Float.toString(nodeWanderRadius), null);
+        shared.register("wanderFrequency", () -> Float.toString(wanderFrequency), null);
+        shared.register("idleDuration", () -> Float.toString(idleDuration), null);
+        shared.register("gpuTimers", () -> gpuTimers ? "1" : "0", DebugVars::writeGpuTimers);
+        engineRegistered = true;
+    }
+
+    private static void writeGpuTimers(String raw) {
+        gpuTimers = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
 
     private DebugVars() {
     }

@@ -2,3 +2,8 @@ plugins {
   id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 include 'lwjgl3', 'core'
+
+def engineDir = file("../jvm-engine")
+if (engineDir.isDirectory()) {
+    includeBuild(engineDir)
+}

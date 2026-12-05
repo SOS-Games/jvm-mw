@@ -29,9 +29,11 @@ OpenMW symbol pairs live in [NAME_MAP.md](NAME_MAP.md). Do not add “Maps to �
 
 `settings.gradle` includes `core` and `lwjgl3`. Java 21 (`build.gradle`). Versions in `gradle.properties`: libGDX `1.14.0`, project `0.1.0`. Wrapper is Gradle 9.3.1.
 
+When `../jvm-engine` is a directory, it is an included build. `core` then depends on `com.github.SOS-Games.jvm-engine:engine-core:0.1.0`, `engine-console`, and `engine-gl`.
+
 | Module | Role |
 | --- | --- |
-| `core` | All game code. `java-library`. Depends on `gdx`, `gdx-bullet`, recast4j `recast` + `detour` 1.5.7, sqlite-jdbc 3.47.1.0, lz4-java 1.8.0 (`core/build.gradle`). |
+| `core` | All game code. `java-library`. Depends on `gdx`, `gdx-bullet`, recast4j `recast` + `detour` 1.5.7, sqlite-jdbc 3.47.1.0, lz4-java 1.8.0, and the three engine modules above (`core/build.gradle`). |
 | `lwjgl3` | Desktop window. Depends on `gdx-backend-lwjgl3`, `gdx-platform` natives-desktop, `gdx-bullet-platform` natives-desktop, and `project(':core')`. `application` plugin. Main class `io.github.jvmmw.lwjgl3.Lwjgl3Launcher`. |
 
 Tasks agents actually run, from the repo root (working dir is the repo root for both `run` and `debugCli`, so `local.properties` resolves):
@@ -43,7 +45,15 @@ Tasks agents actually run, from the repo root (working dir is the repo root for 
 | `:core:debugCli --args="help"` | Headless. Main `io.github.jvmmw.debug.DebugCli`. Registered in `core/build.gradle` (`debugCli`). |
 | `:lwjgl3:jar` | Fat jar `jvm-mw-0.1.0.jar`. |
 
-`debugCli` commands (`DebugCli.main`, `core/src/main/java/io/github/jvmmw/debug/DebugCli.java:58`): `nif`, `cell`, `interiors`, `spawn`, `npc`, `crea`, `actor`, `levc`, `kf`, `exterior`, `pgrd`, `navdb`, `navpath`. When to use each: [AGENTS.md](../AGENTS.md). `main` also runs `AiPackage.check*` self-checks before the command (`49`).
+`debugCli` commands (`DebugCli.main`): `nif`, `cell`, `interiors`, `spawn`, `npc`, `crea`, `actor`, `levc`, `kf`, `exterior`, `pgrd`, `navdb`, `navpath`, `engine`. When to use each: [AGENTS.md](../AGENTS.md). `main` also runs `AiPackage.check*` self-checks before the command. `engine` prints one JSON object (`help`, `engine.info`, `debug.vars`, `gl.timers`).
+
+## Engine link
+
+`EngineConsole` registers `BuiltinConsoleModule` and `GlConsoleModule`. Viewer knobs keep their `DebugVars` names, Dump line, and F4 line; the same names are also on the engine registry. `gpuTimers` is the writable one.
+
+`GpuPassTimer` still uses `GL_TIMESTAMP` pairs, four frames, a three-frame wait, and the water-frame hold. The pairs are an `engine-gl` `GpuTimerRing`. `LwjglTimestampQueries` issues the LWJGL calls and does not ask the driver about a stamp younger than three frames. `gl.timers` reads the ready prefix. Headless `engine gl.timers` has no ring.
+
+Left for a later `engine-3d` pass: `GlStateCache` (mesh binds also remember wrap mode, and several places call `glUseProgram` directly), `ShaderVariants` (the world shader’s `ALPHA_TEST` line stays a string prepend so the driver still compiles that text), `RenderTargetDesc` (scene and water targets are float color and depth textures, and the type does not allocate a framebuffer), `SectionProfiler` (frame times stay in `FrameProfiler` and `PerfTrace`: the 60-frame window, Dump text, and worker-thread spans).
 
 ## Modules and packages
 
@@ -319,7 +329,8 @@ Aim name: `syncAimName` (`1162`) → `CellSceneBuilder.aimName` → `NpcMannequi
 | `DebugCli` | `debug/DebugCli.java` | Headless. Same ESM/NIF parsers as the viewer. |
 | `DebugVars` | `debug/DebugVars.java` | `wanderSpeed` default 3, `creaWanderSpeed` 9, `wanderTurn` 270, `wanderRadius` 900, `nodeWanderRadius` 900, `wanderFrequency` 5, `idleDuration` 2, `gpuTimers` default off (`24–55`). 0 radius means ESM `AI_W`. Do not revert defaults a user changed. |
 | `FrameProfiler` | `debug/FrameProfiler.java` | Sections: walkStep, update, rttRefract, rttReflect, sky, terrain, opaque, water, alpha, hud. Overlay averages 60 frames. Wait until `n=60` before reading fps. Drawing passes also show cpu/gpu ms. |
-| `GpuPassTimer` | `debug/GpuPassTimer.java` | Off unless `gpuTimers` is on. Four frames of `GL_TIMESTAMP` pairs, read with the 64-bit getter once a frame is ready and at least three frames old. The gpu line stays on the last frame that drew the water cameras (`gpu.water=1`). |
+| `GpuPassTimer` | `debug/GpuPassTimer.java` | Off unless `gpuTimers` is on. Four frames of `GL_TIMESTAMP` pairs on an `engine-gl` ring, read with the 64-bit getter once a frame is ready and at least three frames old. The gpu line stays on the last frame that drew the water cameras (`gpu.water=1`). `gl.timers` reads that ring. |
+| `EngineConsole` | `debug/EngineConsole.java` | `engine` subcommand. `help`, `engine.info`, `debug.vars`, `gl.timers`. |
 | `PerfTrace` | `debug/PerfTrace.java` | Nested spans. `traceFrame` is this frame. Spans over 50 ms stay in `traceSlow` (16 kept). Over 100 ms logs `perf`. `traceLoad` sums `load.parse`, `load.dispose`, `load.land`, `load.place`, `load.cook`, `load.prep`, `load.adopt`, `walk.parse` (`29`). |
 | `NifDump` | `debug/NifDump.java` | `nif` command text. |
 | `KitSeams` | `debug/KitSeams.java` | `cell` command: `seam meet` / `gap` / `island` from kit AABBs. |
