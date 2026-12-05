@@ -3,11 +3,13 @@ package io.github.jvmmw.debug;
 import io.github.sosgames.engine.console.BuiltinConsoleModule;
 import io.github.sosgames.engine.console.CommandRegistry;
 import io.github.sosgames.engine.gl.GlConsoleModule;
+import io.github.sosgames.engine.physics.PhysicsConsoleModule;
 
 /**
  * Engine console wired into the headless debug CLI. Commands are help,
- * engine.info, debug.vars, and gl.timers. No window. gl.timers stays unbound
- * until the viewer has created a pass timer.
+ * engine.info, debug.vars, gl.timers, profile.sections, and physics.stats.
+ * No window. gl.timers stays unbound until the viewer has created a pass
+ * timer. physics.stats stays unbound until a cell has a collision world.
  */
 public final class EngineConsole {
     private static final CommandRegistry REGISTRY = build();
@@ -29,6 +31,7 @@ public final class EngineConsole {
         CommandRegistry registry = new CommandRegistry();
         new BuiltinConsoleModule().register(registry);
         new GlConsoleModule().register(registry);
+        new PhysicsConsoleModule().register(registry);
         return registry;
     }
 }

@@ -32,3 +32,9 @@ These match what the viewer already is (walk Town, look, Dump) and were explicit
 | **Skinned bound updates** | NPC AABB is rest-pose. Idle motion can pop in/out of cull. |
 
 When a topic ships, delete its row here.
+
+## Future: mod physics objects
+
+Not a small slice. Do not spec it until the engine-physics kinematic bodies are confirmed in-game.
+
+Animated mod objects (NIF controllers, Lua-moved platforms, lifts) would create a kinematic body from the triangles `BulletWorld` already cooks, then call `setKinematicTarget` with that node's world matrix each frame. The player motor can ride that body or be pushed out of it. Today's doors and taken items stay static collision objects updated by `syncFollowers`. The player capsule, step, and push impulse stay the OpenMW numbers, with push left off.

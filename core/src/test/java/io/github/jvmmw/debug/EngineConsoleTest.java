@@ -21,6 +21,9 @@ class EngineConsoleTest {
         assertTrue(names(commands).contains("debug.vars"));
         assertTrue(names(commands).contains("gl.timers"));
         assertTrue(names(commands).contains("profile.sections"));
+        assertTrue(names(commands).contains("physics.stats"));
+        assertTrue(names(commands).contains("physics.bodies"));
+        assertTrue(names(commands).contains("physics.raycast"));
     }
 
     @Test
@@ -86,6 +89,13 @@ class EngineConsoleTest {
         assertTrue(help.contains("nif"));
         assertTrue(help.contains("engine gl.timers"));
         assertTrue(help.contains("profile.sections"));
+    }
+
+    @Test
+    void physicsStatsStayUnboundWithoutAWorld() {
+        Json.Obj data = exec("physics.stats");
+        assertFalse(data.bool("bound"));
+        assertEquals(0, data.lng("bodies"));
     }
 
     @Test

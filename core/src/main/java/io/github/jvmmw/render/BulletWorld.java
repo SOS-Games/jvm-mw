@@ -2,23 +2,19 @@ package io.github.jvmmw.render;
 
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.LandRecord;
+import io.github.sosgames.engine.physics.CharacterMotor;
+import io.github.sosgames.engine.physics.CharacterSettings;
+import io.github.sosgames.engine.physics.CollisionFilter;
+import io.github.sosgames.engine.physics.PhysicsProbe;
+import io.github.sosgames.engine.physics.PhysicsWorld;
+import io.github.sosgames.engine.physics.SweepHit;
 
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Quaternion;
 import com.badlogic.gdx.math.Vector3;
-import com.badlogic.gdx.physics.bullet.Bullet;
-import com.badlogic.gdx.physics.bullet.collision.ClosestConvexResultCallback;
-import com.badlogic.gdx.physics.bullet.collision.ClosestRayResultCallback;
-import com.badlogic.gdx.physics.bullet.collision.ContactResultCallback;
 import com.badlogic.gdx.physics.bullet.collision.btBvhTriangleMeshShape;
-import com.badlogic.gdx.physics.bullet.collision.btCapsuleShape;
-import com.badlogic.gdx.physics.bullet.collision.btCollisionDispatcher;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionObject;
-import com.badlogic.gdx.physics.bullet.collision.btCollisionObjectWrapper;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionWorld;
-import com.badlogic.gdx.physics.bullet.collision.btDbvtBroadphase;
-import com.badlogic.gdx.physics.bullet.collision.btDefaultCollisionConfiguration;
-import com.badlogic.gdx.physics.bullet.collision.btManifoldPoint;
 import com.badlogic.gdx.physics.bullet.collision.btIndexedMesh;
 import com.badlogic.gdx.physics.bullet.collision.btTriangleIndexVertexArray;
 import com.badlogic.gdx.physics.bullet.collision.btTriangleMesh;
@@ -39,10 +35,9 @@ import java.util.Set;
  * JNI Bullet collision world for the loaded cell. Land is one mesh per TES
  * tile. A static mesh is cooked once per shape and scale, then each copy
  * only gets a transform. Doors and loose items stay unique because they
- * move. WASD sweeps a capsule (not a rigid body) against World and
- * HeightMap, in short slices that include the jump, and slides along a
- * corner instead of stepping through it. A hit above the feet is a
- * ceiling even when the triangle normal points up. NPC feet snap with a down hit
+ * move. WASD asks the engine character motor to sweep a capsule against
+ * World and HeightMap. The step, slope, and gravity numbers are passed in.
+ * Land and NIF shapes are cooked here. NPC feet snap with a down hit
  * on the same world. Swung doors
  * and takeable items follow their SceneNode; trees stay baked at load pose.
  * Chair HUD has no world.
@@ -65,16 +60,18 @@ public final class BulletWorld {
     /** Longest single sweep. A slower frame is split so it cannot tunnel. */
     private static final float SLICE = 16f;
     private static final float MAX_SLICE_DT = 1f / 30f;
-    private static final float MAX_SLOPE_COS = (float) Math.cos(Math.toRadians(46));
+    private static final float MAX_SLOPE_DEGREES = 46f;
+    private static final float GROUND_RAY_LIFT = 512f;
+    private static final float CEILING_PROBE = 256f;
     private static final int PLAYER_MASK = WORLD | HEIGHT_MAP;
 
     private static final float STEP = LandRecord.CELL_SIZE / (float) (LandRecord.SIZE - 1);
     private static final float RAY_DOWN = 8192f;
 
     private static boolean natives;
-    private static btDefaultCollisionConfiguration config;
-    private static btCollisionDispatcher dispatcher;
-    private static btDbvtBroadphase broadphase;
+    private static PhysicsWorld physics;
+    private static CharacterMotor motor;
+    private static CharacterSettings character;
     private static btCollisionWorld world;
     private static int landBodies;
     private static int worldBodies;
@@ -88,35 +85,18 @@ public final class BulletWorld {
     private static final Map<ShapeKey, SharedShape> sharedShapes = new HashMap<>();
     private static final Set<Long> readyCells = new HashSet<>();
     private static boolean interiorReady;
-    private static final Vector3 hit = new Vector3();
-    private static final Vector3 rayFrom = new Vector3();
-    private static final Vector3 rayTo = new Vector3();
     private static final Vector3 va = new Vector3();
     private static final Vector3 vb = new Vector3();
     private static final Vector3 vc = new Vector3();
-    private static final Vector3 from = new Vector3();
-    private static final Vector3 to = new Vector3();
-    private static final Vector3 n = new Vector3();
     private static final Matrix4 tmpMat = new Matrix4();
     private static final Quaternion tmpQ = new Quaternion();
     private static final Vector3 tmpT = new Vector3();
     private static final Vector3 tmpS = new Vector3();
     private static final Vector3 ones = new Vector3(1f, 1f, 1f);
-    private static final Matrix4 fromMat = new Matrix4();
-    private static final Matrix4 toMat = new Matrix4();
-    private static final float[] slid = new float[3];
-    private static final Hit best = new Hit();
-
-    private static btCapsuleShape capsule;
-    private static btCollisionObject probe;
-    private static ClosestConvexResultCallback sweepCb;
-    private static DeepestContact contactCb;
-    private static ClosestRayResultCallback rayCb;
 
     public static boolean onGround;
     public static float floorY = Float.NaN;
     public static float ceilY = Float.NaN;
-    private static float vy;
 
     private BulletWorld() {
     }
@@ -126,21 +106,12 @@ public final class BulletWorld {
         if (natives) {
             return;
         }
-        Bullet.init();
+        PhysicsWorld.initNatives(RADIUS, HEIGHT);
         natives = true;
-        float cyl = HEIGHT - 2f * RADIUS;
-        capsule = new btCapsuleShape(RADIUS, Math.max(0.01f, cyl));
-        probe = new btCollisionObject();
-        probe.setCollisionShape(capsule);
-        probe.setCollisionFlags(btCollisionObject.CollisionFlags.CF_NO_CONTACT_RESPONSE);
-        sweepCb = new ClosestConvexResultCallback(from, to);
-        sweepCb.setCollisionFilterGroup(ACTOR);
-        sweepCb.setCollisionFilterMask(PLAYER_MASK);
-        contactCb = new DeepestContact();
-        contactCb.setCollisionFilterGroup(ACTOR);
-        contactCb.setCollisionFilterMask(PLAYER_MASK);
-        rayCb = new ClosestRayResultCallback(rayFrom, rayTo);
-        rayCb.setCollisionFilterGroup(ACTOR);
+        character = new CharacterSettings(HEIGHT, RADIUS, EYE_HEIGHT, STEP_UP, STEP_DOWN, GROUND_OFFSET, GRAVITY,
+            MARGIN, SLICE, MAX_SLICE_DT, MAX_SLOPE_DEGREES, RAY_DOWN, GROUND_RAY_LIFT, CEILING_PROBE, ACTOR,
+            PLAYER_MASK, HEIGHT_MAP);
+        motor = new CharacterMotor(character);
     }
 
     /** Same moments as a cell graph swap: interior load and walk-grid swap. */
@@ -158,15 +129,15 @@ public final class BulletWorld {
             return;
         }
         disposeWorld();
-        config = new btDefaultCollisionConfiguration();
-        dispatcher = new btCollisionDispatcher(config);
-        broadphase = new btDbvtBroadphase();
-        world = new btCollisionWorld(dispatcher, broadphase, config);
-        world.setForceUpdateAllAabbs(false);
+        physics = new PhysicsWorld();
+        physics.setRayFilter(new CollisionFilter(ACTOR, PLAYER_MASK));
+        world = physics.collisionWorld();
+        motor.bind(physics);
+        PhysicsProbe.bind(physics);
         onGround = false;
         floorY = Float.NaN;
         ceilY = Float.NaN;
-        vy = 0f;
+        motor.setVertical(0f);
         readyCells.clear();
         interiorReady = false;
     }
@@ -233,46 +204,23 @@ public final class BulletWorld {
 
     public static void disposeWorld() {
         disposeBodies();
-        if (world != null) {
-            world.dispose();
-            world = null;
+        if (motor != null) {
+            motor.bind(null);
         }
-        if (dispatcher != null) {
-            dispatcher.dispose();
-            dispatcher = null;
+        if (physics != null) {
+            physics.dispose();
+            physics = null;
         }
-        if (broadphase != null) {
-            broadphase.dispose();
-            broadphase = null;
-        }
-        if (config != null) {
-            config.dispose();
-            config = null;
-        }
+        world = null;
+        PhysicsProbe.bind(null);
     }
 
     /** Player capsule. Viewer shutdown only. */
     public static void disposeInterned() {
-        if (sweepCb != null) {
-            sweepCb.dispose();
-            sweepCb = null;
-        }
-        if (contactCb != null) {
-            contactCb.dispose();
-            contactCb = null;
-        }
-        if (rayCb != null) {
-            rayCb.dispose();
-            rayCb = null;
-        }
-        if (probe != null) {
-            probe.dispose();
-            probe = null;
-        }
-        if (capsule != null) {
-            capsule.dispose();
-            capsule = null;
-        }
+        PhysicsWorld.releaseNatives();
+        motor = null;
+        character = null;
+        natives = false;
     }
 
     public static boolean alive() {
@@ -293,12 +241,18 @@ public final class BulletWorld {
 
     /** HeightMap hit Y under the camera, or NaN. */
     public static float floorY(float glX, float glY, float glZ) {
-        return rayDown(glX, glY, glZ, HEIGHT_MAP);
+        if (physics == null || bodies.isEmpty()) {
+            return Float.NaN;
+        }
+        return physics.rayDown(glX, glY, glZ, RAY_DOWN, ACTOR, HEIGHT_MAP);
     }
 
     /** World + HeightMap hit Y under the camera, or NaN. */
     public static float hitY(float glX, float glY, float glZ) {
-        return rayDown(glX, glY, glZ, PLAYER_MASK);
+        if (physics == null || bodies.isEmpty()) {
+            return Float.NaN;
+        }
+        return physics.rayDown(glX, glY, glZ, RAY_DOWN, ACTOR, PLAYER_MASK);
     }
 
     /** Land or kit bodies for the current cell. Empty during Chair and while a cell is still placing. */
@@ -351,7 +305,7 @@ public final class BulletWorld {
         if (world == null || staged == null) {
             return;
         }
-        world.addCollisionObject(staged.obj, staged.group, ACTOR | PROJECTILE);
+        physics.addObject(staged.obj, staged.group, ACTOR | PROJECTILE);
         world.updateSingleAabb(staged.obj);
         bodies.add(staged.obj);
         if (staged.land) {
@@ -389,14 +343,15 @@ public final class BulletWorld {
 
     public static boolean hitsPlayer(SceneNode node, float eyeX, float eyeY, float eyeZ) {
         Live live = node == null ? null : byNode.get(node);
-        if (live == null || world == null || probe == null || contactCb == null) {
+        if (live == null || physics == null) {
             return false;
         }
-        fromMat.setToTranslation(eyeX, eyeY - EYE_HEIGHT + HALF_H, eyeZ);
-        probe.setWorldTransform(fromMat);
-        contactCb.reset();
-        world.contactPairTest(probe, live.obj, contactCb);
-        return contactCb.ok;
+        float centerY = eyeY - EYE_HEIGHT + HALF_H;
+        if (motor == null || motor.capsule() == null) {
+            return false;
+        }
+        return physics.contactPair(live.obj, eyeX, centerY, eyeZ, ACTOR, PLAYER_MASK, character.maxSlopeCos(),
+            motor.capsule());
     }
 
     public static void remove(SceneNode node) {
@@ -407,8 +362,8 @@ public final class BulletWorld {
         if (live == null) {
             return;
         }
-        if (world != null) {
-            world.removeCollisionObject(live.obj);
+        if (physics != null) {
+            physics.removeObject(live.obj);
         }
         bodies.remove(live.obj);
         objectShapes.remove(live.shape);
@@ -492,457 +447,51 @@ public final class BulletWorld {
         if (!hasPhysics()) {
             return;
         }
-        vy = 0f;
+        motor.setVertical(0f);
         float origin = eye.y - EYE_HEIGHT;
         float feet = origin;
+        SweepHit best = motor.hit();
         if (interior) {
-            sweepDown(eye.x, origin + 8f, eye.z, STEP_DOWN + 96f);
+            motor.sweepDown(eye.x, origin + 8f, eye.z, STEP_DOWN + 96f);
             if (best.ok && best.walkable && best.y <= origin + 8f) {
                 feet = best.y + GROUND_OFFSET;
             }
         } else {
-            sweepDown(eye.x, origin + 256f, eye.z, 512f);
+            motor.sweepDown(eye.x, origin + 256f, eye.z, 512f);
             if (best.ok && best.walkable) {
                 feet = best.y + GROUND_OFFSET;
             }
         }
-        sweepUp(eye.x, feet, eye.z, 8f);
+        motor.sweepUp(eye.x, feet, eye.z, 8f);
         if (best.ok && feet + HEIGHT > best.y - MARGIN) {
             feet = best.y - HEIGHT - MARGIN;
         }
         eye.y = feet + EYE_HEIGHT;
-        refreshDebug(eye.x, feet, eye.z);
+        copyMotor(eye.x, feet, eye.z);
     }
 
     /**
-     * Player camera walk. Each slice sweeps the sideways move and the jump
-     * together, steps onto a low curb only when that higher sweep is clear,
-     * and slides along the crease of two walls. Space and look-dolly stop at
-     * roofs and dock undersides. The capsule is not added as a body.
+     * Player camera walk. The engine motor sweeps, steps, and slides.
+     * The capsule is not added as a body.
      */
     public static void move(Vector3 eye, float dx, float dy, float dz, float dt) {
         if (!hasPhysics()) {
-            vy = 0f;
-            return;
-        }
-        if (dt < 0f) {
-            dt = 0f;
-        }
-        float x = eye.x;
-        float z = eye.z;
-        float feet = eye.y - EYE_HEIGHT;
-        recover(x, feet, z);
-        x = best.px;
-        feet = best.py;
-        z = best.pz;
-        float len = len3(dx, dy, dz);
-        int parts = Math.max(1, (int) Math.ceil(len / SLICE));
-        int timeParts = Math.max(1, (int) Math.ceil(dt / MAX_SLICE_DT));
-        parts = Math.max(parts, timeParts);
-        float inv = 1f / parts;
-        for (int i = 0; i < parts; i++) {
-            collide(x, feet, z, dx * inv, dy * inv, dz * inv);
-            x = slid[0];
-            feet = slid[1];
-            z = slid[2];
-        }
-        sweepDown(x, feet + 2f, z, STEP_DOWN + 4f);
-        boolean floorHere = best.ok && best.walkable && best.y <= feet + 2f
-            && feet - best.y <= STEP_DOWN;
-        if (floorHere && dy <= 0f) {
-            feet = best.y + GROUND_OFFSET;
-            onGround = true;
-            vy = 0f;
-        } else {
-            onGround = false;
-            if (dy <= 0f) {
-                int gParts = Math.max(1, (int) Math.ceil(dt / MAX_SLICE_DT));
-                float gdt = dt / gParts;
-                for (int i = 0; i < gParts; i++) {
-                    vy -= GRAVITY * gdt;
-                    if (vy > 0f) {
-                        vy = 0f;
-                    }
-                    float fall = vy * gdt;
-                    int fallParts = Math.max(1, (int) Math.ceil(Math.abs(fall) / SLICE));
-                    float slice = fall / fallParts;
-                    for (int s = 0; s < fallParts; s++) {
-                        collide(x, feet, z, 0f, slice, 0f);
-                        x = slid[0];
-                        feet = slid[1];
-                        z = slid[2];
-                    }
-                    sweepDown(x, feet + 2f, z, STEP_DOWN + 4f);
-                    if (best.ok && best.walkable && feet - best.y <= GROUND_OFFSET + 4f) {
-                        feet = best.y + GROUND_OFFSET;
-                        onGround = true;
-                        vy = 0f;
-                        break;
-                    }
-                }
-            } else {
-                vy = 0f;
-            }
-        }
-        sweepUp(x, feet, z, Math.max(STEP_UP + 8f, dy));
-        if (best.ok && feet + HEIGHT > best.y - MARGIN) {
-            feet = best.y - HEIGHT - MARGIN;
-            if (vy > 0f) {
-                vy = 0f;
-            }
-        }
-        recover(x, feet, z);
-        x = best.px;
-        feet = best.py;
-        z = best.pz;
-        eye.set(x, feet + EYE_HEIGHT, z);
-        refreshDebug(x, feet, z);
-    }
-
-    /** One short move. Refuses a destination that starts inside a wall. */
-    private static void collide(float x, float feet, float z, float dx, float dy, float dz) {
-        float vx = dx;
-        float vyMove = dy;
-        float vz = dz;
-        float px = x;
-        float py = feet;
-        float pz = z;
-        float prevNx = 0f;
-        float prevNy = 1f;
-        float prevNz = 0f;
-        boolean havePrev = false;
-        for (int iter = 0; iter < 4; iter++) {
-            float len = len3(vx, vyMove, vz);
-            if (len < 1e-4f) {
-                break;
-            }
-            if (vx != 0f || vz != 0f) {
-                float landAt = rayDown(px + vx, py + 512f, pz + vz, HEIGHT_MAP);
-                if (!Float.isNaN(landAt) && landAt > py + STEP_UP + GROUND_OFFSET + 4f) {
-                    vx = 0f;
-                    vz = 0f;
-                    continue;
-                }
-            }
-            sweepPose(px, py, pz, px + vx, py + vyMove, pz + vz);
-            if (!best.ok) {
-                if (overlaps(px + vx, py + vyMove, pz + vz)
-                    || blockedSegment(px, py + HALF_H, pz, px + vx, py + vyMove + HALF_H, pz + vz)
-                    || blockedSegment(px, py + HEIGHT, pz, px + vx, py + vyMove + HEIGHT, pz + vz)) {
-                    break;
-                }
-                px += vx;
-                py += vyMove;
-                pz += vz;
-                break;
-            }
-            float frac = best.fraction;
-            float nx = best.nx;
-            float ny = best.ny;
-            float nz = best.nz;
-            float hitY = best.y;
-            float travel = Math.max(0f, frac * len - MARGIN);
-            float s = len > 1e-4f ? travel / len : 0f;
-            px += vx * s;
-            py += vyMove * s;
-            pz += vz * s;
-            // Both windings are in the mesh. A roof hit can come back with the
-            // upward normal. That is a ceiling when the contact is at the head,
-            // not a floor to stand on.
-            if (ny > MAX_SLOPE_COS) {
-                if (hitY <= py + STEP_UP) {
-                    break;
-                }
-                nx = -nx;
-                ny = -ny;
-                nz = -nz;
-            }
-            float remain = Math.max(0f, 1f - frac);
-            if (ny > -0.5f && hitY - py < STEP_UP && len3(vx, 0f, vz) >= Math.abs(vyMove)) {
-                if (tryStep(px, py, pz, vx * remain, vz * remain)) {
-                    return;
-                }
-            }
-            float fnx = nx;
-            float fny = ny;
-            float fnz = nz;
-            if (fny > -0.2f && fny < MAX_SLOPE_COS) {
-                fny = 0f;
-                float h = (float) Math.hypot(fnx, fnz);
-                if (h > 1e-4f) {
-                    fnx /= h;
-                    fnz /= h;
-                }
-            }
-            float rvx = vx * remain;
-            float rvy = vyMove * remain;
-            float rvz = vz * remain;
-            if (havePrev && prevNx * fnx + prevNy * fny + prevNz * fnz <= 0f) {
-                float cx = prevNy * fnz - prevNz * fny;
-                float cy = prevNz * fnx - prevNx * fnz;
-                float cz = prevNx * fny - prevNy * fnx;
-                float cl = len3(cx, cy, cz);
-                if (cl < 1e-4f) {
-                    break;
-                }
-                cx /= cl;
-                cy /= cl;
-                cz /= cl;
-                float along = rvx * cx + rvy * cy + rvz * cz;
-                vx = cx * along;
-                vyMove = cy * along;
-                vz = cz * along;
-                float ax = prevNx + fnx;
-                float ay = prevNy + fny;
-                float az = prevNz + fnz;
-                float al = len3(ax, ay, az);
-                if (al > 1e-4f) {
-                    nudge(px, py, pz, ax / al, ay / al, az / al);
-                    px = slid[0];
-                    py = slid[1];
-                    pz = slid[2];
-                }
-            } else {
-                float into = rvx * fnx + rvy * fny + rvz * fnz;
-                if (into < 0f) {
-                    rvx -= fnx * into;
-                    rvy -= fny * into;
-                    rvz -= fnz * into;
-                }
-                vx = rvx;
-                vyMove = rvy;
-                vz = rvz;
-                nudge(px, py, pz, fnx, fny, fnz);
-                px = slid[0];
-                py = slid[1];
-                pz = slid[2];
-            }
-            if (vx * dx + vyMove * dy + vz * dz <= 0f) {
-                break;
-            }
-            havePrev = true;
-            prevNx = nx;
-            prevNy = ny;
-            prevNz = nz;
-        }
-        setSlid(px, py, pz);
-    }
-
-    /** Step onto a curb. A raised sweep that starts inside geometry is not a clear path. */
-    private static boolean tryStep(float x, float feet, float z, float dx, float dz) {
-        if (Math.abs(dx) < 1e-4f && Math.abs(dz) < 1e-4f) {
-            return false;
-        }
-        float up = STEP_UP;
-        sweepUp(x, feet, z, STEP_UP);
-        if (best.ok) {
-            up = Math.max(0f, best.y - (feet + HEIGHT) - MARGIN);
-        }
-        if (up <= MARGIN || overlaps(x, feet + up, z)) {
-            return false;
-        }
-        sweepPose(x, feet + up, z, x + dx, feet + up, z + dz);
-        if (best.ok || overlaps(x + dx, feet + up, z + dz)) {
-            return false;
-        }
-        sweepDown(x + dx, feet + up + 2f, z + dz, up + STEP_DOWN);
-        if (best.ok && best.walkable && best.y <= feet + STEP_UP + 2f) {
-            float land = best.y + GROUND_OFFSET;
-            if (!overlaps(x + dx, land, z + dz)) {
-                setSlid(x + dx, land, z + dz);
-                return true;
-            }
-        }
-        if (overlaps(x + dx, feet, z + dz)) {
-            return false;
-        }
-        setSlid(x + dx, feet, z + dz);
-        return true;
-    }
-
-    /** A couple of units along the contact normal, stopping if that enters another surface. */
-    private static void nudge(float x, float feet, float z, float nx, float ny, float nz) {
-        float d = MARGIN * 2f;
-        sweepPose(x, feet, z, x + nx * d, feet + ny * d, z + nz * d);
-        if (!best.ok) {
-            if (overlaps(x + nx * d, feet + ny * d, z + nz * d)) {
-                setSlid(x, feet, z);
-            } else {
-                setSlid(x + nx * d, feet + ny * d, z + nz * d);
+            if (motor != null) {
+                motor.setVertical(0f);
             }
             return;
         }
-        float travel = Math.max(0f, best.fraction * d - MARGIN);
-        float s = d > 1e-4f ? travel / d : 0f;
-        setSlid(x + nx * d * s, feet + ny * d * s, z + nz * d * s);
+        motor.move(eye, dx, dy, dz, dt);
+        onGround = motor.onGround();
+        floorY = motor.floorY();
+        ceilY = motor.ceilY();
     }
 
-    private static void setSlid(float x, float feet, float z) {
-        slid[0] = x;
-        slid[1] = feet;
-        slid[2] = z;
-    }
-
-    private static boolean overlaps(float x, float feet, float z) {
-        if (!deepest(x, feet, z)) {
-            return false;
-        }
-        if (best.walkable && best.y <= feet + STEP_UP && best.depth < RADIUS * 0.25f) {
-            return false;
-        }
-        return best.depth > MARGIN * 4f;
-    }
-
-    /**
-     * Push out along the contact normal a short way. A push that does not
-     * reduce the overlap is undone, so a thin wall is not crossed.
-     */
-    private static void recover(float x, float feet, float z) {
-        float px = x;
-        float py = feet;
-        float pz = z;
-        for (int i = 0; i < 4; i++) {
-            if (!deepest(px, py, pz)) {
-                break;
-            }
-            float depth = best.depth;
-            if (depth <= MARGIN * 2f) {
-                break;
-            }
-            boolean underFeet = best.y <= py + STEP_UP;
-            if (best.walkable && underFeet) {
-                py = Math.max(py, best.y + GROUND_OFFSET);
-                continue;
-            }
-            float nx = best.nx;
-            float ny = best.ny;
-            float nz = best.nz;
-            if (best.ny > MAX_SLOPE_COS && !underFeet) {
-                nx = -nx;
-                ny = -ny;
-                nz = -nz;
-            }
-            float push = Math.min(depth + MARGIN, 2f);
-            float tx = px + nx * push;
-            float ty = py + ny * push;
-            float tz = pz + nz * push;
-            sweepPose(px, py, pz, tx, ty, tz);
-            if (best.ok && best.fraction > 0.05f) {
-                float travel = Math.max(0f, best.fraction * push - MARGIN);
-                float s = push > 1e-4f ? travel / push : 0f;
-                px += nx * push * s;
-                py += ny * push * s;
-                pz += nz * push * s;
-                continue;
-            }
-            if (overlaps(tx, ty, tz)) {
-                float worse = best.depth;
-                if (worse >= depth - MARGIN) {
-                    break;
-                }
-            }
-            px = tx;
-            py = ty;
-            pz = tz;
-        }
-        best.px = px;
-        best.py = py;
-        best.pz = pz;
-    }
-
-    private static float len3(float x, float y, float z) {
-        return (float) Math.sqrt(x * x + y * y + z * z);
-    }
-
-    private static void refreshDebug(float x, float feet, float z) {
-        sweepDown(x, feet + 2f, z, STEP_DOWN + 8f);
-        floorY = best.ok ? best.y : Float.NaN;
-        onGround = best.ok && best.walkable && feet - best.y <= STEP_DOWN;
-        sweepUp(x, feet, z, 256f);
-        ceilY = best.ok ? best.y : Float.NaN;
-    }
-
-    private static void sweepDown(float x, float fromFeet, float z, float maxDist) {
-        sweepPose(x, fromFeet, z, x, fromFeet - maxDist, z);
-    }
-
-    private static void sweepUp(float x, float feet, float z, float maxDist) {
-        sweepPose(x, feet, z, x, feet + maxDist, z);
-    }
-
-    private static void sweepPose(float x0, float feet0, float z0, float x1, float feet1, float z1) {
-        best.clear();
-        if (world == null || capsule == null) {
-            return;
-        }
-        from.set(x0, feet0 + HALF_H, z0);
-        to.set(x1, feet1 + HALF_H, z1);
-        if (from.epsilonEquals(to, 1e-4f)) {
-            return;
-        }
-        fromMat.setToTranslation(from);
-        toMat.setToTranslation(to);
-        sweepCb.setRayFromWorld(from);
-        sweepCb.setConvexToWorld(to);
-        sweepCb.setClosestHitFraction(1f);
-        sweepCb.setHitCollisionObject(null);
-        sweepCb.setCollisionFilterGroup(ACTOR);
-        sweepCb.setCollisionFilterMask(PLAYER_MASK);
-        world.convexSweepTest(capsule, fromMat, toMat, sweepCb);
-        if (!sweepCb.hasHit()) {
-            return;
-        }
-        sweepCb.getHitPointWorld(hit);
-        sweepCb.getHitNormalWorld(n);
-        best.ok = true;
-        best.fraction = sweepCb.getClosestHitFraction();
-        best.y = hit.y;
-        best.nx = n.x;
-        best.ny = n.y;
-        best.nz = n.z;
-        best.walkable = n.y > MAX_SLOPE_COS;
-    }
-
-    private static boolean deepest(float x, float feet, float z) {
-        best.clear();
-        if (world == null || probe == null) {
-            return false;
-        }
-        fromMat.setToTranslation(x, feet + HALF_H, z);
-        probe.setWorldTransform(fromMat);
-        contactCb.reset();
-        world.contactTest(probe, contactCb);
-        if (!contactCb.ok) {
-            return false;
-        }
-        best.ok = true;
-        best.depth = contactCb.depth;
-        best.y = contactCb.y;
-        best.nx = contactCb.nx;
-        best.ny = contactCb.ny;
-        best.nz = contactCb.nz;
-        best.walkable = contactCb.walkable;
-        return true;
-    }
-
-    private static float rayDown(float glX, float glY, float glZ, int mask) {
-        if (world == null || bodies.isEmpty() || rayCb == null) {
-            return Float.NaN;
-        }
-        rayFrom.set(glX, glY, glZ);
-        rayTo.set(glX, glY - RAY_DOWN, glZ);
-        rayCb.setCollisionObject(null);
-        rayCb.setClosestHitFraction(1f);
-        rayCb.setRayFromWorld(rayFrom);
-        rayCb.setRayToWorld(rayTo);
-        rayCb.setCollisionFilterGroup(ACTOR);
-        rayCb.setCollisionFilterMask(mask);
-        world.rayTest(rayFrom, rayTo, rayCb);
-        if (!rayCb.hasHit()) {
-            return Float.NaN;
-        }
-        rayCb.getHitPointWorld(hit);
-        return hit.y;
+    private static void copyMotor(float x, float feet, float z) {
+        motor.refresh(x, feet, z);
+        onGround = motor.onGround();
+        floorY = motor.floorY();
+        ceilY = motor.ceilY();
     }
 
     /**
@@ -950,19 +499,10 @@ public final class BulletWorld {
      * The crosshair uses this so a wall hides an NPC's name.
      */
     public static boolean blockedSegment(float x0, float y0, float z0, float x1, float y1, float z1) {
-        if (world == null || bodies.isEmpty() || rayCb == null) {
+        if (physics == null || bodies.isEmpty()) {
             return false;
         }
-        rayFrom.set(x0, y0, z0);
-        rayTo.set(x1, y1, z1);
-        rayCb.setCollisionObject(null);
-        rayCb.setClosestHitFraction(1f);
-        rayCb.setRayFromWorld(rayFrom);
-        rayCb.setRayToWorld(rayTo);
-        rayCb.setCollisionFilterGroup(ACTOR);
-        rayCb.setCollisionFilterMask(PLAYER_MASK);
-        world.rayTest(rayFrom, rayTo, rayCb);
-        return rayCb.hasHit() && rayCb.getClosestHitFraction() < 0.97f;
+        return physics.blocked(x0, y0, z0, x1, y1, z1, ACTOR, PLAYER_MASK);
     }
 
     private static void addLandMesh(LandRecord land) {
@@ -1160,9 +700,9 @@ public final class BulletWorld {
     }
 
     private static void disposeBodies() {
-        if (world != null) {
+        if (physics != null) {
             for (btCollisionObject obj : bodies) {
-                world.removeCollisionObject(obj);
+                physics.removeObject(obj);
             }
         }
         for (btCollisionObject obj : bodies) {
@@ -1196,73 +736,4 @@ public final class BulletWorld {
         interiorReady = false;
     }
 
-    private static final class DeepestContact extends ContactResultCallback {
-        boolean ok;
-        float depth;
-        float y;
-        float nx;
-        float ny = 1f;
-        float nz;
-        boolean walkable;
-        private final Vector3 normal = new Vector3();
-        private final Vector3 point = new Vector3();
-
-        void reset() {
-            ok = false;
-            depth = 0f;
-            y = 0f;
-            nx = 0f;
-            ny = 1f;
-            nz = 0f;
-            walkable = false;
-        }
-
-        @Override
-        public float addSingleResult(btManifoldPoint cp, btCollisionObjectWrapper colObj0Wrap, int partId0, int index0,
-            btCollisionObjectWrapper colObj1Wrap, int partId1, int index1) {
-            float dist = cp.getDistance();
-            if (dist >= 0f) {
-                return 1f;
-            }
-            float d = -dist;
-            if (ok && d <= depth) {
-                return 1f;
-            }
-            cp.getNormalWorldOnB(normal);
-            cp.getPositionWorldOnB(point);
-            ok = true;
-            depth = d;
-            y = point.y;
-            nx = normal.x;
-            ny = normal.y;
-            nz = normal.z;
-            walkable = normal.y > MAX_SLOPE_COS;
-            return d;
-        }
-    }
-
-    private static final class Hit {
-        boolean ok;
-        boolean walkable;
-        float depth;
-        float fraction;
-        float y;
-        float nx;
-        float ny = 1f;
-        float nz;
-        float px;
-        float py;
-        float pz;
-
-        void clear() {
-            ok = false;
-            walkable = false;
-            depth = 0f;
-            fraction = 1f;
-            y = 0f;
-            nx = 0f;
-            ny = 1f;
-            nz = 0f;
-        }
-    }
 }

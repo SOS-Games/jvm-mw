@@ -38,7 +38,8 @@ import java.util.Random;
  * arrive. exterior — the 21-cell walk grid. npc / crea / actor / levc / kf —
  * how a person or creature is put together, including their AI package list.
  * pgrd — that
- * cell’s walk-graph nodes. navdb — OpenMW navmesh.db tiles vs cell edges
+ * cell’s walk-graph nodes. collision — NIF triangles near a standing
+ * capsule. navdb — OpenMW navmesh.db tiles vs cell edges
  * and which Recast tiles would patch. navpath — Detour corners from spawn
  * to a point east of it. engine — JSON from the engine console (help,
  * engine.info, debug.vars, gl.timers, profile.sections) with no window.
@@ -69,6 +70,8 @@ public final class DebugCli {
             case "kf" -> kf(require(args, 1, "kf <vfs-or-path>"));
             case "exterior" -> exterior(require(args, 1, "exterior <gridX> <gridY>"));
             case "pgrd" -> pgrd(require(args, 1, "pgrd <interior name> | <gridX> <gridY>"));
+            case "collision", "col" -> CollisionDump.run(require(args, 1,
+                "collision <interior name> <x> <y> <z> [radius] | <gridX> <gridY> <x> <y> <z> [radius]"));
             case "navdb" -> NavmeshDbDump.run(args.length > 1 ? require(args, 1, "navdb") : "");
             case "navpath" -> navpath(args.length > 1 ? require(args, 1, "navpath") : "-2 -9");
             case "engine" -> engine(args);
@@ -96,6 +99,7 @@ public final class DebugCli {
             gradlew.bat :core:debugCli --args="kf meshes/xbase_anim.kf"
             gradlew.bat :core:debugCli --args="exterior -2 -9"
             gradlew.bat :core:debugCli --args="pgrd -2 -9"
+            gradlew.bat :core:debugCli --args="collision Addamasartus 499 1822 140"
             gradlew.bat :core:debugCli --args="navdb -2 -9"
             gradlew.bat :core:debugCli --args="navpath -2 -9"
             gradlew.bat :core:debugCli --args="engine help"
@@ -118,6 +122,12 @@ public final class DebugCli {
             exterior   5x5 minus corners around a grid: 21 grid= lines, then center spawn/doors.
                        crea= hardcoded, levc=/levcNone= a dry roll at player level 1. Each grid= has pgrd=.
             pgrd       One cell's pathgrid nodes and edges. Interior name or exterior grid.
+            collision  NIF triangles near a standing capsule (radius 30, height 128). d= is
+                       clearance from the capsule surface; 0 means it touches. Interior name
+                       then TES x y z, or an exterior grid then TES x y z. Optional radius
+                       (default 80) is how far from the capsule to look. A swing door is
+                       listed closed and open (+90 yaw). No Bullet. Land is a heightfield
+                       and is not in the list. col is the same command.
             navdb      OpenMW navmesh.db Recast tiles vs TES cell edges. Default Town (-2,-9) 5x5.
                        Writes build/navdb-*.png (green tris, yellow cell grid, red missing tiles,
                        magenta uncovered edge samples). Then rebakes those Recast tiles from land

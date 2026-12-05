@@ -29,9 +29,10 @@ gradlew.bat :core:debugCli --args="engine engine.info"
 gradlew.bat :core:debugCli --args="engine debug.vars"
 gradlew.bat :core:debugCli --args="engine gl.timers"
 gradlew.bat :core:debugCli --args="engine profile.sections"
+gradlew.bat :core:debugCli --args="engine physics.stats"
 ```
 
-`engine` prints one JSON object from `engine-console`. `gl.timers` is unbound in that headless run (no window, no pass timer). `profile.sections` is the shared section profiler (empty until a frame has finished).
+`engine` prints one JSON object from `engine-console`. `gl.timers` is unbound in that headless run (no window, no pass timer). `profile.sections` is the shared section profiler (empty until a frame has finished). `physics.stats` is unbound until a cell has a collision world.
 
 ## Morrowind data (required)
 

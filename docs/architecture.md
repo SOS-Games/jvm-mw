@@ -29,11 +29,11 @@ OpenMW symbol pairs live in [NAME_MAP.md](NAME_MAP.md). Do not add “Maps to �
 
 `settings.gradle` includes `core` and `lwjgl3`. Java 21 (`build.gradle`). Versions in `gradle.properties`: libGDX `1.14.0`, project `0.1.0`. Wrapper is Gradle 9.3.1.
 
-When `../jvm-engine` is a directory, it is an included build. `core` then depends on `com.github.SOS-Games.jvm-engine:engine-core:0.1.0`, `engine-console`, and `engine-gl`.
+When `../jvm-engine` is a directory, it is an included build. `core` then depends on `com.github.SOS-Games.jvm-engine:engine-core:0.1.0`, `engine-console`, `engine-gl`, and `engine-physics`.
 
 | Module | Role |
 | --- | --- |
-| `core` | All game code. `java-library`. Depends on `gdx`, `gdx-bullet`, recast4j `recast` + `detour` 1.5.7, sqlite-jdbc 3.47.1.0, lz4-java 1.8.0, and the three engine modules above (`core/build.gradle`). |
+| `core` | All game code. `java-library`. Depends on `gdx`, `gdx-bullet`, recast4j `recast` + `detour` 1.5.7, sqlite-jdbc 3.47.1.0, lz4-java 1.8.0, and the engine modules above (`core/build.gradle`). |
 | `lwjgl3` | Desktop window. Depends on `gdx-backend-lwjgl3`, `gdx-platform` natives-desktop, `gdx-bullet-platform` natives-desktop, and `project(':core')`. `application` plugin. Main class `io.github.jvmmw.lwjgl3.Lwjgl3Launcher`. |
 
 Tasks agents actually run, from the repo root (working dir is the repo root for both `run` and `debugCli`, so `local.properties` resolves):
@@ -45,11 +45,11 @@ Tasks agents actually run, from the repo root (working dir is the repo root for 
 | `:core:debugCli --args="help"` | Headless. Main `io.github.jvmmw.debug.DebugCli`. Registered in `core/build.gradle` (`debugCli`). |
 | `:lwjgl3:jar` | Fat jar `jvm-mw-0.1.0.jar`. |
 
-`debugCli` commands (`DebugCli.main`): `nif`, `cell`, `interiors`, `spawn`, `npc`, `crea`, `actor`, `levc`, `kf`, `exterior`, `pgrd`, `navdb`, `navpath`, `engine`. When to use each: [AGENTS.md](../AGENTS.md). `main` also runs `AiPackage.check*` self-checks before the command. `engine` prints one JSON object (`help`, `engine.info`, `debug.vars`, `gl.timers`, `profile.sections`).
+`debugCli` commands (`DebugCli.main`): `nif`, `cell`, `interiors`, `spawn`, `npc`, `crea`, `actor`, `levc`, `kf`, `exterior`, `pgrd`, `collision` (`col`), `navdb`, `navpath`, `engine`. When to use each: [AGENTS.md](../AGENTS.md). `main` also runs `AiPackage.check*` self-checks before the command. `engine` prints one JSON object (`help`, `engine.info`, `debug.vars`, `gl.timers`, `profile.sections`, `physics.stats`, `physics.bodies`, `physics.raycast`).
 
 ## Engine link
 
-`EngineConsole` registers `BuiltinConsoleModule` and `GlConsoleModule`. Viewer knobs keep their `DebugVars` names, Dump line, and F4 line; the same names are also on the engine registry. `gpuTimers` is the writable one. It defaults off. `:core:test` does not set it. Timer tests turn it on for that test and restore it. `:core:debugCli` passes `-Djvmmw.debug.gpuTimers=true` for `gl.timers` and `profile.sections` unless `JVMMW_DEBUG_GPUTIMERS` or `-Djvmmw.debug.gpuTimers` is already set.
+`EngineConsole` registers `BuiltinConsoleModule`, `GlConsoleModule`, and `PhysicsConsoleModule`. `physics.stats` is unbound until a cell has a collision world. The character solver is `engine-physics`; `BulletWorld` still cooks land and NIF shapes and passes the OpenMW step numbers in. Viewer knobs keep their `DebugVars` names, Dump line, and F4 line; the same names are also on the engine registry. `gpuTimers` is the writable one. It defaults off. `:core:test` does not set it. Timer tests turn it on for that test and restore it. `:core:debugCli` passes `-Djvmmw.debug.gpuTimers=true` for `gl.timers` and `profile.sections` unless `JVMMW_DEBUG_GPUTIMERS` or `-Djvmmw.debug.gpuTimers` is already set.
 
 `GpuPassTimer` still uses `GL_TIMESTAMP` pairs, four frames, a three-frame wait, and the water-frame hold. The pairs are an `engine-gl` `GpuTimer` (several passes open at once). `LwjglTimestampQueries` issues the LWJGL calls and does not ask the driver about a stamp younger than three frames. A stamp that never lands is discarded and counted. `gl.timers` reads the ready prefix and that `dropped` count. Headless `engine gl.timers` has no ring.
 
@@ -293,7 +293,7 @@ Neighbor Bullet is filled after the center cell is ready, from `update` → `pum
 
 Bullet numbers and the deleted custom tracer: [physics.md](physics.md). Code: `BulletWorld`.
 
-`BulletWorld` (`45`) is a `btCollisionWorld`, not rigid-body dynamics. Masks: `WORLD`, `HEIGHT_MAP`, `ACTOR`, `PROJECTILE` (`46`). Player sweeps use `WORLD | HEIGHT_MAP` only (`61`), so the capsule does not hit actors. Constants: eye 96, height 128, radius 30, step up 34, step down 62, ground offset 1, gravity 627, slope 46° (`51–60`). Land is one triangle mesh per TES tile. Objects are triangle meshes from `CollisionMesh`. `syncFollowers` copies a live node’s pose onto its body (doors, takeables). `remove` drops a taken item’s body. `readyAt` / `markReady` / `markInteriorReady` are what the walk and the camera check. `floorY(x,y,z)` is a HeightMap ray. `hitY` is World plus HeightMap. Fields `onGround`, `floorY`, `ceilY` are the last player sweep, which F3 prints.
+`BulletWorld` (`45`) owns an `engine-physics` world. The viewer uses it for collision queries and `CharacterMotor`, and does not step rigid bodies or push objects. This class still cooks the shapes and passes the OpenMW numbers in. Masks: `WORLD`, `HEIGHT_MAP`, `ACTOR`, `PROJECTILE` (`46`). Player sweeps use `WORLD | HEIGHT_MAP` only (`61`), so the capsule does not hit actors. Constants: eye 96, height 128, radius 30, step up 34, step down 62, ground offset 1, gravity 627, slope 46° (`51–60`). Land is one triangle mesh per TES tile. Objects are triangle meshes from `CollisionMesh`. `syncFollowers` copies a live node’s pose onto its body (doors, takeables). `remove` drops a taken item’s body. `readyAt` / `markReady` / `markInteriorReady` are what the walk and the camera check. `floorY(x,y,z)` is a HeightMap ray. `hitY` is World plus HeightMap. Fields `onGround`, `floorY`, `ceilY` are the last player sweep, which F3 prints. `physics.stats` lists that world once a cell has one. `physics.bodies` includes the player capsule (not a solid body) plus the cooked meshes.
 
 `CollisionMesh.intern` (`52`) caches by VFS path. `NC` string extra on a root means no collision (`noCollision`, `93`). `RootCollisionNode` is preferred when it has children. Recast does not use Bullet; it copies those triangles once into `CollisionTris` (`24`) at `finishPrep`.
 

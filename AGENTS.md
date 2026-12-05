@@ -71,11 +71,13 @@ gradlew.bat :core:debugCli --args="levc ex_bittercoast_lev+0"
 gradlew.bat :core:debugCli --args="kf meshes/xbase_anim.kf"
 gradlew.bat :core:debugCli --args="exterior -2 -9"
 gradlew.bat :core:debugCli --args="pgrd -2 -9"
+gradlew.bat :core:debugCli --args="collision Addamasartus 499 1822 140"
 gradlew.bat :core:debugCli --args="navdb -2 -9"
 gradlew.bat :core:debugCli --args="navpath -2 -9"
 gradlew.bat :core:debugCli --args="engine help"
 gradlew.bat :core:debugCli --args="engine gl.timers"
 gradlew.bat :core:debugCli --args="engine profile.sections"
+gradlew.bat :core:debugCli --args="engine physics.stats"
 ```
 
 | Command | Use when |
@@ -91,9 +93,10 @@ gradlew.bat :core:debugCli --args="engine profile.sections"
 | `kf` | Idle groups / bone tracks from a `.kf` |
 | `exterior` | 5×5 minus corners around a grid: 21 `grid=` lines with `pgrd=`, then center spawn/doors / `water=-1`. `crea=` hardcoded, `levc=` / `levcNone=` a dry roll at level 1 |
 | `pgrd` | One cell’s pathgrid nodes and edges. Interior name or exterior grid |
+| `collision` | Stuck on a door or a corner. NIF triangles near a standing capsule: interior name or exterior grid, then TES x y z, optional radius (default 80). `d=` is clearance from the capsule (30×128); a swing door is listed closed and open. No Bullet. `col` is the same command |
 | `navdb` | OpenMW `navmesh.db` Recast tiles vs TES cell edges. Default Town. Writes `build/navdb-*.png` and `*-after.png` after a land rebake of `patch` tiles |
 | `navpath` | Detour polyline from inbound spawn 512 TES east. Interior name or exterior grid |
-| `engine` | JSON from the engine console: `engine help`, `engine engine.info`, `engine debug.vars`, `engine gl.timers`, `engine profile.sections`. No window, so `gl.timers` is unbound. Those two commands pass `-Djvmmw.debug.gpuTimers=true` unless that knob is already set. The viewer default stays off |
+| `engine` | JSON from the engine console: `engine help`, `engine engine.info`, `engine debug.vars`, `engine gl.timers`, `engine profile.sections`, `engine physics.stats`. No window, so `gl.timers` and `physics.stats` are unbound. `gl.timers` and `profile.sections` pass `-Djvmmw.debug.gpuTimers=true` unless that knob is already set. The viewer default stays off |
 
 In the viewer, **F3** or HUD **Dump** copies the live snapshot to the clipboard and writes `build/debug-snapshot.txt`. Wait until overlay `n=60` before treating fps as settled. **F4** toggles the top-right fps overlay. HUD panel `gl=` / `tes=` / `grid=` / `recast=` is the camera cell. **Copy pos** copies that line. **F5** toggles pathgrid spheres and edges. **F6** toggles the Recast walkable carpet for the loaded cells. **F7** toggles Bullet colliders: yellow land, orange docks/kit. Dump `navPath=` is the last Detour polyline used by a straight wander dest (`0` until one succeeds). Dump `patch=` is Recast tiles rebaked after sqlite (`0` until that pass finishes). Dump `onGround` / `floorY` / `ceilY` are the player Bullet capsule. Dump `traceFrame` is this frame’s slowest named chunks; `traceMax` / `traceSlow` keep stalls over 50ms (a cell enter stays listed after fps settles). Dump `traceLoad` is the sum of that enter (place, cook, parse, and the rest) and the console logs `perf load` when the overlay finishes. The overlay line `slow` is the biggest stall in the last 30 seconds. Anything over 100ms also logs `perf`. Dump `bullet=` is the JNI Bullet world (`1` with a cell, `0` on Chair); `land=` is TES land tiles (`21` on Town, `0` interior); `world=` is dock/kit bodies; `bodies=` is the sum; `btFloorY=` is a HeightMap ray (`none` indoors); `btHitY=` is World+HeightMap (dock boards). Gradle Ctrl+C does not save a dump.
 

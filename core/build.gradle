@@ -10,6 +10,7 @@ dependencies {
   implementation "com.github.SOS-Games.jvm-engine:engine-core:0.1.0"
   implementation "com.github.SOS-Games.jvm-engine:engine-console:0.1.0"
   implementation "com.github.SOS-Games.jvm-engine:engine-gl:0.1.0"
+  implementation "com.github.SOS-Games.jvm-engine:engine-physics:0.1.0"
   testImplementation "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-desktop"
   testImplementation "com.badlogicgames.gdx:gdx-bullet-platform:$gdxVersion:natives-desktop"
   testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
