@@ -20,6 +20,7 @@ class EngineConsoleTest {
         assertTrue(names(commands).contains("engine.info"));
         assertTrue(names(commands).contains("debug.vars"));
         assertTrue(names(commands).contains("gl.timers"));
+        assertTrue(names(commands).contains("profile.sections"));
     }
 
     @Test
@@ -49,24 +50,34 @@ class EngineConsoleTest {
 
     @Test
     void timersUnboundUntilAPassTimerExists() {
-        GlProbe.bind(null);
-        Json.Obj data = exec("gl.timers");
-        assertFalse(data.bool("bound"));
-        assertEquals(0, data.lng("capacity"));
+        withGpuTimersOn(() -> {
+            GlProbe.bind(null);
+            Json.Obj data = exec("gl.timers");
+            assertFalse(data.bool("bound"));
+            assertEquals(0, data.lng("capacity"));
+            assertEquals(0, data.lng("dropped"));
+        });
     }
 
     @Test
     void passTimerBindsTheRingWithoutGl() {
-        GpuPassTimer timer = new GpuPassTimer();
-        try {
-            Json.Obj data = exec("gl.timers");
-            assertTrue(data.bool("bound"));
-            assertTrue(data.lng("capacity") > 0);
-            assertEquals(0, data.lng("occupied"));
-        } finally {
-            timer.dispose();
-        }
-        assertFalse(exec("gl.timers").bool("bound"));
+        withGpuTimersOn(() -> {
+            GpuPassTimer timer = new GpuPassTimer();
+            FrameProfiler profiler = new FrameProfiler();
+            try {
+                Json.Obj data = exec("gl.timers");
+                assertTrue(data.bool("bound"));
+                assertTrue(data.lng("capacity") > 0);
+                assertEquals(0, data.lng("occupied"));
+                timer.beginFrame(profiler);
+                timer.begin(FrameProfiler.SKY);
+                timer.end(FrameProfiler.SKY);
+                timer.finishFrame();
+            } finally {
+                timer.dispose();
+            }
+            assertFalse(exec("gl.timers").bool("bound"));
+        });
     }
 
     @Test
@@ -74,6 +85,29 @@ class EngineConsoleTest {
         String help = DebugCli.help();
         assertTrue(help.contains("nif"));
         assertTrue(help.contains("engine gl.timers"));
+        assertTrue(help.contains("profile.sections"));
+    }
+
+    @Test
+    void profileSectionsPrintsTheSharedProfiler() {
+        withGpuTimersOn(() -> {
+            Json.Obj data = exec("profile.sections");
+            assertEquals(0, data.lng("depth"));
+            assertTrue(data.has("sections"));
+        });
+    }
+
+    /** Timer checks opt in. The value they found is put back, including when the process default is off. */
+    private static void withGpuTimersOn(Runnable body) {
+        boolean before = DebugVars.gpuTimers;
+        io.github.sosgames.engine.core.DebugVars.shared().set("gpuTimers", "1");
+        try {
+            assertTrue(DebugVars.gpuTimers);
+            body.run();
+        } finally {
+            io.github.sosgames.engine.core.DebugVars.shared().set("gpuTimers", before ? "1" : "0");
+            assertEquals(before, DebugVars.gpuTimers);
+        }
     }
 
     private static Json.Obj exec(String line) {

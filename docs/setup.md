@@ -28,9 +28,10 @@ gradlew.bat :core:debugCli --args="engine help"
 gradlew.bat :core:debugCli --args="engine engine.info"
 gradlew.bat :core:debugCli --args="engine debug.vars"
 gradlew.bat :core:debugCli --args="engine gl.timers"
+gradlew.bat :core:debugCli --args="engine profile.sections"
 ```
 
-`engine` prints one JSON object from `engine-console`. `gl.timers` is unbound in that headless run (no window, no pass timer).
+`engine` prints one JSON object from `engine-console`. `gl.timers` is unbound in that headless run (no window, no pass timer). `profile.sections` is the shared section profiler (empty until a frame has finished).
 
 ## Morrowind data (required)
 
@@ -91,6 +92,8 @@ jvmmw.debug.idleDuration=0
 ```
 
 Env is `JVMMW_DEBUG_wanderSpeed` (dots to underscores). `-Djvmmw.debug.wanderSpeed=...` also works. Dump / F4 print the live values. Vanilla-ish wander is speed 1, turn 900, both radii 0 (ESM `AI_W`), frequency 1.
+
+`gpuTimers` stays off in the viewer and on `:core:test`. A test that reads the default still sees off, because the test task does not pass `-Djvmmw.debug.gpuTimers`. Timer tests (`gl.timers`, the pass timer, `profile.sections`) set the flag themselves and put the old value back. `:core:debugCli` passes `-Djvmmw.debug.gpuTimers=true` only when the command is `gl.timers` or `profile.sections`, and only when `JVMMW_DEBUG_GPUTIMERS` and `-Djvmmw.debug.gpuTimers` are both unset. An explicit value is left as the caller set it. `lwjgl3:run` does not pass that property.
 
 ## Viewer keys (short)
 

@@ -1,7 +1,7 @@
 package io.github.jvmmw.debug;
 
 import io.github.sosgames.engine.gl.GlProbe;
-import io.github.sosgames.engine.gl.GpuTimerRing;
+import io.github.sosgames.engine.gl.GpuTimer;
 
 /**
  * GPU time for each drawing pass, for the F4 overlay and F3 Dump.
@@ -14,10 +14,9 @@ import io.github.sosgames.engine.gl.GpuTimerRing;
  * three frames old. A frame that drew the water cameras is the one the
  * overlay keeps, until a newer look at the water replaces it.
  *
- * The stamp pairs are slots on an engine-gl ring. gl.timers reads the
- * ready prefix and does not wait. A stamp that never lands is completed
- * as 0 ns so it cannot sit at the head of that prefix; the overlay does
- * not publish that 0.
+ * The stamp pairs are slots on an engine-gl timer. gl.timers reads the
+ * ready prefix and the drop count. A stamp that never lands is discarded,
+ * not stored as 0 ns.
  */
 public final class GpuPassTimer {
     private static final int SLOTS = 4;
@@ -30,8 +29,8 @@ public final class GpuPassTimer {
     /** One frame of pass names stays readable after the rest is polled away. */
     private static final int KEEP = FrameProfiler.GPU_SECTIONS.length;
 
-    private final GpuTimerRing ring = new GpuTimerRing(RING);
     private final LwjglTimestampQueries queries = new LwjglTimestampQueries(RING);
+    private final GpuTimer timer = new GpuTimer(RING, queries);
     private final int[][] ringSlot = new int[SLOTS][FrameProfiler.SECTION_COUNT];
     private final boolean[][] issued = new boolean[SLOTS][FrameProfiler.SECTION_COUNT];
     private final boolean[] slotLive = new boolean[SLOTS];
@@ -46,7 +45,6 @@ public final class GpuPassTimer {
     private int open = -1;
     private int frameId;
     private boolean haveWater;
-    private int syntheticZeros;
     private final float[] waterMs = new float[FrameProfiler.SECTION_COUNT];
 
     public GpuPassTimer() {
@@ -55,7 +53,7 @@ public final class GpuPassTimer {
                 ringSlot[slot][section] = -1;
             }
         }
-        GlProbe.bind(ring);
+        GlProbe.bind(timer.ring());
     }
 
     public void beginFrame(FrameProfiler profiler) {
@@ -104,6 +102,7 @@ public final class GpuPassTimer {
         }
         frameId++;
         queries.note(frameId);
+        timer.frame(frameId);
         harvest(profiler);
         write = -1;
         for (int slot = 0; slot < SLOTS; slot++) {
@@ -123,16 +122,13 @@ public final class GpuPassTimer {
         if (failed || write < 0 || !DebugVars.gpuTimers || !queries.ready() || open >= 0) {
             return;
         }
-        int idx = ringSlot[write][section];
+        int idx = timer.tryBegin(gpuName(section));
         if (idx < 0) {
-            idx = ring.tryBegin(gpuName(section));
-            if (idx < 0) {
-                return;
-            }
-            ringSlot[write][section] = idx;
+            return;
         }
-        if (!queries.stampBegin(idx) || queries.failed()) {
-            failed = queries.failed();
+        ringSlot[write][section] = idx;
+        if (queries.failed()) {
+            failed = true;
             discardRing(write, section);
             return;
         }
@@ -148,8 +144,9 @@ public final class GpuPassTimer {
         if (idx < 0) {
             return;
         }
-        if (!queries.stampEnd(idx) || queries.failed()) {
-            failed = queries.failed();
+        timer.end(idx);
+        if (queries.failed()) {
+            failed = true;
             discardRing(write, section);
             return;
         }
@@ -169,7 +166,7 @@ public final class GpuPassTimer {
             if (issued[write][section]) {
                 any = true;
             } else {
-                discardRing(write, section);
+                dropUnread(write, section);
             }
         }
         if (any) {
@@ -185,7 +182,7 @@ public final class GpuPassTimer {
             queries.dispose();
         }
         allocated = false;
-        if (GlProbe.ring() == ring) {
+        if (GlProbe.ring() == timer.ring()) {
             GlProbe.bind(null);
         }
     }
@@ -195,7 +192,7 @@ public final class GpuPassTimer {
         for (int slot = 0; slot < SLOTS; slot++) {
             slotLive[slot] = false;
             for (int section : FrameProfiler.GPU_SECTIONS) {
-                discardRing(slot, section);
+                dropUnread(slot, section);
                 issued[slot][section] = false;
             }
         }
@@ -276,9 +273,9 @@ public final class GpuPassTimer {
             float ms = 0f;
             if (issued[slot][section]) {
                 int idx = ringSlot[slot][section];
-                long delta = idx >= 0 ? queries.nanos(idx) : 0L;
-                if (idx >= 0 && ring.awaiting(idx)) {
-                    ring.complete(idx, delta);
+                long delta = idx >= 0 ? timer.resolve(idx) : -1L;
+                if (delta < 0L) {
+                    delta = 0L;
                 }
                 ms = delta / 1_000_000f;
             }
@@ -324,34 +321,33 @@ public final class GpuPassTimer {
         release(slot);
     }
 
-    /** Free a ring slot with no sample. The overlay never sees this 0. */
+    /**
+     * A ready query is stored as a real sample. One that is still on the GPU
+     * is discarded and counted, not stored as 0 ns.
+     */
     private void discardRing(int slot, int section) {
         int idx = ringSlot[slot][section];
         ringSlot[slot][section] = -1;
-        if (idx >= 0 && ring.awaiting(idx)) {
-            ring.complete(idx, 0L);
-            syntheticZeros++;
+        if (idx < 0 || !timer.ring().awaiting(idx)) {
+            return;
+        }
+        if (timer.resolve(idx) < 0L) {
+            timer.discard(idx);
+        }
+    }
+
+    /** Free a slot without asking the driver, so turning timers off cannot stall. */
+    private void dropUnread(int slot, int section) {
+        int idx = ringSlot[slot][section];
+        ringSlot[slot][section] = -1;
+        if (idx >= 0 && timer.ring().awaiting(idx)) {
+            timer.discard(idx);
         }
     }
 
     private void settleRing() {
-        flushSyntheticZeros();
-        while (ring.readyCount() > KEEP) {
-            pollOne();
-        }
-        flushSyntheticZeros();
-    }
-
-    private void flushSyntheticZeros() {
-        while (syntheticZeros > 0 && ring.readyCount() > 0 && ring.readyNanos(0) == 0L) {
-            pollOne();
-        }
-    }
-
-    private void pollOne() {
-        int n = ring.poll(oneNs, oneLabel);
-        if (n == 1 && oneNs[0] == 0L && syntheticZeros > 0) {
-            syntheticZeros--;
+        while (timer.ring().readyCount() > KEEP) {
+            timer.ring().poll(oneNs, oneLabel);
         }
     }
 

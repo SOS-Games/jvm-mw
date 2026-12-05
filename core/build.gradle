@@ -27,4 +27,16 @@ tasks.register('debugCli', JavaExec) {
   classpath = sourceSets.main.runtimeClasspath
   mainClass = 'io.github.jvmmw.debug.DebugCli'
   workingDir = rootProject.projectDir
+  doFirst {
+    def command = args == null ? '' : args.join(' ')
+    def urls = sourceSets.main.output.classesDirs.files.collect { it.toURI().toURL() } as URL[]
+    def loader = new URLClassLoader(urls, Thread.currentThread().contextClassLoader)
+    def checks = loader.loadClass('io.github.jvmmw.debug.GpuTimerChecks')
+    def value = checks.getMethod('systemProperty', String, String, String).invoke(
+        null, command, System.getProperty('jvmmw.debug.gpuTimers'), System.getenv('JVMMW_DEBUG_GPUTIMERS'))
+    if (value != null) {
+      systemProperty 'jvmmw.debug.gpuTimers', value.toString()
+      logger.info('debugCli jvmmw.debug.gpuTimers={}', value)
+    }
+  }
 }

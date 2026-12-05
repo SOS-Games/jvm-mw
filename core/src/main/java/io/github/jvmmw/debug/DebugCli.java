@@ -41,7 +41,7 @@ import java.util.Random;
  * cell’s walk-graph nodes. navdb — OpenMW navmesh.db tiles vs cell edges
  * and which Recast tiles would patch. navpath — Detour corners from spawn
  * to a point east of it. engine — JSON from the engine console (help,
- * engine.info, debug.vars, gl.timers) with no window.
+ * engine.info, debug.vars, gl.timers, profile.sections) with no window.
  */
 public final class DebugCli {
     private DebugCli() {
@@ -102,6 +102,7 @@ public final class DebugCli {
             gradlew.bat :core:debugCli --args="engine engine.info"
             gradlew.bat :core:debugCli --args="engine debug.vars"
             gradlew.bat :core:debugCli --args="engine gl.timers"
+            gradlew.bat :core:debugCli --args="engine profile.sections"
 
             nif        Node tree + local transforms. VFS path extracts from BSA into testdata/.
             cell       One interior: fog, spawn, doors, NPCs. Kit STAT lines include world AABB.
@@ -123,8 +124,9 @@ public final class DebugCli {
                        and writes build/navdb-*-after.png (cyan=rebaked, magenta=still uncovered).
             navpath    Detour polyline from inbound spawn 512 TES east. Interior name or exterior grid.
                        Prints db= tiles= path= and wp= TES corners. path=0 if the db is missing.
-            engine     One JSON object from the engine console. help, engine.info, debug.vars, gl.timers.
-                       No window, so gl.timers is unbound until the viewer has a pass timer.
+            engine     One JSON object from the engine console. help, engine.info, debug.vars,
+                       gl.timers, profile.sections. No window, so gl.timers is unbound until
+                       the viewer has a pass timer.
 
             Viewer: HUD Dump or F3 copies camera/fog/perf to the clipboard and writes build/debug-snapshot.txt.
             F4 toggles the fps overlay. Wait for overlay n=60 before treating fps as settled. Headless CLI has no fps.

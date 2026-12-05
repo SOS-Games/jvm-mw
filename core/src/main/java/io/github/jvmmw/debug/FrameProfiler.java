@@ -1,5 +1,7 @@
 package io.github.jvmmw.debug;
 
+import io.github.sosgames.engine.core.SectionProfiler;
+
 import java.util.Arrays;
 import java.util.Locale;
 
@@ -120,6 +122,12 @@ public final class FrameProfiler {
             PerfTrace.add(NAMES[i], lastSectionNs[i]);
         }
         PerfTrace.sealFrame();
+        // After the frame clock is stored, so the overlay and Dump text do not change.
+        SectionProfiler profiler = SectionProfiler.shared();
+        for (int i = 0; i < NAMES.length; i++) {
+            profiler.record(NAMES[i], sectionNs[i]);
+        }
+        profiler.record("frame", sectionNs[FRAME]);
     }
 
     /** Forget the loading-screen samples and show 60 fps until real frames replace them. */

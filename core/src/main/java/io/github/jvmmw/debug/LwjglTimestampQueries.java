@@ -143,7 +143,9 @@ final class LwjglTimestampQueries implements GpuQueryBackend {
 
     @Override
     public void begin(int slot) {
-        stampBegin(slot);
+        if (!stampBegin(slot)) {
+            failed = true;
+        }
     }
 
     /** @return false when the start stamp did not land. The caller should drop the ring slot. */
@@ -163,7 +165,9 @@ final class LwjglTimestampQueries implements GpuQueryBackend {
 
     @Override
     public void end(int slot) {
-        stampEnd(slot);
+        if (!stampEnd(slot)) {
+            failed = true;
+        }
     }
 
     @Override
