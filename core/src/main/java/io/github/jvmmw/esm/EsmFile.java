@@ -140,7 +140,7 @@ public final class EsmFile {
     }
 
     public static LoadedCell loadExterior(EsmReader esm, int gridX, int gridY, int radius) {
-        int farRadius = Math.min(radius + 8, Math.max(radius + 1,
+        int farRadius = Math.min(radius + 12, Math.max(radius + 1,
             (int) Math.ceil(DebugVars.exteriorViewDistance / (double) LandRecord.CELL_SIZE)));
         EsmFile file = new EsmFile();
         Map<Long, LoadedCell> cells = new HashMap<>();
