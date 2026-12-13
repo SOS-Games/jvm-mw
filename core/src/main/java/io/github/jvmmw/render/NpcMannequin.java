@@ -1697,8 +1697,10 @@ public final class NpcMannequin {
         if (cell == null || distance <= 0 || water) {
             return 0;
         }
-        for (CellRef ref : cell.refs) {
-            if (ref.deleted || !id.equalsIgnoreCase(ref.refId)) {
+        boolean[] active = cell.refActiveMask();
+        for (int i = 0; i < cell.refs.size(); i++) {
+            CellRef ref = cell.refs.get(i);
+            if (!active[i] || ref.deleted || !id.equalsIgnoreCase(ref.refId)) {
                 continue;
             }
             PathgridGraph graph = PathgridGraph.of(cell, ref.pos);

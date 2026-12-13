@@ -116,6 +116,15 @@ class LandMeshCoarseTest {
         }
     }
 
+    @org.junit.jupiter.api.Test
+    void farStatSizeCullBoundary() {
+        // 0.01 rule: kept at exactly 1% of distance, dropped below, kept at distance 0.
+        org.junit.jupiter.api.Assertions.assertTrue(CellSceneBuilder.farStatKept(100f, 10000f));
+        org.junit.jupiter.api.Assertions.assertFalse(CellSceneBuilder.farStatKept(99.9f, 10000f));
+        org.junit.jupiter.api.Assertions.assertTrue(CellSceneBuilder.farStatKept(0f, 0f));
+        org.junit.jupiter.api.Assertions.assertFalse(CellSceneBuilder.farStatKept(10f, 100000f));
+    }
+
     @Test
     void cacheKeepsDetailClassesSeparate() {
         LandRecord land = bumpy(41, 40);

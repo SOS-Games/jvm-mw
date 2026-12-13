@@ -69,6 +69,9 @@ public final class CellSceneBuilder {
     public int skippedDeleted;
     public int skippedNif;
     public int placedStat;
+    /** Far-tile STATs placed (phase 66) and those dropped by the size cull. */
+    public int farStatPlaced;
+    public int farStatCulled;
     public int navPolys;
     public int navTiles;
     public String navSource = "none";
@@ -171,7 +174,7 @@ public final class CellSceneBuilder {
         navTiles = NavmeshCache.tiles(navWorld);
         navSource = navTiles > 0 ? "db" : "none";
         placed = skippedUnknown = skippedEmpty = skippedActor = skippedDeleted = skippedNif = placedStat = placedNpc
-            = placedCrea = placedLevc = skippedLevcNone = 0;
+            = placedCrea = placedLevc = skippedLevcNone = farStatPlaced = farStatCulled = 0;
         levcRng = new Random();
         log.setLength(0);
         byRec = new TreeMap<>();
@@ -381,7 +384,9 @@ public final class CellSceneBuilder {
                 CellRef ref = cell.refs.get(refIndex);
                 PerfTrace.begin("load.place");
                 PerfTrace.detail(ref.refId);
-                boolean took = place(ref);
+                EsmFile.GridTile refTile = placeParent.tile
+                    ? tileByKey.get(gridKeyOf(placeParent.tileGx, placeParent.tileGy)) : null;
+                boolean took = refTile != null && refTile.far ? placeFarStat(ref) : place(ref);
                 PerfTrace.end();
                 if (!took) {
                     return false;
@@ -711,7 +716,7 @@ public final class CellSceneBuilder {
             + " doors=" + doors.swingCount() + "+" + doors.teleportCount()
             + " cont=" + containers.withOpen() + "/" + containers.containers.size()
             + " take=" + items.takeCount()
-            + " farTiles=" + farTiles
+            + " farTiles=" + farTiles + " farStat=" + farStatPlaced + "/" + farStatCulled
             + (keepFrom == null ? "" : " keptTiles=" + keptTileKeys.size() + " droppedTiles=" + leavingTileKeys.size()
                 + " landKeptTiles=" + landKeptTileKeys.size())
             + " nav=" + navPolys + " tiles=" + navTiles + " navSrc=" + navSource
@@ -994,6 +999,89 @@ public final class CellSceneBuilder {
     }
 
     /** False means this ref is waiting on the worker. The caller retries it next frame. */
+    /** OpenMW object-paging size rule (phase 66): keep objects at least 1% of their distance. */
+    static boolean farStatKept(float boundRadius, float dist) {
+        return boundRadius >= 0.01f * dist;
+    }
+
+    /**
+     * Visual-only far STAT placement (phase 66). Registers nothing: no collision,
+     * lights, doors, containers, or items. Tiny far objects are culled by size.
+     */
+    private boolean placeFarStat(CellRef ref) {
+        if (ref.deleted || ref.refId.isEmpty() || EsmFile.isHiddenMarker(ref.refId)) {
+            return true;
+        }
+        EsmObject obj = cell.objects.get(ref.refId.toLowerCase(Locale.ROOT));
+        if (obj == null || !"STAT".equals(obj.rec) || obj.model.isEmpty()) {
+            return true;
+        }
+        String mesh = placeMesh(obj);
+        if (waitForMesh(mesh)) {
+            return false;
+        }
+        try {
+            SceneNode inst = instance(mesh);
+            EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
+            inst.name = ref.refId;
+            float radius = boundRadiusOf(inst) * Math.abs(ref.scale);
+            float cx = (cell.gridX + 0.5f) * LandRecord.CELL_SIZE;
+            float cy = (cell.gridY + 0.5f) * LandRecord.CELL_SIZE;
+            float dx = ref.pos[0] - cx;
+            float dy = ref.pos[1] - cy;
+            float dist = (float) Math.sqrt(dx * dx + dy * dy);
+            if (!farStatKept(radius, dist)) {
+                farStatCulled++;
+                return true;
+            }
+            placeParent.addChild(inst);
+            farStatPlaced++;
+        } catch (Exception e) {
+            skippedNif++;
+            log.append("far stat fail ").append(ref.refId).append(' ').append(e.getMessage()).append('\n');
+            Gdx.app.error("CellSceneBuilder", "far STAT " + ref.refId, e);
+        }
+        return true;
+    }
+
+    /**
+     * Half-diagonal of the union of template local boxes under node, shifted by
+     * accumulated child translations (child rotations ignored; the root's own
+     * placement transform is excluded). Cull heuristic only.
+     */
+    private static float boundRadiusOf(SceneNode root) {
+        float[] box = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
+            Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
+        absorbLocalBox(root, box, 0f, 0f, 0f);
+        if (box[0] > box[3]) {
+            return 0f;
+        }
+        float dx = box[3] - box[0];
+        float dy = box[4] - box[1];
+        float dz = box[5] - box[2];
+        return 0.5f * (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private static void absorbLocalBox(SceneNode node, float[] box, float ox, float oy, float oz) {
+        for (int i = 0; i < node.meshes.size(); i++) {
+            MeshGpu mesh = node.meshes.get(i).mesh;
+            if (mesh.localMin[0] > mesh.localMax[0]) {
+                continue;
+            }
+            box[0] = Math.min(box[0], mesh.localMin[0] + ox);
+            box[1] = Math.min(box[1], mesh.localMin[1] + oy);
+            box[2] = Math.min(box[2], mesh.localMin[2] + oz);
+            box[3] = Math.max(box[3], mesh.localMax[0] + ox);
+            box[4] = Math.max(box[4], mesh.localMax[1] + oy);
+            box[5] = Math.max(box[5], mesh.localMax[2] + oz);
+        }
+        for (int i = 0; i < node.children.size(); i++) {
+            SceneNode child = node.children.get(i);
+            absorbLocalBox(child, box,
+                ox + child.local.val[12], oy + child.local.val[13], oz + child.local.val[14]);
+        }
+    }
+
     private boolean place(CellRef ref) {
         if (placeParent == null) {
             placeParent = buildingRoot;

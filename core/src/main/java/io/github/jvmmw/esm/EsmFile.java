@@ -96,7 +96,7 @@ public final class EsmFile {
             } else if ("BODY".equals(rec)) {
                 file.readBody(esm);
             } else if ("CELL".equals(rec)) {
-                LoadedCell cell = file.readCell(esm, wanted, Integer.MIN_VALUE, Integer.MIN_VALUE, 0);
+                LoadedCell cell = file.readCell(esm, wanted, Integer.MIN_VALUE, Integer.MIN_VALUE, 0, 0);
                 if (cell != null) {
                     for (int i = 0; i < wanted.length; i++) {
                         if (wanted[i].equalsIgnoreCase(cell.name)) {
@@ -144,6 +144,7 @@ public final class EsmFile {
             (int) Math.ceil(DebugVars.exteriorViewDistance / (double) LandRecord.CELL_SIZE)));
         EsmFile file = new EsmFile();
         Map<Long, LoadedCell> cells = new HashMap<>();
+        Map<Long, LoadedCell> farCells = new HashMap<>();
         Map<Long, LandRecord> lands = new HashMap<>();
         while (esm.hasMoreRecs()) {
             String rec = esm.getRecName();
@@ -163,9 +164,13 @@ public final class EsmFile {
             } else if ("LTEX".equals(rec)) {
                 file.readLandTexture(esm);
             } else if ("CELL".equals(rec)) {
-                LoadedCell cell = file.readCell(esm, null, gridX, gridY, radius);
+                LoadedCell cell = file.readCell(esm, null, gridX, gridY, radius, farRadius);
                 if (cell != null) {
-                    cells.put(gridKey(cell.gridX, cell.gridY), cell);
+                    if (inCellGrid(cell.gridX, cell.gridY, gridX, gridY, radius)) {
+                        cells.put(gridKey(cell.gridX, cell.gridY), cell);
+                    } else {
+                        farCells.put(gridKey(cell.gridX, cell.gridY), cell);
+                    }
                 }
             } else if ("LAND".equals(rec)) {
                 LandRecord parsed = file.readLand(esm, gridX, gridY, farRadius);
@@ -204,6 +209,11 @@ public final class EsmFile {
                     farTile.gridY = y;
                     farTile.far = true;
                     farTile.refStart = ordered.size();
+                    LoadedCell farPart = farCells.get(key);
+                    if (farPart != null) {
+                        farTile.refs = farPart.refs.size();
+                        ordered.addAll(farPart.refs);
+                    }
                     farTile.land = land;
                     center.tiles.add(farTile);
                     center.lands.add(land);
@@ -812,7 +822,7 @@ public final class EsmFile {
         }
     }
 
-    private LoadedCell readCell(EsmReader esm, String[] wanted, int gridX, int gridY, int radius) {
+    private LoadedCell readCell(EsmReader esm, String[] wanted, int gridX, int gridY, int radius, int farRadius) {
         CellHead head = readCellHead(esm);
         boolean interior = (head.flags & CELL_INTERIOR) != 0;
         if (interior && !head.name.isEmpty()) {
@@ -820,7 +830,10 @@ public final class EsmFile {
             interiorNameSet.add(head.name.toLowerCase(Locale.ROOT));
         }
         boolean takeInterior = interior && wanted != null && matchWanted(wanted, head.name);
-        boolean takeExterior = !interior && wanted == null && inCellGrid(head.gridX, head.gridY, gridX, gridY, radius);
+        boolean takeExterior = !interior && wanted == null
+            && (inCellGrid(head.gridX, head.gridY, gridX, gridY, radius)
+                || (farRadius > radius && Math.abs(head.gridX - gridX) <= farRadius
+                    && Math.abs(head.gridY - gridY) <= farRadius));
         if (!takeInterior && !takeExterior) {
             harvestRefs(esm, head.name, interior);
             return null;
@@ -1165,6 +1178,28 @@ public final class EsmFile {
         public final List<LandRecord> lands = new ArrayList<>();
         public final List<GridTile> tiles = new ArrayList<>();
         public final List<CellRef> refs = new ArrayList<>();
+
+        /**
+         * Per-ref flags: true when the ref belongs to an active tile (phase 66).
+         * Far-tile refs (visual-only statics) are false. Interior loads have no
+         * tiles, so every ref counts as active there.
+         */
+        public boolean[] refActiveMask() {
+            boolean[] mask = new boolean[refs.size()];
+            if (tiles.isEmpty()) {
+                java.util.Arrays.fill(mask, true);
+                return mask;
+            }
+            for (GridTile tile : tiles) {
+                if (tile.far) {
+                    continue;
+                }
+                for (int i = tile.refStart; i < tile.refStart + tile.refs && i < mask.length; i++) {
+                    mask[i] = true;
+                }
+            }
+            return mask;
+        }
         public Map<String, EsmObject> objects = Map.of();
         public Map<String, EsmNpc> npcs = Map.of();
         public Map<String, EsmCreature> creatures = Map.of();

@@ -74,9 +74,9 @@ Skip until (1) is on screen and Dump says land draws are the cost. Merge land dr
 
 ### 4. Far statics, still one mesh each
 
-- [ ] On far cells, place `STAT` (maybe `ACTI` / `DOOR`) with the existing NIF path. No NPC / `CREA` / `LEVC` / lights / take.
-- [ ] Size / distance cull like OpenMW `object paging min size` (default **0.01** × distance): silt striders stay, bowls go.
-- [ ] Far containers stay out (`typeFilter`: `CONT` only on chunks smaller than 2 cells).
+- [x] On far cells, place `STAT` (maybe `ACTI` / `DOOR`) with the existing NIF path. No NPC / `CREA` / `LEVC` / lights / take. Shipped in [phase66](phase66-far-statics.md): STAT only, visual-only, registers nothing.
+- [x] Size / distance cull like OpenMW `object paging min size` (default **0.01** × distance): silt striders stay, bowls go.
+- [x] Far containers stay out (`typeFilter`: `CONT` only on chunks smaller than 2 cells). Far placement accepts STAT only, so containers never appear at any distance.
 
 Looks like Vvardenfell sooner than true paging. Draw count will hurt; (5) is the fix. Must not also draw that ref inside the 5×5.
 
