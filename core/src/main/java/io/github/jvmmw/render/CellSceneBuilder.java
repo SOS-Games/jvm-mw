@@ -1249,6 +1249,7 @@ public final class CellSceneBuilder {
             return;
         }
         MeshGpu mesh = new MeshGpu(group.merger.trimVerts(), group.merger.trimIndices());
+        mesh.farChunk = true;
         copyFarMaterial(mesh, group.src);
         farChunkMeshes.add(mesh);
         farChunks++;

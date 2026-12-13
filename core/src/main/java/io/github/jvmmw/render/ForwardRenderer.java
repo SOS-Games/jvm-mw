@@ -922,6 +922,9 @@ public final class ForwardRenderer {
                 if (reflection && meshPass == 2) {
                     continue;
                 }
+                if (reflection && mesh.farChunk) {
+                    continue;
+                }
                 if (frustumCulled(cam, node, mesh, reflection)) {
                     if (profiler != null) {
                         profiler.addCulled();

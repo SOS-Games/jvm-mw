@@ -66,6 +66,8 @@ public final class MeshGpu {
     public boolean landBlend;
     /** Second merged chunk of a tile: adds onto the first chunk with ONE, ONE blending. */
     public boolean landAdditive;
+    /** Merged far chunk mesh (phase 67): skipped by the water reflection (phase 69). */
+    public boolean farChunk;
     /** Layer texture ids for {@link #landBlend}, sampler array slots 0..n-1. */
     public int[] landLayerTex;
     /** RGBA weight textures for {@link #landBlend}: layers 0-3 and 4-7 of the chunk. */
