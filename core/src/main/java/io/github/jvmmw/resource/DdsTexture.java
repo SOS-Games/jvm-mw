@@ -4,6 +4,8 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.GL30;
 
+import io.github.sosgames.engine.gl.GlStateCache;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -22,6 +24,9 @@ import java.util.List;
  * reads as white.
  */
 public final class DdsTexture {
+    /** Upload-time filter/wrap memory. {@link #dispose} invalidates it, because GL may recycle a deleted id. */
+    private static final GlStateCache UPLOAD_CACHE = new GlStateCache(1);
+
     public final int textureId;
     public final int width;
     public final int height;
@@ -128,10 +133,14 @@ public final class DdsTexture {
     public static DdsTexture upload(Cpu cpu) {
         int id = Gdx.gl.glGenTexture();
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, id);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_LINEAR);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_LINEAR);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_REPEAT);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_REPEAT);
+        if (UPLOAD_CACHE.setTextureFilter(id, GL20.GL_LINEAR, GL20.GL_LINEAR)) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_LINEAR);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_LINEAR);
+        }
+        if (UPLOAD_CACHE.setTextureWrap(id, GL20.GL_REPEAT, GL20.GL_REPEAT)) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_REPEAT);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_REPEAT);
+        }
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL30.GL_TEXTURE_BASE_LEVEL, 0);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL30.GL_TEXTURE_MAX_LEVEL, 0);
 
@@ -161,7 +170,7 @@ public final class DdsTexture {
             }
         }
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL30.GL_TEXTURE_MAX_LEVEL, Math.max(0, cpu.mipMapCount - 1));
-        if (cpu.mipMapCount > 1) {
+        if (cpu.mipMapCount > 1 && UPLOAD_CACHE.setTextureFilter(id, GL20.GL_LINEAR_MIPMAP_LINEAR, GL20.GL_LINEAR)) {
             Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_LINEAR_MIPMAP_LINEAR);
         }
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
@@ -178,5 +187,6 @@ public final class DdsTexture {
 
     public void dispose() {
         Gdx.gl.glDeleteTexture(textureId);
+        UPLOAD_CACHE.invalidate();
     }
 }

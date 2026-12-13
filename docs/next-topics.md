@@ -31,14 +31,6 @@ These match what the viewer already is (walk Town, look, Dump) and were explicit
 | **Merge land draws** | Many blend layers per tile. Fewer terrain submits. |
 | **Skinned bound updates** | NPC AABB is rest-pose. Idle motion can pop in/out of cull. |
 
-## Engine adoption leftovers
-
-| Topic | Why it waits |
-| --- | --- |
-| **Program-bind cache** | `ForwardRenderer` calls `glUseProgram` directly. Safe adoption needs a program-only forget (or a HUD-seam invalidate) in `engine-gl`: libGDX binds programs behind the cache each frame, and `invalidate()` also drops the wrap memory `bindUnit` uses. |
-| **Render-target factory for water RTT** | Scene/reflection/refraction targets resize in place (same texture/renderbuffer ids, `TexImage2D`/`glRenderbufferStorage` realloc). The factory disposes and recreates, so a backend must first prove the in-place resize semantics match frame for frame. |
-| **Filter memory at upload** | `GlStateCache.setTextureFilter` exists, but filters are set once at upload in `GpuCache`. Only worth it if upload sites move behind the cache. |
-
 When a topic ships, delete its row here.
 
 ## Future: mod physics objects

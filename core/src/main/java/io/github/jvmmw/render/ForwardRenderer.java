@@ -16,6 +16,10 @@ import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.GpuPassTimer;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.sosgames.engine.gl.GlStateCache;
+import io.github.sosgames.engine.gl.RenderTarget;
+import io.github.sosgames.engine.gl.RenderTargetBackend;
+import io.github.sosgames.engine.gl.RenderTargetDesc;
+import io.github.sosgames.engine.gl.RenderTargetFactory;
 import io.github.sosgames.engine.gl.ShaderVariants;
 import io.github.sosgames.engine.threed.FlatRenderList;
 import io.github.sosgames.engine.threed.RenderPipeline;
@@ -24,6 +28,7 @@ import io.github.sosgames.engine.threed.RenderProbe;
 import java.lang.reflect.Method;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -184,11 +189,10 @@ public final class ForwardRenderer {
     private boolean floatDepth;
     private boolean sceneBroken;
     private boolean depthLogged;
-    private int sceneFbo;
-    private int sceneColor;
-    private int sceneDepth;
-    private int sceneW;
-    private int sceneH;
+    private final FboBackend fboBackend = new FboBackend();
+    private RenderTarget sceneTarget;
+    private RenderTarget reflectTarget;
+    private RenderTarget refractTarget;
     /** Flip Y through the water: y' = 2h − y. Multiplied onto view; the camera itself does not move. */
     private final Matrix4 reflectMat = new Matrix4();
     private final Matrix4 frustumInv = new Matrix4();
@@ -204,12 +208,8 @@ public final class ForwardRenderer {
     /** True once an occlusion result has arrived. Until then the frustum test keeps the mirror. */
     private boolean occlusionKnown;
     private final WaterOcclusion occlusion = new WaterOcclusion();
-    private final int reflectFbo;
-    private final int reflectColor;
-    private final int reflectDepth;
-    private final int refractFbo;
-    private final int refractColor;
-    private final int refractDepth;
+    // Frame targets live in sceneTarget / reflectTarget / refractTarget above,
+    // made through fboBackend. Ids come from the backend accessors, not fields.
     private final Texture waterNm;
     private float waterTime;
     private final float[] uwFog = new float[3];
@@ -238,10 +238,7 @@ public final class ForwardRenderer {
     private SceneNode lastModelNode;
     private int lastLightCount = -1;
     private final int[] lastPick = new int[MAX_LIGHTS];
-    private int refractW;
-    private int refractH;
-    private int reflectW;
-    private int reflectH;
+    // Target sizes live on the RenderTarget objects.
     private final int occProgram;
     private final int uOccMvp;
 
@@ -363,17 +360,12 @@ public final class ForwardRenderer {
         waterNm.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat);
         // Reflection starts tiny and grows to half the window. Refraction grows
         // to the full window on the first copy, so the blit is one texel per pixel.
-        reflectColor = allocColor(1, 1);
-        reflectDepth = allocDepth(1, 1);
-        reflectFbo = allocFbo(reflectColor, reflectDepth, false);
-        refractColor = allocColor(1, 1);
+        reflectTarget = RenderTargetFactory.create(fboBackend, RenderTargetDesc.rgba("reflection", 1, 1));
         occProgram = compile(OCC_VERT, OCC_FRAG);
         uOccMvp = Gdx.gl.glGetUniformLocation(occProgram, "u_mvp");
         occlusion.init();
-        refractDepth = allocDepthTex(1);
-        refractFbo = allocFbo(refractColor, refractDepth, true);
-        refractW = 1;
-        refractH = 1;
+        refractTarget = RenderTargetFactory.create(fboBackend,
+                RenderTargetDesc.rgba("refraction", 1, 1).depthTexture(true));
         // Column-major: scale Y by −1, translate Y by 2 * waterHeight.
         reflectMat.idt();
         reflectMat.val[5] = -1f;
@@ -439,6 +431,8 @@ public final class ForwardRenderer {
 
     /** One frame: optional water maps, then sky / land / opaque / water / alpha. */
     public void render(PerspectiveCamera cam, SceneNode root, CellLighting lighting) {
+        // HUD and libGDX bound programs since the last frame. Wrap memory stays.
+        glCache.invalidateProgram();
         waterTime += Gdx.graphics.getDeltaTime();
         cycle.evaluate();
         if (lighting != null && lighting.exterior) {
@@ -559,7 +553,9 @@ public final class ForwardRenderer {
             }
             Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
             Gdx.gl.glFrontFace(GL20.GL_CCW);
-            Gdx.gl.glUseProgram(0);
+            if (glCache.bindProgram(0)) {
+                Gdx.gl.glUseProgram(0);
+            }
             Gdx.gl30.glBindVertexArray(0);
             presentScene();
         } finally {
@@ -593,7 +589,9 @@ public final class ForwardRenderer {
     private void prepareOne(WorldProg prog, PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
         boolean underwater, float cx, float cy, float cz, float cw) {
         bindLocations(prog);
-        Gdx.gl.glUseProgram(prog.program);
+        if (glCache.bindProgram(prog.program)) {
+            Gdx.gl.glUseProgram(prog.program);
+        }
         meshUniformValid = false;
         lastModelNode = null;
         lastLightCount = -1;
@@ -612,7 +610,9 @@ public final class ForwardRenderer {
             return;
         }
         bindLocations(prog);
-        Gdx.gl.glUseProgram(prog.program);
+        if (glCache.bindProgram(prog.program)) {
+            Gdx.gl.glUseProgram(prog.program);
+        }
         meshUniformValid = false;
         lastModelNode = null;
         lastLightCount = -1;
@@ -715,8 +715,8 @@ public final class ForwardRenderer {
      * (OpenMW reflection detail 2).
      */
     private void renderReflection(PerspectiveCamera cam, SceneNode root, CellLighting lighting) {
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, reflectFbo);
-        Gdx.gl.glViewport(0, 0, reflectW, reflectH);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(reflectTarget.handle()));
+        Gdx.gl.glViewport(0, 0, reflectTarget.width(), reflectTarget.height());
         // The mirror flips up and down, so this view looks out the open bottom of the
         // sky dome. The clear color is what that hole shows. Day fog is nearly white.
         boolean below = WaterMesh.eyeBelow(cam.position.y);
@@ -768,13 +768,14 @@ public final class ForwardRenderer {
         if (w < 1 || h < 1 || !ensureRefractSize(w, h)) {
             return;
         }
-        int read = floatDepth ? sceneFbo : 0;
+        int read = floatDepth && sceneTarget != null ? fboBackend.fbo(sceneTarget.handle()) : 0;
         Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, read);
         Gdx.gl30.glReadBuffer(read == 0 ? GL20.GL_BACK : GL30.GL_COLOR_ATTACHMENT0);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, refractFbo);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboBackend.fbo(refractTarget.handle()));
         Gdx.gl30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
             GL30.GL_COLOR_BUFFER_BIT | GL30.GL_DEPTH_BUFFER_BIT, GL30.GL_NEAREST);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, floatDepth ? sceneFbo : 0);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,
+                floatDepth && sceneTarget != null ? fboBackend.fbo(sceneTarget.handle()) : 0);
     }
 
     /**
@@ -784,50 +785,31 @@ public final class ForwardRenderer {
     private boolean ensureReflectSize() {
         int w = Math.max(1, Gdx.graphics.getWidth() / 2);
         int h = Math.max(1, Gdx.graphics.getHeight() / 2);
-        if (w == reflectW && h == reflectH) {
-            return true;
-        }
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, reflectColor);
-        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, null);
-        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, reflectDepth);
-        Gdx.gl30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH_COMPONENT32F, w, h);
-        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
-        dirtyTextureUnits();
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, reflectFbo);
-        int status = Gdx.gl30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
-            Gdx.app.log("ForwardRenderer", "reflection FBO: " + status);
+        boolean changed = w != reflectTarget.width() || h != reflectTarget.height();
+        try {
+            reflectTarget.resize(w, h);
+        } catch (RuntimeException e) {
+            Gdx.app.log("ForwardRenderer", "reflection FBO: " + e.getMessage());
             return false;
         }
-        reflectW = w;
-        reflectH = h;
+        if (changed) {
+            dirtyTextureUnits();
+        }
         return true;
     }
 
     /** Grow the refraction textures to the window. A failed FBO leaves the old size. */
     private boolean ensureRefractSize(int w, int h) {
-        if (w == refractW && h == refractH) {
-            return true;
-        }
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractColor);
-        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, null);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractDepth);
-        int internal = floatDepth ? GL30.GL_DEPTH_COMPONENT32F : GL30.GL_DEPTH_COMPONENT24;
-        int type = floatDepth ? GL20.GL_FLOAT : GL20.GL_UNSIGNED_INT;
-        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, internal, w, h, 0, GL20.GL_DEPTH_COMPONENT, type, null);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
-        dirtyTextureUnits();
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, refractFbo);
-        int status = Gdx.gl30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
-            Gdx.app.log("ForwardRenderer", "refraction copy FBO: " + status);
+        boolean changed = w != refractTarget.width() || h != refractTarget.height();
+        try {
+            refractTarget.resize(w, h);
+        } catch (RuntimeException e) {
+            Gdx.app.log("ForwardRenderer", "refraction copy FBO: " + e.getMessage());
             return false;
         }
-        refractW = w;
-        refractH = h;
+        if (changed) {
+            dirtyTextureUnits();
+        }
         return true;
     }
 
@@ -1128,7 +1110,7 @@ public final class ForwardRenderer {
         }
         boolean tiny;
         if (waterRtt) {
-            tiny = !mesh.terrainPass && featureCulled(cam, reflectH, WaterMesh.RTT_FEATURE_PIXELS);
+            tiny = !mesh.terrainPass && featureCulled(cam, reflectTarget.height(), WaterMesh.RTT_FEATURE_PIXELS);
         } else {
             tiny = featureCulled(cam, Gdx.graphics.getHeight(), CAMERA_FEATURE_PIXELS);
         }
@@ -1225,7 +1207,9 @@ public final class ForwardRenderer {
      * maps; the normal map wobbles the UVs so the reflection looks wavy.
      */
     private void drawWater(PerspectiveCamera cam, SceneNode root, CellLighting lighting, boolean underwater) {
-        Gdx.gl.glUseProgram(waterProgram);
+        if (glCache.bindProgram(waterProgram)) {
+            Gdx.gl.glUseProgram(waterProgram);
+        }
         upload(uWaterView, cam.view);
         Gdx.gl.glUniform1i(uWaterNormal, 0);
         Gdx.gl.glUniform1i(uWaterReflection, 1);
@@ -1251,21 +1235,33 @@ public final class ForwardRenderer {
         Gdx.gl.glUniform2f(uWaterScreen, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         bindFog(uWaterFogEnabled, uWaterFogStart, uWaterFogScale, uWaterFogColor, lighting, false, underwater);
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, waterNm.getTextureObjectHandle());
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_REPEAT);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_REPEAT);
+        int nmTex = waterNm.getTextureObjectHandle();
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, nmTex);
+        if (glCache.setTextureWrap(nmTex, GL20.GL_REPEAT, GL20.GL_REPEAT)) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_REPEAT);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_REPEAT);
+        }
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE1);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, reflectColor);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        int reflectTex = fboBackend.color(reflectTarget.handle());
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, reflectTex);
+        if (glCache.setTextureWrap(reflectTex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE)) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        }
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE2);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractColor);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        int refractTex = fboBackend.color(refractTarget.handle());
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractTex);
+        if (glCache.setTextureWrap(refractTex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE)) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        }
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE3);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractDepth);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        int refractDepthTex = fboBackend.depth(refractTarget.handle());
+        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, refractDepthTex);
+        if (glCache.setTextureWrap(refractDepthTex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE)) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        }
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL20.GL_NONE);
         Gdx.gl.glDisable(GL20.GL_CULL_FACE);
         Gdx.gl.glDisable(GL20.GL_BLEND);
@@ -1351,7 +1347,9 @@ public final class ForwardRenderer {
         Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
         Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
-        Gdx.gl.glUseProgram(occProgram);
+        if (glCache.bindProgram(occProgram)) {
+            Gdx.gl.glUseProgram(occProgram);
+        }
         try {
             drawOccWater(root);
         } finally {
@@ -1451,7 +1449,9 @@ public final class ForwardRenderer {
         skyView.val[13] = 0f;
         skyView.val[14] = 0f;
         skyCombined.set(drawProj).mul(skyView);
-        Gdx.gl.glUseProgram(skyProgram);
+        if (glCache.bindProgram(skyProgram)) {
+            Gdx.gl.glUseProgram(skyProgram);
+        }
         upload(uSkyView, skyView);
         Gdx.gl.glUniform1f(uSkyFar, clipZeroToOne ? 0f : -1f);
         Gdx.gl.glUniform1i(uSkyDiffuse, 0);
@@ -1673,22 +1673,14 @@ public final class ForwardRenderer {
         if (waterNm != null) {
             waterNm.dispose();
         }
-        Gdx.gl.glDeleteTexture(reflectColor);
-        Gdx.gl.glDeleteTexture(refractColor);
-        Gdx.gl.glDeleteTexture(refractDepth);
-        IntBuffer ids = BufferUtils.newIntBuffer(1);
-        ids.put(0, reflectDepth);
-        Gdx.gl30.glDeleteRenderbuffers(1, ids);
-        ids.put(0, reflectFbo);
-        Gdx.gl30.glDeleteFramebuffers(1, ids);
-        ids.put(0, refractFbo);
-        Gdx.gl30.glDeleteFramebuffers(1, ids);
-        if (sceneFbo != 0) {
-            Gdx.gl.glDeleteTexture(sceneColor);
-            ids.put(0, sceneDepth);
-            Gdx.gl30.glDeleteRenderbuffers(1, ids);
-            ids.put(0, sceneFbo);
-            Gdx.gl30.glDeleteFramebuffers(1, ids);
+        if (reflectTarget != null) {
+            reflectTarget.dispose();
+        }
+        if (refractTarget != null) {
+            refractTarget.dispose();
+        }
+        if (sceneTarget != null) {
+            sceneTarget.dispose();
         }
         // Interned DDS / static NIF templates live until the renderer dies.
         GpuCache.dispose();
@@ -1789,7 +1781,8 @@ public final class ForwardRenderer {
         int w = Gdx.graphics.getWidth();
         int h = Gdx.graphics.getHeight();
         floatDepth = w >= 1 && h >= 1 && ensureScene(w, h);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, floatDepth ? sceneFbo : 0);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,
+                floatDepth && sceneTarget != null ? fboBackend.fbo(sceneTarget.handle()) : 0);
         Gdx.gl.glViewport(0, 0, Math.max(w, 1), Math.max(h, 1));
         clearColorAndDepth();
         dirtyTextureUnits();
@@ -1805,53 +1798,29 @@ public final class ForwardRenderer {
         if (sceneBroken) {
             return false;
         }
-        if (sceneFbo != 0 && w == sceneW && h == sceneH) {
-            return true;
-        }
-        if (sceneFbo == 0) {
-            sceneColor = Gdx.gl.glGenTexture();
-            IntBuffer ids = BufferUtils.newIntBuffer(2);
-            Gdx.gl30.glGenRenderbuffers(1, ids);
-            sceneDepth = ids.get(0);
-            ids.clear();
-            Gdx.gl30.glGenFramebuffers(1, ids);
-            sceneFbo = ids.get(0);
-        }
-        Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, sceneColor);
-        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, null);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_NEAREST);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_NEAREST);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
-        Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
-        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, sceneDepth);
-        Gdx.gl30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH_COMPONENT32F, w, h);
-        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, sceneFbo);
-        Gdx.gl30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL20.GL_TEXTURE_2D, sceneColor, 0);
-        Gdx.gl30.glFramebufferRenderbuffer(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL30.GL_RENDERBUFFER,
-            sceneDepth);
-        int status = Gdx.gl30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+        try {
+            if (sceneTarget == null) {
+                sceneTarget = RenderTargetFactory.create(fboBackend, RenderTargetDesc.rgba("scene", w, h));
+            } else {
+                sceneTarget.resize(w, h);
+            }
+        } catch (RuntimeException e) {
             sceneBroken = true;
-            Gdx.app.log("ForwardRenderer", "float depth FBO: " + status);
+            Gdx.app.log("ForwardRenderer", "float depth FBO: " + e.getMessage());
             return false;
         }
-        sceneW = w;
-        sceneH = h;
         return true;
     }
 
     private void presentScene() {
-        if (!floatDepth || sceneFbo == 0) {
+        if (!floatDepth || sceneTarget == null || sceneTarget.handle() < 0) {
             return;
         }
-        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, sceneFbo);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
         Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
         Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
-        Gdx.gl30.glBlitFramebuffer(0, 0, sceneW, sceneH, 0, 0, sceneW, sceneH, GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
+        Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
+                0, 0, sceneTarget.width(), sceneTarget.height(), GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
     }
 
@@ -1909,16 +1878,23 @@ public final class ForwardRenderer {
         return d2;
     }
 
-    /** Color target for a water camera. */
-    private static int allocColor(int w, int h) {
+    /** Color texture for a frame target. The scene target keeps NEAREST; water maps sample LINEAR. */
+    private int allocTargetColor(RenderTargetDesc desc, int w, int h) {
         int tex = Gdx.gl.glGenTexture();
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, tex);
         Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, w, h, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE,
             null);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_LINEAR);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_LINEAR);
+        int filter = "scene".equals(desc.name()) ? GL20.GL_NEAREST : GL20.GL_LINEAR;
+        // A fresh GL object starts at default params (mipmap min filter, no
+        // mipmaps = incomplete = black). Always set, then record for the
+        // per-bind guards. The cache alone cannot be trusted here: a recycled
+        // id may still hold a deleted texture's entry.
+        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, filter);
+        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, filter);
+        glCache.setTextureFilter(tex, filter, filter);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        glCache.setTextureWrap(tex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
         return tex;
     }
@@ -1935,18 +1911,98 @@ public final class ForwardRenderer {
     }
 
     /** Depth texture for refraction so the water shader can read seafloor distance. */
-    private static int allocDepthTex(int size) {
+    private int allocTargetDepthTex(int w, int h) {
         int tex = Gdx.gl.glGenTexture();
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, tex);
-        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL30.GL_DEPTH_COMPONENT24, size, size, 0, GL20.GL_DEPTH_COMPONENT,
-            GL20.GL_UNSIGNED_INT, null);
+        int internal = floatDepth ? GL30.GL_DEPTH_COMPONENT32F : GL30.GL_DEPTH_COMPONENT24;
+        int type = floatDepth ? GL20.GL_FLOAT : GL20.GL_UNSIGNED_INT;
+        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, internal, w, h, 0, GL20.GL_DEPTH_COMPONENT, type, null);
+        // Always set on the fresh object, then record (see allocTargetColor).
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_NEAREST);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_NEAREST);
+        glCache.setTextureFilter(tex, GL20.GL_NEAREST, GL20.GL_NEAREST);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
+        glCache.setTextureWrap(tex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL20.GL_NONE);
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
         return tex;
+    }
+
+    /**
+     * GL backend for the frame targets. A handle indexes a slot holding the
+     * framebuffer, color texture, depth object, and depth-kind flag. Resize
+     * recreates every id; callers read ids through the accessors each frame.
+     */
+    private final class FboBackend implements RenderTargetBackend {
+        private final ArrayList<int[]> slots = new ArrayList<>();
+
+        @Override
+        public int create(RenderTargetDesc desc, int w, int h) {
+            int color = allocTargetColor(desc, w, h);
+            int depth = desc.depthTexture() ? allocTargetDepthTex(w, h) : allocDepth(w, h);
+            int fbo;
+            try {
+                fbo = allocFbo(color, depth, desc.depthTexture());
+            } catch (RuntimeException e) {
+                Gdx.gl.glDeleteTexture(color);
+                glCache.forgetTexture(color);
+                deleteDepth(depth, desc.depthTexture());
+                if (desc.depthTexture()) {
+                    glCache.forgetTexture(depth);
+                }
+                throw e;
+            }
+            slots.add(new int[] {fbo, color, depth, desc.depthTexture() ? 1 : 0});
+            return slots.size();
+        }
+
+        @Override
+        public void dispose(int handle) {
+            int[] slot = slot(handle);
+            if (slot == null) {
+                return;
+            }
+            slots.set(handle - 1, null);
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, slot[0]);
+            Gdx.gl30.glDeleteFramebuffers(1, ids);
+            Gdx.gl.glDeleteTexture(slot[1]);
+            glCache.forgetTexture(slot[1]);
+            deleteDepth(slot[2], slot[3] == 1);
+            if (slot[3] == 1) {
+                glCache.forgetTexture(slot[2]);
+            }
+        }
+
+        int fbo(int handle) {
+            int[] slot = slot(handle);
+            return slot == null ? 0 : slot[0];
+        }
+
+        int color(int handle) {
+            int[] slot = slot(handle);
+            return slot == null ? 0 : slot[1];
+        }
+
+        int depth(int handle) {
+            int[] slot = slot(handle);
+            return slot == null ? 0 : slot[2];
+        }
+
+        private int[] slot(int handle) {
+            return handle >= 1 && handle <= slots.size() ? slots.get(handle - 1) : null;
+        }
+
+        private void deleteDepth(int depth, boolean isTexture) {
+            if (isTexture) {
+                Gdx.gl.glDeleteTexture(depth);
+            } else {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, depth);
+                Gdx.gl30.glDeleteRenderbuffers(1, ids);
+            }
+        }
     }
 
     private static int allocFbo(int color, int depth, boolean depthIsTexture) {

@@ -6,6 +6,7 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.nif.NifFile;
+import io.github.sosgames.engine.gl.GlStateCache;
 import io.github.jvmmw.resource.DdsTexture;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
@@ -38,6 +39,8 @@ public final class GpuCache {
     private static final Map<String, SceneNode> meshTemplates = new ConcurrentHashMap<>();
     private static final Map<String, SceneNode> boneTemplates = new ConcurrentHashMap<>();
     private static int whiteTex;
+    /** Upload-time filter/wrap memory for the white texture. Invalidated when it is deleted. */
+    private static final GlStateCache UPLOAD_CACHE = new GlStateCache(1);
 
     public static int texGpu() {
         return textures.size();
@@ -56,10 +59,14 @@ public final class GpuCache {
         java.nio.ByteBuffer px = java.nio.ByteBuffer.allocateDirect(4);
         px.put((byte) -1).put((byte) -1).put((byte) -1).put((byte) -1).flip();
         Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL20.GL_RGBA, 1, 1, 0, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, px);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_NEAREST);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_NEAREST);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_REPEAT);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_REPEAT);
+        if (UPLOAD_CACHE.setTextureFilter(whiteTex, GL20.GL_NEAREST, GL20.GL_NEAREST)) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_NEAREST);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_NEAREST);
+        }
+        if (UPLOAD_CACHE.setTextureWrap(whiteTex, GL20.GL_REPEAT, GL20.GL_REPEAT)) {
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_REPEAT);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_REPEAT);
+        }
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
         return whiteTex;
     }
@@ -197,6 +204,7 @@ public final class GpuCache {
         if (whiteTex != 0) {
             Gdx.gl.glDeleteTexture(whiteTex);
             whiteTex = 0;
+            UPLOAD_CACHE.invalidate();
         }
     }
 }
