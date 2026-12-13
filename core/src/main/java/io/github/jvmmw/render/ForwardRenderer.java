@@ -11,17 +11,20 @@ import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.BufferUtils;
-import com.badlogic.gdx.utils.IntIntMap;
 
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.GpuPassTimer;
 import io.github.jvmmw.debug.PerfTrace;
+import io.github.sosgames.engine.gl.GlStateCache;
+import io.github.sosgames.engine.gl.ShaderVariants;
+import io.github.sosgames.engine.threed.FlatRenderList;
+import io.github.sosgames.engine.threed.RenderPipeline;
+import io.github.sosgames.engine.threed.RenderProbe;
 
 import java.lang.reflect.Method;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -218,16 +221,17 @@ public final class ForwardRenderer {
     private final float[] pickD2 = new float[MAX_LIGHTS];
     private final Vector3 meshCenter = new Vector3();
     private final Matrix4 mvp = new Matrix4();
-    /** One walk fills these. Reflection and the main view each collect, then draw. */
+    /** One walk fills the pool. Reflection and the main view each collect, then draw. */
     private final Array<Visible> pool = new Array<>(512);
     private int pooled;
-    private final Array<Visible> landList = new Array<>(128);
-    private final Array<Visible> opaqueList = new Array<>(1024);
-    private final Array<Visible> alphaList = new Array<>(512);
+    /** Engine-3d list filled from the pool after each walk. Items stay in walk order. */
+    private final FlatRenderList flatList = new FlatRenderList();
+    private final RenderPipeline pipeline = FramePasses.create();
+    private int[] passOrder = new int[512];
     /** Last texture bound on units 0–4. −1 means unknown. */
     private final int[] unitTex = { -1, -1, -1, -1, -1 };
-    /** Wrap already set on a texture id, packed as wrapS | (wrapT << 16). */
-    private final IntIntMap texWrap = new IntIntMap();
+    /** Wrap already set per texture id. Unit bindings stay in {@link #unitTex} above. */
+    private final GlStateCache glCache = new GlStateCache(5);
     private boolean meshUniformValid;
     private final int[] iCache = new int[8];
     private final float[] fCache = new float[13];
@@ -247,8 +251,6 @@ public final class ForwardRenderer {
         MeshInstance inst;
         /** Closest-point distance squared from the eye. Smaller draws first. */
         float sortKey;
-        /** Tree order, so equal distances keep land blend layers in place. */
-        int order;
     }
 
     /** Solid and cutout share uniform names. Locations are copied in when bound. */
@@ -328,20 +330,8 @@ public final class ForwardRenderer {
         }
     }
 
-    private final Comparator<Visible> frontToBack = (a, b) -> {
-        boolean ac = a.inst.mesh.alphaTest && !a.inst.mesh.terrainPass;
-        boolean bc = b.inst.mesh.alphaTest && !b.inst.mesh.terrainPass;
-        if (ac != bc) {
-            return ac ? 1 : -1;
-        }
-        int dist = Float.compare(a.sortKey, b.sortKey);
-        if (dist != 0) {
-            return dist;
-        }
-        return Integer.compare(a.order, b.order);
-    };
-
     public ForwardRenderer() {
+        RenderProbe.bind(pipeline);
         solid = new WorldProg(false);
         cutout = new WorldProg(true);
         waterProgram = compile(WATER_VERT, WATER_FRAG);
@@ -845,16 +835,14 @@ public final class ForwardRenderer {
     private float tanHalfFov = 1f;
 
     /**
-     * One tree walk. Land, solid meshes, and leaves land in three lists.
+     * One tree walk. Land, solid meshes, and leaves fill the pool, then the
+     * engine-3d flat list by pass bucket. Draws select from there.
      * A chunk box outside the frustum is not opened. The reflection walk
      * skips people, leaves, chunks entirely under the water, and chunks
      * whose mirrored box misses the player frustum.
      */
     private void collectVisible(PerspectiveCamera cam, SceneNode root, boolean reflection) {
         pooled = 0;
-        landList.clear();
-        opaqueList.clear();
-        alphaList.clear();
         sortEye.set(cam.position);
         if (reflection) {
             sortEye.y = 2f * WaterMesh.HEIGHT - sortEye.y;
@@ -864,6 +852,28 @@ public final class ForwardRenderer {
             tanHalfFov = 1e-4f;
         }
         collectNode(cam, root, reflection);
+        fillFlatList();
+    }
+
+    /**
+     * Pool order is walk order. Material is the mesh pass bucket, shader 1
+     * marks cutout (alpha-tested, non-terrain) so the pass ordering draws it
+     * after solids, and depth carries the closest-point distance squared.
+     */
+    private void fillFlatList() {
+        flatList.clear();
+        flatList.ensureCapacity(pooled);
+        if (passOrder.length < pooled) {
+            passOrder = new int[pooled];
+        }
+        for (int i = 0; i < pooled; i++) {
+            Visible vis = pool.get(i);
+            MeshGpu mesh = vis.inst.mesh;
+            int bucket = mesh.terrainPass ? FramePasses.BUCKET_TERRAIN
+                    : mesh.alphaBlend ? FramePasses.BUCKET_ALPHA : FramePasses.BUCKET_OPAQUE;
+            int shader = mesh.alphaTest && !mesh.terrainPass ? 1 : 0;
+            flatList.submit(i, bucket, shader, 0, vis.sortKey);
+        }
     }
 
     private void collectNode(PerspectiveCamera cam, SceneNode node, boolean reflection) {
@@ -905,13 +915,6 @@ public final class ForwardRenderer {
                 vis.node = node;
                 vis.inst = inst;
                 vis.sortKey = sortKeyFor(mesh);
-                if (meshPass == 1) {
-                    landList.add(vis);
-                } else if (meshPass == 2) {
-                    alphaList.add(vis);
-                } else {
-                    opaqueList.add(vis);
-                }
             }
         }
         for (SceneNode child : node.children) {
@@ -928,23 +931,22 @@ public final class ForwardRenderer {
             pool.add(vis);
         }
         pooled++;
-        vis.order = pooled;
         return vis;
     }
 
-    /** Draw one bucket from the lists the walk just filled. */
+    /** Draw one bucket, in the order the pipeline pass selects from the flat list. */
     private void drawCollected(PerspectiveCamera cam, int pass, CellLighting lighting, boolean reflection) {
-        Array<Visible> list = pass == 1 ? landList : pass == 2 ? alphaList : opaqueList;
-        if (pass != 2 && list.size > 1) {
-            list.sort(frontToBack);
-        }
+        int passIndex = reflection
+                ? (pass == 1 ? FramePasses.REFLECTION_TERRAIN : FramePasses.REFLECTION_OPAQUE)
+                : pass == 1 ? FramePasses.TERRAIN : pass == 2 ? FramePasses.ALPHA : FramePasses.OPAQUE;
+        int n = pipeline.select(passIndex, flatList, passOrder);
         meshUniformValid = false;
         lastModelNode = null;
         lastLightCount = -1;
         world = null;
         dirtyTextureUnits();
-        for (int i = 0; i < list.size; i++) {
-            Visible vis = list.get(i);
+        for (int i = 0; i < n; i++) {
+            Visible vis = pool.get(flatList.mesh(passOrder[i]));
             submitMesh(cam, vis.node, vis.inst, pass, lighting, reflection);
         }
     }
@@ -1613,10 +1615,9 @@ public final class ForwardRenderer {
     /** Bind when the unit changed. Set wrap when this texture is not already in that mode. */
     private void bindUnit(int unit, int tex, int wrapS, int wrapT) {
         int slot = unit - GL20.GL_TEXTURE0;
-        int packed = wrapS | (wrapT << 16);
         boolean bound = slot >= 0 && slot < unitTex.length && unitTex[slot] == tex;
-        int prevWrap = texWrap.get(tex, Integer.MIN_VALUE);
-        if (bound && prevWrap == packed) {
+        boolean setWrap = glCache.setTextureWrap(tex, wrapS, wrapT);
+        if (bound && !setWrap) {
             return;
         }
         Gdx.gl.glActiveTexture(unit);
@@ -1626,10 +1627,9 @@ public final class ForwardRenderer {
                 unitTex[slot] = tex;
             }
         }
-        if (prevWrap != packed) {
+        if (setWrap) {
             Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, wrapS);
             Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, wrapT);
-            texWrap.put(tex, packed);
         }
     }
 
@@ -1970,8 +1970,10 @@ public final class ForwardRenderer {
     }
 
     private static String worldFrag(boolean alphaTest) {
-        String define = alphaTest ? "#define ALPHA_TEST 1\n" : "";
-        return "#version 330\n" + define + FRAG;
+        // Byte-identical to the hand-built prefix: injectDefines inserts
+        // "#define ALPHA_TEST 1" after #version and touches nothing else.
+        return ShaderVariants.injectDefines("#version 330\n" + FRAG,
+                alphaTest ? new String[] {"ALPHA_TEST"} : new String[0]);
     }
 
     private static int compile(String vert, String frag) {

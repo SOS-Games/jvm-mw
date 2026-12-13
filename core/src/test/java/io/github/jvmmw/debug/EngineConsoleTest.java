@@ -24,6 +24,21 @@ class EngineConsoleTest {
         assertTrue(names(commands).contains("physics.stats"));
         assertTrue(names(commands).contains("physics.bodies"));
         assertTrue(names(commands).contains("physics.raycast"));
+        assertTrue(names(commands).contains("render.passes"));
+    }
+
+    @Test
+    void renderPassesReportsTheFrameOrderHeadless() {
+        Json.Obj data = exec("render.passes");
+        assertTrue(data.bool("bound"));
+        assertEquals(9, data.lng("count"));
+        Json.Arr passes = data.arr("passes");
+        assertEquals("reflection-sky", ((Json.Obj) passes.get(0)).str("name"));
+        assertEquals("terrain", ((Json.Obj) passes.get(4)).str("name"));
+        assertEquals("water", ((Json.Obj) passes.get(7)).str("name"));
+        assertEquals("alpha", ((Json.Obj) passes.get(8)).str("name"));
+        // No viewer frame ran in this process, so no pass has selected items.
+        assertEquals(0, ((Json.Obj) passes.get(5)).lng("items"));
     }
 
     @Test

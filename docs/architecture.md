@@ -33,7 +33,7 @@ When `../jvm-engine` is a directory, it is an included build. `core` then depend
 
 | Module | Role |
 | --- | --- |
-| `core` | All game code. `java-library`. Depends on `gdx`, `gdx-bullet`, recast4j `recast` + `detour` 1.5.7, sqlite-jdbc 3.47.1.0, lz4-java 1.8.0, and the engine modules above (`core/build.gradle`). |
+| `core` | All game code. `java-library`. Depends on `gdx`, `gdx-bullet`, recast4j `recast` + `detour` 1.5.7, sqlite-jdbc 3.47.1.0, lz4-java 1.8.0, and the engine modules above plus `engine-3d` (`core/build.gradle`). |
 | `lwjgl3` | Desktop window. Depends on `gdx-backend-lwjgl3`, `gdx-platform` natives-desktop, `gdx-bullet-platform` natives-desktop, and `project(':core')`. `application` plugin. Main class `io.github.jvmmw.lwjgl3.Lwjgl3Launcher`. |
 
 Tasks agents actually run, from the repo root (working dir is the repo root for both `run` and `debugCli`, so `local.properties` resolves):
@@ -55,7 +55,9 @@ Tasks agents actually run, from the repo root (working dir is the repo root for 
 
 `FrameProfiler` copies each finished frame’s section totals into `SectionProfiler.shared()` after the overlay numbers are stored. `profile.sections` prints that. `PerfTrace` stays on its own: worker threads record those spans, and the section profiler is single-threaded. The F4 line, Dump text, and 60-frame window are still `FrameProfiler`.
 
-Left for a later `engine-3d` pass: `GlStateCache` (mesh binds also remember wrap mode, and several places call `glUseProgram` directly), `ShaderVariants` (the world shader’s `ALPHA_TEST` line stays a string prepend so the driver still compiles that text), `RenderTargetDesc` (scene and water targets are float color and depth textures, and the type does not allocate a framebuffer).
+`engine-3d` adoption: each walk fills one `FlatRenderList` from the visible pool (material = pass bucket, shader 1 = cutout, depth = closest-point distance squared) and `drawCollected` selects through the `FramePasses` pipeline. Terrain and opaque keep the old front-to-back order with cutouts after solids; alpha keeps walk order with no distance sort, as before. Sky, water, and the refraction copy are pipeline records (target and order); their draws stay manual. `render.passes` is wired in `EngineConsole` (headless binds a fresh pipeline) and bound by `ForwardRenderer` in the viewer, with each pass's last selected count as `items`.
+
+Adopted from `engine-gl`: `GlStateCache` wrap memory in `bindUnit` (per texture id; unit bindings stay in `ForwardRenderer.unitTex`), and `ShaderVariants.injectDefines` for the world shader's `ALPHA_TEST` line (byte-identical to the old hand-built prefix). Still deferred, each for a stated reason: program binds (libGDX/HUD bind programs behind the cache each frame, and `invalidate()` would also drop the wrap memory `bindUnit` now relies on), filter memory (filters are set once at upload in `GpuCache`, not per bind), and the `RenderTargetDesc` factory (scene and water targets resize in place by reallocating the same texture/renderbuffer ids, which the factory's dispose-and-recreate does not match; see next-topics).
 
 ## Modules and packages
 

@@ -106,12 +106,12 @@ terrainPass ? 1 : alphaBlend ? 2 : 0
 
 Scene-graph order inside the alpha pass. Land and solid meshes are sorted front to back so the early depth test can drop hidden pixels. Cutout meshes (alpha test, no blend) draw after the solid ones. `noSorter` only changes whether a blended mesh writes depth.
 
-One walk fills three lists (land, opaque, alpha). The main frame draws those lists. The reflection walk is separate and does not keep alpha. There is no refraction scene walk.
+One walk fills the pool, then one engine-3d flat list: material is the pass bucket above, shader 1 marks cutout, depth is the closest-point distance squared. The `FramePasses` terrain and opaque passes select and sort that list front to back with cutouts after solids and ties in walk order. The alpha pass selects in walk order with no distance sort, as the old alpha list drew. The main frame draws through those selections. The reflection walk is separate and does not keep alpha. There is no refraction scene walk. `render.passes` reports the nine passes in draw order (reflection sky/terrain/opaque, sky, terrain, opaque, refraction copy, water, alpha) and each pass's last selected item count. Sky, water, and the refraction copy draw no flat items; their passes record target and order only and their drawing code stays manual in `ForwardRenderer`.
 
 ### State set per world mesh (`573`)
 
 - `u_mvp = drawCombined * node.world`, `u_model = node.world`. `drawCombined` is the reversed-Z projection times the view. `cam.combined` stays the normal matrix so the frustum does not change. `u_view` and lighting and fog are once per pass, not per mesh.
-- Textures: unit 0 base, 1 dark, 2 detail, 3 glow, 4 blend map (only if `useBlendMap`). `bindUnit` binds a unit only when the texture changed, and sets wrap S/T only when that texture is not already in the requested mode. Filter is set at upload. There are no sampler objects.
+- Textures: unit 0 base, 1 dark, 2 detail, 3 glow, 4 blend map (only if `useBlendMap`). `bindUnit` binds a unit only when the texture changed, and sets wrap S/T only when that texture is not already in the requested mode (engine-gl `GlStateCache`, per texture id). Filter is set at upload. There are no sampler objects.
 - Material uniforms and the lights upload only when the value changed since the previous mesh in that pass. `u_mvp` and `u_model` upload when the node changes. Locations are cached at startup. Solid and cutout are two programs; switching programs sends the mesh uniforms again.
 - Up to eight lights whose doubled radius reaches the mesh AABB (`bindClosestLights`). A light that misses the box is not uploaded. The fragment shader still skips pixels outside `radius * 2`.
 - Cull on unless `mesh.cull` is false. Front face is `frontClockwise` (`MeshInstance`, default false → `GL_CCW`). Reflection flips it (`601`) because the mirror reverses winding.
