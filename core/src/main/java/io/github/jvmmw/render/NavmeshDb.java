@@ -184,6 +184,9 @@ public final class NavmeshDb {
                 added += loadExterior(db, world, cell.gridX, cell.gridY, cell.gridX, cell.gridY, have, out);
             } else {
                 for (EsmFile.GridTile tile : cell.tiles) {
+                    if (tile.far) {
+                        continue;
+                    }
                     added += loadExterior(db, world, tile.gridX, tile.gridY, tile.gridX, tile.gridY, have, out);
                 }
             }

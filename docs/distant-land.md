@@ -43,11 +43,13 @@ Shipped as [phase60-overlapping-tiles.md](phase60-overlapping-tiles.md). Nothing
 
 ### 1. Far land rings (land only)
 
-- [ ] Extra `LAND` tiles **outside** the 5×5, same 65×65 decode as Town, no refs.
-- [ ] Grow the camera far plane past 7168 so the new ground is not clipped.
-- [ ] Water plane covers the new ring (or ocean is a hole).
-- [ ] No NPCs, lights, doors, or take on those cells. Missing land stays height **−2048**.
-- [ ] Fog may stay 7168 at first (far land fades); or nudge end with the far plane — say which in the phase spec.
+- [x] Extra `LAND` tiles **outside** the 5×5, same 65×65 decode as Town, no refs.
+- [x] Grow the camera far plane past 7168 so the new ground is not clipped. (Exterior far is 60000.)
+- [x] Water plane covers the new ring (or ocean is a hole). (Extent 132000.)
+- [x] No NPCs, lights, doors, or take on those cells. Missing land stays height **−2048**.
+- [x] Fog may stay 7168 at first (far land fades); or nudge end with the far plane — say which in the phase spec. (Fog unchanged; spec said so.)
+
+Shipped as [phase61-far-land-rings.md](phase61-far-land-rings.md): the rest of the 7x7 square, land only.
 
 **Town test:** from Census `DODT` look inland / along the coast; ground continues past the 5×5. Walk still recenters the *active* grid only. Chair unfogged.
 

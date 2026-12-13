@@ -121,7 +121,10 @@ public final class CellSceneBuilder {
 
     /** Walk swap only: previous builder whose kept tile subtrees move into this one. */
     CellSceneBuilder keepFrom;
+    /** Active-to-active transfers: subtrees, registries, actors, bodies, recast. */
     Set<Long> keptTileKeys = Set.of();
+    /** Land-only transfers (far-to-far and active/far transitions): superset of keptTileKeys. */
+    Set<Long> landKeptTileKeys = Set.of();
     Set<Long> leavingTileKeys = Set.of();
     private final Map<Long, SceneNode> tileNodes = new HashMap<>();
     private int placeTileIndex;
@@ -135,11 +138,16 @@ public final class CellSceneBuilder {
         return keepFrom != null && keptTileKeys.contains(gridKeyOf(gx, gy));
     }
 
+    private boolean isKeptLand(int gx, int gy) {
+        return keepFrom != null && landKeptTileKeys.contains(gridKeyOf(gx, gy));
+    }
+
     /** Walk swap only. Call before {@link #begin} so kept tiles move in during it. */
-    public void keepTilesFrom(CellSceneBuilder old, Set<Long> kept, Set<Long> leaving) {
+    public void keepTilesFrom(CellSceneBuilder old, Set<Long> kept, Set<Long> leaving, Set<Long> landKept) {
         keepFrom = old;
         keptTileKeys = kept;
         leavingTileKeys = leaving;
+        landKeptTileKeys = landKept;
     }
 
     public SceneNode build(EsmFile.LoadedCell cell) {
@@ -252,6 +260,26 @@ public final class CellSceneBuilder {
             // Prep built bounds for the empty shell; rebuild over the moved children.
             mine.rebuildChunkBounds();
         }
+        // Land-only transfers: far-to-far and active/far transitions keep just
+        // the land node. Everything else in the old tile dies with the old root.
+        for (Long key : landKeptTileKeys) {
+            if (keptTileKeys.contains(key)) {
+                continue;
+            }
+            SceneNode oldTile = keepFrom.tileNodes.get(key);
+            SceneNode mine = tileNodes.get(key);
+            if (oldTile == null || mine == null) {
+                continue;
+            }
+            for (SceneNode child : oldTile.children) {
+                if (child.name != null && child.name.startsWith("land:")) {
+                    child.removeFromParent();
+                    mine.addChild(child);
+                    mine.rebuildChunkBounds();
+                    break;
+                }
+            }
+        }
         moveKept(keepFrom.doors.doors, doors.doors, placed -> placed.node);
         moveKept(keepFrom.containers.containers, containers.containers, placed -> placed.node);
         moveKept(keepFrom.items.items, items.items, placed -> placed.node);
@@ -272,7 +300,7 @@ public final class CellSceneBuilder {
                 pit.remove();
             }
         }
-        landMesh.takeTilesFrom(keepFrom.landMesh, keptTileKeys);
+        landMesh.takeTilesFrom(keepFrom.landMesh, landKeptTileKeys);
         mannequin.takeActorsFrom(keepFrom.mannequin, keptTileKeys);
     }
 
@@ -314,7 +342,7 @@ public final class CellSceneBuilder {
             if (!cell.interior) {
                 while (landIndex < landCount()) {
                     LandRecord land = cell.lands.isEmpty() ? cell.land : cell.lands.get(landIndex);
-                    if (isKept(land.gridX, land.gridY)) {
+                    if (isKeptLand(land.gridX, land.gridY)) {
                         landIndex++;
                         continue;
                     }
@@ -662,6 +690,12 @@ public final class CellSceneBuilder {
     }
 
     private void finishLog() {
+        int farTiles = 0;
+        for (EsmFile.GridTile tile : cell.tiles) {
+            if (tile.far) {
+                farTiles++;
+            }
+        }
         log.insert(0, "cell=" + cell.name + " refs=" + cell.refs.size() + " placed=" + placed
             + " npc=" + placedNpc + " crea=" + placedCrea + " levc=" + placedLevc + " levcNone=" + skippedLevcNone
             + " byRec=" + byRec + " empty=" + skippedEmpty
@@ -671,7 +705,9 @@ public final class CellSceneBuilder {
             + " doors=" + doors.swingCount() + "+" + doors.teleportCount()
             + " cont=" + containers.withOpen() + "/" + containers.containers.size()
             + " take=" + items.takeCount()
-            + (keepFrom == null ? "" : " keptTiles=" + keptTileKeys.size() + " droppedTiles=" + leavingTileKeys.size())
+            + " farTiles=" + farTiles
+            + (keepFrom == null ? "" : " keptTiles=" + keptTileKeys.size() + " droppedTiles=" + leavingTileKeys.size()
+                + " landKeptTiles=" + landKeptTileKeys.size())
             + " nav=" + navPolys + " tiles=" + navTiles + " navSrc=" + navSource
             + (cell.interior ? "" : " land=" + (int) cell.land.minHeight + ".." + (int) cell.land.maxHeight
                 + " vtex=" + cell.land.uniqueVtex() + " ltex=" + cell.landTextures.size())
@@ -686,6 +722,9 @@ public final class CellSceneBuilder {
         EsmFile.GridTile center = null;
         List<EsmFile.GridTile> rest = new ArrayList<>();
         for (EsmFile.GridTile tile : cell.tiles) {
+            if (tile.far) {
+                continue;
+            }
             if (tile.gridX == cell.gridX && tile.gridY == cell.gridY) {
                 center = tile;
             } else {

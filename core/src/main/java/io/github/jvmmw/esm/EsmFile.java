@@ -164,7 +164,7 @@ public final class EsmFile {
                     cells.put(gridKey(cell.gridX, cell.gridY), cell);
                 }
             } else if ("LAND".equals(rec)) {
-                LandRecord parsed = file.readLand(esm, gridX, gridY, radius);
+                LandRecord parsed = file.readLand(esm, gridX, gridY, radius + 1);
                 if (parsed != null) {
                     lands.put(gridKey(parsed.gridX, parsed.gridY), parsed);
                 }
@@ -187,13 +187,25 @@ public final class EsmFile {
         center.actorIds = file.actorIds;
         center.landTextures = file.landTextures;
         List<CellRef> ordered = new ArrayList<>();
-        for (int x = gridX - radius; x <= gridX + radius; x++) {
-            for (int y = gridY - radius; y <= gridY + radius; y++) {
-                if (!inCellGrid(x, y, gridX, gridY, radius)) {
-                    continue;
-                }
+        int farRadius = radius + 1;
+        for (int x = gridX - farRadius; x <= gridX + farRadius; x++) {
+            for (int y = gridY - farRadius; y <= gridY + farRadius; y++) {
                 long key = gridKey(x, y);
                 LandRecord land = lands.get(key);
+                if (!inCellGrid(x, y, gridX, gridY, radius)) {
+                    if (land == null) {
+                        continue;
+                    }
+                    GridTile farTile = new GridTile();
+                    farTile.gridX = x;
+                    farTile.gridY = y;
+                    farTile.far = true;
+                    farTile.refStart = ordered.size();
+                    farTile.land = land;
+                    center.tiles.add(farTile);
+                    center.lands.add(land);
+                    continue;
+                }
                 if (land == null) {
                     land = LandRecord.flat(x, y);
                 }
@@ -1029,7 +1041,7 @@ public final class EsmFile {
                 break;
             }
         }
-        if (!hasLocation || !inCellGrid(x, y, gridX, gridY, radius)) {
+        if (!hasLocation || Math.abs(x - gridX) > radius || Math.abs(y - gridY) > radius) {
             while (esm.hasMoreSubs()) {
                 esm.getSubName();
                 esm.skipHSub();
@@ -1141,6 +1153,8 @@ public final class EsmFile {
     public static final class GridTile {
         public int gridX;
         public int gridY;
+        /** Land-only ring tile outside the active grid. No refs, collision, or nav. */
+        public boolean far;
         public String name = "";
         public int refStart;
         public int refs;

@@ -739,21 +739,33 @@ public final class JvmMwApp extends ApplicationAdapter {
                 walkBuilder.takenKeys = takenKeys;
                 walkBuilder.deferBullet = true;
                 if (cellBuilder != null && loadedCell != null && !loadedCell.interior && !cell.interior) {
-                    Set<Long> incoming = new HashSet<>();
+                    Set<Long> incomingActive = new HashSet<>();
+                    Set<Long> incomingAll = new HashSet<>();
                     for (EsmFile.GridTile tile : cell.tiles) {
-                        incoming.add(CellSceneBuilder.gridKeyOf(tile.gridX, tile.gridY));
+                        long key = CellSceneBuilder.gridKeyOf(tile.gridX, tile.gridY);
+                        incomingAll.add(key);
+                        if (!tile.far) {
+                            incomingActive.add(key);
+                        }
                     }
                     Set<Long> kept = new HashSet<>();
                     Set<Long> leaving = new HashSet<>();
+                    Set<Long> landKept = new HashSet<>();
                     for (EsmFile.GridTile tile : loadedCell.tiles) {
                         long key = CellSceneBuilder.gridKeyOf(tile.gridX, tile.gridY);
-                        if (incoming.contains(key)) {
+                        if (incomingAll.contains(key)) {
+                            landKept.add(key);
+                        }
+                        if (tile.far) {
+                            continue;
+                        }
+                        if (incomingActive.contains(key)) {
                             kept.add(key);
                         } else {
                             leaving.add(key);
                         }
                     }
-                    walkBuilder.keepTilesFrom(cellBuilder, kept, leaving);
+                    walkBuilder.keepTilesFrom(cellBuilder, kept, leaving, landKept);
                 }
                 walkBuilder.begin(cell);
                 profiler.addWalkGpuNs(System.nanoTime() - gpuStart);
@@ -914,7 +926,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private void keepWalkCamera() {
         camera.near = 1f;
-        camera.far = 40000f;
+        camera.far = 60000f;
         moveScale = 220f;
     }
 
@@ -956,7 +968,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         camera.near = 1f;
         camera.far = loadedCell.interior
             ? Math.max(8000f, CellLighting.VIEW_DISTANCE + 256f)
-            : 40000f;
+            : 60000f;
         moveScale = 220f;
         if (doorArrival) {
             placeEye(doorArrivalPos, doorArrivalYaw);

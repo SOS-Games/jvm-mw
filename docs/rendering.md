@@ -56,7 +56,7 @@ The water shader's TES Z is the eye's GL Y. It is not the feet. The only underwa
 `JvmMwApp.render` (`1217`):
 
 1. `profiler.beginFrame()` zeros section totals and calls `PerfTrace.beginFrame()`.
-2. Walk-grid pump (`WALK_STEP`), camera, `camera.update()` (`1230`). Perspective 50°, near 1 (`167`). Exterior far `40000` (`817`, `860`). Interior far `max(8000, 7168+256)` = 8000 (`858`). A bare mesh preview uses `max(8000, moveScale * 20)` (`843`).
+2. Walk-grid pump (`WALK_STEP`), camera, `camera.update()` (`1230`). Perspective 50°, near 1 (`167`). Exterior far `60000` (`817`, `860`), sized for the far land ring. Interior far `max(8000, 7168+256)` = 8000 (`858`). A bare mesh preview uses `max(8000, moveScale * 20)` (`843`).
 3. Clear the default framebuffer to the cell fog color, or `(0.08, 0.09, 0.12)` if there is no mood (`1242`). The 3D pass then clears its own target, color the same way and depth to 0. `resetForScene2d` leaves the depth mask false (`1128`); libGDX 1.14 `SpriteBatch.end` sets it true again, and `stage.draw()` runs before the next frame. Skipping the HUD batch without setting the mask true skips the window depth clear. The scene clear does not use that mask path: it clears depth with `glClearBuffer`.
 4. `ForwardRenderer.render(cam, root, mood)` if `root != null`.
 5. `glGetError` once (`1250`). That call can wait for the GPU. It is inside `FRAME` and outside every named section.
@@ -246,7 +246,7 @@ Land (`LandMesh.attach`): one 65×65 heightfield in local XZ (height in local Z,
 
 Actors: `placed.actor = true` (`288`, `378`). Reflection returns on that node and does not walk children. Skins are CPU `Skinning.apply` then `MeshGpu.updateVertices` (`MeshInstance.reskin`, `31`), which also rebuilds the local AABB. That runs in `NpcMannequin` during `CellSceneBuilder.update`, inside the `UPDATE` section (`update.skin`, `1894`), before `render`. No GPU skinning.
 
-The renderer does not stream. It draws the `SceneNode` it is given. Exteriors are one root for the 5×5-minus-corners (`EsmFile.CELL_GRID_RADIUS = 2`, `inCellGrid` drops the four corners, `EsmFile.java:29` and `233`). One water plane for that root, not per land tile. Each exterior tile owns a subtree under the root holding its land and refs, so a walk recenter moves the overlapping tile subtrees into the new builder and builds only the entering strip; a teleport or interior swaps the whole root. `GpuCache` and the two water FBOs survive the swap. Distant land is not built; see [distant-land.md](distant-land.md).
+The renderer does not stream. It draws the `SceneNode` it is given. Exteriors are one root for the 5×5-minus-corners (`EsmFile.CELL_GRID_RADIUS = 2`, `inCellGrid` drops the four corners, `EsmFile.java:29` and `233`). One water plane for that root, not per land tile. Each exterior tile owns a subtree under the root holding its land and refs, so a walk recenter moves the overlapping tile subtrees into the new builder and builds only the entering strip; a teleport or interior swaps the whole root. Outside the active 5x5-minus-corners, a land-only far ring fills the rest of the 7x7 square ([phase61-far-land-rings.md](phase61-far-land-rings.md)): far tiles carry no refs, bodies, or nav, and terrain meshes draw past the 7168 view-distance cull, which only applies to non-terrain meshes. `GpuCache` and the two water FBOs survive the swap. Distant land is not built; see [distant-land.md](distant-land.md).
 
 ## Lighting and fog
 

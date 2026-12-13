@@ -160,6 +160,9 @@ public final class NavmeshCache {
                 gx0 = gy0 = Integer.MAX_VALUE;
                 gx1 = gy1 = Integer.MIN_VALUE;
                 for (EsmFile.GridTile tile : cell.tiles) {
+                    if (tile.far) {
+                        continue;
+                    }
                     gx0 = Math.min(gx0, tile.gridX);
                     gy0 = Math.min(gy0, tile.gridY);
                     gx1 = Math.max(gx1, tile.gridX);

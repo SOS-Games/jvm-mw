@@ -28,8 +28,8 @@ public final class WaterMesh {
     /** Meshes smaller than this on the reflection map are not drawn into it. */
     public static final float RTT_FEATURE_PIXELS = 20f;
     public static final float REPEATS_PER_CELL = 900f / 150f;
-    /** Covers the exterior far clip (40000) in every direction from the camera. */
-    public static final float EXTENT = 80000f;
+    /** Covers the exterior far clip (60000) in every direction from the camera. */
+    public static final float EXTENT = 132000f;
 
     private MeshGpu gpu;
     private SceneNode node;
