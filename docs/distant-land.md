@@ -37,9 +37,9 @@ Check a box only when that slice has shipped as a phase. Move a row to [next-top
 
 ### 0. Keep overlapping tiles
 
-- [ ] Walk keeps live land and scene nodes for cells that stay in the 5×5. Only the new strip loads; only the old strip drops.
+- [x] Walk keeps live land and scene nodes for cells that stay in the 5×5. Only the new strip loads; only the old strip drops.
 
-Already on the small queue. Not distant land, but nothing below is cheap without it.
+Shipped as [phase60-overlapping-tiles.md](phase60-overlapping-tiles.md). Nothing below is cheap without it.
 
 ### 1. Far land rings (land only)
 

@@ -37,7 +37,11 @@ import com.badlogic.gdx.math.collision.Ray;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -219,6 +223,33 @@ public final class NpcMannequin {
         kfs.clear();
         actors.clear();
         graphs.clear();
+    }
+
+    /** Move actors standing in kept tiles (and their owned GPU meshes) from the old builder. */
+    void takeActorsFrom(NpcMannequin live, Set<Long> keptTileKeys) {
+        if (live == null || live == this || keptTileKeys == null || keptTileKeys.isEmpty()) {
+            return;
+        }
+        Set<MeshGpu> keptGpus = Collections.newSetFromMap(new IdentityHashMap<>());
+        Iterator<NpcActor> it = live.actors.iterator();
+        while (it.hasNext()) {
+            NpcActor actor = it.next();
+            if (actor.placed != null && keptTileKeys.contains(actor.placed.tileKey())) {
+                actors.add(actor);
+                it.remove();
+                for (MeshInstance skin : actor.skins) {
+                    keptGpus.add(skin.mesh);
+                }
+            }
+        }
+        Iterator<MeshGpu> git = live.ownedGpus.iterator();
+        while (git.hasNext()) {
+            MeshGpu gpu = git.next();
+            if (keptGpus.contains(gpu)) {
+                ownedGpus.add(gpu);
+                git.remove();
+            }
+        }
     }
 
     /** Keep overlapping wanderers on their last TES pose when the 5×5 rebuilds. */

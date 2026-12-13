@@ -19,7 +19,9 @@ import com.badlogic.gdx.math.Vector3;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -33,8 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * NPCs, and creatures. Wilderness spawn markers are leveled lists — we
  * roll a creature at chargen level and stand it there. Actors with a wander
  * radius shuffle around that spawn along the cell’s pathgrid when it has
- * one. Walking outdoors builds the next grid in the background, then swaps
- * it in. Wanderers in cells that stay loaded keep where they stood; only
+ * one. Walking outdoors parses the next grid in the background, then moves
+ * the overlapping tile subtrees into the new builder (actors, doors, lights,
+ * Bullet bodies, and recast chunks stay live) and builds only the entering
+ * strip. Wanderers in cells that stay loaded keep where they stood; only
  * the new ring starts at spawn. F5 shows the cell’s pathgrid as spheres and lines. F6 shows the
  * Recast walkable carpet for the loaded cells (OpenMW navmesh.db when present).
  * F7 shows orange Bullet dock/kit colliders.
@@ -115,6 +119,29 @@ public final class CellSceneBuilder {
     private final List<CollisionMesh.Pending> pendingCol = new ArrayList<>();
     private final Vector3 tmpPos = new Vector3();
 
+    /** Walk swap only: previous builder whose kept tile subtrees move into this one. */
+    CellSceneBuilder keepFrom;
+    Set<Long> keptTileKeys = Set.of();
+    Set<Long> leavingTileKeys = Set.of();
+    private final Map<Long, SceneNode> tileNodes = new HashMap<>();
+    private int placeTileIndex;
+    private SceneNode placeParent;
+
+    public static long gridKeyOf(int gx, int gy) {
+        return ((long) gx << 32) ^ (gy & 0xffffffffL);
+    }
+
+    private boolean isKept(int gx, int gy) {
+        return keepFrom != null && keptTileKeys.contains(gridKeyOf(gx, gy));
+    }
+
+    /** Walk swap only. Call before {@link #begin} so kept tiles move in during it. */
+    public void keepTilesFrom(CellSceneBuilder old, Set<Long> kept, Set<Long> leaving) {
+        keepFrom = old;
+        keptTileKeys = kept;
+        leavingTileKeys = leaving;
+    }
+
     public SceneNode build(EsmFile.LoadedCell cell) {
         begin(cell);
         while (!step(Long.MAX_VALUE)) {
@@ -142,6 +169,20 @@ public final class CellSceneBuilder {
         buildingRoot = new SceneNode();
         buildingRoot.name = "cell-root:" + cell.name;
         buildingRoot.local.setToRotation(1, 0, 0, -90);
+        tileNodes.clear();
+        placeTileIndex = 0;
+        placeParent = buildingRoot;
+        if (!cell.interior) {
+            for (EsmFile.GridTile tile : cell.tiles) {
+                SceneNode tileNode = new SceneNode();
+                tileNode.name = "tile " + tile.gridX + "," + tile.gridY;
+                tileNode.tile = true;
+                tileNode.tileGx = tile.gridX;
+                tileNode.tileGy = tile.gridY;
+                buildingRoot.addChild(tileNode);
+                tileNodes.put(gridKeyOf(tile.gridX, tile.gridY), tileNode);
+            }
+        }
         refIndex = 0;
         landIndex = 0;
         gpu = 0;
@@ -176,9 +217,90 @@ public final class CellSceneBuilder {
             lighting.sunDiffuse[1] = 0.98f;
             lighting.sunDiffuse[2] = 0.9f;
         }
+        if (keepFrom != null && !cell.interior) {
+            // Data-only copy, safe if this build later fails and is disposed.
+            // Subtree and ownership transfer waits for commitKeptTiles() at the
+            // swap, so a failed build cannot hollow the live scene.
+            recastTris.copyRetainedFrom(keepFrom.recastTris, keptTileKeys);
+        }
         if (!cell.interior) {
             waterMesh.attach(buildingRoot, cell.gridX, cell.gridY);
         }
+    }
+
+    /**
+     * Move kept tile subtrees and their registrations from the previous builder.
+     * Called at the swap, after {@link #end}, never inside {@link #begin}: until
+     * the build has succeeded the live scene still owns everything below, so a
+     * failed build can be disposed without hollowing the visible cell.
+     */
+    public void commitKeptTiles() {
+        if (keepFrom == null || cell == null || cell.interior) {
+            return;
+        }
+        for (Long key : keptTileKeys) {
+            SceneNode oldTile = keepFrom.tileNodes.get(key);
+            SceneNode mine = tileNodes.get(key);
+            if (oldTile == null || mine == null) {
+                continue;
+            }
+            while (!oldTile.children.isEmpty()) {
+                SceneNode child = oldTile.children.get(0);
+                child.removeFromParent();
+                mine.addChild(child);
+            }
+            // Prep built bounds for the empty shell; rebuild over the moved children.
+            mine.rebuildChunkBounds();
+        }
+        moveKept(keepFrom.doors.doors, doors.doors, placed -> placed.node);
+        moveKept(keepFrom.containers.containers, containers.containers, placed -> placed.node);
+        moveKept(keepFrom.items.items, items.items, placed -> placed.node);
+        for (CellLight light : keepFrom.lighting.lights) {
+            long key = gridKeyOf(LandRecord.cellGrid(light.pos[0]), LandRecord.cellGrid(-light.pos[2]));
+            if (keptTileKeys.contains(key)) {
+                lighting.lights.add(light);
+            }
+        }
+        // Kept tiles' collision entries carry forward too: the next swap's
+        // leaving-tile removal reads them from this builder. Without this the
+        // second swap leaks the bodies of tiles kept through the first.
+        Iterator<CollisionMesh.Pending> pit = keepFrom.pendingCol.iterator();
+        while (pit.hasNext()) {
+            CollisionMesh.Pending pnd = pit.next();
+            if (keptTileKeys.contains(gridKeyOf(pnd.gridX, pnd.gridY))) {
+                pendingCol.add(pnd);
+                pit.remove();
+            }
+        }
+        landMesh.takeTilesFrom(keepFrom.landMesh, keptTileKeys);
+        mannequin.takeActorsFrom(keepFrom.mannequin, keptTileKeys);
+    }
+
+    private <T> void moveKept(List<T> from, List<T> to, java.util.function.Function<T, SceneNode> nodeOf) {
+        Iterator<T> it = from.iterator();
+        while (it.hasNext()) {
+            T entry = it.next();
+            SceneNode node = nodeOf.apply(entry);
+            if (node != null && keptTileKeys.contains(node.tileKey())) {
+                to.add(entry);
+                it.remove();
+            }
+        }
+    }
+
+    private SceneNode tileParentForRef(int index) {
+        if (cell == null || cell.interior || cell.tiles.isEmpty()) {
+            return buildingRoot;
+        }
+        while (placeTileIndex < cell.tiles.size() - 1
+                && index >= cell.tiles.get(placeTileIndex).refStart + cell.tiles.get(placeTileIndex).refs) {
+            placeTileIndex++;
+        }
+        EsmFile.GridTile tile = cell.tiles.get(placeTileIndex);
+        if (index < tile.refStart) {
+            return buildingRoot;
+        }
+        return tileNodes.getOrDefault(gridKeyOf(tile.gridX, tile.gridY), buildingRoot);
     }
 
     /** Place refs until {@code budgetNanos} elapses. Returns true when the cell is done. */
@@ -192,12 +314,17 @@ public final class CellSceneBuilder {
             if (!cell.interior) {
                 while (landIndex < landCount()) {
                     LandRecord land = cell.lands.isEmpty() ? cell.land : cell.lands.get(landIndex);
+                    if (isKept(land.gridX, land.gridY)) {
+                        landIndex++;
+                        continue;
+                    }
                     if (!LandMesh.ready(land) && AssetPrep.pending()) {
                         return false;
                     }
                     PerfTrace.begin("load.land");
                     List<LandRecord> neighbors = cell.lands.isEmpty() ? List.of(land) : cell.lands;
-                    landMesh.attach(buildingRoot, land, cell.landTextures, neighbors);
+                    SceneNode landParent = tileNodes.getOrDefault(gridKeyOf(land.gridX, land.gridY), buildingRoot);
+                    landMesh.attach(landParent, land, cell.landTextures, neighbors);
                     PerfTrace.end();
                     landIndex++;
                     if (System.nanoTime() - start >= budgetNanos) {
@@ -209,6 +336,14 @@ public final class CellSceneBuilder {
         }
         if (gpu == 1) {
             while (refIndex < cell.refs.size()) {
+                placeParent = tileParentForRef(refIndex);
+                if (placeParent.tile && isKept(placeParent.tileGx, placeParent.tileGy)) {
+                    refIndex++;
+                    if (System.nanoTime() - start >= budgetNanos) {
+                        return false;
+                    }
+                    continue;
+                }
                 CellRef ref = cell.refs.get(refIndex);
                 PerfTrace.begin("load.place");
                 PerfTrace.detail(ref.refId);
@@ -262,15 +397,18 @@ public final class CellSceneBuilder {
         return true;
     }
 
-    /** After a walk-grid swap: replace the live Bullet world with this cell’s pre-cooked bodies. */
+    /**
+     * After a walk-grid swap: replace the live Bullet world with this cell’s pre-cooked bodies.
+     * With kept tiles the live bodies for kept tiles stay; only entering staged bodies adopt.
+     */
     public void attachLiveCollision() {
         if (bulletLive || cell == null) {
             return;
         }
-        if (!bulletRebuilt) {
+        if (!bulletRebuilt && keepFrom == null) {
             BulletWorld.rebuild();
-            bulletRebuilt = true;
         }
+        bulletRebuilt = true;
         PerfTrace.begin("load.adopt");
         boolean done = false;
         try {
@@ -308,6 +446,33 @@ public final class CellSceneBuilder {
 
     public boolean bulletLive() {
         return bulletLive;
+    }
+
+    /** Remove the previous builder's leaving-tile bodies from the live world. Call before attach. */
+    public void removeLeavingCollision(CellSceneBuilder old) {
+        if (old == null || leavingTileKeys.isEmpty()) {
+            return;
+        }
+        PerfTrace.begin("load.drop");
+        try {
+            for (CollisionMesh.Pending pnd : old.pendingCol) {
+                if (leavingTileKeys.contains(gridKeyOf(pnd.gridX, pnd.gridY))) {
+                    BulletWorld.remove(pnd.node);
+                }
+            }
+            if (old.cell != null && !old.cell.interior) {
+                List<LandRecord> lands = old.cell.lands.isEmpty()
+                    ? (old.cell.land == null ? List.of() : List.of(old.cell.land)) : old.cell.lands;
+                for (LandRecord land : lands) {
+                    if (leavingTileKeys.contains(gridKeyOf(land.gridX, land.gridY))) {
+                        BulletWorld.removeLandTile(land.gridX, land.gridY);
+                    }
+                }
+            }
+            BulletWorld.forgetTiles(leavingTileKeys);
+        } finally {
+            PerfTrace.end();
+        }
     }
 
     public SceneNode end() {
@@ -363,15 +528,24 @@ public final class CellSceneBuilder {
     private void refreshMoved() {
         for (int i = 0; i < buildingRoot.children.size(); i++) {
             SceneNode child = buildingRoot.children.get(i);
-            if (!child.moved) {
-                continue;
-            }
-            child.updateWorld(buildingRoot.world);
-            if (!child.actor) {
+            if (refreshNode(child, buildingRoot.world) && !child.actor) {
                 child.rebuildChunkBounds();
             }
-            child.moved = false;
         }
+    }
+
+    /** Returns true when a non-actor node in this subtree moved and root-child bounds need a rebuild. */
+    private boolean refreshNode(SceneNode node, Matrix4 parentWorld) {
+        boolean any = false;
+        if (node.moved) {
+            node.updateWorld(parentWorld);
+            node.moved = false;
+            any = !node.actor;
+        }
+        for (int i = 0; i < node.children.size(); i++) {
+            any |= refreshNode(node.children.get(i), node.world);
+        }
+        return any;
     }
 
     private void startNavmesh() {
@@ -451,7 +625,13 @@ public final class CellSceneBuilder {
             }
             if (prepStage == 2) {
                 int gen = bakeGen.incrementAndGet();
-                AssetPrep.bake(recastTris, AssetPrep.snapshot(pendingCol), gen, bakeGen, () -> navBakeDone = true);
+                if (keepFrom != null) {
+                    AssetPrep.bake(recastTris, AssetPrep.snapshot(pendingCol), keptTileKeys, gen, bakeGen,
+                            () -> navBakeDone = true);
+                } else {
+                    AssetPrep.bake(recastTris, AssetPrep.snapshot(pendingCol), gen, bakeGen,
+                            () -> navBakeDone = true);
+                }
                 if (!deferBullet) {
                     BulletWorld.rebuild();
                     bulletRebuilt = true;
@@ -491,6 +671,7 @@ public final class CellSceneBuilder {
             + " doors=" + doors.swingCount() + "+" + doors.teleportCount()
             + " cont=" + containers.withOpen() + "/" + containers.containers.size()
             + " take=" + items.takeCount()
+            + (keepFrom == null ? "" : " keptTiles=" + keptTileKeys.size() + " droppedTiles=" + leavingTileKeys.size())
             + " nav=" + navPolys + " tiles=" + navTiles + " navSrc=" + navSource
             + (cell.interior ? "" : " land=" + (int) cell.land.minHeight + ".." + (int) cell.land.maxHeight
                 + " vtex=" + cell.land.uniqueVtex() + " ltex=" + cell.landTextures.size())
@@ -522,6 +703,9 @@ public final class CellSceneBuilder {
             return Integer.compare(da, db);
         });
         colOrder.addAll(rest);
+        if (keepFrom != null) {
+            colOrder.removeIf(tile -> keptTileKeys.contains(gridKeyOf(tile.gridX, tile.gridY)));
+        }
     }
 
     private boolean fillCurrentCollision(long start, long budgetNanos, boolean all, boolean stage) {
@@ -541,6 +725,15 @@ public final class CellSceneBuilder {
             if (!colLandDone) {
                 List<LandRecord> lands = cell.land == null ? List.of()
                     : cell.lands.isEmpty() ? List.of(cell.land) : cell.lands;
+                if (keepFrom != null) {
+                    List<LandRecord> entering = new ArrayList<>();
+                    for (LandRecord land : lands) {
+                        if (!isKept(land.gridX, land.gridY)) {
+                            entering.add(land);
+                        }
+                    }
+                    lands = entering;
+                }
                 addCollisionLand(lands, stage);
                 colLandDone = true;
                 if (!all && System.nanoTime() - start >= budgetNanos) {
@@ -757,6 +950,9 @@ public final class CellSceneBuilder {
 
     /** False means this ref is waiting on the worker. The caller retries it next frame. */
     private boolean place(CellRef ref) {
+        if (placeParent == null) {
+            placeParent = buildingRoot;
+        }
         if (ref.deleted) {
             skippedDeleted++;
             return true;
@@ -779,7 +975,7 @@ public final class CellSceneBuilder {
                 }
                 try {
                     SceneNode inst = mannequin.build(npc, ref, cell);
-                    buildingRoot.addChild(inst);
+                    placeParent.addChild(inst);
                     placed++;
                     placedNpc++;
                     byRec.merge("NPC_", 1, Integer::sum);
@@ -802,7 +998,7 @@ public final class CellSceneBuilder {
             }
             try {
                 SceneNode inst = mannequin.buildCreature(crea, ref, cell);
-                buildingRoot.addChild(inst);
+                placeParent.addChild(inst);
                 placed++;
                 placedCrea++;
                 byRec.merge("CREA", 1, Integer::sum);
@@ -832,7 +1028,7 @@ public final class CellSceneBuilder {
                 SceneNode inst = new SceneNode();
                 inst.name = ref.refId;
                 EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
-                buildingRoot.addChild(inst);
+                placeParent.addChild(inst);
                 pendingLights.add(new PendingLight(inst, obj, ref.refId));
             }
             return true;
@@ -845,7 +1041,7 @@ public final class CellSceneBuilder {
             SceneNode inst = instance(mesh);
             EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
             inst.name = ref.refId;
-            buildingRoot.addChild(inst);
+            placeParent.addChild(inst);
             CollisionMesh col = CollisionMesh.intern(mesh);
             if (!col.isEmpty()) {
                 int gx = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[0]);
@@ -878,7 +1074,7 @@ public final class CellSceneBuilder {
                 SceneNode inst = new SceneNode();
                 inst.name = ref.refId;
                 EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
-                buildingRoot.addChild(inst);
+                placeParent.addChild(inst);
                 pendingLights.add(new PendingLight(inst, obj, ref.refId));
             }
         }
@@ -909,7 +1105,7 @@ public final class CellSceneBuilder {
         }
         try {
             SceneNode inst = mannequin.buildCreature(crea, ref, cell);
-            buildingRoot.addChild(inst);
+            placeParent.addChild(inst);
             placed++;
             placedCrea++;
             placedLevc++;

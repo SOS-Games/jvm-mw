@@ -52,6 +52,8 @@ Data path: gitignored `local.properties` `jvmmw.data=...` (or `JVMMW_DATA` / `-D
 ```bat
 gradlew.bat compileJava
 gradlew.bat lwjgl3:run
+gradlew.bat lwjgl3:run --args="cell -3 -7"
+gradlew.bat lwjgl3:run --args="interior Addamasartus"
 ```
 
 ## Debug CLI (headless)

@@ -173,6 +173,28 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Reused so the underwater clear does not allocate. */
     private final float[] underFog = new float[3];
     private float doorArrivalYaw;
+    private String[] startupArgs = new String[0];
+
+    /** Launcher entry args: {@code cell <x> <y>} or {@code interior <name>}. Default is the census spawn. */
+    public void setStartupArgs(String[] args) {
+        startupArgs = args == null ? new String[0] : args;
+    }
+
+    private String startupLoadKey() {
+        try {
+            if (startupArgs.length >= 3 && "cell".equalsIgnoreCase(startupArgs[0])) {
+                int gx = Integer.parseInt(startupArgs[1]);
+                int gy = Integer.parseInt(startupArgs[2]);
+                return EXT_PREFIX + gx + "," + gy;
+            }
+            if (startupArgs.length >= 2 && "interior".equalsIgnoreCase(startupArgs[0])) {
+                return CELL_PREFIX + startupArgs[1];
+            }
+        } catch (NumberFormatException e) {
+            Gdx.app.log("JVM-MW", "bad startup cell args, spawning at census");
+        }
+        return EXT_PREFIX + TestData.TOWN_GRID_X + "," + TestData.TOWN_GRID_Y;
+    }
 
     @Override
     public void create() {
@@ -183,7 +205,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         renderer = new ForwardRenderer();
         renderer.profiler = profiler;
         buildUi();
-        requestLoad(EXT_PREFIX + TestData.TOWN_GRID_X + "," + TestData.TOWN_GRID_Y, false);
+        requestLoad(startupLoadKey(), false);
         InputAdapter look = new InputAdapter() {
             @Override
             public boolean keyDown(int keycode) {
@@ -716,6 +738,23 @@ public final class JvmMwApp extends ApplicationAdapter {
                 walkBuilder = new CellSceneBuilder();
                 walkBuilder.takenKeys = takenKeys;
                 walkBuilder.deferBullet = true;
+                if (cellBuilder != null && loadedCell != null && !loadedCell.interior && !cell.interior) {
+                    Set<Long> incoming = new HashSet<>();
+                    for (EsmFile.GridTile tile : cell.tiles) {
+                        incoming.add(CellSceneBuilder.gridKeyOf(tile.gridX, tile.gridY));
+                    }
+                    Set<Long> kept = new HashSet<>();
+                    Set<Long> leaving = new HashSet<>();
+                    for (EsmFile.GridTile tile : loadedCell.tiles) {
+                        long key = CellSceneBuilder.gridKeyOf(tile.gridX, tile.gridY);
+                        if (incoming.contains(key)) {
+                            kept.add(key);
+                        } else {
+                            leaving.add(key);
+                        }
+                    }
+                    walkBuilder.keepTilesFrom(cellBuilder, kept, leaving);
+                }
                 walkBuilder.begin(cell);
                 profiler.addWalkGpuNs(System.nanoTime() - gpuStart);
                 walkIncoming = cell;
@@ -746,6 +785,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             long swapStart = System.nanoTime();
             SceneNode nextRoot = walkBuilder.end();
+            walkBuilder.commitKeptTiles();
             walkBuilder.takeWanderFrom(cellBuilder);
             profiler.addWalkGpuNs(System.nanoTime() - swapStart);
             CellSceneBuilder old = cellBuilder;
@@ -759,6 +799,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             lastWalkGx = loadedCell.gridX;
             lastWalkGy = loadedCell.gridY;
             currentVfs = loadedCell.name + " (" + loadedCell.gridX + "," + loadedCell.gridY + ")";
+            cellBuilder.removeLeavingCollision(old);
             if (!cellBuilder.bulletLive()) {
                 cellBuilder.attachLiveCollision();
             }

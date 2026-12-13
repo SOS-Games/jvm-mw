@@ -25,15 +25,43 @@ public final class CollisionTris {
     public static final class Snap {
         public final float[] tris;
         public final Matrix4 world;
+        public final long tileKey;
 
         public Snap(float[] tris, Matrix4 world) {
+            this(tris, world, Long.MIN_VALUE);
+        }
+
+        public Snap(float[] tris, Matrix4 world, long tileKey) {
             this.tris = tris;
             this.world = world;
+            this.tileKey = tileKey;
         }
     }
 
     public synchronized void bakeSnaps(List<Snap> snaps) {
         clear();
+        bakeInto(snaps);
+    }
+
+    /** Bake entering-tile snaps while keeping chunks for retained tiles. */
+    public synchronized void bakeSnaps(List<Snap> snaps, java.util.Set<Long> retainTileKeys) {
+        chunks.removeIf(chunk -> retainTileKeys == null || !retainTileKeys.contains(chunk.tileKey));
+        bakeInto(snaps);
+    }
+
+    /** Copy another snapshot's chunks for the given tiles. Chunk data is immutable after bake. */
+    public synchronized void copyRetainedFrom(CollisionTris other, java.util.Set<Long> tileKeys) {
+        clear();
+        synchronized (other) {
+            for (Chunk chunk : other.chunks) {
+                if (tileKeys.contains(chunk.tileKey)) {
+                    chunks.add(chunk);
+                }
+            }
+        }
+    }
+
+    private void bakeInto(List<Snap> snaps) {
         if (snaps == null) {
             return;
         }
@@ -54,6 +82,7 @@ public final class CollisionTris {
                 chunk.aabb.ext(v);
             }
             chunk.tris = dst;
+            chunk.tileKey = snap.tileKey;
             if (chunk.aabb.isValid()) {
                 chunk.aabb.min.add(-1f, -1f, -1f);
                 chunk.aabb.max.add(1f, 1f, 1f);
@@ -84,6 +113,7 @@ public final class CollisionTris {
                 chunk.aabb.ext(v);
             }
             chunk.tris = dst;
+            chunk.tileKey = ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL);
             if (chunk.aabb.isValid()) {
                 chunk.aabb.min.add(-1f, -1f, -1f);
                 chunk.aabb.max.add(1f, 1f, 1f);
@@ -106,5 +136,6 @@ public final class CollisionTris {
     private static final class Chunk {
         final BoundingBox aabb = new BoundingBox();
         float[] tris = new float[0];
+        long tileKey = Long.MIN_VALUE;
     }
 }

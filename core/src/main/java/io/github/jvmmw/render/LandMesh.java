@@ -46,7 +46,9 @@ public final class LandMesh {
     public static final int TILE_COUNT = LandRecord.TEXTURE_SIZE * CHUNK_SIZE;
 
     private final List<MeshGpu> gpus = new ArrayList<>();
+    private final List<Long> gpuTiles = new ArrayList<>();
     private final List<Integer> blendIds = new ArrayList<>();
+    private final List<Long> blendTileIds = new ArrayList<>();
     private static final ConcurrentHashMap<Long, CpuMesh> CPU = new ConcurrentHashMap<>();
 
     /** Heightfield arrays for one tile. Built on a worker; uploaded on the main thread. */
@@ -103,6 +105,7 @@ public final class LandMesh {
                 mesh.alphaBlend = true;
                 mesh.useBlendMap = true;
                 mesh.blendMapTex = uploadBlend(e.getValue());
+                blendTileIds.add(gridKey(land.gridX, land.gridY));
                 mesh.blendMapWrapS = GL20.GL_CLAMP_TO_EDGE;
                 mesh.blendMapWrapT = GL20.GL_CLAMP_TO_EDGE;
                 if (mesh == geom) {
@@ -116,10 +119,27 @@ public final class LandMesh {
                 }
             }
             gpus.add(mesh);
+            gpuTiles.add(gridKey(land.gridX, land.gridY));
             node.meshes.add(new MeshInstance(mesh));
         }
         cellRoot.addChild(node);
         return node;
+    }
+
+    /** Move ownership of the given tiles' meshes and blend textures to this instance. */
+    public void takeTilesFrom(LandMesh other, java.util.Set<Long> tileKeys) {
+        for (int i = other.gpus.size() - 1; i >= 0; i--) {
+            if (tileKeys.contains(other.gpuTiles.get(i))) {
+                gpus.add(other.gpus.remove(i));
+                gpuTiles.add(other.gpuTiles.remove(i));
+            }
+        }
+        for (int i = other.blendIds.size() - 1; i >= 0; i--) {
+            if (tileKeys.contains(other.blendTileIds.get(i))) {
+                blendIds.add(other.blendIds.remove(i));
+                blendTileIds.add(other.blendTileIds.remove(i));
+            }
+        }
     }
 
     public void dispose() {
@@ -127,10 +147,12 @@ public final class LandMesh {
             gpu.dispose();
         }
         gpus.clear();
+        gpuTiles.clear();
         for (int id : blendIds) {
             Gdx.gl.glDeleteTexture(id);
         }
         blendIds.clear();
+        blendTileIds.clear();
     }
 
     static String textureName(int vtex, Map<Integer, String> palette) {

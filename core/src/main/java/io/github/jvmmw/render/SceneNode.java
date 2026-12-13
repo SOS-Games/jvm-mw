@@ -35,6 +35,10 @@ public final class SceneNode {
     public boolean debugDraw;
     /** Direct child of the cell root. The cull walk can reject this whole subtree. */
     public boolean chunk;
+    /** Exterior tile node: direct child of the cell root owning one TES cell grid square. */
+    public boolean tile;
+    public int tileGx;
+    public int tileGy;
     /** Local pose changed. The cell update refreshes world from the parent. */
     public boolean moved;
     public boolean boundReady;
@@ -49,6 +53,16 @@ public final class SceneNode {
     public void addChild(SceneNode child) {
         child.parent = this;
         children.add(child);
+    }
+
+    /** Grid key of the tile subtree this node hangs under, or {@code Long.MIN_VALUE} outside one. */
+    public long tileKey() {
+        for (SceneNode n = this; n != null; n = n.parent) {
+            if (n.tile) {
+                return ((long) n.tileGx << 32) ^ (n.tileGy & 0xffffffffL);
+            }
+        }
+        return Long.MIN_VALUE;
     }
 
     public void removeFromParent() {

@@ -246,7 +246,7 @@ Land (`LandMesh.attach`): one 65×65 heightfield in local XZ (height in local Z,
 
 Actors: `placed.actor = true` (`288`, `378`). Reflection returns on that node and does not walk children. Skins are CPU `Skinning.apply` then `MeshGpu.updateVertices` (`MeshInstance.reskin`, `31`), which also rebuilds the local AABB. That runs in `NpcMannequin` during `CellSceneBuilder.update`, inside the `UPDATE` section (`update.skin`, `1894`), before `render`. No GPU skinning.
 
-The renderer does not stream. It draws the `SceneNode` it is given. Exteriors are one root for the 5×5-minus-corners (`EsmFile.CELL_GRID_RADIUS = 2`, `inCellGrid` drops the four corners, `EsmFile.java:29` and `233`). One water plane for that root, not per land tile. Swapping cells swaps the root. `GpuCache` and the two water FBOs survive the swap. Distant land is not built; see [distant-land.md](distant-land.md).
+The renderer does not stream. It draws the `SceneNode` it is given. Exteriors are one root for the 5×5-minus-corners (`EsmFile.CELL_GRID_RADIUS = 2`, `inCellGrid` drops the four corners, `EsmFile.java:29` and `233`). One water plane for that root, not per land tile. Each exterior tile owns a subtree under the root holding its land and refs, so a walk recenter moves the overlapping tile subtrees into the new builder and builds only the entering strip; a teleport or interior swaps the whole root. `GpuCache` and the two water FBOs survive the swap. Distant land is not built; see [distant-land.md](distant-land.md).
 
 ## Lighting and fog
 

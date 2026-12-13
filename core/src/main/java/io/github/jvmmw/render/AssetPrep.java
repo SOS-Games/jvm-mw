@@ -81,11 +81,21 @@ public final class AssetPrep {
      */
     public static void bake(CollisionTris tris, List<CollisionTris.Snap> snaps, int gen, AtomicInteger liveGen,
         Runnable whenDone) {
+        bake(tris, snaps, null, gen, liveGen, whenDone);
+    }
+
+    /** Bake entering-tile snaps while keeping chunks for the retained tiles. Null retain clears all. */
+    public static void bake(CollisionTris tris, List<CollisionTris.Snap> snaps, java.util.Set<Long> retainTileKeys,
+        int gen, AtomicInteger liveGen, Runnable whenDone) {
         BAKE.execute(() -> {
             long start = System.nanoTime();
             try {
                 if (gen == liveGen.get()) {
-                    tris.bakeSnaps(snaps);
+                    if (retainTileKeys == null) {
+                        tris.bakeSnaps(snaps);
+                    } else {
+                        tris.bakeSnaps(snaps, retainTileKeys);
+                    }
                 }
             } catch (Exception e) {
                 Gdx.app.error("AssetPrep", "bake", e);
@@ -221,7 +231,8 @@ public final class AssetPrep {
             if (pnd == null || pnd.mesh == null || pnd.mesh.isEmpty() || pnd.node == null) {
                 continue;
             }
-            snaps.add(new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world)));
+            snaps.add(new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world),
+                    ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL)));
         }
         return snaps;
     }

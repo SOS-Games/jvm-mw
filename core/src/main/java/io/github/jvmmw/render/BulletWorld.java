@@ -81,6 +81,8 @@ public final class BulletWorld {
     private static final List<btBvhTriangleMeshShape> objectShapes = new ArrayList<>();
     private static final List<btTriangleIndexVertexArray> objectMeshes = new ArrayList<>();
     private static final List<btIndexedMesh> landIndexed = new ArrayList<>();
+    private static final List<Long> landTiles = new ArrayList<>();
+    private static final List<btCollisionObject> landObjs = new ArrayList<>();
     private static final Map<SceneNode, Live> byNode = new IdentityHashMap<>();
     private static final Map<ShapeKey, SharedShape> sharedShapes = new HashMap<>();
     private static final Set<Long> readyCells = new HashSet<>();
@@ -311,6 +313,8 @@ public final class BulletWorld {
         if (staged.land) {
             landShapes.add(staged.shape);
             landMeshes.add(staged.mesh);
+            landTiles.add(staged.tileKey);
+            landObjs.add(staged.obj);
             if (staged.indexed != null) {
                 landIndexed.add(staged.indexed);
             }
@@ -323,7 +327,7 @@ public final class BulletWorld {
             worldBodies++;
         }
         if (staged.node != null) {
-            byNode.put(staged.node, new Live(staged.obj, staged.shape, staged.mesh, staged.follow));
+            byNode.put(staged.node, new Live(staged.obj, staged.shape, staged.mesh, staged.follow, staged.ownsShape));
         }
     }
 
@@ -369,9 +373,42 @@ public final class BulletWorld {
         objectShapes.remove(live.shape);
         objectMeshes.remove(live.mesh);
         live.obj.dispose();
-        live.shape.dispose();
-        live.mesh.dispose();
+        if (live.ownsShape) {
+            live.shape.dispose();
+            live.mesh.dispose();
+        }
         worldBodies = Math.max(0, worldBodies - 1);
+    }
+
+    /** Remove the land bodies of one TES tile. Object bodies go through {@link #remove(SceneNode)}. */
+    public static void removeLandTile(int gridX, int gridY) {
+        long key = gridKey(gridX, gridY);
+        for (int i = landTiles.size() - 1; i >= 0; i--) {
+            if (landTiles.get(i) != key) {
+                continue;
+            }
+            btCollisionObject obj = landObjs.remove(i);
+            btBvhTriangleMeshShape shape = landShapes.remove(i);
+            btTriangleIndexVertexArray mesh = landMeshes.remove(i);
+            landTiles.remove(i);
+            btIndexedMesh indexed = i < landIndexed.size() ? landIndexed.remove(i) : null;
+            if (physics != null) {
+                physics.removeObject(obj);
+            }
+            bodies.remove(obj);
+            obj.dispose();
+            shape.dispose();
+            mesh.dispose();
+            if (indexed != null) {
+                indexed.dispose();
+            }
+            landBodies = Math.max(0, landBodies - 1);
+        }
+    }
+
+    /** Forget ready marks for tiles leaving the active grid. Their bodies are removed separately. */
+    public static void forgetTiles(Set<Long> tileKeys) {
+        readyCells.removeAll(tileKeys);
     }
 
     public static void disposeStaged(Staged staged) {
@@ -399,24 +436,26 @@ public final class BulletWorld {
         final btIndexedMesh indexed;
         /** False when the shape is shared by every copy of this mesh. Do not dispose it with the body. */
         final boolean ownsShape;
+        /** TES tile this body belongs to, or {@code Long.MIN_VALUE} when untagged. */
+        final long tileKey;
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land) {
-            this(obj, shape, mesh, group, land, null, false, null, true);
+            this(obj, shape, mesh, group, land, null, false, null, Long.MIN_VALUE, true);
         }
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow) {
-            this(obj, shape, mesh, group, land, node, follow, null, true);
+            this(obj, shape, mesh, group, land, node, follow, null, Long.MIN_VALUE, true);
         }
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow, btIndexedMesh indexed) {
-            this(obj, shape, mesh, group, land, node, follow, indexed, true);
+            this(obj, shape, mesh, group, land, node, follow, indexed, Long.MIN_VALUE, true);
         }
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
-            boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, boolean ownsShape) {
+            boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, long tileKey, boolean ownsShape) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
@@ -425,6 +464,7 @@ public final class BulletWorld {
             this.node = node;
             this.follow = follow;
             this.indexed = indexed;
+            this.tileKey = tileKey;
             this.ownsShape = ownsShape;
         }
     }
@@ -434,12 +474,16 @@ public final class BulletWorld {
         final btBvhTriangleMeshShape shape;
         final btTriangleIndexVertexArray mesh;
         final boolean follow;
+        /** False for shapes shared by every copy of a mesh. Removing this body must not dispose them. */
+        final boolean ownsShape;
 
-        Live(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, boolean follow) {
+        Live(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, boolean follow,
+            boolean ownsShape) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
             this.follow = follow;
+            this.ownsShape = ownsShape;
         }
     }
 
@@ -567,7 +611,8 @@ public final class BulletWorld {
         obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
         tmpMat.idt();
         obj.setWorldTransform(tmpMat);
-        return new Staged(obj, shape, mesh, HEIGHT_MAP, true, null, false, indexed);
+        return new Staged(obj, shape, mesh, HEIGHT_MAP, true, null, false, indexed,
+            gridKey(land.gridX, land.gridY), true);
     }
 
     private static void addObjectMesh(CollisionMesh.Pending pnd) {
@@ -604,7 +649,8 @@ public final class BulletWorld {
             obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
             tmpMat.set(tmpT, tmpQ, ones);
             obj.setWorldTransform(tmpMat);
-            return new Staged(obj, shared.shape, shared.mesh, WORLD, false, pnd.node, false, null, false);
+            return new Staged(obj, shared.shape, shared.mesh, WORLD, false, pnd.node, false, null,
+                gridKey(pnd.gridX, pnd.gridY), false);
         }
         btTriangleMesh mesh = new btTriangleMesh();
         for (int i = 0; i + 8 < tris.length; i += 9) {
@@ -623,7 +669,8 @@ public final class BulletWorld {
         obj.setCollisionShape(shape);
         obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
         followPose(pnd.node, obj, shape);
-        return new Staged(obj, shape, mesh, WORLD, false, pnd.node, true);
+        return new Staged(obj, shape, mesh, WORLD, false, pnd.node, true, null,
+            gridKey(pnd.gridX, pnd.gridY), true);
     }
 
     /** One local-space shape per mesh and scale. Main thread only. Kept for the whole process. */
@@ -727,6 +774,8 @@ public final class BulletWorld {
         landShapes.clear();
         landMeshes.clear();
         landIndexed.clear();
+        landTiles.clear();
+        landObjs.clear();
         objectShapes.clear();
         objectMeshes.clear();
         byNode.clear();
