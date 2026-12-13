@@ -140,7 +140,7 @@ public final class EsmFile {
     }
 
     public static LoadedCell loadExterior(EsmReader esm, int gridX, int gridY, int radius) {
-        int farRadius = Math.min(radius + 4, Math.max(radius + 1,
+        int farRadius = Math.min(radius + 8, Math.max(radius + 1,
             (int) Math.ceil(DebugVars.exteriorViewDistance / (double) LandRecord.CELL_SIZE)));
         EsmFile file = new EsmFile();
         Map<Long, LoadedCell> cells = new HashMap<>();
@@ -228,6 +228,35 @@ public final class EsmFile {
                 if (x == gridX && y == gridY) {
                     center.land = land;
                 }
+            }
+        }
+        // Coarse detail for far tiles beyond the first far ring; an edge facing a
+        // full-resolution neighbour is flagged so LandMesh can stitch it (phase 63).
+        Map<Long, GridTile> tileByKey = new HashMap<>();
+        for (GridTile tile : center.tiles) {
+            tileByKey.put(gridKey(tile.gridX, tile.gridY), tile);
+            int cheb = Math.max(Math.abs(tile.gridX - gridX), Math.abs(tile.gridY - gridY));
+            tile.coarse = cheb >= radius + 2;
+        }
+        for (GridTile tile : center.tiles) {
+            if (!tile.coarse) {
+                continue;
+            }
+            GridTile east = tileByKey.get(gridKey(tile.gridX + 1, tile.gridY));
+            if (east != null && !east.coarse) {
+                tile.fineEdges |= 1;
+            }
+            GridTile west = tileByKey.get(gridKey(tile.gridX - 1, tile.gridY));
+            if (west != null && !west.coarse) {
+                tile.fineEdges |= 2;
+            }
+            GridTile north = tileByKey.get(gridKey(tile.gridX, tile.gridY + 1));
+            if (north != null && !north.coarse) {
+                tile.fineEdges |= 4;
+            }
+            GridTile south = tileByKey.get(gridKey(tile.gridX, tile.gridY - 1));
+            if (south != null && !south.coarse) {
+                tile.fineEdges |= 8;
             }
         }
         center.refs.clear();
@@ -1158,6 +1187,10 @@ public final class EsmFile {
         public int gridY;
         /** Land-only ring tile outside the active grid. No refs, collision, or nav. */
         public boolean far;
+        /** Coarse stride-4 land (far tiles beyond the first far ring, phase 63). */
+        public boolean coarse;
+        /** LAND-mesh edge bits (E=1, W=2, N=4, S=8) facing a full-resolution neighbour. */
+        public int fineEdges;
         public String name = "";
         public int refStart;
         public int refs;

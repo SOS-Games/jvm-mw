@@ -1,0 +1,118 @@
+package io.github.jvmmw.render;
+
+import io.github.jvmmw.esm.LandRecord;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Coarse far-land geometry (phase 63). No window: the CPU builders are pure
+ * heightfield math, so sampled heights and the fine-edge seam are testable
+ * headless against an independent full-resolution build.
+ */
+class LandMeshCoarseTest {
+    private static LandRecord bumpy(int gx, int gy) {
+        LandRecord land = LandRecord.flat(gx, gy);
+        for (int y = 0; y < LandRecord.SIZE; y++) {
+            for (int x = 0; x < LandRecord.SIZE; x++) {
+                land.heights[x + y * LandRecord.SIZE] =
+                    x * 1.7f + y * 0.31f + ((x * 31 + y * 17) % 7) * 11f;
+            }
+        }
+        return land;
+    }
+
+    private static float vert(float[] buf, int vi, int comp) {
+        return buf[vi * MeshGpu.STRIDE_FLOATS + comp];
+    }
+
+    @Test
+    void fullBuildKeeps65Grid() {
+        LandMesh.CpuMesh full = LandMesh.buildCpu(bumpy(3, -2), false, 0);
+        assertEquals(65 * 65 * MeshGpu.STRIDE_FLOATS, full.interleaved.length);
+        assertEquals(64 * 64 * 6, full.indices.length);
+    }
+
+    @Test
+    void coarseSamplesFullHeightsAtStridePoints() {
+        LandRecord land = bumpy(3, -2);
+        LandMesh.CpuMesh full = LandMesh.buildCpu(land, false, 0);
+        LandMesh.CpuMesh coarse = LandMesh.buildCpu(land, true, 0);
+        assertEquals(17 * 17 * MeshGpu.STRIDE_FLOATS, coarse.interleaved.length);
+        assertEquals(16 * 16 * 6, coarse.indices.length);
+        for (int cy = 0; cy < 17; cy++) {
+            for (int cx = 0; cx < 17; cx++) {
+                int coarseVi = cy * 17 + cx;
+                int fullVi = (cy * 4) * 65 + cx * 4;
+                for (int comp = 0; comp < 3; comp++) {
+                    assertEquals(vert(full.interleaved, fullVi, comp),
+                        vert(coarse.interleaved, coarseVi, comp), 0f,
+                        "comp " + comp + " at coarse " + cx + "," + cy);
+                }
+            }
+        }
+    }
+
+    @Test
+    void fineEastEdgeMatchesFullEastEdgeExactly() {
+        LandRecord land = bumpy(3, -2);
+        LandMesh.CpuMesh full = LandMesh.buildCpu(land, false, 0);
+        LandMesh.CpuMesh coarse = LandMesh.buildCpu(land, true, LandMesh.EDGE_EAST);
+        // 17x17 grid + 48 fine-only border verts on the east edge.
+        assertEquals((17 * 17 + 48) * MeshGpu.STRIDE_FLOATS, coarse.interleaved.length);
+        float edgeX = (land.gridX + 1) * (float) LandRecord.CELL_SIZE;
+        // Coarse border verts at edgeX, in build order: grid stride rows plus appended
+        // fine rows are not sorted, so key them by their y position instead.
+        float[] byFineY = new float[65];
+        boolean[] seen = new boolean[65];
+        int nEdge = coarse.interleaved.length / MeshGpu.STRIDE_FLOATS;
+        for (int vi = 0; vi < nEdge; vi++) {
+            if (vert(coarse.interleaved, vi, 0) == edgeX) {
+                int fy = Math.round(vert(coarse.interleaved, vi, 7) * 64f);
+                assertFalse(seen[fy], "duplicate east border vert at fine y=" + fy);
+                seen[fy] = true;
+                byFineY[fy] = vert(coarse.interleaved, vi, 2);
+            }
+        }
+        for (int fy = 0; fy < 65; fy++) {
+            assertTrue(seen[fy], "missing east border vert at fine y=" + fy);
+            int fullVi = fy * 65 + 64;
+            assertEquals(vert(full.interleaved, fullVi, 0), edgeX, 0f);
+            assertEquals(vert(full.interleaved, fullVi, 2), byFineY[fy], 0f,
+                "height mismatch at fine y=" + fy);
+        }
+    }
+
+    @Test
+    void cacheKeepsDetailClassesSeparate() {
+        LandRecord land = bumpy(41, 40);
+        assertFalse(LandMesh.ready(land, false, 0));
+        assertFalse(LandMesh.ready(land, true, LandMesh.EDGE_WEST));
+        LandMesh.prepare(land, true, LandMesh.EDGE_WEST);
+        assertTrue(LandMesh.ready(land, true, LandMesh.EDGE_WEST));
+        assertFalse(LandMesh.ready(land, false, 0));
+        assertFalse(LandMesh.ready(land, true, 0));
+        LandMesh.prepare(land, false, 0);
+        assertTrue(LandMesh.ready(land, false, 0));
+    }
+
+    @Test
+    void coarseTrianglesFaceUp() {
+        LandMesh.CpuMesh coarse = LandMesh.buildCpu(bumpy(3, -2), true,
+            LandMesh.EDGE_EAST | LandMesh.EDGE_SOUTH);
+        for (int t = 0; t + 2 < coarse.indices.length; t += 3) {
+            int a = coarse.indices[t];
+            int b = coarse.indices[t + 1];
+            int c = coarse.indices[t + 2];
+            float ux = vert(coarse.interleaved, b, 0) - vert(coarse.interleaved, a, 0);
+            float uy = vert(coarse.interleaved, b, 1) - vert(coarse.interleaved, a, 1);
+            float vx = vert(coarse.interleaved, c, 0) - vert(coarse.interleaved, a, 0);
+            float vy = vert(coarse.interleaved, c, 1) - vert(coarse.interleaved, a, 1);
+            float cross = ux * vy - uy * vx;
+            assertTrue(cross >= 0f, "down-facing tri " + (t / 3) + " cross=" + cross);
+        }
+    }
+}

@@ -748,12 +748,20 @@ public final class JvmMwApp extends ApplicationAdapter {
                             incomingActive.add(key);
                         }
                     }
+                    java.util.Map<Long, EsmFile.GridTile> incomingByKey = new java.util.HashMap<>();
+                    for (EsmFile.GridTile tile : cell.tiles) {
+                        incomingByKey.put(CellSceneBuilder.gridKeyOf(tile.gridX, tile.gridY), tile);
+                    }
                     Set<Long> kept = new HashSet<>();
                     Set<Long> leaving = new HashSet<>();
                     Set<Long> landKept = new HashSet<>();
                     for (EsmFile.GridTile tile : loadedCell.tiles) {
                         long key = CellSceneBuilder.gridKeyOf(tile.gridX, tile.gridY);
-                        if (incomingAll.contains(key)) {
+                        EsmFile.GridTile incoming = incomingByKey.get(key);
+                        // Transfer land only when the detail class is unchanged; a tile that
+                        // changed stride class (or stitch edges) is rebuilt in the new build.
+                        if (incoming != null && incoming.coarse == tile.coarse
+                                && incoming.fineEdges == tile.fineEdges) {
                             landKept.add(key);
                         }
                         if (tile.far) {

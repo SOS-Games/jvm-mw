@@ -127,6 +127,7 @@ public final class CellSceneBuilder {
     Set<Long> landKeptTileKeys = Set.of();
     Set<Long> leavingTileKeys = Set.of();
     private final Map<Long, SceneNode> tileNodes = new HashMap<>();
+    private final Map<Long, EsmFile.GridTile> tileByKey = new HashMap<>();
     private int placeTileIndex;
     private SceneNode placeParent;
 
@@ -178,6 +179,7 @@ public final class CellSceneBuilder {
         buildingRoot.name = "cell-root:" + cell.name;
         buildingRoot.local.setToRotation(1, 0, 0, -90);
         tileNodes.clear();
+        tileByKey.clear();
         placeTileIndex = 0;
         placeParent = buildingRoot;
         if (!cell.interior) {
@@ -189,6 +191,7 @@ public final class CellSceneBuilder {
                 tileNode.tileGy = tile.gridY;
                 buildingRoot.addChild(tileNode);
                 tileNodes.put(gridKeyOf(tile.gridX, tile.gridY), tileNode);
+                tileByKey.put(gridKeyOf(tile.gridX, tile.gridY), tile);
             }
         }
         refIndex = 0;
@@ -346,13 +349,16 @@ public final class CellSceneBuilder {
                         landIndex++;
                         continue;
                     }
-                    if (!LandMesh.ready(land) && AssetPrep.pending()) {
+                    EsmFile.GridTile landTile = tileByKey.get(gridKeyOf(land.gridX, land.gridY));
+                    boolean coarse = landTile != null && landTile.coarse;
+                    int fineEdges = landTile != null ? landTile.fineEdges : 0;
+                    if (!LandMesh.ready(land, coarse, fineEdges) && AssetPrep.pending()) {
                         return false;
                     }
                     PerfTrace.begin("load.land");
                     List<LandRecord> neighbors = cell.lands.isEmpty() ? List.of(land) : cell.lands;
                     SceneNode landParent = tileNodes.getOrDefault(gridKeyOf(land.gridX, land.gridY), buildingRoot);
-                    landMesh.attach(landParent, land, cell.landTextures, neighbors);
+                    landMesh.attach(landParent, land, cell.landTextures, neighbors, coarse, fineEdges);
                     PerfTrace.end();
                     landIndex++;
                     if (System.nanoTime() - start >= budgetNanos) {

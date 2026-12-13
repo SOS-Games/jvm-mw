@@ -67,8 +67,8 @@ Can ship with (1) or right after. Underwater fog still `min(view, 7168)` unless 
 
 ### 3. Coarser far land (vertex LOD)
 
-- [ ] Rings farther than one cell use fewer verts than 65×65 (OpenMW `lod factor` / `vertex lod mod`).
-- [ ] Seams at LOD borders must not open (same gotcha as kit walls).
+- [x] Rings farther than one cell use fewer verts than 65×65 (OpenMW `lod factor` / `vertex lod mod`). Shipped in [phase63](phase63-coarse-far-land.md): stride 4 beyond the first far ring, far cap radius+8.
+- [x] Seams at LOD borders must not open (same gotcha as kit walls). Coarse tiles facing a full neighbour carry the full 65-vertex border row and fan to the first coarse row.
 
 Skip until (1) is on screen and Dump says land draws are the cost. [Merge land draws](next-topics.md) may be enough for a first ring.
 
