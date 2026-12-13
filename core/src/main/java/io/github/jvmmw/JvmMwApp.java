@@ -175,12 +175,52 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float doorArrivalYaw;
     private String[] startupArgs = new String[0];
 
-    /** Launcher entry args: {@code cell <x> <y>} or {@code interior <name>}. Default is the census spawn. */
+    // Shot mode (launcher arg "shot"): pin the camera at a TES xyz + yaw/pitch with
+    // no physics, wait, dump the F3 snapshot, then exit. For scripted visual checks.
+    private boolean shotMode;
+    private float shotTesX;
+    private float shotTesY;
+    private float shotTesZ;
+    private float shotYaw;
+    private float shotPitch;
+    private long shotWaitNanos = 10_000_000_000L;
+    private long shotStartNanos;
+    private long shotDeadlineNanos = -1;
+    private boolean shotDone;
+    private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
+
+    /** Launcher entry args: {@code cell <x> <y>}, {@code interior <name>}, or
+     * {@code shot <tesX> <tesY> <tesZ> <yawDeg> <pitchDeg> [waitSeconds]}. Default is the census spawn. */
     public void setStartupArgs(String[] args) {
         startupArgs = args == null ? new String[0] : args;
+        parseShotArgs();
+    }
+
+    private void parseShotArgs() {
+        shotMode = false;
+        if (startupArgs.length < 6 || !"shot".equalsIgnoreCase(startupArgs[0])) {
+            return;
+        }
+        try {
+            shotTesX = Float.parseFloat(startupArgs[1]);
+            shotTesY = Float.parseFloat(startupArgs[2]);
+            shotTesZ = Float.parseFloat(startupArgs[3]);
+            shotYaw = Float.parseFloat(startupArgs[4]);
+            shotPitch = Float.parseFloat(startupArgs[5]);
+            if (startupArgs.length >= 7) {
+                shotWaitNanos = (long) (Double.parseDouble(startupArgs[6]) * 1_000_000_000d);
+            }
+            shotStartNanos = System.nanoTime();
+            shotMode = true;
+        } catch (NumberFormatException e) {
+            Gdx.app.log("JVM-MW", "bad shot args, ignoring shot mode");
+        }
     }
 
     private String startupLoadKey() {
+        if (shotMode) {
+            return EXT_PREFIX + LandRecord.cellGrid(shotTesX) + "," + LandRecord.cellGrid(shotTesY);
+        }
         try {
             if (startupArgs.length >= 3 && "cell".equalsIgnoreCase(startupArgs[0])) {
                 int gx = Integer.parseInt(startupArgs[1]);
@@ -1046,8 +1086,10 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private static CellRef findTeleportDoor(EsmFile.LoadedCell cell) {
         CellRef fallback = null;
-        for (CellRef ref : cell.refs) {
-            if (ref.deleted) {
+        boolean[] active = cell.refActiveMask();
+        for (int i = 0; i < cell.refs.size(); i++) {
+            CellRef ref = cell.refs.get(i);
+            if (!active[i] || ref.deleted) {
                 continue;
             }
             EsmObject obj = cell.objects.get(ref.refId.toLowerCase(java.util.Locale.ROOT));
@@ -1357,6 +1399,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         pumpWalkLoad();
         profiler.end(FrameProfiler.WALK_STEP);
         handleCamera();
+        tickShot();
         maybeRecenterGrid();
         camera.viewportWidth = Gdx.graphics.getWidth();
         camera.viewportHeight = Gdx.graphics.getHeight();
@@ -1576,6 +1619,25 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
+    /** Shot mode: once the cell is ready, wait the requested span, dump F3, and exit. */
+    private void tickShot() {
+        if (!shotMode || shotDone) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (shotDeadlineNanos < 0 && cellBuilder != null && loadedCell != null && !isLoading()) {
+            shotDeadlineNanos = now + shotWaitNanos;
+        }
+        boolean due = shotDeadlineNanos >= 0 && now >= shotDeadlineNanos;
+        boolean giveUp = shotStartNanos != 0 && now - shotStartNanos >= SHOT_GIVE_UP_NANOS;
+        if (due || giveUp) {
+            shotDone = true;
+            debugSnapshot();
+            Gdx.app.log("JVM-MW", "shot done");
+            Gdx.app.exit();
+        }
+    }
+
     private void debugSnapshot() {
         String text = snapshotText();
         Gdx.app.log("JVM-MW", "F3\n" + text.trim());
@@ -1629,6 +1691,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             yaw -= Gdx.input.getDeltaX() * 0.4f / 3f;
             pitch = Math.max(-89f, Math.min(89f, pitch - Gdx.input.getDeltaY() * 0.4f));
         }
+        if (shotMode) {
+            eye.set(shotTesX, shotTesZ + EYE_HEIGHT, -shotTesY);
+            yaw = shotYaw;
+            pitch = Math.max(-89f, Math.min(89f, shotPitch));
+        }
         updateLookDir();
         float dt = Gdx.graphics.getDeltaTime();
         float scroll = -scrollAccum * 12f;
@@ -1673,7 +1740,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT) || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT)) {
             dy -= speed;
         }
-        if (cellBuilder != null && !isLoading()) {
+        if (!shotMode && cellBuilder != null && !isLoading()) {
             if (BulletWorld.readyAtGl(eye.x, eye.z)) {
                 if ((dx != 0f || dz != 0f) && !BulletWorld.readyAtGl(eye.x + dx, eye.z + dz)) {
                     dx = 0f;

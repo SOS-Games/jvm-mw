@@ -55,6 +55,7 @@ gradlew.bat compileJava
 gradlew.bat lwjgl3:run
 gradlew.bat lwjgl3:run --args="cell -3 -7"
 gradlew.bat lwjgl3:run --args="interior Addamasartus"
+gradlew.bat lwjgl3:run --args="shot -11056 -72286 8534 133.8 -10"
 ```
 
 ## Debug CLI (headless)
