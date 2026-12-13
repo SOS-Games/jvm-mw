@@ -15,6 +15,7 @@ Unofficial GPLv3 Java port of OpenMW **0.51.0** (`f4bec41444214a7903bebd178389ca
 - **Do not** commit mid-implementation.
 - **Do not** revert `debug.DebugVars` defaults the user has changed.
 - Once the user says a phase is **working**, **commit and push that phase before writing the next spec.** Do not start the next spec while the previous working phase is uncommitted. After a working phase, `proceed` means commit first, then spec the next slice.
+- Write summaries in plain, human-readable language. Use everyday words where possible and avoid jargon. Keep exact names (files, commands, numbers) only where they help the reader act.
 - Other-LLM claims: when OpenMW behavior is uncertain, put them in the phase spec using the syntax below. Point at that file; **do not paste the prompts into chat.** Skip them when confidence is already high. If only one corner is shaky, one claim. Do not invent three when zero or one would do. Any claims in the spec must **hold** before Java. One claim per chat. The fenced prompt is copied as-is to the other LLM — put the whole excerpt in it so that model does not open files or search.
 
 ```
