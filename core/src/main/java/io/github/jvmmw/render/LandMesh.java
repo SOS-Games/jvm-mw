@@ -53,6 +53,10 @@ public final class LandMesh {
     public static final int EDGE_SOUTH = 8;
     /** Vertex stride of coarse far tiles. Divides 64, so coarse verts land on full verts. */
     public static final int COARSE_STRIDE = 4;
+    /** Layers per merged land draw (phase 65): one sampler-array slot each, two RGBA weight textures. */
+    static final int MERGE_CHUNK = 8;
+    /** Tiles with more layers than this keep the legacy per-layer draws. */
+    static final int MAX_MERGED_LAYERS = 16;
 
     private final List<MeshGpu> gpus = new ArrayList<>();
     private final List<Long> gpuTiles = new ArrayList<>();
@@ -122,6 +126,48 @@ public final class LandMesh {
                 }
             }
         }
+        if (blend && images.size() <= MAX_MERGED_LAYERS) {
+            // Merged path (phase 65): one draw per chunk of up to MERGE_CHUNK layers,
+            // weights packed into two RGBA textures. See phase65 spec.
+            List<String> layers = new ArrayList<>(images.keySet());
+            long tileKey = gridKey(land.gridX, land.gridY);
+            for (int base = 0; base < layers.size(); base += MERGE_CHUNK) {
+                int count = Math.min(MERGE_CHUNK, layers.size() - base);
+                MeshGpu mesh = upload(land, coarse, fineEdges);
+                int tex0 = bind(layers.get(base));
+                mesh.baseTex = tex0;
+                mesh.darkTex = tex0;
+                mesh.detailTex = tex0;
+                mesh.glowTex = tex0;
+                mesh.textureId = tex0;
+                mesh.uvScale = TILE_COUNT;
+                mesh.terrainPass = true;
+                mesh.landBlend = true;
+                mesh.landAdditive = base > 0;
+                mesh.alphaBlend = base > 0;
+                mesh.blendSrc = GL20.GL_ONE;
+                mesh.blendDst = GL20.GL_ONE;
+                mesh.depthFunc = GL20.GL_GEQUAL;
+                mesh.landLayerTex = new int[count];
+                for (int i = 0; i < count; i++) {
+                    mesh.landLayerTex[i] = bind(layers.get(base + i));
+                }
+                WeightPack pack = packWeights(samples, layers, base);
+                // uploadBlend already registers the id in blendIds; only the tile key is added here,
+                // keeping the two lists parallel for takeTilesFrom/dispose.
+                mesh.landWeight0 = uploadBlend(pack.low, GL20.GL_RGBA, GL20.GL_RGBA);
+                blendTileIds.add(tileKey);
+                mesh.landWeight1 = uploadBlend(pack.high, GL20.GL_RGBA, GL20.GL_RGBA);
+                blendTileIds.add(tileKey);
+                mesh.blendMapWrapS = GL20.GL_CLAMP_TO_EDGE;
+                mesh.blendMapWrapT = GL20.GL_CLAMP_TO_EDGE;
+                gpus.add(mesh);
+                gpuTiles.add(tileKey);
+                node.meshes.add(new MeshInstance(mesh));
+            }
+            cellRoot.addChild(node);
+            return node;
+        }
         MeshGpu geom = upload(land, coarse, fineEdges);
         boolean first = true;
         for (Map.Entry<String, byte[]> e : images.entrySet()) {
@@ -139,7 +185,7 @@ public final class LandMesh {
                 mesh.terrainPass = true;
                 mesh.alphaBlend = true;
                 mesh.useBlendMap = true;
-                mesh.blendMapTex = uploadBlend(e.getValue());
+                mesh.blendMapTex = uploadBlend(e.getValue(), GL30.GL_R8, GL30.GL_RED);
                 blendTileIds.add(gridKey(land.gridX, land.gridY));
                 mesh.blendMapWrapS = GL20.GL_CLAMP_TO_EDGE;
                 mesh.blendMapWrapT = GL20.GL_CLAMP_TO_EDGE;
@@ -449,7 +495,41 @@ public final class LandMesh {
         return mesh;
     }
 
-    private int uploadBlend(byte[] data) {
+    /** Packed RGBA weights for one merged chunk: layers base..base+3 in low, base+4..base+7 in high. */
+    static final class WeightPack {
+        final byte[] low;
+        final byte[] high;
+
+        WeightPack(byte[] low, byte[] high) {
+            this.low = low;
+            this.high = high;
+        }
+    }
+
+    static WeightPack packWeights(List<String> samples, List<String> layers, int base) {
+        Map<String, Integer> index = new HashMap<>();
+        for (int i = 0; i < layers.size(); i++) {
+            index.put(layers.get(i), i);
+        }
+        int texels = BLENDMAP_IMAGE_SIZE * BLENDMAP_IMAGE_SIZE;
+        byte[] low = new byte[texels * 4];
+        byte[] high = new byte[texels * 4];
+        for (int t = 0; t < samples.size(); t++) {
+            Integer layer = index.get(samples.get(t));
+            if (layer == null) {
+                continue;
+            }
+            int local = layer - base;
+            if (local < 0 || local >= MERGE_CHUNK) {
+                continue;
+            }
+            byte[] dst = local < 4 ? low : high;
+            dst[t * 4 + (local & 3)] = (byte) 255;
+        }
+        return new WeightPack(low, high);
+    }
+
+    private int uploadBlend(byte[] data, int internalFormat, int format) {
         int id = Gdx.gl.glGenTexture();
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, id);
         // Filter and max level before the pixels. The default min filter wants
@@ -466,8 +546,8 @@ public final class LandMesh {
         Gdx.gl.glPixelStorei(GL20.GL_UNPACK_ALIGNMENT, 1);
         ByteBuffer px = BufferUtils.newByteBuffer(data.length);
         px.put(data).flip();
-        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, GL30.GL_R8, BLENDMAP_IMAGE_SIZE, BLENDMAP_IMAGE_SIZE, 0,
-            GL30.GL_RED, GL20.GL_UNSIGNED_BYTE, px);
+        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, 0, internalFormat, BLENDMAP_IMAGE_SIZE, BLENDMAP_IMAGE_SIZE, 0,
+            format, GL20.GL_UNSIGNED_BYTE, px);
         Gdx.gl.glPixelStorei(GL20.GL_UNPACK_ALIGNMENT, align.get(0));
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
         blendIds.add(id);

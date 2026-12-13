@@ -87,9 +87,10 @@ public final class ForwardRenderer {
         0, 4, 1, 5, 2, 6, 3, 7
     };
 
-    /** World-mesh programs: solid has no discard, cutout alpha-tests. */
+    /** World-mesh programs: solid has no discard, cutout alpha-tests, land blends layers in-shader. */
     private final WorldProg solid;
     private final WorldProg cutout;
+    private final WorldProg land;
     private WorldProg world;
     private int uMvp;
     private int uModel;
@@ -122,6 +123,10 @@ public final class ForwardRenderer {
     private int uAlphaRef;
     private int uBlendMap;
     private int uUseBlendMap;
+    private int[] uLandLayers;
+    private int uLandWeights0;
+    private int uLandWeights1;
+    private int uLandCount;
     private int uUvScale;
     private int uAdjustCoverage;
     private int uClipPlane;
@@ -227,12 +232,12 @@ public final class ForwardRenderer {
     private final FlatRenderList flatList = new FlatRenderList();
     private final RenderPipeline pipeline = FramePasses.create();
     private int[] passOrder = new int[512];
-    /** Last texture bound on units 0–4. −1 means unknown. */
-    private final int[] unitTex = { -1, -1, -1, -1, -1 };
+    /** Last texture bound per unit (0–15; units 5–13 carry merged land layers). −1 means unknown. */
+    private final int[] unitTex = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     /** Wrap already set per texture id. Unit bindings stay in {@link #unitTex} above. */
     private final GlStateCache glCache = new GlStateCache(5);
     private boolean meshUniformValid;
-    private final int[] iCache = new int[8];
+    private final int[] iCache = new int[9];
     private final float[] fCache = new float[13];
     private SceneNode lastModelNode;
     private int lastLightCount = -1;
@@ -283,12 +288,18 @@ public final class ForwardRenderer {
         final int uAlphaRef;
         final int uBlendMap;
         final int uUseBlendMap;
+        final boolean landBlend;
+        final int[] uLandLayers = new int[8];
+        final int uLandWeights0;
+        final int uLandWeights1;
+        final int uLandCount;
         final int uUvScale;
         final int uAdjustCoverage;
         final int uClipPlane;
 
-        WorldProg(boolean alphaTest) {
-            program = compile(VERT, worldFrag(alphaTest));
+        WorldProg(boolean alphaTest, boolean landBlend) {
+            this.landBlend = landBlend;
+            program = compile(VERT, worldFrag(alphaTest, landBlend));
             uMvp = Gdx.gl.glGetUniformLocation(program, "u_mvp");
             uModel = Gdx.gl.glGetUniformLocation(program, "u_model");
             uView = Gdx.gl.glGetUniformLocation(program, "u_view");
@@ -320,6 +331,18 @@ public final class ForwardRenderer {
             uAlphaRef = Gdx.gl.glGetUniformLocation(program, "u_alphaRef");
             uBlendMap = Gdx.gl.glGetUniformLocation(program, "u_blendMap");
             uUseBlendMap = Gdx.gl.glGetUniformLocation(program, "u_useBlendMap");
+            if (landBlend) {
+                for (int i = 0; i < uLandLayers.length; i++) {
+                    uLandLayers[i] = Gdx.gl.glGetUniformLocation(program, "u_landLayers[" + i + "]");
+                }
+                uLandWeights0 = Gdx.gl.glGetUniformLocation(program, "u_landWeights0");
+                uLandWeights1 = Gdx.gl.glGetUniformLocation(program, "u_landWeights1");
+                uLandCount = Gdx.gl.glGetUniformLocation(program, "u_landCount");
+            } else {
+                uLandWeights0 = -1;
+                uLandWeights1 = -1;
+                uLandCount = -1;
+            }
             uUvScale = Gdx.gl.glGetUniformLocation(program, "u_uvScale");
             uAdjustCoverage = Gdx.gl.glGetUniformLocation(program, "u_adjustCoverage");
             uClipPlane = Gdx.gl.glGetUniformLocation(program, "u_clipPlane");
@@ -328,8 +351,9 @@ public final class ForwardRenderer {
 
     public ForwardRenderer() {
         RenderProbe.bind(pipeline);
-        solid = new WorldProg(false);
-        cutout = new WorldProg(true);
+        solid = new WorldProg(false, false);
+        cutout = new WorldProg(true, false);
+        land = new WorldProg(false, true);
         waterProgram = compile(WATER_VERT, WATER_FRAG);
         uWaterMvp = Gdx.gl.glGetUniformLocation(waterProgram, "u_mvp");
         uWaterModel = Gdx.gl.glGetUniformLocation(waterProgram, "u_model");
@@ -583,6 +607,7 @@ public final class ForwardRenderer {
         boolean underwater, float cx, float cy, float cz, float cw) {
         prepareOne(solid, cam, lighting, fogOff, underwater, cx, cy, cz, cw);
         prepareOne(cutout, cam, lighting, fogOff, underwater, cx, cy, cz, cw);
+        prepareOne(land, cam, lighting, fogOff, underwater, cx, cy, cz, cw);
     }
 
     private void prepareOne(WorldProg prog, PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
@@ -602,6 +627,13 @@ public final class ForwardRenderer {
         Gdx.gl.glUniform1i(uDetail, 2);
         Gdx.gl.glUniform1i(uGlow, 3);
         Gdx.gl.glUniform1i(uBlendMap, 4);
+        if (prog.landBlend) {
+            for (int i = 0; i < prog.uLandLayers.length; i++) {
+                Gdx.gl.glUniform1i(prog.uLandLayers[i], 5 + i);
+            }
+            Gdx.gl.glUniform1i(prog.uLandWeights0, 4);
+            Gdx.gl.glUniform1i(prog.uLandWeights1, 13);
+        }
     }
 
     private void useWorld(WorldProg prog) {
@@ -650,6 +682,10 @@ public final class ForwardRenderer {
         uAlphaRef = prog.uAlphaRef;
         uBlendMap = prog.uBlendMap;
         uUseBlendMap = prog.uUseBlendMap;
+        uLandLayers = prog.uLandLayers;
+        uLandWeights0 = prog.uLandWeights0;
+        uLandWeights1 = prog.uLandWeights1;
+        uLandCount = prog.uLandCount;
         uUvScale = prog.uUvScale;
         uAdjustCoverage = prog.uAdjustCoverage;
         uClipPlane = prog.uClipPlane;
@@ -935,7 +971,7 @@ public final class ForwardRenderer {
     private void submitMesh(PerspectiveCamera cam, SceneNode node, MeshInstance inst, int pass,
         CellLighting lighting, boolean reflection) {
         MeshGpu mesh = inst.mesh;
-        useWorld(mesh.alphaTest ? cutout : solid);
+        useWorld(mesh.landBlend ? land : mesh.alphaTest ? cutout : solid);
         if (lighting != null) {
             bindClosestLights(node, mesh, lighting.lights);
         }
@@ -951,6 +987,15 @@ public final class ForwardRenderer {
         bindUnit(GL20.GL_TEXTURE3, mesh.glowTex, mesh.glowWrapS, mesh.glowWrapT);
         if (mesh.useBlendMap) {
             bindUnit(GL20.GL_TEXTURE4, mesh.blendMapTex, mesh.blendMapWrapS, mesh.blendMapWrapT);
+        }
+        if (mesh.landBlend) {
+            bindUnit(GL20.GL_TEXTURE4, mesh.landWeight0, mesh.blendMapWrapS, mesh.blendMapWrapT);
+            bindUnit(GL20.GL_TEXTURE13, mesh.landWeight1, mesh.blendMapWrapS, mesh.blendMapWrapT);
+            int[] layerTex = mesh.landLayerTex;
+            for (int i = 0; i < layerTex.length; i++) {
+                bindUnit(GL20.GL_TEXTURE0 + 5 + i, layerTex[i], mesh.baseWrapS, mesh.baseWrapT);
+            }
+            uniform1i(uLandCount, layerTex.length, 8);
         }
         uniform1i(uUseDark, mesh.useDark ? 1 : 0, 0);
         uniform1i(uUseDetail, mesh.useDetail ? 1 : 0, 1);
@@ -1667,6 +1712,7 @@ public final class ForwardRenderer {
         occlusion.dispose();
         Gdx.gl.glDeleteProgram(solid.program);
         Gdx.gl.glDeleteProgram(cutout.program);
+        Gdx.gl.glDeleteProgram(land.program);
         Gdx.gl.glDeleteProgram(waterProgram);
         Gdx.gl.glDeleteProgram(skyProgram);
         Gdx.gl.glDeleteProgram(occProgram);
@@ -2025,11 +2071,12 @@ public final class ForwardRenderer {
         return fbo;
     }
 
-    private static String worldFrag(boolean alphaTest) {
+    private static String worldFrag(boolean alphaTest, boolean landBlend) {
         // Byte-identical to the hand-built prefix: injectDefines inserts
         // "#define ALPHA_TEST 1" after #version and touches nothing else.
-        return ShaderVariants.injectDefines("#version 330\n" + FRAG,
-                alphaTest ? new String[] {"ALPHA_TEST"} : new String[0]);
+        String[] defines = alphaTest ? new String[] {"ALPHA_TEST"}
+            : landBlend ? new String[] {"LAND_BLEND"} : new String[0];
+        return ShaderVariants.injectDefines("#version 330\n" + FRAG, defines);
     }
 
     private static int compile(String vert, String frag) {
@@ -2133,6 +2180,10 @@ public final class ForwardRenderer {
         uniform float u_alphaRef;
         uniform sampler2D u_blendMap;
         uniform int u_useBlendMap;
+        uniform sampler2D u_landLayers[8];
+        uniform sampler2D u_landWeights0;
+        uniform sampler2D u_landWeights1;
+        uniform int u_landCount;
         uniform float u_uvScale;
         uniform int u_adjustCoverage;
         out vec4 frag;
@@ -2161,7 +2212,26 @@ public final class ForwardRenderer {
         }
         void main() {
             vec2 baseUV = v_uv * u_uvScale;
-            vec4 tex = texture(u_base, baseUV);
+            vec4 tex;
+            #ifdef LAND_BLEND
+            vec2 buv = v_uv * (16.0 / 17.0) + vec2(0.5 / 17.0);
+            vec4 w0 = texture(u_landWeights0, buv);
+            vec4 w1 = texture(u_landWeights1, buv);
+            float w[8];
+            w[0] = w0.r; w[1] = w0.g; w[2] = w0.b; w[3] = w0.a;
+            w[4] = w1.r; w[5] = w1.g; w[6] = w1.b; w[7] = w1.a;
+            vec3 acc = vec3(0.0);
+            float accA = 0.0;
+            for (int i = 0; i < 8; i++) {
+                if (i >= u_landCount) { break; }
+                vec4 lt = texture(u_landLayers[i], baseUV);
+                acc += w[i] * lt.rgb * lt.a;
+                accA += w[i] * lt.a;
+            }
+            tex = vec4(acc, accA);
+            #else
+            tex = texture(u_base, baseUV);
+            #endif
             vec3 amb = u_ambient;
             vec3 diff = u_diffuse;
             vec3 emi = u_emissive;

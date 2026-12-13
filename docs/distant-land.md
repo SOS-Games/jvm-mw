@@ -70,7 +70,7 @@ Can ship with (1) or right after. Underwater fog still `min(view, 7168)` unless 
 - [x] Rings farther than one cell use fewer verts than 65×65 (OpenMW `lod factor` / `vertex lod mod`). Shipped in [phase63](phase63-coarse-far-land.md): stride 4 beyond the first far ring, far cap radius+8.
 - [x] Seams at LOD borders must not open (same gotcha as kit walls). Coarse tiles facing a full neighbour carry the full 65-vertex border row and fan to the first coarse row.
 
-Skip until (1) is on screen and Dump says land draws are the cost. [Merge land draws](next-topics.md) may be enough for a first ring.
+Skip until (1) is on screen and Dump says land draws are the cost. Merge land draws shipped first ([phase65](phase65-merge-land-draws.md)): one weighted draw per chunk of up to 8 layers, so terrain draws fell roughly six-fold at 40960 (333 → 67 from a high viewpoint). The far cap stayed at radius+8 (phase 64 measured the raise to radius+12 lagging at the maximum setting and reverted it); revisit the cap only with measurements after steps 4–5.
 
 ### 4. Far statics, still one mesh each
 

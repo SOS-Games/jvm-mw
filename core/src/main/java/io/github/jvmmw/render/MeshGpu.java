@@ -59,6 +59,15 @@ public final class MeshGpu {
     public boolean terrainPass;
     public boolean useBlendMap;
     public int blendMapTex;
+    /** Merged land draw (phase 65): shader blends up to 8 layers by packed weights in one draw. */
+    public boolean landBlend;
+    /** Second merged chunk of a tile: adds onto the first chunk with ONE, ONE blending. */
+    public boolean landAdditive;
+    /** Layer texture ids for {@link #landBlend}, sampler array slots 0..n-1. */
+    public int[] landLayerTex;
+    /** RGBA weight textures for {@link #landBlend}: layers 0-3 and 4-7 of the chunk. */
+    public int landWeight0;
+    public int landWeight1;
     public int blendMapWrapS = GL20.GL_CLAMP_TO_EDGE;
     public int blendMapWrapT = GL20.GL_CLAMP_TO_EDGE;
     public float uvScale = 1f;

@@ -27,7 +27,6 @@ These match what the viewer already is (walk Town, look, Dump) and were explicit
 
 | Topic | Why |
 | --- | --- |
-| **Merge land draws** | Many blend layers per tile. Fewer terrain submits. |
 | **Skinned bound updates** | NPC AABB is rest-pose. Idle motion can pop in/out of cull. |
 
 When a topic ships, delete its row here.

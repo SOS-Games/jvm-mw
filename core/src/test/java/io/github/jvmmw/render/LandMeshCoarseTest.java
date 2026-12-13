@@ -87,6 +87,36 @@ class LandMeshCoarseTest {
     }
 
     @Test
+    void weightPackCoversBothChunksExactlyOnce() {
+        java.util.List<String> layers = new java.util.ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            layers.add("tex" + i);
+        }
+        java.util.List<String> samples = new java.util.ArrayList<>();
+        for (int t = 0; t < 17 * 17; t++) {
+            samples.add(layers.get(t % 10));
+        }
+        LandMesh.WeightPack first = LandMesh.packWeights(samples, layers, 0);
+        LandMesh.WeightPack second = LandMesh.packWeights(samples, layers, 8);
+        for (int t = 0; t < samples.size(); t++) {
+            int layer = t % 10;
+            int sum = 0;
+            for (int c = 0; c < 4; c++) {
+                sum += first.low[t * 4 + c] & 0xff;
+                sum += first.high[t * 4 + c] & 0xff;
+                sum += second.low[t * 4 + c] & 0xff;
+                sum += second.high[t * 4 + c] & 0xff;
+            }
+            assertEquals(255, sum, "texel " + t + " layer " + layer);
+            // The single hot channel must be the layer's own channel in its chunk's pack.
+            LandMesh.WeightPack pack = layer < 8 ? first : second;
+            int local = layer % 8;
+            byte[] img = local < 4 ? pack.low : pack.high;
+            assertEquals((byte) 255, img[t * 4 + (local & 3)], "texel " + t);
+        }
+    }
+
+    @Test
     void cacheKeepsDetailClassesSeparate() {
         LandRecord land = bumpy(41, 40);
         assertFalse(LandMesh.ready(land, false, 0));
