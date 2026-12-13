@@ -1020,15 +1020,21 @@ public final class CellSceneBuilder {
     }
 
     /**
-     * Visual-only far STAT placement (phase 66). Registers nothing: no collision,
-     * lights, doors, containers, or items. Tiny far objects are culled by size.
+     * Visual-only far placement (phase 66; STAT/ACTI/DOOR since phase 70). Registers
+     * nothing: no collision, lights, doors, containers, or items. Tiny far objects
+     * are culled by size. Kept placements merge into per-tile chunks (phase 67).
      */
     private boolean placeFarStat(CellRef ref) {
         if (ref.deleted || ref.refId.isEmpty() || EsmFile.isHiddenMarker(ref.refId)) {
             return true;
         }
         EsmObject obj = cell.objects.get(ref.refId.toLowerCase(Locale.ROOT));
-        if (obj == null || !"STAT".equals(obj.rec) || obj.model.isEmpty()) {
+        if (obj == null || obj.model.isEmpty()
+                || !("STAT".equals(obj.rec) || "ACTI".equals(obj.rec) || "DOOR".equals(obj.rec))) {
+            return true;
+        }
+        // A taken item must not reappear as a far visual after its tile goes far (phase 70).
+        if ((EsmObject.isTakeable(obj) || EsmObject.isBook(obj)) && takenKeys.contains(ref.takeKey())) {
             return true;
         }
         String mesh = placeMesh(obj);

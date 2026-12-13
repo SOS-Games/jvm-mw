@@ -83,9 +83,9 @@ Looks like Vvardenfell sooner than true paging. Draw count will hurt; (5) is the
 ### 5. Object paging (batched chunks)
 
 - [x] Chunk id: center, size, in-active-grid flag (`ObjectPaging::ChunkId`). Shipped in [phase67](phase67-object-paging.md) as a simpler form: chunk = one far tile, outside the active grid only.
-- [x] Collect refs from ESM cell contexts (not a full `LoadedCell`). Far filter: `STAT` / `ACTI` / `DOOR`. Merge compatible draws into fewer GPU meshes. **Never `ModelBatch`.** Shipped STAT-only (phases 66–67): per-tile merged chunks grouped by material signature; ACTI/DOOR still to come.
+- [x] Collect refs from ESM cell contexts (not a full `LoadedCell`). Far filter: `STAT` / `ACTI` / `DOOR`. Merge compatible draws into fewer GPU meshes. **Never `ModelBatch`.** Shipped in phases 66–67 (STAT) and [phase70](phase70-far-acti-door.md) (ACTI/DOOR): per-tile merged chunks grouped by material signature.
 - [x] Active-grid sync: `getPagedRefnums` — if paging owns it, `CellSceneBuilder` skips it (or the inverse). Double shacks are a fail. Satisfied by construction: a ref belongs to one tile, paging owns far tiles only, active tiles always place fully.
-- [ ] Take / disable / blacklist so a world item does not reappear as a distant batch (`enableObject` / `blacklistObject`). Not needed yet: far statics are read-only visuals with no take path. Required before ACTI/DOOR paging.
+- [x] Take / disable / blacklist so a world item does not reappear as a distant batch (`enableObject` / `blacklistObject`). By construction (phase 70): far copies are read-only visuals that register no take state, and the far path skips taken refs, so a taken item cannot resurrect at distance; when its tile turns active the normal taken check owns it.
 - [x] Optional: paging *inside* the 5×5 (`object paging active grid`) is a later knob; first pass can page **only** outside the active grid. First pass shipped outside-only.
 
 OpenMW merge factor **250**, min size **0.01**. Copy those numbers unless Dump says otherwise.
@@ -94,7 +94,7 @@ OpenMW merge factor **250**, min size **0.01**. Copy those numbers unless Dump s
 
 - [ ] Far land chunks sample a baked atlas instead of per-layer blend (`composite map level` 0, resolution **512**, `max composite geometry size` **4**).
 
-Last on purpose: needs the quadtree (or a fake one), extra RTT, and [merge land draws](next-topics.md) already taught us blend cost. Do not start here.
+Last on purpose: needs the quadtree (or a fake one), extra RTT, and [merge land draws](next-topics.md) already taught us blend cost. Do not start here. Deferred indefinitely after phases 65–70: merged draws already removed the draw-count lag without atlases, so composite maps would only save texture memory/bandwidth. Revisit only if texture memory becomes the measured problem.
 
 ## Stay out of this topic
 
