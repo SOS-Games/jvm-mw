@@ -29,6 +29,9 @@ public final class MeshGpu {
     public final int vbo;
     public final int ebo;
     public final int indexCount;
+    /** Retained CPU arrays (phase 67): far paging merges template geometry from these. */
+    public final float[] verts;
+    public final short[] indices;
     private final FloatBuffer scratch;
     private final int vertexBytes;
 
@@ -97,6 +100,8 @@ public final class MeshGpu {
     }
 
     public MeshGpu(float[] interleaved, short[] indices, boolean dynamic) {
+        this.verts = interleaved;
+        this.indices = indices;
         indexCount = indices.length;
         for (int i = 0; i + 2 < interleaved.length; i += STRIDE_FLOATS) {
             localMin[0] = Math.min(localMin[0], interleaved[i]);

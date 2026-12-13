@@ -82,11 +82,11 @@ Looks like Vvardenfell sooner than true paging. Draw count will hurt; (5) is the
 
 ### 5. Object paging (batched chunks)
 
-- [ ] Chunk id: center, size, in-active-grid flag (`ObjectPaging::ChunkId`).
-- [ ] Collect refs from ESM cell contexts (not a full `LoadedCell`). Far filter: `STAT` / `ACTI` / `DOOR`. Merge compatible draws into fewer GPU meshes. **Never `ModelBatch`.**
-- [ ] Active-grid sync: `getPagedRefnums` — if paging owns it, `CellSceneBuilder` skips it (or the inverse). Double shacks are a fail.
-- [ ] Take / disable / blacklist so a world item does not reappear as a distant batch (`enableObject` / `blacklistObject`).
-- [ ] Optional: paging *inside* the 5×5 (`object paging active grid`) is a later knob; first pass can page **only** outside the active grid.
+- [x] Chunk id: center, size, in-active-grid flag (`ObjectPaging::ChunkId`). Shipped in [phase67](phase67-object-paging.md) as a simpler form: chunk = one far tile, outside the active grid only.
+- [x] Collect refs from ESM cell contexts (not a full `LoadedCell`). Far filter: `STAT` / `ACTI` / `DOOR`. Merge compatible draws into fewer GPU meshes. **Never `ModelBatch`.** Shipped STAT-only (phases 66–67): per-tile merged chunks grouped by material signature; ACTI/DOOR still to come.
+- [x] Active-grid sync: `getPagedRefnums` — if paging owns it, `CellSceneBuilder` skips it (or the inverse). Double shacks are a fail. Satisfied by construction: a ref belongs to one tile, paging owns far tiles only, active tiles always place fully.
+- [ ] Take / disable / blacklist so a world item does not reappear as a distant batch (`enableObject` / `blacklistObject`). Not needed yet: far statics are read-only visuals with no take path. Required before ACTI/DOOR paging.
+- [x] Optional: paging *inside* the 5×5 (`object paging active grid`) is a later knob; first pass can page **only** outside the active grid. First pass shipped outside-only.
 
 OpenMW merge factor **250**, min size **0.01**. Copy those numbers unless Dump says otherwise.
 

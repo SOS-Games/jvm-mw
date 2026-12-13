@@ -72,6 +72,12 @@ public final class CellSceneBuilder {
     /** Far-tile STATs placed (phase 66) and those dropped by the size cull. */
     public int farStatPlaced;
     public int farStatCulled;
+    /** Merged far chunk meshes built this load (phase 67). */
+    public int farChunks;
+    private final List<FarPlacement> farPending = new ArrayList<>();
+    private long farPendingTileKey = Long.MIN_VALUE;
+    private SceneNode farPendingNode;
+    private final List<MeshGpu> farChunkMeshes = new ArrayList<>();
     public int navPolys;
     public int navTiles;
     public String navSource = "none";
@@ -174,7 +180,10 @@ public final class CellSceneBuilder {
         navTiles = NavmeshCache.tiles(navWorld);
         navSource = navTiles > 0 ? "db" : "none";
         placed = skippedUnknown = skippedEmpty = skippedActor = skippedDeleted = skippedNif = placedStat = placedNpc
-            = placedCrea = placedLevc = skippedLevcNone = farStatPlaced = farStatCulled = 0;
+            = placedCrea = placedLevc = skippedLevcNone = farStatPlaced = farStatCulled = farChunks = 0;
+        farPending.clear();
+        farPendingTileKey = Long.MIN_VALUE;
+        farPendingNode = null;
         levcRng = new Random();
         log.setLength(0);
         byRec = new TreeMap<>();
@@ -374,6 +383,12 @@ public final class CellSceneBuilder {
         if (gpu == 1) {
             while (refIndex < cell.refs.size()) {
                 placeParent = tileParentForRef(refIndex);
+                EsmFile.GridTile refTile = placeParent.tile
+                    ? tileByKey.get(gridKeyOf(placeParent.tileGx, placeParent.tileGy)) : null;
+                if (!farPending.isEmpty() && (refTile == null || !refTile.far
+                        || gridKeyOf(refTile.gridX, refTile.gridY) != farPendingTileKey)) {
+                    flushFarChunk();
+                }
                 if (placeParent.tile && isKept(placeParent.tileGx, placeParent.tileGy)) {
                     refIndex++;
                     if (System.nanoTime() - start >= budgetNanos) {
@@ -384,8 +399,6 @@ public final class CellSceneBuilder {
                 CellRef ref = cell.refs.get(refIndex);
                 PerfTrace.begin("load.place");
                 PerfTrace.detail(ref.refId);
-                EsmFile.GridTile refTile = placeParent.tile
-                    ? tileByKey.get(gridKeyOf(placeParent.tileGx, placeParent.tileGy)) : null;
                 boolean took = refTile != null && refTile.far ? placeFarStat(ref) : place(ref);
                 PerfTrace.end();
                 if (!took) {
@@ -396,6 +409,7 @@ public final class CellSceneBuilder {
                     return false;
                 }
             }
+            flushFarChunk();
             gpu = 2;
         }
         if (gpu == 2) {
@@ -717,6 +731,7 @@ public final class CellSceneBuilder {
             + " cont=" + containers.withOpen() + "/" + containers.containers.size()
             + " take=" + items.takeCount()
             + " farTiles=" + farTiles + " farStat=" + farStatPlaced + "/" + farStatCulled
+            + " farChunks=" + farChunks
             + (keepFrom == null ? "" : " keptTiles=" + keptTileKeys.size() + " droppedTiles=" + leavingTileKeys.size()
                 + " landKeptTiles=" + landKeptTileKeys.size())
             + " nav=" + navPolys + " tiles=" + navTiles + " navSrc=" + navSource
@@ -1034,7 +1049,17 @@ public final class CellSceneBuilder {
                 farStatCulled++;
                 return true;
             }
-            placeParent.addChild(inst);
+            long tileKey = gridKeyOf(placeParent.tileGx, placeParent.tileGy);
+            if (!farPending.isEmpty() && farPendingTileKey != tileKey) {
+                flushFarChunk();
+            }
+            if (farPending.isEmpty()) {
+                farPendingTileKey = tileKey;
+                farPendingNode = placeParent;
+            }
+            Matrix4 local = new Matrix4();
+            EsmTransforms.setLocal(local, ref.pos, ref.rot, ref.scale);
+            farPending.add(new FarPlacement(mesh, local));
             farStatPlaced++;
         } catch (Exception e) {
             skippedNif++;
@@ -1042,6 +1067,256 @@ public final class CellSceneBuilder {
             Gdx.app.error("CellSceneBuilder", "far STAT " + ref.refId, e);
         }
         return true;
+    }
+
+    /** One kept far placement awaiting chunk merge (phase 67). */
+    private static final class FarPlacement {
+        final String mesh;
+        final Matrix4 local;
+
+        FarPlacement(String mesh, Matrix4 local) {
+            this.mesh = mesh;
+            this.local = local;
+        }
+    }
+
+    /** Accumulates transformed template geometry for one material group. Pure arrays; no GL. */
+    static final class FarMerger {
+        float[] verts = new float[8192 * MeshGpu.STRIDE_FLOATS];
+        short[] indices = new short[8192];
+        int vertCount;
+        int indexCount;
+        private final Vector3 tmpP = new Vector3();
+
+        void reset() {
+            vertCount = 0;
+            indexCount = 0;
+        }
+
+        /** Append a whole source mesh if it fits under the 65,000-vertex short-index limit. */
+        boolean tryAppend(float[] srcVerts, short[] srcIndices, Matrix4 m) {
+            int add = srcVerts.length / MeshGpu.STRIDE_FLOATS;
+            if (vertCount + add > 65000) {
+                return false;
+            }
+            int base = vertCount;
+            appendVerts(srcVerts, 0, add, m);
+            ensureIndices(indexCount + srcIndices.length);
+            for (int i = 0; i < srcIndices.length; i++) {
+                indices[indexCount++] = (short) (base + (srcIndices[i] & 0xffff));
+            }
+            return true;
+        }
+
+        /** Append verts [from,to) compacted, plus only triangles fully inside that range. */
+        void appendRange(float[] srcVerts, short[] srcIndices, Matrix4 m, int from, int to) {
+            int base = vertCount;
+            appendVerts(srcVerts, from, to - from, m);
+            ensureIndices(indexCount + srcIndices.length);
+            for (int i = 0; i + 2 < srcIndices.length; i += 3) {
+                int a = srcIndices[i] & 0xffff;
+                int b = srcIndices[i + 1] & 0xffff;
+                int c = srcIndices[i + 2] & 0xffff;
+                if (a < from || a >= to || b < from || b >= to || c < from || c >= to) {
+                    continue;
+                }
+                indices[indexCount++] = (short) (base + a - from);
+                indices[indexCount++] = (short) (base + b - from);
+                indices[indexCount++] = (short) (base + c - from);
+            }
+        }
+
+        private void appendVerts(float[] srcVerts, int from, int count, Matrix4 m) {
+            ensureVerts((vertCount + count) * MeshGpu.STRIDE_FLOATS);
+            for (int v = 0; v < count; v++) {
+                int s = (from + v) * MeshGpu.STRIDE_FLOATS;
+                int d = (vertCount + v) * MeshGpu.STRIDE_FLOATS;
+                tmpP.set(srcVerts[s], srcVerts[s + 1], srcVerts[s + 2]).mul(m);
+                verts[d] = tmpP.x;
+                verts[d + 1] = tmpP.y;
+                verts[d + 2] = tmpP.z;
+                // Normal: upper 3x3 only (column-major val), shader normalizes.
+                float nx = srcVerts[s + 3];
+                float ny = srcVerts[s + 4];
+                float nz = srcVerts[s + 5];
+                float[] e = m.val;
+                verts[d + 3] = e[0] * nx + e[4] * ny + e[8] * nz;
+                verts[d + 4] = e[1] * nx + e[5] * ny + e[9] * nz;
+                verts[d + 5] = e[2] * nx + e[6] * ny + e[10] * nz;
+                for (int a = 6; a < MeshGpu.STRIDE_FLOATS; a++) {
+                    verts[d + a] = srcVerts[s + a];
+                }
+            }
+            vertCount += count;
+        }
+
+        private void ensureVerts(int floatsNeeded) {
+            if (verts.length < floatsNeeded) {
+                verts = java.util.Arrays.copyOf(verts, Math.max(floatsNeeded, verts.length * 2));
+            }
+        }
+
+        private void ensureIndices(int needed) {
+            if (indices.length < needed) {
+                indices = java.util.Arrays.copyOf(indices, Math.max(needed, indices.length * 2));
+            }
+        }
+
+        float[] trimVerts() {
+            return java.util.Arrays.copyOf(verts, vertCount * MeshGpu.STRIDE_FLOATS);
+        }
+
+        short[] trimIndices() {
+            return java.util.Arrays.copyOf(indices, indexCount);
+        }
+    }
+
+    private static final class FarGroup {
+        final MeshGpu src;
+        final FarMerger merger = new FarMerger();
+
+        FarGroup(MeshGpu src) {
+            this.src = src;
+        }
+    }
+
+    /** Build merged chunk meshes for the pending far tile, grouped by material signature. */
+    private void flushFarChunk() {
+        if (farPending.isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, FarGroup> groups = new java.util.LinkedHashMap<>();
+            for (FarPlacement placement : farPending) {
+                try {
+                    SceneNode template = GpuCache.meshTemplate(
+                        TexturePaths.normalizeMeshPath(placement.mesh));
+                    appendFarTemplate(groups, template, placement.local, true);
+                } catch (Exception e) {
+                    skippedNif++;
+                    log.append("far chunk fail ").append(placement.mesh).append(' ')
+                        .append(e.getMessage()).append('\n');
+                    Gdx.app.error("CellSceneBuilder", "far chunk " + placement.mesh, e);
+                }
+            }
+            for (FarGroup group : groups.values()) {
+                emitFarGroup(group);
+            }
+        } finally {
+            farPending.clear();
+            farPendingTileKey = Long.MIN_VALUE;
+            farPendingNode = null;
+        }
+    }
+
+    private void appendFarTemplate(Map<String, FarGroup> groups, SceneNode node, Matrix4 parent,
+        boolean root) {
+        // The instance path overwrites the template root local with the placement
+        // transform, so the root local itself never contributes.
+        Matrix4 m = root ? new Matrix4(parent) : new Matrix4(parent).mul(node.local);
+        if (!node.skipMeshes) {
+            for (int i = 0; i < node.meshes.size(); i++) {
+                appendFarMesh(groups, node.meshes.get(i).mesh, m);
+            }
+        }
+        for (int i = 0; i < node.children.size(); i++) {
+            appendFarTemplate(groups, node.children.get(i), m, false);
+        }
+    }
+
+    private void appendFarMesh(Map<String, FarGroup> groups, MeshGpu src, Matrix4 m) {
+        if (src.verts == null || src.indices == null) {
+            return;
+        }
+        FarGroup group = groups.computeIfAbsent(farSignature(src), k -> new FarGroup(src));
+        if (group.merger.tryAppend(src.verts, src.indices, m)) {
+            return;
+        }
+        emitFarGroup(group);
+        if (group.merger.tryAppend(src.verts, src.indices, m)) {
+            return;
+        }
+        // One template mesh bigger than the whole chunk: slice it by vertex range.
+        int total = src.verts.length / MeshGpu.STRIDE_FLOATS;
+        for (int from = 0; from < total; from += 65000) {
+            group.merger.appendRange(src.verts, src.indices, m, from, Math.min(total, from + 65000));
+            emitFarGroup(group);
+        }
+    }
+
+    private void emitFarGroup(FarGroup group) {
+        if (group.merger.vertCount == 0 || farPendingNode == null) {
+            return;
+        }
+        MeshGpu mesh = new MeshGpu(group.merger.trimVerts(), group.merger.trimIndices());
+        copyFarMaterial(mesh, group.src);
+        farChunkMeshes.add(mesh);
+        farChunks++;
+        farPendingNode.meshes.add(new MeshInstance(mesh));
+        group.merger.reset();
+    }
+
+    /** Everything the draw binds per mesh; merged groups must never mix these. */
+    private static String farSignature(MeshGpu m) {
+        StringBuilder sb = new StringBuilder(128);
+        sb.append(m.baseTex).append(',').append(m.darkTex).append(',').append(m.detailTex).append(',')
+            .append(m.glowTex).append(',').append(m.textureId).append(',')
+            .append(m.baseWrapS).append(',').append(m.baseWrapT).append(',')
+            .append(m.darkWrapS).append(',').append(m.darkWrapT).append(',')
+            .append(m.detailWrapS).append(',').append(m.detailWrapT).append(',')
+            .append(m.glowWrapS).append(',').append(m.glowWrapT).append(',')
+            .append(m.useDark ? 1 : 0).append(',').append(m.useDetail ? 1 : 0).append(',')
+            .append(m.useGlow ? 1 : 0).append(',').append(m.alphaTest ? 1 : 0).append(',')
+            .append(m.alphaFunc).append(',').append(Float.floatToIntBits(m.alphaRef)).append(',')
+            .append(m.alphaBlend ? 1 : 0).append(',').append(m.blendSrc).append(',')
+            .append(m.blendDst).append(',').append(m.colorMode).append(',')
+            .append(Float.floatToIntBits(m.uvScale)).append(',').append(m.cull ? 1 : 0).append(',')
+            .append(m.depthFunc).append(',').append(m.depthTest ? 1 : 0).append(',')
+            .append(m.depthWrite ? 1 : 0).append(',').append(m.noSorter ? 1 : 0).append(',')
+            .append(m.primitive).append(',').append(Float.floatToIntBits(m.matAlpha));
+        for (int i = 0; i < 3; i++) {
+            sb.append(',').append(Float.floatToIntBits(m.ambient[i]))
+                .append(',').append(Float.floatToIntBits(m.diffuse[i]))
+                .append(',').append(Float.floatToIntBits(m.emissive[i]));
+        }
+        return sb.toString();
+    }
+
+    private static void copyFarMaterial(MeshGpu dst, MeshGpu src) {
+        dst.baseTex = src.baseTex;
+        dst.darkTex = src.darkTex;
+        dst.detailTex = src.detailTex;
+        dst.glowTex = src.glowTex;
+        dst.textureId = src.textureId;
+        dst.baseWrapS = src.baseWrapS;
+        dst.baseWrapT = src.baseWrapT;
+        dst.darkWrapS = src.darkWrapS;
+        dst.darkWrapT = src.darkWrapT;
+        dst.detailWrapS = src.detailWrapS;
+        dst.detailWrapT = src.detailWrapT;
+        dst.glowWrapS = src.glowWrapS;
+        dst.glowWrapT = src.glowWrapT;
+        dst.useDark = src.useDark;
+        dst.useDetail = src.useDetail;
+        dst.useGlow = src.useGlow;
+        dst.alphaTest = src.alphaTest;
+        dst.alphaFunc = src.alphaFunc;
+        dst.alphaRef = src.alphaRef;
+        dst.alphaBlend = src.alphaBlend;
+        dst.blendSrc = src.blendSrc;
+        dst.blendDst = src.blendDst;
+        dst.colorMode = src.colorMode;
+        dst.uvScale = src.uvScale;
+        dst.cull = src.cull;
+        dst.depthFunc = src.depthFunc;
+        dst.depthTest = src.depthTest;
+        dst.depthWrite = src.depthWrite;
+        dst.noSorter = src.noSorter;
+        dst.primitive = src.primitive;
+        dst.matAlpha = src.matAlpha;
+        System.arraycopy(src.ambient, 0, dst.ambient, 0, 3);
+        System.arraycopy(src.diffuse, 0, dst.diffuse, 0, 3);
+        System.arraycopy(src.emissive, 0, dst.emissive, 0, 3);
     }
 
     /**
@@ -1354,6 +1629,10 @@ public final class CellSceneBuilder {
         pathgridDebug.dispose();
         colliderDebug.dispose();
         landMesh.dispose();
+        for (MeshGpu mesh : farChunkMeshes) {
+            mesh.dispose();
+        }
+        farChunkMeshes.clear();
         waterMesh.dispose();
         mannequin.dispose();
     }

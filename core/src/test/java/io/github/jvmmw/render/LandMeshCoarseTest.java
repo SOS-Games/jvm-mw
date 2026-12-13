@@ -1,5 +1,8 @@
 package io.github.jvmmw.render;
 
+import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.Vector3;
+
 import io.github.jvmmw.esm.LandRecord;
 
 import org.junit.jupiter.api.Test;
@@ -114,6 +117,63 @@ class LandMeshCoarseTest {
             byte[] img = local < 4 ? pack.low : pack.high;
             assertEquals((byte) 255, img[t * 4 + (local & 3)], "texel " + t);
         }
+    }
+
+    @org.junit.jupiter.api.Test
+    void farMergerTransformsAndOffsets() {
+        float[] verts = new float[3 * MeshGpu.STRIDE_FLOATS];
+        // Triangle (0,0,0) (10,0,0) (0,10,0), unit-X normals, sentinel tail floats.
+        float[][] pos = {{0, 0, 0}, {10, 0, 0}, {0, 10, 0}};
+        for (int v = 0; v < 3; v++) {
+            int o = v * MeshGpu.STRIDE_FLOATS;
+            verts[o] = pos[v][0];
+            verts[o + 1] = pos[v][1];
+            verts[o + 2] = pos[v][2];
+            verts[o + 3] = 1f;
+            for (int a = 6; a < MeshGpu.STRIDE_FLOATS; a++) {
+                verts[o + a] = 100f + a;
+            }
+        }
+        short[] idx = {0, 1, 2};
+        CellSceneBuilder.FarMerger merger = new CellSceneBuilder.FarMerger();
+        Matrix4 shift = new Matrix4().setToTranslation(100f, 200f, 300f);
+        assertTrue(merger.tryAppend(verts, idx, shift));
+        assertEquals(3, merger.vertCount);
+        int s = MeshGpu.STRIDE_FLOATS;
+        assertEquals(100f, merger.verts[0], 1e-4f);
+        assertEquals(200f, merger.verts[1], 1e-4f);
+        assertEquals(300f, merger.verts[2], 1e-4f);
+        assertEquals(1f, merger.verts[3], 1e-4f);
+        assertEquals(106f, merger.verts[6], 1e-4f);
+        // Second append under a 90-degree Z rotation: normals rotate, indices offset.
+        Matrix4 rot = new Matrix4().setToRotation(new Vector3(0, 0, 1), 90f);
+        assertTrue(merger.tryAppend(verts, idx, rot));
+        assertEquals(6, merger.vertCount);
+        assertEquals(0f, merger.verts[3 * s + 3], 1e-4f);
+        assertEquals(1f, merger.verts[3 * s + 4], 1e-4f);
+        assertEquals(3, merger.indices[3]);
+        assertEquals(4, merger.indices[4]);
+        assertEquals(5, merger.indices[5]);
+    }
+
+    @org.junit.jupiter.api.Test
+    void farMergerSplitAndRange() {
+        int total = 66000;
+        float[] verts = new float[total * MeshGpu.STRIDE_FLOATS];
+        short[] idx = {0, 1, 2, (short) 65000, (short) 65001, (short) 65002};
+        CellSceneBuilder.FarMerger merger = new CellSceneBuilder.FarMerger();
+        Matrix4 id = new Matrix4();
+        org.junit.jupiter.api.Assertions.assertFalse(merger.tryAppend(verts, idx, id));
+        merger.appendRange(verts, idx, id, 0, 65000);
+        assertEquals(65000, merger.vertCount);
+        assertEquals(3, merger.indexCount);
+        merger.reset();
+        merger.appendRange(verts, idx, id, 65000, total);
+        assertEquals(1000, merger.vertCount);
+        assertEquals(3, merger.indexCount);
+        assertEquals(0, merger.indices[0]);
+        assertEquals(1, merger.indices[1]);
+        assertEquals(2, merger.indices[2]);
     }
 
     @org.junit.jupiter.api.Test
