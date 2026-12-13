@@ -55,6 +55,12 @@ public final class DebugVars {
      */
     public static boolean gpuTimers = b("gpuTimers", false);
 
+    /**
+     * Exterior view distance in TES units: fog end, non-terrain cull distance,
+     * and far ring radius derive from it. Applies on the next cell load.
+     */
+    public static float exteriorViewDistance = f("exteriorViewDistance", 7168f);
+
     private static boolean engineRegistered;
     private static Properties localProps;
 
@@ -76,7 +82,20 @@ public final class DebugVars {
         shared.register("wanderFrequency", () -> Float.toString(wanderFrequency), null);
         shared.register("idleDuration", () -> Float.toString(idleDuration), null);
         shared.register("gpuTimers", () -> gpuTimers ? "1" : "0", DebugVars::writeGpuTimers);
+        shared.register("exteriorViewDistance", () -> Float.toString(exteriorViewDistance),
+                DebugVars::writeExteriorViewDistance);
         engineRegistered = true;
+    }
+
+    private static void writeExteriorViewDistance(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                exteriorViewDistance = Math.max(4096f, Math.min(163840f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
     }
 
     private static void writeGpuTimers(String raw) {
@@ -96,14 +115,15 @@ public final class DebugVars {
             .append(" wanderFrequency=").append(wanderFrequency)
             .append(" idleDuration=").append(idleDuration)
             .append(" gpuTimers=").append(gpuTimers ? 1 : 0)
+            .append(" exteriorViewDistance=").append(exteriorViewDistance)
             .append('\n');
     }
 
     public static String hudLine() {
         return String.format(Locale.US,
-            "debug spd=%.2g crea=%.2g turn=%.2g r=%.0f node=%.0f freq=%.2g idle=%.2g gpu=%d",
+            "debug spd=%.2g crea=%.2g turn=%.2g r=%.0f node=%.0f freq=%.2g idle=%.2g gpu=%d vd=%.0f",
             wanderSpeed, creaWanderSpeed, wanderTurn, wanderRadius, nodeWanderRadius, wanderFrequency,
-            idleDuration, gpuTimers ? 1 : 0);
+            idleDuration, gpuTimers ? 1 : 0, exteriorViewDistance);
     }
 
     private static boolean b(String name, boolean fallback) {

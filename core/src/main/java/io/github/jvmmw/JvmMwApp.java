@@ -924,9 +924,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
+    /** Exterior far clip from the farthest loaded tile, floored at 60000 for the default ring. */
+    private float exteriorFar() {
+        float cheb = 0f;
+        if (loadedCell != null) {
+            for (EsmFile.GridTile tile : loadedCell.tiles) {
+                cheb = Math.max(cheb, Math.max(Math.abs(tile.gridX - loadedCell.gridX),
+                    Math.abs(tile.gridY - loadedCell.gridY)));
+            }
+        }
+        return Math.max(60000f, (cheb + 1.5f) * LandRecord.CELL_SIZE * 1.415f);
+    }
+
     private void keepWalkCamera() {
         camera.near = 1f;
-        camera.far = 60000f;
+        camera.far = exteriorFar();
         moveScale = 220f;
     }
 
@@ -968,7 +980,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         camera.near = 1f;
         camera.far = loadedCell.interior
             ? Math.max(8000f, CellLighting.VIEW_DISTANCE + 256f)
-            : 60000f;
+            : exteriorFar();
         moveScale = 220f;
         if (doorArrival) {
             placeEye(doorArrivalPos, doorArrivalYaw);

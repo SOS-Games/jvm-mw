@@ -67,6 +67,25 @@ class EngineConsoleTest {
     }
 
     @Test
+    void exteriorViewDistanceClampsAndIgnoresBadValues() {
+        io.github.sosgames.engine.core.DebugVars shared = io.github.sosgames.engine.core.DebugVars.shared();
+        float before = DebugVars.exteriorViewDistance;
+        try {
+            shared.set("exteriorViewDistance", "40960");
+            assertEquals(40960f, DebugVars.exteriorViewDistance);
+            shared.set("exteriorViewDistance", "999999");
+            assertEquals(163840f, DebugVars.exteriorViewDistance);
+            shared.set("exteriorViewDistance", "1");
+            assertEquals(4096f, DebugVars.exteriorViewDistance);
+            shared.set("exteriorViewDistance", "junk");
+            assertEquals(4096f, DebugVars.exteriorViewDistance);
+        } finally {
+            shared.set("exteriorViewDistance", Float.toString(before));
+        }
+        assertEquals(before, DebugVars.exteriorViewDistance);
+    }
+
+    @Test
     void timersUnboundUntilAPassTimerExists() {
         withGpuTimersOn(() -> {
             GlProbe.bind(null);

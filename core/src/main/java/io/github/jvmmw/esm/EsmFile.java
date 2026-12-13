@@ -5,6 +5,8 @@
  */
 package io.github.jvmmw.esm;
 
+import io.github.jvmmw.debug.DebugVars;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -138,6 +140,8 @@ public final class EsmFile {
     }
 
     public static LoadedCell loadExterior(EsmReader esm, int gridX, int gridY, int radius) {
+        int farRadius = Math.min(radius + 4, Math.max(radius + 1,
+            (int) Math.ceil(DebugVars.exteriorViewDistance / (double) LandRecord.CELL_SIZE)));
         EsmFile file = new EsmFile();
         Map<Long, LoadedCell> cells = new HashMap<>();
         Map<Long, LandRecord> lands = new HashMap<>();
@@ -164,7 +168,7 @@ public final class EsmFile {
                     cells.put(gridKey(cell.gridX, cell.gridY), cell);
                 }
             } else if ("LAND".equals(rec)) {
-                LandRecord parsed = file.readLand(esm, gridX, gridY, radius + 1);
+                LandRecord parsed = file.readLand(esm, gridX, gridY, farRadius);
                 if (parsed != null) {
                     lands.put(gridKey(parsed.gridX, parsed.gridY), parsed);
                 }
@@ -187,7 +191,6 @@ public final class EsmFile {
         center.actorIds = file.actorIds;
         center.landTextures = file.landTextures;
         List<CellRef> ordered = new ArrayList<>();
-        int farRadius = radius + 1;
         for (int x = gridX - farRadius; x <= gridX + farRadius; x++) {
             for (int y = gridY - farRadius; y <= gridY + farRadius; y++) {
                 long key = gridKey(x, y);

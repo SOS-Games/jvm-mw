@@ -1,12 +1,15 @@
 package io.github.jvmmw.render;
 
+import io.github.jvmmw.debug.DebugVars;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
 /**
  * Mood for one cell: ambient, sun, fog, and placed point lights. The
- * renderer binds the eight closest lights. Viewing distance is 7168.
+ * renderer binds the eight closest lights. Fog end follows
+ * {@link DebugVars#exteriorViewDistance} (7168 unless set).
  * Town exteriors turn fog off when density is 0.
  */
 public final class CellLighting {
@@ -54,14 +57,14 @@ public final class CellLighting {
             fogScale = 0f;
         } else {
             fogEnabled = true;
-            fogStart = VIEW_DISTANCE * (1f - density);
-            fogEnd = VIEW_DISTANCE;
+            fogStart = DebugVars.exteriorViewDistance * (1f - density);
+            fogEnd = DebugVars.exteriorViewDistance;
             fogScale = 1f / (fogEnd - fogStart);
         }
     }
 
     public static float underwaterFogEnd() {
-        return Math.min(VIEW_DISTANCE, 7168f);
+        return Math.min(DebugVars.exteriorViewDistance, 7168f);
     }
 
     public static float underwaterFogStart() {

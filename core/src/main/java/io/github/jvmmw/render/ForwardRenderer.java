@@ -12,6 +12,7 @@ import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.BufferUtils;
 
+import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.GpuPassTimer;
 import io.github.jvmmw.debug.PerfTrace;
@@ -68,9 +69,7 @@ public final class ForwardRenderer {
     public static final int MAX_LIGHTS = 8;
     /** OpenMW {@code [Camera] small feature culling pixel size} on the main view. */
     private static final float CAMERA_FEATURE_PIXELS = 2f;
-    private static final float VIEW_DISTANCE_SQ
-        = CellLighting.VIEW_DISTANCE * CellLighting.VIEW_DISTANCE;
-    /** Longest AABB axis that still draws past 7168 (trees, shacks). */
+    /** Longest AABB axis that still draws past viewing distance (trees, shacks). */
     private static final float LANDMARK_EXTENT = 128f;
     /** Extra world units on a chunk box so a mesh on the edge is not popped. */
     private static final float CHUNK_PAD = 32f;
@@ -1199,7 +1198,8 @@ public final class ForwardRenderer {
             float d = cam.position.z - cullBox.max.z;
             d2 += d * d;
         }
-        return d2 > VIEW_DISTANCE_SQ;
+        float viewDistance = DebugVars.exteriorViewDistance;
+        return d2 > viewDistance * viewDistance;
     }
 
     /**

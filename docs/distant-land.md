@@ -57,8 +57,10 @@ This is the first slice that can become a small phase. Vertex LOD and composite 
 
 ### 2. Viewing distance and distant fog
 
-- [ ] Exterior viewing distance is a real number (OpenMW default 7168; distant land needs more). Small-feature 7168 skip must follow it, not stay hardcoded while land draws farther.
-- [ ] With `use distant fog` off: `fogStart = view * (1 - density)`, `fogEnd = view` (Clear density 0 still means no land fog).
+- [x] Exterior viewing distance is a real number (OpenMW default 7168; distant land needs more). Small-feature 7168 skip must follow it, not stay hardcoded while land draws farther. (`exteriorViewDistance` debug var; cull and ring radius follow it.)
+- [x] With `use distant fog` off: `fogStart = view * (1 - density)`, `fogEnd = view` (Clear density 0 still means no land fog).
+
+Shipped as [phase62-view-distance.md](phase62-view-distance.md). The distant-fog-on row below is OpenMW's optional mode and stays unadopted.
 - [ ] With it on: land start **16384**, end **40960**, then weather factor/offset (Clear is 1.0 / 0.0). Full weather types stay [big-topics.md](big-topics.md).
 
 Can ship with (1) or right after. Underwater fog still `min(view, 7168)` unless the underwater distant-fog settings are in that same slice.

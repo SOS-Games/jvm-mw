@@ -266,7 +266,7 @@ public final class DebugCli {
             + " refs=" + cell.refs.size()
             + " fogDensity=" + cell.fogDensity
             + " fogStart=" + (int) fogStart
-            + " fogEnd=" + (int) CellLighting.VIEW_DISTANCE
+            + " fogEnd=" + (int) DebugVars.exteriorViewDistance
             + " " + pgrdCounts(cell.pathgrid));
         if (cell.hasSpawn) {
             System.out.println("spawn inbound tes=" + xyz(cell.spawnPos)
@@ -603,7 +603,7 @@ public final class DebugCli {
         if (density == 0f) {
             return Float.POSITIVE_INFINITY;
         }
-        return CellLighting.VIEW_DISTANCE * (1f - density);
+        return DebugVars.exteriorViewDistance * (1f - density);
     }
 
     private static String xyz(float[] v) {
