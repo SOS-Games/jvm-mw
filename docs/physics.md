@@ -14,13 +14,13 @@ While the player is on Bullet, Recast gathers shack tris from a `CollisionTris` 
 
 ## What Town has now
 
-WASD is a Bullet capsule vs land and object triangles ([phase 48](phase48-bullet-walk.md)). Same numbers as OpenMW’s stepper (eye 96, capsule 128×30, step 34/62, slope 46°, gravity 627). NPC feet snap TES Z from a Bullet down hit ([phase 49](phase49-npc-bullet-stick.md)). They still walk through shacks. Recast gathers shack tris from a `CollisionTris` snapshot ([phase 50](phase50-delete-tracer.md)). Swung doors follow the leaf and stall if they hit you ([phase 51](phase51-live-poses.md)). Taken items leave Bullet. Extra-data chest lids still do not. Chair HUD still flies.
+WASD is a Bullet capsule vs land and object triangles ([phase 48](phases/phase48-bullet-walk.md)). Same numbers as OpenMW’s stepper (eye 96, capsule 128×30, step 34/62, slope 46°, gravity 627). NPC feet snap TES Z from a Bullet down hit ([phase 49](phases/phase49-npc-bullet-stick.md)). They still walk through shacks. Recast gathers shack tris from a `CollisionTris` snapshot ([phase 50](phases/phase50-delete-tracer.md)). Swung doors follow the leaf and stall if they hit you ([phase 51](phases/phase51-live-poses.md)). Taken items leave Bullet. Extra-data chest lids still do not. Chair HUD still flies.
 
 The sweep, slide, step, and ground snap live in `engine-physics` `CharacterMotor`. `BulletWorld` passes the numbers below and still cooks land and NIF shapes. The viewer does not step the dynamics world. Doors and taken items stay static collision objects, and the player does not push them. The capsule does not teleport to the end of a WASD step. Each frame is split so no slice is longer than 16 units or longer than 1/30 s. A slice sweeps the sideways move and the jump together. A walkable slope keeps the rest of that slice along the surface, so a longer step is not cut down to the first contact. A sweep that would begin inside a wall is refused. A ceiling lower than the standing capsule still allows a sideways step when a shorter sweep along the floor is clear, so a low pinch does not trap the camera. A walkable ramp that passes through the torso is a stair, not that ceiling, so the dock steps can be climbed. A low curb can still be stepped onto when the raised sweep is actually clear and the landing is not inside geometry. A second wall whose normal faces across the first slides along the crease instead of nudging through the corner. When those two walls meet in an upright line, like an open door against its frame, the step stays on one wall so that corner does not cancel the walk. A closed corner still stops you. Getting back out of an overlap follows the contact normal by at most 2 units, and only while that push reduces the overlap. A contact above the feet is a ceiling even when that triangle's normal points up, so a jump is not lifted through a roof. A sweep Bullet reports as clear is still refused when a ray along the capsule meets a triangle. `:core:test` (`BulletWorldMoveTest`) walks an acute corner, jumps at a thin wall and a sloped overhang, and runs one long frame.
 
 OpenMW does the same *movement* on **Bullet** collision tests, not a hand-rolled triangle loop.
 
-Navmesh is separate: sqlite first, then a background rebake of cracked Recast tiles ([phase 44](phase44-navmesh-patch.md)). Straight wander dests use Detour ([phase 43](phase43-navmesh-path.md)). Pathgrid wander stays on F5 edges ([phase 41](phase41-pathgrid-wander.md)).
+Navmesh is separate: sqlite first, then a background rebake of cracked Recast tiles ([phase 44](phases/phase44-navmesh-patch.md)). Straight wander dests use Detour ([phase 43](phases/phase43-navmesh-path.md)). Pathgrid wander stays on F5 edges ([phase 41](phases/phase41-pathgrid-wander.md)).
 
 ## What OpenMW does
 
@@ -63,7 +63,7 @@ NPCs keep today’s `CollisionWorld` land stick through every 1.x. Recast gather
 
 #### 1.1 Wire `gdx-bullet`
 
-Spec: [phase45-bullet-wire.md](phase45-bullet-wire.md). **Working.**
+Spec: [phase45-bullet-wire.md](phases/phase45-bullet-wire.md). **Working.**
 
 - [x] Add `gdx-bullet` + desktop natives on `lwjgl3` (libGDX **1.14.0**). No extra physics engine besides Bullet.
 - [x] Create / dispose one Bullet collision world with the loaded cells (empty or stub is fine). Rebuild hooks on interior load and walk-grid swap, same moments as today.
@@ -73,7 +73,7 @@ Spec: [phase45-bullet-wire.md](phase45-bullet-wire.md). **Working.**
 
 #### 1.2 Land in Bullet
 
-Spec: [phase46-bullet-land.md](phase46-bullet-land.md). **Working.**
+Spec: [phase46-bullet-land.md](phases/phase46-bullet-land.md). **Working.**
 
 - [x] TES land as a heightfield (or equivalent triangles) in that world.
 - [x] Dump `bodies=` land tiles and `btFloorY=` from a HeightMap ray. Player still uses `CollisionWorld`.
@@ -82,7 +82,7 @@ Spec: [phase46-bullet-land.md](phase46-bullet-land.md). **Working.**
 
 #### 1.3 Object meshes in Bullet
 
-Spec: [phase47-bullet-objects.md](phase47-bullet-objects.md). **Working.**
+Spec: [phase47-bullet-objects.md](phases/phase47-bullet-objects.md). **Working.**
 
 - [x] Static objects as meshes from existing `CollisionMesh` + `SceneNode` world matrices. Same `RootCollisionNode` / `NC` / `NCC` as today.
 - [x] Player still uses `CollisionWorld`. Dump `land=` / `world=` / `btHitY=`.
@@ -91,7 +91,7 @@ Spec: [phase47-bullet-objects.md](phase47-bullet-objects.md). **Working.**
 
 #### 1.4 Player WASD on Bullet
 
-Spec: [phase48-bullet-walk.md](phase48-bullet-walk.md). **Working.**
+Spec: [phase48-bullet-walk.md](phases/phase48-bullet-walk.md). **Working.**
 
 - [x] Player WASD / step / slide / gravity / spawn `traceDown` go through Bullet convex sweeps / rays. Keep the Phase 36 numbers (eye 96, capsule 128×30, step 34/62, slope 46°, ground offset 1, gravity 627). Player hits World + HeightMap only.
 - [x] Dump `onGround` / `floorY` / `ceilY` from Bullet for the camera.
@@ -107,7 +107,7 @@ When **2.2** is **working**, next is **3** (live door / chest poses). Do not pat
 
 #### 2.1 NPC floor from Bullet
 
-Spec: [phase49-npc-bullet-stick.md](phase49-npc-bullet-stick.md). **Working.**
+Spec: [phase49-npc-bullet-stick.md](phases/phase49-npc-bullet-stick.md). **Working.**
 
 - [x] NPC / creature `stickLand` uses a Bullet World|HeightMap down hit (`hitY`), not `CollisionWorld.landHeight`.
 - [x] XY wander stays pathgrid / Detour / straight line. Actors are not Bullet bodies. They may still walk through shacks.
@@ -117,7 +117,7 @@ Spec: [phase49-npc-bullet-stick.md](phase49-npc-bullet-stick.md). **Working.**
 
 #### 2.2 Delete `CollisionWorld`
 
-Spec: [phase50-delete-tracer.md](phase50-delete-tracer.md). **Working.**
+Spec: [phase50-delete-tracer.md](phases/phase50-delete-tracer.md). **Working.**
 
 - [x] Recast `gatherTesRecast` object tris come from `CollisionMesh` placements (or the Bullet mesh verts — same triangles). No Recast config or patch logic changes.
 - [x] Delete `CollisionWorld` (triangle loop, `fits`, interned-float traces, `landHeight`, unused `move`). Constants live on `BulletWorld`. No leftover dual path.
@@ -129,7 +129,7 @@ Spec: [phase50-delete-tracer.md](phase50-delete-tracer.md). **Working.**
 
 ### 3. Live object poses
 
-Spec: [phase51-live-poses.md](phase51-live-poses.md). **Working.**
+Spec: [phase51-live-poses.md](phases/phase51-live-poses.md). **Working.**
 
 - [x] Door swing follows the leaf in Bullet. **E** that opens a hide door blocks the camera. Closing it on the player stalls the leaf.
 - [x] Taken world items leave the collision world when the mesh unparents.

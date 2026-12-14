@@ -39,7 +39,7 @@ Check a box only when that slice has shipped as a phase. Move a row to [next-top
 
 - [x] Walk keeps live land and scene nodes for cells that stay in the 5×5. Only the new strip loads; only the old strip drops.
 
-Shipped as [phase60-overlapping-tiles.md](phase60-overlapping-tiles.md). Nothing below is cheap without it.
+Shipped as [phase60-overlapping-tiles.md](phases/phase60-overlapping-tiles.md). Nothing below is cheap without it.
 
 ### 1. Far land rings (land only)
 
@@ -49,7 +49,7 @@ Shipped as [phase60-overlapping-tiles.md](phase60-overlapping-tiles.md). Nothing
 - [x] No NPCs, lights, doors, or take on those cells. Missing land stays height **−2048**.
 - [x] Fog may stay 7168 at first (far land fades); or nudge end with the far plane — say which in the phase spec. (Fog unchanged; spec said so.)
 
-Shipped as [phase61-far-land-rings.md](phase61-far-land-rings.md): the rest of the 7x7 square, land only.
+Shipped as [phase61-far-land-rings.md](phases/phase61-far-land-rings.md): the rest of the 7x7 square, land only.
 
 **Town test:** from Census `DODT` look inland / along the coast; ground continues past the 5×5. Walk still recenters the *active* grid only. Chair unfogged.
 
@@ -60,21 +60,21 @@ This is the first slice that can become a small phase. Vertex LOD and composite 
 - [x] Exterior viewing distance is a real number (OpenMW default 7168; distant land needs more). Small-feature 7168 skip must follow it, not stay hardcoded while land draws farther. (`exteriorViewDistance` debug var; cull and ring radius follow it.)
 - [x] With `use distant fog` off: `fogStart = view * (1 - density)`, `fogEnd = view` (Clear density 0 still means no land fog).
 
-Shipped as [phase62-view-distance.md](phase62-view-distance.md). The distant-fog-on row below is OpenMW's optional mode and stays unadopted.
+Shipped as [phase62-view-distance.md](phases/phase62-view-distance.md). The distant-fog-on row below is OpenMW's optional mode and stays unadopted.
 - [ ] With it on: land start **16384**, end **40960**, then weather factor/offset (Clear is 1.0 / 0.0). Full weather types stay [big-topics.md](big-topics.md).
 
 Can ship with (1) or right after. Underwater fog still `min(view, 7168)` unless the underwater distant-fog settings are in that same slice.
 
 ### 3. Coarser far land (vertex LOD)
 
-- [x] Rings farther than one cell use fewer verts than 65×65 (OpenMW `lod factor` / `vertex lod mod`). Shipped in [phase63](phase63-coarse-far-land.md): stride 4 beyond the first far ring; far cap raised to radius+12 in [phase68](phase68-far-cap-retry.md).
+- [x] Rings farther than one cell use fewer verts than 65×65 (OpenMW `lod factor` / `vertex lod mod`). Shipped in [phase63](phases/phase63-coarse-far-land.md): stride 4 beyond the first far ring; far cap raised to radius+12 in [phase68](phases/phase68-far-cap-retry.md).
 - [x] Seams at LOD borders must not open (same gotcha as kit walls). Coarse tiles facing a full neighbour carry the full 65-vertex border row and fan to the first coarse row.
 
-Skip until (1) is on screen and Dump says land draws are the cost. Merge land draws shipped first ([phase65](phase65-merge-land-draws.md)): one weighted draw per chunk of up to 8 layers, so terrain draws fell roughly six-fold at 40960 (333 → 67 from a high viewpoint). Far cap is radius+12 (14 cells) since [phase68](phase68-far-cap-retry.md): the phase 64 raise lagged pre-merge and was reverted, then retested after phases 65–67 and kept — worst-case high viewpoint measures the same frame rate at 10 and 14 cells because the cost moved from draws to raw triangles.
+Skip until (1) is on screen and Dump says land draws are the cost. Merge land draws shipped first ([phase65](phases/phase65-merge-land-draws.md)): one weighted draw per chunk of up to 8 layers, so terrain draws fell roughly six-fold at 40960 (333 → 67 from a high viewpoint). Far cap is radius+12 (14 cells) since [phase68](phases/phase68-far-cap-retry.md): the phase 64 raise lagged pre-merge and was reverted, then retested after phases 65–67 and kept — worst-case high viewpoint measures the same frame rate at 10 and 14 cells because the cost moved from draws to raw triangles.
 
 ### 4. Far statics, still one mesh each
 
-- [x] On far cells, place `STAT` (maybe `ACTI` / `DOOR`) with the existing NIF path. No NPC / `CREA` / `LEVC` / lights / take. Shipped in [phase66](phase66-far-statics.md): STAT only, visual-only, registers nothing.
+- [x] On far cells, place `STAT` (maybe `ACTI` / `DOOR`) with the existing NIF path. No NPC / `CREA` / `LEVC` / lights / take. Shipped in [phase66](phases/phase66-far-statics.md): STAT only, visual-only, registers nothing.
 - [x] Size / distance cull like OpenMW `object paging min size` (default **0.01** × distance): silt striders stay, bowls go.
 - [x] Far containers stay out (`typeFilter`: `CONT` only on chunks smaller than 2 cells). Far placement accepts STAT only, so containers never appear at any distance.
 
@@ -82,8 +82,8 @@ Looks like Vvardenfell sooner than true paging. Draw count will hurt; (5) is the
 
 ### 5. Object paging (batched chunks)
 
-- [x] Chunk id: center, size, in-active-grid flag (`ObjectPaging::ChunkId`). Shipped in [phase67](phase67-object-paging.md) as a simpler form: chunk = one far tile, outside the active grid only.
-- [x] Collect refs from ESM cell contexts (not a full `LoadedCell`). Far filter: `STAT` / `ACTI` / `DOOR`. Merge compatible draws into fewer GPU meshes. **Never `ModelBatch`.** Shipped in phases 66–67 (STAT) and [phase70](phase70-far-acti-door.md) (ACTI/DOOR): per-tile merged chunks grouped by material signature.
+- [x] Chunk id: center, size, in-active-grid flag (`ObjectPaging::ChunkId`). Shipped in [phase67](phases/phase67-object-paging.md) as a simpler form: chunk = one far tile, outside the active grid only.
+- [x] Collect refs from ESM cell contexts (not a full `LoadedCell`). Far filter: `STAT` / `ACTI` / `DOOR`. Merge compatible draws into fewer GPU meshes. **Never `ModelBatch`.** Shipped in phases 66–67 (STAT) and [phase70](phases/phase70-far-acti-door.md) (ACTI/DOOR): per-tile merged chunks grouped by material signature.
 - [x] Active-grid sync: `getPagedRefnums` — if paging owns it, `CellSceneBuilder` skips it (or the inverse). Double shacks are a fail. Satisfied by construction: a ref belongs to one tile, paging owns far tiles only, active tiles always place fully.
 - [x] Take / disable / blacklist so a world item does not reappear as a distant batch (`enableObject` / `blacklistObject`). By construction (phase 70): far copies are read-only visuals that register no take state, and the far path skips taken refs, so a taken item cannot resurrect at distance; when its tile turns active the normal taken check owns it.
 - [x] Optional: paging *inside* the 5×5 (`object paging active grid`) is a later knob; first pass can page **only** outside the active grid. First pass shipped outside-only.

@@ -8,7 +8,7 @@ Align with `components/esm3/aipackage.*` (the five subrecords), `apps/openmw/mwm
 
 ## What Town has now
 
-Each placement copies the package list. The **front** row is active. A front `AI_W` uses that distance: 0 stays, and a distance above 0 walks the cell pathgrid when the reachable cluster is big enough ([phase 41](phase41-pathgrid-wander.md)); otherwise a random point near spawn, along Detour when the carpet is ready ([phase 43](phase43-navmesh-path.md)). They play `walkforward` while moving ([phase 39](phase39-walk-cycle.md)). A front travel walks to its point when that point is within 7168, then the package ends. Farther than that, they stay. A front wander with a duration above 0 ends after that many Clear hours; 0 does not. While they stand, idle2–idle9 can play. The time-of-day byte is stored and unused. Finishing drops the front row and, when repeat is set, puts a copy on the back. A front follow walks toward the named actor when farther than 256 and stands when closer. No loaded target ends it. A cell name keeps them still outside that cell. A front escort leads the follower while they stay close, and waits when they lag. Activate is not run.
+Each placement copies the package list. The **front** row is active. A front `AI_W` uses that distance: 0 stays, and a distance above 0 walks the cell pathgrid when the reachable cluster is big enough ([phase 41](phases/phase41-pathgrid-wander.md)); otherwise a random point near spawn, along Detour when the carpet is ready ([phase 43](phases/phase43-navmesh-path.md)). They play `walkforward` while moving ([phase 39](phases/phase39-walk-cycle.md)). A front travel walks to its point when that point is within 7168, then the package ends. Farther than that, they stay. A front wander with a duration above 0 ends after that many Clear hours; 0 does not. While they stand, idle2–idle9 can play. The time-of-day byte is stored and unused. Finishing drops the front row and, when repeat is set, puts a copy on the back. A front follow walks toward the named actor when farther than 256 and stands when closer. No loaded target ends it. A cell name keeps them still outside that cell. A front escort leads the follower while they stay close, and waits when they lag. Activate is not run.
 
 ## What OpenMW does
 
@@ -44,7 +44,7 @@ Check a box only when that slice has shipped as a phase. Move **one** row to [ne
 
 ### 1. Parse the list and print it
 
-Spec: [phase52-ai-package-list.md](phase52-ai-package-list.md). **Working.**
+Spec: [phase52-ai-package-list.md](phases/phase52-ai-package-list.md). **Working.**
 
 - [x] On `NPC_` and `CREA`, read every `AI_W`, `AI_T`, `AI_F`, `AI_E`, `AI_A` in file order. `CNDT` after a follow or escort is that package’s cell name.
 - [x] Keep today’s wander: the first `AI_W` distance still drives the walk. Do not run travel, follow, escort, or activate.
@@ -54,7 +54,7 @@ Spec: [phase52-ai-package-list.md](phase52-ai-package-list.md). **Working.**
 
 ### 2. One active package
 
-Spec: [phase53-active-package.md](phase53-active-package.md). **Working.**
+Spec: [phase53-active-package.md](phases/phase53-active-package.md). **Working.**
 
 - [x] Each placed actor keeps the list. The front package is active.
 - [x] When it finishes, drop it. If repeat is set, put a reset copy on the back.
@@ -64,7 +64,7 @@ Spec: [phase53-active-package.md](phase53-active-package.md). **Working.**
 
 ### 3. Wander duration and idles
 
-Spec: [phase54-wander-duration.md](phase54-wander-duration.md). **Working.**
+Spec: [phase54-wander-duration.md](phases/phase54-wander-duration.md). **Working.**
 
 - [x] Duration hours (game hour, the Clear slider) end the package. 0 duration does not end.
 - [x] While standing, roll `idle2`–`idle9` from the eight chances when that kf group exists. Walking still plays `walkforward`.
@@ -74,7 +74,7 @@ Needs (2). Does not need the shared walker.
 
 ### 4. Travel
 
-Spec: [phase55-travel.md](phase55-travel.md). **Working.**
+Spec: [phase55-travel.md](phases/phase55-travel.md). **Working.**
 
 - [x] Front `AI_T` walks to that xyz with the shared walker (pathgrid, else Detour, else straight), then the package ends.
 - [x] Ignore a point farther than 7168 from the actor.
@@ -86,7 +86,7 @@ Needs (2) and [nav-paths.md](nav-paths.md) **5**.
 
 ### 5. Follow
 
-Spec: [phase56-follow.md](phase56-follow.md). **Working.**
+Spec: [phase56-follow.md](phases/phase56-follow.md). **Working.**
 
 - [x] Front `AI_F` finds the target id among loaded actors. No target: the package ends.
 - [x] Farther than the package distance: walk toward them with the shared walker. Close: stand.
@@ -96,7 +96,7 @@ Needs (4)’s walker.
 
 ### 6. Escort
 
-Spec: [phase57-escort.md](phase57-escort.md). **Working.**
+Spec: [phase57-escort.md](phases/phase57-escort.md). **Working.**
 
 - [x] Front `AI_E`: the target is the follower (the player, when the id is the player).
 - [x] Follower in range: walk to the dest like travel. Follower too far: wait, `idle3` if that group exists.

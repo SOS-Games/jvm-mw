@@ -2,9 +2,9 @@
 
 Agent reference for the forward renderer. Verified against `9485d74` (this doc does not change Java). Line numbers are that tree. If a phase spec disagrees with the code, the code wins. Two known drifts:
 
-- [phase31-frustum-cull.md](phase31-frustum-cull.md) says to rebuild the reflection frustum from the reflected `combined` matrix. `renderReflection` does the opposite on purpose (`ForwardRenderer.java:468`).
-- [phase33-water-rtt.md](phase33-water-rtt.md) says the main view stays frustum-only. [phase34-small-feature.md](phase34-small-feature.md) added a 2px cull, and that is what `frustumCulled` does now.
-- [phase33-water-rtt.md](phase33-water-rtt.md) also says to keep the reflection map at 512×512. The reflection target is now half the window, same aspect as the screen. That rule is superseded.
+- [phase31-frustum-cull.md](phases/phase31-frustum-cull.md) says to rebuild the reflection frustum from the reflected `combined` matrix. `renderReflection` does the opposite on purpose (`ForwardRenderer.java:468`).
+- [phase33-water-rtt.md](phases/phase33-water-rtt.md) says the main view stays frustum-only. [phase34-small-feature.md](phases/phase34-small-feature.md) added a 2px cull, and that is what `frustumCulled` does now.
+- [phase33-water-rtt.md](phases/phase33-water-rtt.md) also says to keep the reflection map at 512×512. The reflection target is now half the window, same aspect as the screen. That rule is superseded.
 
 OpenMW name pairs live in [NAME_MAP.md](NAME_MAP.md). This file is the Java behavior. Holes that are not in the renderer (shadows, occlusion, distant land, GPU skinning, post) are listed in [big-topics.md](big-topics.md).
 
@@ -246,7 +246,7 @@ Land (`LandMesh.attach`): one 65×65 heightfield in local XZ (height in local Z,
 
 Actors: `placed.actor = true` (`288`, `378`). Reflection returns on that node and does not walk children. Skins are CPU `Skinning.apply` then `MeshGpu.updateVertices` (`MeshInstance.reskin`, `31`), which also rebuilds the local AABB. That runs in `NpcMannequin` during `CellSceneBuilder.update`, inside the `UPDATE` section (`update.skin`, `1894`), before `render`. No GPU skinning.
 
-The renderer does not stream. It draws the `SceneNode` it is given. Exteriors are one root for the 5×5-minus-corners (`EsmFile.CELL_GRID_RADIUS = 2`, `inCellGrid` drops the four corners, `EsmFile.java:29` and `233`). One water plane for that root, not per land tile. Each exterior tile owns a subtree under the root holding its land and refs, so a walk recenter moves the overlapping tile subtrees into the new builder and builds only the entering strip; a teleport or interior swaps the whole root. Outside the active 5x5-minus-corners, a land-only far ring fills the rest of the square out to the ring radius ([phase61-far-land-rings.md](phase61-far-land-rings.md), [phase62-view-distance.md](phase62-view-distance.md)): far tiles carry no refs, bodies, or nav, and terrain meshes draw past the view-distance cull, which only applies to non-terrain meshes. Ring radius comes from `exteriorViewDistance` (default keeps the 7x7). `GpuCache` and the two water FBOs survive the swap. See [distant-land.md](distant-land.md) for what is still missing past the ring.
+The renderer does not stream. It draws the `SceneNode` it is given. Exteriors are one root for the 5×5-minus-corners (`EsmFile.CELL_GRID_RADIUS = 2`, `inCellGrid` drops the four corners, `EsmFile.java:29` and `233`). One water plane for that root, not per land tile. Each exterior tile owns a subtree under the root holding its land and refs, so a walk recenter moves the overlapping tile subtrees into the new builder and builds only the entering strip; a teleport or interior swaps the whole root. Outside the active 5x5-minus-corners, a land-only far ring fills the rest of the square out to the ring radius ([phase61-far-land-rings.md](phases/phase61-far-land-rings.md), [phase62-view-distance.md](phases/phase62-view-distance.md)): far tiles carry no refs, bodies, or nav, and terrain meshes draw past the view-distance cull, which only applies to non-terrain meshes. Ring radius comes from `exteriorViewDistance` (default keeps the 7x7). `GpuCache` and the two water FBOs survive the swap. See [distant-land.md](distant-land.md) for what is still missing past the ring.
 
 ## Lighting and fog
 
@@ -278,7 +278,7 @@ flowchart TD
 
 ### Why the mirror is still a redraw
 
-The water shader cannot sample the framebuffer it is drawing into. Refraction does not need its own scene: sky, land, and solid meshes are already in the window, and a blit copies that color and depth before the water plane is drawn. [phase59-main-refraction.md](phase59-main-refraction.md) supersedes the phase 33 ban on removing that scene pass. Leaves and glass stay after the water plane, so they are not in the copy.
+The water shader cannot sample the framebuffer it is drawing into. Refraction does not need its own scene: sky, land, and solid meshes are already in the window, and a blit copies that color and depth before the water plane is drawn. [phase59-main-refraction.md](phases/phase59-main-refraction.md) supersedes the phase 33 ban on removing that scene pass. Leaves and glass stay after the water plane, so they are not in the copy.
 
 The reflection cannot be copied from the main frame. `reflectMat` is column-major Y scale −1 and Y translation `2 * HEIGHT` (−2). `cam.view` and `cam.combined` are multiplied by it for the reflection pass only. The camera position does not move. The reflected view sees mirrored, often off-screen geometry. Sun is skipped so the disc is not in the mirror; the shader still adds a sun specular. A mesh whose world box is entirely on the clipped side of the plane is not submitted.
 
@@ -286,7 +286,7 @@ The copy already contains whatever fog the world pass wrote. Above water, Town f
 
 ### Targets
 
-Reflection color is half the window on each axis (`max(1, width / 2)` by `max(1, height / 2)`), RGBA8, linear, clamp. It is reallocated when the window size changes. This supersedes the fixed 512×512 rule in [phase33-water-rtt.md](phase33-water-rtt.md). Reflection depth is a 32-bit float renderbuffer of that same size. Refraction color matches the window. Refraction depth is 32-bit float when the scene target is float, else 24-bit, and it is reallocated when the window size changes. The depth texture is nearest, compare mode none, so the shader reads the stored reversed-Z value. FBOs are checked complete. Contents stay until the next copy or reflection pass; a cell swap does not clear them.
+Reflection color is half the window on each axis (`max(1, width / 2)` by `max(1, height / 2)`), RGBA8, linear, clamp. It is reallocated when the window size changes. This supersedes the fixed 512×512 rule in [phase33-water-rtt.md](phases/phase33-water-rtt.md). Reflection depth is a 32-bit float renderbuffer of that same size. Refraction color matches the window. Refraction depth is 32-bit float when the scene target is float, else 24-bit, and it is reallocated when the window size changes. The depth texture is nearest, compare mode none, so the shader reads the stored reversed-Z value. FBOs are checked complete. Contents stay until the next copy or reflection pass; a cell swap does not clear them.
 
 `u_cameraNear` and `u_cameraFar` on the water draw are that frame’s camera planes. The scene depth was written with the same planes. Changing far between the scene and the water draw breaks the depth tint.
 
@@ -341,7 +341,7 @@ The headless `debugCli` does not create a GL context. It cannot validate a shade
 - `GL_CLIP_DISTANCE0` is enabled only around the RTT world draws (`475`, `508`) and forced off before the HUD (`1125`). Sky in the reflection pass is drawn with clip disabled (`470`).
 - Do not rebuild the reflection frustum from the reflected matrix (`468`).
 - Do not frustum-cull sky or the water plane.
-- The reflection map is half the window, same aspect as the screen. [phase33-water-rtt.md](phase33-water-rtt.md) said to keep it at 512×512; that rule is superseded. The separate refraction scene pass is gone: [phase59-main-refraction.md](phase59-main-refraction.md) supersedes that other rule in the same phase doc. Refraction is a window-sized copy.
+- The reflection map is half the window, same aspect as the screen. [phase33-water-rtt.md](phases/phase33-water-rtt.md) said to keep it at 512×512; that rule is superseded. The separate refraction scene pass is gone: [phase59-main-refraction.md](phases/phase59-main-refraction.md) supersedes that other rule in the same phase doc. Refraction is a window-sized copy.
 - Shared `MeshGpu` means shared materials. Per-placement data is the `SceneNode` transform and `MeshInstance.frontClockwise` / skin fields.
 - DDS and blend maps must be complete before the first sample or the first outdoor frame flashes white (`DdsTexture.java:16`, `LandMesh.java:34`).
 - `glGetError` after `render` is the frame's `glError=` (`1250`). A non-zero value is a failed invariant, not a profiler section.
@@ -352,11 +352,11 @@ Useful if a change is about to chase the C++ viewer. This renderer is one forwar
 
 ## Proposals
 
-Not implemented, except (a), which has shipped. Do not start the rest inside an unrelated change. (c) and anything in (e) that shrinks an RTT or skips refraction need a new phase doc that supersedes [phase33-water-rtt.md](phase33-water-rtt.md). Read the local OpenMW pin before copying a constant from it. Do not fetch that tree from GitHub.
+Not implemented, except (a), which has shipped. Do not start the rest inside an unrelated change. (c) and anything in (e) that shrinks an RTT or skips refraction need a new phase doc that supersedes [phase33-water-rtt.md](phases/phase33-water-rtt.md). Read the local OpenMW pin before copying a constant from it. Do not fetch that tree from GitHub.
 
-(a) Shipped as [phase58-gpu-timers.md](phase58-gpu-timers.md). Pass times are `GL_TIMESTAMP` pairs, off unless `gpuTimers` is on. They do not replace F3. `glGetError` still runs once after `render`, outside the named sections.
+(a) Shipped as [phase58-gpu-timers.md](phases/phase58-gpu-timers.md). Pass times are `GL_TIMESTAMP` pairs, off unless `gpuTimers` is on. They do not replace F3. `glGetError` still runs once after `render`, outside the named sections.
 
-(b) Shipped for the reflection walk in [phase59-main-refraction.md](phase59-main-refraction.md). A world box entirely on the clipped side of the plane is not submitted. There is no plane epsilon.
+(b) Shipped for the reflection walk in [phase59-main-refraction.md](phases/phase59-main-refraction.md). A world box entirely on the clipped side of the plane is not submitted. There is no plane epsilon.
 
 (c) Shipped in that same phase. After sky, land, and opaque, the window color and depth are blitted into window-sized refraction textures. A distorted sample nearer than the water pixel is rejected. Underwater fog is not applied a second time. The reflection redraw remains.
 
