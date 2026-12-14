@@ -32,6 +32,80 @@ public final class CellLighting {
     public float fogEnd = VIEW_DISTANCE;
     public float fogScale;
     public final List<CellLight> lights = new ArrayList<>();
+
+    /**
+     * Terrain height samples for culling far draws behind ridges. One sample
+     * every 1024 TES units over the loaded lands, bilinear between samples.
+     * Null until the builder fills it for an exterior cell. Coordinates are TES.
+     */
+    public float[] horizonHeights;
+    public float horizonOriginX;
+    public float horizonOriginY;
+    public int horizonWidthPts;
+    public int horizonHeightPts;
+
+    private static final float HORIZON_STEP = 1024f;
+
+    /** Terrain height at this TES point (bilinear), or -inf outside the grid. */
+    public float horizonAt(float tesX, float tesY) {
+        if (horizonHeights == null) {
+            return Float.NEGATIVE_INFINITY;
+        }
+        float fx = (tesX - horizonOriginX) / HORIZON_STEP;
+        float fy = (tesY - horizonOriginY) / HORIZON_STEP;
+        int ix = (int) Math.floor(fx);
+        int iy = (int) Math.floor(fy);
+        if (ix < 0 || iy < 0 || ix >= horizonWidthPts - 1 || iy >= horizonHeightPts - 1) {
+            return Float.NEGATIVE_INFINITY;
+        }
+        float tx = fx - ix;
+        float ty = fy - iy;
+        int row = iy * horizonWidthPts + ix;
+        float h00 = horizonHeights[row];
+        float h10 = horizonHeights[row + 1];
+        float h01 = horizonHeights[row + horizonWidthPts];
+        float h11 = horizonHeights[row + horizonWidthPts + 1];
+        if (h00 == Float.NEGATIVE_INFINITY || h10 == Float.NEGATIVE_INFINITY
+            || h01 == Float.NEGATIVE_INFINITY || h11 == Float.NEGATIVE_INFINITY) {
+            return Float.NEGATIVE_INFINITY;
+        }
+        return h00 + (h10 - h00) * tx + (h01 - h00) * ty + (h00 - h10 - h01 + h11) * tx * ty;
+    }
+
+    /**
+     * True when terrain along the eye-to-target sight line rises above it by
+     * more than {@code margin}, so the target cannot be seen. GL axes in, TES
+     * conversion inside. Targets within 12288 units, and the first 8192 units
+     * of the ray, never block: near ground must always draw, and the eye's own
+     * slope is unreliable. Callers pass a negative margin to release a target
+     * they previously blocked (hysteresis against flicker at the threshold).
+     */
+    public boolean horizonBlocked(float eyeX, float eyeY, float eyeZ, float targetX, float targetY,
+        float targetZ, float margin) {
+        if (horizonHeights == null) {
+            return false;
+        }
+        float dx = targetX - eyeX;
+        float dz = targetZ - eyeZ;
+        float len = (float) Math.hypot(dx, dz);
+        if (len < 12288f) {
+            return false;
+        }
+        int steps = Math.min(200, (int) (len / 1024f) + 1);
+        for (int i = 1; i <= steps; i++) {
+            float t = i / (float) steps;
+            float traveled = len * t;
+            if (traveled < 8192f) {
+                continue;
+            }
+            float sightY = eyeY + (targetY - eyeY) * t;
+            float terrain = horizonAt(eyeX + dx * t, -(eyeZ + dz * t));
+            if (terrain > sightY + margin) {
+                return true;
+            }
+        }
+        return false;
+    }
     private final Random rng = new Random();
     private float simTime;
     private float startTime;

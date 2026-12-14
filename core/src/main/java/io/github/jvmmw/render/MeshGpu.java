@@ -68,6 +68,9 @@ public final class MeshGpu {
     public boolean landAdditive;
     /** Merged far chunk mesh (phase 67): skipped by the water reflection (phase 69). */
     public boolean farChunk;
+
+    /** Horizon culling hysteresis state: true while the last test blocked this mesh. */
+    public boolean horizonBlocked;
     /** Layer texture ids for {@link #landBlend}, sampler array slots 0..n-1. */
     public int[] landLayerTex;
     /** RGBA weight textures for {@link #landBlend}: layers 0-3 and 4-7 of the chunk. */

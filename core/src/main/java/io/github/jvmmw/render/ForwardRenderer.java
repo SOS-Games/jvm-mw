@@ -131,6 +131,12 @@ public final class ForwardRenderer {
     public float shadowNormalBias = floatProp("jvmmw.debug.shadowNormalBias", 3f);
     /** True on the last frame when the shadow pass ran. F3 reads this. */
     public boolean shadowsActive;
+
+    /** Horizon culling on/off. Property jvmmw.debug.horizon, default on. */
+    public boolean horizonWanted = !"0".equals(System.getProperty("jvmmw.debug.horizon", "1"));
+
+    /** This frame's lighting, for the horizon grid. Set at the top of render. */
+    private CellLighting frameLighting;
     /** CPU milliseconds spent in the shadow pass on the last frame. F3 reads this as ms.shadow. */
     public float shadowMs;
     /** Caster draws in the last shadow pass. */
@@ -546,6 +552,7 @@ public final class ForwardRenderer {
 
     /** One frame: optional water maps, then sky / land / opaque / water / alpha. */
     public void render(PerspectiveCamera cam, SceneNode root, CellLighting lighting) {
+        frameLighting = lighting;
         // HUD and libGDX bound programs since the last frame. Wrap memory stays.
         glCache.invalidateProgram();
         waterTime += Gdx.graphics.getDeltaTime();
@@ -1662,7 +1669,26 @@ public final class ForwardRenderer {
         if (!cam.frustum.boundsInFrustum(cullBox)) {
             return true;
         }
+        if (!reflection && horizonWanted && frameLighting != null && frameLighting.horizonHeights != null
+            && horizonBlockedMesh(cam.position, mesh)) {
+            return true;
+        }
         return tiny || tooFar;
+    }
+
+    /**
+     * Far mesh hidden behind a terrain ridge along the eye-to-box sight line.
+     * Hysteresis: a mesh already blocked needs the ridge to fall 192 units
+     * below the sight line before it draws again, so slow flying does not
+     * flicker it at the threshold.
+     */
+    private boolean horizonBlockedMesh(Vector3 eye, MeshGpu mesh) {
+        float tx = Math.max(cullBox.min.x, Math.min(eye.x, cullBox.max.x));
+        float tz = Math.max(cullBox.min.z, Math.min(eye.z, cullBox.max.z));
+        float margin = mesh.horizonBlocked ? -192f : 128f;
+        boolean blocked = frameLighting.horizonBlocked(eye.x, eye.y, eye.z, tx, cullBox.max.y, tz, margin);
+        mesh.horizonBlocked = blocked;
+        return blocked;
     }
 
     /**

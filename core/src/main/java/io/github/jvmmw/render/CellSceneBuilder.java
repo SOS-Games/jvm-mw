@@ -239,6 +239,7 @@ public final class CellSceneBuilder {
             lighting.sunDiffuse[0] = 1f;
             lighting.sunDiffuse[1] = 0.98f;
             lighting.sunDiffuse[2] = 0.9f;
+            buildHorizon(cell);
         }
         if (keepFrom != null && !cell.interior) {
             // Data-only copy, safe if this build later fails and is disposed.
@@ -249,6 +250,44 @@ public final class CellSceneBuilder {
         if (!cell.interior) {
             waterMesh.attach(buildingRoot, cell.gridX, cell.gridY);
         }
+    }
+
+    /** Fill the lighting horizon grid: land heights every 1024 units, far tiles included. */
+    private void buildHorizon(EsmFile.LoadedCell cell) {
+        if (cell.lands == null || cell.lands.isEmpty()) {
+            lighting.horizonHeights = null;
+            return;
+        }
+        int minX = Integer.MAX_VALUE;
+        int minY = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE;
+        int maxY = Integer.MIN_VALUE;
+        for (LandRecord land : cell.lands) {
+            minX = Math.min(minX, land.gridX);
+            minY = Math.min(minY, land.gridY);
+            maxX = Math.max(maxX, land.gridX);
+            maxY = Math.max(maxY, land.gridY);
+        }
+        // Land samples are 65x65 at 128 spacing; every 8th sample is 1024 apart,
+        // 9 points per tile side with edges shared between neighbors.
+        int widthPts = (maxX - minX + 1) * 8 + 1;
+        int heightPts = (maxY - minY + 1) * 8 + 1;
+        float[] grid = new float[widthPts * heightPts];
+        java.util.Arrays.fill(grid, Float.NEGATIVE_INFINITY);
+        for (LandRecord land : cell.lands) {
+            int baseX = (land.gridX - minX) * 8;
+            int baseY = (land.gridY - minY) * 8;
+            for (int sy = 0; sy <= 8; sy++) {
+                for (int sx = 0; sx <= 8; sx++) {
+                    grid[(baseY + sy) * widthPts + baseX + sx] = land.height(sx * 8, sy * 8);
+                }
+            }
+        }
+        lighting.horizonHeights = grid;
+        lighting.horizonOriginX = minX * (float) LandRecord.CELL_SIZE;
+        lighting.horizonOriginY = minY * (float) LandRecord.CELL_SIZE;
+        lighting.horizonWidthPts = widthPts;
+        lighting.horizonHeightPts = heightPts;
     }
 
     /**
