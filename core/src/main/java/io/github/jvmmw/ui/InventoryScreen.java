@@ -1,6 +1,7 @@
 package io.github.jvmmw.ui;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
@@ -33,7 +34,12 @@ public final class InventoryScreen extends UiScreen {
     private final Table rows;
     private Listener listener;
 
-    public InventoryScreen(Skin skin, Drawable background) {
+    /** Place the window's bottom-left corner (preview mode). */
+    public void placeWindow(float x, float y) {
+        window.setPosition(x, y);
+    }
+
+    public InventoryScreen(Skin skin, Drawable background, Drawable divider) {
         super("inventory", new Group());
         window = new Table(skin);
         window.setBackground(background);
@@ -53,7 +59,10 @@ public final class InventoryScreen extends UiScreen {
             }
         });
 
-        window.add(new Label("Inventory", skin)).align(Align.center).padBottom(6f).row();
+        window.add(new Label("Inventory", skin, "title")).align(Align.center).padBottom(2f).row();
+        if (divider != null) {
+            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+        }
         window.add(list).width(WIDTH - 24f).height(LIST_HEIGHT).padBottom(8f).row();
         window.add(close).align(Align.center);
         window.pack();

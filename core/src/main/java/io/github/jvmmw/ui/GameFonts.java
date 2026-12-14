@@ -32,6 +32,10 @@ public final class GameFonts {
     }
 
     public static BitmapFont loadDefault() {
+        BitmapFont magic = tryMagicCards();
+        if (magic != null) {
+            return magic;
+        }
         for (String candidate : CANDIDATES) {
             BitmapFont font = tryLoad(candidate);
             if (font != null) {
@@ -40,6 +44,22 @@ public final class GameFonts {
         }
         logFallback();
         return new BitmapFont();
+    }
+
+    /** The real Morrowind menu font (Magic Cards) from the player's data. */
+    private static BitmapFont tryMagicCards() {
+        try {
+            byte[] fnt = TestData.readBytes("fonts/magic_cards_regular.fnt");
+            MwFont.Parsed parsed = MwFont.parse(fnt);
+            String texPath = "fonts/" + parsed.texName.toLowerCase(java.util.Locale.ROOT) + ".tex";
+            byte[] tex = TestData.readBytes(texPath);
+            // Native 16px type always: no scaling, like the preview window.
+            BitmapFont font = MwFont.build(fnt, tex);
+            Gdx.app.log("JVM-MW", "ui font from data: Magic Cards");
+            return font;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static BitmapFont tryLoad(String vfsPath) {

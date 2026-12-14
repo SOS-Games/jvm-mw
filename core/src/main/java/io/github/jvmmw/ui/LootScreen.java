@@ -1,6 +1,7 @@
 package io.github.jvmmw.ui;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
@@ -36,11 +37,16 @@ public final class LootScreen extends UiScreen {
     private final Label title;
     private Listener listener;
 
-    public LootScreen(Skin skin, Drawable background) {
+    /** Place the window's bottom-left corner (preview mode). */
+    public void placeWindow(float x, float y) {
+        window.setPosition(x, y);
+    }
+
+    public LootScreen(Skin skin, Drawable background, Drawable divider) {
         super("loot", new Group());
         window = new Table(skin);
         window.setBackground(background);
-        title = new Label("", skin);
+        title = new Label("", skin, "title");
         rows = new Table(skin);
 
         ScrollPane list = new ScrollPane(rows, skin);
@@ -70,7 +76,10 @@ public final class LootScreen extends UiScreen {
         buttons.add(takeAll).padRight(8f);
         buttons.add(close);
 
-        window.add(title).align(Align.center).padBottom(6f).row();
+        window.add(title).align(Align.center).padBottom(2f).row();
+        if (divider != null) {
+            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+        }
         window.add(list).width(WIDTH - 24f).height(LIST_HEIGHT).padBottom(8f).row();
         window.add(buttons).align(Align.center);
         window.pack();

@@ -1,6 +1,7 @@
 package io.github.jvmmw.ui;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
@@ -26,7 +27,12 @@ public final class CharacterScreen extends UiScreen {
     private final Table rows;
     private Listener listener;
 
-    public CharacterScreen(Skin skin, Drawable background) {
+    /** Place the window's bottom-left corner (preview mode). */
+    public void placeWindow(float x, float y) {
+        window.setPosition(x, y);
+    }
+
+    public CharacterScreen(Skin skin, Drawable background, Drawable divider) {
         super("character", new Group());
         window = new Table(skin);
         window.setBackground(background);
@@ -42,7 +48,10 @@ public final class CharacterScreen extends UiScreen {
             }
         });
 
-        window.add(new Label("Character", skin)).align(Align.center).padBottom(6f).row();
+        window.add(new Label("Character", skin, "title")).align(Align.center).padBottom(2f).row();
+        if (divider != null) {
+            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+        }
         window.add(rows).padBottom(8f).row();
         window.add(close).align(Align.center);
         window.pack();

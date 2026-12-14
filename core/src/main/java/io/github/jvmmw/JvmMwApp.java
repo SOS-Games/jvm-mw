@@ -35,6 +35,9 @@ import com.badlogic.gdx.scenes.scene2d.ui.Window;
 import com.badlogic.gdx.scenes.scene2d.ui.Window.WindowStyle;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
+import com.badlogic.gdx.graphics.g2d.NinePatch;
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.scenes.scene2d.utils.NinePatchDrawable;
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.viewport.ScreenViewport;
 
@@ -49,6 +52,7 @@ import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.InventoryScreen;
 import io.github.jvmmw.ui.LootScreen;
+import io.github.jvmmw.ui.MenuTextures;
 import io.github.jvmmw.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
@@ -209,6 +213,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     private long shotStartNanos;
     private long shotDeadlineNanos = -1;
     private boolean shotDone;
+
+    // UI preview mode (launcher arg "ui"): no game load, panes on screen,
+    // screenshot to build/ui-preview.png, then exit. For pixel tests.
+    private boolean uiPreview;
+    private long uiPreviewDeadlineNanos;
+    private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
 
     /** Launcher entry args: {@code cell <x> <y>}, {@code interior <name>}, or
@@ -216,6 +226,20 @@ public final class JvmMwApp extends ApplicationAdapter {
     public void setStartupArgs(String[] args) {
         startupArgs = args == null ? new String[0] : args;
         parseShotArgs();
+        parseUiPreviewArgs();
+    }
+
+    private void parseUiPreviewArgs() {
+        uiPreview = startupArgs.length >= 1 && "ui".equalsIgnoreCase(startupArgs[0]);
+        long waitNanos = 2_000_000_000L;
+        if (uiPreview && startupArgs.length >= 2) {
+            try {
+                waitNanos = (long) (Double.parseDouble(startupArgs[1]) * 1_000_000_000d);
+            } catch (NumberFormatException e) {
+                // Keep the default wait.
+            }
+        }
+        uiPreviewDeadlineNanos = System.nanoTime() + waitNanos;
     }
 
     private void parseShotArgs() {
@@ -266,13 +290,19 @@ public final class JvmMwApp extends ApplicationAdapter {
         camera.far = 8000f;
         renderer = new ForwardRenderer();
         renderer.profiler = profiler;
-        try {
-            audio = AudioBox.createDefault();
-        } catch (RuntimeException e) {
-            audio = null;
+        if (!uiPreview) {
+            try {
+                audio = AudioBox.createDefault();
+            } catch (RuntimeException e) {
+                audio = null;
+            }
         }
         buildUi();
-        requestLoad(startupLoadKey(), false);
+        if (uiPreview) {
+            setupUiPreview();
+        } else {
+            requestLoad(startupLoadKey(), false);
+        }
         InputAdapter look = new InputAdapter() {
             @Override
             public boolean keyDown(int keycode) {
@@ -1226,14 +1256,94 @@ public final class JvmMwApp extends ApplicationAdapter {
         character.onResize(stage.getWidth(), stage.getHeight());
     }
 
-    private void buildUi() {
-        BitmapFont font = GameFonts.loadDefault();
-        Pixmap pm = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
-        pm.setColor(0.15f, 0.16f, 0.2f, 0.92f);
+    /**
+     * Morrowind-style panel: dark blue fill, pale tan border with a darker
+     * inner line. Drawn once on a 96px tile; the nine-patch insets keep the
+     * border crisp at any size.
+     */
+    private static Drawable borderedPanel(float r, float g, float b, float a) {
+        int s = 96;
+        int border = 3;
+        Pixmap pm = new Pixmap(s, s, Pixmap.Format.RGBA8888);
+        pm.setColor(r, g, b, a);
         pm.fill();
+        pm.setColor(0.68f, 0.58f, 0.40f, 1f);
+        pm.fillRectangle(0, 0, s, border);
+        pm.fillRectangle(0, s - border, s, border);
+        pm.fillRectangle(0, 0, border, s);
+        pm.fillRectangle(s - border, 0, border, s);
+        pm.setColor(0.30f, 0.27f, 0.18f, 1f);
+        pm.fillRectangle(border, border, s - 2 * border, 1);
+        pm.fillRectangle(border, s - border - 1, s - 2 * border, 1);
+        pm.fillRectangle(border, border, 1, s - 2 * border);
+        pm.fillRectangle(s - border - 1, border, 1, s - 2 * border);
         Texture tex = new Texture(pm);
         pm.dispose();
-        TextureRegionDrawable panel = new TextureRegionDrawable(tex);
+        return new NinePatchDrawable(new NinePatch(tex, border + 1, border + 1, border + 1, border + 1));
+    }
+
+    /** Preview mode: sample panes at fixed spots, dev windows hidden. */
+    private void setupUiPreview() {
+        if (hudWin != null) {
+            hudWin.setVisible(false);
+        }
+        perfHudOn = false;
+        if (perfHud != null) {
+            perfHud.setVisible(false);
+        }
+        java.util.List<String> lootLabels = java.util.Arrays.asList(
+            "Iron Dagger x2", "Gold x12", "Flora Muckspur", "Lockpick x5", "Steel Longsword",
+            "Cheap Wine", "Bread", "Torch x3", "Soul Gem (Common)", "Moon Sugar",
+            "Iron Arrow x24", "Dwarven Shield", "Scroll of Lightning", "Bonemold Cuirass");
+        loot.show("Container", lootLabels, skin);
+        loot.placeWindow(16f, 180f);
+        loot.root().setVisible(true);
+        stage.getRoot().addActor(loot.root());
+        character.show(CharacterScreen.sheetLines(84, 100, 50, 100, 150, 150, 3, 12), skin);
+        character.placeWindow(600f, 16f);
+        character.root().setVisible(true);
+        stage.getRoot().addActor(character.root());
+        Gdx.app.log("JVM-MW", "ui preview ready");
+    }
+
+    private void renderUiPreview() {
+        Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
+        ForwardRenderer.resetForScene2d();
+        updateLoader();
+        loot.placeWindow(16f, 180f);
+        character.placeWindow(600f, 16f);
+        stage.act(Gdx.graphics.getDeltaTime());
+        stage.draw();
+        if (!uiPreviewDone && System.nanoTime() >= uiPreviewDeadlineNanos) {
+            uiPreviewDone = true;
+            Pixmap pm = Pixmap.createFromFrameBuffer(0, 0, 800, 600);
+            // Framebuffer readback comes out upside down; flip rows so the
+            // file is a normal top-down image for pixel tests and viewers.
+            int w = pm.getWidth();
+            int h = pm.getHeight();
+            byte[] src = new byte[w * h * 4];
+            pm.getPixels().duplicate().get(src);
+            byte[] flipped = new byte[src.length];
+            int rowBytes = w * 4;
+            for (int y = 0; y < h; y++) {
+                System.arraycopy(src, (h - 1 - y) * rowBytes, flipped, y * rowBytes, rowBytes);
+            }
+            Pixmap upright = new Pixmap(w, h, Pixmap.Format.RGBA8888);
+            upright.getPixels().put(flipped);
+            com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local("build/ui-preview.png"), upright);
+            upright.dispose();
+            pm.dispose();
+            Gdx.app.log("JVM-MW", "ui preview screenshot build/ui-preview.png glError=" + Gdx.gl.glGetError());
+            Gdx.app.exit();
+        }
+    }
+
+    private void buildUi() {
+        BitmapFont font = GameFonts.loadDefault();
+        MenuTextures menuTextures = MenuTextures.load();
+        Drawable panel = menuTextures != null ? menuTextures.panel()
+            : borderedPanel(0.09f, 0.11f, 0.19f, 0.95f);
 
         Pixmap dimPm = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
         dimPm.setColor(0.05f, 0.06f, 0.08f, 0.78f);
@@ -1244,15 +1354,21 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         skin = new Skin();
         skin.add("default", font);
-        LabelStyle ls = new LabelStyle(font, Color.WHITE);
+        LabelStyle ls = new LabelStyle(font, new Color(0.90f, 0.86f, 0.74f, 1f));
         skin.add("default", ls);
+        LabelStyle titleStyle = new LabelStyle(font, new Color(0.85f, 0.70f, 0.40f, 1f));
+        titleStyle.background = dim;
+        skin.add("title", titleStyle);
         TextButtonStyle tbs = new TextButtonStyle();
         tbs.font = font;
-        tbs.fontColor = Color.WHITE;
-        tbs.up = panel.tint(new Color(0.25f, 0.4f, 0.55f, 1f));
-        tbs.down = panel.tint(new Color(0.15f, 0.25f, 0.35f, 1f));
+        tbs.fontColor = new Color(0.90f, 0.82f, 0.62f, 1f);
+        tbs.overFontColor = new Color(0.98f, 0.93f, 0.76f, 1f);
+        tbs.downFontColor = new Color(0.90f, 0.82f, 0.62f, 1f);
+        tbs.up = menuTextures != null ? menuTextures.buttonUp() : borderedPanel(0.16f, 0.20f, 0.34f, 1f);
+        tbs.down = menuTextures != null ? menuTextures.buttonDown() : borderedPanel(0.10f, 0.13f, 0.24f, 1f);
+        tbs.over = menuTextures != null ? menuTextures.buttonOver() : borderedPanel(0.23f, 0.28f, 0.44f, 1f);
         skin.add("default", tbs);
-        WindowStyle ws = new WindowStyle(font, Color.WHITE, panel);
+        WindowStyle ws = new WindowStyle(font, new Color(0.85f, 0.70f, 0.40f, 1f), panel);
         skin.add("default", ws);
         Pixmap barPm = new Pixmap(8, 6, Pixmap.Format.RGBA8888);
         barPm.setColor(0.18f, 0.22f, 0.28f, 1f);
@@ -1260,7 +1376,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         Texture barTex = new Texture(barPm);
         barPm.dispose();
         Pixmap knobPm = new Pixmap(10, 16, Pixmap.Format.RGBA8888);
-        knobPm.setColor(0.75f, 0.82f, 0.9f, 1f);
+        knobPm.setColor(0.72f, 0.62f, 0.42f, 1f);
         knobPm.fill();
         Texture knobTex = new Texture(knobPm);
         knobPm.dispose();
@@ -1278,8 +1394,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         pbs.knobBefore = new TextureRegionDrawable(fillTex);
         skin.add("default-horizontal", pbs);
         ScrollPaneStyle sps = new ScrollPaneStyle();
-        sps.vScroll = panel.tint(new Color(0.2f, 0.22f, 0.28f, 0.9f));
-        sps.vScrollKnob = panel.tint(new Color(0.45f, 0.55f, 0.65f, 1f));
+        sps.vScroll = new TextureRegionDrawable(barTex).tint(new Color(0.20f, 0.24f, 0.36f, 0.9f));
+        sps.vScrollKnob = new TextureRegionDrawable(barTex).tint(new Color(0.66f, 0.56f, 0.38f, 1f));
+        if (menuTextures != null) {
+            sps.vScroll = menuTextures.scrollTrack();
+            sps.vScrollKnob = menuTextures.scrollKnob();
+        }
+
         skin.add("default", sps);
 
         stage = new Stage(new ScreenViewport());
@@ -1421,7 +1542,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         hud.onResize(stage.getWidth(), stage.getHeight());
         // The debug overlay is the stack's base layer; modal screens stack above it later.
         uiStack = new UiStack(stage.getRoot(), overlay);
-        loot = new LootScreen(skin, panel);
+        loot = new LootScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         loot.setListener(new LootScreen.Listener() {
             @Override
             public void onTake(int index) {
@@ -1450,7 +1571,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 lootPlaced = null;
             }
         });
-        character = new CharacterScreen(skin, panel);
+        character = new CharacterScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         character.setListener(new CharacterScreen.Listener() {
             @Override
             public void onCloseRequest() {
@@ -1459,7 +1580,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
-        inventory = new InventoryScreen(skin, panel);
+        inventory = new InventoryScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         inventory.setListener(new InventoryScreen.Listener() {
             @Override
             public void onCloseRequest() {
@@ -1496,7 +1617,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         scrollCell.maxHeight(Float.MAX_VALUE).minHeight(0);
         clockCell.maxHeight(Float.MAX_VALUE).minHeight(0);
         hudWin.pack();
-        float available = Math.max(160f, Gdx.graphics.getHeight() - 24f);
+        float available = Math.max(160f, stage.getHeight() - 24f);
         float clockH = hourRow.getPrefHeight();
         float chrome = hudWin.getPadTop() + hudWin.getPadBottom();
         float height = Math.min(hudWin.getPrefHeight(), available);
@@ -1504,9 +1625,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         height = Math.min(available, chrome + clockH + scrollH);
         scrollCell.height(scrollH).minHeight(scrollH).maxHeight(scrollH);
         clockCell.height(clockH).minHeight(clockH).maxHeight(clockH);
-        hudWin.setSize(hudWin.getPrefWidth(), height);
+        float[] fit = io.github.jvmmw.ui.UiScale.fitWindow(hudWin.getPrefWidth(), height,
+            stage.getWidth(), stage.getHeight());
+        hudWin.setSize(fit[0], fit[1]);
         hudWin.validate();
-        hudWin.setPosition(12, Gdx.graphics.getHeight() - height - 12);
+        hudWin.setPosition(fit[2], fit[3]);
     }
 
     /** Center the looked-at actor's name on the screen. Empty when the crosshair misses. */
@@ -1566,6 +1689,10 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void render() {
+        if (uiPreview) {
+            renderUiPreview();
+            return;
+        }
         profiler.beginFrame();
         pumpLoad();
         profiler.begin(FrameProfiler.WALK_STEP);
@@ -1982,14 +2109,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (hud != null) {
             hud.onResize(stage.getWidth(), stage.getHeight());
         }
-        if (loot != null) {
-            loot.onResize(stage.getWidth(), stage.getHeight());
-        }
-        if (inventory != null) {
-            inventory.onResize(stage.getWidth(), stage.getHeight());
-        }
-        if (character != null) {
-            character.onResize(stage.getWidth(), stage.getHeight());
+        if (!uiPreview) {
+            if (loot != null) {
+                loot.onResize(stage.getWidth(), stage.getHeight());
+            }
+            if (inventory != null) {
+                inventory.onResize(stage.getWidth(), stage.getHeight());
+            }
+            if (character != null) {
+                character.onResize(stage.getWidth(), stage.getHeight());
+            }
         }
     }
 
