@@ -1,0 +1,78 @@
+# Dialogue and journal
+
+Talking in topics: what an actor can say, what conditions gate it,
+and what the journal remembers. Breakdown of the **Dialogue /
+journal** row in [big-topics.md](big-topics.md). The window itself
+follows [ui framework](ui-framework.md); quests that feed it belong
+to [scripting and quests](scripting-quests.md).
+
+## Where things stand
+
+- No dialogue record is parsed. The ESM reader takes objects, NPCs,
+  creatures, books, and land; dialogue and journal records pass
+  unread, so no actor has a word to say.
+- `E` on a person logs their AI packages. That log line is the
+  whole conversation today.
+- The `AIDT` row (hello, fight, flee, alarm) is unparsed, so the
+  greeting threshold that should start a conversation does not
+  exist yet.
+
+## Design
+
+- **Topics are data with conditions.** Parse dialogue records into
+  topics, each holding response entries. An entry carries its
+  speaker conditions (level, faction, quest stage, items held) and
+  its result actions (journal add, stage change, disposition shift,
+  package push). Conditions evaluate against plain snapshots, so
+  the selection rules are testable with no actor present.
+- **One conversation at a time.** Activating a person within the
+  existing activate range opens talk if the greeting value allows
+  and nobody is fighting. The screen lists offered topics; picking
+  one shows its best matching response and runs its result
+  actions. Services (barter, training) appear as topics the
+  trading spec already expects.
+- **The journal is a record list.** Each entry is quest, stage,
+  and text, appended when result actions or scripts record one.
+  Entries never edit or delete. The journal screen renders the
+  list newest last, grouped by quest when the data groups them.
+- **Disposition is one number per actor.** Greeting, gifts, and
+  bribes (when those verbs land) move it inside clamped bounds.
+  It gates which responses are offered and feeds the greeting
+  roll. Crime row owns the legal side effects, never this number.
+- **Speech text only.** No voice lines in v1, matching the sound
+  spec, which lists voice as out of scope.
+
+## Slices
+
+1. Parse dialogue and journal records with a headless dump: one
+   actor's offered topics under stated conditions. No window.
+2. Condition evaluation and response selection as pure rules with
+   unit tests over synthetic records and snapshots.
+3. The conversation screen on the UI framework, journal recording
+   from result actions, and greeting from the parsed `AIDT` row.
+
+## Controls and readouts
+
+- `jvmmw.debug.dialogue=0` makes activation on a person log
+  packages again, the current behavior, for A/B testing.
+- Console commands list one actor's topics and disposition, and
+  the player's journal entries, in the `probe` dump style.
+- F3 gains `talk=<actor id>` while a conversation is open.
+
+## Checks before calling it done
+
+- Unit tests: conditions gate exactly as data says, best response
+  wins by the data's ordering, journal appends never rewrite,
+  disposition clamps.
+- In game: greet a guard and a merchant, exhaust a topic, earn a
+  journal entry from a result action, confirm a fighting actor
+  refuses talk.
+- No allocations per frame while talking; topic lists are built
+  on open, not per frame.
+
+## Non-goals
+
+Voice acting, persuasion mini-games beyond the disposition number,
+topic generation from keywords typed by the player, and quest
+authoring. Quests themselves belong to the scripting spec; this
+one owns saying and remembering.

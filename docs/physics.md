@@ -153,7 +153,7 @@ Extra-data chest lid bones still have no hull. Next is **4**.
 
 ### 7. Projectiles / combat contacts
 
-- [ ] Stays with [combat](big-topics.md). Same collision world, new shapes and callbacks. Do not spec from this file.
+- [ ] Stays with [combat ranged](combat-ranged.md). Same collision world, new shapes and callbacks. Do not spec from this file.
 
 ### 8. Swim / water move
 
