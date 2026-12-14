@@ -61,6 +61,27 @@ public final class DebugVars {
      */
     public static float exteriorViewDistance = f("exteriorViewDistance", 7168f);
 
+    /** Sun shadow pass on/off. Off keeps the plain pre-shadow programs. */
+    public static boolean shadows = b("shadows", true);
+
+    /** Shadow camera half-size in TES units, centered on the eye. */
+    public static float shadowBoxHalf = f("shadowBoxHalf", 2500f);
+
+    /** Depth bias for shadow sampling. */
+    public static float shadowBias = f("shadowBias", 0.0008f);
+
+    /** Normal-direction bias in TES units for shadow sampling. */
+    public static float shadowNormalBias = f("shadowNormalBias", 3f);
+
+    /** Region music on/off. */
+    public static boolean music = b("music", true);
+
+    /** Music gain, 0 to 1. */
+    public static float musicVolume = f("musicVolume", 0.8f);
+
+    /** Ambient loop gain, 0 to 1. */
+    public static float ambientVolume = f("ambientVolume", 0.4f);
+
     private static boolean engineRegistered;
     private static Properties localProps;
 
@@ -84,6 +105,13 @@ public final class DebugVars {
         shared.register("gpuTimers", () -> gpuTimers ? "1" : "0", DebugVars::writeGpuTimers);
         shared.register("exteriorViewDistance", () -> Float.toString(exteriorViewDistance),
                 DebugVars::writeExteriorViewDistance);
+        shared.register("shadows", () -> shadows ? "1" : "0", DebugVars::writeShadows);
+        shared.register("shadowBoxHalf", () -> Float.toString(shadowBoxHalf), null);
+        shared.register("shadowBias", () -> Float.toString(shadowBias), null);
+        shared.register("shadowNormalBias", () -> Float.toString(shadowNormalBias), null);
+        shared.register("music", () -> music ? "1" : "0", DebugVars::writeMusic);
+        shared.register("musicVolume", () -> Float.toString(musicVolume), null);
+        shared.register("ambientVolume", () -> Float.toString(ambientVolume), null);
         engineRegistered = true;
     }
 
@@ -96,6 +124,16 @@ public final class DebugVars {
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
+    }
+
+    private static void writeShadows(String raw) {
+        shadows = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeMusic(String raw) {
+        music = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
     private static void writeGpuTimers(String raw) {
@@ -116,14 +154,21 @@ public final class DebugVars {
             .append(" idleDuration=").append(idleDuration)
             .append(" gpuTimers=").append(gpuTimers ? 1 : 0)
             .append(" exteriorViewDistance=").append(exteriorViewDistance)
+            .append(" shadows=").append(shadows ? 1 : 0)
+            .append(" shadowBoxHalf=").append(shadowBoxHalf)
+            .append(" shadowBias=").append(shadowBias)
+            .append(" shadowNormalBias=").append(shadowNormalBias)
+            .append(" music=").append(music ? 1 : 0)
+            .append(" musicVolume=").append(musicVolume)
+            .append(" ambientVolume=").append(ambientVolume)
             .append('\n');
     }
 
     public static String hudLine() {
         return String.format(Locale.US,
-            "debug spd=%.2g crea=%.2g turn=%.2g r=%.0f node=%.0f freq=%.2g idle=%.2g gpu=%d vd=%.0f",
+            "debug spd=%.2g crea=%.2g turn=%.2g r=%.0f node=%.0f freq=%.2g idle=%.2g gpu=%d vd=%.0f sh=%d mus=%d",
             wanderSpeed, creaWanderSpeed, wanderTurn, wanderRadius, nodeWanderRadius, wanderFrequency,
-            idleDuration, gpuTimers ? 1 : 0, exteriorViewDistance);
+            idleDuration, gpuTimers ? 1 : 0, exteriorViewDistance, shadows ? 1 : 0, music ? 1 : 0);
     }
 
     private static boolean b(String name, boolean fallback) {

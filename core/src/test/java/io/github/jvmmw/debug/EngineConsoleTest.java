@@ -31,14 +31,15 @@ class EngineConsoleTest {
     void renderPassesReportsTheFrameOrderHeadless() {
         Json.Obj data = exec("render.passes");
         assertTrue(data.bool("bound"));
-        assertEquals(9, data.lng("count"));
+        assertEquals(10, data.lng("count"));
         Json.Arr passes = data.arr("passes");
-        assertEquals("reflection-sky", ((Json.Obj) passes.get(0)).str("name"));
-        assertEquals("terrain", ((Json.Obj) passes.get(4)).str("name"));
-        assertEquals("water", ((Json.Obj) passes.get(7)).str("name"));
-        assertEquals("alpha", ((Json.Obj) passes.get(8)).str("name"));
+        assertEquals("shadow", ((Json.Obj) passes.get(0)).str("name"));
+        assertEquals("reflection-sky", ((Json.Obj) passes.get(1)).str("name"));
+        assertEquals("terrain", ((Json.Obj) passes.get(5)).str("name"));
+        assertEquals("water", ((Json.Obj) passes.get(8)).str("name"));
+        assertEquals("alpha", ((Json.Obj) passes.get(9)).str("name"));
         // No viewer frame ran in this process, so no pass has selected items.
-        assertEquals(0, ((Json.Obj) passes.get(5)).lng("items"));
+        assertEquals(0, ((Json.Obj) passes.get(6)).lng("items"));
     }
 
     @Test

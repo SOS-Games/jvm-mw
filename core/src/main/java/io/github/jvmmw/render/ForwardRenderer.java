@@ -63,6 +63,13 @@ import java.util.List;
  * pixels before the fragment shader. Solid meshes use a program with no
  * discard. Alpha-tested meshes use a second program. Clip control is put
  * back before the HUD draws.
+ *
+ * One sun shadow map (see docs/shadows.md) runs before the sky on exterior
+ * frames: terrain and opaque meshes inside a texel-snapped ortho box around
+ * the eye render depth with the world vertex shader, then the SHADOWS world
+ * variants sample it with 3x3 PCF. The shadow target keeps standard depth
+ * (less-than, clear 1) under its own clip mode. Off or interior frames use
+ * the plain programs, byte-identical to the pre-shadow text.
  */
 public final class ForwardRenderer {
     /** Morrowind/OpenMW cap: eight dynamic lights per drawable. */
@@ -73,6 +80,15 @@ public final class ForwardRenderer {
     private static final float LANDMARK_EXTENT = 128f;
     /** Extra world units on a chunk box so a mesh on the edge is not popped. */
     private static final float CHUNK_PAD = 32f;
+    /** Shadow map edge, square (docs/shadows.md). */
+    static final int SHADOW_SIZE = 2048;
+    /** Texture unit carrying the shadow depth texture. Land layers end at 13. */
+    private static final int SHADOW_UNIT = 14;
+    /** Light-space distance from the snapped center to the shadow eye. */
+    private static final float SHADOW_EYE_DIST = 9000f;
+    /** Shadow ortho depth range from that eye. */
+    private static final float SHADOW_NEAR = 100f;
+    private static final float SHADOW_FAR = 21000f;
     private static final int GL_CLIP_DISTANCE0 = 0x3000;
     private static final int GL_TEXTURE_COMPARE_MODE = 0x884C;
     /** glClearBuffer target. Not on the libGDX GL30 interface. */
@@ -91,7 +107,65 @@ public final class ForwardRenderer {
     private final WorldProg solid;
     private final WorldProg cutout;
     private final WorldProg land;
+    /** SHADOWS variants of the three above, compiled on first use. Null until then. */
+    private WorldProg solidSh;
+    private WorldProg cutoutSh;
+    private WorldProg landSh;
+    /** Program set for this frame: the shadow variants while shadows run, else the plain ones. */
+    private WorldProg progSolid;
+    private WorldProg progCutout;
+    private WorldProg progLand;
     private WorldProg world;
+    /**
+     * Shadow switches. {@link #shadowsWanted} starts from the
+     * {@code jvmmw.debug.shadows} system property (on unless 0/false/off/no)
+     * and is read again every frame, so wiring DebugVars later is setting
+     * this field. The box and biases are plain fields for the same reason.
+     */
+    public boolean shadowsWanted = shadowWantedDefault();
+    /** Ortho box half-size in world units. Default 2500. */
+    public float shadowBoxHalf = floatProp("jvmmw.debug.shadowBoxHalf", 2500f);
+    /** Depth bias in normalized shadow depth. Default tuned for the 21000 range. */
+    public float shadowBias = floatProp("jvmmw.debug.shadowBias", 0.0008f);
+    /** Normal offset in world units, about one shadow texel at the default box. */
+    public float shadowNormalBias = floatProp("jvmmw.debug.shadowNormalBias", 3f);
+    /** True on the last frame when the shadow pass ran. F3 reads this. */
+    public boolean shadowsActive;
+    /** CPU milliseconds spent in the shadow pass on the last frame. F3 reads this as ms.shadow. */
+    public float shadowMs;
+    /** Caster draws in the last shadow pass. */
+    public int shadowDraws;
+    /** Caster triangles in the last shadow pass. */
+    public int shadowTris;
+    private boolean frameShadows;
+    private boolean shadowProgsReady;
+    private boolean shadowBroken;
+    private RenderTarget shadowTarget;
+    private int depthSolidProg;
+    private int depthCutoutProg;
+    private int dSolidMvp;
+    private int dSolidModel;
+    private int dSolidView;
+    private int dCutMvp;
+    private int dCutModel;
+    private int dCutView;
+    private int dCutBase;
+    private int dCutUvScale;
+    private int dCutMatAlpha;
+    private int dCutAlphaFunc;
+    private int dCutAlphaRef;
+    private int dCutColorMode;
+    private final Matrix4 shadowView = new Matrix4();
+    private final Matrix4 shadowProj = new Matrix4();
+    private final Matrix4 shadowCombined = new Matrix4();
+    private final Matrix4 shadowMatrix = new Matrix4();
+    private final Vector3 sunTo = new Vector3();
+    private final Vector3 lightRight = new Vector3();
+    private final Vector3 lightUp = new Vector3();
+    private final Vector3 shadowCenter = new Vector3();
+    private final Vector3 shadowEye = new Vector3();
+    private final Vector3 shadowCorner = new Vector3();
+    private final FloatBuffer shadowClearOne = BufferUtils.newFloatBuffer(1);
     private int uMvp;
     private int uModel;
     private int uView;
@@ -130,6 +204,10 @@ public final class ForwardRenderer {
     private int uUvScale;
     private int uAdjustCoverage;
     private int uClipPlane;
+    private int uShadowMap;
+    private int uShadowMatrix;
+    private int uShadowBias;
+    private int uShadowEnabled;
     /** Harbor shader: waves, the 512 mirror, and a copy of the main frame. */
     private final int waterProgram;
     private final int uWaterMvp;
@@ -296,10 +374,14 @@ public final class ForwardRenderer {
         final int uUvScale;
         final int uAdjustCoverage;
         final int uClipPlane;
+        final int uShadowMap;
+        final int uShadowMatrix;
+        final int uShadowBias;
+        final int uShadowEnabled;
 
-        WorldProg(boolean alphaTest, boolean landBlend) {
+        WorldProg(boolean alphaTest, boolean landBlend, boolean shadows) {
             this.landBlend = landBlend;
-            program = compile(VERT, worldFrag(alphaTest, landBlend));
+            program = compile(VERT, worldFrag(alphaTest, landBlend, shadows));
             uMvp = Gdx.gl.glGetUniformLocation(program, "u_mvp");
             uModel = Gdx.gl.glGetUniformLocation(program, "u_model");
             uView = Gdx.gl.glGetUniformLocation(program, "u_view");
@@ -346,14 +428,24 @@ public final class ForwardRenderer {
             uUvScale = Gdx.gl.glGetUniformLocation(program, "u_uvScale");
             uAdjustCoverage = Gdx.gl.glGetUniformLocation(program, "u_adjustCoverage");
             uClipPlane = Gdx.gl.glGetUniformLocation(program, "u_clipPlane");
+            uShadowMap = Gdx.gl.glGetUniformLocation(program, "u_shadowMap");
+            uShadowMatrix = Gdx.gl.glGetUniformLocation(program, "u_shadowMatrix");
+            uShadowBias = Gdx.gl.glGetUniformLocation(program, "u_shadowBias");
+            uShadowEnabled = Gdx.gl.glGetUniformLocation(program, "u_shadowEnabled");
         }
     }
 
     public ForwardRenderer() {
         RenderProbe.bind(pipeline);
-        solid = new WorldProg(false, false);
-        cutout = new WorldProg(true, false);
-        land = new WorldProg(false, true);
+        solid = new WorldProg(false, false, false);
+        cutout = new WorldProg(true, false, false);
+        land = new WorldProg(false, true, false);
+        progSolid = solid;
+        progCutout = cutout;
+        progLand = land;
+        shadowClearOne.clear();
+        shadowClearOne.put(1f);
+        shadowClearOne.flip();
         waterProgram = compile(WATER_VERT, WATER_FRAG);
         uWaterMvp = Gdx.gl.glGetUniformLocation(waterProgram, "u_mvp");
         uWaterModel = Gdx.gl.glGetUniformLocation(waterProgram, "u_model");
@@ -467,6 +559,14 @@ public final class ForwardRenderer {
         if (clouds != null) {
             clouds.setFromHour(cycle.hour);
         }
+        // Shadow program set for this frame. Interiors, night, and a black sun skip the pass
+        // and keep the plain programs. ensureShadowPrograms runs last so it stays lazy.
+        frameShadows = shadowsWanted && lighting != null && lighting.exterior
+            && cycle.sunAlpha > 0.01f && sunIsUp(lighting) && ensureShadowPrograms();
+        progSolid = frameShadows ? solidSh : solid;
+        progCutout = frameShadows ? cutoutSh : cutout;
+        progLand = frameShadows ? landSh : land;
+        shadowsActive = frameShadows;
         gpuTimer.beginFrame(profiler);
         try {
             clipTo(GL_ZERO_TO_ONE);
@@ -490,6 +590,13 @@ public final class ForwardRenderer {
             // Until the first answer, a plane inside the camera still gets a mirror.
             boolean seeSurface = plane && (waterShown || !occlusion.supported() || !occlusionKnown);
             boolean seeReflect = seeSurface && !underwater;
+            if (frameShadows) {
+                long shadowStart = System.nanoTime();
+                renderShadowPass(cam, root, lighting);
+                shadowMs = (System.nanoTime() - shadowStart) / 1_000_000f;
+            } else {
+                shadowMs = 0f;
+            }
             if (seeReflect && ensureReflectSize()) {
                 waterRtt = true;
                 if (profiler != null) {
@@ -522,7 +629,7 @@ public final class ForwardRenderer {
                     endTimed(FrameProfiler.SKY);
                 }
             }
-            prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f);
+            prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
             // One walk for land, solid meshes, and leaves. Pass 1 draws first.
             beginTimed(FrameProfiler.TERRAIN);
             try {
@@ -566,7 +673,7 @@ public final class ForwardRenderer {
                     endTimed(FrameProfiler.WATER);
                 }
             }
-            prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f);
+            prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
             // Pass 2 last: alpha blend (leaves, glass). Depth is already filled.
             beginTimed(FrameProfiler.ALPHA);
             try {
@@ -588,6 +695,378 @@ public final class ForwardRenderer {
         }
     }
 
+    private static boolean shadowWantedDefault() {
+        String v = System.getProperty("jvmmw.debug.shadows");
+        if (v == null) {
+            return true;
+        }
+        v = v.trim();
+        return !(v.equals("0") || v.equalsIgnoreCase("false") || v.equalsIgnoreCase("off")
+            || v.equalsIgnoreCase("no"));
+    }
+
+    private static float floatProp(String key, float fallback) {
+        String v = System.getProperty(key);
+        if (v == null) {
+            return fallback;
+        }
+        try {
+            float f = Float.parseFloat(v.trim());
+            return Float.isFinite(f) ? f : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    /** Sun contributes light: a real direction and a non-black diffuse. */
+    private static boolean sunIsUp(CellLighting lighting) {
+        float dx = lighting.sunDir[0];
+        float dy = lighting.sunDir[1];
+        float dz = lighting.sunDir[2];
+        if (dx * dx + dy * dy + dz * dz < 1e-4f) {
+            return false;
+        }
+        return lighting.sunDiffuse[0] + lighting.sunDiffuse[1] + lighting.sunDiffuse[2] > 0.06f;
+    }
+
+    private float shadowHalf() {
+        float half = shadowBoxHalf;
+        return half > 1f ? half : 2500f;
+    }
+
+    /**
+     * Compile the SHADOWS variants and depth programs and make the shadow
+     * target, once. Lazy so a shadows-off start pays nothing. A failure
+     * latches off for the session; the plain programs keep drawing.
+     */
+    private boolean ensureShadowPrograms() {
+        if (shadowProgsReady) {
+            return true;
+        }
+        if (shadowBroken) {
+            return false;
+        }
+        int solidProg = 0;
+        int cutoutProg = 0;
+        int landProg = 0;
+        int depthSolid = 0;
+        int depthCut = 0;
+        try {
+            int w = Gdx.graphics.getWidth();
+            int h = Gdx.graphics.getHeight();
+            if (w >= 1 && h >= 1) {
+                // Sizes the scene target so floatDepth is known before the shadow depth texture.
+                ensureScene(w, h);
+            }
+            WorldProg sSh = new WorldProg(false, false, true);
+            solidProg = sSh.program;
+            WorldProg cSh = new WorldProg(true, false, true);
+            cutoutProg = cSh.program;
+            WorldProg lSh = new WorldProg(false, true, true);
+            landProg = lSh.program;
+            depthSolid = compile(VERT, DEPTH_FRAG);
+            depthCut = compile(VERT, DEPTH_FRAG_CUTOUT);
+            RenderTarget target = RenderTargetFactory.create(fboBackend,
+                    RenderTargetDesc.rgba("shadow", SHADOW_SIZE, SHADOW_SIZE).depthTexture(true));
+            solidSh = sSh;
+            cutoutSh = cSh;
+            landSh = lSh;
+            depthSolidProg = depthSolid;
+            depthCutoutProg = depthCut;
+            dSolidMvp = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_mvp");
+            dSolidModel = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_model");
+            dSolidView = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_view");
+            dCutMvp = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_mvp");
+            dCutModel = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_model");
+            dCutView = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_view");
+            dCutBase = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_base");
+            dCutUvScale = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_uvScale");
+            dCutMatAlpha = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_matAlpha");
+            dCutAlphaFunc = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_alphaFunc");
+            dCutAlphaRef = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_alphaRef");
+            dCutColorMode = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_colorMode");
+            shadowTarget = target;
+            shadowProgsReady = true;
+            return true;
+        } catch (RuntimeException e) {
+            shadowBroken = true;
+            Gdx.app.log("ForwardRenderer", "shadows unavailable", e);
+            if (solidProg != 0) {
+                Gdx.gl.glDeleteProgram(solidProg);
+            }
+            if (cutoutProg != 0) {
+                Gdx.gl.glDeleteProgram(cutoutProg);
+            }
+            if (landProg != 0) {
+                Gdx.gl.glDeleteProgram(landProg);
+            }
+            if (depthSolid != 0) {
+                Gdx.gl.glDeleteProgram(depthSolid);
+            }
+            if (depthCut != 0) {
+                Gdx.gl.glDeleteProgram(depthCut);
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Depth-only pass into the shadow target. Standard depth state under
+     * NEGATIVE_ONE_TO_ONE clip: less-than test, clear to 1. The reversed-Z
+     * main state is restored before returning.
+     */
+    private void renderShadowPass(PerspectiveCamera cam, SceneNode root, CellLighting lighting) {
+        computeShadowCamera(cam, lighting);
+        shadowDraws = 0;
+        shadowTris = 0;
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(shadowTarget.handle()));
+        Gdx.gl.glViewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+        clipTo(GL_NEGATIVE_ONE_TO_ONE);
+        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        Gdx.gl.glDepthFunc(GL20.GL_LESS);
+        Gdx.gl.glDepthMask(true);
+        Gdx.gl.glDisable(GL20.GL_BLEND);
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+        Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
+        Gdx.gl.glColorMask(false, false, false, false);
+        shadowClearOne.clear();
+        shadowClearOne.put(1f);
+        shadowClearOne.flip();
+        Gdx.gl30.glClearBufferfv(GL_DEPTH, 0, shadowClearOne);
+        castShadowNode(root);
+        Gdx.gl.glColorMask(true, true, true, true);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
+        clipTo(GL_ZERO_TO_ONE);
+        dirtyTextureUnits();
+    }
+
+    /**
+     * Ortho camera along the sun, centered on the eye point and snapped to
+     * shadow texels in light space so walking does not swim the map.
+     * Builds view rows from a right/up/backward basis, then a symmetric
+     * ortho, then folds the 0..1 bias into {@link #shadowMatrix}.
+     */
+    private void computeShadowCamera(PerspectiveCamera cam, CellLighting lighting) {
+        float sx = lighting.sunDir[0];
+        float sy = lighting.sunDir[1];
+        float sz = lighting.sunDir[2];
+        float len = (float) Math.sqrt(sx * sx + sy * sy + sz * sz);
+        if (len < 1e-6f) {
+            sx = 0f;
+            sy = 1f;
+            sz = 0f;
+            len = 1f;
+        }
+        sx /= len;
+        sy /= len;
+        sz /= len;
+        sunTo.set(sx, sy, sz);
+        float rx;
+        float ry;
+        float rz;
+        if (Math.abs(sy) > 0.99f) {
+            rx = 0f;
+            ry = -sz;
+            rz = sy;
+        } else {
+            rx = sz;
+            ry = 0f;
+            rz = -sx;
+        }
+        float rlen = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
+        if (rlen < 1e-6f) {
+            rx = 1f;
+            ry = 0f;
+            rz = 0f;
+            rlen = 1f;
+        }
+        rx /= rlen;
+        ry /= rlen;
+        rz /= rlen;
+        float ux = sy * rz - sz * ry;
+        float uy = sz * rx - sx * rz;
+        float uz = sx * ry - sy * rx;
+        lightRight.set(rx, ry, rz);
+        lightUp.set(ux, uy, uz);
+        float half = shadowHalf();
+        shadowCenter.set(cam.position.x, cam.position.y, cam.position.z);
+        float texel = 2f * half / SHADOW_SIZE;
+        float dotR = shadowCenter.x * rx + shadowCenter.y * ry + shadowCenter.z * rz;
+        float dotU = shadowCenter.x * ux + shadowCenter.y * uy + shadowCenter.z * uz;
+        float snapR = Math.round(dotR / texel) * texel - dotR;
+        float snapU = Math.round(dotU / texel) * texel - dotU;
+        shadowCenter.x += rx * snapR + ux * snapU;
+        shadowCenter.y += ry * snapR + uy * snapU;
+        shadowCenter.z += rz * snapR + uz * snapU;
+        shadowEye.set(shadowCenter.x + sx * SHADOW_EYE_DIST,
+            shadowCenter.y + sy * SHADOW_EYE_DIST,
+            shadowCenter.z + sz * SHADOW_EYE_DIST);
+        shadowView.idt();
+        float[] v = shadowView.val;
+        v[0] = rx;
+        v[1] = ux;
+        v[2] = sx;
+        v[4] = ry;
+        v[5] = uy;
+        v[6] = sy;
+        v[8] = rz;
+        v[9] = uz;
+        v[10] = sz;
+        v[12] = -(rx * shadowEye.x + ry * shadowEye.y + rz * shadowEye.z);
+        v[13] = -(ux * shadowEye.x + uy * shadowEye.y + uz * shadowEye.z);
+        v[14] = -(sx * shadowEye.x + sy * shadowEye.y + sz * shadowEye.z);
+        v[15] = 1f;
+        shadowProj.idt();
+        float[] p = shadowProj.val;
+        p[0] = 1f / half;
+        p[5] = 1f / half;
+        p[10] = -2f / (SHADOW_FAR - SHADOW_NEAR);
+        p[14] = -(SHADOW_FAR + SHADOW_NEAR) / (SHADOW_FAR - SHADOW_NEAR);
+        p[15] = 1f;
+        shadowCombined.set(shadowProj).mul(shadowView);
+        // Bias to 0..1: scale xyz rows by a half, then push the w row in.
+        shadowMatrix.set(shadowCombined);
+        float[] m = shadowMatrix.val;
+        m[0] *= 0.5f;
+        m[1] *= 0.5f;
+        m[2] *= 0.5f;
+        m[4] *= 0.5f;
+        m[5] *= 0.5f;
+        m[6] *= 0.5f;
+        m[8] *= 0.5f;
+        m[9] *= 0.5f;
+        m[10] *= 0.5f;
+        m[12] = m[12] * 0.5f + 0.5f;
+        m[13] = m[13] * 0.5f + 0.5f;
+        m[14] = m[14] * 0.5f + 0.5f;
+    }
+
+    /** True when the world box overlaps the shadow ortho box in light view space. */
+    private boolean inShadowViewBox(BoundingBox box) {
+        float half = shadowHalf();
+        float minX = Float.POSITIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY;
+        float minZ = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+        float maxZ = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < 8; i++) {
+            shadowCorner.set(
+                (i & 1) == 0 ? box.min.x : box.max.x,
+                (i & 2) == 0 ? box.min.y : box.max.y,
+                (i & 4) == 0 ? box.min.z : box.max.z);
+            shadowCorner.mul(shadowView);
+            if (shadowCorner.x < minX) {
+                minX = shadowCorner.x;
+            }
+            if (shadowCorner.y < minY) {
+                minY = shadowCorner.y;
+            }
+            if (shadowCorner.z < minZ) {
+                minZ = shadowCorner.z;
+            }
+            if (shadowCorner.x > maxX) {
+                maxX = shadowCorner.x;
+            }
+            if (shadowCorner.y > maxY) {
+                maxY = shadowCorner.y;
+            }
+            if (shadowCorner.z > maxZ) {
+                maxZ = shadowCorner.z;
+            }
+        }
+        return maxX >= -half && minX <= half && maxY >= -half && minY <= half
+            && maxZ >= -SHADOW_FAR && minZ <= -SHADOW_NEAR;
+    }
+
+    /**
+     * Caster walk: terrain (near and far chunks) and opaque meshes whose
+     * world box meets the shadow box, plus alpha-tested cutouts drawn with
+     * the cutout depth program. Water, sky, blended, and debug draws skip.
+     */
+    private void castShadowNode(SceneNode node) {
+        if (node.debugDraw) {
+            return;
+        }
+        if ("pathgrid-debug".equals(node.name) && !PathgridDebug.visible) {
+            return;
+        }
+        if ("navmesh-debug".equals(node.name) && !NavmeshDebug.visible) {
+            return;
+        }
+        if ("bullet-debug".equals(node.name) && !BulletColliderDebug.visible) {
+            return;
+        }
+        if (node.chunk && node.boundReady) {
+            aabbMin.set(node.bMinX - CHUNK_PAD, node.bMinY - CHUNK_PAD, node.bMinZ - CHUNK_PAD);
+            aabbMax.set(node.bMaxX + CHUNK_PAD, node.bMaxY + CHUNK_PAD, node.bMaxZ + CHUNK_PAD);
+            cullBox.set(aabbMin, aabbMax);
+            if (!inShadowViewBox(cullBox)) {
+                return;
+            }
+        }
+        if (!node.skipMeshes) {
+            for (int i = 0; i < node.meshes.size(); i++) {
+                MeshGpu mesh = node.meshes.get(i).mesh;
+                if (mesh.waterShader || mesh.skyShader) {
+                    continue;
+                }
+                if (mesh.alphaBlend && !mesh.terrainPass) {
+                    continue;
+                }
+                if (mesh.localMin[0] <= mesh.localMax[0]) {
+                    cullBox.inf();
+                    mesh.expandWorldAabb(node.world, cullBox);
+                    if (!inShadowViewBox(cullBox)) {
+                        continue;
+                    }
+                }
+                drawDepthMesh(node, mesh);
+            }
+        }
+        for (int i = 0; i < node.children.size(); i++) {
+            castShadowNode(node.children.get(i));
+        }
+    }
+
+    private void drawDepthMesh(SceneNode node, MeshGpu mesh) {
+        boolean cut = mesh.alphaTest && !mesh.alphaBlend && !mesh.terrainPass;
+        int prog = cut ? depthCutoutProg : depthSolidProg;
+        if (glCache.bindProgram(prog)) {
+            Gdx.gl.glUseProgram(prog);
+        }
+        mvp.set(shadowCombined).mul(node.world);
+        if (cut) {
+            upload(dCutMvp, mvp);
+            upload(dCutModel, node.world);
+            upload(dCutView, shadowView);
+            Gdx.gl.glUniform1i(dCutBase, 0);
+            Gdx.gl.glUniform1f(dCutUvScale, mesh.uvScale);
+            Gdx.gl.glUniform1f(dCutMatAlpha, mesh.matAlpha);
+            Gdx.gl.glUniform1i(dCutAlphaFunc, mesh.alphaFunc);
+            Gdx.gl.glUniform1f(dCutAlphaRef, mesh.alphaRef);
+            Gdx.gl.glUniform1i(dCutColorMode, mesh.colorMode);
+            bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
+        } else {
+            upload(dSolidMvp, mvp);
+            upload(dSolidModel, node.world);
+            upload(dSolidView, shadowView);
+        }
+        if (mesh.cull) {
+            Gdx.gl.glEnable(GL20.GL_CULL_FACE);
+            Gdx.gl.glCullFace(GL20.GL_BACK);
+        } else {
+            Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        }
+        Gdx.gl.glFrontFace(GL20.GL_CCW);
+        Gdx.gl30.glBindVertexArray(mesh.vao);
+        Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+        shadowDraws++;
+        shadowTris += mesh.indexCount / 3;
+    }
+
     private void beginTimed(int section) {
         if (profiler != null) {
             profiler.begin(section);
@@ -602,16 +1081,16 @@ public final class ForwardRenderer {
         }
     }
 
-    /** View, fog, and samplers on both world programs. Mesh uniforms follow per draw. */
+    /** View, fog, and samplers on the world programs. Mesh uniforms follow per draw. */
     private void prepareWorldPrograms(PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
-        boolean underwater, float cx, float cy, float cz, float cw) {
-        prepareOne(solid, cam, lighting, fogOff, underwater, cx, cy, cz, cw);
-        prepareOne(cutout, cam, lighting, fogOff, underwater, cx, cy, cz, cw);
-        prepareOne(land, cam, lighting, fogOff, underwater, cx, cy, cz, cw);
+        boolean underwater, float cx, float cy, float cz, float cw, boolean shadows) {
+        prepareOne(progSolid, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
+        prepareOne(progCutout, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
+        prepareOne(progLand, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
     }
 
     private void prepareOne(WorldProg prog, PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
-        boolean underwater, float cx, float cy, float cz, float cw) {
+        boolean underwater, float cx, float cy, float cz, float cw, boolean shadows) {
         bindLocations(prog);
         if (glCache.bindProgram(prog.program)) {
             Gdx.gl.glUseProgram(prog.program);
@@ -633,6 +1112,16 @@ public final class ForwardRenderer {
             }
             Gdx.gl.glUniform1i(prog.uLandWeights0, 4);
             Gdx.gl.glUniform1i(prog.uLandWeights1, 13);
+        }
+        if (prog.uShadowMap >= 0) {
+            Gdx.gl.glUniform1i(uShadowMap, SHADOW_UNIT);
+            upload(uShadowMatrix, shadowMatrix);
+            Gdx.gl.glUniform3f(uShadowBias, shadowBias, shadowNormalBias, 1f / SHADOW_SIZE);
+            Gdx.gl.glUniform1f(uShadowEnabled, shadows ? 1f : 0f);
+            if (shadowTarget != null) {
+                bindUnit(GL20.GL_TEXTURE0 + SHADOW_UNIT, fboBackend.depth(shadowTarget.handle()),
+                    GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            }
         }
     }
 
@@ -689,6 +1178,10 @@ public final class ForwardRenderer {
         uUvScale = prog.uUvScale;
         uAdjustCoverage = prog.uAdjustCoverage;
         uClipPlane = prog.uClipPlane;
+        uShadowMap = prog.uShadowMap;
+        uShadowMatrix = prog.uShadowMatrix;
+        uShadowBias = prog.uShadowBias;
+        uShadowEnabled = prog.uShadowEnabled;
     }
 
     /** Sun + ambient on the world program. Point lights are bound per mesh. */
@@ -780,7 +1273,8 @@ public final class ForwardRenderer {
         drawSky(cam, true, below ? lighting : null);
         Gdx.gl.glEnable(GL_CLIP_DISTANCE0);
         // Keep fragments with world.y >= water height (the side that should appear in the mirror).
-        prepareWorldPrograms(cam, lighting, false, below, 0f, 1f, 0f, -WaterMesh.HEIGHT);
+        // The mirror draws with shadows off: sampling there doubles the PCF cost for a blurry map.
+        prepareWorldPrograms(cam, lighting, false, below, 0f, 1f, 0f, -WaterMesh.HEIGHT, false);
         collectVisible(cam, root, true);
         drawCollected(cam, 1, lighting, true);
         drawCollected(cam, 0, lighting, true);
@@ -974,7 +1468,7 @@ public final class ForwardRenderer {
     private void submitMesh(PerspectiveCamera cam, SceneNode node, MeshInstance inst, int pass,
         CellLighting lighting, boolean reflection) {
         MeshGpu mesh = inst.mesh;
-        useWorld(mesh.landBlend ? land : mesh.alphaTest ? cutout : solid);
+        useWorld(mesh.landBlend ? progLand : mesh.alphaTest ? progCutout : progSolid);
         if (lighting != null) {
             bindClosestLights(node, mesh, lighting.lights);
         }
@@ -1716,6 +2210,25 @@ public final class ForwardRenderer {
         Gdx.gl.glDeleteProgram(solid.program);
         Gdx.gl.glDeleteProgram(cutout.program);
         Gdx.gl.glDeleteProgram(land.program);
+        if (solidSh != null) {
+            Gdx.gl.glDeleteProgram(solidSh.program);
+        }
+        if (cutoutSh != null) {
+            Gdx.gl.glDeleteProgram(cutoutSh.program);
+        }
+        if (landSh != null) {
+            Gdx.gl.glDeleteProgram(landSh.program);
+        }
+        if (depthSolidProg != 0) {
+            Gdx.gl.glDeleteProgram(depthSolidProg);
+        }
+        if (depthCutoutProg != 0) {
+            Gdx.gl.glDeleteProgram(depthCutoutProg);
+        }
+        if (shadowTarget != null) {
+            shadowTarget.dispose();
+            shadowTarget = null;
+        }
         Gdx.gl.glDeleteProgram(waterProgram);
         Gdx.gl.glDeleteProgram(skyProgram);
         Gdx.gl.glDeleteProgram(occProgram);
@@ -2074,12 +2587,40 @@ public final class ForwardRenderer {
         return fbo;
     }
 
-    private static String worldFrag(boolean alphaTest, boolean landBlend) {
-        // Byte-identical to the hand-built prefix: injectDefines inserts
-        // "#define ALPHA_TEST 1" after #version and touches nothing else.
-        String[] defines = alphaTest ? new String[] {"ALPHA_TEST"}
-            : landBlend ? new String[] {"LAND_BLEND"} : new String[0];
-        return ShaderVariants.injectDefines("#version 330\n" + FRAG, defines);
+    /**
+     * World fragment source for one variant. The shadows-off text is
+     * byte-identical to the pre-shadow program: injectDefines inserts the
+     * define lines after #version and touches nothing else. The SHADOWS
+     * variant splices its declarations in before main and rewrites the one
+     * lighting line to scale the sun term by {@code shadowFactor(...)}.
+     */
+    static String worldFrag(boolean alphaTest, boolean landBlend, boolean shadows) {
+        String[] defines;
+        if (alphaTest) {
+            defines = shadows ? new String[] {"ALPHA_TEST", "SHADOWS"} : new String[] {"ALPHA_TEST"};
+        } else if (landBlend) {
+            defines = shadows ? new String[] {"LAND_BLEND", "SHADOWS"} : new String[] {"LAND_BLEND"};
+        } else {
+            defines = shadows ? new String[] {"SHADOWS"} : new String[0];
+        }
+        String src = "#version 330\n" + FRAG;
+        if (!shadows) {
+            return ShaderVariants.injectDefines(src, defines);
+        }
+        int mainIdx = src.indexOf("void main() {");
+        if (mainIdx < 0) {
+            throw new IllegalStateException("world frag: no main");
+        }
+        src = src.substring(0, mainIdx) + SHADOW_GLSL + src.substring(mainIdx);
+        String litOld = "vec3 lighting = amb * u_ambientLight + diff * ndl * u_sunDiffuse + emi;";
+        String litNew = "vec3 lighting = amb * u_ambientLight + diff * ndl * u_sunDiffuse"
+            + " * shadowFactor(n, v_worldPos) + emi;";
+        int litIdx = src.indexOf(litOld);
+        if (litIdx < 0) {
+            throw new IllegalStateException("world frag: no lighting line");
+        }
+        src = src.substring(0, litIdx) + litNew + src.substring(litIdx + litOld.length());
+        return ShaderVariants.injectDefines(src, defines);
     }
 
     private static int compile(String vert, String frag) {
@@ -2292,6 +2833,72 @@ public final class ForwardRenderer {
                 tex.rgb = mix(tex.rgb, u_fogColor, fogValue);
             }
             frag = tex;
+        }
+        """;
+
+    /**
+     * Receiver declarations spliced into the SHADOWS variant only. The
+     * shadow matrix carries the 0..1 bias, the target is a plain depth
+     * texture (compare none), and the bias vector is
+     * (depth bias, normal offset world units, texel uv size).
+     */
+    private static final String SHADOW_GLSL = """
+        uniform sampler2D u_shadowMap;
+        uniform mat4 u_shadowMatrix;
+        uniform vec3 u_shadowBias;
+        uniform float u_shadowEnabled;
+        float shadowFactor(vec3 n, vec3 worldPos) {
+            if (u_shadowEnabled < 0.5) return 1.0;
+            vec3 sp = worldPos + n * u_shadowBias.y;
+            vec4 sc = u_shadowMatrix * vec4(sp, 1.0);
+            vec2 uv = sc.xy;
+            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) return 1.0;
+            float lit = 0.0;
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    float stored = texture(u_shadowMap, uv + vec2(float(dx), float(dy)) * u_shadowBias.z).x;
+                    lit += (sc.z - u_shadowBias.x <= stored) ? 1.0 : 0.0;
+                }
+            }
+            return lit / 9.0;
+        }
+        """;
+
+    /** Depth-only fragment for solid casters. The world vertex shader does the work. */
+    private static final String DEPTH_FRAG = """
+        #version 330
+        void main() {
+        }
+        """;
+
+    /** Depth fragment for alpha-tested casters: cutout shapes, not boxes. */
+    private static final String DEPTH_FRAG_CUTOUT = """
+        #version 330
+        in vec2 v_uv;
+        in vec4 v_color;
+        uniform sampler2D u_base;
+        uniform float u_uvScale;
+        uniform float u_matAlpha;
+        uniform int u_alphaFunc;
+        uniform float u_alphaRef;
+        uniform int u_colorMode;
+        bool depthAlphaPass(float a, float r, int f) {
+            if (f == 0) return true;
+            if (f == 1) return a < r;
+            if (f == 2) return abs(a - r) < 1e-5;
+            if (f == 3) return a <= r;
+            if (f == 4) return a > r;
+            if (f == 5) return abs(a - r) >= 1e-5;
+            if (f == 6) return a >= r;
+            if (f == 7) return false;
+            return a <= r;
+        }
+        void main() {
+            float a = texture(u_base, v_uv * u_uvScale).a * u_matAlpha;
+            if (u_colorMode == 2) {
+                a *= v_color.a;
+            }
+            if (!depthAlphaPass(a, u_alphaRef, u_alphaFunc)) discard;
         }
         """;
 

@@ -40,6 +40,7 @@ import com.badlogic.gdx.utils.viewport.ScreenViewport;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 
+import io.github.jvmmw.audio.AudioBox;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.PerfTrace;
@@ -94,6 +95,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private CellSceneBuilder cellBuilder;
     private EsmFile.LoadedCell loadedCell;
     private ForwardRenderer renderer;
+    private AudioBox audio;
     private Stage stage;
     private Skin skin;
     private Window hudWin;
@@ -244,6 +246,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         camera.far = 8000f;
         renderer = new ForwardRenderer();
         renderer.profiler = profiler;
+        try {
+            audio = AudioBox.createDefault();
+        } catch (RuntimeException e) {
+            audio = null;
+        }
         buildUi();
         requestLoad(startupLoadKey(), false);
         InputAdapter look = new InputAdapter() {
@@ -1428,6 +1435,19 @@ public final class JvmMwApp extends ApplicationAdapter {
             Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
         }
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
+        renderer.shadowsWanted = DebugVars.shadows;
+        renderer.shadowBoxHalf = DebugVars.shadowBoxHalf;
+        renderer.shadowBias = DebugVars.shadowBias;
+        renderer.shadowNormalBias = DebugVars.shadowNormalBias;
+        if (audio != null) {
+            audio.setMusicEnabled(DebugVars.music);
+            audio.setMusicVolume(DebugVars.musicVolume);
+            audio.setAmbientVolume(DebugVars.ambientVolume);
+            // No region lookup parses yet; null outdoors plays the shared explore set.
+            boolean interior = loadedCell != null && loadedCell.interior;
+            boolean underwater = mood != null && mood.exterior && WaterMesh.eyeBelow(eye.y);
+            audio.update(null, interior, underwater, Gdx.graphics.getDeltaTime());
+        }
         if (root != null) {
             renderer.render(camera, root, mood);
         }
@@ -1553,6 +1573,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" westReady=").append(BulletWorld.readyAt(eye.x - 200f, -eye.z))
                 .append(" lastReady=").append(BulletWorld.lastReady())
                 .append(" col=").append(cellBuilder == null ? "-" : cellBuilder.colDebug())
+                .append(" shadow=").append(renderer.shadowsActive ? "on" : "off")
+                .append(" shadowMs=").append(renderer.shadowMs)
+                .append(" music=").append(audio == null ? "-" : audio.currentTrack())
+                .append(" ambience=").append(audio == null ? "-" : audio.currentAmbience())
                 .append('\n');
             if (loadedCell != null && !loadedCell.interior) {
                 snapshotBuf.append("grid=(").append(loadedCell.gridX).append(',').append(loadedCell.gridY).append(")\n");
@@ -1785,6 +1809,10 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void dispose() {
+        if (audio != null) {
+            audio.dispose();
+            audio = null;
+        }
         if (builder != null) {
             builder.dispose();
         }
