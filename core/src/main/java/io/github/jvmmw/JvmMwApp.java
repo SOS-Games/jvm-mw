@@ -45,7 +45,9 @@ import io.github.jvmmw.actor.ActorVitals;
 import io.github.jvmmw.audio.AudioBox;
 import io.github.jvmmw.ui.GameFonts;
 import io.github.jvmmw.render.ContainerOpen;
+import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
+import io.github.jvmmw.ui.InventoryScreen;
 import io.github.jvmmw.ui.LootScreen;
 import io.github.jvmmw.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
@@ -109,6 +111,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private UiStack uiStack;
     private HudScreen hud;
     private LootScreen loot;
+    private InventoryScreen inventory;
+    private CharacterScreen character;
     private ContainerOpen.Placed lootPlaced;
     /** Item ids the player has taken from containers, one entry per unit. */
     private final List<String> playerLoot = new ArrayList<>();
@@ -317,7 +321,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     return true;
                 }
                 if (keycode == Input.Keys.E) {
-                    if (!isLoading() && uiStack != null && "loot".equals(uiStack.currentName())) {
+                    if (!isLoading() && uiStack != null
+                        && ("loot".equals(uiStack.currentName())
+                            || "inventory".equals(uiStack.currentName())
+                            || "character".equals(uiStack.currentName()))) {
                         uiStack.pop();
                         return true;
                     }
@@ -335,6 +342,30 @@ public final class JvmMwApp extends ApplicationAdapter {
                         ContainerOpen.Placed opened = cellBuilder.consumeOpenedContainer();
                         if (opened != null) {
                             openLootPane(opened);
+                        }
+                        String takenItem = cellBuilder.consumeTakenItem();
+                        if (takenItem != null) {
+                            playerLoot.add(takenItem);
+                        }
+                    }
+                    return true;
+                }
+                if (keycode == Input.Keys.C) {
+                    if (!isLoading() && uiStack != null) {
+                        if ("character".equals(uiStack.currentName())) {
+                            uiStack.pop();
+                        } else if ("-".equals(uiStack.currentName())) {
+                            openCharacterPane();
+                        }
+                    }
+                    return true;
+                }
+                if (keycode == Input.Keys.TAB) {
+                    if (!isLoading() && uiStack != null) {
+                        if ("inventory".equals(uiStack.currentName())) {
+                            uiStack.pop();
+                        } else if ("-".equals(uiStack.currentName())) {
+                            openInventoryPane();
                         }
                     }
                     return true;
@@ -1165,6 +1196,36 @@ public final class JvmMwApp extends ApplicationAdapter {
         loot.onResize(stage.getWidth(), stage.getHeight());
     }
 
+    /** Open the inventory pane (Tab). Contents are rebuilt on open only. */
+    private void openInventoryPane() {
+        if (inventory == null || uiStack == null) {
+            return;
+        }
+        inventory.show(InventoryScreen.summarize(playerLoot,
+            id -> cellBuilder == null ? id : cellBuilder.itemName(id)), skin);
+        uiStack.push(inventory);
+        inventory.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /** Open the character sheet (C). Lines rebuild on open only. */
+    private void openCharacterPane() {
+        if (character == null || uiStack == null) {
+            return;
+        }
+        int gold = 0;
+        for (String id : playerLoot) {
+            if ("gold_001".equalsIgnoreCase(id)) {
+                gold++;
+            }
+        }
+        character.show(CharacterScreen.sheetLines(playerVitals.health, playerVitals.baseHealth,
+            playerVitals.magicka, playerVitals.baseMagicka,
+            playerVitals.fatigue, playerVitals.baseFatigue,
+            playerLoot.size(), gold), skin);
+        uiStack.push(character);
+        character.onResize(stage.getWidth(), stage.getHeight());
+    }
+
     private void buildUi() {
         BitmapFont font = GameFonts.loadDefault();
         Pixmap pm = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
@@ -1387,6 +1448,24 @@ public final class JvmMwApp extends ApplicationAdapter {
                     cellBuilder.containers.closeAnimated(lootPlaced);
                 }
                 lootPlaced = null;
+            }
+        });
+        character = new CharacterScreen(skin, panel);
+        character.setListener(new CharacterScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                if ("character".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
+            }
+        });
+        inventory = new InventoryScreen(skin, panel);
+        inventory.setListener(new InventoryScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                if ("inventory".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
             }
         });
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
@@ -1905,6 +1984,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         if (loot != null) {
             loot.onResize(stage.getWidth(), stage.getHeight());
+        }
+        if (inventory != null) {
+            inventory.onResize(stage.getWidth(), stage.getHeight());
+        }
+        if (character != null) {
+            character.onResize(stage.getWidth(), stage.getHeight());
         }
     }
 

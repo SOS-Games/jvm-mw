@@ -95,6 +95,15 @@ public final class CellSceneBuilder {
         lastOpenedContainer = null;
         return opened;
     }
+
+    private String lastTakenItem;
+
+    /** Item id taken off the ground by the last activation, or null. Clears on read. */
+    public String consumeTakenItem() {
+        String taken = lastTakenItem;
+        lastTakenItem = null;
+        return taken;
+    }
     public final ItemTake items = new ItemTake();
     public final CollisionTris recastTris = new CollisionTris();
     public Set<String> takenKeys = new HashSet<>();
@@ -987,6 +996,7 @@ public final class CellSceneBuilder {
         String msg = items.activate(item, lighting);
         if (!item.item.book && item.item.takeKey != null) {
             takenKeys.add(item.item.takeKey);
+            lastTakenItem = item.item.refId;
         }
         return msg;
     }
