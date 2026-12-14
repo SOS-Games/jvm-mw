@@ -158,7 +158,7 @@ public final class BulletWorld {
      * One static World body from world-space triangles (nine floats each).
      * Both windings are cooked, same as a placed NIF hull. Headless tests use this.
      */
-    static void addWorldTris(float[] xyz) {
+    public static void addWorldTris(float[] xyz) {
         if (world == null || xyz == null || xyz.length < 9) {
             return;
         }
@@ -241,6 +241,25 @@ public final class BulletWorld {
         return worldBodies;
     }
 
+    /** Why the player capsule's last move stopped short. Empty when nothing blocked it. */
+    public static String blockReason() {
+        return motor == null ? "" : motor.blockReason();
+    }
+
+    private static int gateBlocks;
+
+    /** Called when the ready-at gate zeroes a move before the motor sees it. */
+    public static void noteGateBlock() {
+        gateBlocks++;
+    }
+
+    /** Gate blocks since the last F3 dump read. */
+    public static int takeGateBlocks() {
+        int n = gateBlocks;
+        gateBlocks = 0;
+        return n;
+    }
+
     /** HeightMap hit Y under the camera, or NaN. */
     public static float floorY(float glX, float glY, float glZ) {
         if (physics == null || bodies.isEmpty()) {
@@ -262,8 +281,30 @@ public final class BulletWorld {
         return world != null && !bodies.isEmpty();
     }
 
+    private static String lastReady = "";
+
     public static void markReady(int gridX, int gridY) {
         readyCells.add(gridKey(gridX, gridY));
+        lastReady = gridX + "," + gridY;
+    }
+
+    /** Last tile marked ready, debug readout. */
+    public static String lastReady() {
+        return lastReady;
+    }
+
+    /**
+     * This exact tile counts as ready: its land body is live in Bullet. Marks alone
+     * proved losable (a swap could drop one after cooking), which walled the tile
+     * off forever; the body either is there or it is not.
+     */
+    public static boolean readyAtGrid(int gridX, int gridY) {
+        return landTiles.contains(gridKey(gridX, gridY));
+    }
+
+    /** How many tiles currently count as ready. Debug readout. */
+    public static int readyCount() {
+        return readyCells.size();
     }
 
     public static void markInteriorReady() {
@@ -278,7 +319,7 @@ public final class BulletWorld {
         if (interiorReady) {
             return true;
         }
-        return readyCells.contains(gridKey(LandRecord.cellGrid(tesX), LandRecord.cellGrid(tesY)));
+        return readyAtGrid(LandRecord.cellGrid(tesX), LandRecord.cellGrid(tesY));
     }
 
     public static boolean readyAtGl(float glX, float glZ) {

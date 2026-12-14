@@ -39,7 +39,8 @@ import java.util.Random;
  * how a person or creature is put together, including their AI package list.
  * pgrd — that
  * cell’s walk-graph nodes. collision — NIF triangles near a standing
- * capsule. navdb — OpenMW navmesh.db tiles vs cell edges
+ * capsule. probe — walk the capsule eight ways from a spot and flag blocked walks.
+ * navdb — OpenMW navmesh.db tiles vs cell edges
  * and which Recast tiles would patch. navpath — Detour corners from spawn
  * to a point east of it. engine — JSON from the engine console (help,
  * engine.info, debug.vars, gl.timers, profile.sections) with no window.
@@ -72,6 +73,8 @@ public final class DebugCli {
             case "pgrd" -> pgrd(require(args, 1, "pgrd <interior name> | <gridX> <gridY>"));
             case "collision", "col" -> CollisionDump.run(require(args, 1,
                 "collision <interior name> <x> <y> <z> [radius] | <gridX> <gridY> <x> <y> <z> [radius]"));
+            case "probe" -> WalkProbe.run(require(args, 1,
+                "probe <gridX> <gridY> <tesX> <tesY> <feetZ> [seconds] [unitsPerSecond]"));
             case "navdb" -> NavmeshDbDump.run(args.length > 1 ? require(args, 1, "navdb") : "");
             case "navpath" -> navpath(args.length > 1 ? require(args, 1, "navpath") : "-2 -9");
             case "engine" -> engine(args);
@@ -100,6 +103,7 @@ public final class DebugCli {
             gradlew.bat :core:debugCli --args="exterior -2 -9"
             gradlew.bat :core:debugCli --args="pgrd -2 -9"
             gradlew.bat :core:debugCli --args="collision Addamasartus 499 1822 140"
+            gradlew.bat :core:debugCli --args="probe -4 -7 -32768 -49203 721"
             gradlew.bat :core:debugCli --args="navdb -2 -9"
             gradlew.bat :core:debugCli --args="navpath -2 -9"
             gradlew.bat :core:debugCli --args="engine help"

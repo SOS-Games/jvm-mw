@@ -1542,7 +1542,18 @@ public final class JvmMwApp extends ApplicationAdapter {
             snapshotBuf.append(Float.isNaN(btFloor) ? "none" : btFloor);
             snapshotBuf.append(" btHitY=");
             float btHit = BulletWorld.hitY(eye.x, eye.y, eye.z);
-            snapshotBuf.append(Float.isNaN(btHit) ? "none" : btHit).append('\n');
+            snapshotBuf.append(Float.isNaN(btHit) ? "none" : btHit);
+            String blockReason = BulletWorld.blockReason();
+            if (!blockReason.isEmpty()) {
+                snapshotBuf.append(" block=").append(blockReason);
+            }
+            snapshotBuf.append(" gate=").append(BulletWorld.takeGateBlocks())
+                .append(" ready=").append(BulletWorld.readyAtGl(eye.x, eye.z))
+                .append(" readyN=").append(BulletWorld.readyCount())
+                .append(" westReady=").append(BulletWorld.readyAt(eye.x - 200f, -eye.z))
+                .append(" lastReady=").append(BulletWorld.lastReady())
+                .append(" col=").append(cellBuilder == null ? "-" : cellBuilder.colDebug())
+                .append('\n');
             if (loadedCell != null && !loadedCell.interior) {
                 snapshotBuf.append("grid=(").append(loadedCell.gridX).append(',').append(loadedCell.gridY).append(")\n");
             }
@@ -1743,6 +1754,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!shotMode && cellBuilder != null && !isLoading()) {
             if (BulletWorld.readyAtGl(eye.x, eye.z)) {
                 if ((dx != 0f || dz != 0f) && !BulletWorld.readyAtGl(eye.x + dx, eye.z + dz)) {
+                    BulletWorld.noteGateBlock();
                     dx = 0f;
                     dz = 0f;
                 }

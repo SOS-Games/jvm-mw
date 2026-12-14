@@ -769,7 +769,12 @@ public final class CellSceneBuilder {
         });
         colOrder.addAll(rest);
         if (keepFrom != null) {
-            colOrder.removeIf(tile -> keptTileKeys.contains(gridKeyOf(tile.gridX, tile.gridY)));
+            // A kept tile keeps its live bodies, so it needs no re-cook — but only when
+            // it actually finished cooking in the old build. A swap can interrupt the
+            // old pump before a tile is marked ready; without its mark the movement
+            // gate would wall that tile off forever. Re-cook those instead.
+            colOrder.removeIf(tile -> keptTileKeys.contains(gridKeyOf(tile.gridX, tile.gridY))
+                && BulletWorld.readyAtGrid(tile.gridX, tile.gridY));
         }
     }
 
@@ -876,6 +881,16 @@ public final class CellSceneBuilder {
             return;
         }
         BulletWorld.addObject(pnd);
+    }
+
+    /** Collision pump state for the F3 dump: progress, current tile, gates. */
+    public String colDebug() {
+        if (cell == null || cell.interior) {
+            return "-";
+        }
+        String cur = colTile < colOrder.size()
+            ? colOrder.get(colTile).gridX + "," + colOrder.get(colTile).gridY : "done";
+        return colTile + "/" + colOrder.size() + " cur=" + cur + " fin=" + finished + " live=" + bulletLive;
     }
 
     private void pumpCollision(long budgetNanos) {
