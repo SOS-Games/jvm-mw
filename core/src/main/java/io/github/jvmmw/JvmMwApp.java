@@ -14,6 +14,7 @@ import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
+import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
@@ -41,6 +42,8 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 
 import io.github.jvmmw.audio.AudioBox;
+import io.github.jvmmw.ui.GameFonts;
+import io.github.jvmmw.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.PerfTrace;
@@ -97,6 +100,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private ForwardRenderer renderer;
     private AudioBox audio;
     private Stage stage;
+    private UiStack uiStack;
     private Skin skin;
     private Window hudWin;
     private ScrollPane hudScroll;
@@ -257,6 +261,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public boolean keyDown(int keycode) {
                 if (keycode == Input.Keys.ESCAPE) {
+                    if (uiStack != null && uiStack.handleEscape()) {
+                        return true;
+                    }
                     if (isLoading()) {
                         Gdx.input.setCursorCatched(false);
                     } else {
@@ -336,7 +343,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         InputAdapter lockOnClick = new InputAdapter() {
             @Override
             public boolean touchDown(int screenX, int screenY, int pointer, int button) {
-                if (isLoading() || Gdx.input.isCursorCatched() || button != Input.Buttons.LEFT) {
+                if (isLoading() || (uiStack != null && uiStack.modalOpen())
+                    || Gdx.input.isCursorCatched() || button != Input.Buttons.LEFT) {
                     return false;
                 }
                 Vector2 at = stage.screenToStageCoordinates(tmpScreen.set(screenX, screenY));
@@ -1114,7 +1122,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void buildUi() {
-        BitmapFont font = new BitmapFont();
+        BitmapFont font = GameFonts.loadDefault();
         Pixmap pm = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
         pm.setColor(0.15f, 0.16f, 0.2f, 0.92f);
         pm.fill();
@@ -1170,6 +1178,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         skin.add("default", sps);
 
         stage = new Stage(new ScreenViewport());
+        Group overlay = new Group();
         Window win = new Window("JVM-MW", skin);
         Table body = new Table();
         body.defaults().pad(6);
@@ -1248,7 +1257,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         win.add(hudScroll).growX().row();
         win.add(hourRow).growX();
         layoutHud();
-        stage.addActor(win);
+        overlay.addActor(win);
 
         loaderImage = new Image();
         loader = new Table();
@@ -1257,7 +1266,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         loader.setBackground(dim);
         loader.add(loaderImage);
         loader.setVisible(false);
-        stage.addActor(loader);
+        overlay.addActor(loader);
 
         walkTileCaption = new Label("", skin);
         walkBars = new ProgressBar[2 * EsmFile.CELL_GRID_RADIUS + 1][2 * EsmFile.CELL_GRID_RADIUS + 1];
@@ -1283,7 +1292,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         walkTiles.add(walkTileCaption).right().padBottom(4).row();
         walkTiles.add(grid);
         walkTiles.setVisible(false);
-        stage.addActor(walkTiles);
+        overlay.addActor(walkTiles);
 
         perfLabel = new Label("", skin);
         perfHud = new Table();
@@ -1291,7 +1300,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         perfHud.top().right().pad(12);
         perfHud.setTouchable(Touchable.disabled);
         perfHud.add(perfLabel).right();
-        stage.addActor(perfHud);
+        overlay.addActor(perfHud);
 
         LabelStyle aimStyle = new LabelStyle(font, Color.WHITE);
         aimShadow = new Label("", new LabelStyle(font, Color.BLACK));
@@ -1300,8 +1309,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         aimName.setTouchable(Touchable.disabled);
         aimShadow.setVisible(false);
         aimName.setVisible(false);
-        stage.addActor(aimShadow);
-        stage.addActor(aimName);
+        overlay.addActor(aimShadow);
+        overlay.addActor(aimName);
+        // The debug overlay is the stack's base layer; modal screens stack above it later.
+        uiStack = new UiStack(stage.getRoot(), overlay);
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
         // before the frame timer starts, so the loading screen does not hitch.
         AwtText.render("Loading …", 42);
@@ -1573,6 +1584,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" westReady=").append(BulletWorld.readyAt(eye.x - 200f, -eye.z))
                 .append(" lastReady=").append(BulletWorld.lastReady())
                 .append(" col=").append(cellBuilder == null ? "-" : cellBuilder.colDebug())
+                .append(" screen=").append(uiStack == null ? "-" : uiStack.currentName())
                 .append(" shadow=").append(renderer.shadowsActive ? "on" : "off")
                 .append(" shadowMs=").append(renderer.shadowMs)
                 .append(" music=").append(audio == null ? "-" : audio.currentTrack())
@@ -1721,8 +1733,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void handleCamera() {
-        stage.setKeyboardFocus(null);
-        if (Gdx.input.isCursorCatched() && windowFocused && !isLoading()) {
+        boolean modal = uiStack != null && uiStack.modalOpen();
+        if (!modal) {
+            stage.setKeyboardFocus(null);
+        }
+        if (!modal && Gdx.input.isCursorCatched() && windowFocused && !isLoading()) {
             yaw -= Gdx.input.getDeltaX() * 0.4f / 3f;
             pitch = Math.max(-89f, Math.min(89f, pitch - Gdx.input.getDeltaY() * 0.4f));
         }
@@ -1733,7 +1748,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         updateLookDir();
         float dt = Gdx.graphics.getDeltaTime();
-        float scroll = -scrollAccum * 12f;
+        float scroll = modal ? 0f : -scrollAccum * 12f;
         scrollAccum = 0f;
         boolean shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
             || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
@@ -1749,10 +1764,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         float dx = lookDir.x * scroll;
         float dy = lookDir.y * scroll;
         float dz = lookDir.z * scroll;
-        boolean forward = Gdx.input.isKeyPressed(Input.Keys.W) || Gdx.input.isKeyPressed(Input.Keys.UP);
-        boolean back = Gdx.input.isKeyPressed(Input.Keys.S) || Gdx.input.isKeyPressed(Input.Keys.DOWN);
-        boolean right = Gdx.input.isKeyPressed(Input.Keys.D) || Gdx.input.isKeyPressed(Input.Keys.RIGHT);
-        boolean left = Gdx.input.isKeyPressed(Input.Keys.A) || Gdx.input.isKeyPressed(Input.Keys.LEFT);
+        boolean forward = !modal && (Gdx.input.isKeyPressed(Input.Keys.W) || Gdx.input.isKeyPressed(Input.Keys.UP));
+        boolean back = !modal && (Gdx.input.isKeyPressed(Input.Keys.S) || Gdx.input.isKeyPressed(Input.Keys.DOWN));
+        boolean right = !modal && (Gdx.input.isKeyPressed(Input.Keys.D) || Gdx.input.isKeyPressed(Input.Keys.RIGHT));
+        boolean left = !modal && (Gdx.input.isKeyPressed(Input.Keys.A) || Gdx.input.isKeyPressed(Input.Keys.LEFT));
         if (forward) {
             dx += sin * speed;
             dz += cos * speed;
@@ -1769,10 +1784,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             dx += cos * speed;
             dz -= sin * speed;
         }
-        if (Gdx.input.isKeyPressed(Input.Keys.SPACE)) {
+        if (!modal && Gdx.input.isKeyPressed(Input.Keys.SPACE)) {
             dy += speed;
         }
-        if (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT) || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT)) {
+        if (!modal && (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
+            || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT))) {
             dy -= speed;
         }
         if (!shotMode && cellBuilder != null && !isLoading()) {

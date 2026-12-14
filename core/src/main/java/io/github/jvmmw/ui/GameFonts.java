@@ -1,0 +1,77 @@
+package io.github.jvmmw.ui;
+
+import io.github.jvmmw.resource.TestData;
+
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * The UI font from the player's own data files, through the VFS.
+ * Tries the known font file names, extracts the font and its page
+ * images to a temp folder (BitmapFont resolves pages by file name),
+ * and falls back to the libGDX default font when nothing loads.
+ * The fallback is logged once; a bad font file never stops startup.
+ */
+public final class GameFonts {
+    private static final String[] CANDIDATES = {
+        "fonts/font_1.fnt",
+        "font_1.fnt",
+        "fonts/Font 1.fnt",
+        "Font 1.fnt",
+        "fonts/font1.fnt",
+        "font1.fnt"
+    };
+    private static final String[] PAGE_EXTENSIONS = {".png", ".tga", ".bmp", ".jpg", ".dds"};
+
+    private GameFonts() {
+    }
+
+    public static BitmapFont loadDefault() {
+        for (String candidate : CANDIDATES) {
+            BitmapFont font = tryLoad(candidate);
+            if (font != null) {
+                return font;
+            }
+        }
+        logFallback();
+        return new BitmapFont();
+    }
+
+    private static BitmapFont tryLoad(String vfsPath) {
+        try {
+            byte[] fnt = TestData.readBytes(vfsPath);
+            Path dir = Files.createTempDirectory("jvmmw-ui-font-");
+            String base = vfsPath.substring(vfsPath.lastIndexOf('/') + 1);
+            String stem = base.endsWith(".fnt") ? base.substring(0, base.length() - 4) : base;
+            String dirPrefix = vfsPath.substring(0, vfsPath.lastIndexOf('/') + 1);
+            for (String ext : PAGE_EXTENSIONS) {
+                try {
+                    byte[] page = TestData.readBytes(dirPrefix + stem + ext);
+                    Files.write(dir.resolve(stem + ext), page);
+                } catch (IOException e) {
+                    // Not every extension exists; the .fnt names the real pages.
+                }
+            }
+            Path fntPath = dir.resolve(base);
+            Files.write(fntPath, fnt);
+            BitmapFont font = new BitmapFont(new FileHandle(fntPath.toFile()));
+            Gdx.app.log("JVM-MW", "ui font from data: " + vfsPath);
+            return font;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void logFallback() {
+        try {
+            Gdx.app.log("JVM-MW", "ui font: no game font loaded, using default font");
+        } catch (RuntimeException e) {
+            // No app yet (headless): stay quiet.
+        }
+    }
+}
