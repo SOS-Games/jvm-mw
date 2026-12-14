@@ -9,6 +9,7 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | Topic | Why |
 | --- | --- |
 | **Occlusion** | Terrain horizon culling done (far draws behind ridges skip). General object occlusion still not implemented. Not OpenMW’s default; a real occluder pass is its own project. |
+| **Frame rate at long view** | Draw-bound at high viewpoints (about 4200 main draws plus reflection and shadow redraws). Parked plan: [fps-improvement.md](fps-improvement.md). |
 | **Shadows** | No shadow maps. Town is flat-lit. Spec: [shadows.md](shadows.md). |
 | **Distant land / object paging** | Done (phases 60–70). Record: [distant-land.md](distant-land.md). Follow-up: [coarse-objects.md](coarse-objects.md). |
 | **Grass / groundcover** | No `grass` / groundcover paging. |
