@@ -8,9 +8,9 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 
 | Topic | Why |
 | --- | --- |
-| **Occlusion** | Frustum + small-feature only. Docks behind a hill still draw. Not OpenMW’s default; a real occluder pass is its own project. |
+| **Occlusion** | Terrain horizon culling done (far draws behind ridges skip). General object occlusion still not implemented. Not OpenMW’s default; a real occluder pass is its own project. |
 | **Shadows** | No shadow maps. Town is flat-lit. Spec: [shadows.md](shadows.md). |
-| **Distant land / object paging** | Done (phases 60–70). Record: [distant-land.md](distant-land.md). |
+| **Distant land / object paging** | Done (phases 60–70). Record: [distant-land.md](distant-land.md). Follow-up: [coarse-objects.md](coarse-objects.md). |
 | **Grass / groundcover** | No `grass` / groundcover paging. |
 | **GPU skinning** | CPU reskin per actor. `ModelBatch` stays forbidden. |
 | **Postprocessing** | No OpenMW shader chain (AA, AO, etc.). |
@@ -28,7 +28,7 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **Combat ranged** | No ammunition or projectiles in flight. Spec: [combat-ranged.md](combat-ranged.md). |
 | **Combat magic** | No spells, enchants, or effect instances. Spec: [combat-magic.md](combat-magic.md). |
 | **Combat AI** | No detection, fight, or flee behavior. Spec: [combat-ai.md](combat-ai.md). |
-| **Dialogue / journal** | NPCs are mannequins. No talk, topics, or journal. |
+| **Dialogue / journal** | NPCs are mannequins. No talk, topics, or journal. Spec: [dialogue.md](dialogue.md). |
 | **Trading and services** | No gold, barter, or paid training and repair. Spec: [trading-services.md](trading-services.md). |
 | **Inventory and equipment** | No carry list, gold, or equip and use rules. Take unparents a mesh. Spec: [inventory-equipment.md](inventory-equipment.md). |
 | **AI packages** | A front wander ends after its duration and can play idle2–idle9 while standing ([phase 54](phase54-wander-duration.md)). A front travel walks to its point when it is within 7168 ([phase 55](phase55-travel.md)). A front follow walks toward the named actor and stands when close ([phase 56](phase56-follow.md)). A front escort leads the follower and waits when they lag ([phase 57](phase57-escort.md)). Activate is not run. Work order: [ai-packages.md](ai-packages.md). |
@@ -51,8 +51,8 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 
 | Topic | Why |
 | --- | --- |
-| **HUD and menus** | Scene2D HUD is debug + load buttons. No status bars or menus, and no MyGUI port. |
-| **Map** | No local or world map. |
+| **HUD and menus** | Scene2D HUD is debug + load buttons. No status bars or menus, and no MyGUI port. Framework: [ui-framework.md](ui-framework.md). |
+| **Map** | No local or world map. Spec: [map.md](map.md). |
 | **Loot / container GUI** | Chests play a lid. No take-all pane. |
 | **Magic and stats sheets** | No character, magic, or stats screens. No paper doll. |
 | **Sound / music** | libGDX audio is available; no region music, FX, or voice. Spec: [sound-music.md](sound-music.md). |
