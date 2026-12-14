@@ -1587,6 +1587,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" screen=").append(uiStack == null ? "-" : uiStack.currentName())
                 .append(" shadow=").append(renderer.shadowsActive ? "on" : "off")
                 .append(" shadowMs=").append(renderer.shadowMs)
+                .append(" shadowDraws=").append(renderer.shadowDraws)
+                .append(" shadowTris=").append(renderer.shadowTris)
                 .append(" music=").append(audio == null ? "-" : audio.currentTrack())
                 .append(" ambience=").append(audio == null ? "-" : audio.currentAmbience())
                 .append('\n');

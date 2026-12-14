@@ -71,6 +71,9 @@ public final class MeshGpu {
 
     /** Horizon culling hysteresis state: true while the last test blocked this mesh. */
     public boolean horizonBlocked;
+
+    /** Consecutive blocked tests while waiting out the cull debounce. */
+    public short horizonBlockedFrames;
     /** Layer texture ids for {@link #landBlend}, sampler array slots 0..n-1. */
     public int[] landLayerTex;
     /** RGBA weight textures for {@link #landBlend}: layers 0-3 and 4-7 of the chunk. */

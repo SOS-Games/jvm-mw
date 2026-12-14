@@ -1304,11 +1304,52 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Parsed once: jvmmw.debug.farObjectGrid. 0 (or negative) turns coarsening off. */
+    private static final float FAR_OBJECT_GRID_BASE = farObjectGridBase();
+
+    private static float farObjectGridBase() {
+        String raw = System.getProperty("jvmmw.debug.farObjectGrid");
+        if (raw == null || raw.isBlank()) {
+            return 24f;
+        }
+        try {
+            return Float.parseFloat(raw.trim());
+        } catch (NumberFormatException e) {
+            return 24f;
+        }
+    }
+
+    /** Grid size for the pending far tile by ring distance, or 0 for full geometry. */
+    private float farObjectGrid() {
+        if (FAR_OBJECT_GRID_BASE <= 0f || cell == null || farPendingTileKey == Long.MIN_VALUE) {
+            return 0f;
+        }
+        int gx = (int) (farPendingTileKey >> 32);
+        int gy = (int) farPendingTileKey;
+        int ring = Math.max(Math.abs(gx - cell.gridX), Math.abs(gy - cell.gridY));
+        if (ring <= 4) {
+            return 0f;
+        }
+        return ring <= 8 ? FAR_OBJECT_GRID_BASE : FAR_OBJECT_GRID_BASE * 2f;
+    }
+
     private void emitFarGroup(FarGroup group) {
         if (group.merger.vertCount == 0 || farPendingNode == null) {
             return;
         }
-        MeshGpu mesh = new MeshGpu(group.merger.trimVerts(), group.merger.trimIndices());
+        float[] verts = group.merger.trimVerts();
+        short[] indices = group.merger.trimIndices();
+        float grid = farObjectGrid();
+        if (grid > 0f) {
+            FarDecimate.Result decimated = FarDecimate.decimate(verts, indices, MeshGpu.STRIDE_FLOATS, grid);
+            verts = decimated.verts;
+            indices = decimated.indices;
+            if (indices.length == 0) {
+                group.merger.reset();
+                return;
+            }
+        }
+        MeshGpu mesh = new MeshGpu(verts, indices);
         mesh.farChunk = true;
         copyFarMaterial(mesh, group.src);
         farChunkMeshes.add(mesh);

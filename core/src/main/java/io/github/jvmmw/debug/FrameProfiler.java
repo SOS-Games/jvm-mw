@@ -48,6 +48,15 @@ public final class FrameProfiler {
     private int drawsAlpha;
     private int drawsRtt;
     private int drawsCulled;
+    private int trisTerrain;
+    private int trisOpaque;
+    private int trisAlpha;
+    private int trisFar;
+    private int trisRtt;
+    private int culledFrustum;
+    private int culledFeature;
+    private int culledHorizon;
+    private int culledChunks;
     private boolean rtt;
 
     public int lastDraws;
@@ -57,6 +66,18 @@ public final class FrameProfiler {
     public int lastDrawsAlpha;
     public int lastDrawsRtt;
     public int lastDrawsCulled;
+    public int lastTrisTerrain;
+    public int lastTrisOpaque;
+    public int lastTrisAlpha;
+    public int lastTrisFar;
+    public int lastTrisRtt;
+    public int lastCulledFrustum;
+    public int lastCulledFeature;
+    public int lastCulledHorizon;
+    public int lastCulledChunks;
+    /** 95th percentile frame time over the sample window, milliseconds. */
+    public float frameP95Ms;
+    private final float[] histScratch = new float[WINDOW];
     public int meshes;
     public int placed;
     public int npc;
@@ -86,6 +107,15 @@ public final class FrameProfiler {
         drawsAlpha = 0;
         drawsRtt = 0;
         drawsCulled = 0;
+        trisTerrain = 0;
+        trisOpaque = 0;
+        trisAlpha = 0;
+        trisFar = 0;
+        trisRtt = 0;
+        culledFrustum = 0;
+        culledFeature = 0;
+        culledHorizon = 0;
+        culledChunks = 0;
         rtt = false;
         PerfTrace.beginFrame();
         begin(FRAME);
@@ -101,6 +131,15 @@ public final class FrameProfiler {
         lastDrawsAlpha = drawsAlpha;
         lastDrawsRtt = drawsRtt;
         lastDrawsCulled = drawsCulled;
+        lastTrisTerrain = trisTerrain;
+        lastTrisOpaque = trisOpaque;
+        lastTrisAlpha = trisAlpha;
+        lastTrisFar = trisFar;
+        lastTrisRtt = trisRtt;
+        lastCulledFrustum = culledFrustum;
+        lastCulledFeature = culledFeature;
+        lastCulledHorizon = culledHorizon;
+        lastCulledChunks = culledChunks;
         float nowMs = sectionNs[FRAME] / 1_000_000f;
         frameHist[histIndex] = nowMs;
         histIndex = (histIndex + 1) % WINDOW;
@@ -118,6 +157,9 @@ public final class FrameProfiler {
         frameMs = sum / histCount;
         frameMaxMs = max;
         fps = frameMs > 0.01f ? 1000f / frameMs : 0f;
+        System.arraycopy(frameHist, 0, histScratch, 0, histCount);
+        Arrays.sort(histScratch, 0, histCount);
+        frameP95Ms = histScratch[Math.min(histCount - 1, (int) (histCount * 0.95f))];
         for (int i = 0; i < NAMES.length; i++) {
             PerfTrace.add(NAMES[i], lastSectionNs[i]);
         }
@@ -156,25 +198,52 @@ public final class FrameProfiler {
     }
 
     /** {@code meshPass}: 1 terrain, 0 opaque, 2 alpha, {@code -1} water surface. */
-    public void addDraw(int meshPass, int indexCount) {
+    public void addDraw(int meshPass, int indexCount, boolean farChunk) {
         int triangles = indexCount / 3;
         if (rtt) {
             drawsRtt++;
+            trisRtt += triangles;
             return;
         }
         draws++;
         tris += triangles;
+        if (farChunk) {
+            trisFar += triangles;
+        }
         if (meshPass == 1) {
             drawsTerrain++;
+            trisTerrain += triangles;
         } else if (meshPass == 2) {
             drawsAlpha++;
+            trisAlpha += triangles;
         } else if (meshPass == 0) {
             drawsOpaque++;
+            trisOpaque += triangles;
         }
     }
 
     public void addCulled() {
         drawsCulled++;
+    }
+
+    /** Mesh culled by the camera frustum. */
+    public void addCulledFrustum() {
+        culledFrustum++;
+    }
+
+    /** Mesh culled as sub-pixel or beyond view distance. */
+    public void addCulledFeature() {
+        culledFeature++;
+    }
+
+    /** Mesh culled by the terrain horizon test. */
+    public void addCulledHorizon() {
+        culledHorizon++;
+    }
+
+    /** Whole chunk culled before its meshes were tested (not counted in drawsCulled). */
+    public void addCulledChunk() {
+        culledChunks++;
     }
 
     public void addWalkGpuNs(long nanos) {
@@ -250,8 +319,8 @@ public final class FrameProfiler {
     }
 
     public void appendDump(StringBuilder sb) {
-        sb.append(String.format(Locale.US, "fps=%.1f frameMs=%.1f frameMaxMs=%.1f fpsSamples=%d%n",
-            fps, frameMs, frameMaxMs, histCount));
+        sb.append(String.format(Locale.US, "fps=%.1f frameMs=%.1f frameMaxMs=%.1f frameP95Ms=%.1f fpsSamples=%d%n",
+            fps, frameMs, frameMaxMs, frameP95Ms, histCount));
         sb.append("ms");
         for (int i = 0; i < NAMES.length; i++) {
             if (i > 0) {
@@ -283,6 +352,16 @@ public final class FrameProfiler {
             .append(" draws.alpha=").append(lastDrawsAlpha)
             .append(" draws.rtt=").append(lastDrawsRtt)
             .append(" drawsCulled=").append(lastDrawsCulled)
+            .append('\n');
+        sb.append("tris.terrain=").append(lastTrisTerrain)
+            .append(" tris.opaque=").append(lastTrisOpaque)
+            .append(" tris.alpha=").append(lastTrisAlpha)
+            .append(" tris.far=").append(lastTrisFar)
+            .append(" tris.rtt=").append(lastTrisRtt)
+            .append(" culled.frustum=").append(lastCulledFrustum)
+            .append(" culled.feature=").append(lastCulledFeature)
+            .append(" culled.horizon=").append(lastCulledHorizon)
+            .append(" culled.chunks=").append(lastCulledChunks)
             .append('\n');
         sb.append("meshes=").append(meshes)
             .append(" placed=").append(placed)

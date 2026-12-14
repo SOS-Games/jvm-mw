@@ -6,6 +6,14 @@ spec coarsens those chunks the way far terrain coarsens to stride 4.
 Breakdown under the distant-land work. Split into a phase before
 writing Java, per [big-topics.md](big-topics.md) rule.
 
+## Status
+
+Implemented. Far chunks coarsen in two rings past the near ring
+(grid 24, then 48; `jvmmw.debug.farObjectGrid=0` disables). At the
+high test view triangles dropped 1.95M to 1.53M with no frame-rate
+change there (draw-bound), and the shapes were not noticeable in
+game. Remaining tuneables: grid sizes by ring.
+
 ## Where things stand
 
 - Far statics (STAT/ACTI/DOOR visuals) bake into merged chunks per

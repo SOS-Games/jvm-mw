@@ -1411,6 +1411,9 @@ public final class ForwardRenderer {
             return;
         }
         if (chunkCulled(cam, node, reflection)) {
+            if (profiler != null) {
+                profiler.addCulledChunk();
+            }
             return;
         }
         if (!node.skipMeshes) {
@@ -1551,7 +1554,7 @@ public final class ForwardRenderer {
         Gdx.gl30.glBindVertexArray(mesh.vao);
         Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
         if (profiler != null) {
-            profiler.addDraw(pass, mesh.indexCount);
+            profiler.addDraw(pass, mesh.indexCount, mesh.farChunk);
         }
     }
 
@@ -1667,28 +1670,62 @@ public final class ForwardRenderer {
             reflectCullBoxOverWater();
         }
         if (!cam.frustum.boundsInFrustum(cullBox)) {
+            if (profiler != null) {
+                profiler.addCulledFrustum();
+            }
             return true;
         }
         if (!reflection && horizonWanted && frameLighting != null && frameLighting.horizonHeights != null
             && horizonBlockedMesh(cam.position, mesh)) {
+            if (profiler != null) {
+                profiler.addCulledHorizon();
+            }
             return true;
+        }
+        if ((tiny || tooFar) && profiler != null) {
+            profiler.addCulledFeature();
         }
         return tiny || tooFar;
     }
 
     /**
      * Far mesh hidden behind a terrain ridge along the eye-to-box sight line.
-     * Hysteresis: a mesh already blocked needs the ridge to fall 192 units
-     * below the sight line before it draws again, so slow flying does not
-     * flicker it at the threshold.
+     * Two guards against flicker where the sight line grazes a crest: a wide
+     * margin band (block past +384, release past -384) and a debounce — a
+     * newly blocked mesh draws for 12 more frames before it actually culls.
+     * Release is immediate once the line clears by the release margin.
      */
     private boolean horizonBlockedMesh(Vector3 eye, MeshGpu mesh) {
+        // Test the nearest top point first, then the other top corners and the
+        // center: a tile-sized box culls only when every point is blocked. One
+        // point let a ridge hide whole tiles that were visible from above.
+        float margin = mesh.horizonBlocked ? -384f : 384f;
+        float topY = cullBox.max.y;
         float tx = Math.max(cullBox.min.x, Math.min(eye.x, cullBox.max.x));
         float tz = Math.max(cullBox.min.z, Math.min(eye.z, cullBox.max.z));
-        float margin = mesh.horizonBlocked ? -192f : 128f;
-        boolean blocked = frameLighting.horizonBlocked(eye.x, eye.y, eye.z, tx, cullBox.max.y, tz, margin);
-        mesh.horizonBlocked = blocked;
-        return blocked;
+        boolean blockedNow = frameLighting.horizonBlocked(eye.x, eye.y, eye.z, tx, topY, tz, margin);
+        if (blockedNow) {
+            float cx = (cullBox.min.x + cullBox.max.x) * 0.5f;
+            float cz = (cullBox.min.z + cullBox.max.z) * 0.5f;
+            blockedNow = frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cullBox.min.x, topY, cullBox.min.z, margin)
+                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cullBox.min.x, topY, cullBox.max.z, margin)
+                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cullBox.max.x, topY, cullBox.min.z, margin)
+                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cullBox.max.x, topY, cullBox.max.z, margin)
+                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cx, topY, cz, margin);
+        }
+        if (!blockedNow) {
+            mesh.horizonBlocked = false;
+            mesh.horizonBlockedFrames = 0;
+            return false;
+        }
+        if (mesh.horizonBlocked) {
+            return true;
+        }
+        if (++mesh.horizonBlockedFrames >= 12) {
+            mesh.horizonBlocked = true;
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -1854,7 +1891,7 @@ public final class ForwardRenderer {
                 Gdx.gl30.glBindVertexArray(mesh.vao);
                 Gdx.gl.glDrawElements(GL20.GL_TRIANGLES, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
                 if (profiler != null) {
-                    profiler.addDraw(-1, mesh.indexCount);
+                    profiler.addDraw(-1, mesh.indexCount, mesh.farChunk);
                 }
             }
         }
