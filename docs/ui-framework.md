@@ -52,8 +52,10 @@ on), never here.
 1. Screen stack on the existing stage, camera input released while
    open, game font loading with fallback. No new screens: the debug
    overlay moves onto the stack so behavior is provably unchanged.
+   **Done.**
 2. The HUD bars screen reading combat core pools, opening the
-   pattern every later screen follows.
+   pattern every later screen follows. **Done**: bars plus crosshair
+   in `ui/HudScreen`, fed by `ActorVitals` (combat-core slice 1).
 3. One real screen end to end (loot pane or barter) proving data
    snapshots and event return, after its owning spec lands.
 

@@ -41,8 +41,10 @@ import com.badlogic.gdx.utils.viewport.ScreenViewport;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 
+import io.github.jvmmw.actor.ActorVitals;
 import io.github.jvmmw.audio.AudioBox;
 import io.github.jvmmw.ui.GameFonts;
+import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
@@ -101,6 +103,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private AudioBox audio;
     private Stage stage;
     private UiStack uiStack;
+    private HudScreen hud;
+    private final ActorVitals playerVitals = ActorVitals.person();
     private Skin skin;
     private Window hudWin;
     private ScrollPane hudScroll;
@@ -1311,6 +1315,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         aimName.setVisible(false);
         overlay.addActor(aimShadow);
         overlay.addActor(aimName);
+        hud = new HudScreen();
+        stage.getRoot().addActor(hud.root());
+        hud.onResize(stage.getWidth(), stage.getHeight());
         // The debug overlay is the stack's base layer; modal screens stack above it later.
         uiStack = new UiStack(stage.getRoot(), overlay);
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
@@ -1459,6 +1466,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             boolean underwater = mood != null && mood.exterior && WaterMesh.eyeBelow(eye.y);
             audio.update(null, interior, underwater, Gdx.graphics.getDeltaTime());
         }
+        if (hud != null) {
+            hud.root().setVisible(DebugVars.hud);
+            hud.applyValues(playerVitals);
+        }
         if (root != null) {
             renderer.render(camera, root, mood);
         }
@@ -1591,6 +1602,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" shadowTris=").append(renderer.shadowTris)
                 .append(" music=").append(audio == null ? "-" : audio.currentTrack())
                 .append(" ambience=").append(audio == null ? "-" : audio.currentAmbience())
+                .append(" vitals=").append((int) playerVitals.health).append("/").append((int) playerVitals.baseHealth)
+                .append(",").append((int) playerVitals.magicka).append("/").append((int) playerVitals.baseMagicka)
+                .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue)
                 .append('\n');
             if (loadedCell != null && !loadedCell.interior) {
                 snapshotBuf.append("grid=(").append(loadedCell.gridX).append(',').append(loadedCell.gridY).append(")\n");
@@ -1816,6 +1830,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         camera.update();
         stage.getViewport().update(width, height, true);
         layoutHud();
+        if (hud != null) {
+            hud.onResize(stage.getWidth(), stage.getHeight());
+        }
     }
 
     @Override
@@ -1827,6 +1844,10 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void dispose() {
+        if (hud != null) {
+            hud.dispose();
+            hud = null;
+        }
         if (audio != null) {
             audio.dispose();
             audio = null;

@@ -25,6 +25,11 @@ public final class EsmCreature {
     public String model = "";
     public int flags;
     public float scale = 1f;
+    /** NPDT pools. Zero when the record carries none. */
+    public int health;
+    public int magicka;
+    public int fatigue;
+    public boolean hasStats;
     /** First AI_W distance, printed as wander=. The placed actor walks the front row instead. */
     public int wanderDistance;
     /** Every AI package in file order. Each placement copies this. */

@@ -641,6 +641,19 @@ public final class EsmFile {
                     crea.scale = esm.getF32();
                     esm.skipRestOfSub();
                 }
+                case "NPDT" -> {
+                    // Creature NPDT: type, level, 8 attribute ints, then the
+                    // health/magicka/fatigue ints (OpenMW NPDTstruct, 96 bytes).
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 52) {
+                        esm.skip(40);
+                        crea.health = esm.getI32();
+                        crea.magicka = esm.getI32();
+                        crea.fatigue = esm.getI32();
+                        crea.hasStats = true;
+                    }
+                    esm.skipRestOfSub();
+                }
                 case "AI_W", "AI_T", "AI_F", "AI_E", "AI_A" -> {
                     AiPackage pack = readOnePackage(esm, sub, crea.id);
                     if (pack != null) {
@@ -741,6 +754,20 @@ public final class EsmFile {
                 case "FLAG" -> {
                     esm.getSubHeader();
                     npc.flags = esm.getI32() & 0xFF;
+                    esm.skipRestOfSub();
+                }
+                case "NPDT" -> {
+                    // 52-byte form carries pools after level, attributes, skills,
+                    // and one padding byte (OpenMW NPDTstruct52). The 12-byte
+                    // autocalculated form has none.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 44) {
+                        esm.skip(38);
+                        npc.health = esm.getU16();
+                        npc.magicka = esm.getU16();
+                        npc.fatigue = esm.getU16();
+                        npc.hasStats = true;
+                    }
                     esm.skipRestOfSub();
                 }
                 case "NPCO" -> {

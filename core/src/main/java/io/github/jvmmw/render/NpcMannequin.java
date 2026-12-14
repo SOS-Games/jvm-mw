@@ -377,6 +377,7 @@ public final class NpcMannequin {
             }
         }
         NpcActor actor = new NpcActor(placed, skeleton, boneNodes);
+        actor.vitals = io.github.jvmmw.actor.ActorVitals.fromNpc(npc);
         collectSkins(placed, actor.skins);
         addAnimSource(actor, XBASE);
         if (!defaultSkel.equals(XBASE)) {
@@ -425,6 +426,7 @@ public final class NpcMannequin {
         collectBones(skeleton, boneWorld, boneNodes);
         builder.copyCreatureGeometry(boneWorld, placed, skeleton, ownedGpus);
         NpcActor actor = new NpcActor(placed, skeleton, boneNodes);
+        actor.vitals = io.github.jvmmw.actor.ActorVitals.fromCreature(crea);
         collectSkins(placed, actor.skins);
         if (crea.bipedal()) {
             addAnimSource(actor, XBASE);
@@ -442,6 +444,16 @@ public final class NpcMannequin {
         actor.creature = true;
         actor.refKey = ref.takeKey();
         return placed;
+    }
+
+    /** Vitals of the actor built on this placed node, or null when not tracked here. */
+    public io.github.jvmmw.actor.ActorVitals vitalsOf(SceneNode placed) {
+        for (NpcActor actor : actors) {
+            if (actor.placed == placed) {
+                return actor.vitals;
+            }
+        }
+        return null;
     }
 
     /** Camera feet in TES. Escort treats the id player as this point. */
@@ -2199,6 +2211,7 @@ public final class NpcMannequin {
 
     private static final class NpcActor {
         final SceneNode placed;
+        io.github.jvmmw.actor.ActorVitals vitals = io.github.jvmmw.actor.ActorVitals.person();
         final SceneNode skeleton;
         final Map<String, SceneNode> boneNodes;
         final List<KfFile> sources = new ArrayList<>();

@@ -24,6 +24,11 @@ public final class EsmNpc {
     public String head = "";
     public String hair = "";
     public int flags;
+    /** NPDT pools (52-byte form only). Zero when the record autocalculates stats. */
+    public int health;
+    public int magicka;
+    public int fatigue;
+    public boolean hasStats;
     /** First AI_W distance, printed as wander=. The placed actor walks the front row instead. */
     public int wanderDistance;
     /** Every AI package in file order. Each placement copies this. */

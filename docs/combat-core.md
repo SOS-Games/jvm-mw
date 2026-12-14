@@ -52,7 +52,10 @@ the mesh code:
 
 1. Parse the stats data for NPCs and creatures; per-actor vitals with
    defaults where data is missing. No damage yet. Prove the numbers
-   with debug readouts.
+   with debug readouts. **Done**: NPDT pools parse for NPC (52-byte
+   form) and creature records; autocalculated NPCs take person
+   defaults. `ActorVitals` holds current/base pools per actor and
+   for the player; the HUD bars read the player's.
 2. The damage entry point with the armor step stubbed to pass
    through. A debug command applies damage to the nearest actor so
    the death state can be reached and seen before any weapon exists.
