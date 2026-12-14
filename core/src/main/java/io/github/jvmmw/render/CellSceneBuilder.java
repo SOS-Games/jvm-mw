@@ -87,6 +87,14 @@ public final class CellSceneBuilder {
     public final CellLighting lighting = new CellLighting();
     public final DoorSwing doors = new DoorSwing();
     public final ContainerOpen containers = new ContainerOpen();
+    private ContainerOpen.Placed lastOpenedContainer;
+
+    /** The container opened by the last activation, or null. Clears on read. */
+    public ContainerOpen.Placed consumeOpenedContainer() {
+        ContainerOpen.Placed opened = lastOpenedContainer;
+        lastOpenedContainer = null;
+        return opened;
+    }
     public final ItemTake items = new ItemTake();
     public final CollisionTris recastTris = new CollisionTris();
     public Set<String> takenKeys = new HashSet<>();
@@ -973,6 +981,7 @@ public final class CellSceneBuilder {
             return doors.activate(door);
         }
         if (contDist <= itemDist) {
+            lastOpenedContainer = cont.container;
             return containers.activate(cont);
         }
         String msg = items.activate(item, lighting);
@@ -985,6 +994,20 @@ public final class CellSceneBuilder {
     /** R: the NPC under the crosshair leads the player. Same pick as E. */
     public String commandEscort(Vector3 origin, Vector3 direction) {
         return mannequin.commandEscort(origin, direction, cell);
+    }
+
+    /** Display name for an item id (FNAM), falling back to the id itself. */
+    public String itemName(String itemId) {
+        if (itemId == null) {
+            return "";
+        }
+        if (cell != null) {
+            EsmObject obj = cell.objects.get(itemId.toLowerCase(Locale.ROOT));
+            if (obj != null && !obj.name.isEmpty()) {
+                return obj.name;
+            }
+        }
+        return itemId;
     }
 
     /** Name under the crosshair, or empty when it is not on an NPC or creature. */
@@ -1566,7 +1589,7 @@ public final class CellSceneBuilder {
                 doors.add(inst, ref);
             }
             if ("CONT".equals(obj.rec)) {
-                containers.add(inst, ref.refId, obj.model);
+                containers.add(inst, ref.refId, obj.model, obj.contents);
             }
             if (EsmObject.isTakeable(obj) || EsmObject.isBook(obj)) {
                 items.add(inst, ref, obj);

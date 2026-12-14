@@ -37,6 +37,8 @@ public final class EsmObject {
     public static final int ARMO_RBRACER = 10;
 
     public String id = "";
+    /** FNAM display name. Empty when the record carries none. */
+    public String name = "";
     public String model = "";
     public String rec = "";
     public boolean hasLight;
@@ -47,6 +49,19 @@ public final class EsmObject {
     public int armorType = -1;
     public int value;
     public final List<EsmPartRef> parts = new ArrayList<>();
+    /** Container contents from NPCO entries. Empty for non-containers. */
+    public final List<ContItem> contents = new ArrayList<>();
+
+    /** One NPCO entry: an item id and how many. */
+    public static final class ContItem {
+        public final String item;
+        public final int count;
+
+        public ContItem(String item, int count) {
+            this.item = item;
+            this.count = count;
+        }
+    }
 
     public static boolean isTakeable(EsmObject obj) {
         return switch (obj.rec) {

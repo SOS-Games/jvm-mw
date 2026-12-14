@@ -47,6 +47,8 @@ public final class ContainerOpen {
         public final SceneNode node;
         public final String refId;
         public final KfFile kf;
+        /** This placement's own copy of the record contents. Taking mutates it. */
+        public final List<io.github.jvmmw.esm.EsmObject.ContItem> contents = new ArrayList<>();
         final Map<String, SceneNode> bones = new HashMap<>();
         final List<Bind> bindings = new ArrayList<>();
         KfFile.IdleLoop playing;
@@ -111,11 +113,45 @@ public final class ContainerOpen {
         containers.clear();
     }
 
-    public Placed add(SceneNode node, String refId, String model) {
+    public Placed add(SceneNode node, String refId, String model,
+        List<io.github.jvmmw.esm.EsmObject.ContItem> contents) {
         KfFile kf = loadKf(model);
         Placed placed = new Placed(node, refId, kf);
+        if (contents != null) {
+            for (io.github.jvmmw.esm.EsmObject.ContItem item : contents) {
+                placed.contents.add(new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count));
+            }
+        }
         containers.add(placed);
         return placed;
+    }
+
+    /** Move one contents entry out. Returns the item ids taken (one per unit). */
+    public static List<String> take(Placed placed, int index) {
+        List<String> taken = new ArrayList<>();
+        if (placed == null || index < 0 || index >= placed.contents.size()) {
+            return taken;
+        }
+        io.github.jvmmw.esm.EsmObject.ContItem item = placed.contents.remove(index);
+        for (int i = 0; i < item.count; i++) {
+            taken.add(item.item);
+        }
+        return taken;
+    }
+
+    /** Move every contents entry out. Returns the item ids taken (one per unit). */
+    public static List<String> takeAll(Placed placed) {
+        List<String> taken = new ArrayList<>();
+        if (placed == null) {
+            return taken;
+        }
+        for (io.github.jvmmw.esm.EsmObject.ContItem item : placed.contents) {
+            for (int i = 0; i < item.count; i++) {
+                taken.add(item.item);
+            }
+        }
+        placed.contents.clear();
+        return taken;
     }
 
     public int withOpen() {
@@ -171,6 +207,14 @@ public final class ContainerOpen {
         c.opened = true;
         pose(c);
         return "cont " + c.refId + " containeropen";
+    }
+
+    /** Play the close animation if this container is open or opening. */
+    public boolean closeAnimated(Placed c) {
+        if (c == null || c.closing || (!c.opened && !c.moving)) {
+            return false;
+        }
+        return close(c).contains("containerclose");
     }
 
     private String close(Placed c) {

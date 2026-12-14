@@ -44,7 +44,9 @@ import java.awt.datatransfer.StringSelection;
 import io.github.jvmmw.actor.ActorVitals;
 import io.github.jvmmw.audio.AudioBox;
 import io.github.jvmmw.ui.GameFonts;
+import io.github.jvmmw.render.ContainerOpen;
 import io.github.jvmmw.ui.HudScreen;
+import io.github.jvmmw.ui.LootScreen;
 import io.github.jvmmw.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
@@ -74,7 +76,9 @@ import io.github.jvmmw.resource.TestData;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -104,6 +108,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private Stage stage;
     private UiStack uiStack;
     private HudScreen hud;
+    private LootScreen loot;
+    private ContainerOpen.Placed lootPlaced;
+    /** Item ids the player has taken from containers, one entry per unit. */
+    private final List<String> playerLoot = new ArrayList<>();
     private final ActorVitals playerVitals = ActorVitals.person();
     private Skin skin;
     private Window hudWin;
@@ -309,6 +317,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     return true;
                 }
                 if (keycode == Input.Keys.E) {
+                    if (!isLoading() && uiStack != null && "loot".equals(uiStack.currentName())) {
+                        uiStack.pop();
+                        return true;
+                    }
                     if (cellBuilder != null && !isLoading()) {
                         String msg = cellBuilder.activateLooking(eye, lookDir);
                         Gdx.app.log("JVM-MW", msg == null ? "activate none in range" : msg);
@@ -319,6 +331,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                             } else {
                                 startInteriorTeleport(dest);
                             }
+                        }
+                        ContainerOpen.Placed opened = cellBuilder.consumeOpenedContainer();
+                        if (opened != null) {
+                            openLootPane(opened);
                         }
                     }
                     return true;
@@ -1125,6 +1141,30 @@ public final class JvmMwApp extends ApplicationAdapter {
         return fallback;
     }
 
+    /** Open the loot pane on a container (E activation). Pushes only once. */
+    private void openLootPane(ContainerOpen.Placed opened) {
+        lootPlaced = opened;
+        refreshLootPane();
+        if (!"loot".equals(uiStack.currentName())) {
+            uiStack.push(loot);
+            loot.onResize(stage.getWidth(), stage.getHeight());
+        }
+    }
+
+    /** Rebuild the pane's rows from the open container's current contents. */
+    private void refreshLootPane() {
+        if (loot == null || lootPlaced == null) {
+            return;
+        }
+        List<String> labels = new ArrayList<>(lootPlaced.contents.size());
+        for (io.github.jvmmw.esm.EsmObject.ContItem item : lootPlaced.contents) {
+            String label = cellBuilder == null ? item.item : cellBuilder.itemName(item.item);
+            labels.add(item.count > 1 ? label + " x" + item.count : label);
+        }
+        loot.show("Container", labels, skin);
+        loot.onResize(stage.getWidth(), stage.getHeight());
+    }
+
     private void buildUi() {
         BitmapFont font = GameFonts.loadDefault();
         Pixmap pm = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
@@ -1320,6 +1360,35 @@ public final class JvmMwApp extends ApplicationAdapter {
         hud.onResize(stage.getWidth(), stage.getHeight());
         // The debug overlay is the stack's base layer; modal screens stack above it later.
         uiStack = new UiStack(stage.getRoot(), overlay);
+        loot = new LootScreen(skin, panel);
+        loot.setListener(new LootScreen.Listener() {
+            @Override
+            public void onTake(int index) {
+                playerLoot.addAll(ContainerOpen.take(lootPlaced, index));
+                refreshLootPane();
+            }
+
+            @Override
+            public void onTakeAll() {
+                playerLoot.addAll(ContainerOpen.takeAll(lootPlaced));
+                refreshLootPane();
+            }
+
+            @Override
+            public void onCloseRequest() {
+                if ("loot".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
+            }
+
+            @Override
+            public void onPaneClosed() {
+                if (lootPlaced != null && cellBuilder != null) {
+                    cellBuilder.containers.closeAnimated(lootPlaced);
+                }
+                lootPlaced = null;
+            }
+        });
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
         // before the frame timer starts, so the loading screen does not hitch.
         AwtText.render("Loading …", 42);
@@ -1596,6 +1665,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" lastReady=").append(BulletWorld.lastReady())
                 .append(" col=").append(cellBuilder == null ? "-" : cellBuilder.colDebug())
                 .append(" screen=").append(uiStack == null ? "-" : uiStack.currentName())
+                .append(" inv=").append(playerLoot.size())
                 .append(" shadow=").append(renderer.shadowsActive ? "on" : "off")
                 .append(" shadowMs=").append(renderer.shadowMs)
                 .append(" shadowDraws=").append(renderer.shadowDraws)
@@ -1832,6 +1902,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         layoutHud();
         if (hud != null) {
             hud.onResize(stage.getWidth(), stage.getHeight());
+        }
+        if (loot != null) {
+            loot.onResize(stage.getWidth(), stage.getHeight());
         }
     }
 

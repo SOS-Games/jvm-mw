@@ -45,6 +45,9 @@ public final class UiStack {
         }
         top.root().remove();
         top.onExit();
+        if (modal.isEmpty()) {
+            catchCursor();
+        }
         return top.name();
     }
 
@@ -65,6 +68,17 @@ public final class UiStack {
     public String currentName() {
         UiScreen top = modal.peek();
         return top == null ? "-" : top.name();
+    }
+
+    /** Back to the camera when the last modal closes: no extra click needed. */
+    private void catchCursor() {
+        try {
+            if (Gdx.input != null) {
+                Gdx.input.setCursorCatched(true);
+            }
+        } catch (RuntimeException e) {
+            // Headless or no window yet: nothing to catch.
+        }
     }
 
     private void releaseCursor() {

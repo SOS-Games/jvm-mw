@@ -490,7 +490,20 @@ public final class EsmFile {
             String sub = esm.getSubName();
             switch (sub) {
                 case "NAME" -> obj.id = esm.getHString();
+                case "FNAM" -> obj.name = esm.getHString();
                 case "MODL" -> obj.model = esm.getHString();
+                case "NPCO" -> {
+                    // Container inventory entry: count, then item id (same
+                    // layout the NPC inventory parser reads).
+                    esm.getSubHeader();
+                    int count = esm.getI32();
+                    int n = Math.min(esm.leftSub(), 32);
+                    String item = n > 0 ? esm.takeString(n) : "";
+                    esm.skipRestOfSub();
+                    if (!item.isEmpty()) {
+                        obj.contents.add(new EsmObject.ContItem(item, Math.max(1, count)));
+                    }
+                }
                 case "LHDT" -> {
                     esm.getSubHeader();
                     if ("LIGH".equals(rec)) {
