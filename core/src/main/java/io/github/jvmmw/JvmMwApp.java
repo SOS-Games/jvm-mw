@@ -51,16 +51,19 @@ import io.github.jvmmw.render.ContainerOpen;
 import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.InventoryScreen;
+import io.github.jvmmw.ui.BarterScreen;
 import io.github.jvmmw.ui.DialogueScreen;
 import io.github.jvmmw.ui.JournalScreen;
 import io.github.jvmmw.ui.LootScreen;
 import io.github.jvmmw.ui.MenuTextures;
 import io.github.jvmmw.ui.UiScreen;
+import io.github.jvmmw.render.NpcMannequin;
 import io.github.jvmmw.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
+import io.github.jvmmw.esm.BarterRules;
 import io.github.jvmmw.esm.DialogueScripts;
 import io.github.jvmmw.esm.DialogueSelect;
 import io.github.jvmmw.esm.JournalEntry;
@@ -140,6 +143,24 @@ public final class JvmMwApp extends ApplicationAdapter {
     private List<String> pendingScriptLines;
     private List<DialogueScripts.Choice> pendingChoices;
     private EsmNpc talkNpc;
+    /** AIDT services bits that mean "this merchant trades" (OpenMW AllItems). */
+    private static final int BARTER_SERVICES = 0x27FF;
+    /** True when the current actor offers barter (services AllItems bits). */
+    private boolean barterOffered;
+    private BarterScreen barter;
+    /** Merchant stock/gold by NPC id (lowercase), seeded on first trade. */
+    private final Map<String, Map<String, Integer>> merchantStock = new HashMap<>();
+    private final Map<String, Integer> merchantGoldStore = new HashMap<>();
+    private String barterActorId;
+    private EsmNpc barterNpc;
+    private Map<String, Integer> barterStock;
+    private final Map<String, Integer> buyPile = new LinkedHashMap<>();
+    private final Map<String, Integer> sellPile = new LinkedHashMap<>();
+    private List<String> barterStockIds = List.of();
+    private List<String> barterYourIds = List.of();
+    private List<String> barterBuyPileIds = List.of();
+    private List<String> barterSellPileIds = List.of();
+    private String barterStatus = "";
     private JournalScreen journal;
     /** Quest id (lowercase) → highest journal stage recorded. */
     private final Map<String, Integer> journalStages = new LinkedHashMap<>();
@@ -254,6 +275,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreviewPieces;
     private boolean uiPreviewDialogue;
     private boolean uiPreviewJournal;
+    private boolean uiPreviewBarter;
     private long uiPreviewDeadlineNanos;
     private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
@@ -279,6 +301,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewDialogue = true;
                 } else if ("journal".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewJournal = true;
+                } else if ("barter".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewBarter = true;
                 } else {
                     try {
                         waitNanos = (long) (Double.parseDouble(startupArgs[i]) * 1_000_000_000d);
@@ -404,6 +428,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                         && ("loot".equals(uiStack.currentName())
                             || "inventory".equals(uiStack.currentName())
                             || "dialogue".equals(uiStack.currentName())
+                            || "barter".equals(uiStack.currentName())
                             || "journal".equals(uiStack.currentName())
                             || "character".equals(uiStack.currentName()))) {
                         uiStack.pop();
@@ -1276,6 +1301,261 @@ public final class JvmMwApp extends ApplicationAdapter {
         return fallback;
     }
 
+    /** Item ids (lowercase) the mannequin currently wears, from its equip picks. */
+    private Set<String> wornIds(EsmNpc npc) {
+        Set<String> worn = new HashSet<>();
+        if (npc == null || loadedCell == null) {
+            return worn;
+        }
+        for (EsmObject item : NpcMannequin.autoEquip(npc, loadedCell)) {
+            if (item != null && item.id != null && !item.id.isEmpty()) {
+                worn.add(item.id.toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        return worn;
+    }
+
+    private EsmObject barterObject(String itemId) {
+        return loadedCell == null ? null
+            : loadedCell.objects.get(itemId.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private String barterItemName(String itemId) {
+        EsmObject obj = barterObject(itemId);
+        return obj != null && obj.name != null && !obj.name.isEmpty() ? obj.name : itemId;
+    }
+
+    private int barterBaseValue(String itemId) {
+        EsmObject obj = barterObject(itemId);
+        return obj == null ? 0 : obj.value;
+    }
+
+    private int barterBuyPrice(String itemId) {
+        return BarterRules.buyPrice(barterBaseValue(itemId), Math.round(DebugVars.mercantile),
+            barterNpc != null && barterNpc.mercantile >= 0 ? barterNpc.mercantile : 25,
+            dispositionBase(barterNpc), 40, 40,
+            barterNpc != null && barterNpc.luck >= 0 ? barterNpc.luck : 40,
+            barterNpc != null && barterNpc.personality >= 0 ? barterNpc.personality : 40);
+    }
+
+    private int barterSellPrice(String itemId) {
+        return BarterRules.sellPrice(barterBaseValue(itemId), Math.round(DebugVars.mercantile),
+            barterNpc != null && barterNpc.mercantile >= 0 ? barterNpc.mercantile : 25,
+            dispositionBase(barterNpc), 40, 40,
+            barterNpc != null && barterNpc.luck >= 0 ? barterNpc.luck : 40,
+            barterNpc != null && barterNpc.personality >= 0 ? barterNpc.personality : 40);
+    }
+
+    /** Player carry counts by lowercase id, gold stack excluded. */
+    private Map<String, Integer> playerCounts() {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (String item : playerLoot) {
+            String key = item.toLowerCase(java.util.Locale.ROOT);
+            if (!"gold_001".equals(key)) {
+                counts.merge(key, 1, Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    private int playerGoldNow() {
+        int gold = 0;
+        for (String item : playerLoot) {
+            if ("gold_001".equalsIgnoreCase(item)) {
+                gold++;
+            }
+        }
+        return gold;
+    }
+
+    private int merchantGoldNow() {
+        return barterActorId == null ? 0 : merchantGoldStore.getOrDefault(barterActorId, 0);
+    }
+
+    /** Open barter for the talking actor (dialogue stays open underneath). */
+    private void openBarter() {
+        if (barter == null || uiStack == null || talkNpc == null || loadedCell == null) {
+            return;
+        }
+        String key = talkNpc.id == null ? "" : talkNpc.id.toLowerCase(java.util.Locale.ROOT);
+        barterActorId = key;
+        barterNpc = talkNpc;
+        Map<String, Integer> stock = merchantStock.get(key);
+        if (stock == null) {
+            stock = BarterRules.sellableStock(talkNpc.inventoryCounts, wornIds(talkNpc));
+            merchantStock.put(key, stock);
+            int gold = DebugVars.merchantGold >= 0f
+                ? Math.round(DebugVars.merchantGold) : Math.max(0, talkNpc.gold);
+            merchantGoldStore.put(key, gold);
+        }
+        barterStock = stock;
+        buyPile.clear();
+        sellPile.clear();
+        barterStatus = "";
+        refreshBarter();
+        uiStack.push(barter);
+        barter.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /** Rebuild every barter row label from the piles and counts. */
+    private void refreshBarter() {
+        if (barter == null || barterStock == null || barterNpc == null) {
+            return;
+        }
+        barterStockIds = new ArrayList<>();
+        List<String> stockRows = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : barterStock.entrySet()) {
+            if ("gold_001".equals(e.getKey())) {
+                continue;
+            }
+            int avail = e.getValue() - buyPile.getOrDefault(e.getKey(), 0);
+            if (avail <= 0) {
+                continue;
+            }
+            barterStockIds.add(e.getKey());
+            stockRows.add(barterItemName(e.getKey()) + " (" + avail + ") — "
+                + barterBuyPrice(e.getKey()) + "g");
+        }
+        Map<String, Integer> yours = playerCounts();
+        barterYourIds = new ArrayList<>();
+        List<String> yourRows = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : yours.entrySet()) {
+            int avail = e.getValue() - sellPile.getOrDefault(e.getKey(), 0);
+            if (avail <= 0) {
+                continue;
+            }
+            barterYourIds.add(e.getKey());
+            yourRows.add(barterItemName(e.getKey()) + " (" + avail + ") — "
+                + barterSellPrice(e.getKey()) + "g");
+        }
+        barterBuyPileIds = new ArrayList<>(buyPile.keySet());
+        List<String> buyRows = new ArrayList<>();
+        int buyTotal = 0;
+        for (Map.Entry<String, Integer> e : buyPile.entrySet()) {
+            int total = barterBuyPrice(e.getKey()) * e.getValue();
+            buyTotal += total;
+            buyRows.add(barterItemName(e.getKey()) + " x" + e.getValue() + " — " + total + "g");
+        }
+        barterSellPileIds = new ArrayList<>(sellPile.keySet());
+        List<String> sellRows = new ArrayList<>();
+        int sellTotal = 0;
+        for (Map.Entry<String, Integer> e : sellPile.entrySet()) {
+            int total = barterSellPrice(e.getKey()) * e.getValue();
+            sellTotal += total;
+            sellRows.add(barterItemName(e.getKey()) + " x" + e.getValue() + " — " + total + "g");
+        }
+        int balance = sellTotal - buyTotal;
+        String balanceText = balance > 0 ? "Merchant owes you " + balance + "g"
+            : balance < 0 ? "You owe " + (-balance) + "g" : "Evened up";
+        String heading = barterNpc.name == null || barterNpc.name.isEmpty()
+            ? barterNpc.id : barterNpc.name;
+        barter.show(heading, stockRows, yourRows, buyRows, sellRows,
+            "Your gold: " + playerGoldNow(), heading + "'s gold: " + merchantGoldNow(),
+            balanceText, barterStatus, skin);
+    }
+
+    private void addToPile(boolean buying, int index) {
+        if (barterStock == null) {
+            return;
+        }
+        if (buying) {
+            if (index < 0 || index >= barterStockIds.size()) {
+                return;
+            }
+            String id = barterStockIds.get(index);
+            int avail = barterStock.getOrDefault(id, 0) - buyPile.getOrDefault(id, 0);
+            if (avail > 0) {
+                buyPile.merge(id, 1, Integer::sum);
+            }
+        } else {
+            if (index < 0 || index >= barterYourIds.size()) {
+                return;
+            }
+            String id = barterYourIds.get(index);
+            int avail = playerCounts().getOrDefault(id, 0) - sellPile.getOrDefault(id, 0);
+            if (avail > 0) {
+                sellPile.merge(id, 1, Integer::sum);
+            }
+        }
+        barterStatus = "";
+        refreshBarter();
+    }
+
+    private void removeFromPile(boolean buying, int index) {
+        Map<String, Integer> pile = buying ? buyPile : sellPile;
+        List<String> ids = buying ? barterBuyPileIds : barterSellPileIds;
+        if (index < 0 || index >= ids.size()) {
+            return;
+        }
+        String id = ids.get(index);
+        int left = pile.getOrDefault(id, 0) - 1;
+        if (left > 0) {
+            pile.put(id, left);
+        } else {
+            pile.remove(id);
+        }
+        barterStatus = "";
+        refreshBarter();
+    }
+
+    /** Execute the piles at the computed balance, or say why not. */
+    private void offerBarter() {
+        if (barterStock == null || barterActorId == null) {
+            return;
+        }
+        int buyTotal = 0;
+        for (Map.Entry<String, Integer> e : buyPile.entrySet()) {
+            buyTotal += barterBuyPrice(e.getKey()) * e.getValue();
+        }
+        int sellTotal = 0;
+        for (Map.Entry<String, Integer> e : sellPile.entrySet()) {
+            sellTotal += barterSellPrice(e.getKey()) * e.getValue();
+        }
+        int net = sellTotal - buyTotal;
+        int[] merchantGold = {merchantGoldNow()};
+        int[] playerGold = {playerGoldNow()};
+        if (net < 0 && playerGold[0] < -net) {
+            barterStatus = "You haven't the gold.";
+            refreshBarter();
+            return;
+        }
+        if (net > 0 && merchantGold[0] < net) {
+            barterStatus = "The merchant hasn't enough gold.";
+            refreshBarter();
+            return;
+        }
+        Map<String, Integer> yours = playerCounts();
+        for (Map.Entry<String, Integer> e : new ArrayList<>(buyPile.entrySet())) {
+            for (int i = 0; i < e.getValue(); i++) {
+                BarterRules.buy(barterStock, yours, merchantGold, playerGold,
+                    e.getKey(), barterBuyPrice(e.getKey()));
+            }
+        }
+        for (Map.Entry<String, Integer> e : new ArrayList<>(sellPile.entrySet())) {
+            for (int i = 0; i < e.getValue(); i++) {
+                BarterRules.sell(barterStock, yours, merchantGold, playerGold,
+                    e.getKey(), barterSellPrice(e.getKey()));
+            }
+        }
+        merchantGoldStore.put(barterActorId, merchantGold[0]);
+        playerLoot.clear();
+        for (Map.Entry<String, Integer> e : yours.entrySet()) {
+            for (int i = 0; i < e.getValue(); i++) {
+                playerLoot.add(e.getKey());
+            }
+        }
+        for (int i = 0; i < playerGold[0]; i++) {
+            playerLoot.add("gold_001");
+        }
+        buyPile.clear();
+        sellPile.clear();
+        barterStatus = "";
+        dialogue.setResponse("Pleasure doing business with you.");
+        if ("barter".equals(uiStack.currentName())) {
+            uiStack.pop();
+        }
+    }
+
     /** Open the journal (J). Entries are pushed in on open only. */
     private void openJournalPane() {
         if (journal == null || uiStack == null) {
@@ -1415,6 +1695,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         List<String> labels = new ArrayList<>(topics.size());
         for (EsmDial dial : topics) {
             labels.add(dial.id);
+        }
+        barterOffered = (npc.services & BARTER_SERVICES) != 0;
+        if (barterOffered) {
+            labels.add("Barter");
         }
         talkSnapshot = snapshot;
         talkTopics = topics;
@@ -1571,6 +1855,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             setupUiJournalPreview();
             return;
         }
+        if (uiPreviewBarter) {
+            setupUiBarterPreview();
+            return;
+        }
         java.util.List<String> lootLabels = java.util.Arrays.asList(
             "Iron Dagger x2", "Gold x12", "Flora Muckspur", "Lockpick x5", "Steel Longsword",
             "Cheap Wine", "Bread", "Torch x3", "Soul Gem (Common)", "Moon Sugar",
@@ -1661,6 +1949,20 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "ui journal preview ready");
     }
 
+    /** Barter-only preview (ui barter): sample stock, goods, and piles. */
+    private void setupUiBarterPreview() {
+        barter.show("Arrille",
+            java.util.Arrays.asList("Iron Dagger (2) — 45g", "Bread (5) — 3g", "Torch (4) — 2g"),
+            java.util.Arrays.asList("Rusty Spoon (1) — 1g", "Corkbulb (3) — 2g"),
+            java.util.Arrays.asList("Iron Dagger x1 — 45g"),
+            java.util.Arrays.asList("Corkbulb x1 — 2g"),
+            "Your gold: 120", "Arrille's gold: 300", "You owe 43g", "", skin);
+        barter.placeWindow(80f, 90f);
+        barter.root().setVisible(true);
+        stage.getRoot().addActor(barter.root());
+        Gdx.app.log("JVM-MW", "ui barter preview ready");
+    }
+
     private void renderUiPreview() {
         if (uiPreviewBlack) {
             Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
@@ -1691,6 +1993,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             Pixmap upright = new Pixmap(w, h, Pixmap.Format.RGBA8888);
             upright.getPixels().put(flipped);
             String shotPath = uiPreviewPieces ? "uitest/ui-pieces.png"
+                : uiPreviewBarter ? "uitest/ui-barter.png"
                 : uiPreviewJournal ? "uitest/ui-journal.png"
                 : uiPreviewDialogue ? "uitest/ui-dialogue.png"
                 : uiPreviewBlack ? "uitest/ui-black.png" : "uitest/ui-preview.png";
@@ -1958,6 +2261,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         dialogue.setListener(new DialogueScreen.Listener() {
             @Override
             public void onTopic(int index) {
+                if (index == talkTopics.size() && barterOffered) {
+                    openBarter();
+                    return;
+                }
                 if (index < 0 || index >= talkTopics.size() || talkSnapshot == null) {
                     return;
                 }
@@ -2006,6 +2313,46 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if ("journal".equals(uiStack.currentName())) {
                     uiStack.pop();
                 }
+            }
+        });
+        barter = new BarterScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        barter.setListener(new BarterScreen.Listener() {
+            @Override
+            public void onBuyRow(int index) {
+                addToPile(true, index);
+            }
+
+            @Override
+            public void onSellRow(int index) {
+                addToPile(false, index);
+            }
+
+            @Override
+            public void onPileRow(boolean buying, int index) {
+                removeFromPile(buying, index);
+            }
+
+            @Override
+            public void onOffer() {
+                offerBarter();
+            }
+
+            @Override
+            public void onCancel() {
+                buyPile.clear();
+                sellPile.clear();
+                if ("barter".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
+            }
+
+            @Override
+            public void onPaneClosed() {
+                buyPile.clear();
+                sellPile.clear();
+                barterActorId = null;
+                barterNpc = null;
+                barterStock = null;
             }
         });
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
@@ -2307,6 +2654,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 snapshotBuf.append(" journal=").append(journalStages.size())
                     .append('/').append(journalEntries.size());
             }
+            if (barterActorId != null) {
+                snapshotBuf.append(" barter=").append(barterActorId);
+            }
             snapshotBuf.append('\n');
             if (loadedCell != null && !loadedCell.interior) {
                 snapshotBuf.append("grid=(").append(loadedCell.gridX).append(',').append(loadedCell.gridY).append(")\n");
@@ -2550,6 +2900,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             if (journal != null) {
                 journal.onResize(stage.getWidth(), stage.getHeight());
+            }
+            if (barter != null) {
+                barter.onResize(stage.getWidth(), stage.getHeight());
             }
         }
     }

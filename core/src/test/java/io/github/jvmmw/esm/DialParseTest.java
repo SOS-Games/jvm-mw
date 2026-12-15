@@ -106,21 +106,30 @@ class DialParseTest {
     private static byte[] npdt52(int level, int health, int disposition, int reputation, int rank) {
         ByteBuffer buf = ByteBuffer.allocate(52).order(ByteOrder.LITTLE_ENDIAN);
         buf.putShort(0, (short) level);
+        buf.put(8, (byte) 44);
+        buf.put(9, (byte) 51);
+        buf.put(34, (byte) 27);
         buf.putShort(38, (short) health);
         buf.putShort(40, (short) 50);
         buf.putShort(42, (short) 60);
         buf.put(44, (byte) disposition);
         buf.put(45, (byte) reputation);
         buf.put(46, (byte) rank);
+        buf.putInt(48, 250);
         return buf.array();
     }
 
     private static byte[] aidt(int hello, int fight, int flee, int alarm) {
+        return aidt(hello, fight, flee, alarm, 0);
+    }
+
+    private static byte[] aidt(int hello, int fight, int flee, int alarm, int services) {
         ByteBuffer buf = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN);
         buf.putShort(0, (short) hello);
         buf.put(2, (byte) fight);
         buf.put(3, (byte) flee);
         buf.put(4, (byte) alarm);
+        buf.putInt(8, services);
         return buf.array();
     }
 
@@ -240,6 +249,62 @@ class DialParseTest {
         assertEquals(5, npc.reputation);
         assertEquals(1, npc.rank);
         assertFalse(npc.hasStats);
+    }
+
+    @Test
+    void merchantDataParse() {
+        ByteArrayOutputStream subs = new ByteArrayOutputStream();
+        sub(subs, "NAME", str("trader test"));
+        sub(subs, "RNAM", str("Nord"));
+        sub(subs, "NPDT", npdt52(5, 80, 40, 3, 1));
+        sub(subs, "AIDT", aidt(100, 30, 70, 60, 0x27FF));
+        ByteBuffer npco1 = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN);
+        npco1.putInt(3);
+        byte[] id1 = "iron dagger\0".getBytes(StandardCharsets.US_ASCII);
+        npco1.put(id1, 0, id1.length);
+        sub(subs, "NPCO", npco1.array());
+        ByteBuffer npco2 = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN);
+        npco2.putInt(1);
+        byte[] id2 = "gold_001\0".getBytes(StandardCharsets.US_ASCII);
+        npco2.put(id2, 0, id2.length);
+        sub(subs, "NPCO", npco2.array());
+        byte[] data = concat(record("TES3", new byte[0]), record("NPC_", subs.toByteArray()), exteriorCell());
+        EsmFile.LoadedCell cell = EsmFile.loadExterior(new EsmReader(data), 0, 0);
+        EsmNpc npc = cell.npcs.get("trader test");
+        assertNotNull(npc);
+        assertEquals(250, npc.gold);
+        assertEquals(0x27FF, npc.services);
+        assertEquals(44, npc.personality);
+        assertEquals(51, npc.luck);
+        assertEquals(27, npc.mercantile);
+        assertEquals(3, npc.inventoryCounts.get("iron dagger"));
+        assertEquals(1, npc.inventoryCounts.get("gold_001"));
+    }
+
+    private static byte[] valuedRecord(String rec, String id, String dataSub, byte[] dataBytes) {
+        ByteArrayOutputStream subs = new ByteArrayOutputStream();
+        sub(subs, "NAME", str(id));
+        sub(subs, "FNAM", str("Thing"));
+        sub(subs, dataSub, dataBytes);
+        return record(rec, subs.toByteArray());
+    }
+
+    @Test
+    void itemValuesParse() {
+        byte[] weap = valuedRecord("WEAP", "iron dagger", "WPDT",
+            ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putFloat(1.5f).putInt(4, 123).array());
+        byte[] misc = valuedRecord("MISC", "gold_001", "MCDT",
+            ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putFloat(0.1f).putInt(4, 1).array());
+        byte[] appa = valuedRecord("APPA", "mortar", "AADT",
+            ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putInt(12, 55).array());
+        byte[] lock = valuedRecord("LOCK", "lockpick", "LKDT",
+            ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putFloat(0.5f).putInt(4, 9).array());
+        byte[] data = concat(record("TES3", new byte[0]), weap, misc, appa, lock, exteriorCell());
+        EsmFile.LoadedCell cell = EsmFile.loadExterior(new EsmReader(data), 0, 0);
+        assertEquals(123, cell.objects.get("iron dagger").value);
+        assertEquals(1, cell.objects.get("gold_001").value);
+        assertEquals(55, cell.objects.get("mortar").value);
+        assertEquals(9, cell.objects.get("lockpick").value);
     }
 
     @Test

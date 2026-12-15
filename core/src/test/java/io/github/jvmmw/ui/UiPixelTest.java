@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *                                               texture extents show up)
  *   gradlew :lwjgl3:run --args="ui dialogue 3" (dialogue pane alone)
  *   gradlew :lwjgl3:run --args="ui journal 3"  (journal pane alone)
+ *   gradlew :lwjgl3:run --args="ui barter 3"   (barter window alone)
  * Bands are image coordinates (row 0 at the top). Thresholds sit at
  * roughly half the measured counts so pattern changes do not flake,
  * while a missing border, scrollbar, or button still fails loudly.
@@ -182,5 +183,27 @@ class UiPixelTest {
         assertAtLeast("journal entries", goldCount(img, 150, 650, 150, 349), 800);
         assertAtLeast("journal close row", goldCount(img, 150, 650, 450, 474), 300);
         assertLessSaturated("journal top border", img, 150, 50, 650, 74);
+    }
+
+    /**
+     * Barter-only capture ("ui barter" launcher mode): the window
+     * sits near center, image x roughly 80-669, top border near
+     * y40, bottom border near y507. Bands cover the top border,
+     * the stock and your-goods rows, the buy and sell piles, and
+     * the Offer and Cancel buttons; thresholds sit well under
+     * the measured counts (top border alone holds about 2680
+     * gold pixels in its 8 px band).
+     */
+    @Test
+    void barterPreviewPixels() throws Exception {
+        BufferedImage img = loadCapture("ui-barter.png");
+        assertEquals(800, img.getWidth());
+        assertEquals(600, img.getHeight());
+        assertAtLeast("barter top border", goldCount(img, 80, 669, 40, 64), 1000);
+        assertAtLeast("barter stock rows", goldCount(img, 80, 374, 100, 249), 800);
+        assertAtLeast("barter your rows", goldCount(img, 375, 669, 100, 249), 500);
+        assertAtLeast("barter piles", goldCount(img, 80, 669, 300, 399), 400);
+        assertAtLeast("barter offer row", goldCount(img, 80, 669, 460, 507), 300);
+        assertLessSaturated("barter top border", img, 80, 40, 669, 55);
     }
 }

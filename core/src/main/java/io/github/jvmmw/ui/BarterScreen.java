@@ -1,0 +1,271 @@
+package io.github.jvmmw.ui;
+
+import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
+import com.badlogic.gdx.scenes.scene2d.ui.Label;
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
+import com.badlogic.gdx.scenes.scene2d.ui.Skin;
+import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
+import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.utils.Align;
+
+import java.util.List;
+
+/**
+ * Barter pane: merchant stock and your goods side by side, the buy
+ * and sell piles under them, gold totals, and Offer and Cancel. The
+ * app owns the stock, goods, and piles; this screen only shows row
+ * labels and reports clicks. Rows are pushed in on show (rebuild on
+ * show only, never per frame).
+ */
+public final class BarterScreen extends UiScreen {
+    public interface Listener {
+        /** Merchant stock row clicked: add 1 to the buy pile. */
+        void onBuyRow(int index);
+        /** Your goods row clicked: add 1 to the sell pile. */
+        void onSellRow(int index);
+        /** Pile row clicked: remove 1 (buying=true is the buy pile). */
+        void onPileRow(boolean buying, int index);
+        /** The Offer button was clicked. */
+        void onOffer();
+        /** The Cancel button was clicked: pop this screen off the stack. */
+        void onCancel();
+        /** This screen left the stack, by button or Esc. */
+        void onPaneClosed();
+    }
+
+    private static final float COLUMN_WIDTH = 270f;
+    private static final float LIST_HEIGHT = 190f;
+    private static final float PILE_HEIGHT = 75f;
+
+    private final Table window;
+    private final Table stock;
+    private final Table yours;
+    private final Table buyPile;
+    private final Table sellPile;
+    private final Label title;
+    private final Label yourGold;
+    private final Label merchantGold;
+    private final Label balance;
+    private final Label status;
+    private Listener listener;
+
+    /** Place the window's bottom-left corner (preview mode). */
+    public void placeWindow(float x, float y) {
+        window.setPosition(x, y);
+    }
+
+    public BarterScreen(Skin skin, Drawable background, Drawable divider) {
+        super("barter", new Group());
+        window = new Table(skin);
+        window.setBackground(background);
+        title = new Label("", skin, "title");
+        stock = new Table(skin);
+        yours = new Table(skin);
+        buyPile = new Table(skin);
+        sellPile = new Table(skin);
+        yourGold = new Label("", skin);
+        merchantGold = new Label("", skin);
+        balance = new Label("", skin);
+        status = new Label("", skin);
+
+        ScrollPane stockList = new ScrollPane(stock, skin);
+        stockList.setFadeScrollBars(false);
+        stockList.setScrollingDisabled(true, false);
+        hoverScrollFocus(stockList);
+        ScrollPane yourList = new ScrollPane(yours, skin);
+        yourList.setFadeScrollBars(false);
+        yourList.setScrollingDisabled(true, false);
+        hoverScrollFocus(yourList);
+        ScrollPane buyPileList = new ScrollPane(buyPile, skin);
+        buyPileList.setFadeScrollBars(false);
+        buyPileList.setScrollingDisabled(true, false);
+        hoverScrollFocus(buyPileList);
+        ScrollPane sellPileList = new ScrollPane(sellPile, skin);
+        sellPileList.setFadeScrollBars(false);
+        sellPileList.setScrollingDisabled(true, false);
+        hoverScrollFocus(sellPileList);
+
+        Table leftColumn = new Table(skin);
+        leftColumn.add(new Label("Merchant", skin)).align(Align.left).expandX().padBottom(4f).row();
+        leftColumn.add(stockList).width(COLUMN_WIDTH).height(LIST_HEIGHT);
+
+        Table rightColumn = new Table(skin);
+        rightColumn.add(new Label("Yours", skin)).align(Align.left).expandX().padBottom(4f).row();
+        rightColumn.add(yourList).width(COLUMN_WIDTH).height(LIST_HEIGHT);
+
+        Table columns = new Table(skin);
+        columns.add(leftColumn);
+        columns.add(rightColumn).padLeft(12f);
+
+        Table buyColumn = new Table(skin);
+        buyColumn.add(new Label("Buying:", skin)).align(Align.left).expandX().padBottom(4f).row();
+        buyColumn.add(buyPileList).width(COLUMN_WIDTH).height(PILE_HEIGHT);
+
+        Table sellColumn = new Table(skin);
+        sellColumn.add(new Label("Selling:", skin)).align(Align.left).expandX().padBottom(4f).row();
+        sellColumn.add(sellPileList).width(COLUMN_WIDTH).height(PILE_HEIGHT);
+
+        Table piles = new Table(skin);
+        piles.add(buyColumn);
+        piles.add(sellColumn).padLeft(12f);
+
+        Table gold = new Table(skin);
+        gold.add(yourGold).align(Align.left).expandX();
+        gold.add(merchantGold).align(Align.right);
+
+        TextButton offer = new TextButton("Offer", skin);
+        offer.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                if (listener != null) {
+                    listener.onOffer();
+                }
+            }
+        });
+        TextButton cancel = new TextButton("Cancel", skin);
+        cancel.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                if (listener != null) {
+                    listener.onCancel();
+                }
+            }
+        });
+
+        Table buttons = new Table();
+        buttons.add(offer).padRight(6f);
+        buttons.add(cancel);
+
+        window.add(title).align(Align.center).padBottom(2f).row();
+        if (divider != null) {
+            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+        }
+        window.add(columns).padBottom(8f).row();
+        window.add(piles).padBottom(8f).row();
+        window.add(gold).fillX().padBottom(2f).row();
+        window.add(balance).align(Align.center).padBottom(2f).row();
+        window.add(status).align(Align.center).padBottom(6f).row();
+        window.add(buttons).align(Align.center);
+        window.pack();
+        ((Group) root()).addActor(window);
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    @Override
+    public void onExit() {
+        if (listener != null) {
+            listener.onPaneClosed();
+        }
+    }
+
+    /**
+     * Show the merchant's stock, your goods, and both piles. Row
+     * order matches the given lists.
+     */
+    public void show(String merchantName,
+                     List<String> stockRows, List<String> yourRows,
+                     List<String> buyPileRows, List<String> sellPileRows,
+                     String yourGoldText, String merchantGoldText, String balanceText, String statusText,
+                     Skin skin) {
+        title.setText(merchantName);
+        yourGold.setText(yourGoldText);
+        merchantGold.setText(merchantGoldText);
+        balance.setText(balanceText);
+        status.setText(statusText);
+
+        stock.clear();
+        if (stockRows.isEmpty()) {
+            stock.add(new Label("Nothing for sale.", skin)).align(Align.left).row();
+        } else {
+            for (int i = 0; i < stockRows.size(); i++) {
+                final int index = i;
+                TextButton row = new TextButton(stockRows.get(i), skin);
+                row.getLabel().setAlignment(Align.left);
+                row.addListener(new ChangeListener() {
+                    @Override
+                    public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                        if (listener != null) {
+                            listener.onBuyRow(index);
+                        }
+                    }
+                });
+                stock.add(row).align(Align.left).expandX().padLeft(4f).row();
+            }
+        }
+
+        yours.clear();
+        if (yourRows.isEmpty()) {
+            yours.add(new Label("You carry nothing.", skin)).align(Align.left).row();
+        } else {
+            for (int i = 0; i < yourRows.size(); i++) {
+                final int index = i;
+                TextButton row = new TextButton(yourRows.get(i), skin);
+                row.getLabel().setAlignment(Align.left);
+                row.addListener(new ChangeListener() {
+                    @Override
+                    public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                        if (listener != null) {
+                            listener.onSellRow(index);
+                        }
+                    }
+                });
+                yours.add(row).align(Align.left).expandX().padLeft(4f).row();
+            }
+        }
+
+        buyPile.clear();
+        if (buyPileRows.isEmpty()) {
+            buyPile.add(new Label("Nothing yet.", skin)).align(Align.left).row();
+        } else {
+            for (int i = 0; i < buyPileRows.size(); i++) {
+                final int index = i;
+                TextButton row = new TextButton(buyPileRows.get(i), skin);
+                row.getLabel().setAlignment(Align.left);
+                row.addListener(new ChangeListener() {
+                    @Override
+                    public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                        if (listener != null) {
+                            listener.onPileRow(true, index);
+                        }
+                    }
+                });
+                buyPile.add(row).align(Align.left).expandX().padLeft(4f).row();
+            }
+        }
+
+        sellPile.clear();
+        if (sellPileRows.isEmpty()) {
+            sellPile.add(new Label("Nothing yet.", skin)).align(Align.left).row();
+        } else {
+            for (int i = 0; i < sellPileRows.size(); i++) {
+                final int index = i;
+                TextButton row = new TextButton(sellPileRows.get(i), skin);
+                row.getLabel().setAlignment(Align.left);
+                row.addListener(new ChangeListener() {
+                    @Override
+                    public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                        if (listener != null) {
+                            listener.onPileRow(false, index);
+                        }
+                    }
+                });
+                sellPile.add(row).align(Align.left).expandX().padLeft(4f).row();
+            }
+        }
+
+        window.pack();
+    }
+
+    /** Center the pane for this stage size. */
+    public void onResize(float stageWidth, float stageHeight) {
+        window.pack();
+        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
+            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+    }
+}

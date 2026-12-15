@@ -37,6 +37,16 @@ public final class EsmNpc {
     public int aiFight = -1;
     public int aiFlee = -1;
     public int aiAlarm = -1;
+    /** AIDT services bitfield (ESM::NPC::Services). 0 when absent. */
+    public int services;
+    /** NPDT gold pool. -1 when the record carries none. */
+    public int gold = -1;
+    /** 52-byte NPDT skill/attribute reads for barter prices. -1 when absent. */
+    public int mercantile = -1;
+    public int personality = -1;
+    public int luck = -1;
+    /** NPCO item id (lowercase) → total count carried (worn copies included). */
+    public final java.util.Map<String, Integer> inventoryCounts = new java.util.LinkedHashMap<>();
     /** NPDT pools (52-byte form only). Zero when the record autocalculates stats. */
     public int health;
     public int magicka;

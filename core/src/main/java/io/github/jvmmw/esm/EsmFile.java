@@ -562,6 +562,24 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                case "WPDT", "BKDT", "MCDT", "IRDT", "ALDT", "LKDT", "PBDT" -> {
+                    // weight (f32), value (i32): same head in all seven.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 8) {
+                        esm.skip(4);
+                        obj.value = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "AADT" -> {
+                    // type (i32), quality (f32), weight (f32), value (i32).
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 16) {
+                        esm.skip(12);
+                        obj.value = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
                 case "INDX" -> {
                     EsmPartRef part = new EsmPartRef();
                     esm.getSubHeader();
@@ -808,14 +826,28 @@ public final class EsmFile {
                     int size = esm.leftSub();
                     if (size == 52) {
                         npc.level = esm.getI16();
-                        esm.skip(36);
+                        esm.skip(6);
+                        npc.personality = esm.getU8();
+                        npc.luck = esm.getU8();
+                        esm.skip(24);
+                        npc.mercantile = esm.getU8();
+                        esm.skip(3);
                         npc.health = esm.getU16();
                         npc.magicka = esm.getU16();
                         npc.fatigue = esm.getU16();
                         npc.disposition = esm.getU8();
                         npc.reputation = esm.getU8();
                         npc.rank = esm.getU8();
+                        esm.skip(1);
+                        npc.gold = esm.getI32();
                         npc.hasStats = true;
+                    } else if (size >= 12) {
+                        npc.level = esm.getI16();
+                        npc.disposition = esm.getU8();
+                        npc.reputation = esm.getU8();
+                        npc.rank = esm.getU8();
+                        esm.skip(3);
+                        npc.gold = esm.getI32();
                     } else if (size >= 5) {
                         npc.level = esm.getI16();
                         npc.disposition = esm.getU8();
@@ -825,7 +857,8 @@ public final class EsmFile {
                     esm.skipRestOfSub();
                 }
                 case "AIDT" -> {
-                    // hello (u16), fight, flee, alarm (u8 each), services.
+                    // hello (u16), fight, flee, alarm (u8 each), padding,
+                    // services (i32 bitfield).
                     esm.getSubHeader();
                     if (esm.leftSub() >= 5) {
                         npc.aiHello = esm.getU16();
@@ -833,16 +866,21 @@ public final class EsmFile {
                         npc.aiFlee = esm.getU8();
                         npc.aiAlarm = esm.getU8();
                     }
+                    if (esm.leftSub() >= 7) {
+                        esm.skip(3);
+                        npc.services = esm.getI32();
+                    }
                     esm.skipRestOfSub();
                 }
                 case "NPCO" -> {
                     esm.getSubHeader();
-                    esm.getI32();
+                    int count = esm.getI32();
                     int n = Math.min(esm.leftSub(), 32);
                     String item = n > 0 ? esm.takeString(n) : "";
                     esm.skipRestOfSub();
                     if (!item.isEmpty()) {
                         npc.inventory.add(item);
+                        npc.inventoryCounts.merge(item.trim().toLowerCase(Locale.ROOT), count, Integer::sum);
                     }
                 }
                 case "AI_W", "AI_T", "AI_F", "AI_E", "AI_A" -> {

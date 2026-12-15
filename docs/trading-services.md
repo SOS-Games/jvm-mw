@@ -9,16 +9,21 @@ a conversation reaches a merchant. Price skill values come from
 
 ## Where things stand
 
-- Every item carries a base `value`. That is the only price data
-  parsed; nothing spends or earns it.
-- NPC inventory ids are parsed, and `autoEquip` reads them to dress
-  the person. Merchant stock quantities, merchant gold, and who
-  buys what are not parsed. The `AIDT` services flag is not parsed
-  either, so nobody is marked as offering training, repair, or
-  spellmaking.
-- There is no gold stack, no barter screen, and no dialogue to open
-  one from. Taking from the world is the only way items change
-  hands.
+- Base `value` is parsed for every tradeable item type (weapons,
+  books, misc, ingredients, potions, locks, probes, armor,
+  clothing), and NPC records carry gold pool, services flag,
+  mercantile/personality/luck, and inventory counts.
+- Prices follow OpenMW's barter formula (fatigue at full),
+  unit tested in `BarterRules`. Your mercantile comes from
+  `jvmmw.debug.mercantile` (default 0) until stats exist.
+- Talking to a merchant offers a **Barter** topic. The barter
+  window (phase 75) shows their sellable stock (your carry list
+  minus worn gear) and your goods, builds buy and sell piles by
+  clicking, and moves items and gold on **Offer**. A merchant
+  too short on gold refuses the whole offer with a reason.
+  Partial payment and haggling are not in yet.
+- Training, repair, and spellmaking are parsed as services bits
+  only; their verbs belong to stats, condition, and magic.
 
 ## Design
 

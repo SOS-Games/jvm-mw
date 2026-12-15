@@ -64,6 +64,12 @@ public final class DebugVars {
     /** Sun shadow pass on/off. Off keeps the plain pre-shadow programs. */
     public static boolean shadows = b("shadows", true);
 
+    /** Player mercantile for barter prices until a stats system exists. */
+    public static float mercantile = f("mercantile", 0f);
+
+    /** Merchant gold override for tuning tests. Negative: use the record pool. */
+    public static float merchantGold = f("merchantGold", -1f);
+
     /** Shadow camera half-size in TES units, centered on the eye. */
     public static float shadowBoxHalf = f("shadowBoxHalf", 2500f);
 
@@ -112,6 +118,8 @@ public final class DebugVars {
         shared.register("exteriorViewDistance", () -> Float.toString(exteriorViewDistance),
                 DebugVars::writeExteriorViewDistance);
         shared.register("shadows", () -> shadows ? "1" : "0", DebugVars::writeShadows);
+        shared.register("mercantile", () -> Float.toString(mercantile), DebugVars::writeMercantile);
+        shared.register("merchantGold", () -> Float.toString(merchantGold), DebugVars::writeMerchantGold);
         shared.register("shadowBoxHalf", () -> Float.toString(shadowBoxHalf), null);
         shared.register("shadowBias", () -> Float.toString(shadowBias), null);
         shared.register("shadowNormalBias", () -> Float.toString(shadowNormalBias), null);
@@ -128,6 +136,28 @@ public final class DebugVars {
             float value = Float.parseFloat(raw.trim());
             if (Float.isFinite(value)) {
                 exteriorViewDistance = Math.max(4096f, Math.min(163840f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeMercantile(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                mercantile = Math.max(0f, Math.min(100f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeMerchantGold(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                merchantGold = Math.max(-1f, value);
             }
         } catch (RuntimeException ignored) {
             // Keep the current value.
@@ -173,6 +203,8 @@ public final class DebugVars {
             .append(" gpuTimers=").append(gpuTimers ? 1 : 0)
             .append(" exteriorViewDistance=").append(exteriorViewDistance)
             .append(" shadows=").append(shadows ? 1 : 0)
+            .append(" mercantile=").append(mercantile)
+            .append(" merchantGold=").append(merchantGold)
             .append(" shadowBoxHalf=").append(shadowBoxHalf)
             .append(" shadowBias=").append(shadowBias)
             .append(" shadowNormalBias=").append(shadowNormalBias)
