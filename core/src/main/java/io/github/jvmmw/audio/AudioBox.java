@@ -52,8 +52,9 @@ public final class AudioBox {
     public static final float UNDERWATER_MUSIC_GAIN = 0.6f;
     /** Ambient gain multiplier while underwater. */
     public static final float UNDERWATER_AMBIENT_GAIN = 0.35f;
-    public static final float DEFAULT_MUSIC_VOLUME = 0.8f;
-    public static final float DEFAULT_AMBIENT_VOLUME = 0.4f;
+    /** Defaults are 30% of the old 0.8 and 0.4. Keep in sync with DebugVars. */
+    public static final float DEFAULT_MUSIC_VOLUME = 0.24f;
+    public static final float DEFAULT_AMBIENT_VOLUME = 0.12f;
 
     private final AudioBackend backend;
     private final AudioFileLister lister;

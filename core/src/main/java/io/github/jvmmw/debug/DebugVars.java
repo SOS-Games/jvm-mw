@@ -82,8 +82,8 @@ public final class DebugVars {
     /** Region music on/off. */
     public static boolean music = b("music", true);
 
-    /** Music gain, 0 to 1. */
-    public static float musicVolume = f("musicVolume", 0.8f);
+    /** Music gain, 0 to 1. Default is 30% of the old 0.8. */
+    public static float musicVolume = f("musicVolume", 0.24f);
 
     /** In-game HUD (bars and crosshair) on/off. */
     public static boolean hud = b("hud", true);
@@ -91,8 +91,8 @@ public final class DebugVars {
     /** E on a person opens dialogue. Off logs AI packages again (old behavior). */
     public static boolean dialogue = b("dialogue", true);
 
-    /** Ambient loop gain, 0 to 1. */
-    public static float ambientVolume = f("ambientVolume", 0.4f);
+    /** Ambient loop gain, 0 to 1. Default is 30% of the old 0.4. */
+    public static float ambientVolume = f("ambientVolume", 0.12f);
 
     private static boolean engineRegistered;
     private static Properties localProps;
@@ -124,8 +124,8 @@ public final class DebugVars {
         shared.register("shadowBias", () -> Float.toString(shadowBias), null);
         shared.register("shadowNormalBias", () -> Float.toString(shadowNormalBias), null);
         shared.register("music", () -> music ? "1" : "0", DebugVars::writeMusic);
-        shared.register("musicVolume", () -> Float.toString(musicVolume), null);
-        shared.register("ambientVolume", () -> Float.toString(ambientVolume), null);
+        shared.register("musicVolume", () -> Float.toString(musicVolume), DebugVars::writeMusicVolume);
+        shared.register("ambientVolume", () -> Float.toString(ambientVolume), DebugVars::writeAmbientVolume);
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
         engineRegistered = true;
@@ -182,6 +182,28 @@ public final class DebugVars {
     private static void writeMusic(String raw) {
         music = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeMusicVolume(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                musicVolume = Math.max(0f, Math.min(1f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeAmbientVolume(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                ambientVolume = Math.max(0f, Math.min(1f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
     }
 
     private static void writeGpuTimers(String raw) {
