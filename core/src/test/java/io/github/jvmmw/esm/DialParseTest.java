@@ -184,10 +184,10 @@ class DialParseTest {
     @Test
     void globDefaultsParse() {
         ByteArrayOutputStream floatGlob = new ByteArrayOutputStream();
-        sub(floatGlob, "GNAM", str("myglob"));
+        sub(floatGlob, "NAME", str("myglob"));
         sub(floatGlob, "FLTV", f32(2.5f));
         ByteArrayOutputStream shortGlob = new ByteArrayOutputStream();
-        sub(shortGlob, "GNAM", str("otherglob"));
+        sub(shortGlob, "NAME", str("otherglob"));
         sub(shortGlob, "SHRT", i16(-3));
         byte[] data = concat(
             record("TES3", new byte[0]),

@@ -17,8 +17,23 @@ to [scripting and quests](scripting-quests.md).
 - `E` on a person opens the conversation window: greeting text,
   offered topics, replies. Conditions are evaluated against a
   snapshot of today's honest state and the most specific
-  matching line wins. Result scripts do not run yet, so the
-  journal stays empty and disposition never moves.
+  matching line wins.
+- Result scripts run a small subset ([phase 72](phases/phase72-dialogue-scripts.md)):
+  `Journal`, `ModDisposition`/`SetDisposition`, `Player->AddItem`/
+  `RemoveItem`, and `Set` for known globals. A `Choice` line
+  pauses as buttons under the topics; picking one resumes the
+  script and `if`/`elseif`/`else` on the Choice variable picks
+  the branch. Other flow stops the script; everything else is
+  counted ignored. Journal stages feed conditions live, global
+  writes and disposition changes persist across talks. The
+  right column stretches to the widest topic, and the window
+  stays centered.
+- The journal screen ([phase 73](phases/phase73-journal-screen.md))
+  opens with **J**: append-only entries, quest and stage shown.
+  F3 shows `journal=<stages>/<entries>` once any entry exists.
+  Built together with phase 72; confirmed working in game
+  (Hrisskar choice flow included). Book-format restyle of the
+  journal screen is queued in [next-topics.md](next-topics.md).
 - `jvmmw.debug.dialogue=0` restores the old behavior (`E` logs
   AI packages). F3 shows `talk=<actor id>` while talk is open.
 

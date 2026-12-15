@@ -1015,7 +1015,7 @@ public final class EsmFile {
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
-                case "GNAM" -> name = esm.getHString();
+                case "NAME" -> name = esm.getHString();
                 case "FLTV" -> {
                     esm.getSubHeader();
                     value = esm.getF32();

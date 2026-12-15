@@ -19,6 +19,7 @@ These match what the viewer already is (walk Town, look, Dump) and were explicit
 | Topic | Why |
 | --- | --- |
 | **Books** | **E** on a book logs only. A simple read pane (no inventory). |
+| **Journal book format** | The journal is a flat scrolling list today. OpenMW shows an open book: two pages, page buttons, and a quest index page. Restyle later; data is already right. |
 | **Inventory for taken items** | Take unparents the mesh. A list of what you picked up. |
 | **Sacks / baskets open** | Chests with extra-data kf already lid; sacks do not. |
 | **More activate** | Beds, levers, and other `E` types beyond doors, chests, and take. |

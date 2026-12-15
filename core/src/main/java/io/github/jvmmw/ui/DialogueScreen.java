@@ -1,6 +1,8 @@
 package io.github.jvmmw.ui;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.Stage;
+import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
@@ -23,6 +25,8 @@ import java.util.List;
 public final class DialogueScreen extends UiScreen {
     public interface Listener {
         void onTopic(int index);
+        /** A Choice option button was clicked: index into the last shown choices. */
+        void onChoice(int index);
         /** The Goodbye button was clicked: pop this screen off the stack. */
         void onCloseRequest();
         /** This screen left the stack, by button or Esc. */
@@ -36,6 +40,10 @@ public final class DialogueScreen extends UiScreen {
 
     private final Table window;
     private final Table topics;
+    private final Table choices;
+    private final Cell<ScrollPane> topicCell;
+    private final Cell<Table> choicesCell;
+    private final Cell<TextButton> goodbyeCell;
     private final Label response;
     private final Label dispositionLabel;
     private final ScrollPane responsePane;
@@ -69,7 +77,11 @@ public final class DialogueScreen extends UiScreen {
 
         Table right = new Table(skin);
         right.add(dispositionLabel).align(Align.left).expandX().padBottom(6f).row();
-        right.add(topicList).width(SIDE_WIDTH).height(TOPICS_HEIGHT).padBottom(8f).row();
+        topicCell = right.add(topicList).width(SIDE_WIDTH).height(TOPICS_HEIGHT).padBottom(8f);
+        right.row();
+        choices = new Table(skin);
+        choicesCell = right.add(choices).width(SIDE_WIDTH).height(0f);
+        right.row();
         TextButton goodbye = new TextButton("Goodbye", skin);
         goodbye.addListener(new ChangeListener() {
             @Override
@@ -79,7 +91,7 @@ public final class DialogueScreen extends UiScreen {
                 }
             }
         });
-        right.add(goodbye).width(SIDE_WIDTH).height(23f).align(Align.left);
+        goodbyeCell = right.add(goodbye).width(SIDE_WIDTH).height(23f).align(Align.left);
 
         window.add(responsePane).width(HISTORY_WIDTH).height(HISTORY_HEIGHT).padRight(12f);
         window.add(right);
@@ -104,10 +116,12 @@ public final class DialogueScreen extends UiScreen {
             ? greetingText : heading + "\n\n" + greetingText);
         responsePane.setScrollY(Float.MAX_VALUE);
         topics.clear();
+        float widest = 0f;
         for (int i = 0; i < topicLabels.size(); i++) {
             final int index = i;
             TextButton topic = new TextButton(topicLabels.get(i), skin);
             topic.getLabel().setAlignment(Align.left);
+            widest = Math.max(widest, topic.getPrefWidth());
             topic.addListener(new ChangeListener() {
                 @Override
                 public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
@@ -118,7 +132,60 @@ public final class DialogueScreen extends UiScreen {
             });
             topics.add(topic).align(Align.left).expandX().padLeft(4f).row();
         }
+        // The right column stretches to the widest topic (plus its
+        // left pad and the scrollbar), between the usual width and
+        // a cap that keeps the history readable.
+        float rightWidth = Math.max(SIDE_WIDTH, Math.min(360f, widest + 20f));
+        topicCell.width(rightWidth);
+        choicesCell.width(rightWidth);
+        goodbyeCell.width(rightWidth);
+        choices.clear();
+        choicesCell.height(0f).padBottom(0f);
         window.pack();
+    }
+
+    /** Show Choice options under the topics. Clicking one reports its index. */
+    public void showChoices(List<String> choiceLabels, Skin skin) {
+        choices.clear();
+        float widest = 0f;
+        for (int i = 0; i < choiceLabels.size(); i++) {
+            final int index = i;
+            TextButton choice = new TextButton(choiceLabels.get(i), skin);
+            choice.getLabel().setAlignment(Align.left);
+            widest = Math.max(widest, choice.getPrefWidth());
+            choice.addListener(new ChangeListener() {
+                @Override
+                public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                    clearChoices();
+                    if (listener != null) {
+                        listener.onChoice(index);
+                    }
+                }
+            });
+            choices.add(choice).align(Align.left).expandX().padLeft(4f).padBottom(4f).row();
+        }
+        float rightWidth = Math.max(choicesCell.getPrefWidth(), Math.min(360f, widest + 20f));
+        choicesCell.width(rightWidth);
+        topicCell.width(rightWidth);
+        goodbyeCell.width(rightWidth);
+        choicesCell.height(choiceLabels.size() * 27f).padBottom(8f);
+        window.pack();
+        recenter();
+    }
+
+    /** Hide the Choice row (picked, superseded, or talk moved on). */
+    public void clearChoices() {
+        choices.clear();
+        choicesCell.height(0f).padBottom(0f);
+        window.pack();
+        recenter();
+    }
+
+    private void recenter() {
+        Stage stage = ((Group) root()).getStage();
+        if (stage != null) {
+            onResize(stage.getWidth(), stage.getHeight());
+        }
     }
 
     /** Append a reply to the history and scroll to the newest text. */

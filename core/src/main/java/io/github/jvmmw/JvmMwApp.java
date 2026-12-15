@@ -52,6 +52,7 @@ import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.InventoryScreen;
 import io.github.jvmmw.ui.DialogueScreen;
+import io.github.jvmmw.ui.JournalScreen;
 import io.github.jvmmw.ui.LootScreen;
 import io.github.jvmmw.ui.MenuTextures;
 import io.github.jvmmw.ui.UiScreen;
@@ -60,7 +61,9 @@ import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
+import io.github.jvmmw.esm.DialogueScripts;
 import io.github.jvmmw.esm.DialogueSelect;
+import io.github.jvmmw.esm.JournalEntry;
 import io.github.jvmmw.esm.EsmDial;
 import io.github.jvmmw.esm.EsmDialInfo;
 import io.github.jvmmw.esm.EsmFile;
@@ -89,7 +92,10 @@ import io.github.jvmmw.resource.TestData;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -130,6 +136,19 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String talkActorId;
     private List<EsmDial> talkTopics = List.of();
     private DialogueSelect.Snapshot talkSnapshot;
+    /** Paused result script after a Choice line, waiting for the player's pick. */
+    private List<String> pendingScriptLines;
+    private List<DialogueScripts.Choice> pendingChoices;
+    private EsmNpc talkNpc;
+    private JournalScreen journal;
+    /** Quest id (lowercase) → highest journal stage recorded. */
+    private final Map<String, Integer> journalStages = new LinkedHashMap<>();
+    /** Append-only journal entries, oldest first. */
+    private final List<JournalEntry> journalEntries = new ArrayList<>();
+    /** Script-written globals (lowercase name), laid over ESM defaults. */
+    private final Map<String, Float> scriptGlobals = new HashMap<>();
+    /** NPC id (lowercase) → current disposition, moved by result scripts. */
+    private final Map<String, Integer> actorDispositions = new HashMap<>();
     private ContainerOpen.Placed lootPlaced;
     /** Item ids the player has taken from containers, one entry per unit. */
     private final List<String> playerLoot = new ArrayList<>();
@@ -234,6 +253,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreviewBlack;
     private boolean uiPreviewPieces;
     private boolean uiPreviewDialogue;
+    private boolean uiPreviewJournal;
     private long uiPreviewDeadlineNanos;
     private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
@@ -257,6 +277,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewPieces = true;
                 } else if ("dialogue".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewDialogue = true;
+                } else if ("journal".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewJournal = true;
                 } else {
                     try {
                         waitNanos = (long) (Double.parseDouble(startupArgs[i]) * 1_000_000_000d);
@@ -382,6 +404,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                         && ("loot".equals(uiStack.currentName())
                             || "inventory".equals(uiStack.currentName())
                             || "dialogue".equals(uiStack.currentName())
+                            || "journal".equals(uiStack.currentName())
                             || "character".equals(uiStack.currentName()))) {
                         uiStack.pop();
                         return true;
@@ -431,6 +454,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                             uiStack.pop();
                         } else if ("-".equals(uiStack.currentName())) {
                             openInventoryPane();
+                        }
+                    }
+                    return true;
+                }
+                if (keycode == Input.Keys.J) {
+                    if (!isLoading() && uiStack != null) {
+                        if ("journal".equals(uiStack.currentName())) {
+                            uiStack.pop();
+                        } else if ("-".equals(uiStack.currentName())) {
+                            openJournalPane();
                         }
                     }
                     return true;
@@ -1243,6 +1276,130 @@ public final class JvmMwApp extends ApplicationAdapter {
         return fallback;
     }
 
+    /** Open the journal (J). Entries are pushed in on open only. */
+    private void openJournalPane() {
+        if (journal == null || uiStack == null) {
+            return;
+        }
+        journal.show(journalEntries, skin);
+        uiStack.push(journal);
+        journal.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /** Where result scripts write: journal, disposition, loot, globals. */
+    private final DialogueScripts.Sink talkSink = new DialogueScripts.Sink() {
+        @Override
+        public void journal(String questId, int stage) {
+            String key = questId.toLowerCase(java.util.Locale.ROOT);
+            int current = journalStages.getOrDefault(key, 0);
+            if (stage <= current) {
+                return;
+            }
+            journalStages.put(key, stage);
+            String text = "";
+            String display = questId;
+            if (loadedCell != null) {
+                EsmDial dial = loadedCell.dials.get(key);
+                if (dial != null) {
+                    display = dial.id;
+                    for (EsmDialInfo info : dial.infos) {
+                        if (info.disposition == stage) {
+                            text = info.response == null ? "" : info.response;
+                            break;
+                        }
+                    }
+                }
+            }
+            journalEntries.add(new JournalEntry(display, stage, text));
+        }
+
+        @Override
+        public void modDisposition(int delta) {
+            storeDisposition(dispositionBase(talkNpc) + delta);
+        }
+
+        @Override
+        public void setDisposition(int value) {
+            storeDisposition(value);
+        }
+
+        @Override
+        public void addItem(String itemId, int count) {
+            for (int i = 0; i < count; i++) {
+                playerLoot.add(itemId);
+            }
+        }
+
+        @Override
+        public void removeItem(String itemId, int count) {
+            int left = count;
+            for (int i = 0; i < playerLoot.size() && left > 0;) {
+                if (playerLoot.get(i).equalsIgnoreCase(itemId)) {
+                    playerLoot.remove(i);
+                    left--;
+                } else {
+                    i++;
+                }
+            }
+        }
+
+        @Override
+        public void setGlobal(String name, float value) {
+            scriptGlobals.put(name.toLowerCase(java.util.Locale.ROOT), value);
+        }
+
+        @Override
+        public boolean isGlobal(String name) {
+            String key = name.toLowerCase(java.util.Locale.ROOT);
+            return scriptGlobals.containsKey(key)
+                || (loadedCell != null && loadedCell.globals.containsKey(key));
+        }
+    };
+
+    /** Stored disposition for an NPC, else its record byte, else 50. */
+    private int dispositionBase(EsmNpc npc) {
+        if (npc == null || npc.id == null) {
+            return 50;
+        }
+        Integer stored = actorDispositions.get(npc.id.toLowerCase(java.util.Locale.ROOT));
+        if (stored != null) {
+            return stored;
+        }
+        return npc.disposition >= 0 ? npc.disposition : 50;
+    }
+
+    private void storeDisposition(int value) {
+        if (talkNpc == null || talkNpc.id == null) {
+            return;
+        }
+        actorDispositions.put(talkNpc.id.toLowerCase(java.util.Locale.ROOT),
+            Math.max(0, Math.min(100, value)));
+    }
+
+    /** Run one INFO result script (greeting or picked topic reply). */
+    private void runTalkScript(EsmDialInfo info) {
+        if (info == null || info.resultScript == null || info.resultScript.isBlank()) {
+            return;
+        }
+        handleTalkResult(DialogueScripts.run(info.resultScript, talkActorId, talkSink));
+    }
+
+    /** A paused script (Choice) shows its options; anything else clears the pause. */
+    private void handleTalkResult(DialogueScripts.Result result) {
+        if (result.pendingChoices != null && !result.pendingChoices.isEmpty()) {
+            pendingScriptLines = result.remainingLines;
+            pendingChoices = result.pendingChoices;
+            List<String> labels = new ArrayList<>(result.pendingChoices.size());
+            for (DialogueScripts.Choice choice : result.pendingChoices) {
+                labels.add(choice.text);
+            }
+            dialogue.showChoices(labels, skin);
+        } else {
+            pendingScriptLines = null;
+            pendingChoices = null;
+        }
+    }
+
     /**
      * Open talk with an NPC (E). Greeting and topic list resolve
      * once, here; the snapshot is taken before this actor counts
@@ -1262,9 +1419,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         talkSnapshot = snapshot;
         talkTopics = topics;
         talkActorId = npc.id;
+        talkNpc = npc;
         String heading = npc.name == null || npc.name.isEmpty() ? npc.id : npc.name;
         dialogue.show(heading, greeting == null ? "" : greeting.response, labels, skin);
         dialogue.setDisposition(snapshot.actorDisposition);
+        runTalkScript(greeting);
         talkedActorIds.add((npc.id == null ? "" : npc.id).toLowerCase(java.util.Locale.ROOT));
         if (!"dialogue".equals(uiStack.currentName())) {
             uiStack.push(dialogue);
@@ -1286,7 +1445,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         s.actorFaction = npc.factionId == null ? "" : npc.factionId;
         s.actorGender = npc.female() ? 1 : 0;
         s.actorLevel = npc.level;
-        s.actorDisposition = npc.disposition >= 0 ? npc.disposition : 50;
+        s.actorDisposition = dispositionBase(npc);
         s.actorRank = npc.rank;
         s.actorReputation = Math.max(0, npc.reputation);
         s.aiHello = npc.aiHello;
@@ -1303,6 +1462,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell != null) {
             s.globals.putAll(loadedCell.globals);
         }
+        s.globals.putAll(scriptGlobals);
+        s.journal.putAll(journalStages);
         for (String item : playerLoot) {
             s.inventory.merge(item.toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
         }
@@ -1406,6 +1567,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             setupUiDialoguePreview();
             return;
         }
+        if (uiPreviewJournal) {
+            setupUiJournalPreview();
+            return;
+        }
         java.util.List<String> lootLabels = java.util.Arrays.asList(
             "Iron Dagger x2", "Gold x12", "Flora Muckspur", "Lockpick x5", "Steel Longsword",
             "Cheap Wine", "Bread", "Torch x3", "Soul Gem (Common)", "Moon Sugar",
@@ -1480,6 +1645,22 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "ui dialogue preview ready");
     }
 
+    /** Journal-only preview (ui journal): two sample entries, centered. */
+    private void setupUiJournalPreview() {
+        journal.show(java.util.Arrays.asList(
+            new JournalEntry("IL_TalosTreason", 50,
+                "I have been asked to investigate the Talos cult within the Imperial Legion. "
+                    + "I should report to Darius Petilius at Moonmoth Legion Fort for details."),
+            new JournalEntry("CensusAndExcisePass", 10,
+                "I have been given a package for the Emperor and deported to Morrowind. "
+                    + "I should deliver the papers to Caius Cosades in Balmora.")),
+            skin);
+        journal.placeWindow(170f, 140f);
+        journal.root().setVisible(true);
+        stage.getRoot().addActor(journal.root());
+        Gdx.app.log("JVM-MW", "ui journal preview ready");
+    }
+
     private void renderUiPreview() {
         if (uiPreviewBlack) {
             Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
@@ -1510,6 +1691,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             Pixmap upright = new Pixmap(w, h, Pixmap.Format.RGBA8888);
             upright.getPixels().put(flipped);
             String shotPath = uiPreviewPieces ? "uitest/ui-pieces.png"
+                : uiPreviewJournal ? "uitest/ui-journal.png"
                 : uiPreviewDialogue ? "uitest/ui-dialogue.png"
                 : uiPreviewBlack ? "uitest/ui-black.png" : "uitest/ui-preview.png";
             Gdx.files.local("uitest").file().mkdirs();
@@ -1779,8 +1961,25 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (index < 0 || index >= talkTopics.size() || talkSnapshot == null) {
                     return;
                 }
+                pendingScriptLines = null;
+                pendingChoices = null;
+                dialogue.clearChoices();
                 EsmDialInfo info = DialogueSelect.best(talkTopics.get(index), talkSnapshot);
                 dialogue.setResponse(info == null ? "" : info.response);
+                runTalkScript(info);
+            }
+
+            @Override
+            public void onChoice(int index) {
+                if (index < 0 || pendingChoices == null || index >= pendingChoices.size()
+                    || pendingScriptLines == null) {
+                    return;
+                }
+                int choiceId = pendingChoices.get(index).id;
+                List<String> lines = pendingScriptLines;
+                pendingScriptLines = null;
+                pendingChoices = null;
+                handleTalkResult(DialogueScripts.resume(lines, choiceId, talkActorId, talkSink));
             }
 
             @Override
@@ -1795,6 +1994,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                 talkActorId = null;
                 talkTopics = List.of();
                 talkSnapshot = null;
+                talkNpc = null;
+                pendingScriptLines = null;
+                pendingChoices = null;
+            }
+        });
+        journal = new JournalScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        journal.setListener(new JournalScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                if ("journal".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
             }
         });
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
@@ -2092,6 +2303,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (talkActorId != null) {
                 snapshotBuf.append(" talk=").append(talkActorId);
             }
+            if (!journalEntries.isEmpty()) {
+                snapshotBuf.append(" journal=").append(journalStages.size())
+                    .append('/').append(journalEntries.size());
+            }
             snapshotBuf.append('\n');
             if (loadedCell != null && !loadedCell.interior) {
                 snapshotBuf.append("grid=(").append(loadedCell.gridX).append(',').append(loadedCell.gridY).append(")\n");
@@ -2332,6 +2547,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             if (dialogue != null) {
                 dialogue.onResize(stage.getWidth(), stage.getHeight());
+            }
+            if (journal != null) {
+                journal.onResize(stage.getWidth(), stage.getHeight());
             }
         }
     }

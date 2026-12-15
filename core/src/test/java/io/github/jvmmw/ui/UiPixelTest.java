@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   gradlew :lwjgl3:run --args="ui black 3"    (pure black: stretched
  *                                               texture extents show up)
  *   gradlew :lwjgl3:run --args="ui dialogue 3" (dialogue pane alone)
+ *   gradlew :lwjgl3:run --args="ui journal 3"  (journal pane alone)
  * Bands are image coordinates (row 0 at the top). Thresholds sit at
  * roughly half the measured counts so pattern changes do not flake,
  * while a missing border, scrollbar, or button still fails loudly.
@@ -164,5 +165,22 @@ class UiPixelTest {
         assertAtLeast("dialogue topics", goldCount(img, 117, 683, 300, 399), 400);
         assertAtLeast("dialogue goodbye row", goldCount(img, 117, 683, 475, 499), 300);
         assertLessSaturated("dialogue top border", img, 117, 100, 683, 124);
+    }
+
+    /**
+     * Journal-only capture ("ui journal" launcher mode): the pane
+     * sits near center, image x roughly 170-630, top border near
+     * y50. Bands cover the title, the entry list, and the Close
+     * row; thresholds sit well under the measured counts.
+     */
+    @Test
+    void journalPreviewPixels() throws Exception {
+        BufferedImage img = loadCapture("ui-journal.png");
+        assertEquals(800, img.getWidth());
+        assertEquals(600, img.getHeight());
+        assertAtLeast("journal top/title", goldCount(img, 150, 650, 50, 99), 400);
+        assertAtLeast("journal entries", goldCount(img, 150, 650, 150, 349), 800);
+        assertAtLeast("journal close row", goldCount(img, 150, 650, 450, 474), 300);
+        assertLessSaturated("journal top border", img, 150, 50, 650, 74);
     }
 }
