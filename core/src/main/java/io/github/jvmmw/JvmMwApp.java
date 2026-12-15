@@ -205,6 +205,14 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float yaw = START_YAW;
     private float pitch = START_PITCH;
     private float moveScale = 180f;
+    /** Last WASD input mask intent and step for the F3 dump: fwd=1 back=2 left=4 right=8. */
+    private static final String[] MOVE_LABELS = {
+        "-", "fwd", "back", "fwd+back", "left", "fwd+left", "back+left", "fwd+back+left",
+        "right", "fwd+right", "back+right", "fwd+back+right", "left+right", "fwd+left+right",
+        "back+left+right", "all"};
+    private String lastMoveLabel = "-";
+    private float lastMoveDx;
+    private float lastMoveDz;
     private final Vector3 eye = new Vector3();
     private final Vector3 lookDir = new Vector3();
     private final Vector2 tmpScreen = new Vector2();
@@ -2630,6 +2638,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (!blockReason.isEmpty()) {
                 snapshotBuf.append(" block=").append(blockReason);
             }
+            String lastBlock = BulletWorld.lastBlockReason();
+            if (!lastBlock.isEmpty()) {
+                snapshotBuf.append(" lastBlock=").append(lastBlock);
+            }
+            snapshotBuf.append(" move=").append(lastMoveLabel)
+                .append(" (").append(lastMoveDx).append(',').append(lastMoveDz).append(')')
+                .append(" vel=(").append(BulletWorld.lastVx).append(',').append(BulletWorld.lastVz).append(')');
             snapshotBuf.append(" gate=").append(BulletWorld.takeGateBlocks())
                 .append(" ready=").append(BulletWorld.readyAtGl(eye.x, eye.z))
                 .append(" readyN=").append(BulletWorld.readyCount())
@@ -2859,6 +2874,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT))) {
             dy -= speed;
         }
+        int moveMask = (forward ? 1 : 0) | (back ? 2 : 0) | (left ? 4 : 0) | (right ? 8 : 0);
+        lastMoveLabel = MOVE_LABELS[moveMask];
+        lastMoveDx = dx;
+        lastMoveDz = dz;
         if (!shotMode && cellBuilder != null && !isLoading()) {
             if (BulletWorld.readyAtGl(eye.x, eye.z)) {
                 if ((dx != 0f || dz != 0f) && !BulletWorld.readyAtGl(eye.x + dx, eye.z + dz)) {

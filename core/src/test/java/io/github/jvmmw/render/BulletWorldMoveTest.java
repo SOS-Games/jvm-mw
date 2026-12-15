@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -94,6 +95,23 @@ class BulletWorldMoveTest {
         BulletWorld.move(falling, 0f, 0f, 0f, 1f);
         assertTrue(falling.y > BulletWorld.EYE_HEIGHT - 5f, "fell through the floor at y=" + falling.y);
         assertTrue(falling.y < BulletWorld.EYE_HEIGHT + 30f, "never reached the floor at y=" + falling.y);
+    }
+
+    @Test
+    void lastBlockReasonSticksAfterRecentWindowPasses() {
+        floor();
+        BulletWorld.addWorldTris(quad(40f, 0f, -80f, 40f, 0f, 80f, 40f, 400f, 80f, 40f, 400f, -80f));
+        Vector3 eye = stand(0f, 0f);
+        for (int i = 0; i < 30; i++) {
+            BulletWorld.move(eye, 10f, 0f, 0f, DT);
+        }
+        assertEquals("wall0", BulletWorld.lastBlockReason());
+        // Walk away for longer than the recent-block window: blockReason clears, lastBlock sticks.
+        for (int i = 0; i < 200; i++) {
+            BulletWorld.move(eye, -1f, 0f, 0f, DT);
+        }
+        assertEquals("", BulletWorld.blockReason());
+        assertEquals("wall0", BulletWorld.lastBlockReason());
     }
 
     private static Vector3 stand(float x, float z) {

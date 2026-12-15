@@ -246,6 +246,15 @@ public final class BulletWorld {
         return motor == null ? "" : motor.blockReason();
     }
 
+    /** Sticky reason for the last blocked move since the world was bound. */
+    public static String lastBlockReason() {
+        return motor == null ? "" : motor.lastBlockReason();
+    }
+
+    /** Horizontal velocity of the last player move, GL units per second. */
+    public static float lastVx;
+    public static float lastVz;
+
     private static int gateBlocks;
 
     /** Called when the ready-at gate zeroes a move before the motor sees it. */
@@ -567,6 +576,8 @@ public final class BulletWorld {
             return;
         }
         motor.move(eye, dx, dy, dz, dt);
+        lastVx = motor.lastVx();
+        lastVz = motor.lastVz();
         onGround = motor.onGround();
         floorY = motor.floorY();
         ceilY = motor.ceilY();
