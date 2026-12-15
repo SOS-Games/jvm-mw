@@ -4,9 +4,9 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.awt.image.BufferedImage;
-import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 import javax.imageio.ImageIO;
 
@@ -14,26 +14,38 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Pixel checks on the UI preview capture (build/ui-preview.png), produced
- * by the "ui" launcher mode at exactly 800x600. Run it first:
- * gradlew :lwjgl3:run --args="ui 3"
- * Bands below are image coordinates (row 0 at the top). Thresholds sit at
- * roughly half the measured counts so pattern changes do not flake, while
- * a missing border, scrollbar, or button still fails loudly.
+ * Pixel checks on UI preview captures in uitest/, produced by the "ui"
+ * launcher mode at exactly 800x600:
+ *   gradlew :lwjgl3:run --args="ui 3"          (normal background)
+ *   gradlew :lwjgl3:run --args="ui black 3"    (pure black: stretched
+ *                                               texture extents show up)
+ * Bands are image coordinates (row 0 at the top). Thresholds sit at
+ * roughly half the measured counts so pattern changes do not flake,
+ * while a missing border, scrollbar, or button still fails loudly.
+ * Captures found in build/ are copied into uitest/ so the appearance
+ * can be checked after the test run.
  */
 class UiPixelTest {
-    private static BufferedImage loadPreview() throws Exception {
+    private static BufferedImage loadCapture(String fileName) throws Exception {
         Path[] candidates = {
-            Path.of("build/ui-preview.png"),
-            Path.of("../build/ui-preview.png"),
-            Path.of("jvm-mw/build/ui-preview.png")
+            Path.of("uitest/" + fileName),
+            Path.of("../uitest/" + fileName),
+            Path.of("build/" + fileName),
+            Path.of("../build/" + fileName),
+            Path.of("jvm-mw/uitest/" + fileName),
+            Path.of("jvm-mw/build/" + fileName)
         };
         for (Path p : candidates) {
             if (Files.isRegularFile(p)) {
+                Path out = Path.of("uitest/" + fileName);
+                if (!p.normalize().endsWith(out.normalize()) && !Files.exists(out)) {
+                    Files.createDirectories(Path.of("uitest"));
+                    Files.copy(p, out, StandardCopyOption.REPLACE_EXISTING);
+                }
                 return ImageIO.read(p.toFile());
             }
         }
-        Assumptions.abort("no ui-preview.png found; run gradlew :lwjgl3:run --args=\"ui 3\" first");
+        Assumptions.abort("no " + fileName + " found; run the ui preview first");
         return null;
     }
 
@@ -66,9 +78,30 @@ class UiPixelTest {
             "expected dark navy at " + x + "," + y + " got " + r + "," + g + "," + b);
     }
 
-    @Test
-    void previewPixels() throws Exception {
-        BufferedImage img = loadPreview();
+    private static void assertAtLeast(String what, int counted, double threshold) {
+        assertTrue(counted > threshold,
+            what + ": counted " + counted + " gold px, expected more than " + threshold);
+    }
+
+    private static void assertLessSaturated(String what, BufferedImage img,
+        int x0, int y0, int x1, int y1) {
+        int bad = 0;
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                int rgb = img.getRGB(x, y);
+                int r = (rgb >> 16) & 255;
+                int g = (rgb >> 8) & 255;
+                int b = rgb & 255;
+                int spread = Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+                if (spread > 130) {
+                    bad++;
+                }
+            }
+        }
+        assertEquals(0, bad, what + ": " + bad + " oversaturated px (texture garbage?)");
+    }
+
+    private static void assertPreview(BufferedImage img, double goldFactor) {
         assertEquals(800, img.getWidth());
         assertEquals(600, img.getHeight());
 
@@ -77,23 +110,39 @@ class UiPixelTest {
         assertDark(img, 700, 500);
 
         // Loot pane border: gold beads along top, bottom, and left edges.
-        assertTrue(goldCount(img, 30, 488, 52, 62) > 40, "loot top border missing");
-        assertTrue(goldCount(img, 30, 488, 408, 418) > 10, "loot bottom border missing");
-        assertTrue(goldCount(img, 28, 38, 60, 410) > 10, "loot left border missing");
+        assertAtLeast("loot top border", goldCount(img, 30, 488, 52, 62), 40 * goldFactor);
+        assertAtLeast("loot bottom border", goldCount(img, 30, 488, 408, 418), 10 * goldFactor);
+        assertAtLeast("loot left border", goldCount(img, 28, 38, 60, 410), 10 * goldFactor);
+        // Border bands hold only tan beads and dark fill: saturated pink,
+        // green, or blue noise there means a texture upload read garbage.
+        assertLessSaturated("loot top border", img, 30, 52, 488, 62);
+        assertLessSaturated("loot bottom border", img, 30, 408, 488, 418);
+        assertLessSaturated("loot left border", img, 28, 60, 38, 410);
 
         // Title lettering plus the tiled divider rule below it.
-        assertTrue(goldCount(img, 40, 480, 58, 100) > 150, "loot title/divider missing");
-        assertTrue(goldCount(img, 40, 480, 84, 96) > 100, "loot divider missing");
+        assertAtLeast("loot title/divider", goldCount(img, 40, 480, 58, 100), 150 * goldFactor);
+        assertAtLeast("loot divider", goldCount(img, 40, 480, 84, 96), 100 * goldFactor);
 
         // Textured scrollbar along the list's right edge.
-        assertTrue(goldCount(img, 468, 490, 100, 350) > 100, "scrollbar missing");
+        assertAtLeast("scrollbar", goldCount(img, 468, 490, 100, 350), 100 * goldFactor);
 
         // Take buttons down the right side, Take All and Close at the bottom.
-        assertTrue(goldCount(img, 410, 465, 100, 350) > 800, "take buttons missing");
-        assertTrue(goldCount(img, 150, 360, 380, 418) > 150, "bottom buttons missing");
+        assertAtLeast("take buttons", goldCount(img, 410, 465, 100, 350), 800 * goldFactor);
+        assertAtLeast("bottom buttons", goldCount(img, 150, 360, 380, 418), 150 * goldFactor);
 
         // Character pane border and title.
-        assertTrue(goldCount(img, 600, 790, 408, 418) > 15, "character top border missing");
-        assertTrue(goldCount(img, 650, 750, 420, 445) > 50, "character title missing");
+        assertAtLeast("character top border", goldCount(img, 600, 790, 408, 418), 15 * goldFactor);
+        assertAtLeast("character title", goldCount(img, 650, 750, 420, 445), 50 * goldFactor);
+    }
+
+    @Test
+    void previewPixels() throws Exception {
+        assertPreview(loadCapture("ui-preview.png"), 1.0);
+    }
+
+    /** Black background: same layout, gold counts soften with the backdrop. */
+    @Test
+    void blackPreviewPixels() throws Exception {
+        assertPreview(loadCapture("ui-black.png"), 0.6);
     }
 }

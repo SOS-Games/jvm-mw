@@ -215,8 +215,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean shotDone;
 
     // UI preview mode (launcher arg "ui"): no game load, panes on screen,
-    // screenshot to build/ui-preview.png, then exit. For pixel tests.
+    // screenshot to uitest/, then exit. For pixel tests. A "black" arg
+    // clears to pure black so stretched texture extents show up.
     private boolean uiPreview;
+    private boolean uiPreviewBlack;
+    private boolean uiPreviewPieces;
     private long uiPreviewDeadlineNanos;
     private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
@@ -232,11 +235,19 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void parseUiPreviewArgs() {
         uiPreview = startupArgs.length >= 1 && "ui".equalsIgnoreCase(startupArgs[0]);
         long waitNanos = 2_000_000_000L;
-        if (uiPreview && startupArgs.length >= 2) {
-            try {
-                waitNanos = (long) (Double.parseDouble(startupArgs[1]) * 1_000_000_000d);
-            } catch (NumberFormatException e) {
-                // Keep the default wait.
+        if (uiPreview) {
+            for (int i = 1; i < startupArgs.length; i++) {
+                if ("black".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewBlack = true;
+                } else if ("pieces".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewPieces = true;
+                } else {
+                    try {
+                        waitNanos = (long) (Double.parseDouble(startupArgs[i]) * 1_000_000_000d);
+                    } catch (NumberFormatException e) {
+                        // Keep the default wait.
+                    }
+                }
             }
         }
         uiPreviewDeadlineNanos = System.nanoTime() + waitNanos;
@@ -1291,6 +1302,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (perfHud != null) {
             perfHud.setVisible(false);
         }
+        if (uiPreviewPieces) {
+            setupUiPieces();
+            return;
+        }
         java.util.List<String> lootLabels = java.util.Arrays.asList(
             "Iron Dagger x2", "Gold x12", "Flora Muckspur", "Lockpick x5", "Steel Longsword",
             "Cheap Wine", "Bread", "Torch x3", "Soul Gem (Common)", "Moon Sugar",
@@ -1306,8 +1321,54 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "ui preview ready");
     }
 
+    /** Pieces showcase: each menu texture alone, enlarged, for defect hunting. */
+    private void setupUiPieces() {
+        String[] stems = {
+            "menu_thick_border_top_left_corner", "menu_thick_border_top_right_corner",
+            "menu_thick_border_bottom_left_corner", "menu_thick_border_bottom_right_corner",
+            "menu_thick_border_top", "menu_thick_border_left",
+            "menu_button_frame_top_left_corner", "menu_button_frame_top",
+            "menu_thin_border_top_left_corner", "menu_thin_border_top",
+            "menu_divider", "menu_scroll_scroller_middle"
+        };
+        float x = 8f;
+        float y = 520f;
+        for (String stem : stems) {
+            try {
+                com.badlogic.gdx.graphics.g2d.TextureRegion region =
+                    MenuTextures.region("textures/" + stem + ".dds");
+                com.badlogic.gdx.scenes.scene2d.ui.Image img =
+                    new com.badlogic.gdx.scenes.scene2d.ui.Image(
+                        new com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable(region));
+                float w = region.getRegionWidth();
+                float h = region.getRegionHeight();
+                float scale = Math.min(64f / w, 64f / h);
+                if (scale < 1f) {
+                    scale = 1f;
+                }
+                float dw = Math.min(256f, w * scale);
+                float dh = Math.min(64f, h * scale);
+                img.setSize(dw, dh);
+                if (x + dw > 792f) {
+                    x = 8f;
+                    y -= 72f;
+                }
+                img.setPosition(x, y);
+                stage.getRoot().addActor(img);
+                x += dw + 8f;
+            } catch (Exception e) {
+                Gdx.app.log("JVM-MW", "pieces showcase failed for " + stem + ": " + e.getMessage());
+            }
+        }
+        Gdx.app.log("JVM-MW", "ui pieces ready");
+    }
+
     private void renderUiPreview() {
-        Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
+        if (uiPreviewBlack) {
+            Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+        } else {
+            Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
+        }
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
         ForwardRenderer.resetForScene2d();
         updateLoader();
@@ -1331,10 +1392,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             Pixmap upright = new Pixmap(w, h, Pixmap.Format.RGBA8888);
             upright.getPixels().put(flipped);
-            com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local("build/ui-preview.png"), upright);
+            String shotPath = uiPreviewPieces ? "uitest/ui-pieces.png"
+                : uiPreviewBlack ? "uitest/ui-black.png" : "uitest/ui-preview.png";
+            Gdx.files.local("uitest").file().mkdirs();
+            com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local(shotPath), upright);
             upright.dispose();
             pm.dispose();
-            Gdx.app.log("JVM-MW", "ui preview screenshot build/ui-preview.png glError=" + Gdx.gl.glGetError());
+            Gdx.app.log("JVM-MW", "ui preview screenshot " + shotPath + " glError=" + Gdx.gl.glGetError());
             Gdx.app.exit();
         }
     }

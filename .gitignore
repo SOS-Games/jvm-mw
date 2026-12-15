@@ -9,6 +9,7 @@ build/
 .settings/
 local.properties
 testdata/
+uitest/
 /jvm-mw/
 *.log
 hs_err_pid*

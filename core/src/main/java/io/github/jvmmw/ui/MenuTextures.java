@@ -138,7 +138,11 @@ public final class MenuTextures {
         int w = ((rgba[3] & 0xFF) << 24) | ((rgba[2] & 0xFF) << 16) | ((rgba[1] & 0xFF) << 8) | (rgba[0] & 0xFF);
         int h = ((rgba[7] & 0xFF) << 24) | ((rgba[6] & 0xFF) << 16) | ((rgba[5] & 0xFF) << 8) | (rgba[4] & 0xFF);
         Pixmap pixmap = new Pixmap(w, h, Pixmap.Format.RGBA8888);
-        pixmap.getPixels().put(rgba, 8, w * h * 4);
+        ByteBuffer pixels = pixmap.getPixels();
+        pixels.put(rgba, 8, w * h * 4);
+        // The Texture upload reads the pixel buffer from its current
+        // position; the put above leaves it at the end, so rewind first.
+        pixels.rewind();
         Texture texture = new Texture(pixmap);
         pixmap.dispose();
         return new TextureRegion(texture);
