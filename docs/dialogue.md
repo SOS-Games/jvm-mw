@@ -8,14 +8,19 @@ to [scripting and quests](scripting-quests.md).
 
 ## Where things stand
 
-- No dialogue record is parsed. The ESM reader takes objects, NPCs,
-  creatures, books, and land; dialogue and journal records pass
-  unread, so no actor has a word to say.
-- `E` on a person logs their AI packages. That log line is the
-  whole conversation today.
-- The `AIDT` row (hello, fight, flee, alarm) is unparsed, so the
-  greeting threshold that should start a conversation does not
-  exist yet.
+- Dialogue records are parsed (`DIAL`/`INFO` with filters,
+  `SCVR` conditions, `DATA`, result script stored; `GLOB`
+  defaults; NPC class, faction, disposition, and `AIDT` row).
+  Built in [phase 70](phases/phase70-dialogue-window.md) and
+  [phase 71](phases/phase71-dialogue-conditions.md); confirmed
+  working in game.
+- `E` on a person opens the conversation window: greeting text,
+  offered topics, replies. Conditions are evaluated against a
+  snapshot of today's honest state and the most specific
+  matching line wins. Result scripts do not run yet, so the
+  journal stays empty and disposition never moves.
+- `jvmmw.debug.dialogue=0` restores the old behavior (`E` logs
+  AI packages). F3 shows `talk=<actor id>` while talk is open.
 
 ## Design
 

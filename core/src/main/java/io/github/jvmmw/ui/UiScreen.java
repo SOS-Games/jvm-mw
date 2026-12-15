@@ -1,6 +1,9 @@
 package io.github.jvmmw.ui;
 
 import com.badlogic.gdx.scenes.scene2d.Actor;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
+import com.badlogic.gdx.scenes.scene2d.InputListener;
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 
 /** One screen on the UI stack: a name plus its actor subtree. */
 public class UiScreen {
@@ -18,6 +21,22 @@ public class UiScreen {
 
     public Actor root() {
         return root;
+    }
+
+    /**
+     * Wheel scrolling in libGDX goes to the pane that last received
+     * a click (scroll focus). Grab it on hover instead, so a pane
+     * scrolls as soon as the pointer is over it.
+     */
+    public static void hoverScrollFocus(ScrollPane pane) {
+        pane.addListener(new InputListener() {
+            @Override
+            public void enter(InputEvent event, float x, float y, int pointer, Actor fromActor) {
+                if (pointer == -1 && pane.getStage() != null) {
+                    pane.getStage().setScrollFocus(pane);
+                }
+            }
+        });
     }
 
     /** Called when this screen becomes the top modal screen. */

@@ -82,6 +82,9 @@ public final class DebugVars {
     /** In-game HUD (bars and crosshair) on/off. */
     public static boolean hud = b("hud", true);
 
+    /** E on a person opens dialogue. Off logs AI packages again (old behavior). */
+    public static boolean dialogue = b("dialogue", true);
+
     /** Ambient loop gain, 0 to 1. */
     public static float ambientVolume = f("ambientVolume", 0.4f);
 
@@ -116,6 +119,7 @@ public final class DebugVars {
         shared.register("musicVolume", () -> Float.toString(musicVolume), null);
         shared.register("ambientVolume", () -> Float.toString(ambientVolume), null);
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
+        shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
         engineRegistered = true;
     }
 
@@ -132,6 +136,11 @@ public final class DebugVars {
 
     private static void writeShadows(String raw) {
         shadows = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeDialogue(String raw) {
+        dialogue = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
@@ -171,6 +180,7 @@ public final class DebugVars {
             .append(" musicVolume=").append(musicVolume)
             .append(" ambientVolume=").append(ambientVolume)
             .append(" hud=").append(hud ? 1 : 0)
+            .append(" dialogue=").append(dialogue ? 1 : 0)
             .append('\n');
     }
 

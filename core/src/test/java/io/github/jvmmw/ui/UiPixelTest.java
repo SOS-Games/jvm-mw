@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   gradlew :lwjgl3:run --args="ui 3"          (normal background)
  *   gradlew :lwjgl3:run --args="ui black 3"    (pure black: stretched
  *                                               texture extents show up)
+ *   gradlew :lwjgl3:run --args="ui dialogue 3" (dialogue pane alone)
  * Bands are image coordinates (row 0 at the top). Thresholds sit at
  * roughly half the measured counts so pattern changes do not flake,
  * while a missing border, scrollbar, or button still fails loudly.
@@ -144,5 +145,24 @@ class UiPixelTest {
     @Test
     void blackPreviewPixels() throws Exception {
         assertPreview(loadCapture("ui-black.png"), 0.6);
+    }
+
+    /**
+     * Dialogue-only capture ("ui dialogue" launcher mode): the pane
+     * sits centered like OpenMW's dialogue window, image x roughly
+     * 117-683, top border near y100. Bands cover the top border,
+     * the history text, the topic column, and the Goodbye row;
+     * thresholds sit well under the measured counts.
+     */
+    @Test
+    void dialoguePreviewPixels() throws Exception {
+        BufferedImage img = loadCapture("ui-dialogue.png");
+        assertEquals(800, img.getWidth());
+        assertEquals(600, img.getHeight());
+        assertAtLeast("dialogue top border", goldCount(img, 117, 683, 100, 124), 200);
+        assertAtLeast("dialogue history", goldCount(img, 117, 683, 150, 249), 500);
+        assertAtLeast("dialogue topics", goldCount(img, 117, 683, 300, 399), 400);
+        assertAtLeast("dialogue goodbye row", goldCount(img, 117, 683, 475, 499), 300);
+        assertLessSaturated("dialogue top border", img, 117, 100, 683, 124);
     }
 }

@@ -52,6 +52,7 @@ public final class LootScreen extends UiScreen {
         ScrollPane list = new ScrollPane(rows, skin);
         list.setFadeScrollBars(false);
         list.setScrollingDisabled(true, false);
+        hoverScrollFocus(list);
 
         TextButton takeAll = new TextButton("Take All", skin);
         takeAll.addListener(new ChangeListener() {

@@ -48,6 +48,7 @@ public final class InventoryScreen extends UiScreen {
         ScrollPane list = new ScrollPane(rows, skin);
         list.setFadeScrollBars(false);
         list.setScrollingDisabled(true, false);
+        hoverScrollFocus(list);
 
         TextButton close = new TextButton("Close", skin);
         close.addListener(new ChangeListener() {

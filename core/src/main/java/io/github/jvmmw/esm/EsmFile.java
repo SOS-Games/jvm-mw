@@ -44,6 +44,11 @@ public final class EsmFile {
     public final Map<String, CellRef> inboundSpawns = new LinkedHashMap<>();
     /** {@code LTEX} INTV index → DATA path. First index wins (OpenMW {@code emplace}). */
     public final Map<Integer, String> landTextures = new HashMap<>();
+    /** {@code DIAL} string id (lowercase) → dialogue record with its INFO lines. */
+    public final Map<String, EsmDial> dials = new LinkedHashMap<>();
+    /** {@code GLOB} name (lowercase) → default value. */
+    public final Map<String, Float> globals = new LinkedHashMap<>();
+    private EsmDial currentDial;
     private CellRef censusExit;
     private final List<PendingPgrd> pendingPgrd = new ArrayList<>();
     private final Map<String, EsmPathgrid> pathgridByInterior = new HashMap<>();
@@ -70,6 +75,12 @@ public final class EsmFile {
             esm.getRecHeader();
             if (isPlaceable(rec)) {
                 file.readObject(esm, rec);
+            } else if ("DIAL".equals(rec)) {
+                file.readDial(esm);
+            } else if ("INFO".equals(rec)) {
+                file.readInfo(esm);
+            } else if ("GLOB".equals(rec)) {
+                file.readGlob(esm);
             } else {
                 esm.skipRecord();
             }
@@ -107,6 +118,12 @@ public final class EsmFile {
                 }
             } else if ("PGRD".equals(rec)) {
                 file.readPathgrid(esm);
+            } else if ("DIAL".equals(rec)) {
+                file.readDial(esm);
+            } else if ("INFO".equals(rec)) {
+                file.readInfo(esm);
+            } else if ("GLOB".equals(rec)) {
+                file.readGlob(esm);
             } else {
                 esm.skipRecord();
             }
@@ -129,6 +146,8 @@ public final class EsmFile {
         found.races = file.races;
         found.bodies = file.bodies;
         found.actorIds = file.actorIds;
+        found.dials = file.dials;
+        found.globals = file.globals;
         file.bindPathgrids();
         found.pathgrid = file.pathgridForInterior(found.name);
         file.applySpawn(found);
@@ -179,6 +198,12 @@ public final class EsmFile {
                 }
             } else if ("PGRD".equals(rec)) {
                 file.readPathgrid(esm);
+            } else if ("DIAL".equals(rec)) {
+                file.readDial(esm);
+            } else if ("INFO".equals(rec)) {
+                file.readInfo(esm);
+            } else if ("GLOB".equals(rec)) {
+                file.readGlob(esm);
             } else {
                 esm.skipRecord();
             }
@@ -195,6 +220,8 @@ public final class EsmFile {
         center.bodies = file.bodies;
         center.actorIds = file.actorIds;
         center.landTextures = file.landTextures;
+        center.dials = file.dials;
+        center.globals = file.globals;
         List<CellRef> ordered = new ArrayList<>();
         for (int x = gridX - farRadius; x <= gridX + farRadius; x++) {
             for (int y = gridY - farRadius; y <= gridY + farRadius; y++) {
@@ -762,6 +789,8 @@ public final class EsmFile {
                 case "FNAM" -> npc.name = esm.getHString();
                 case "MODL" -> npc.model = esm.getHString();
                 case "RNAM" -> npc.race = esm.getHString();
+                case "CNAM" -> npc.classId = esm.getHString();
+                case "ANAM" -> npc.factionId = esm.getHString();
                 case "BNAM" -> npc.head = esm.getHString();
                 case "KNAM" -> npc.hair = esm.getHString();
                 case "FLAG" -> {
@@ -770,16 +799,39 @@ public final class EsmFile {
                     esm.skipRestOfSub();
                 }
                 case "NPDT" -> {
-                    // 52-byte form carries pools after level, attributes, skills,
-                    // and one padding byte (OpenMW NPDTstruct52). The 12-byte
-                    // autocalculated form has none.
+                    // 52-byte form: level, 8 attribute bytes, 27 skill bytes,
+                    // 1 padding byte, then pools, then disposition,
+                    // reputation, rank bytes (OpenMW NPDTstruct52). The
+                    // 12-byte autocalculated form carries level plus those
+                    // three bytes up front and no pools.
                     esm.getSubHeader();
-                    if (esm.leftSub() >= 44) {
-                        esm.skip(38);
+                    int size = esm.leftSub();
+                    if (size == 52) {
+                        npc.level = esm.getI16();
+                        esm.skip(36);
                         npc.health = esm.getU16();
                         npc.magicka = esm.getU16();
                         npc.fatigue = esm.getU16();
+                        npc.disposition = esm.getU8();
+                        npc.reputation = esm.getU8();
+                        npc.rank = esm.getU8();
                         npc.hasStats = true;
+                    } else if (size >= 5) {
+                        npc.level = esm.getI16();
+                        npc.disposition = esm.getU8();
+                        npc.reputation = esm.getU8();
+                        npc.rank = esm.getU8();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "AIDT" -> {
+                    // hello (u16), fight, flee, alarm (u8 each), services.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 5) {
+                        npc.aiHello = esm.getU16();
+                        npc.aiFight = esm.getU8();
+                        npc.aiFlee = esm.getU8();
+                        npc.aiAlarm = esm.getU8();
                     }
                     esm.skipRestOfSub();
                 }
@@ -811,6 +863,182 @@ public final class EsmFile {
             String key = npc.id.toLowerCase(Locale.ROOT);
             npcs.put(key, npc);
             actorIds.add(key);
+        }
+    }
+
+    private void readDial(EsmReader esm) {
+        EsmDial dial = new EsmDial();
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> dial.id = esm.getHString();
+                case "DATA" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() == 1) {
+                        dial.type = esm.getI8();
+                    }
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        currentDial = dial;
+        if (!dial.id.isEmpty()) {
+            dials.put(dial.id.toLowerCase(Locale.ROOT), dial);
+        }
+    }
+
+    private void readInfo(EsmReader esm) {
+        EsmDialInfo info = new EsmDialInfo();
+        EsmDialCondition pending = null;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "INAM" -> info.id = esm.getHString();
+                case "ONAM" -> info.actor = esm.getHString();
+                case "RNAM" -> info.race = esm.getHString();
+                case "CNAM" -> info.classId = esm.getHString();
+                case "FNAM" -> {
+                    String faction = esm.getHString();
+                    if (faction.equalsIgnoreCase("FFFF")) {
+                        info.factionLess = true;
+                    } else {
+                        info.faction = faction;
+                    }
+                }
+                case "DNAM" -> info.pcFaction = esm.getHString();
+                case "ANAM" -> info.cell = esm.getHString();
+                case "NAME" -> info.response = esm.getHString();
+                case "BNAM" -> info.resultScript = esm.getHString();
+                case "SNAM" -> info.sound = esm.getHString();
+                case "DATA" -> {
+                    // type (i32, unused here), disposition or journal
+                    // index (i32), rank, gender, pc rank (i8 each).
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 11) {
+                        esm.skip(4);
+                        info.disposition = esm.getI32();
+                        info.rank = esm.getI8();
+                        info.gender = esm.getI8();
+                        info.pcRank = esm.getI8();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "SCVR" -> {
+                    pending = parseCondition(esm.getHString());
+                    if (pending != null) {
+                        info.conditions.add(pending);
+                    }
+                }
+                case "INTV" -> {
+                    esm.getSubHeader();
+                    if (pending != null) {
+                        pending.value = esm.getI32();
+                        pending.floatValue = false;
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "FLTV" -> {
+                    esm.getSubHeader();
+                    if (pending != null) {
+                        pending.value = esm.getF32();
+                        pending.floatValue = true;
+                    }
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (currentDial != null) {
+            currentDial.infos.add(info);
+        }
+    }
+
+    /**
+     * SCVR rule string: index digit, function kind, comparison
+     * digit, then the variable. Kind '1' carries a two-digit
+     * function code (0-73); '2'-'9' and 'A'-'C' are the variable
+     * functions (74-84). Malformed rules return null (OpenMW logs
+     * and drops them the same way).
+     */
+    private static EsmDialCondition parseCondition(String rule) {
+        if (rule == null || rule.length() < 5) {
+            return null;
+        }
+        char comparison = rule.charAt(4);
+        if (comparison < '0' || comparison > '5') {
+            return null;
+        }
+        EsmDialCondition condition = new EsmDialCondition();
+        char index = rule.charAt(0);
+        condition.index = index >= '0' && index <= '9' ? index - '0' : 0;
+        char kind = rule.charAt(1);
+        if (kind == '1') {
+            int function;
+            try {
+                function = Integer.parseInt(rule.substring(2, 4));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if (function < 0 || function > 73) {
+                return null;
+            }
+            condition.function = function;
+        } else {
+            condition.function = switch (kind) {
+                case '2' -> 74;
+                case '3' -> 75;
+                case '4' -> 76;
+                case '5' -> 77;
+                case '6' -> 78;
+                case '7' -> 79;
+                case '8' -> 80;
+                case '9' -> 81;
+                case 'A' -> 82;
+                case 'B' -> 83;
+                case 'C' -> 84;
+                default -> -1;
+            };
+            if (condition.function < 0) {
+                return null;
+            }
+        }
+        condition.comparison = comparison;
+        condition.variable = rule.substring(5);
+        return condition;
+    }
+
+    private void readGlob(EsmReader esm) {
+        String name = "";
+        float value = 0f;
+        boolean seen = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "GNAM" -> name = esm.getHString();
+                case "FLTV" -> {
+                    esm.getSubHeader();
+                    value = esm.getF32();
+                    seen = true;
+                    esm.skipRestOfSub();
+                }
+                case "SHRT" -> {
+                    esm.getSubHeader();
+                    value = esm.getI16();
+                    seen = true;
+                    esm.skipRestOfSub();
+                }
+                case "LNGV" -> {
+                    esm.getSubHeader();
+                    value = esm.getI32();
+                    seen = true;
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!name.isEmpty() && seen) {
+            globals.put(name.toLowerCase(Locale.ROOT), value);
         }
     }
 
@@ -1248,6 +1476,8 @@ public final class EsmFile {
         public Map<String, EsmBodyPart> bodies = Map.of();
         public Set<String> actorIds = Set.of();
         public Map<Integer, String> landTextures = Map.of();
+        public Map<String, EsmDial> dials = Map.of();
+        public Map<String, Float> globals = Map.of();
         public EsmPathgrid pathgrid = EsmPathgrid.NONE;
         public final float[] ambient = {0.35f, 0.35f, 0.35f};
         public final float[] sunlight = {1f, 1f, 1f};

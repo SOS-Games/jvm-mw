@@ -51,14 +51,20 @@ import io.github.jvmmw.render.ContainerOpen;
 import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.InventoryScreen;
+import io.github.jvmmw.ui.DialogueScreen;
 import io.github.jvmmw.ui.LootScreen;
 import io.github.jvmmw.ui.MenuTextures;
+import io.github.jvmmw.ui.UiScreen;
 import io.github.jvmmw.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
+import io.github.jvmmw.esm.DialogueSelect;
+import io.github.jvmmw.esm.EsmDial;
+import io.github.jvmmw.esm.EsmDialInfo;
 import io.github.jvmmw.esm.EsmFile;
+import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmReader;
 import io.github.jvmmw.esm.LandRecord;
@@ -117,6 +123,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     private LootScreen loot;
     private InventoryScreen inventory;
     private CharacterScreen character;
+    private DialogueScreen dialogue;
+    /** Lowercase NPC ids already talked to this session (TalkedToPc conditions). */
+    private final Set<String> talkedActorIds = new HashSet<>();
+    /** Actor id while the dialogue pane is open, else null (F3 readout). */
+    private String talkActorId;
+    private List<EsmDial> talkTopics = List.of();
+    private DialogueSelect.Snapshot talkSnapshot;
     private ContainerOpen.Placed lootPlaced;
     /** Item ids the player has taken from containers, one entry per unit. */
     private final List<String> playerLoot = new ArrayList<>();
@@ -220,6 +233,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreview;
     private boolean uiPreviewBlack;
     private boolean uiPreviewPieces;
+    private boolean uiPreviewDialogue;
     private long uiPreviewDeadlineNanos;
     private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
@@ -241,6 +255,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewBlack = true;
                 } else if ("pieces".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewPieces = true;
+                } else if ("dialogue".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewDialogue = true;
                 } else {
                     try {
                         waitNanos = (long) (Double.parseDouble(startupArgs[i]) * 1_000_000_000d);
@@ -365,9 +381,17 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (!isLoading() && uiStack != null
                         && ("loot".equals(uiStack.currentName())
                             || "inventory".equals(uiStack.currentName())
+                            || "dialogue".equals(uiStack.currentName())
                             || "character".equals(uiStack.currentName()))) {
                         uiStack.pop();
                         return true;
+                    }
+                    if (cellBuilder != null && !isLoading() && DebugVars.dialogue) {
+                        EsmNpc npc = cellBuilder.lookedNpc(eye, lookDir);
+                        if (npc != null) {
+                            openDialogue(npc);
+                            return true;
+                        }
                     }
                     if (cellBuilder != null && !isLoading()) {
                         String msg = cellBuilder.activateLooking(eye, lookDir);
@@ -426,6 +450,12 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public boolean scrolled(float amountX, float amountY) {
+                // Wheel dollies only in mouse-look. With a pane open or
+                // the cursor free, the wheel belongs to the stage (the
+                // debug window and every pane scroll from it).
+                if ((uiStack != null && uiStack.modalOpen()) || !Gdx.input.isCursorCatched()) {
+                    return false;
+                }
                 boolean shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
                     || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
                 scrollAccum += amountY * (shift ? 10f : 1f);
@@ -1213,6 +1243,72 @@ public final class JvmMwApp extends ApplicationAdapter {
         return fallback;
     }
 
+    /**
+     * Open talk with an NPC (E). Greeting and topic list resolve
+     * once, here; the snapshot is taken before this actor counts
+     * as talked to, so TalkedToPc reads previous conversations.
+     */
+    private void openDialogue(EsmNpc npc) {
+        if (dialogue == null || uiStack == null || loadedCell == null || npc == null) {
+            return;
+        }
+        DialogueSelect.Snapshot snapshot = talkSnapshot(npc);
+        List<EsmDial> topics = DialogueSelect.offeredTopics(loadedCell.dials, snapshot);
+        EsmDialInfo greeting = DialogueSelect.greeting(loadedCell.dials, snapshot);
+        List<String> labels = new ArrayList<>(topics.size());
+        for (EsmDial dial : topics) {
+            labels.add(dial.id);
+        }
+        talkSnapshot = snapshot;
+        talkTopics = topics;
+        talkActorId = npc.id;
+        String heading = npc.name == null || npc.name.isEmpty() ? npc.id : npc.name;
+        dialogue.show(heading, greeting == null ? "" : greeting.response, labels, skin);
+        dialogue.setDisposition(snapshot.actorDisposition);
+        talkedActorIds.add((npc.id == null ? "" : npc.id).toLowerCase(java.util.Locale.ROOT));
+        if (!"dialogue".equals(uiStack.currentName())) {
+            uiStack.push(dialogue);
+            dialogue.onResize(stage.getWidth(), stage.getHeight());
+        }
+    }
+
+    /**
+     * Fresh condition snapshot for one talk. Numbers are today's
+     * honest game state: vitals and loot are real; level,
+     * reputation, race, gender, and stats have no system yet and
+     * keep their defaults (unevaluable conditions pass silently).
+     */
+    private DialogueSelect.Snapshot talkSnapshot(EsmNpc npc) {
+        DialogueSelect.Snapshot s = new DialogueSelect.Snapshot();
+        s.actorId = npc.id == null ? "" : npc.id;
+        s.actorRace = npc.race == null ? "" : npc.race;
+        s.actorClass = npc.classId == null ? "" : npc.classId;
+        s.actorFaction = npc.factionId == null ? "" : npc.factionId;
+        s.actorGender = npc.female() ? 1 : 0;
+        s.actorLevel = npc.level;
+        s.actorDisposition = npc.disposition >= 0 ? npc.disposition : 50;
+        s.actorRank = npc.rank;
+        s.actorReputation = Math.max(0, npc.reputation);
+        s.aiHello = npc.aiHello;
+        s.aiFight = npc.aiFight;
+        s.aiFlee = npc.aiFlee;
+        s.aiAlarm = npc.aiAlarm;
+        s.cell = loadedCell == null ? "" : loadedCell.name;
+        s.playerHealth = (int) playerVitals.health;
+        s.playerHealthPercent = playerVitals.baseHealth > 0f
+            ? Math.round(100f * playerVitals.health / playerVitals.baseHealth) : -1;
+        s.playerMagicka = (int) playerVitals.magicka;
+        s.playerFatigue = (int) playerVitals.fatigue;
+        s.talkedToActor = talkedActorIds.contains(s.actorId.toLowerCase(java.util.Locale.ROOT));
+        if (loadedCell != null) {
+            s.globals.putAll(loadedCell.globals);
+        }
+        for (String item : playerLoot) {
+            s.inventory.merge(item.toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
+        }
+        return s;
+    }
+
     /** Open the loot pane on a container (E activation). Pushes only once. */
     private void openLootPane(ContainerOpen.Placed opened) {
         lootPlaced = opened;
@@ -1306,6 +1402,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             setupUiPieces();
             return;
         }
+        if (uiPreviewDialogue) {
+            setupUiDialoguePreview();
+            return;
+        }
         java.util.List<String> lootLabels = java.util.Arrays.asList(
             "Iron Dagger x2", "Gold x12", "Flora Muckspur", "Lockpick x5", "Steel Longsword",
             "Cheap Wine", "Bread", "Torch x3", "Soul Gem (Common)", "Moon Sugar",
@@ -1363,6 +1463,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "ui pieces ready");
     }
 
+    /** Dialogue-only preview (ui dialogue): sample greeting and topics, centered. */
+    private void setupUiDialoguePreview() {
+        dialogue.show("Sellus Gravius",
+            "Ah, here's the insect I've been expecting. You have some papers for me, "
+                + "and it is my duty to deliver those papers to the Emperor. Never mind "
+                + "your past. I'm sure you will be of great use to the Empire.",
+            java.util.Arrays.asList(
+                "my papers", "Seyda Neen", "Census and Excise Office", "the Emperor",
+                "Cloudrest", "goodbye"),
+            skin);
+        dialogue.setDisposition(66);
+        dialogue.placeWindow(117f, 110f);
+        dialogue.root().setVisible(true);
+        stage.getRoot().addActor(dialogue.root());
+        Gdx.app.log("JVM-MW", "ui dialogue preview ready");
+    }
+
     private void renderUiPreview() {
         if (uiPreviewBlack) {
             Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
@@ -1393,6 +1510,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             Pixmap upright = new Pixmap(w, h, Pixmap.Format.RGBA8888);
             upright.getPixels().put(flipped);
             String shotPath = uiPreviewPieces ? "uitest/ui-pieces.png"
+                : uiPreviewDialogue ? "uitest/ui-dialogue.png"
                 : uiPreviewBlack ? "uitest/ui-black.png" : "uitest/ui-preview.png";
             Gdx.files.local("uitest").file().mkdirs();
             com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local(shotPath), upright);
@@ -1494,7 +1612,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         });
         body.add(dumpButton);
         body.add(copyPosButton).row();
-        body.add(new Label("WASD walk on land, mouse look (click lock, Esc unlock), Space/Ctrl up-down (ceilings stop you), E activate (closer NPC or creature logs packages), R that NPC escorts you, scroll dolly, [ ] hour, Dump/F3 copy perf, F4 overlay, F5 pathgrid, F6 navmesh, F7 colliders (yellow land, orange kit).", skin))
+        body.add(new Label("WASD walk on land, mouse look (click lock, Esc unlock), Space/Ctrl up-down (ceilings stop you), E activate (closer NPC opens talk, creature logs packages), R that NPC escorts you, scroll dolly, [ ] hour, Dump/F3 copy perf, F4 overlay, F5 pathgrid, F6 navmesh, F7 colliders (yellow land, orange kit).", skin))
             .width(420).colspan(3).row();
         body.add(meshButton("Chair", TestData.CHAIR));
         body.add(meshButton("Shack", TestData.SHACK));
@@ -1543,6 +1661,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         hudScroll = new ScrollPane(body, skin);
         hudScroll.setFadeScrollBars(false);
         hudScroll.setScrollingDisabled(true, false);
+        UiScreen.hoverScrollFocus(hudScroll);
         hudWin = win;
         win.add(hudScroll).growX().row();
         win.add(hourRow).growX();
@@ -1651,6 +1770,31 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if ("inventory".equals(uiStack.currentName())) {
                     uiStack.pop();
                 }
+            }
+        });
+        dialogue = new DialogueScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        dialogue.setListener(new DialogueScreen.Listener() {
+            @Override
+            public void onTopic(int index) {
+                if (index < 0 || index >= talkTopics.size() || talkSnapshot == null) {
+                    return;
+                }
+                EsmDialInfo info = DialogueSelect.best(talkTopics.get(index), talkSnapshot);
+                dialogue.setResponse(info == null ? "" : info.response);
+            }
+
+            @Override
+            public void onCloseRequest() {
+                if ("dialogue".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
+            }
+
+            @Override
+            public void onPaneClosed() {
+                talkActorId = null;
+                talkTopics = List.of();
+                talkSnapshot = null;
             }
         });
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
@@ -1944,8 +2088,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" ambience=").append(audio == null ? "-" : audio.currentAmbience())
                 .append(" vitals=").append((int) playerVitals.health).append("/").append((int) playerVitals.baseHealth)
                 .append(",").append((int) playerVitals.magicka).append("/").append((int) playerVitals.baseMagicka)
-                .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue)
-                .append('\n');
+                .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue);
+            if (talkActorId != null) {
+                snapshotBuf.append(" talk=").append(talkActorId);
+            }
+            snapshotBuf.append('\n');
             if (loadedCell != null && !loadedCell.interior) {
                 snapshotBuf.append("grid=(").append(loadedCell.gridX).append(',').append(loadedCell.gridY).append(")\n");
             }
@@ -2182,6 +2329,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             if (character != null) {
                 character.onResize(stage.getWidth(), stage.getHeight());
+            }
+            if (dialogue != null) {
+                dialogue.onResize(stage.getWidth(), stage.getHeight());
             }
         }
     }

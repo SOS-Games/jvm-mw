@@ -1025,6 +1025,31 @@ public final class CellSceneBuilder {
         return mannequin.lookName(origin, direction, cell);
     }
 
+    /**
+     * NPC record under the crosshair when a person is the nearest
+     * E target (same pick as {@link #activateLooking}), else null.
+     * Creatures pick as null so their package log still wins.
+     */
+    public EsmNpc lookedNpc(Vector3 origin, Vector3 direction) {
+        DoorSwing.Hit door = doors.nearest(origin, direction);
+        ContainerOpen.Hit cont = containers.nearest(origin, direction);
+        ItemTake.Hit item = items.nearest(origin, direction);
+        NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
+        if (actor == null || actor.npc == null) {
+            return null;
+        }
+        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
+        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
+        float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
+        return actor.dist < doorDist && actor.dist < contDist && actor.dist < itemDist
+            ? actor.npc : null;
+    }
+
+    /** The loaded cell record (dialogue data, spawn names), or null. */
+    public EsmFile.LoadedCell loadedCell() {
+        return cell;
+    }
+
     public int refCount() {
         return cell == null ? 0 : cell.refs.size();
     }

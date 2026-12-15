@@ -1604,7 +1604,8 @@ public final class NpcMannequin {
         }
         String id = actor.placed.name == null ? "" : actor.placed.name;
         String name = displayName(actor, cell);
-        return new ActorPick(origin.dst(aimPoint), AiPackage.format(id, name, actor.packages));
+        EsmNpc npc = actor.creature ? null : cell.npcs.get(id.toLowerCase(java.util.Locale.ROOT));
+        return new ActorPick(origin.dst(aimPoint), AiPackage.format(id, name, actor.packages), npc);
     }
 
     /**
@@ -1664,10 +1665,13 @@ public final class NpcMannequin {
     public static final class ActorPick {
         public final float dist;
         public final String text;
+        /** The picked NPC record, or null for creatures. */
+        public final EsmNpc npc;
 
-        ActorPick(float dist, String text) {
+        ActorPick(float dist, String text, EsmNpc npc) {
             this.dist = dist;
             this.text = text;
+            this.npc = npc;
         }
     }
 
