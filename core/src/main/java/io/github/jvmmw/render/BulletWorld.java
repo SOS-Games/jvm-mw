@@ -14,6 +14,7 @@ import com.badlogic.gdx.math.Quaternion;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.physics.bullet.collision.btBvhTriangleMeshShape;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionObject;
+import com.badlogic.gdx.physics.bullet.collision.btSphereShape;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionWorld;
 import com.badlogic.gdx.physics.bullet.collision.btIndexedMesh;
 import com.badlogic.gdx.physics.bullet.collision.btTriangleIndexVertexArray;
@@ -70,6 +71,8 @@ public final class BulletWorld {
 
     private static boolean natives;
     private static PhysicsWorld physics;
+    private static btSphereShape projectileShape;
+    private static final SweepHit projectileHit = new SweepHit();
     private static CharacterMotor motor;
     private static CharacterSettings character;
     private static btCollisionWorld world;
@@ -114,6 +117,7 @@ public final class BulletWorld {
             MARGIN, SLICE, MAX_SLICE_DT, MAX_SLOPE_DEGREES, RAY_DOWN, GROUND_RAY_LIFT, CEILING_PROBE, ACTOR,
             PLAYER_MASK, HEIGHT_MAP);
         motor = new CharacterMotor(character);
+        projectileShape = new btSphereShape(4f);
     }
 
     /** Same moments as a cell graph swap: interior load and walk-grid swap. */
@@ -219,6 +223,10 @@ public final class BulletWorld {
 
     /** Player capsule. Viewer shutdown only. */
     public static void disposeInterned() {
+        if (projectileShape != null) {
+            projectileShape.dispose();
+            projectileShape = null;
+        }
         PhysicsWorld.releaseNatives();
         motor = null;
         character = null;
@@ -599,6 +607,20 @@ public final class BulletWorld {
             return false;
         }
         return physics.blocked(x0, y0, z0, x1, y1, z1, ACTOR, PLAYER_MASK);
+    }
+
+    /**
+     * Closest fraction where a small sphere swept from one point to another
+     * meets world geometry, or -1 when the path is clear. One shared shape
+     * and hit scratch, so projectile steps allocate nothing.
+     */
+    public static float projectileSweep(float x0, float y0, float z0, float x1, float y1, float z1) {
+        if (physics == null || bodies.isEmpty() || projectileShape == null) {
+            return -1f;
+        }
+        physics.sweepCenters(x0, y0, z0, x1, y1, z1, PROJECTILE, WORLD | HEIGHT_MAP | ACTOR, 0f,
+            projectileShape, 0, 0f, projectileHit);
+        return projectileHit.ok ? projectileHit.fraction : -1f;
     }
 
     private static void addLandMesh(LandRecord land) {

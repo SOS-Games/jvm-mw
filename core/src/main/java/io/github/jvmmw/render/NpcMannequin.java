@@ -14,6 +14,8 @@ import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.EsmBodyPart;
 import io.github.jvmmw.esm.EsmCreature;
 import io.github.jvmmw.esm.EsmFile;
+import io.github.jvmmw.esm.EsmLevi;
+import io.github.jvmmw.esm.EsmLevc;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmPartRef;
@@ -116,6 +118,7 @@ public final class NpcMannequin {
     public static final int SLOT_PANTS = 9;
     public static final int SLOT_SKIRT = 10;
     public static final int SLOT_ROBE = 11;
+    public static final int SLOT_SHIELD = 12;
     public static final int SLOTS = 19;
 
     private static final String[] PART_BONE = {
@@ -130,7 +133,8 @@ public final class NpcMannequin {
     private static final int[][] SLOT_LIST = {
         {SLOT_ROBE, 11}, {SLOT_SKIRT, 3}, {SLOT_HELMET, 0}, {SLOT_CUIRASS, 0},
         {SLOT_GREAVES, 0}, {SLOT_LEFT_PAULDRON, 0}, {SLOT_RIGHT_PAULDRON, 0}, {SLOT_BOOTS, 0},
-        {SLOT_LEFT_GAUNTLET, 0}, {SLOT_RIGHT_GAUNTLET, 0}, {SLOT_SHIRT, 0}, {SLOT_PANTS, 0}
+        {SLOT_LEFT_GAUNTLET, 0}, {SLOT_RIGHT_GAUNTLET, 0}, {SLOT_SHIRT, 0}, {SLOT_PANTS, 0},
+        {SLOT_SHIELD, 0}
     };
 
     private static final int[] ROBE_RESERVE = {
@@ -202,6 +206,26 @@ public final class NpcMannequin {
     /** Actor strike results waiting for the app to drain after the cell update. */
     private float pendingPlayerDamage;
     private float pendingBlockFatigue;
+    /** Last player-arrow impact waiting for the app log and enemy bar drain. */
+    private boolean hasPendingShot;
+    private SceneNode pendingShotTarget;
+    private float pendingShotDamage;
+    private boolean pendingShotHit;
+    /** NPC shots fired inside combatStep, spawned by the cell builder after the update. */
+    static final int PENDING_SHOTS = 16;
+    int pendingShotCount;
+    final float[] pendingShotPos = new float[PENDING_SHOTS * 3];
+    final float[] pendingShotVel = new float[PENDING_SHOTS * 3];
+    final double[] pendingShotRaw = new double[PENDING_SHOTS];
+    final int[] pendingShotSkill = new int[PENDING_SHOTS];
+    final int[] pendingShotAgility = new int[PENDING_SHOTS];
+    final int[] pendingShotLuck = new int[PENDING_SHOTS];
+    final int[] pendingShotStrength = new int[PENDING_SHOTS];
+    final float[] pendingShotFatigueTerm = new float[PENDING_SHOTS];
+    final float[] pendingShotWeaponWeight = new float[PENDING_SHOTS];
+    final float[] pendingShotDraw = new float[PENDING_SHOTS];
+    final SceneNode[] pendingShotShooter = new SceneNode[PENDING_SHOTS];
+    final EsmObject[] pendingShotAmmo = new EsmObject[PENDING_SHOTS];
     private final float[] hourUnused = new float[1];
     private final float[] followerPos = new float[3];
     private float playerX;
@@ -322,6 +346,8 @@ public final class NpcMannequin {
             dst.dead = src.dead;
             dst.hostile = src.hostile;
             dst.attackCooldownLeft = src.attackCooldownLeft;
+            dst.ammoLeft = src.ammoLeft;
+            dst.lootCounts = src.lootCounts;
             dst.vitals.health = src.vitals.health;
             dst.vitals.fatigue = src.vitals.fatigue;
             dst.corpse = src.corpse;
@@ -358,7 +384,8 @@ public final class NpcMannequin {
         Map<String, SceneNode> boneNodes = new HashMap<>();
         collectBones(skeleton, boneWorld, boneNodes);
         int[] priority = new int[PRT_COUNT];
-        EsmObject[] equipped = autoEquip(npc, cell);
+        ResolvedInventory inv = resolveInventory(npc, cell, combatRng);
+        EsmObject[] equipped = autoEquipIds(inv.ids, npc, cell);
         for (int[] slot : SLOT_LIST) {
             EsmObject item = equipped[slot[0]];
             if (item == null) {
@@ -403,7 +430,13 @@ public final class NpcMannequin {
         NpcActor actor = new NpcActor(placed, skeleton, boneNodes);
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromNpc(npc);
         actor.npcRecord = npc;
-        cacheNpcGear(actor, npc, cell);
+        actor.lootCounts = inv.counts;
+        cacheNpcGear(actor, cell, inv);
+        EsmObject held = actor.weaponObj != null ? actor.weaponObj : actor.rangedWeaponObj;
+        if (held != null && held.model != null && !held.model.isEmpty()) {
+            int part = CombatRules.isRangedWeaponType(held.weaponType) ? PRT_LHAND : PRT_WEAPON;
+            attachPart(part, TexturePaths.normalizeMeshPath(held.model), placed, boneWorld, boneNodes);
+        }
         collectSkins(placed, actor.skins);
         addAnimSource(actor, XBASE);
         if (!defaultSkel.equals(XBASE)) {
@@ -590,6 +623,14 @@ public final class NpcMannequin {
         }
     }
 
+    /** Player bow or crossbow clip on the avatar body: draw on begin, follow-through on release. */
+    public void playerRangedAnim(EsmObject weapon, boolean release) {
+        if (playerAvatar != null) {
+            playerAvatar.weaponObj = weapon;
+            playRangedAnim(playerAvatar, weapon, release);
+        }
+    }
+
     /** Vitals of the actor built on this placed node, or null when not tracked here. */
     public io.github.jvmmw.actor.ActorVitals vitalsOf(SceneNode placed) {
         for (NpcActor actor : actors) {
@@ -627,6 +668,74 @@ public final class NpcMannequin {
         float drained = pendingBlockFatigue;
         pendingBlockFatigue = 0f;
         return drained;
+    }
+
+    /** Take the last player-arrow impact. False when none landed since the last drain. */
+    public boolean drainShotResult() {
+        if (!hasPendingShot) {
+            return false;
+        }
+        hasPendingShot = false;
+        return true;
+    }
+
+    /** Placed node of the last drained player-arrow impact. Read right after {@link #drainShotResult}. */
+    public SceneNode shotResultTarget() {
+        return pendingShotTarget;
+    }
+
+    /** Health damage of the last drained player-arrow impact. */
+    public float shotResultDamage() {
+        return pendingShotDamage;
+    }
+
+    /** Whether the last drained player arrow connected. */
+    public boolean shotResultHit() {
+        return pendingShotHit;
+    }
+
+    private void noteShotResult(SceneNode target, boolean hit, float damage) {
+        hasPendingShot = true;
+        pendingShotTarget = target;
+        pendingShotHit = hit;
+        pendingShotDamage = damage;
+    }
+
+    /** How many placed actors the projectile step tests against. */
+    int actorCount() {
+        return actors.size();
+    }
+
+    /** Placed node of one tracked actor, for projectile box tests. */
+    SceneNode actorPlacedAt(int index) {
+        return actors.get(index).placed;
+    }
+
+    /** Whether one tracked actor still flies and fights (corpses do not catch arrows). */
+    boolean actorLivingAt(int index) {
+        return !actors.get(index).dead;
+    }
+
+    /**
+     * Player hit box in GL space: the avatar body box when it stands, else
+     * feet plus or minus the capsule radius and height. False until the
+     * player place is known.
+     */
+    boolean fillPlayerBox(BoundingBox box) {
+        if (playerAvatar != null && playerAvatar.placed != null) {
+            box.inf();
+            playerAvatar.placed.collectAabb(box);
+            if (box.isValid()) {
+                return true;
+            }
+        }
+        if (!playerKnown) {
+            return false;
+        }
+        box.min.set(playerX - BulletWorld.RADIUS, playerZ, -playerY - BulletWorld.RADIUS);
+        box.max.set(playerX + BulletWorld.RADIUS, playerZ + BulletWorld.HEIGHT,
+            -playerY + BulletWorld.RADIUS);
+        return true;
     }
 
     /** Every living actor goes passive and cooldowns clear. Player death respawn uses this. */
@@ -774,6 +883,29 @@ public final class NpcMannequin {
             }
             return;
         }
+        if (!actor.creature && actor.rangedWeaponObj != null && actor.ammoLeft > 0) {
+            float dist2 = dx * dx + dy * dy;
+            float chestZ = actor.tesPos[2] + 64f * actor.sz;
+            boolean clear = dist2 > strikeRange * strikeRange && dist2 <= LEASH_RANGE * LEASH_RANGE
+                && !BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
+                    playerX, playerZ + 64f, -playerY);
+            if (clear) {
+                if (actor.walking) {
+                    beginStand(actor);
+                }
+                turnToward(actor, (float) Math.atan2(dx, dy), dt);
+                actor.attackCooldownLeft -= dt;
+                if (actor.attackCooldownLeft <= 0f) {
+                    if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
+                        fireRanged(actor);
+                        actor.attackCooldownLeft = (float) rangedCooldown(actor);
+                    } else {
+                        actor.attackCooldownLeft = 0.1f;
+                    }
+                }
+                return;
+            }
+        }
         float adx = playerX - actor.combatAimX;
         float ady = playerY - actor.combatAimY;
         if (!actor.walking || adx * adx + ady * ady > 128f * 128f) {
@@ -785,6 +917,80 @@ public final class NpcMannequin {
             stepPath(actor, dt, scale);
         }
         turnToward(actor, (float) Math.atan2(dx, dy), dt);
+    }
+
+    /**
+     * One full-draw NPC shot at the player chest: no lead, no gravity
+     * compensation, so a strafing player dodges. The shot queues here and
+     * the cell builder spawns it into the pool right after this update.
+     * One ammo unit leaves both this actor and the record counts, so
+     * corpse loot cannot resurrect it.
+     */
+    private void fireRanged(NpcActor actor) {
+        CombatRules.Fighter att = rangedAttackerFighter(actor, 1.0);
+        double raw = CombatRules.rangedDamage(actor.rangedWeaponObj, actor.ammoObj, 1.0, att.strength);
+        actor.vitals.fatigue = Math.max(0f,
+            actor.vitals.fatigue - (float) CombatRules.attackFatigueCost(att));
+        if (!playRangedAnim(actor, actor.rangedWeaponObj, true)) {
+            playRangedAnim(actor, actor.rangedWeaponObj, false);
+        }
+        float sx = actor.tesPos[0];
+        float sy = actor.tesPos[2] + 64f * actor.sz;
+        float sz = -actor.tesPos[1];
+        float dx = playerX - sx;
+        float dy = playerZ + 64f - sy;
+        float dz = -playerY - sz;
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-6f) {
+            return;
+        }
+        float speed = (float) CombatRules.projectileSpeed(1.0, false);
+        float ux = dx / len;
+        float uy = dy / len;
+        float uz = dz / len;
+        queueShot(actor, sx + ux * 48f, sy + uy * 48f, sz + uz * 48f,
+            ux * speed, uy * speed, uz * speed, raw, att);
+        actor.ammoLeft = Math.max(0, actor.ammoLeft - 1);
+        if (!actor.ammoItemId.isEmpty()) {
+            Map<String, Integer> counts = actor.lootCounts;
+            if (counts == null && actor.npcRecord != null) {
+                counts = actor.npcRecord.inventoryCounts;
+            }
+            if (counts != null) {
+                Integer count = counts.get(actor.ammoItemId);
+                if (count != null) {
+                    if (count <= 1) {
+                        counts.remove(actor.ammoItemId);
+                    } else {
+                        counts.put(actor.ammoItemId, count - 1);
+                    }
+                }
+            }
+        }
+    }
+
+    private void queueShot(NpcActor actor, float px, float py, float pz, float vx, float vy, float vz,
+                           double raw, CombatRules.Fighter att) {
+        if (pendingShotCount >= PENDING_SHOTS) {
+            return;
+        }
+        int i = pendingShotCount++;
+        pendingShotPos[i * 3] = px;
+        pendingShotPos[i * 3 + 1] = py;
+        pendingShotPos[i * 3 + 2] = pz;
+        pendingShotVel[i * 3] = vx;
+        pendingShotVel[i * 3 + 1] = vy;
+        pendingShotVel[i * 3 + 2] = vz;
+        pendingShotRaw[i] = raw;
+        pendingShotSkill[i] = att.skill;
+        pendingShotAgility[i] = att.agility;
+        pendingShotLuck[i] = att.luck;
+        pendingShotStrength[i] = att.strength;
+        pendingShotFatigueTerm[i] = (float) att.fatigueTerm;
+        pendingShotWeaponWeight[i] = (float) att.weaponWeight;
+        pendingShotDraw[i] = (float) att.attackStrength;
+        pendingShotShooter[i] = actor.placed;
+        pendingShotAmmo[i] = actor.ammoObj;
     }
 
     /** One actor swing at the player through the phase 79 rules. Results pend for the app drain. */
@@ -811,6 +1017,30 @@ public final class NpcMannequin {
         actor.vitals.fatigue = Math.max(0f, actor.vitals.fatigue - (float) strike.fatigueCost);
         pendingPlayerDamage += (float) strike.damage;
         pendingBlockFatigue += (float) strike.blockFatigueCost;
+    }
+
+    /**
+     * Bow or crossbow clip for one actor: the draw segment on begin, the
+     * follow-through on release. Missing groups or keys leave the pose
+     * alone. Returns true when a segment played.
+     */
+    private boolean playRangedAnim(NpcActor actor, EsmObject weapon, boolean release) {
+        if (actor == null || weapon == null) {
+            return false;
+        }
+        String group = CombatRules.weaponAnimGroup(weapon.weaponType);
+        boolean ok;
+        if (release) {
+            ok = playGroup(actor, group, "shoot release", "shoot follow stop", false, true);
+        } else {
+            ok = playGroup(actor, group, "shoot start", "shoot release", false, true)
+                || playGroup(actor, group, "shoot start", "shoot max attack", false, true)
+                || playGroup(actor, group, "start", "stop", false, false);
+        }
+        if (ok) {
+            actor.specialIdle = true;
+        }
+        return ok;
     }
 
     /**
@@ -911,6 +1141,57 @@ public final class NpcMannequin {
         return strike;
     }
 
+    /**
+     * An arrow landing on one actor, resolved here where the defender
+     * snapshot lives. Mirrors {@link #playerStrike} through the no-block
+     * ranged resolve, except no fatigue moves at impact: the player paid
+     * at release. Player shots set hostility and queue a result for the
+     * app log; an NPC shot striking a third party leaves hostility alone.
+     * Returns null when the target is gone or already dead.
+     */
+    public CombatRules.Strike rangedStrike(SceneNode targetPlaced, CombatRules.Fighter attacker,
+                                           double raw, Random rng, boolean byPlayer) {
+        NpcActor actor = byPlaced(targetPlaced);
+        if (actor == null || actor.dead) {
+            if (byPlayer) {
+                noteShotResult(targetPlaced, false, 0f);
+            }
+            return null;
+        }
+        boolean unaware = !actor.creature && !actor.hostile;
+        CombatRules.Fighter defender = snapshot(actor);
+        CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, defender, unaware, unaware,
+            rng.nextInt(100), DebugVars.balancedCombat);
+        if (strike.hit) {
+            if (strike.damage > 0) {
+                actor.vitals.damage((float) strike.damage);
+            }
+            if (byPlayer && !actor.creature) {
+                actor.hostile = true;
+            }
+            if (actor.vitals.dead()) {
+                kill(actor);
+            } else if (strike.damage > 0) {
+                playHitAnim(actor);
+            }
+        }
+        if (byPlayer) {
+            noteShotResult(targetPlaced, strike.hit, (float) strike.damage);
+        }
+        return strike;
+    }
+
+    /** NPC arrow arriving on the player. Damage rides the existing pending drain. */
+    public CombatRules.Strike rangedHitPlayer(CombatRules.Fighter attacker, double raw, Random rng) {
+        if (playerFighter == null) {
+            return null;
+        }
+        CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, playerFighter, false, false,
+            rng.nextInt(100), DebugVars.balancedCombat);
+        pendingPlayerDamage += (float) strike.damage;
+        return strike;
+    }
+
     private void kill(NpcActor actor) {
         actor.dead = true;
         actor.hostile = false;
@@ -996,15 +1277,15 @@ public final class NpcMannequin {
     private static ContainerOpen.Placed buildCorpse(NpcActor actor, EsmFile.LoadedCell cell) {
         List<EsmObject.ContItem> contents = new ArrayList<>();
         EsmNpc npc = actor.npcRecord;
-        if (npc != null) {
-            for (Map.Entry<String, Integer> entry : npc.inventoryCounts.entrySet()) {
-                String id = entry.getKey();
-                int count = entry.getValue() == null ? 0 : entry.getValue();
-                if (id == null || count <= 0 || "gold_001".equalsIgnoreCase(id)) {
-                    continue;
-                }
-                contents.add(new EsmObject.ContItem(id, count));
+        Map<String, Integer> counts = actor.lootCounts != null ? actor.lootCounts
+            : npc == null ? Map.of() : npc.inventoryCounts;
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            String id = entry.getKey();
+            int count = entry.getValue() == null ? 0 : entry.getValue();
+            if (id == null || count <= 0 || "gold_001".equalsIgnoreCase(id)) {
+                continue;
             }
+            contents.add(new EsmObject.ContItem(id, count));
         }
         String title = cell == null ? "" : displayName(actor, cell);
         if (title.isEmpty()) {
@@ -1093,6 +1374,23 @@ public final class NpcMannequin {
         return fighter;
     }
 
+    /** Ranged attacker side: the snapshot with Marksman, its bow weight, and the draw as swing strength. */
+    private CombatRules.Fighter rangedAttackerFighter(NpcActor actor, double draw) {
+        CombatRules.Fighter fighter = snapshot(actor);
+        fighter.skill = rangedSkill(actor);
+        fighter.attackStrength = draw;
+        fighter.weaponWeight = actor.rangedWeaponObj != null ? actor.rangedWeaponObj.weight : 0;
+        return fighter;
+    }
+
+    /** NPC Marksman skill for its bow or crossbow. Autocalc or missing records take the fallback. */
+    private int rangedSkill(NpcActor actor) {
+        if (actor.npcRecord == null || actor.npcRecord.autocalc) {
+            return 20;
+        }
+        return actor.npcRecord.skills[CombatRules.SKILL_MARKSMAN];
+    }
+
     /** Attacker side: the snapshot at a full swing with its weapon weight. */
     private static CombatRules.Fighter attackerFighter(NpcActor actor) {
         CombatRules.Fighter fighter = snapshot(actor);
@@ -1129,14 +1427,60 @@ public final class NpcMannequin {
         return CombatRules.attackCooldownSeconds(speed);
     }
 
+    private static double rangedCooldown(NpcActor actor) {
+        double speed = actor.rangedWeaponObj != null ? actor.rangedWeaponObj.weaponSpeed : 1.0;
+        return CombatRules.attackCooldownSeconds(speed);
+    }
+
     /**
      * Combat gear off the inventory once at build: the first melee weapon, the
+     * first bow or crossbow with its first matching ammo stack, the
      * first armor piece per slot for the rating, and the shield flag. The
      * visual equip picks stay separate; this reads through {@link EquipRules}.
      */
-    private static void cacheNpcGear(NpcActor actor, EsmNpc npc, EsmFile.LoadedCell cell) {
-        Map<Integer, EsmObject> armor = new HashMap<>();
+    /** One actor's concrete inventory after leveled entries are rolled. */
+    private static final class ResolvedInventory {
+        final List<String> ids;
+        final Map<String, Integer> counts;
+
+        ResolvedInventory(List<String> ids, Map<String, Integer> counts) {
+            this.ids = ids;
+            this.counts = counts;
+        }
+    }
+
+    /**
+     * Roll every leveled inventory entry of {@code npc} once (generic
+     * town guards carry "Imperial Guard Random Weapon" and friends, not
+     * a sword). Plain entries pass through; a list that rolls none drops
+     * the entry. Counts follow the pick.
+     */
+    static ResolvedInventory resolveInventory(EsmNpc npc, EsmFile.LoadedCell cell, Random rng) {
+        List<String> ids = new ArrayList<>();
+        Map<String, Integer> counts = new HashMap<>();
         for (String itemId : npc.inventory) {
+            if (itemId == null) {
+                continue;
+            }
+            String key = itemId.toLowerCase(Locale.ROOT);
+            Integer count = npc.inventoryCounts.get(key);
+            int n = count == null ? 1 : Math.max(0, count);
+            String concrete = key;
+            if (cell.levi.containsKey(key)) {
+                concrete = EsmLevi.pick(cell.levi, cell.objects, key, EsmLevc.PLAYER_LEVEL, rng);
+                if (concrete == null) {
+                    continue;
+                }
+            }
+            ids.add(concrete);
+            counts.merge(concrete, n, Integer::sum);
+        }
+        return new ResolvedInventory(ids, counts);
+    }
+
+    private static void cacheNpcGear(NpcActor actor, EsmFile.LoadedCell cell, ResolvedInventory inv) {
+        Map<Integer, EsmObject> armor = new HashMap<>();
+        for (String itemId : inv.ids) {
             if (itemId == null) {
                 continue;
             }
@@ -1149,8 +1493,29 @@ public final class NpcMannequin {
                 && "WEAP".equals(obj.rec) && obj.weaponType >= 0 && obj.weaponType <= 8) {
                 actor.weaponObj = obj;
             }
+            if (slot == EquipRules.SLOT_CARRIED_RIGHT && actor.rangedWeaponObj == null
+                && "WEAP".equals(obj.rec) && CombatRules.isRangedWeaponType(obj.weaponType)) {
+                actor.rangedWeaponObj = obj;
+            }
             if ("ARMO".equals(obj.rec) && slot >= 0 && !armor.containsKey(slot)) {
                 armor.put(slot, obj);
+            }
+        }
+        if (actor.rangedWeaponObj != null) {
+            int needType = CombatRules.ammoTypeFor(actor.rangedWeaponObj.weaponType);
+            for (String itemId : inv.ids) {
+                if (itemId == null) {
+                    continue;
+                }
+                EsmObject obj = cell.objects.get(itemId.toLowerCase(Locale.ROOT));
+                if (obj == null || !"WEAP".equals(obj.rec) || obj.weaponType != needType) {
+                    continue;
+                }
+                actor.ammoItemId = itemId.toLowerCase(Locale.ROOT);
+                actor.ammoObj = obj;
+                Integer count = inv.counts.get(actor.ammoItemId);
+                actor.ammoLeft = count == null ? 0 : Math.max(0, count);
+                break;
             }
         }
         actor.armorBySlot = armor;
@@ -2392,9 +2757,13 @@ public final class NpcMannequin {
     }
 
     public static EsmObject[] autoEquip(EsmNpc npc, EsmFile.LoadedCell cell) {
+        return autoEquipIds(resolveInventory(npc, cell, new Random()).ids, npc, cell);
+    }
+
+    private static EsmObject[] autoEquipIds(List<String> ids, EsmNpc npc, EsmFile.LoadedCell cell) {
         EsmObject[] slots = new EsmObject[SLOTS];
         int[] kind = new int[SLOTS];
-        for (String itemId : npc.inventory) {
+        for (String itemId : ids) {
             EsmObject obj = cell.objects.get(itemId.toLowerCase(Locale.ROOT));
             if (obj == null) {
                 continue;
@@ -2542,6 +2911,7 @@ public final class NpcMannequin {
                 case EsmObject.ARMO_BOOTS -> SLOT_BOOTS;
                 case EsmObject.ARMO_LGAUNTLET, EsmObject.ARMO_LBRACER -> SLOT_LEFT_GAUNTLET;
                 case EsmObject.ARMO_RGAUNTLET, EsmObject.ARMO_RBRACER -> SLOT_RIGHT_GAUNTLET;
+                case EsmObject.ARMO_SHIELD -> SLOT_SHIELD;
                 default -> -1;
             };
         }
@@ -2928,6 +3298,14 @@ public final class NpcMannequin {
         EsmCreature creaRecord;
         /** First melee weapon from the inventory, or null unarmed. Creatures never carry one. */
         EsmObject weaponObj;
+        /** First bow or crossbow from the inventory, or null. NPC records only; creatures never shoot. */
+        EsmObject rangedWeaponObj;
+        /** Matching ammo id (lowercase) and record, with units left to fire. */
+        String ammoItemId = "";
+        /** This actor's rolled inventory counts for corpse loot; null falls back to the template. */
+        Map<String, Integer> lootCounts;
+        EsmObject ammoObj;
+        int ammoLeft;
         Map<Integer, EsmObject> armorBySlot = Map.of();
         double armorRating;
         boolean hasShield;

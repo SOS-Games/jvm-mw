@@ -9,16 +9,46 @@ hands to combat: same collision world, new shapes and callbacks.
 
 ## Where things stand
 
-- Bullet already has a `PROJECTILE` collision group, and world
-  bodies accept `ACTOR | PROJECTILE` masks. No projectile body is
-  ever created.
-- The physics engine module has a push impulse path for dynamic
-  bodies (`pushDynamic`) and ray and sweep queries the motor uses.
-  A fast small body needs a swept test instead, because a per-frame
-  step tunnels straight through thin targets.
-- Weapon meshes exist, including bows and bolts as placeable,
-  takeable items. Ammunition is not tracked anywhere; there is no
-  inventory count for arrows or bolts.
+- Phase 81 adds the pure ranged numbers to `CombatRules`:
+  Marksman (skill 23) for bow, crossbow, and thrown types;
+  weapon-plus-ammo chop damage interpolated by draw strength
+  under one Strength scale; the draw curve; projectile speeds
+  (400–3000, thrown 300–1000) and gravity drop (62.7); and
+  `resolveRanged`, the no-block impact roll that honors the
+  always-hit debug mode. Thrown damage is formula only so far.
+- Phase 82 puts shots in flight. Holding left click or **F**
+  with a worn bow or crossbow draws: release fires along the
+  look direction at release, pitch included, and a tap is a
+  minimum-draw shot. No matching ammo refuses once and never
+  falls back to fists. One arrow or bolt is spent at release
+  (worn ammunition slot first, else the first matching carried
+  kind). Shots fly from a 64-slot pool (`ProjectilePool`):
+  each step sweeps the whole travelled segment against world
+  geometry (`BulletWorld.projectileSweep`) and actor boxes
+  (`ProjectileMath`), so a fast arrow cannot tunnel, gravity
+  uses the phase 81 rate, the shooter is skipped for the first
+  64 units, and slots park after 5 seconds or 6000 units. The
+  F3 dump gains `shots=<active>`.
+- Impacts resolve at arrival through the phase 80 paths:
+  `rangedStrike` mirrors `playerStrike` (unaware and critical
+  on a passive NPC, hostility on a landed hit, death, corpse
+  loot, creature removal, enemy health bar), and NPC arrows
+  ride `pendingPlayerDamage` to the player. Shields never
+  block an arrow; armor still reduces it. A dice miss deals
+  nothing and does not aggro the victim.
+- Hostile NPCs carrying a bow or crossbow and matching ammo
+  stand beyond melee reach and shoot at full draw; out of
+  ammo, without line of sight, or inside melee reach they
+  chase and strike as in phase 80. Creatures stay melee only.
+  The `bowandarrow` and `crossbow` groups try their shoot
+  segments with a fallback chain (`shoot start` to
+  `shoot release`, then `shoot max attack`, then nothing);
+  a missing clip changes nothing mechanical, and release
+  fires on input release, not on a text key.
+- Still missing on this path: thrown-weapon firing, spell
+  projectiles, sounds, arrow sticking and pickup, best-ammo
+  rating across kinds, a HUD ammo counter, and the headless
+  range probe below.
 
 ## Design
 
@@ -44,6 +74,12 @@ hands to combat: same collision world, new shapes and callbacks.
   later cosmetic slice, not v1.
 
 ## Slices
+
+The pure ranged numbers landed as
+[phase 81](phases/phase81-ranged-rules.md), and draw, swept flight,
+pooling, ammo use, and NPC archers landed as
+[phase 82](phases/phase82-ranged-combat.md). Thrown weapons and spell
+projectiles remain future slices on the same path.
 
 1. The swept projectile step in engine-physics with unit tests:
    fast body versus thin wall, grazing hits, ignore-owner window.

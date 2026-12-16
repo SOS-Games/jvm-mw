@@ -2,6 +2,8 @@ package io.github.jvmmw.debug;
 
 import io.github.jvmmw.esm.AiPackage;
 import io.github.jvmmw.esm.CellRef;
+import io.github.jvmmw.esm.CombatRules;
+import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.EsmCreature;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmLevc;
@@ -65,6 +67,7 @@ public final class DebugCli {
             case "interiors" -> interiors(args.length > 1 ? args[1] : "");
             case "spawn" -> spawn(require(args, 1, "spawn <interior name>"));
             case "npc" -> npc(require(args, 1, "npc <id>"));
+            case "gear" -> gear(args);
             case "crea" -> crea(require(args, 1, "crea <id>"));
             case "actor" -> actor(require(args, 1, "actor <id>"));
             case "levc" -> levc(require(args, 1, "levc <id>"));
@@ -96,6 +99,7 @@ public final class DebugCli {
             gradlew.bat :core:debugCli --args="interiors cave"
             gradlew.bat :core:debugCli --args="spawn Addamasartus"
             gradlew.bat :core:debugCli --args="npc sellus gravius"
+            gradlew.bat :core:debugCli --args="gear npc guard"
             gradlew.bat :core:debugCli --args="crea nix-hound"
             gradlew.bat :core:debugCli --args="actor fargoth"
             gradlew.bat :core:debugCli --args="levc ex_bittercoast_lev+0"
@@ -402,6 +406,181 @@ public final class DebugCli {
         }
         System.out.print(NpcMannequin.describeCreature(crea, cell));
         System.out.print(AiPackage.format(crea.id, crea.name, crea.packages));
+    }
+
+    /**
+     * Weapon inventory probe: gear npc &lt;substring&gt; scans every NPC_
+     * template, gear &lt;gridX&gt; &lt;gridY&gt; / gear &lt;interior name&gt; scans
+     * the NPCs placed in one cell. Leveled entries print as rolled
+     * (seed 0, so the probe is repeatable); the pick line then mirrors
+     * cacheNpcGear (first carried-right melee 0..8, first bow/crossbow,
+     * first matching ammo) so a fists-in-combat report can be split
+     * between "the record carries no weapon" and "the picker skipped it".
+     */
+    private static void gear(String[] args) throws Exception {
+        if (args.length >= 2 && "npc".equalsIgnoreCase(args[1])) {
+            String needle = joinTail(args, 2).toLowerCase(Locale.ROOT);
+            if (needle.isEmpty()) {
+                throw new IllegalArgumentException("Usage: gear npc <substring>");
+            }
+            EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), TestData.CENSUS_CELL);
+            List<EsmNpc> matches = new ArrayList<>();
+            for (EsmNpc npc : cell.npcs.values()) {
+                if (npc.id.toLowerCase(Locale.ROOT).contains(needle)
+                    || npc.name.toLowerCase(Locale.ROOT).contains(needle)) {
+                    matches.add(npc);
+                }
+            }
+            matches.sort(Comparator.comparing(n -> n.id.toLowerCase(Locale.ROOT)));
+            for (EsmNpc npc : matches) {
+                System.out.println("npc " + npc.id + " name=\"" + npc.name + "\"");
+                printGear(cell, npc);
+            }
+            System.out.println("matched=" + matches.size());
+            return;
+        }
+        EsmFile.LoadedCell cell;
+        String[] grid = args.length >= 3 ? new String[]{args[1], args[2]} : new String[0];
+        Integer gx = parseIntOrNull(grid.length == 2 ? grid[0] : null);
+        Integer gy = parseIntOrNull(grid.length == 2 ? grid[1] : null);
+        if (gx != null && gy != null) {
+            cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
+        } else {
+            cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()),
+                joinTail(args, 1));
+        }
+        System.out.println("cell=" + cell.name + " interior=" + cell.interior);
+        int npcs = 0;
+        for (CellRef ref : cell.refs) {
+            if (ref.deleted) {
+                continue;
+            }
+            if (gx != null && gy != null
+                && (ref.pos[0] < gx * 8192f || ref.pos[0] >= (gx + 1) * 8192f
+                || ref.pos[1] < gy * 8192f || ref.pos[1] >= (gy + 1) * 8192f)) {
+                continue;
+            }
+            EsmNpc npc = cell.npcs.get(ref.refId.toLowerCase(Locale.ROOT));
+            if (npc == null) {
+                continue;
+            }
+            npcs++;
+            System.out.println("npc " + npc.id + " name=\"" + npc.name + "\" tes=" + xyz(ref.pos));
+            printGear(cell, npc);
+        }
+        System.out.println("npcs=" + npcs);
+    }
+
+    private static void printGear(EsmFile.LoadedCell cell, EsmNpc npc) {
+        java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
+        List<String> resolved = new ArrayList<>();
+        Random rng = new Random(0);
+        for (String itemId : npc.inventory) {
+            if (itemId == null) {
+                continue;
+            }
+            String key = itemId.toLowerCase(Locale.ROOT);
+            if (counts.containsKey(key) && !cell.levi.containsKey(key)) {
+                continue;
+            }
+            Integer orig = npc.inventoryCounts.get(key);
+            int n = orig == null ? 1 : Math.max(0, orig);
+            String concrete = key;
+            if (cell.levi.containsKey(key)) {
+                concrete = io.github.jvmmw.esm.EsmLevi.pick(cell.levi, cell.objects, key,
+                    io.github.jvmmw.esm.EsmLevc.PLAYER_LEVEL, rng);
+                System.out.println("  levi " + key + " -> " + (concrete == null ? "none" : concrete));
+                if (concrete == null) {
+                    counts.put(key, -1);
+                    continue;
+                }
+            }
+            resolved.add(concrete);
+            counts.merge(concrete, n, Integer::sum);
+        }
+        EsmObject melee = null;
+        EsmObject ranged = null;
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        for (String key : resolved) {
+            if (!seen.add(key)) {
+                continue;
+            }
+            EsmObject obj = cell.objects.get(key);
+            if (obj == null || !"WEAP".equals(obj.rec)) {
+                continue;
+            }
+            Integer count = counts.get(key);
+            System.out.println("  weap " + obj.id + " type=" + obj.weaponType
+                + "(" + weaponTypeLabel(obj.weaponType) + ") count=" + (count == null ? 1 : count)
+                + " slot=" + EquipRules.slotFor(obj));
+            int slot = EquipRules.slotFor(obj);
+            if (slot == EquipRules.SLOT_CARRIED_RIGHT && melee == null
+                && obj.weaponType >= 0 && obj.weaponType <= 8) {
+                melee = obj;
+            }
+            if (slot == EquipRules.SLOT_CARRIED_RIGHT && ranged == null
+                && CombatRules.isRangedWeaponType(obj.weaponType)) {
+                ranged = obj;
+            }
+        }
+        String ammo = "none";
+        if (ranged != null) {
+            int need = CombatRules.ammoTypeFor(ranged.weaponType);
+            for (String key : resolved) {
+                EsmObject obj = cell.objects.get(key);
+                if (obj == null || !"WEAP".equals(obj.rec) || obj.weaponType != need) {
+                    continue;
+                }
+                Integer count = counts.get(key);
+                ammo = obj.id + " x" + (count == null ? 1 : count);
+                break;
+            }
+        }
+        System.out.println("  pick melee=" + (melee == null ? "none" : melee.id)
+            + " ranged=" + (ranged == null ? "none" : ranged.id)
+            + " ammo=" + ammo);
+    }
+
+    private static String weaponTypeLabel(int type) {
+        return switch (type) {
+            case 0 -> "short blade 1h";
+            case 1 -> "long blade 1h";
+            case 2 -> "long blade 2h";
+            case 3 -> "blunt 1h";
+            case 4 -> "blunt 2h close";
+            case 5 -> "blunt 2h wide";
+            case 6 -> "spear";
+            case 7 -> "axe 1h";
+            case 8 -> "axe 2h";
+            case 9 -> "bow";
+            case 10 -> "crossbow";
+            case 11 -> "thrown";
+            case 12 -> "arrow";
+            case 13 -> "bolt";
+            default -> "?";
+        };
+    }
+
+    private static Integer parseIntOrNull(String s) {
+        if (s == null) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static String joinTail(String[] args, int from) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < args.length; i++) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(args[i]);
+        }
+        return sb.toString().trim();
     }
 
     private static EsmNpc findNpc(EsmFile.LoadedCell cell, String id) {

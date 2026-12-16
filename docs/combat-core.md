@@ -23,13 +23,13 @@ have nothing to agree on.
   corpse (E opens the loot pane); a killed creature is removed.
 - BBC-style mode (`jvmmw.debug.balancedCombat`, on by default):
   every swing connects unless blocked (both directions), +20
-  Speed for everyone, player Strength +1 per 5 weapon skill
+  Speed as a stat (no walk-speed change), player Strength +1 per 5 weapon skill
   (cap 20), actors +10 Strength, and fatigue and magicka regen
   1 point per second. Missing BBC pieces are tracked in
   [balanced-combat.md](balanced-combat.md). Player death shows
   a message, refills the pools, clears hostility, and respawns
   at the cell spawn.
-- Still missing: ranged and magic damage kinds, condition
+- Still missing: the magic damage kind, condition
   scaling (weapon and armor health parse but are unused), armor
   skill scaling, knockdown and true hand-to-hand fatigue
   routing, creature corpse loot, and NPC gold transfer on

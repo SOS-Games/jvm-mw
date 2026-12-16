@@ -533,7 +533,7 @@ class CombatRulesTest {
 
     @Test
     void weaponSkillForEveryType() {
-        int[] expected = {22, 5, 5, 4, 4, 4, 7, 6, 6, -1, -1, -1, -1, -1};
+        int[] expected = {22, 5, 5, 4, 4, 4, 7, 6, 6, 23, 23, 23, -1, -1};
         for (int type = 0; type < expected.length; type++) {
             assertEquals(expected[type], CombatRules.weaponSkillFor(type), "weapon type " + type);
         }
@@ -598,6 +598,11 @@ class CombatRulesTest {
         assertEquals("weapontwowide", CombatRules.weaponAnimGroup(6));
         assertEquals("weapononehand", CombatRules.weaponAnimGroup(7));
         assertEquals("weapontwohand", CombatRules.weaponAnimGroup(8));
+        assertEquals("bowandarrow", CombatRules.weaponAnimGroup(9));
+        assertEquals("crossbow", CombatRules.weaponAnimGroup(10));
+        assertEquals("throwweapon", CombatRules.weaponAnimGroup(11));
+        assertEquals("weapononehand", CombatRules.weaponAnimGroup(12));
+        assertEquals("weapononehand", CombatRules.weaponAnimGroup(13));
         assertEquals("handtohand", CombatRules.weaponAnimGroup(-3));
         assertEquals("handtohand", CombatRules.weaponAnimGroup(-1));
         assertEquals("weapononehand", CombatRules.weaponAnimGroup(99));
@@ -609,5 +614,204 @@ class CombatRulesTest {
         assertEquals("slash", CombatRules.attackTypeName(CombatRules.ATTACK_SLASH));
         assertEquals("thrust", CombatRules.attackTypeName(CombatRules.ATTACK_THRUST));
         assertEquals("chop", CombatRules.attackTypeName(99));
+    }
+
+    private static EsmObject rangedWeapon(int chopMin, int chopMax) {
+        EsmObject obj = new EsmObject();
+        obj.rec = "WEAP";
+        obj.chopMin = chopMin;
+        obj.chopMax = chopMax;
+        return obj;
+    }
+
+    @Test
+    void rangedSkillAndTypeMapping() {
+        assertEquals(23, CombatRules.SKILL_MARKSMAN);
+        assertEquals(CombatRules.SKILL_MARKSMAN, CombatRules.weaponSkillFor(9));
+        assertEquals(CombatRules.SKILL_MARKSMAN, CombatRules.weaponSkillFor(10));
+        assertEquals(CombatRules.SKILL_MARKSMAN, CombatRules.weaponSkillFor(11));
+        assertEquals(-1, CombatRules.weaponSkillFor(12));
+        assertEquals(-1, CombatRules.weaponSkillFor(13));
+        assertEquals(-1, CombatRules.weaponSkillFor(14));
+        assertEquals(-1, CombatRules.weaponSkillFor(-1));
+
+        assertEquals(12, CombatRules.ammoTypeFor(9));
+        assertEquals(13, CombatRules.ammoTypeFor(10));
+        assertEquals(-1, CombatRules.ammoTypeFor(11));
+        assertEquals(-1, CombatRules.ammoTypeFor(12));
+        assertEquals(-1, CombatRules.ammoTypeFor(13));
+        assertEquals(-1, CombatRules.ammoTypeFor(0));
+        assertEquals(-1, CombatRules.ammoTypeFor(-1));
+
+        for (int type = 0; type <= 13; type++) {
+            assertEquals(type == 9 || type == 10, CombatRules.isRangedWeaponType(type),
+                "ranged type " + type);
+            assertEquals(EquipRules.isThrown(type), CombatRules.isThrownWeaponType(type),
+                "thrown type " + type);
+            if (EquipRules.isAmmo(type)) {
+                assertFalse(CombatRules.isRangedWeaponType(type), "ammo type " + type);
+                assertFalse(CombatRules.isThrownWeaponType(type), "ammo type " + type);
+            }
+            int ammo = CombatRules.ammoTypeFor(type);
+            if (ammo != -1) {
+                assertTrue(EquipRules.isAmmo(ammo), "ammo for type " + type);
+            }
+        }
+        assertFalse(CombatRules.isRangedWeaponType(-1));
+        assertFalse(CombatRules.isThrownWeaponType(-1));
+    }
+
+    @Test
+    void rangedDamageSumsChopPairsUnderOneStrengthScale() {
+        EsmObject bow = rangedWeapon(5, 15);
+        bow.slashMin = 99;
+        bow.slashMax = 99;
+        bow.thrustMin = 99;
+        bow.thrustMax = 99;
+        EsmObject arrow = rangedWeapon(2, 6);
+        arrow.slashMin = 99;
+        arrow.slashMax = 99;
+        arrow.thrustMin = 99;
+        arrow.thrustMax = 99;
+        assertEquals(7.0, CombatRules.rangedDamage(bow, arrow, 0.0, 50), 1e-9);
+        assertEquals(14.0, CombatRules.rangedDamage(bow, arrow, 0.5, 50), 1e-9);
+        assertEquals(21.0, CombatRules.rangedDamage(bow, arrow, 1.0, 50), 1e-9);
+        assertEquals(31.5, CombatRules.rangedDamage(bow, arrow, 1.0, 100), 1e-9);
+        assertEquals(7.0, CombatRules.rangedDamage(bow, arrow, -0.5, 50), 1e-9);
+        assertEquals(21.0, CombatRules.rangedDamage(bow, arrow, 2.0, 50), 1e-9);
+        assertEquals(15.0, CombatRules.rangedDamage(bow, null, 1.0, 50), 1e-9);
+        assertEquals(0.0, CombatRules.rangedDamage(null, arrow, 1.0, 50), 1e-9);
+        assertEquals(0.0, CombatRules.rangedDamage(null, null, 1.0, 50), 1e-9);
+    }
+
+    @Test
+    void thrownDamageCountsWeaponTwice() {
+        EsmObject thrown = rangedWeapon(4, 10);
+        thrown.slashMin = 99;
+        thrown.slashMax = 99;
+        thrown.thrustMin = 99;
+        thrown.thrustMax = 99;
+        assertEquals(8.0, CombatRules.thrownDamage(thrown, 0.0, 50), 1e-9);
+        assertEquals(14.0, CombatRules.thrownDamage(thrown, 0.5, 50), 1e-9);
+        assertEquals(20.0, CombatRules.thrownDamage(thrown, 1.0, 50), 1e-9);
+        assertEquals(0.0, CombatRules.thrownDamage(null, 1.0, 50), 1e-9);
+    }
+
+    @Test
+    void drawStrengthClampsBetweenMinAndMaxAttack() {
+        assertEquals(0.0, CombatRules.drawStrength(-1, 0.2, 1.0), 1e-9);
+        assertEquals(0.0, CombatRules.drawStrength(0, 0.2, 1.0), 1e-9);
+        assertEquals(0.0, CombatRules.drawStrength(0.2, 0.2, 1.0), 1e-9);
+        assertEquals(0.5, CombatRules.drawStrength(0.6, 0.2, 1.0), 1e-9);
+        assertEquals(1.0, CombatRules.drawStrength(1.0, 0.2, 1.0), 1e-9);
+        assertEquals(1.0, CombatRules.drawStrength(2.5, 0.2, 1.0), 1e-9);
+        assertEquals(0.0, CombatRules.drawStrength(0.4, 0.5, 0.5), 1e-9);
+        assertEquals(1.0, CombatRules.drawStrength(0.5, 0.5, 0.5), 1e-9);
+        assertEquals(0.25, CombatRules.drawStrength(0.25, 0, 1), 1e-9);
+    }
+
+    @Test
+    void projectileSpeedScalesWithDrawOnly() {
+        assertEquals(400.0, CombatRules.PROJECTILE_MIN_SPEED, 1e-9);
+        assertEquals(3000.0, CombatRules.PROJECTILE_MAX_SPEED, 1e-9);
+        assertEquals(300.0, CombatRules.THROWN_MIN_SPEED, 1e-9);
+        assertEquals(1000.0, CombatRules.THROWN_MAX_SPEED, 1e-9);
+        assertEquals(400.0, CombatRules.projectileSpeed(0.0, false), 1e-9);
+        assertEquals(1700.0, CombatRules.projectileSpeed(0.5, false), 1e-9);
+        assertEquals(3000.0, CombatRules.projectileSpeed(1.0, false), 1e-9);
+        assertEquals(400.0, CombatRules.projectileSpeed(-0.5, false), 1e-9);
+        assertEquals(3000.0, CombatRules.projectileSpeed(2.0, false), 1e-9);
+        assertEquals(300.0, CombatRules.projectileSpeed(0.0, true), 1e-9);
+        assertEquals(650.0, CombatRules.projectileSpeed(0.5, true), 1e-9);
+        assertEquals(1000.0, CombatRules.projectileSpeed(1.0, true), 1e-9);
+        assertEquals(300.0, CombatRules.projectileSpeed(-1.0, true), 1e-9);
+        assertEquals(1000.0, CombatRules.projectileSpeed(2.0, true), 1e-9);
+    }
+
+    @Test
+    void projectileDropGrowsWithFlightTime() {
+        assertEquals(62.7, CombatRules.PROJECTILE_GRAVITY, 1e-9);
+        assertEquals(0.0, CombatRules.projectileDrop(0), 1e-9);
+        assertEquals(31.35, CombatRules.projectileDrop(1), 1e-9);
+        assertEquals(125.4, CombatRules.projectileDrop(2), 1e-9);
+        assertEquals(0.0, CombatRules.projectileDrop(-1), 1e-9);
+    }
+
+    @Test
+    void resolveRangedNeverBlocksAndHonorsRolls() {
+        CombatRules.Fighter att = mirrored(1.0);
+        att.weaponWeight = 3.0;
+        att.attackStrength = 0.5;
+        CombatRules.Fighter def = mirrored(1.0);
+        def.hasShield = true;
+        assertEquals(50, CombatRules.hitChance(att, def, false));
+
+        CombatRules.Strike hit = CombatRules.resolveRanged(14, att, def, false, false, 49, false);
+        assertTrue(hit.hit);
+        assertFalse(hit.blocked);
+        assertEquals(14.0, hit.damage, 1e-9);
+        assertEquals(2.375, hit.fatigueCost, 1e-9);
+        assertEquals(0.0, hit.blockFatigueCost, 1e-9);
+
+        CombatRules.Strike miss = CombatRules.resolveRanged(14, att, def, false, false, 50, false);
+        assertFalse(miss.hit);
+        assertFalse(miss.blocked);
+        assertEquals(0.0, miss.damage, 1e-9);
+        assertEquals(2.375, miss.fatigueCost, 1e-9);
+        assertEquals(0.0, miss.blockFatigueCost, 1e-9);
+
+        CombatRules.Strike forced = CombatRules.resolveRanged(14, att, def, false, false, 99, true);
+        assertTrue(forced.hit);
+        assertFalse(forced.blocked);
+        assertEquals(14.0, forced.damage, 1e-9);
+        assertEquals(0.0, forced.blockFatigueCost, 1e-9);
+
+        CombatRules.Strike unawareHit = CombatRules.resolveRanged(14, att, def, true, false, 64, false);
+        assertTrue(unawareHit.hit);
+        CombatRules.Strike unawareMiss = CombatRules.resolveRanged(14, att, def, true, false, 65, false);
+        assertFalse(unawareMiss.hit);
+
+        CombatRules.Fighter armored = mirrored(1.0);
+        armored.hasShield = true;
+        armored.armorRating = 30;
+        CombatRules.Strike armoredHit = CombatRules.resolveRanged(21, att, armored, false, false, 49, false);
+        assertTrue(armoredHit.hit);
+        assertEquals(21.0 * 21.0 / 51.0, armoredHit.damage, 1e-9);
+
+        CombatRules.Fighter bare = mirrored(1.0);
+        bare.hasShield = true;
+        CombatRules.Strike crit = CombatRules.resolveRanged(10, att, bare, false, true, 49, false);
+        assertTrue(crit.hit);
+        assertEquals(40.0, crit.damage, 1e-9);
+        assertEquals(0.0, crit.blockFatigueCost, 1e-9);
+    }
+
+    @Test
+    void ammoWpdtType12LandsChopPair() {
+        ByteBuffer wpdt = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+        wpdt.putFloat(0, 0.1f);
+        wpdt.putInt(4, 5);
+        wpdt.putShort(8, (short) 12);
+        wpdt.putShort(10, (short) 100);
+        wpdt.putFloat(12, 1.0f);
+        wpdt.putFloat(16, 1.0f);
+        wpdt.putShort(20, (short) 50);
+        wpdt.put(22, (byte) 2);
+        wpdt.put(23, (byte) 6);
+        wpdt.put(24, (byte) 3);
+        wpdt.put(25, (byte) 7);
+        wpdt.put(26, (byte) 1);
+        wpdt.put(27, (byte) 5);
+        wpdt.putInt(28, 0);
+        EsmFile file = loadObjects(objectRecord("WEAP", "test arrow", "Test Arrow",
+            subBytes("WPDT", wpdt.array())));
+        EsmObject arrow = file.objects.get("test arrow");
+        assertNotNull(arrow);
+        assertEquals(12, arrow.weaponType);
+        assertTrue(EquipRules.isAmmo(arrow.weaponType));
+        assertEquals(2, arrow.chopMin);
+        assertEquals(6, arrow.chopMax);
+        assertEquals(3, arrow.slashMin);
+        assertEquals(7, arrow.slashMax);
     }
 }

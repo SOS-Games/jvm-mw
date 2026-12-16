@@ -153,7 +153,7 @@ Extra-data chest lid bones still have no hull. Next is **4**.
 
 ### 7. Projectiles / combat contacts
 
-- [ ] Stays with [combat ranged](combat-ranged.md). Same collision world, new shapes and callbacks. Do not spec from this file.
+- Done in phases 81-82: pooled projectiles sweep this collision world. See [combat ranged](combat-ranged.md).
 
 ### 8. Swim / water move
 

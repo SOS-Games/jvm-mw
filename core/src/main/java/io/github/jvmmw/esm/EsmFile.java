@@ -36,6 +36,7 @@ public final class EsmFile {
     public final Map<String, EsmNpc> npcs = new LinkedHashMap<>();
     public final Map<String, EsmCreature> creatures = new LinkedHashMap<>();
     public final Map<String, EsmLevc> levc = new LinkedHashMap<>();
+    public final Map<String, EsmLevi> levi = new LinkedHashMap<>();
     public final Map<String, EsmRace> races = new LinkedHashMap<>();
     /** {@code SKIL} id (lowercase) → skill record. */
     public final Map<String, EsmSkill> skills = new LinkedHashMap<>();
@@ -91,6 +92,10 @@ public final class EsmFile {
                 file.readSkill(esm);
             } else if ("CLAS".equals(rec)) {
                 file.readClass(esm);
+            } else if ("LEVC".equals(rec)) {
+                file.readLevc(esm);
+            } else if ("LEVI".equals(rec)) {
+                file.readLevi(esm);
             } else {
                 esm.skipRecord();
             }
@@ -112,6 +117,8 @@ public final class EsmFile {
                 file.readCreature(esm);
             } else if ("LEVC".equals(rec)) {
                 file.readLevc(esm);
+            } else if ("LEVI".equals(rec)) {
+                file.readLevi(esm);
             } else if ("RACE".equals(rec)) {
                 file.readRace(esm);
             } else if ("SKIL".equals(rec)) {
@@ -157,6 +164,7 @@ public final class EsmFile {
         found.npcs = file.npcs;
         found.creatures = file.creatures;
         found.levc = file.levc;
+        found.levi = file.levi;
         found.races = file.races;
         found.skills = file.skills;
         found.classes = file.classes;
@@ -192,6 +200,8 @@ public final class EsmFile {
                 file.readCreature(esm);
             } else if ("LEVC".equals(rec)) {
                 file.readLevc(esm);
+            } else if ("LEVI".equals(rec)) {
+                file.readLevi(esm);
             } else if ("RACE".equals(rec)) {
                 file.readRace(esm);
             } else if ("SKIL".equals(rec)) {
@@ -236,6 +246,7 @@ public final class EsmFile {
         center.npcs = file.npcs;
         center.creatures = file.creatures;
         center.levc = file.levc;
+        center.levi = file.levi;
         center.races = file.races;
         center.skills = file.skills;
         center.classes = file.classes;
@@ -935,6 +946,71 @@ public final class EsmFile {
         }
         if (!list.id.isEmpty()) {
             levc.put(list.id.toLowerCase(Locale.ROOT), list);
+        }
+    }
+
+    /** Item twin of {@link #readLevc}: same layout, INAM entries instead of CNAM. */
+    private void readLevi(EsmReader esm) {
+        EsmLevi list = new EsmLevi();
+        boolean hasList = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> list.id = esm.getHString();
+                case "DATA" -> {
+                    esm.getSubHeader();
+                    list.flags = esm.getI32();
+                    esm.skipRestOfSub();
+                }
+                case "NNAM" -> {
+                    esm.getSubHeader();
+                    list.chanceNone = esm.getU8();
+                    esm.skipRestOfSub();
+                }
+                case "INDX" -> {
+                    esm.getSubHeader();
+                    int count = esm.getI32();
+                    esm.skipRestOfSub();
+                    hasList = true;
+                    for (int i = 0; i < count; i++) {
+                        if (!esm.hasMoreSubs()) {
+                            break;
+                        }
+                        String in = esm.getSubName();
+                        if (!"INAM".equals(in)) {
+                            list.entries.clear();
+                            esm.cacheSubName();
+                            esm.skipRecord();
+                            break;
+                        }
+                        EsmLevi.Entry entry = new EsmLevi.Entry();
+                        entry.id = esm.getHString();
+                        if (esm.hasMoreSubs()) {
+                            String iv = esm.getSubName();
+                            if ("INTV".equals(iv)) {
+                                esm.getSubHeader();
+                                entry.level = esm.getU16();
+                                esm.skipRestOfSub();
+                            } else {
+                                esm.cacheSubName();
+                            }
+                        }
+                        list.entries.add(entry);
+                    }
+                }
+                case "DELE" -> esm.skipHSub();
+                default -> {
+                    if (!hasList) {
+                        list.entries.clear();
+                        esm.skipRecord();
+                    } else {
+                        esm.skipHSub();
+                    }
+                }
+            }
+        }
+        if (!list.id.isEmpty()) {
+            levi.put(list.id.toLowerCase(Locale.ROOT), list);
         }
     }
 
@@ -1723,6 +1799,7 @@ public final class EsmFile {
         public Map<String, EsmNpc> npcs = Map.of();
         public Map<String, EsmCreature> creatures = Map.of();
         public Map<String, EsmLevc> levc = Map.of();
+        public Map<String, EsmLevi> levi = Map.of();
         public Map<String, EsmRace> races = Map.of();
         public Map<String, EsmSkill> skills = Map.of();
         public Map<String, EsmClass> classes = Map.of();

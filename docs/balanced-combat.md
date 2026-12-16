@@ -11,9 +11,10 @@ turns vanilla rules back on.
 
 - 100% hit chance for player, NPCs, and creatures. Swings still
   cost fatigue, and a shield block roll can still stop a hit.
-- +20 Speed for everyone. The player's walk speed scales by
-  (Speed+20)/Speed (movement is not attribute-driven yet);
-  actors carry the boosted stat in combat snapshots.
+- +20 Speed as a stat. Walk speed does not scale with it:
+  normal pace sits close to NPC speed, and fast movement is
+  the separate dev travel mode (`jvmmw.debug.travelMode`,
+  off by default).
 - Player Strength +1 per 5 weapon skill levels with a weapon
   drawn, capped at +20.
 - NPCs and creatures +10 Strength.
@@ -29,8 +30,8 @@ From the BBC description, still to build here:
   Drain Block, and those effects leave spellmaking/enchanting.
   Blocked on spells and enchantments existing at all; when magic
   lands, these are effect mappings in spell resolution, not data
-  edits. Ranged weapons also land with this: BBC's guaranteed
-  hit should apply to projectile resolution too.
+  edits. Ranged weapons shipped in phases 81-82, and BBC's
+  guaranteed hit already applies to projectile resolution.
 - **Weapon data rebalance.** BBC ships Chantox's range fixes and
   damage rebalance as ESM edits. Ours would be load-time
   adjustments over parsed weapon records; needs a decision on

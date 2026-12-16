@@ -118,6 +118,10 @@ public final class CellSceneBuilder {
     private final ArrayDeque<NavmeshCache.Tile> navPending = new ArrayDeque<>();
 
     private final NpcMannequin mannequin = new NpcMannequin(TestData.testdataRoot());
+    /** Arrows and bolts in flight for this cell; stepped beside the mannequin update. */
+    private final ProjectilePool projectiles = new ProjectilePool();
+    /** App combat rolls handed in before each update; projectile impacts roll from it. */
+    private Random shotRng;
     private EsmFile.LoadedCell cell;
     private SceneNode buildingRoot;
     private Map<String, Integer> byRec;
@@ -208,6 +212,8 @@ public final class CellSceneBuilder {
         buildingRoot = new SceneNode();
         buildingRoot.name = "cell-root:" + cell.name;
         buildingRoot.local.setToRotation(1, 0, 0, -90);
+        projectiles.clear();
+        projectiles.attach(buildingRoot);
         tileNodes.clear();
         tileByKey.clear();
         placeTileIndex = 0;
@@ -615,6 +621,10 @@ public final class CellSceneBuilder {
         PerfTrace.begin("update.npc");
         mannequin.setPlayer(eye.x, -eye.z, eye.y - BulletWorld.EYE_HEIGHT);
         mannequin.update(dt, hoursPassed, cell, cam);
+        drainPendingShots();
+        if (shotRng != null) {
+            projectiles.step(dt, mannequin, shotRng);
+        }
         PerfTrace.end();
         navPath = NavmeshQuery.lastPath(navWorld);
         waterMesh.follow(eye);
@@ -1082,6 +1092,59 @@ public final class CellSceneBuilder {
         return mannequin.playerStrike(target, fighter, raw, rng);
     }
 
+    /** Hand the app combat rolls used for projectile impacts. */
+    public void setShotRng(Random rng) {
+        shotRng = rng;
+    }
+
+    /** Spawn the player's released arrow or bolt in GL flight space. False when the pool is full. */
+    public boolean spawnPlayerShot(float px, float py, float pz, float vx, float vy, float vz,
+                                   double raw, CombatRules.Fighter attacker, EsmObject ammo) {
+        return projectiles.spawn(px, py, pz, vx, vy, vz, raw, attacker.skill, attacker.agility,
+            attacker.luck, attacker.strength, (float) attacker.fatigueTerm,
+            (float) attacker.weaponWeight, (float) attacker.attackStrength, null, ammo);
+    }
+
+    /** Arrows and bolts currently in flight (F3 readout). */
+    public int activeShots() {
+        return projectiles.activeShots();
+    }
+
+    /** Spawn shots NPC archers queued during the mannequin update, then clear the queue. */
+    private void drainPendingShots() {
+        for (int i = 0; i < mannequin.pendingShotCount; i++) {
+            projectiles.spawn(mannequin.pendingShotPos[i * 3], mannequin.pendingShotPos[i * 3 + 1],
+                mannequin.pendingShotPos[i * 3 + 2], mannequin.pendingShotVel[i * 3],
+                mannequin.pendingShotVel[i * 3 + 1], mannequin.pendingShotVel[i * 3 + 2],
+                mannequin.pendingShotRaw[i], mannequin.pendingShotSkill[i],
+                mannequin.pendingShotAgility[i], mannequin.pendingShotLuck[i],
+                mannequin.pendingShotStrength[i], mannequin.pendingShotFatigueTerm[i],
+                mannequin.pendingShotWeaponWeight[i], mannequin.pendingShotDraw[i],
+                mannequin.pendingShotShooter[i], mannequin.pendingShotAmmo[i]);
+        }
+        mannequin.pendingShotCount = 0;
+    }
+
+    /** Take the last player-arrow impact. False when none landed since the last drain. */
+    public boolean drainShotResult() {
+        return mannequin.drainShotResult();
+    }
+
+    /** Placed node of the last drained player-arrow impact. */
+    public SceneNode shotResultTarget() {
+        return mannequin.shotResultTarget();
+    }
+
+    /** Health damage of the last drained player-arrow impact. */
+    public float shotResultDamage() {
+        return mannequin.shotResultDamage();
+    }
+
+    /** Whether the last drained player arrow connected. */
+    public boolean shotResultHit() {
+        return mannequin.shotResultHit();
+    }
+
     /** Hand this frame's player snapshot and horizontal facing to the actors. */
     public void setPlayerFighter(CombatRules.Fighter fighter, float fwdX, float fwdY) {
         mannequin.setPlayerFighter(fighter, fwdX, fwdY);
@@ -1118,6 +1181,13 @@ public final class CellSceneBuilder {
     public void playerSwingAnim(EsmObject weapon, int attackType) {
         if (mannequin != null) {
             mannequin.playerSwingAnim(weapon, attackType);
+        }
+    }
+
+    /** Player bow or crossbow clip on the avatar body: draw on begin, follow-through on release. */
+    public void playerRangedAnim(EsmObject weapon, boolean release) {
+        if (mannequin != null) {
+            mannequin.playerRangedAnim(weapon, release);
         }
     }
 
@@ -1874,6 +1944,7 @@ public final class CellSceneBuilder {
     }
 
     public void dispose() {
+        projectiles.clear();
         bakeGen.incrementAndGet();
         cancelNavmesh();
         disposeStaged();

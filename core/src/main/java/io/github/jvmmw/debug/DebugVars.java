@@ -93,11 +93,19 @@ public final class DebugVars {
 
     /**
      * Better Balanced Combat mode (Nexus 46596): every swing connects
-     * unless blocked, +20 Speed for everyone, player Strength rises
-     * 1 per 5 weapon skill (cap 20), actors gain 10 Strength, and
-     * fatigue and magicka regen 1 point per second.
+     * unless blocked, +20 Speed as a stat only (walk speed does not
+     * scale with it any more; see {@code travelMode} for fast travel),
+     * player Strength rises 1 per 5 weapon skill (cap 20), actors gain
+     * 10 Strength, and fatigue and magicka regen 1 point per second.
      */
     public static boolean balancedCombat = b("balancedCombat", true);
+
+    /**
+     * Dev travel mode: fast player movement for crossing the map while
+     * testing. Off keeps normal walking pace, close to NPC speed.
+     * Set jvmmw.debug.travelMode to 1 to turn it on.
+     */
+    public static boolean travelMode = b("travelMode", false);
 
     /** Ambient loop gain, 0 to 1. Default is 30% of the old 0.4. */
     public static float ambientVolume = f("ambientVolume", 0.12f);
@@ -137,6 +145,7 @@ public final class DebugVars {
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
+        shared.register("travelMode", () -> travelMode ? "1" : "0", DebugVars::writeTravelMode);
         engineRegistered = true;
     }
 
@@ -180,6 +189,11 @@ public final class DebugVars {
 
     private static void writeBalancedCombat(String raw) {
         balancedCombat = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeTravelMode(String raw) {
+        travelMode = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
@@ -250,6 +264,7 @@ public final class DebugVars {
             .append(" hud=").append(hud ? 1 : 0)
             .append(" dialogue=").append(dialogue ? 1 : 0)
             .append(" balancedCombat=").append(balancedCombat ? 1 : 0)
+            .append(" travelMode=").append(travelMode ? 1 : 0)
             .append('\n');
     }
 

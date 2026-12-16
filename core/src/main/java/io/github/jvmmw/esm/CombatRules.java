@@ -3,12 +3,13 @@ package io.github.jvmmw.esm;
 import java.util.Map;
 
 /**
- * Pure melee numbers for one strike: whether it hits, how much
- * raw damage the swing carries, whether a shield stops it, and
- * what armor leaves of that damage. Nothing here rolls dice,
- * reads cells, or touches the screen. The caller hands in every
- * roll (ints from 0 to 99), a {@link Fighter} snapshot for each
- * side, and lifts the answers into health and fatigue pools.
+ * Pure combat numbers for one strike or shot: whether it hits,
+ * how much raw damage the swing or draw carries, whether a
+ * shield stops a melee swing, and what armor leaves of that
+ * damage. Nothing here rolls dice, reads cells, or touches the
+ * screen. The caller hands in every roll (ints from 0 to 99), a
+ * {@link Fighter} snapshot for each side, and lifts the answers
+ * into health and fatigue pools.
  *
  * Tuning numbers are the vanilla defaults named at the top of
  * the class. Modded values from game data are not read. Weapon
@@ -30,6 +31,7 @@ public final class CombatRules {
     public static final int SKILL_AXE = 6;
     public static final int SKILL_SPEAR = 7;
     public static final int SKILL_SHORT_BLADE = 22;
+    public static final int SKILL_MARKSMAN = 23;
     public static final int SKILL_HAND_TO_HAND = 26;
 
     /** Attack types: chop, slash, thrust. Anything else counts as chop. */
@@ -77,6 +79,21 @@ public final class CombatRules {
 
     /** An attacker only swings at targets within this many degrees ahead. */
     public static final double COMBAT_ANGLE_DEGREES = 60.0;
+
+    /** Bow and crossbow projectile speed at zero and full draw, in TES units per second. */
+    public static final double PROJECTILE_MIN_SPEED = 400.0;
+    public static final double PROJECTILE_MAX_SPEED = 3000.0;
+
+    /** Thrown weapon speed at zero and full draw, in TES units per second. */
+    public static final double THROWN_MIN_SPEED = 300.0;
+    public static final double THROWN_MAX_SPEED = 1000.0;
+
+    /**
+     * Projectile gravity in TES units per second squared. This is
+     * deliberately not the character motor rate: shots drop at the
+     * OpenMW rate while characters fall at world rate.
+     */
+    public static final double PROJECTILE_GRAVITY = 62.7;
 
     private static final double COMBAT_ANGLE_TAN_SQUARED = 3.0;
 
@@ -202,6 +219,71 @@ public final class CombatRules {
         return meleeDamage(min, max, attackStrength, strength);
     }
 
+    /**
+     * Raw ranged damage: the weapon chop pair and the ammo chop
+     * pair interpolate at the same draw fraction, then one
+     * Strength scale applies to the sum. Slash, thrust, and
+     * reach never enter. A null weapon deals nothing and a null
+     * ammo contributes nothing.
+     */
+    public static double rangedDamage(EsmObject weapon, EsmObject ammo, double draw, double strength) {
+        if (weapon == null) {
+            return 0.0;
+        }
+        double base = chopInterp(weapon.chopMin, weapon.chopMax, draw);
+        if (ammo != null) {
+            base += chopInterp(ammo.chopMin, ammo.chopMax, draw);
+        }
+        return base * (DAMAGE_STRENGTH_BASE + strength * DAMAGE_STRENGTH_PER_POINT);
+    }
+
+    /**
+     * Raw thrown damage: the thrown weapon counts as both the
+     * weapon and the projectile, so its chop pair applies twice
+     * under the one Strength scale.
+     */
+    public static double thrownDamage(EsmObject weapon, double draw, double strength) {
+        return rangedDamage(weapon, weapon, draw, strength);
+    }
+
+    private static double chopInterp(double min, double max, double draw) {
+        return min + (max - min) * clamp01(draw);
+    }
+
+    /**
+     * Draw fraction from hold time: 0 at or before the min-attack
+     * time, 1 at or after the max-attack time. With no interval
+     * between them the draw snaps to 1 once the time reaches the
+     * max-attack time and stays 0 before it.
+     */
+    public static double drawStrength(double elapsedSeconds, double minAttackSeconds,
+                                      double maxAttackSeconds) {
+        if (maxAttackSeconds > minAttackSeconds) {
+            return clamp01((elapsedSeconds - minAttackSeconds)
+                / (maxAttackSeconds - minAttackSeconds));
+        }
+        return elapsedSeconds >= maxAttackSeconds ? 1.0 : 0.0;
+    }
+
+    /**
+     * Projectile speed in TES units per second at a draw
+     * fraction. The weapon speed record and Strength do not
+     * factor in; Strength reaches the shot only through damage.
+     */
+    public static double projectileSpeed(double draw, boolean thrown) {
+        double min = thrown ? THROWN_MIN_SPEED : PROJECTILE_MIN_SPEED;
+        double max = thrown ? THROWN_MAX_SPEED : PROJECTILE_MAX_SPEED;
+        return min + (max - min) * clamp01(draw);
+    }
+
+    /** Drop in TES units after a flight time. Negative times drop nothing. */
+    public static double projectileDrop(double seconds) {
+        if (seconds < 0) {
+            return 0.0;
+        }
+        return 0.5 * PROJECTILE_GRAVITY * seconds * seconds;
+    }
+
     /** Damage from a creature record attack pair. Unknown attack types use the first pair. */
     public static double creatureDamage(EsmCreature crea, int attackType, double attackStrength, double strength) {
         if (crea == null || crea.attacks == null) {
@@ -313,9 +395,9 @@ public final class CombatRules {
     }
 
     /**
-     * Skill index a weapon type trains, or -1 outside melee.
-     * Marksman, thrown, and ammo types return -1 here because
-     * this slice handles melee swings only.
+     * Skill index a weapon type trains, or -1 for ammo itself and
+     * unknown types. Bow, crossbow, and thrown types train
+     * Marksman.
      */
     public static int weaponSkillFor(int weaponType) {
         return switch (weaponType) {
@@ -324,6 +406,30 @@ public final class CombatRules {
             case 3, 4, 5 -> SKILL_BLUNT_WEAPON;
             case 6 -> SKILL_SPEAR;
             case 7, 8 -> SKILL_AXE;
+            case 9, 10, 11 -> SKILL_MARKSMAN;
+            default -> -1;
+        };
+    }
+
+    /** Whether a weapon type fires held ammo: bow and crossbow only. */
+    public static boolean isRangedWeaponType(int weaponType) {
+        return weaponType == 9 || weaponType == 10;
+    }
+
+    /** Whether a weapon type is thrown as its own projectile. */
+    public static boolean isThrownWeaponType(int weaponType) {
+        return weaponType == 11;
+    }
+
+    /**
+     * Ammo weapon type a launcher needs: bow takes arrow, crossbow
+     * takes bolt. Everything else returns -1; a thrown weapon needs
+     * no held ammo because it is its own ammo.
+     */
+    public static int ammoTypeFor(int weaponType) {
+        return switch (weaponType) {
+            case 9 -> 12;
+            case 10 -> 13;
             default -> -1;
         };
     }
@@ -338,11 +444,18 @@ public final class CombatRules {
         return speed <= 0 ? 1.0 : 1.0 / speed;
     }
 
-    /** Animation group name for a weapon type's swing clips. Negative is fists. */
+    /**
+     * Animation group name for a weapon type's clips. Negative is
+     * fists. Bow, crossbow, and thrown types name their shoot and
+     * throw groups; ammo types keep the default and never play.
+     */
     public static String weaponAnimGroup(int weaponType) {
         return switch (weaponType) {
             case 2, 4, 8 -> "weapontwohand";
             case 5, 6 -> "weapontwowide";
+            case 9 -> "bowandarrow";
+            case 10 -> "crossbow";
+            case 11 -> "throwweapon";
             case -3, -1 -> "handtohand";
             default -> "weapononehand";
         };
@@ -413,6 +526,24 @@ public final class CombatRules {
         }
         damage = reduceByArmor(damage, def.armorRating);
         return new Strike(true, false, damage, fatigueCost, 0.0);
+    }
+
+    /**
+     * One projectile impact: the same hit roll as melee, rolled
+     * when the shot arrives, but with no block branch. The block
+     * arc and block roll are fixed off here, so no shield or Block
+     * skill can stop a shot and the block fatigue cost stays 0.
+     * The attacker snapshot carries the draw fraction as its
+     * attack strength, so the returned fatigue cost matches the
+     * release charge; callers that charge fatigue at release
+     * ignore it here. {@code alwaysHit} connects regardless of the
+     * hit roll, still with no block.
+     */
+    public static Strike resolveRanged(double rawDamage, Fighter attacker, Fighter defender,
+                                       boolean unaware, boolean critical, int hitRoll,
+                                       boolean alwaysHit) {
+        return resolve(rawDamage, attacker, defender, unaware, false, false,
+            critical, hitRoll, 0, alwaysHit);
     }
 
     private static Fighter orEmpty(Fighter fighter) {

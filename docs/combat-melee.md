@@ -11,7 +11,11 @@ Depends on [combat core](combat-core.md) for damage and death.
   flags); phase 80 swings the player's worn melee weapon
   (types 0..8) or fists, and reads an NPC's first melee weapon
   and shield from its inventory via `EquipRules.slotFor`.
-  Ranged, thrown, and ammo types fall back to fists.
+  Leveled inventory entries (the generic guard's random weapon and
+  shield lists) roll once per actor at level 1, so guards fight with
+  the sword and shield the data intends.
+  Bow and crossbow types draw and fire instead (phase 82);
+  thrown and ammo types still fall back to fists.
 - Holding left click or **F** keeps swinging as each cooldown
   runs out; a single press swings once, immediately.
 - Actor swings now animate: creatures play `attack1`–`attack3`

@@ -197,6 +197,16 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Held attack inputs: holding the mouse button or F keeps swinging. */
     private boolean attackHeldKey;
     private boolean attackHeldMouse;
+    /** Input that most recently asked to attack: F key true, mouse button false. */
+    private boolean attackFromKey;
+    /** Held bow or crossbow draw. The source that began it releases the shot. */
+    private boolean drawingRanged;
+    private float drawSeconds;
+    private EsmObject drawWeapon;
+    private EsmObject drawAmmo;
+    private String drawAmmoId = "";
+    private boolean drawFromKey;
+    private boolean drawNoAmmoLogged;
 
     /** Third-person view (V): camera behind the player body. Wheel zooms. Starts on. */
     private boolean thirdPerson = true;
@@ -297,6 +307,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float doorArrivalYaw;
     private String[] startupArgs = new String[0];
 
+    // Teleport mode (launcher arg "tp"): boot at an exterior TES feet xyz
+    // facing a yaw, through the same door-arrival placement doors use.
+    private boolean tpMode;
+    private float tpTesX;
+    private float tpTesY;
+    private float tpTesZ;
+
     // Shot mode (launcher arg "shot"): pin the camera at a TES xyz + yaw/pitch with
     // no physics, wait, dump the F3 snapshot, then exit. For scripted visual checks.
     private boolean shotMode;
@@ -349,13 +366,37 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
 
-    /** Launcher entry args: {@code cell <x> <y>}, {@code interior <name>}, or
+    /** Launcher entry args: {@code cell <x> <y>}, {@code interior <name>},
+     * {@code tp <tesX> <tesY> <tesZ> [yawDeg]}, or
      * {@code shot <tesX> <tesY> <tesZ> <yawDeg> <pitchDeg> [waitSeconds]}. Default is the census spawn. */
     public void setStartupArgs(String[] args) {
         startupArgs = args == null ? new String[0] : args;
         parseShotArgs();
+        parseTpArgs();
         parseUiPreviewArgs();
         parseAvatarPreviewArgs();
+    }
+
+    /** Teleport args: {@code tp <tesX> <tesY> <tesZ> [yawDeg]}. Feet position, exterior only. */
+    private void parseTpArgs() {
+        tpMode = false;
+        if (shotMode || startupArgs.length < 4 || !"tp".equalsIgnoreCase(startupArgs[0])) {
+            return;
+        }
+        try {
+            tpTesX = Float.parseFloat(startupArgs[1]);
+            tpTesY = Float.parseFloat(startupArgs[2]);
+            tpTesZ = Float.parseFloat(startupArgs[3]);
+            double yawRad = startupArgs.length >= 5
+                ? Math.toRadians(Double.parseDouble(startupArgs[4])) : 0.0;
+            System.arraycopy(new float[]{tpTesX, tpTesY, tpTesZ}, 0, doorArrivalPos, 0, 3);
+            doorArrivalYaw = (float) Math.atan2(Math.sin(yawRad), -Math.cos(yawRad));
+            // doorArrival itself is cleared by the initial requestLoad, so
+            // frameCellCamera keys off tpMode and clears it once applied.
+            tpMode = true;
+        } catch (NumberFormatException e) {
+            Gdx.app.log("JVM-MW", "bad tp args, ignoring teleport");
+        }
     }
 
     /** Avatar preview args: {@code avatar [yawDeg] [waitSeconds]}. Defaults: front view after 1s of idle. */
@@ -446,6 +487,9 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String startupLoadKey() {
         if (shotMode) {
             return EXT_PREFIX + LandRecord.cellGrid(shotTesX) + "," + LandRecord.cellGrid(shotTesY);
+        }
+        if (tpMode) {
+            return EXT_PREFIX + LandRecord.cellGrid(tpTesX) + "," + LandRecord.cellGrid(tpTesY);
         }
         try {
             if (startupArgs.length >= 3 && "cell".equalsIgnoreCase(startupArgs[0])) {
@@ -538,6 +582,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
                 if (keycode == Input.Keys.F) {
                     attackHeldKey = true;
+                    attackFromKey = true;
                     if (cellBuilder != null && !isLoading() && uiStack != null
                         && "-".equals(uiStack.currentName())) {
                         playerAttack();
@@ -644,6 +689,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             public boolean keyUp(int keycode) {
                 if (keycode == Input.Keys.F) {
                     attackHeldKey = false;
+                    drawNoAmmoLogged = false;
+                    if (drawingRanged && drawFromKey) {
+                        releaseShot();
+                    }
                 }
                 return false;
             }
@@ -675,6 +724,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (Gdx.input.isCursorCatched()) {
                     if (button == Input.Buttons.LEFT) {
                         attackHeldMouse = true;
+                        attackFromKey = false;
                         if (cellBuilder != null && uiStack != null
                             && "-".equals(uiStack.currentName())) {
                             playerAttack();
@@ -697,6 +747,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             public boolean touchUp(int screenX, int screenY, int pointer, int button) {
                 if (button == Input.Buttons.LEFT) {
                     attackHeldMouse = false;
+                    drawNoAmmoLogged = false;
+                    if (drawingRanged && !drawFromKey) {
+                        releaseShot();
+                    }
                 }
                 return false;
             }
@@ -1393,10 +1447,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             ? Math.max(8000f, CellLighting.VIEW_DISTANCE + 256f)
             : exteriorFar();
         moveScale = 220f;
-        if (doorArrival) {
+        if (doorArrival || tpMode) {
             placeEye(doorArrivalPos, doorArrivalYaw);
             snapWalk();
             doorArrival = false;
+            tpMode = false;
             Gdx.app.log("JVM-MW", "spawn door DODT tes=(" + doorArrivalPos[0] + ','
                 + doorArrivalPos[1] + ',' + doorArrivalPos[2] + ')');
             updateLookDir();
@@ -1486,6 +1541,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         pruneWorn();
+        EsmObject ranged = rangedWeapon();
+        if (ranged != null) {
+            beginDraw(ranged);
+            return;
+        }
         EsmObject weapon = meleeWeapon();
         boolean hasWeapon = weapon != null;
         double speed = hasWeapon ? weapon.weaponSpeed : 1.0;
@@ -1536,6 +1596,131 @@ public final class JvmMwApp extends ApplicationAdapter {
                 enemyBarLeft = ENEMY_BAR_TIME;
             }
         }
+    }
+
+    /**
+     * Start or refuse a bow draw. A worn bow or crossbow with no matching
+     * ammo refuses once and never falls back to fists. Re-entering while a
+     * draw runs does nothing; the combat timer accumulates hold time.
+     */
+    private void beginDraw(EsmObject weapon) {
+        if (drawingRanged) {
+            return;
+        }
+        String ammoId = findAmmoId(weapon);
+        if (ammoId == null) {
+            if (!drawNoAmmoLogged) {
+                drawNoAmmoLogged = true;
+                Gdx.app.log("JVM-MW", "ranged no ammo weapon=" + weapon.id);
+            }
+            return;
+        }
+        drawingRanged = true;
+        drawSeconds = 0f;
+        drawWeapon = weapon;
+        drawAmmoId = ammoId;
+        drawAmmo = loadedCell.objects.get(ammoId);
+        drawFromKey = attackFromKey;
+        cellBuilder.playerRangedAnim(weapon, false);
+    }
+
+    /** Drop an unfinished draw with no shot, no ammo, and no cooldown spent. */
+    private void cancelDraw() {
+        drawingRanged = false;
+        drawSeconds = 0f;
+        drawWeapon = null;
+        drawAmmo = null;
+        drawAmmoId = "";
+    }
+
+    /**
+     * Fire the held draw along the current look direction, pitch included,
+     * so the player tracks a moving target while holding. A tap is a
+     * minimum-draw shot. Fatigue, cooldown, and one ammo unit are spent
+     * here; the hit roll happens when the arrow arrives.
+     */
+    private void releaseShot() {
+        if (!drawingRanged) {
+            return;
+        }
+        EsmObject weapon = drawWeapon;
+        EsmObject ammo = drawAmmo;
+        String ammoId = drawAmmoId;
+        float held = drawSeconds;
+        cancelDraw();
+        if (weapon == null || ammoId.isEmpty() || cellBuilder == null || loadedCell == null || isLoading()) {
+            return;
+        }
+        if (uiStack == null || !"-".equals(uiStack.currentName())) {
+            return;
+        }
+        double maxSeconds = CombatRules.attackCooldownSeconds(weapon.weaponSpeed);
+        double draw = CombatRules.drawStrength(held, 0.0, maxSeconds);
+        CombatRules.Fighter fighter = buildPlayerFighter();
+        fighter.attackStrength = draw;
+        fighter.weaponWeight = weapon.weight;
+        int skillIdx = CombatRules.weaponSkillFor(weapon.weaponType);
+        fighter.skill = playerStats.skill(skillIdx >= 0 ? skillIdx : CombatRules.SKILL_MARKSMAN);
+        if (DebugVars.balancedCombat) {
+            fighter.strength += Math.min(20, fighter.skill / 5);
+        }
+        double raw = CombatRules.rangedDamage(weapon, ammo, draw, fighter.strength);
+        double speed = CombatRules.projectileSpeed(draw, false);
+        float vel = (float) speed;
+        boolean spawned = cellBuilder.spawnPlayerShot(
+            eye.x + lookDir.x * 48f, eye.y + lookDir.y * 48f, eye.z + lookDir.z * 48f,
+            lookDir.x * vel, lookDir.y * vel, lookDir.z * vel, raw, fighter, ammo);
+        if (!spawned) {
+            Gdx.app.log("JVM-MW", "ranged pool full, shot refused");
+            return;
+        }
+        consumeLootUnit(ammoId);
+        pruneWorn();
+        playerVitals.fatigue = Math.max(0f,
+            playerVitals.fatigue - (float) CombatRules.attackFatigueCost(fighter));
+        playerAttackCooldownLeft = (float) maxSeconds;
+        cellBuilder.playerRangedAnim(weapon, true);
+    }
+
+    /** Bow or crossbow in CarriedRight (types 9 and 10), or null. */
+    private EsmObject rangedWeapon() {
+        EsmObject obj = wornObject(EquipRules.SLOT_CARRIED_RIGHT);
+        if (obj == null || !"WEAP".equals(obj.rec)) {
+            return null;
+        }
+        return CombatRules.isRangedWeaponType(obj.weaponType) ? obj : null;
+    }
+
+    /**
+     * Owned ammo id a bow or crossbow draws from: the worn ammunition
+     * slot first when it matches and is owned, else the first matching
+     * id in carry order. Best-by-damage across kinds is deferred.
+     */
+    private String findAmmoId(EsmObject weapon) {
+        if (loadedCell == null) {
+            return null;
+        }
+        int needType = CombatRules.ammoTypeFor(weapon.weaponType);
+        if (needType < 0) {
+            return null;
+        }
+        Map<String, Integer> counts = playerCounts();
+        String wornId = wornBySlot.get(EquipRules.SLOT_AMMUNITION);
+        if (wornId != null) {
+            String key = wornId.toLowerCase(Locale.ROOT);
+            EsmObject obj = loadedCell.objects.get(key);
+            if (counts.getOrDefault(key, 0) > 0 && obj != null && "WEAP".equals(obj.rec)
+                && obj.weaponType == needType) {
+                return key;
+            }
+        }
+        for (String key : counts.keySet()) {
+            EsmObject obj = loadedCell.objects.get(key);
+            if (obj != null && "WEAP".equals(obj.rec) && obj.weaponType == needType) {
+                return key;
+            }
+        }
+        return null;
     }
 
     /** Melee weapon in CarriedRight (types 0..8), or null for fists. */
@@ -1594,7 +1779,15 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (playerAttackCooldownLeft > 0f) {
             playerAttackCooldownLeft = Math.max(0f, playerAttackCooldownLeft - dt);
         }
-        if ((attackHeldKey || attackHeldMouse) && playerAttackCooldownLeft <= 0f) {
+        if (drawingRanged) {
+            if (cellBuilder == null || loadedCell == null || isLoading()
+                || uiStack == null || !"-".equals(uiStack.currentName())
+                || (!attackHeldKey && !attackHeldMouse)) {
+                cancelDraw();
+            } else {
+                drawSeconds += dt;
+            }
+        } else if ((attackHeldKey || attackHeldMouse) && playerAttackCooldownLeft <= 0f) {
             playerAttack();
         }
         if (playerDeathLeft > 0f) {
@@ -1612,8 +1805,24 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (damage > 0f) {
             playerVitals.damage(damage);
         }
+        if (cellBuilder.drainShotResult()) {
+            SceneNode target = cellBuilder.shotResultTarget();
+            float shotDamage = cellBuilder.shotResultDamage();
+            boolean hit = cellBuilder.shotResultHit();
+            String who = target != null && target.name != null ? target.name : "?";
+            if (!hit) {
+                Gdx.app.log("JVM-MW", "ranged miss target=" + who);
+            } else {
+                Gdx.app.log("JVM-MW", "ranged hit target=" + who + " dmg=" + Math.round(shotDamage));
+                if (target != null && shotDamage > 0f) {
+                    enemyTarget = target;
+                    enemyBarLeft = ENEMY_BAR_TIME;
+                }
+            }
+        }
         if (playerVitals.dead()) {
             playerVitals.restore();
+            cancelDraw();
             playerAttackCooldownLeft = 0f;
             playerDeathLeft = 3f;
             cellBuilder.clearHostiles();
@@ -3181,6 +3390,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             mood.updateFlicker(Gdx.graphics.getDeltaTime());
             profiler.begin(FrameProfiler.UPDATE);
             tickCombatTimers(Gdx.graphics.getDeltaTime());
+            cellBuilder.setShotRng(combatRng);
             cellBuilder.setPlayerFighter(buildPlayerFighter(), lookDir.x, -lookDir.z);
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
             float avatarYaw = (float) Math.atan2(lookDir.x, -lookDir.z);
@@ -3325,6 +3535,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" ceilY=").append(Float.isNaN(BulletWorld.ceilY) ? "none" : BulletWorld.ceilY).append('\n');
             snapshotBuf.append("bullet=").append(BulletWorld.alive() ? 1 : 0)
                 .append(" bodies=").append(BulletWorld.bodyCount())
+                .append(" shots=").append(cellBuilder.activeShots())
                 .append(" land=").append(BulletWorld.landCount())
                 .append(" world=").append(BulletWorld.worldCount())
                 .append(" btFloorY=");
@@ -3535,14 +3746,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         boolean shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
             || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
         float speed = Math.max(60f, moveScale) * 0.4f * dt;
-        if (DebugVars.balancedCombat) {
-            int speedAttr = Math.max(1, playerStats.attribute(CombatRules.ATTRIBUTE_SPEED));
-            speed *= (speedAttr + 20f) / speedAttr;
-        }
-        if (loadedCell != null && !loadedCell.interior) {
+        if (DebugVars.travelMode) {
             speed *= shift ? 30f : 9f;
         } else {
-            speed *= shift ? 10f : 3f;
+            speed *= shift ? 9f : 3f;
         }
         float radYaw = (float) Math.toRadians(yaw);
         float sin = (float) Math.sin(radYaw);
