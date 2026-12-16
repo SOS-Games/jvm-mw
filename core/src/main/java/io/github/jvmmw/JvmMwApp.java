@@ -3771,7 +3771,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             snapshotBuf.append("bullet=0\n");
         }
         snapshotBuf.append("glError=").append(lastGlError).append('\n');
-        if (cellBuilder != null) {
+        if (cellBuilder != null && DebugVars.dumpDiagnostics) {
             snapshotBuf.append("hostile=").append(cellBuilder.hostileSummary()).append('\n');
             snapshotBuf.append("actors:\n").append(cellBuilder.allActorsSummary());
             snapshotBuf.append("unregistered:\n").append(cellBuilder.unregisteredSummary(eye));

@@ -127,6 +127,13 @@ public final class DebugVars {
     public static boolean noCullFace = b("noCullFace", false);
     public static boolean bodiesOnTop = b("bodiesOnTop", false);
 
+    /**
+     * Extra F3 dump diagnostics: hostile list, every actor, unregistered
+     * roots, and GL error passes. Off by default; set
+     * jvmmw.debug.dumpDiagnostics to 1 to bring them back.
+     */
+    public static boolean dumpDiagnostics = b("dumpDiagnostics", false);
+
     /** Ambient loop gain, 0 to 1. Default is 30% of the old 0.4. */
     public static float ambientVolume = f("ambientVolume", 0.12f);
 
@@ -151,6 +158,7 @@ public final class DebugVars {
         shared.register("wanderFrequency", () -> Float.toString(wanderFrequency), null);
         shared.register("idleDuration", () -> Float.toString(idleDuration), null);
         shared.register("gpuTimers", () -> gpuTimers ? "1" : "0", DebugVars::writeGpuTimers);
+        shared.register("dumpDiagnostics", () -> dumpDiagnostics ? "1" : "0", null);
         shared.register("exteriorViewDistance", () -> Float.toString(exteriorViewDistance),
                 DebugVars::writeExteriorViewDistance);
         shared.register("shadows", () -> shadows ? "1" : "0", DebugVars::writeShadows);
