@@ -41,6 +41,8 @@ public final class EsmCreature {
     public int wanderDistance;
     /** Every AI package in file order. Each placement copies this. */
     public final List<AiPackage> packages = new ArrayList<>();
+    /** Known spell ids (lowercase) from NPCS subrecords, in file order. */
+    public final List<String> spells = new ArrayList<>();
 
     public boolean bipedal() {
         return (flags & BIPEDAL) != 0;

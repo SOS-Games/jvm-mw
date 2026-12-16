@@ -74,10 +74,14 @@ import io.github.jvmmw.esm.DialogueSelect;
 import io.github.jvmmw.esm.JournalEntry;
 import io.github.jvmmw.esm.EsmDial;
 import io.github.jvmmw.esm.EsmDialInfo;
+import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmFile;
+import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmReader;
+import io.github.jvmmw.esm.EsmSpell;
+import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.LevelledCreatures;
 import io.github.jvmmw.nif.NifFile;
@@ -207,6 +211,20 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String drawAmmoId = "";
     private boolean drawFromKey;
     private boolean drawNoAmmoLogged;
+
+    /**
+     * Player starter spells in cycle order (phase 84). Resolved with
+     * the phase 83 {@code spell} dump on the shipped data: fireball
+     * (target Destruction, computed 5, tied with frostball), hearth
+     * heal (self Restoration RestoreHealth 20-80, computed 13, the
+     * only self heal probed), and flame (touch Destruction, computed
+     * 2, lowest probed touch). One single-effect type-0 spell per
+     * range kind, lowest computed cost found per kind.
+     */
+    private final java.util.List<String> knownSpells = java.util.List.of("fireball", "hearth heal", "flame");
+    private int selectedSpell;
+    /** Latched while G is held so one press casts once. */
+    private boolean castKeyHeld;
 
     /** Third-person view (V): camera behind the player body. Wheel zooms. Starts on. */
     private boolean thirdPerson = true;
@@ -589,6 +607,17 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                     return true;
                 }
+                if (keycode == Input.Keys.G) {
+                    if (!castKeyHeld) {
+                        castKeyHeld = true;
+                        castSelectedSpell();
+                    }
+                    return true;
+                }
+                if (keycode == Input.Keys.H) {
+                    cycleSpellSelected();
+                    return true;
+                }
                 if (keycode == Input.Keys.V) {
                     thirdPerson = !thirdPerson;
                     Gdx.app.log("JVM-MW", thirdPerson ? "third person on" : "third person off");
@@ -687,6 +716,9 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public boolean keyUp(int keycode) {
+                if (keycode == Input.Keys.G) {
+                    castKeyHeld = false;
+                }
                 if (keycode == Input.Keys.F) {
                     attackHeldKey = false;
                     drawNoAmmoLogged = false;
@@ -1006,6 +1038,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         lastError = "";
         dumpedFrame = false;
         framesOnMesh = 0;
+        castKeyHeld = false;
+        playerVitals.bonusHealth = 0f;
+        playerVitals.bonusMagicka = 0f;
+        playerVitals.bonusFatigue = 0f;
         LevelledCreatures.forget();
         disposeScene();
         try {
@@ -1031,6 +1067,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         lastError = "";
         dumpedFrame = false;
         framesOnMesh = 0;
+        castKeyHeld = false;
+        playerVitals.bonusHealth = 0f;
+        playerVitals.bonusMagicka = 0f;
+        playerVitals.bonusFatigue = 0f;
         LevelledCreatures.forget();
         try {
             disposeScene();
@@ -1584,6 +1624,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 CombatRules.attackFatigueCost(fighter), 0.0);
         }
         playerVitals.fatigue = Math.max(0f, playerVitals.fatigue - (float) strike.fatigueCost);
+        if (strike.hit && target != null && weapon != null) {
+            cellBuilder.applyWeaponEnchantByPlayer(target, weapon);
+        }
         String who = target != null && target.name != null ? target.name : "?";
         if (!strike.hit) {
             Gdx.app.log("JVM-MW", "combat miss target=" + who);
@@ -1596,6 +1639,112 @@ public final class JvmMwApp extends ApplicationAdapter {
                 enemyBarLeft = ENEMY_BAR_TIME;
             }
         }
+    }
+
+    /** Advance the spell selection with wrap and log it. Same guards as casting, minus the draw. */
+    private void cycleSpellSelected() {
+        if (cellBuilder == null || loadedCell == null || isLoading() || playerVitals.dead()) {
+            return;
+        }
+        if (uiStack == null || !"-".equals(uiStack.currentName())) {
+            return;
+        }
+        selectedSpell = (selectedSpell + 1) % knownSpells.size();
+        Gdx.app.log("JVM-MW", "spell selected=" + knownSpells.get(selectedSpell));
+    }
+
+    private static boolean spellHasRange(EsmSpell spell, int range) {
+        for (EsmEffect line : spell.effects) {
+            if (line.range == range) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * One cast attempt at the selected spell. Payment lands at cast
+     * start before the chance roll, so a failed cast still costs;
+     * under cost the cast fizzles unpaid. Balanced combat does not
+     * guarantee the roll: the cast roll is the hit roll (phase 84).
+     * Delivery runs self, then touch, then target.
+     */
+    private void castSelectedSpell() {
+        if (cellBuilder == null || loadedCell == null || isLoading()) {
+            return;
+        }
+        if (uiStack == null || !"-".equals(uiStack.currentName())) {
+            return;
+        }
+        if (playerVitals.dead() || drawingRanged) {
+            return;
+        }
+        String spellId = knownSpells.get(selectedSpell);
+        EsmSpell spell = loadedCell.spells.get(spellId);
+        if (spell == null) {
+            Gdx.app.log("JVM-MW", "unknown spell " + spellId);
+            return;
+        }
+        EsmMagicEffect[] mgefs = loadedCell.magicEffectsByIndex;
+        if (!cellBuilder.playerCanRecast(spell, mgefs)) {
+            Gdx.app.log("JVM-MW", "cannot recast spell=" + spellId);
+            return;
+        }
+        int cost = MagicRules.spellCost(spell, mgefs);
+        double preMagicka = playerVitals.magicka;
+        if (preMagicka < cost) {
+            Gdx.app.log("JVM-MW", "fizzle: not enough magicka spell=" + spellId);
+            return;
+        }
+        int[] schools = MagicRules.schoolSkills(playerStats.skills);
+        double willpower = playerStats.attribute(2);
+        double luck = playerStats.luck();
+        double fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
+        double sound = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SOUND);
+        double silence = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SILENCE);
+        double chance = MagicRules.castChance(spell, mgefs, schools, willpower, luck, fatigueTerm,
+            sound, silence, preMagicka);
+        double uncapped = MagicRules.uncappedCastChance(spell, mgefs, schools, willpower, luck,
+            fatigueTerm, sound, silence, preMagicka);
+        playerVitals.magicka -= cost;
+        if (combatRng.nextInt(100) >= chance) {
+            Gdx.app.log("JVM-MW", "spell failed spell=" + spellId);
+            return;
+        }
+        String typeName = "target";
+        if (!spell.effects.isEmpty()) {
+            String range = MagicRules.rangeName(spell.effects.get(0).range);
+            if (!"?".equals(range)) {
+                typeName = range;
+            }
+        }
+        cellBuilder.playerCastAnim(typeName);
+        MagicRules.Caster caster = new MagicRules.Caster(willpower, luck, fatigueTerm, uncapped);
+        if (spellHasRange(spell, 0)) {
+            cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, true);
+            cellBuilder.tickPlayerEffects(0f, playerVitals);
+        }
+        if (spellHasRange(spell, 1)) {
+            float reach = (float) CombatRules.meleeReach(false, 0.0);
+            SceneNode target = cellBuilder.meleeTarget(reach, eye, lookDir.x, -lookDir.z);
+            if (target == null) {
+                Gdx.app.log("JVM-MW", "no target in reach spell=" + spellId);
+            } else {
+                cellBuilder.touchStrike(target, spell.effects, mgefs, spell.id, caster);
+            }
+        }
+        if (spellHasRange(spell, 2)) {
+            float vel = (float) MagicRules.boltSpeed(MagicRules.TARGET_SPELL_MAX_SPEED,
+                MagicRules.averageMgefSpeed(spell.effects, mgefs));
+            boolean spawned = cellBuilder.spawnBolt(
+                eye.x + lookDir.x * 48f, eye.y + lookDir.y * 48f, eye.z + lookDir.z * 48f,
+                lookDir.x * vel, lookDir.y * vel, lookDir.z * vel, spell, mgefs,
+                (float) willpower, (float) luck, (float) fatigueTerm, (float) uncapped);
+            if (!spawned) {
+                Gdx.app.log("JVM-MW", "bolt pool full spell=" + spellId);
+            }
+        }
+        Gdx.app.log("JVM-MW", "cast spell=" + spellId + " cost=" + cost);
     }
 
     /**
@@ -1669,7 +1818,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         float vel = (float) speed;
         boolean spawned = cellBuilder.spawnPlayerShot(
             eye.x + lookDir.x * 48f, eye.y + lookDir.y * 48f, eye.z + lookDir.z * 48f,
-            lookDir.x * vel, lookDir.y * vel, lookDir.z * vel, raw, fighter, ammo);
+            lookDir.x * vel, lookDir.y * vel, lookDir.z * vel, raw, fighter, ammo, weapon);
         if (!spawned) {
             Gdx.app.log("JVM-MW", "ranged pool full, shot refused");
             return;
@@ -1776,6 +1925,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             playerVitals.fatigue = Math.min(playerVitals.baseFatigue, playerVitals.fatigue + dt);
             playerVitals.magicka = Math.min(playerVitals.baseMagicka, playerVitals.magicka + dt);
         }
+        if (uiStack != null && !"-".equals(uiStack.currentName())) {
+            castKeyHeld = false;
+        }
+        if (cellBuilder != null) {
+            cellBuilder.tickPlayerEffects(dt, playerVitals);
+        }
         if (playerAttackCooldownLeft > 0f) {
             playerAttackCooldownLeft = Math.max(0f, playerAttackCooldownLeft - dt);
         }
@@ -1820,7 +1975,21 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         }
+        if (cellBuilder.drainSpellResult()) {
+            SceneNode target = cellBuilder.spellResultTarget();
+            String who = target != null && target.name != null ? target.name : "?";
+            Gdx.app.log("JVM-MW", "spell hit target=" + who);
+            if (target != null) {
+                enemyTarget = target;
+                enemyBarLeft = ENEMY_BAR_TIME;
+            }
+        }
         if (playerVitals.dead()) {
+            cellBuilder.clearPlayerEffects();
+            playerVitals.bonusHealth = 0f;
+            playerVitals.bonusMagicka = 0f;
+            playerVitals.bonusFatigue = 0f;
+            castKeyHeld = false;
             playerVitals.restore();
             cancelDraw();
             playerAttackCooldownLeft = 0f;
@@ -3392,6 +3561,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             tickCombatTimers(Gdx.graphics.getDeltaTime());
             cellBuilder.setShotRng(combatRng);
             cellBuilder.setPlayerFighter(buildPlayerFighter(), lookDir.x, -lookDir.z);
+            cellBuilder.setPlayerWillpower(playerStats.attribute(2));
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
             float avatarYaw = (float) Math.atan2(lookDir.x, -lookDir.z);
             float avatarSpeed = (float) Math.hypot(BulletWorld.lastVx, BulletWorld.lastVz);
@@ -3572,6 +3742,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" vitals=").append((int) playerVitals.health).append("/").append((int) playerVitals.baseHealth)
                 .append(",").append((int) playerVitals.magicka).append("/").append((int) playerVitals.baseMagicka)
                 .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue);
+            snapshotBuf.append(" spell=").append(knownSpells.get(selectedSpell));
+            int playerEffects = cellBuilder == null ? 0 : cellBuilder.playerEffectCount();
+            if (playerEffects > 0) {
+                snapshotBuf.append(" effects=").append(playerEffects);
+            }
             if (talkActorId != null) {
                 snapshotBuf.append(" talk=").append(talkActorId);
             }

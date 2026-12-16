@@ -1,7 +1,10 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.esm.CombatRules;
+import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmObject;
+import io.github.jvmmw.esm.EsmSpell;
+import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.resource.TexturePaths;
 
 import com.badlogic.gdx.Gdx;
@@ -49,6 +52,17 @@ public final class ProjectilePool {
         float draw;
         /** Shooter placed node, or null for a player shot. */
         SceneNode shooterPlaced;
+        /** Firing weapon for an arrow (enchant on hit); null for bolts. */
+        EsmObject weapon;
+        /** True for a spell bolt: gravity-free flight carrying effect lines. */
+        boolean bolt;
+        EsmSpell spell;
+        EsmMagicEffect[] mgefs;
+        /** Caster snapshot frozen at cast time, for the resistance roll on impact. */
+        float casterWillpower;
+        float casterLuck;
+        float casterFatigueTerm;
+        float casterUncappedChance;
         SceneNode node;
         String builtAmmoKey = "";
     }
@@ -64,6 +78,7 @@ public final class ProjectilePool {
     private final Vector3 posVec = new Vector3();
     private final Matrix4 mat = new Matrix4();
     private final CombatRules.Fighter attacker = new CombatRules.Fighter();
+    private final MagicRules.Caster boltCaster = new MagicRules.Caster();
 
     public ProjectilePool() {
         for (int i = 0; i < CAPACITY; i++) {
@@ -99,6 +114,10 @@ public final class ProjectilePool {
     public void clear() {
         for (Slot slot : slots) {
             slot.active = false;
+            slot.bolt = false;
+            slot.spell = null;
+            slot.mgefs = null;
+            slot.weapon = null;
             if (slot.node != null) {
                 slot.node.visible = false;
             }
@@ -121,7 +140,7 @@ public final class ProjectilePool {
     public boolean spawn(float px, float py, float pz, float vx, float vy, float vz,
                          double rawDamage, int skill, int agility, int luck, int strength,
                          float fatigueTerm, float weaponWeight, float draw,
-                         SceneNode shooterPlaced, EsmObject ammo) {
+                         SceneNode shooterPlaced, EsmObject ammo, EsmObject weapon) {
         if (holder == null) {
             return false;
         }
@@ -153,8 +172,73 @@ public final class ProjectilePool {
         slot.weaponWeight = weaponWeight;
         slot.draw = draw;
         slot.shooterPlaced = shooterPlaced;
+        slot.weapon = weapon;
+        slot.bolt = false;
+        slot.spell = null;
+        slot.mgefs = null;
+        slot.casterWillpower = 0f;
+        slot.casterLuck = 0f;
+        slot.casterFatigueTerm = 1f;
+        slot.casterUncappedChance = 100f;
         ensureNode(slot);
         ensureVisual(slot, ammo);
+        orient(slot);
+        slot.node.visible = !slot.node.children.isEmpty();
+        activeCount++;
+        return true;
+    }
+
+    /**
+     * Launch one spell bolt: gravity-free flight carrying the spell's
+     * effect lines and the caster snapshot frozen at cast time. No
+     * model resolves for a bolt, so it flies invisible like an arrow
+     * with a missing model. False when no slot is free.
+     */
+    public boolean spawnBolt(float px, float py, float pz, float vx, float vy, float vz,
+                             EsmSpell spell, EsmMagicEffect[] mgefs,
+                             float casterWillpower, float casterLuck, float casterFatigueTerm,
+                             float casterUncappedChance, SceneNode shooterPlaced) {
+        if (holder == null) {
+            return false;
+        }
+        Slot slot = null;
+        for (Slot candidate : slots) {
+            if (!candidate.active) {
+                slot = candidate;
+                break;
+            }
+        }
+        if (slot == null) {
+            return false;
+        }
+        slot.active = true;
+        slot.px = px;
+        slot.py = py;
+        slot.pz = pz;
+        slot.vx = vx;
+        slot.vy = vy;
+        slot.vz = vz;
+        slot.age = 0f;
+        slot.pathLength = 0f;
+        slot.rawDamage = 0f;
+        slot.skill = 0;
+        slot.agility = 0;
+        slot.luck = 0;
+        slot.strength = 0;
+        slot.fatigueTerm = 1f;
+        slot.weaponWeight = 0f;
+        slot.draw = 0f;
+        slot.shooterPlaced = shooterPlaced;
+        slot.weapon = null;
+        slot.bolt = true;
+        slot.spell = spell;
+        slot.mgefs = mgefs;
+        slot.casterWillpower = casterWillpower;
+        slot.casterLuck = casterLuck;
+        slot.casterFatigueTerm = casterFatigueTerm;
+        slot.casterUncappedChance = casterUncappedChance;
+        ensureNode(slot);
+        ensureVisual(slot, null);
         orient(slot);
         slot.node.visible = !slot.node.children.isEmpty();
         activeCount++;
@@ -172,7 +256,9 @@ public final class ProjectilePool {
                 continue;
             }
             slot.age += dt;
-            slot.vy -= gravity * dt;
+            if (!slot.bolt) {
+                slot.vy -= gravity * dt;
+            }
             float x0 = slot.px;
             float y0 = slot.py;
             float z0 = slot.pz;
@@ -250,6 +336,21 @@ public final class ProjectilePool {
 
     private void resolveActorHit(Slot slot, NpcMannequin mannequin, Random rng,
                                  SceneNode hitPlaced, boolean hitPlayer) {
+        if (slot.bolt) {
+            // No hit roll, armor, or block: the cast roll already
+            // happened; resistance rolled at application is the armor.
+            boltCaster.willpower = slot.casterWillpower;
+            boltCaster.luck = slot.casterLuck;
+            boltCaster.fatigueTerm = slot.casterFatigueTerm;
+            boltCaster.uncappedChance = slot.casterUncappedChance;
+            if (hitPlayer) {
+                mannequin.spellHitPlayer(slot.spell, slot.mgefs, boltCaster);
+            } else if (hitPlaced != null) {
+                mannequin.spellStrike(hitPlaced, slot.spell, slot.mgefs, boltCaster,
+                    slot.shooterPlaced == null);
+            }
+            return;
+        }
         attacker.skill = slot.skill;
         attacker.agility = slot.agility;
         attacker.luck = slot.luck;
@@ -263,7 +364,11 @@ public final class ProjectilePool {
         if (hitPlayer) {
             mannequin.rangedHitPlayer(attacker, slot.rawDamage, rng);
         } else if (hitPlaced != null) {
-            mannequin.rangedStrike(hitPlaced, attacker, slot.rawDamage, rng, slot.shooterPlaced == null);
+            CombatRules.Strike strike = mannequin.rangedStrike(hitPlaced, attacker, slot.rawDamage, rng,
+                slot.shooterPlaced == null);
+            if (strike != null && strike.hit && slot.shooterPlaced == null && slot.weapon != null) {
+                mannequin.applyWeaponEnchantByPlayer(hitPlaced, slot.weapon);
+            }
         }
     }
 

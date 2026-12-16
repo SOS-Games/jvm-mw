@@ -101,6 +101,14 @@ public final class DebugVars {
     public static boolean balancedCombat = b("balancedCombat", true);
 
     /**
+     * Harmful effect-instance ticks land (phase 84). Off blocks
+     * damage application only: instances still tick and expire,
+     * and healing kinds still apply, so healing stays testable
+     * with combat damage off. Casts still pay and roll.
+     */
+    public static boolean combat = b("combat", true);
+
+    /**
      * Dev travel mode: fast player movement for crossing the map while
      * testing. Off keeps normal walking pace, close to NPC speed.
      * Set jvmmw.debug.travelMode to 1 to turn it on.
@@ -145,6 +153,7 @@ public final class DebugVars {
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
+        shared.register("combat", () -> combat ? "1" : "0", DebugVars::writeCombat);
         shared.register("travelMode", () -> travelMode ? "1" : "0", DebugVars::writeTravelMode);
         engineRegistered = true;
     }
@@ -189,6 +198,11 @@ public final class DebugVars {
 
     private static void writeBalancedCombat(String raw) {
         balancedCombat = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeCombat(String raw) {
+        combat = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
@@ -264,6 +278,7 @@ public final class DebugVars {
             .append(" hud=").append(hud ? 1 : 0)
             .append(" dialogue=").append(dialogue ? 1 : 0)
             .append(" balancedCombat=").append(balancedCombat ? 1 : 0)
+            .append(" combat=").append(combat ? 1 : 0)
             .append(" travelMode=").append(travelMode ? 1 : 0)
             .append('\n');
     }

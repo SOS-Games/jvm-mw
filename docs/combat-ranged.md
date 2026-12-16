@@ -45,10 +45,12 @@ hands to combat: same collision world, new shapes and callbacks.
   `shoot release`, then `shoot max attack`, then nothing);
   a missing clip changes nothing mechanical, and release
   fires on input release, not on a text key.
-- Still missing on this path: thrown-weapon firing, spell
-  projectiles, sounds, arrow sticking and pickup, best-ammo
-  rating across kinds, a HUD ammo counter, and the headless
-  range probe below.
+- Phase 84 reuses the same pool for spell bolts: gravity-free
+  slots carrying their effect lines as payload, landing in the
+  phase 83 instance lists instead of impact damage.
+- Still missing on this path: thrown-weapon firing, sounds,
+  arrow sticking and pickup, best-ammo rating across kinds, a
+  HUD ammo counter, and the headless range probe below.
 
 ## Design
 
@@ -78,15 +80,16 @@ hands to combat: same collision world, new shapes and callbacks.
 The pure ranged numbers landed as
 [phase 81](phases/phase81-ranged-rules.md), and draw, swept flight,
 pooling, ammo use, and NPC archers landed as
-[phase 82](phases/phase82-ranged-combat.md). Thrown weapons and spell
-projectiles remain future slices on the same path.
+[phase 82](phases/phase82-ranged-combat.md). Spell-bolt delivery
+landed on the same path as [phase 84](phases/phase84-casting.md).
+Thrown weapons remain a future slice on the same path.
 
 1. The swept projectile step in engine-physics with unit tests:
    fast body versus thin wall, grazing hits, ignore-owner window.
 2. Player bow and crossbow: draw, release, consume ammo, one arrow
    in flight at a time until the step is trusted.
 3. Thrown weapons and actor archery, once combat AI picks targets.
-   Spell-bolt delivery joins when the magic spec lands.
+   Spell-bolt delivery landed with the magic spec (phase 84).
 
 ## Controls and readouts
 

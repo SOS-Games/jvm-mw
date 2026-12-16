@@ -29,7 +29,11 @@ have nothing to agree on.
   [balanced-combat.md](balanced-combat.md). Player death shows
   a message, refills the pools, clears hostility, and respawns
   at the cell spawn.
-- Still missing: the magic damage kind, condition
+- Phases 83-84 add the magic channel: effect instances tick
+  through `ActorVitals` (damage, restore, and fortify bonuses
+  on the maxima), and a tick death runs the same corpse,
+  removal, and player-respawn paths as a strike death.
+- Still missing: condition
   scaling (weapon and armor health parse but are unused), armor
   skill scaling, knockdown and true hand-to-hand fatigue
   routing, creature corpse loot, and NPC gold transfer on

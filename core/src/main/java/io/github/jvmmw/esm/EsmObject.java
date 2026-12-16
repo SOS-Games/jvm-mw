@@ -67,6 +67,8 @@ public final class EsmObject {
     public int armorRating;
     /** Potion effects from ENAM subrecords. Empty for non-potions. */
     public final List<EsmEffect> effects = new ArrayList<>();
+    /** Enchantment id from the string ENAM form (weapons, armor, clothes, books). Empty when none. */
+    public String enchantId = "";
     /** Ingredient effect ids from IRDT. -1 marks an empty slot. */
     public final int[] ingredientEffects = {-1, -1, -1, -1};
     /** Ingredient skill ids from IRDT. -1 marks an empty slot. */

@@ -24,9 +24,10 @@ trading all build on this spec.
   pauldron x0.1; each gauntlet x0.05) to reduce melee damage.
   Item condition is parsed on weapons and armor but never
   scales damage or rating yet.
-- Still missing: item condition effects, enchantment effects,
-  and weight limits. Scroll casting and spell learning need
-  the magic rules.
+- Still missing: item condition effects, worn constant
+  enchantments, and weight limits. Player weapon enchantments
+  apply on hit since phase 84; scroll casting and spell
+  learning still need their own slices.
 
 ## Design
 

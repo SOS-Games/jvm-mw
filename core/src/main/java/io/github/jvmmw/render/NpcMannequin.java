@@ -5,6 +5,8 @@
  */
 package io.github.jvmmw.render;
 
+import io.github.jvmmw.actor.EffectInstance;
+import io.github.jvmmw.actor.EffectInstances;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.AiPackage;
@@ -13,14 +15,19 @@ import io.github.jvmmw.esm.CombatRules;
 import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.EsmBodyPart;
 import io.github.jvmmw.esm.EsmCreature;
+import io.github.jvmmw.esm.EsmEffect;
+import io.github.jvmmw.esm.EsmEnchantment;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmLevi;
 import io.github.jvmmw.esm.EsmLevc;
+import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmPartRef;
 import io.github.jvmmw.esm.EsmRace;
+import io.github.jvmmw.esm.EsmSpell;
 import io.github.jvmmw.esm.LandRecord;
+import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.PathgridGraph;
 import io.github.jvmmw.nif.KfFile;
 import io.github.jvmmw.nif.NifFile;
@@ -226,6 +233,31 @@ public final class NpcMannequin {
     final float[] pendingShotDraw = new float[PENDING_SHOTS];
     final SceneNode[] pendingShotShooter = new SceneNode[PENDING_SHOTS];
     final EsmObject[] pendingShotAmmo = new EsmObject[PENDING_SHOTS];
+    final EsmObject[] pendingShotWeapon = new EsmObject[PENDING_SHOTS];
+    /** Bolt payloads queued beside the arrow fields; a null spell marks an arrow. */
+    final EsmSpell[] pendingShotSpell = new EsmSpell[PENDING_SHOTS];
+    final EsmMagicEffect[][] pendingShotMgefs = new EsmMagicEffect[PENDING_SHOTS][];
+    final float[] pendingShotCasterWillpower = new float[PENDING_SHOTS];
+    final float[] pendingShotCasterLuck = new float[PENDING_SHOTS];
+    final float[] pendingShotCasterFatigue = new float[PENDING_SHOTS];
+    final float[] pendingShotCasterUncapped = new float[PENDING_SHOTS];
+    /** Seconds between NPC cast attempts. */
+    static final float CAST_COOLDOWN_SECONDS = 2.0f;
+    /** Last landed player bolt waiting for the app enemy-bar drain. */
+    private boolean hasPendingSpell;
+    private SceneNode pendingSpellTarget;
+    /** The player's live effect instances. Ticked by the app through {@link #tickPlayerEffects}. */
+    private final List<EffectInstance> playerEffects = new ArrayList<>();
+    /** Player Willpower handed in per frame beside the fighter snapshot, for target rolls. */
+    private float playerWillpower = 40f;
+    /** Cell of the latest update; caster picks and enchant lookups read its spell tables. */
+    private EsmFile.LoadedCell currentCell;
+    /** Reused delivery scratch: filtered lines and their magnitude and resist rolls. */
+    private final List<EsmEffect> lineScratch = new ArrayList<>();
+    private int[] magnitudeRollScratch = new int[8];
+    private int[] resistRollScratch = new int[8];
+    /** Reused NPC school-skill scratch, filled per cast pick so no array is made per frame. */
+    private final int[] schoolScratch = new int[6];
     private final float[] hourUnused = new float[1];
     private final float[] followerPos = new float[3];
     private float playerX;
@@ -631,6 +663,13 @@ public final class NpcMannequin {
         }
     }
 
+    /** Player cast clip on the avatar body, by the spell's first line range name. */
+    public void playerCastAnim(String firstRange) {
+        if (playerAvatar != null) {
+            playCastAnim(playerAvatar, firstRange);
+        }
+    }
+
     /** Vitals of the actor built on this placed node, or null when not tracked here. */
     public io.github.jvmmw.actor.ActorVitals vitalsOf(SceneNode placed) {
         for (NpcActor actor : actors) {
@@ -654,6 +693,11 @@ public final class NpcMannequin {
         playerFighter = fighter;
         playerFwdX = fwdX;
         playerFwdY = fwdY;
+    }
+
+    /** Player Willpower for target-side spell rolls, handed in beside the fighter snapshot. */
+    public void setPlayerWillpower(float willpower) {
+        playerWillpower = willpower;
     }
 
     /** Player health damage from actor strikes since the last drain. Clears on read. */
@@ -701,6 +745,25 @@ public final class NpcMannequin {
         pendingShotDamage = damage;
     }
 
+    /** Take the last landed player bolt. False when none landed since the last drain. */
+    public boolean drainSpellResult() {
+        if (!hasPendingSpell) {
+            return false;
+        }
+        hasPendingSpell = false;
+        return true;
+    }
+
+    /** Placed node of the last drained player bolt. Read right after {@link #drainSpellResult}. */
+    public SceneNode spellResultTarget() {
+        return pendingSpellTarget;
+    }
+
+    private void noteSpellResult(SceneNode target) {
+        hasPendingSpell = true;
+        pendingSpellTarget = target;
+    }
+
     /** How many placed actors the projectile step tests against. */
     int actorCount() {
         return actors.size();
@@ -743,10 +806,12 @@ public final class NpcMannequin {
         for (NpcActor actor : actors) {
             actor.hostile = false;
             actor.attackCooldownLeft = 0f;
+            actor.castCooldownLeft = 0f;
         }
     }
 
     public void update(float dt, float hoursPassed, EsmFile.LoadedCell cell, PerspectiveCamera cam) {
+        currentCell = cell;
         navBudget = 4;
         frameIndex++;
         int index = 0;
@@ -774,6 +839,15 @@ public final class NpcMannequin {
             if (DebugVars.balancedCombat) {
                 actor.vitals.fatigue = Math.min(actor.vitals.baseFatigue, actor.vitals.fatigue + dt);
                 actor.vitals.magicka = Math.min(actor.vitals.baseMagicka, actor.vitals.magicka + dt);
+            }
+            // Effect instances age beside regen, outside the Bullet gate,
+            // so a poisoned actor waiting on collision still burns down.
+            EffectInstances.tick(actor.effects, actor.vitals, dt, DebugVars.combat);
+            if (actor.vitals.dead()) {
+                kill(actor);
+                placeActorBound(actor);
+                index++;
+                continue;
             }
             if (BulletWorld.readyAt(actor.tesPos[0], actor.tesPos[1])) {
                 updateHostility(actor);
@@ -861,6 +935,9 @@ public final class NpcMannequin {
     private void combatStep(NpcActor actor, float dt, float scale) {
         actor.moving = false;
         actor.moved = 0f;
+        if (actor.castCooldownLeft > 0f) {
+            actor.castCooldownLeft -= dt;
+        }
         float dx = playerX - actor.tesPos[0];
         float dy = playerY - actor.tesPos[1];
         float reach = (float) actorReach(actor);
@@ -882,6 +959,30 @@ public final class NpcMannequin {
                 }
             }
             return;
+        }
+        if (!actor.creature && actor.castCooldownLeft <= 0f && actor.npcRecord != null
+            && !actor.npcRecord.spells.isEmpty() && currentCell != null) {
+            float dist2 = dx * dx + dy * dy;
+            float chestZ = actor.tesPos[2] + 64f * actor.sz;
+            boolean clear = dist2 > strikeRange * strikeRange && dist2 <= LEASH_RANGE * LEASH_RANGE
+                && !BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
+                    playerX, playerZ + 64f, -playerY);
+            if (clear) {
+                EsmSpell spell = pickCastSpell(actor);
+                if (spell != null) {
+                    if (actor.walking) {
+                        beginStand(actor);
+                    }
+                    turnToward(actor, (float) Math.atan2(dx, dy), dt);
+                    if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
+                        fireCast(actor, spell);
+                        actor.castCooldownLeft = CAST_COOLDOWN_SECONDS;
+                    } else {
+                        actor.castCooldownLeft = 0.1f;
+                    }
+                    return;
+                }
+            }
         }
         if (!actor.creature && actor.rangedWeaponObj != null && actor.ammoLeft > 0) {
             float dist2 = dx * dx + dy * dy;
@@ -969,6 +1070,109 @@ public final class NpcMannequin {
         }
     }
 
+    /** First known spell this caster can actually throw: resolves, has a target line, affordable, and a live cast chance. */
+    private EsmSpell pickCastSpell(NpcActor actor) {
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        fillSchoolScratch(actor);
+        double willpower = npcWillpower(actor);
+        double luck = npcLuck(actor);
+        double fatigueTerm = CombatRules.fatigueTerm(actor.vitals.fatigue, actor.vitals.baseFatigue);
+        double sound = effectAggregate(actor.effects, MagicRules.EFFECT_SOUND);
+        double silence = effectAggregate(actor.effects, MagicRules.EFFECT_SILENCE);
+        for (String id : actor.npcRecord.spells) {
+            EsmSpell spell = currentCell.spells.get(id);
+            if (spell == null || !hasTargetLine(spell)) {
+                continue;
+            }
+            if (MagicRules.spellCost(spell, mgefs) > actor.vitals.magicka) {
+                continue;
+            }
+            double chance = MagicRules.castChance(spell, mgefs, schoolScratch, willpower, luck,
+                fatigueTerm, sound, silence, actor.vitals.magicka);
+            if (chance > 0) {
+                return spell;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * One cast attempt at the player chest, no lead: pay at cast
+     * start, then roll. A failed roll spends the magicka and fires
+     * nothing; the combat step sets the cooldown either way. Balanced
+     * combat does not guarantee the roll (phase 84 ruling).
+     */
+    private void fireCast(NpcActor actor, EsmSpell spell) {
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        fillSchoolScratch(actor);
+        double willpower = npcWillpower(actor);
+        double luck = npcLuck(actor);
+        double fatigueTerm = CombatRules.fatigueTerm(actor.vitals.fatigue, actor.vitals.baseFatigue);
+        double sound = effectAggregate(actor.effects, MagicRules.EFFECT_SOUND);
+        double silence = effectAggregate(actor.effects, MagicRules.EFFECT_SILENCE);
+        double magicka = actor.vitals.magicka;
+        int cost = MagicRules.spellCost(spell, mgefs);
+        double uncapped = MagicRules.uncappedCastChance(spell, mgefs, schoolScratch, willpower, luck,
+            fatigueTerm, sound, silence, magicka);
+        double chance = MagicRules.castChance(spell, mgefs, schoolScratch, willpower, luck,
+            fatigueTerm, sound, silence, magicka);
+        actor.vitals.magicka = Math.max(0f, actor.vitals.magicka - cost);
+        if (combatRng.nextInt(100) >= chance) {
+            return;
+        }
+        playCastAnim(actor, firstRangeName(spell));
+        float sx = actor.tesPos[0];
+        float sy = actor.tesPos[2] + 64f * actor.sz;
+        float sz = -actor.tesPos[1];
+        float dx = playerX - sx;
+        float dy = playerZ + 64f - sy;
+        float dz = -playerY - sz;
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-6f) {
+            return;
+        }
+        float speed = (float) MagicRules.boltSpeed(MagicRules.TARGET_SPELL_MAX_SPEED,
+            MagicRules.averageMgefSpeed(spell.effects, mgefs));
+        float ux = dx / len;
+        float uy = dy / len;
+        float uz = dz / len;
+        queueBoltShot(actor, sx + ux * 48f, sy + uy * 48f, sz + uz * 48f,
+            ux * speed, uy * speed, uz * speed, spell, mgefs,
+            (float) willpower, (float) luck, (float) fatigueTerm, (float) uncapped);
+    }
+
+    private void queueBoltShot(NpcActor actor, float px, float py, float pz, float vx, float vy, float vz,
+                               EsmSpell spell, EsmMagicEffect[] mgefs, float casterWillpower,
+                               float casterLuck, float casterFatigueTerm, float casterUncapped) {
+        if (pendingShotCount >= PENDING_SHOTS) {
+            return;
+        }
+        int i = pendingShotCount++;
+        pendingShotPos[i * 3] = px;
+        pendingShotPos[i * 3 + 1] = py;
+        pendingShotPos[i * 3 + 2] = pz;
+        pendingShotVel[i * 3] = vx;
+        pendingShotVel[i * 3 + 1] = vy;
+        pendingShotVel[i * 3 + 2] = vz;
+        pendingShotRaw[i] = 0;
+        pendingShotSkill[i] = 0;
+        pendingShotAgility[i] = 0;
+        pendingShotLuck[i] = 0;
+        pendingShotStrength[i] = 0;
+        pendingShotFatigueTerm[i] = 1f;
+        pendingShotWeaponWeight[i] = 0f;
+        pendingShotDraw[i] = 0f;
+        pendingShotShooter[i] = actor.placed;
+        pendingShotAmmo[i] = null;
+        pendingShotWeapon[i] = null;
+        pendingShotSpell[i] = spell;
+        pendingShotMgefs[i] = mgefs;
+        pendingShotCasterWillpower[i] = casterWillpower;
+        pendingShotCasterLuck[i] = casterLuck;
+        pendingShotCasterFatigue[i] = casterFatigueTerm;
+        pendingShotCasterUncapped[i] = casterUncapped;
+    }
+
     private void queueShot(NpcActor actor, float px, float py, float pz, float vx, float vy, float vz,
                            double raw, CombatRules.Fighter att) {
         if (pendingShotCount >= PENDING_SHOTS) {
@@ -991,6 +1195,13 @@ public final class NpcMannequin {
         pendingShotDraw[i] = (float) att.attackStrength;
         pendingShotShooter[i] = actor.placed;
         pendingShotAmmo[i] = actor.ammoObj;
+        pendingShotWeapon[i] = actor.rangedWeaponObj;
+        pendingShotSpell[i] = null;
+        pendingShotMgefs[i] = null;
+        pendingShotCasterWillpower[i] = 0f;
+        pendingShotCasterLuck[i] = 0f;
+        pendingShotCasterFatigue[i] = 1f;
+        pendingShotCasterUncapped[i] = 100f;
     }
 
     /** One actor swing at the player through the phase 79 rules. Results pend for the app drain. */
@@ -1192,10 +1403,236 @@ public final class NpcMannequin {
         return strike;
     }
 
+    // Spell application: every list lives here and delivery rolls on
+    // combatRng into phase 83's parallel roll arrays. Range filters:
+    // -1 all lines, 0/1/2 one range kind, 3 every non-self line.
+
+    private void applyFiltered(List<EffectInstance> list, List<EsmEffect> lines, int rangeFilter,
+                               EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster,
+                               MagicRules.Target target) {
+        if (list == null || lines == null) {
+            return;
+        }
+        lineScratch.clear();
+        for (EsmEffect line : lines) {
+            if (rangeFilter < 0 || line.range == rangeFilter || (rangeFilter == 3 && line.range != 0)) {
+                lineScratch.add(line);
+            }
+        }
+        if (lineScratch.isEmpty()) {
+            return;
+        }
+        if (magnitudeRollScratch.length < lineScratch.size()) {
+            magnitudeRollScratch = new int[lineScratch.size()];
+            resistRollScratch = new int[lineScratch.size()];
+        }
+        for (int i = 0; i < lineScratch.size(); i++) {
+            EsmEffect line = lineScratch.get(i);
+            int span = Math.max(0, line.magnMax - line.magnMin);
+            magnitudeRollScratch[i] = combatRng.nextInt(span + 1);
+            resistRollScratch[i] = combatRng.nextInt(101);
+        }
+        EffectInstances.applyLines(list, lineScratch, mgefs, sourceId, caster, target,
+            magnitudeRollScratch, resistRollScratch);
+    }
+
+    private MagicRules.Target actorTarget(NpcActor actor) {
+        double willpower;
+        double luck;
+        if (actor.creature) {
+            willpower = actor.creaRecord != null ? actor.creaRecord.attributes[2] : 40;
+            luck = actor.creaRecord != null ? actor.creaRecord.attributes[7] : 40;
+        } else {
+            willpower = npcWillpower(actor);
+            luck = npcLuck(actor);
+        }
+        double fatigueTerm = CombatRules.fatigueTerm(actor.vitals.fatigue, actor.vitals.baseFatigue);
+        return new MagicRules.Target(willpower, luck, fatigueTerm, 100.0, false);
+    }
+
+    private MagicRules.Target playerTarget(boolean selfCast) {
+        double luck = playerFighter != null ? playerFighter.luck : 40;
+        double fatigueTerm = playerFighter != null ? playerFighter.fatigueTerm : 1.0;
+        return new MagicRules.Target(playerWillpower, luck, fatigueTerm, 100.0, selfCast);
+    }
+
+    /** Target lines of a landed bolt on one actor. No instant damage; the tick lands it. */
+    public boolean spellStrike(SceneNode targetPlaced, EsmSpell spell, EsmMagicEffect[] mgefs,
+                               MagicRules.Caster caster, boolean byPlayer) {
+        NpcActor actor = byPlaced(targetPlaced);
+        if (actor == null || actor.dead || spell == null) {
+            return false;
+        }
+        applyFiltered(actor.effects, spell.effects, 2, mgefs, spell.id, caster, actorTarget(actor));
+        if (!actor.creature) {
+            actor.hostile = true;
+        }
+        playHitAnim(actor);
+        if (byPlayer) {
+            noteSpellResult(targetPlaced);
+        }
+        return true;
+    }
+
+    /** Target lines of an NPC bolt arriving on the player. The player tick lands them. */
+    public void spellHitPlayer(EsmSpell spell, EsmMagicEffect[] mgefs, MagicRules.Caster caster) {
+        if (spell == null) {
+            return;
+        }
+        applyFiltered(playerEffects, spell.effects, 2, mgefs, spell.id, caster, playerTarget(false));
+    }
+
+    /** Touch lines delivered into the melee reach arc. A passive NPC victim turns hostile. */
+    public boolean touchStrike(SceneNode targetPlaced, List<EsmEffect> lines, EsmMagicEffect[] mgefs,
+                               String sourceId, MagicRules.Caster caster) {
+        NpcActor actor = byPlaced(targetPlaced);
+        if (actor == null || actor.dead) {
+            return false;
+        }
+        applyFiltered(actor.effects, lines, 1, mgefs, sourceId, caster, actorTarget(actor));
+        if (!actor.creature) {
+            actor.hostile = true;
+        }
+        return true;
+    }
+
+    /** Lines landing on the player list: self delivery and NPC bolt impacts. */
+    public void applyPlayerSpell(List<EsmEffect> lines, int rangeFilter, EsmMagicEffect[] mgefs,
+                                 String sourceId, MagicRules.Caster caster, boolean selfCast) {
+        applyFiltered(playerEffects, lines, rangeFilter, mgefs, sourceId, caster, playerTarget(selfCast));
+    }
+
+    /**
+     * The player's landed when-strikes weapon enchantment: touch and
+     * target lines to the victim, self lines to the player, no cast
+     * roll (the physical hit already connected). Charge deferred.
+     */
+    public void applyWeaponEnchantByPlayer(SceneNode victimPlaced, EsmObject weapon) {
+        if (victimPlaced == null || weapon == null || currentCell == null
+            || weapon.enchantId == null || weapon.enchantId.isEmpty()) {
+            return;
+        }
+        EsmEnchantment enchant = currentCell.enchants.get(weapon.enchantId.toLowerCase(Locale.ROOT));
+        if (enchant == null || enchant.type != EsmEnchantment.WHEN_STRIKES) {
+            return;
+        }
+        NpcActor victim = byPlaced(victimPlaced);
+        if (victim == null || victim.dead) {
+            return;
+        }
+        MagicRules.Caster caster = new MagicRules.Caster(playerWillpower,
+            playerFighter != null ? playerFighter.luck : 40,
+            playerFighter != null ? playerFighter.fatigueTerm : 1.0, 100.0);
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        applyFiltered(victim.effects, enchant.effects, 3, mgefs, enchant.id, caster, actorTarget(victim));
+        applyFiltered(playerEffects, enchant.effects, 0, mgefs, enchant.id, caster, playerTarget(true));
+    }
+
+    /** Player instance tick from the app combat timers. Allocates nothing. */
+    public void tickPlayerEffects(float dt, io.github.jvmmw.actor.ActorVitals vitals) {
+        EffectInstances.tick(playerEffects, vitals, dt, DebugVars.combat);
+    }
+
+    /** Live instances on the player (F3 readout). */
+    public int playerEffectCount() {
+        return playerEffects.size();
+    }
+
+    /** Drop every player instance (death respawn, cell change). Bonuses are the caller's to zero. */
+    public void clearPlayerEffects() {
+        playerEffects.clear();
+    }
+
+    /** Whether the player may cast this spell again under the non-recastable rule. */
+    public boolean playerCanRecast(EsmSpell spell, EsmMagicEffect[] mgefs) {
+        return EffectInstances.canRecast(playerEffects, spell, mgefs);
+    }
+
+    /** Rolled sum over the player list for one effect kind, skill and attribute ignored. */
+    public float playerEffectAggregate(int effectId) {
+        return effectAggregate(playerEffects, effectId);
+    }
+
+    private static float effectAggregate(List<EffectInstance> list, int effectId) {
+        float sum = 0f;
+        for (EffectInstance instance : list) {
+            if (instance != null && instance.effectId == effectId) {
+                sum += instance.lastRolled;
+            }
+        }
+        return sum;
+    }
+
+    /** NPC Willpower for cast and target rolls. Autocalc records take the snapshot fallback. */
+    private static double npcWillpower(NpcActor actor) {
+        EsmNpc npc = actor.npcRecord;
+        return npc == null || npc.autocalc ? 40 : npc.attributes[2];
+    }
+
+    private static double npcLuck(NpcActor actor) {
+        EsmNpc npc = actor.npcRecord;
+        return npc == null || npc.autocalc ? 40 : npc.attributes[7];
+    }
+
+    /** School skills into the reused scratch. Autocalc records take the ranged fallback row. */
+    private void fillSchoolScratch(NpcActor actor) {
+        EsmNpc npc = actor.npcRecord;
+        if (npc == null || npc.autocalc) {
+            for (int school = 0; school < schoolScratch.length; school++) {
+                schoolScratch[school] = 20;
+            }
+            return;
+        }
+        for (int school = 0; school < MagicRules.SCHOOL_SKILL.length; school++) {
+            schoolScratch[school] = npc.skills[MagicRules.SCHOOL_SKILL[school]];
+        }
+    }
+
+    private static boolean hasTargetLine(EsmSpell spell) {
+        for (EsmEffect line : spell.effects) {
+            if (line.range == 2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Range name of the spell's first line, for the cast clip choice. */
+    static String firstRangeName(EsmSpell spell) {
+        if (spell == null || spell.effects.isEmpty()) {
+            return "target";
+        }
+        int range = spell.effects.get(0).range;
+        return range >= 0 && range < MagicRules.RANGE_NAMES.length ? MagicRules.RANGE_NAMES[range] : "target";
+    }
+
+    /**
+     * Cast clip for one actor: the spellcast segment for the first
+     * line's range kind, then a plain spellcast start/stop, then the
+     * hand-to-hand segment. Shipped kf probe (xbase_anim.kf, phase 84):
+     * the spellcast group exists with Self, Touch, and Target Start,
+     * Release, and Stop keys. Firing never waits on a clip.
+     */
+    private void playCastAnim(NpcActor actor, String firstRange) {
+        if (actor == null) {
+            return;
+        }
+        String type = firstRange == null || firstRange.isEmpty() ? "target" : firstRange;
+        boolean ok = playGroup(actor, "spellcast", type + " start", type + " release", false, true)
+            || playGroup(actor, "spellcast", "start", "stop", false, false);
+        if (!ok) {
+            ok = playGroup(actor, "handtohand", "start", "stop", false, false);
+        }
+        if (ok) {
+            actor.specialIdle = true;
+        }
+    }
+
     private void kill(NpcActor actor) {
         actor.dead = true;
         actor.hostile = false;
         actor.attackCooldownLeft = 0f;
+        actor.castCooldownLeft = 0f;
         actor.walking = false;
         actor.moving = false;
         actor.playingWalk = false;
@@ -3290,6 +3727,9 @@ public final class NpcMannequin {
         boolean dead;
         boolean hostile;
         float attackCooldownLeft;
+        float castCooldownLeft;
+        /** Live spell and enchantment instances on this actor, ticked in update. */
+        final List<EffectInstance> effects = new ArrayList<>();
         float combatAimX;
         float combatAimY;
         /** Lazily built corpse loot holder for a dead NPC. */

@@ -5,8 +5,12 @@ import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.CombatRules;
 import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.EsmCreature;
+import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmLevc;
+import io.github.jvmmw.esm.EsmMagicEffect;
+import io.github.jvmmw.esm.EsmSpell;
+import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmPathgrid;
@@ -37,7 +41,7 @@ import java.util.Random;
  * From the repo root: gradlew.bat :core:debugCli --args="help"
  *
  * nif — a door or wall that looks offset. cell / spawn — fog and where you
- * arrive. exterior — the 21-cell walk grid. npc / crea / actor / levc / kf —
+ * arrive. exterior — the 21-cell walk grid. npc / crea / actor / levc / spell / kf —
  * how a person or creature is put together, including their AI package list.
  * pgrd — that
  * cell’s walk-graph nodes. collision — NIF triangles near a standing
@@ -71,6 +75,7 @@ public final class DebugCli {
             case "crea" -> crea(require(args, 1, "crea <id>"));
             case "actor" -> actor(require(args, 1, "actor <id>"));
             case "levc" -> levc(require(args, 1, "levc <id>"));
+            case "spell" -> spell(require(args, 1, "spell <id>[,<id>...]"));
             case "kf" -> kf(require(args, 1, "kf <vfs-or-path>"));
             case "exterior" -> exterior(require(args, 1, "exterior <gridX> <gridY>"));
             case "pgrd" -> pgrd(require(args, 1, "pgrd <interior name> | <gridX> <gridY>"));
@@ -103,6 +108,7 @@ public final class DebugCli {
             gradlew.bat :core:debugCli --args="crea nix-hound"
             gradlew.bat :core:debugCli --args="actor fargoth"
             gradlew.bat :core:debugCli --args="levc ex_bittercoast_lev+0"
+            gradlew.bat :core:debugCli --args="spell fire bite,flame,hearth heal"
             gradlew.bat :core:debugCli --args="kf meshes/xbase_anim.kf"
             gradlew.bat :core:debugCli --args="exterior -2 -9"
             gradlew.bat :core:debugCli --args="pgrd -2 -9"
@@ -126,6 +132,7 @@ public final class DebugCli {
             crea       One CREA: model, corrected x-path, flags, scale, wander= and allowed=, then active= and the AI package list.
             actor      NPC_ or CREA by id or name. NPC wins if both match. Same text as npc or crea, including packages.
             levc       One creature leveled list: flags, chance-none, level/id rows.
+            spell      SPEL by id (comma-separated ids batch in one run): name, type, stored cost, flags, autocalc and computed cost, then one line per effect.
             kf         Text-key groups and bone tracks from a Morrowind .kf (BSA or extra data dirs).
             exterior   5x5 minus corners around a grid: 21 grid= lines, then center spawn/doors.
                        crea= hardcoded, levc=/levcNone= a dry roll at player level 1. Each grid= has pgrd=.
@@ -636,6 +643,58 @@ public final class DebugCli {
         for (EsmLevc.Entry e : list.entries) {
             System.out.println("  level=" + e.level + " " + e.id);
         }
+    }
+
+    /** One or more comma-separated spell ids in a single run (ids may contain spaces). */
+    private static void spell(String ids) throws Exception {
+        EsmFile file = EsmFile.load(EsmReader.open(TestData.esmPath()));
+        for (String part : ids.split(",")) {
+            String id = part.trim();
+            if (!id.isEmpty()) {
+                System.out.print(spellDump(file, id));
+            }
+        }
+    }
+
+    /** One spell's header and effect lines as text. Unknown ids print one not-found line. */
+    public static String spellDump(EsmFile file, String id) {
+        String key = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        EsmSpell spell = file == null ? null : file.spells.get(key);
+        if (spell == null) {
+            return "spell not found: " + id + "\n";
+        }
+        StringBuilder out = new StringBuilder();
+        out.append("spell ").append(spell.id)
+            .append(" name=\"").append(spell.name).append('"')
+            .append(" type=").append(spell.type)
+            .append(" cost=").append(spell.storedCost)
+            .append(" flags=").append(spell.flags)
+            .append(" autocalc=").append(spell.autocalc() ? 1 : 0)
+            .append(" computed=").append(spell.autocalc()
+                ? Integer.toString(MagicRules.spellCost(spell, file.magicEffectsByIndex)) : "-")
+            .append('\n');
+        for (int i = 0; i < spell.effects.size(); i++) {
+            EsmEffect line = spell.effects.get(i);
+            EsmMagicEffect mgef = MagicRules.mgefAt(file.magicEffectsByIndex, line.effectId);
+            String name = "?";
+            if (mgef != null) {
+                name = mgef.id != null && !mgef.id.isEmpty() ? mgef.id : "?";
+                String canonical = MagicRules.effectName(line.effectId);
+                if ("?".equals(name) && canonical != null) {
+                    name = canonical;
+                }
+            }
+            out.append("  ").append(i)
+                .append(" effect=").append(line.effectId).append(' ').append(name)
+                .append(" school=").append(mgef == null ? "?" : MagicRules.schoolName(mgef.school))
+                .append(" base=").append(mgef == null ? "?" : Float.toString(mgef.baseCost))
+                .append(" range=").append(MagicRules.rangeName(line.range))
+                .append(" area=").append(line.area)
+                .append(" duration=").append(line.duration)
+                .append(" magn=").append(line.magnMin).append('-').append(line.magnMax)
+                .append('\n');
+        }
+        return out.toString();
     }
 
     private static void interiors(String filter) throws Exception {

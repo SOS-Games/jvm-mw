@@ -37,6 +37,14 @@ public final class EsmFile {
     public final Map<String, EsmCreature> creatures = new LinkedHashMap<>();
     public final Map<String, EsmLevc> levc = new LinkedHashMap<>();
     public final Map<String, EsmLevi> levi = new LinkedHashMap<>();
+    /** {@code SPEL} id (lowercase) → spell record. */
+    public final Map<String, EsmSpell> spells = new LinkedHashMap<>();
+    /** {@code ENCH} id (lowercase) → enchantment record. */
+    public final Map<String, EsmEnchantment> enchants = new LinkedHashMap<>();
+    /** {@code MGEF} id (lowercase) → effect row. */
+    public final Map<String, EsmMagicEffect> magicEffects = new LinkedHashMap<>();
+    /** {@code MGEF} INDX → effect row. Length is the effect count; out-of-range indexes never land. */
+    public final EsmMagicEffect[] magicEffectsByIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
     public final Map<String, EsmRace> races = new LinkedHashMap<>();
     /** {@code SKIL} id (lowercase) → skill record. */
     public final Map<String, EsmSkill> skills = new LinkedHashMap<>();
@@ -96,6 +104,16 @@ public final class EsmFile {
                 file.readLevc(esm);
             } else if ("LEVI".equals(rec)) {
                 file.readLevi(esm);
+            } else if ("SPEL".equals(rec)) {
+                file.readSpell(esm);
+            } else if ("ENCH".equals(rec)) {
+                file.readEnchantment(esm);
+            } else if ("MGEF".equals(rec)) {
+                file.readMagicEffect(esm);
+            } else if ("NPC_".equals(rec)) {
+                file.readNpc(esm);
+            } else if ("CREA".equals(rec)) {
+                file.readCreature(esm);
             } else {
                 esm.skipRecord();
             }
@@ -119,6 +137,12 @@ public final class EsmFile {
                 file.readLevc(esm);
             } else if ("LEVI".equals(rec)) {
                 file.readLevi(esm);
+            } else if ("SPEL".equals(rec)) {
+                file.readSpell(esm);
+            } else if ("ENCH".equals(rec)) {
+                file.readEnchantment(esm);
+            } else if ("MGEF".equals(rec)) {
+                file.readMagicEffect(esm);
             } else if ("RACE".equals(rec)) {
                 file.readRace(esm);
             } else if ("SKIL".equals(rec)) {
@@ -165,6 +189,10 @@ public final class EsmFile {
         found.creatures = file.creatures;
         found.levc = file.levc;
         found.levi = file.levi;
+        found.spells = file.spells;
+        found.enchants = file.enchants;
+        found.magicEffects = file.magicEffects;
+        found.magicEffectsByIndex = file.magicEffectsByIndex;
         found.races = file.races;
         found.skills = file.skills;
         found.classes = file.classes;
@@ -202,6 +230,12 @@ public final class EsmFile {
                 file.readLevc(esm);
             } else if ("LEVI".equals(rec)) {
                 file.readLevi(esm);
+            } else if ("SPEL".equals(rec)) {
+                file.readSpell(esm);
+            } else if ("ENCH".equals(rec)) {
+                file.readEnchantment(esm);
+            } else if ("MGEF".equals(rec)) {
+                file.readMagicEffect(esm);
             } else if ("RACE".equals(rec)) {
                 file.readRace(esm);
             } else if ("SKIL".equals(rec)) {
@@ -247,6 +281,10 @@ public final class EsmFile {
         center.creatures = file.creatures;
         center.levc = file.levc;
         center.levi = file.levi;
+        center.spells = file.spells;
+        center.enchants = file.enchants;
+        center.magicEffects = file.magicEffects;
+        center.magicEffectsByIndex = file.magicEffectsByIndex;
         center.races = file.races;
         center.skills = file.skills;
         center.classes = file.classes;
@@ -543,6 +581,24 @@ public final class EsmFile {
         return hints.toString();
     }
 
+    /**
+     * One 24-byte ENAM effect line: effect id (i16), skill (i8),
+     * attribute (i8), then range, area, duration, magnitude low and
+     * high (i32 each). The sub header is already read; potions,
+     * spells, and enchantments all repeat this shape.
+     */
+    private static EsmEffect readEffectLine(EsmReader esm) {
+        int effectId = esm.getI16();
+        int skill = esm.getI8();
+        int attribute = esm.getI8();
+        int range = esm.getI32();
+        int area = esm.getI32();
+        int duration = esm.getI32();
+        int magnMin = esm.getI32();
+        int magnMax = esm.getI32();
+        return new EsmEffect(effectId, skill, attribute, range, area, duration, magnMin, magnMax);
+    }
+
     private void readObject(EsmReader esm, String rec) {
         EsmObject obj = new EsmObject();
         obj.rec = rec;
@@ -687,23 +743,22 @@ public final class EsmFile {
                     esm.skipRestOfSub();
                 }
                 case "ENAM" -> {
-                    // Potion effect, 24 bytes: effect id (i16), skill (i8),
-                    // attribute (i8), range, area, duration, magnitude low
-                    // and high (i32 each). Potions repeat this subrecord.
-                    esm.getSubHeader();
-                    if ("ALCH".equals(rec) && esm.leftSub() >= 24) {
-                        int effectId = esm.getI16();
-                        int skill = esm.getI8();
-                        int attribute = esm.getI8();
-                        int range = esm.getI32();
-                        int area = esm.getI32();
-                        int duration = esm.getI32();
-                        int magnMin = esm.getI32();
-                        int magnMax = esm.getI32();
-                        obj.effects.add(new EsmEffect(effectId, skill, attribute, range, area,
-                            duration, magnMin, magnMax));
+                    if ("ALCH".equals(rec)) {
+                        // Potion effect line, 24 bytes (see readEffectLine).
+                        // Potions repeat this subrecord.
+                        esm.getSubHeader();
+                        if (esm.leftSub() >= 24) {
+                            obj.effects.add(readEffectLine(esm));
+                        }
+                        esm.skipRestOfSub();
+                    } else if ("WEAP".equals(rec) || "ARMO".equals(rec)
+                        || "CLOT".equals(rec) || "BOOK".equals(rec)) {
+                        // Enchantment id as a string. The numeric enchantment
+                        // points in WPDT/AODT stay skipped, as before.
+                        obj.enchantId = esm.getHString();
+                    } else {
+                        esm.skipHSub();
                     }
-                    esm.skipRestOfSub();
                 }
                 case "BNAM" -> {
                     // Book text at the top level. Body part BNAM entries are
@@ -874,6 +929,12 @@ public final class EsmFile {
                         }
                     }
                 }
+                case "NPCS" -> {
+                    String spellId = esm.getHString();
+                    if (!spellId.isEmpty()) {
+                        crea.spells.add(spellId.toLowerCase(Locale.ROOT));
+                    }
+                }
                 case "CNDT" -> readPackageCell(esm, crea.id, crea.packages);
                 default -> esm.skipHSub();
             }
@@ -1014,6 +1075,143 @@ public final class EsmFile {
         }
     }
 
+    private void readMagicEffect(EsmReader esm) {
+        EsmMagicEffect effect = new EsmMagicEffect();
+        int storedFlags = 0;
+        boolean hasIndex = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> effect.id = esm.getHString();
+                case "INDX" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        effect.index = esm.getI32();
+                        hasIndex = true;
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "MEDT" -> {
+                    // School (i32), base cost (f32), flags (i32), three
+                    // color ints, size X (f32), speed (f32), size cap
+                    // (f32); 36 bytes in all. Colors and sizes are skipped.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        effect.school = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        effect.baseCost = esm.getF32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        storedFlags = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 12) {
+                        esm.skip(12);
+                    }
+                    if (esm.leftSub() >= 4) {
+                        esm.skip(4);
+                    }
+                    if (esm.leftSub() >= 4) {
+                        effect.speed = esm.getF32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!hasIndex || effect.index < 0 || effect.index >= MagicRules.EFFECT_COUNT) {
+            return;
+        }
+        // Legacy format: only the modifiable bits survive the record,
+        // the rest is the fixed per-effect table.
+        effect.flags = (storedFlags & MagicRules.FLAG_MODIFIABLE_MASK)
+            | MagicRules.HARDCODED_FLAGS[effect.index];
+        if (effect.id.isEmpty()) {
+            String canonical = MagicRules.effectName(effect.index);
+            if (canonical != null) {
+                effect.id = canonical;
+            }
+        }
+        magicEffectsByIndex[effect.index] = effect;
+        if (!effect.id.isEmpty()) {
+            magicEffects.put(effect.id.toLowerCase(Locale.ROOT), effect);
+        }
+    }
+
+    private void readSpell(EsmReader esm) {
+        EsmSpell spell = new EsmSpell();
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> spell.id = esm.getHString();
+                case "FNAM" -> spell.name = esm.getHString();
+                case "SPDT" -> {
+                    // Type, cost, flags (i32 each), 12 bytes in all.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        spell.type = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        spell.storedCost = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        spell.flags = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "ENAM" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 24) {
+                        spell.effects.add(readEffectLine(esm));
+                    }
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!spell.id.isEmpty()) {
+            spells.put(spell.id.toLowerCase(Locale.ROOT), spell);
+        }
+    }
+
+    private void readEnchantment(EsmReader esm) {
+        EsmEnchantment enchantment = new EsmEnchantment();
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> enchantment.id = esm.getHString();
+                case "ENDT" -> {
+                    // Type, cost, charge, flags (i32 each), 16 bytes in all.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        enchantment.type = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        enchantment.cost = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        enchantment.charge = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        enchantment.flags = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "ENAM" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 24) {
+                        enchantment.effects.add(readEffectLine(esm));
+                    }
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!enchantment.id.isEmpty()) {
+            enchants.put(enchantment.id.toLowerCase(Locale.ROOT), enchantment);
+        }
+    }
+
     private void readNpc(EsmReader esm) {
         EsmNpc npc = new EsmNpc();
         boolean hasWander = false;
@@ -1114,6 +1312,12 @@ public final class EsmFile {
                             npc.wanderDistance = pack.distance;
                             hasWander = true;
                         }
+                    }
+                }
+                case "NPCS" -> {
+                    String spellId = esm.getHString();
+                    if (!spellId.isEmpty()) {
+                        npc.spells.add(spellId.toLowerCase(Locale.ROOT));
                     }
                 }
                 case "CNDT" -> readPackageCell(esm, npc.id, npc.packages);
@@ -1800,6 +2004,10 @@ public final class EsmFile {
         public Map<String, EsmCreature> creatures = Map.of();
         public Map<String, EsmLevc> levc = Map.of();
         public Map<String, EsmLevi> levi = Map.of();
+        public Map<String, EsmSpell> spells = Map.of();
+        public Map<String, EsmEnchantment> enchants = Map.of();
+        public Map<String, EsmMagicEffect> magicEffects = Map.of();
+        public EsmMagicEffect[] magicEffectsByIndex = new EsmMagicEffect[0];
         public Map<String, EsmRace> races = Map.of();
         public Map<String, EsmSkill> skills = Map.of();
         public Map<String, EsmClass> classes = Map.of();

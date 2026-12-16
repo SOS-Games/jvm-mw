@@ -4,11 +4,15 @@ import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.CombatRules;
 import io.github.jvmmw.esm.EsmCreature;
+import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmFile;
+import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmLevc;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
+import io.github.jvmmw.esm.EsmSpell;
 import io.github.jvmmw.esm.LandRecord;
+import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.LevelledCreatures;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
@@ -213,6 +217,8 @@ public final class CellSceneBuilder {
         buildingRoot.name = "cell-root:" + cell.name;
         buildingRoot.local.setToRotation(1, 0, 0, -90);
         projectiles.clear();
+        mannequin.clearPlayerEffects();
+        mannequin.pendingShotCount = 0;
         projectiles.attach(buildingRoot);
         tileNodes.clear();
         tileByKey.clear();
@@ -1097,12 +1103,22 @@ public final class CellSceneBuilder {
         shotRng = rng;
     }
 
-    /** Spawn the player's released arrow or bolt in GL flight space. False when the pool is full. */
+    /** Spawn the player's released arrow in GL flight space. False when the pool is full. */
     public boolean spawnPlayerShot(float px, float py, float pz, float vx, float vy, float vz,
-                                   double raw, CombatRules.Fighter attacker, EsmObject ammo) {
+                                   double raw, CombatRules.Fighter attacker, EsmObject ammo,
+                                   EsmObject weapon) {
         return projectiles.spawn(px, py, pz, vx, vy, vz, raw, attacker.skill, attacker.agility,
             attacker.luck, attacker.strength, (float) attacker.fatigueTerm,
-            (float) attacker.weaponWeight, (float) attacker.attackStrength, null, ammo);
+            (float) attacker.weaponWeight, (float) attacker.attackStrength, null, ammo, weapon);
+    }
+
+    /** Spawn the player's cast bolt in GL flight space. False when the pool is full. */
+    public boolean spawnBolt(float px, float py, float pz, float vx, float vy, float vz,
+                             EsmSpell spell, EsmMagicEffect[] mgefs,
+                             float casterWillpower, float casterLuck, float casterFatigueTerm,
+                             float casterUncappedChance) {
+        return projectiles.spawnBolt(px, py, pz, vx, vy, vz, spell, mgefs,
+            casterWillpower, casterLuck, casterFatigueTerm, casterUncappedChance, null);
     }
 
     /** Arrows and bolts currently in flight (F3 readout). */
@@ -1110,17 +1126,30 @@ public final class CellSceneBuilder {
         return projectiles.activeShots();
     }
 
-    /** Spawn shots NPC archers queued during the mannequin update, then clear the queue. */
+    /** Spawn shots NPC archers and casters queued during the mannequin update, then clear the queue. */
     private void drainPendingShots() {
         for (int i = 0; i < mannequin.pendingShotCount; i++) {
-            projectiles.spawn(mannequin.pendingShotPos[i * 3], mannequin.pendingShotPos[i * 3 + 1],
-                mannequin.pendingShotPos[i * 3 + 2], mannequin.pendingShotVel[i * 3],
-                mannequin.pendingShotVel[i * 3 + 1], mannequin.pendingShotVel[i * 3 + 2],
-                mannequin.pendingShotRaw[i], mannequin.pendingShotSkill[i],
-                mannequin.pendingShotAgility[i], mannequin.pendingShotLuck[i],
-                mannequin.pendingShotStrength[i], mannequin.pendingShotFatigueTerm[i],
-                mannequin.pendingShotWeaponWeight[i], mannequin.pendingShotDraw[i],
-                mannequin.pendingShotShooter[i], mannequin.pendingShotAmmo[i]);
+            if (mannequin.pendingShotSpell[i] != null) {
+                projectiles.spawnBolt(mannequin.pendingShotPos[i * 3], mannequin.pendingShotPos[i * 3 + 1],
+                    mannequin.pendingShotPos[i * 3 + 2], mannequin.pendingShotVel[i * 3],
+                    mannequin.pendingShotVel[i * 3 + 1], mannequin.pendingShotVel[i * 3 + 2],
+                    mannequin.pendingShotSpell[i], mannequin.pendingShotMgefs[i],
+                    mannequin.pendingShotCasterWillpower[i], mannequin.pendingShotCasterLuck[i],
+                    mannequin.pendingShotCasterFatigue[i], mannequin.pendingShotCasterUncapped[i],
+                    mannequin.pendingShotShooter[i]);
+                mannequin.pendingShotSpell[i] = null;
+                mannequin.pendingShotMgefs[i] = null;
+            } else {
+                projectiles.spawn(mannequin.pendingShotPos[i * 3], mannequin.pendingShotPos[i * 3 + 1],
+                    mannequin.pendingShotPos[i * 3 + 2], mannequin.pendingShotVel[i * 3],
+                    mannequin.pendingShotVel[i * 3 + 1], mannequin.pendingShotVel[i * 3 + 2],
+                    mannequin.pendingShotRaw[i], mannequin.pendingShotSkill[i],
+                    mannequin.pendingShotAgility[i], mannequin.pendingShotLuck[i],
+                    mannequin.pendingShotStrength[i], mannequin.pendingShotFatigueTerm[i],
+                    mannequin.pendingShotWeaponWeight[i], mannequin.pendingShotDraw[i],
+                    mannequin.pendingShotShooter[i], mannequin.pendingShotAmmo[i],
+                    mannequin.pendingShotWeapon[i]);
+            }
         }
         mannequin.pendingShotCount = 0;
     }
@@ -1189,6 +1218,79 @@ public final class CellSceneBuilder {
         if (mannequin != null) {
             mannequin.playerRangedAnim(weapon, release);
         }
+    }
+
+    /** Player cast clip on the avatar body, by the spell's first line range name. */
+    public void playerCastAnim(String firstRange) {
+        if (mannequin != null) {
+            mannequin.playerCastAnim(firstRange);
+        }
+    }
+
+    /** Player Willpower hand-in beside the fighter snapshot, for target spell rolls. */
+    public void setPlayerWillpower(float willpower) {
+        mannequin.setPlayerWillpower(willpower);
+    }
+
+    /** Tick the player's effect instances on the player's vitals. */
+    public void tickPlayerEffects(float dt, io.github.jvmmw.actor.ActorVitals vitals) {
+        if (mannequin != null) {
+            mannequin.tickPlayerEffects(dt, vitals);
+        }
+    }
+
+    /** Live instances on the player (F3 readout). */
+    public int playerEffectCount() {
+        return mannequin == null ? 0 : mannequin.playerEffectCount();
+    }
+
+    /** Drop every player instance (death respawn, cell change). */
+    public void clearPlayerEffects() {
+        if (mannequin != null) {
+            mannequin.clearPlayerEffects();
+        }
+    }
+
+    /** Whether the player may cast this spell again under the non-recastable rule. */
+    public boolean playerCanRecast(EsmSpell spell, EsmMagicEffect[] mgefs) {
+        return mannequin != null && mannequin.playerCanRecast(spell, mgefs);
+    }
+
+    /** Rolled sum over the player list for one effect kind (cast chance sound and silence). */
+    public float playerEffectAggregate(int effectId) {
+        return mannequin == null ? 0f : mannequin.playerEffectAggregate(effectId);
+    }
+
+    /** Spell lines landing on the player list at one range filter. */
+    public void applyPlayerSpell(java.util.List<EsmEffect> lines, int rangeFilter,
+                                 EsmMagicEffect[] mgefs, String sourceId,
+                                 MagicRules.Caster caster, boolean selfCast) {
+        if (mannequin != null) {
+            mannequin.applyPlayerSpell(lines, rangeFilter, mgefs, sourceId, caster, selfCast);
+        }
+    }
+
+    /** Touch lines delivered into the melee reach arc. False when the victim is gone or dead. */
+    public boolean touchStrike(SceneNode target, java.util.List<EsmEffect> lines,
+                               EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster) {
+        return mannequin != null && mannequin.touchStrike(target, lines, mgefs, sourceId, caster);
+    }
+
+    /** The player's landed when-strikes weapon enchantment on one victim. */
+    public void applyWeaponEnchantByPlayer(SceneNode victim, EsmObject weapon) {
+        if (mannequin != null) {
+            mannequin.applyWeaponEnchantByPlayer(victim, weapon);
+        }
+    }
+
+    /** Take the last landed player bolt. False when none landed since the last drain. */
+    public boolean drainSpellResult() {
+        return mannequin != null && mannequin.drainSpellResult();
+    }
+
+    /** Placed node of the last drained player bolt. */
+    public SceneNode spellResultTarget() {
+        return mannequin == null ? null : mannequin.spellResultTarget();
     }
 
     /** Player health damage from actor strikes since the last drain. Clears on read. */

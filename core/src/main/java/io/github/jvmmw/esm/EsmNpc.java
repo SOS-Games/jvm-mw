@@ -63,6 +63,8 @@ public final class EsmNpc {
     /** Every AI package in file order. Each placement copies this. */
     public final List<AiPackage> packages = new ArrayList<>();
     public final List<String> inventory = new ArrayList<>();
+    /** Known spell ids (lowercase) from NPCS subrecords, in file order. */
+    public final List<String> spells = new ArrayList<>();
 
     public boolean female() {
         return (flags & FLAG_FEMALE) != 0;

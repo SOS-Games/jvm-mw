@@ -26,6 +26,10 @@ public final class ActorVitals {
     public float baseHealth;
     public float baseMagicka;
     public float baseFatigue;
+    /** Live fortify bonuses over the bases. Zero when nothing fortifies. */
+    public float bonusHealth;
+    public float bonusMagicka;
+    public float bonusFatigue;
 
     private ActorVitals(float health, float magicka, float fatigue) {
         this.baseHealth = health;
@@ -62,11 +66,33 @@ public final class ActorVitals {
             Math.max(0f, crea.health), Math.max(0f, crea.magicka), Math.max(0f, crea.fatigue));
     }
 
-    /** Back to full pools. */
+    /** Health maximum: base plus the live fortify bonus. */
+    public float maxHealth() {
+        return baseHealth + bonusHealth;
+    }
+
+    /** Magicka maximum: base plus the live fortify bonus. */
+    public float maxMagicka() {
+        return baseMagicka + bonusMagicka;
+    }
+
+    /** Fatigue maximum: base plus the live fortify bonus. */
+    public float maxFatigue() {
+        return baseFatigue + bonusFatigue;
+    }
+
+    /** Pulls each current pool down to its fortified maximum. */
+    public void clampPools() {
+        health = Math.max(0f, Math.min(health, maxHealth()));
+        magicka = Math.max(0f, Math.min(magicka, maxMagicka()));
+        fatigue = Math.max(0f, Math.min(fatigue, maxFatigue()));
+    }
+
+    /** Back to full pools, at the fortified maxima. */
     public void restore() {
-        health = baseHealth;
-        magicka = baseMagicka;
-        fatigue = baseFatigue;
+        health = maxHealth();
+        magicka = maxMagicka();
+        fatigue = maxFatigue();
     }
 
     /** Takes health off, clamped at 0. Non-positive amounts do nothing. */
