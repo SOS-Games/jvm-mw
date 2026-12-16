@@ -29,6 +29,7 @@ import io.github.sosgames.engine.threed.RenderProbe;
 import java.lang.reflect.Method;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -156,6 +157,8 @@ public final class ForwardRenderer {
 
     /** Caster draws in the last shadow pass. */
     public int shadowDraws;
+    private int skyDraws;
+    private int waterDraws;
     /** Caster triangles in the last shadow pass. */
     public int shadowTris;
     private boolean frameShadows;
@@ -334,7 +337,7 @@ public final class ForwardRenderer {
     /** Last texture bound per unit (0–15; units 5–13 carry merged land layers). −1 means unknown. */
     private final int[] unitTex = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     /** Wrap already set per texture id. Unit bindings stay in {@link #unitTex} above. */
-    private final GlStateCache glCache = new GlStateCache(5);
+    private final GlStateCache glCache = GpuCache.TEXTURE_CACHE;
     private boolean meshUniformValid;
     private final int[] iCache = new int[9];
     private final float[] fCache = new float[13];
@@ -872,6 +875,7 @@ public final class ForwardRenderer {
         Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
         clipTo(GL_ZERO_TO_ONE);
         dirtyTextureUnits();
+        pipeline.recordDraws(FramePasses.SHADOW, shadowDraws);
     }
 
     /**
@@ -1858,6 +1862,7 @@ public final class ForwardRenderer {
      * maps; the normal map wobbles the UVs so the reflection looks wavy.
      */
     private void drawWater(PerspectiveCamera cam, SceneNode root, CellLighting lighting, boolean underwater) {
+        waterDraws = 0;
         if (glCache.bindProgram(waterProgram)) {
             Gdx.gl.glUseProgram(waterProgram);
         }
@@ -1922,6 +1927,7 @@ public final class ForwardRenderer {
         Gdx.gl.glFrontFace(GL20.GL_CCW);
         drawWaterNode(cam, root);
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+        pipeline.recordDraws(FramePasses.WATER, waterDraws);
     }
 
     private void drawWaterNode(PerspectiveCamera cam, SceneNode node) {
@@ -1936,6 +1942,7 @@ public final class ForwardRenderer {
                 upload(uWaterModel, node.world);
                 Gdx.gl30.glBindVertexArray(mesh.vao);
                 Gdx.gl.glDrawElements(GL20.GL_TRIANGLES, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+                waterDraws++;
                 if (profiler != null) {
                     profiler.addDraw(-1, mesh.indexCount, mesh.farChunk);
                 }
@@ -2092,7 +2099,9 @@ public final class ForwardRenderer {
             && cycle.sunAlpha > 0.01f;
         boolean haveStars = underwater == null && stars != null && stars.root != null
             && cycle.night && cycle.nightFade > 0.01f;
+        skyDraws = 0;
         if (!haveSky && !haveClouds && !haveSun && !haveStars) {
+            pipeline.recordDraws(reflection ? FramePasses.REFLECTION_SKY : FramePasses.SKY, 0);
             return;
         }
         skyView.set(cam.view);
@@ -2144,6 +2153,7 @@ public final class ForwardRenderer {
         Gdx.gl.glDepthMask(true);
         Gdx.gl.glEnable(GL20.GL_CULL_FACE);
         Gdx.gl.glFrontFace(GL20.GL_CCW);
+        pipeline.recordDraws(reflection ? FramePasses.REFLECTION_SKY : FramePasses.SKY, skyDraws);
     }
 
     private void drawSkyNode(SceneNode node, boolean reflection) {
@@ -2167,6 +2177,7 @@ public final class ForwardRenderer {
                 Gdx.gl.glFrontFace(cw ? GL20.GL_CW : GL20.GL_CCW);
                 Gdx.gl30.glBindVertexArray(mesh.vao);
                 Gdx.gl.glDrawElements(GL20.GL_TRIANGLES, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+                skyDraws++;
             }
         }
         for (SceneNode child : node.children) {
@@ -2607,6 +2618,7 @@ public final class ForwardRenderer {
      */
     private final class FboBackend implements RenderTargetBackend {
         private final ArrayList<int[]> slots = new ArrayList<>();
+        private final ArrayDeque<Integer> freeSlots = new ArrayDeque<>();
 
         @Override
         public int create(RenderTargetDesc desc, int w, int h) {
@@ -2624,8 +2636,16 @@ public final class ForwardRenderer {
                 }
                 throw e;
             }
-            slots.add(new int[] {fbo, color, depth, desc.depthTexture() ? 1 : 0});
-            return slots.size();
+            int[] slot = new int[] {fbo, color, depth, desc.depthTexture() ? 1 : 0};
+            int index;
+            if (!freeSlots.isEmpty()) {
+                index = freeSlots.removeFirst();
+                slots.set(index, slot);
+            } else {
+                slots.add(slot);
+                index = slots.size() - 1;
+            }
+            return index + 1;
         }
 
         @Override
@@ -2635,6 +2655,7 @@ public final class ForwardRenderer {
                 return;
             }
             slots.set(handle - 1, null);
+            freeSlots.addLast(handle - 1);
             IntBuffer ids = BufferUtils.newIntBuffer(1);
             ids.put(0, slot[0]);
             Gdx.gl30.glDeleteFramebuffers(1, ids);
@@ -2691,6 +2712,8 @@ public final class ForwardRenderer {
         int status = Gdx.gl30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
         if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            ids.put(0, fbo);
+            Gdx.gl30.glDeleteFramebuffers(1, ids);
             throw new IllegalStateException("water RTT FBO: " + status);
         }
         return fbo;
@@ -2796,7 +2819,8 @@ public final class ForwardRenderer {
         }
         """;
 
-    private static final String FRAG = """
+    // Package-private so WorldFragTest can pin the shadows-off text.
+    static final String FRAG = """
         // Land, statics, actors. NiTexture slots: base, dark, detail, glow.
         // ALPHA_TEST is set only on the cutout program. Solid meshes have no discard,
         // so the GPU can run the early depth test.

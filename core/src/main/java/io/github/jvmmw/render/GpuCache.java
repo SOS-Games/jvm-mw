@@ -42,6 +42,13 @@ public final class GpuCache {
     /** Upload-time filter/wrap memory for the white texture. Invalidated when it is deleted. */
     private static final GlStateCache UPLOAD_CACHE = new GlStateCache(1);
 
+    /**
+     * Shared bind-time state cache. The renderer binds through this one cache,
+     * so every texture deletion must forget its id here first (see
+     * {@link GlStateCache#forgetTexture}) or a recycled id can skip setup.
+     */
+    public static final GlStateCache TEXTURE_CACHE = new GlStateCache(5);
+
     public static int texGpu() {
         return textures.size();
     }
@@ -197,14 +204,17 @@ public final class GpuCache {
         meshTemplates.clear();
         boneTemplates.clear();
         for (DdsTexture dds : textures.values()) {
+            TEXTURE_CACHE.forgetTexture(dds.textureId);
             dds.dispose();
         }
         textures.clear();
         decoded.clear();
         if (whiteTex != 0) {
+            TEXTURE_CACHE.forgetTexture(whiteTex);
             Gdx.gl.glDeleteTexture(whiteTex);
             whiteTex = 0;
             UPLOAD_CACHE.invalidate();
         }
+        TEXTURE_CACHE.invalidate();
     }
 }

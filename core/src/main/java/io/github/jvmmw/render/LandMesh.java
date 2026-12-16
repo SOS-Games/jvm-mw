@@ -230,6 +230,9 @@ public final class LandMesh {
         gpus.clear();
         gpuTiles.clear();
         for (int id : blendIds) {
+            // Deleting a texture means forgetting it in the shared cache
+            // first, or a recycled id can skip its clamp wrap setup.
+            GpuCache.TEXTURE_CACHE.forgetTexture(id);
             Gdx.gl.glDeleteTexture(id);
         }
         blendIds.clear();
