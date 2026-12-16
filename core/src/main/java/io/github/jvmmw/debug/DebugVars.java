@@ -91,6 +91,14 @@ public final class DebugVars {
     /** E on a person opens dialogue. Off logs AI packages again (old behavior). */
     public static boolean dialogue = b("dialogue", true);
 
+    /**
+     * Better Balanced Combat mode (Nexus 46596): every swing connects
+     * unless blocked, +20 Speed for everyone, player Strength rises
+     * 1 per 5 weapon skill (cap 20), actors gain 10 Strength, and
+     * fatigue and magicka regen 1 point per second.
+     */
+    public static boolean balancedCombat = b("balancedCombat", true);
+
     /** Ambient loop gain, 0 to 1. Default is 30% of the old 0.4. */
     public static float ambientVolume = f("ambientVolume", 0.12f);
 
@@ -128,6 +136,7 @@ public final class DebugVars {
         shared.register("ambientVolume", () -> Float.toString(ambientVolume), DebugVars::writeAmbientVolume);
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
+        shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
         engineRegistered = true;
     }
 
@@ -166,6 +175,11 @@ public final class DebugVars {
 
     private static void writeShadows(String raw) {
         shadows = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeBalancedCombat(String raw) {
+        balancedCombat = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
@@ -235,6 +249,7 @@ public final class DebugVars {
             .append(" ambientVolume=").append(ambientVolume)
             .append(" hud=").append(hud ? 1 : 0)
             .append(" dialogue=").append(dialogue ? 1 : 0)
+            .append(" balancedCombat=").append(balancedCombat ? 1 : 0)
             .append('\n');
     }
 

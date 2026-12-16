@@ -6,18 +6,35 @@ Depends on [combat core](combat-core.md) for damage and death.
 
 ## Where things stand
 
-- Weapons exist as meshes only. `WEAP` records are placeable and
-  takeable, and NPC inventory auto-equips through `autoEquip`, with a
-  weapon body part (`PRT_WEAPON`) and a Weapon Bone in the skeleton.
-  No weapon stats (damage, reach, speed) are parsed.
-- `playGroup` can play any named group already. Only idle and walk
-  groups are used; the attack, swing, and hit groups in the `.kf`
-  files are never requested.
+- Weapons exist as meshes with stats now. Phase 79 parses the
+  full `WPDT` (chop/slash/thrust damage, speed, reach, health,
+  flags); phase 80 swings the player's worn melee weapon
+  (types 0..8) or fists, and reads an NPC's first melee weapon
+  and shield from its inventory via `EquipRules.slotFor`.
+  Ranged, thrown, and ammo types fall back to fists.
+- Holding left click or **F** keeps swinging as each cooldown
+  runs out; a single press swings once, immediately.
+- Actor swings now animate: creatures play `attack1`–`attack3`
+  by attack type, people play their weapon group's segment for
+  the rolled attack type (`<type> start` to
+  `<type> small follow stop` via `KfFile.playSegment`),
+  falling back to fists. Landed hits
+  flinch (`hit1`–`hit5`), and a killed person plays a death
+  clip and stays down; killed creatures are still removed at
+  once. The swing itself is still a cooldown, a reach and
+  front-arc test, one log line, and a fatigue charge — the
+  clip plays alongside the instant hit test, with no wind-up
+  charge or hit window yet.
 - Actors walk through walls and each other still; actor capsules are
-  leftover physics work (see [physics.md](physics.md)).
-- The player has no visible body or arms, so a player swing has no
-  mesh to animate in v1. The [1st person / 3rd person body](big-topics.md)
-  row owns that look; melee hit checks do not need it.
+  leftover physics work (see [physics.md](physics.md)). Actor
+  strikes use the chase step and reach test, not a swing sweep.
+- A damaging player hit shows that actor's health bar at the
+  bottom center for three seconds (fading over the last half
+  second), OpenMW-style; each new hit refreshes it.
+- In third person (**V**), the player body plays the same swing
+  clips on your swings. In first person there is still no visible
+  body, arms, or viewmodel weapon; the
+  [1st person / 3rd person body](big-topics.md) row owns that look.
 
 ## Design
 

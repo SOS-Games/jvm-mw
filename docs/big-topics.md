@@ -18,20 +18,20 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **Particles and effect visuals** | No particle system for spell hits, rain, or dust. Spec: [particles-effects-visuals.md](particles-effects-visuals.md). |
 | **Full weather** | Clear hour slider only. Climate, rain meshes, thunder, and weather *types* as a set. |
 | **Water extras** | No rain ripples, raindrop particles, or shader-off simple water fallback as a mode. |
-| **1st person / 3rd person body** | Fly-cam only. No player mesh or arms. |
+| **1st person / 3rd person body** | Third-person body shipped: **V** toggles a camera behind a bare racial body (cloned from a real NPC record's race, head, and hair) that walks, idles, and plays your swing animations; the wheel zooms and walls pull the camera in. Still missing: worn clothing and armor visuals on the body, race/sex choice, and a first-person viewmodel. |
 
 ## World
 
 | Topic | Why |
 | --- | --- |
-| **Combat core** | Vitals bars exist; no damage or death rules. Spec: [combat-core.md](combat-core.md). |
-| **Combat melee** | Weapons are meshes only; no swings or hit tests. Spec: [combat-melee.md](combat-melee.md). |
+| **Combat core** | Damage and death rules shipped (phases 79-80): melee hit, block, and armor formulas in `CombatRules`, health loss through `ActorVitals.damage`, dead NPCs lootable as corpses, creatures removed, player death respawns at the cell spawn. Optional Better Balanced Combat mode (`jvmmw.debug.balancedCombat`): no hit rolls, BBC strength/speed boosts and 1pt/s regen. Still missing: ranged and magic damage channels, condition damage, and knockdown. Spec: [combat-core.md](combat-core.md). |
+| **Combat melee** | Swings shipped (phases 79-80): weapon, armor, and creature attack numbers parsed; left-click or **F** swings the worn melee weapon or fists at the nearest living actor in reach and the front arc, shields block inside their arc, strikes log hit, blocked, or miss, actors visibly swing, flinch, and (people) fall when killed, and a damaging hit shows the target's health bar briefly, OpenMW-style. Still missing: sounds, hold-and-release swing timing, ranged and thrown weapons, and any visible player swing (no first-person viewmodel yet). Spec: [combat-melee.md](combat-melee.md). |
 | **Combat ranged** | No ammunition or projectiles in flight. Spec: [combat-ranged.md](combat-ranged.md). |
 | **Combat magic** | No spells, enchants, or effect instances. Spec: [combat-magic.md](combat-magic.md). |
-| **Combat AI** | No detection, fight, or flee behavior. Spec: [combat-ai.md](combat-ai.md). |
+| **Combat AI** | Basic fighting shipped (phase 80): creatures turn hostile within 1024 and chase, NPCs retaliate after a landed player hit, both strike in reach and go passive past 4096. Still missing: `AIDT`-driven detection, fleeing, and hostile-versus-hostile fights. Spec: [combat-ai.md](combat-ai.md). |
 | **Dialogue / journal** | Talk, topics, conditions, result-script subset, and journal shipped (phases 70–73). Remaining: persuasion, known-topic gating, general script flow, services entry points, book-format journal (queued in [next-topics.md](next-topics.md)). Spec: [dialogue.md](dialogue.md). |
 | **Trading and services** | Barter works (phases 74-75): merchant gold, stock, and services parsed; prices use the usual formula; buy and sell move items and gold. No training, repair, haggling, or restocking yet. Spec: [trading-services.md](trading-services.md). |
-| **Inventory and equipment** | Equip, unequip, use, and read rules shipped (phases 77-78). Still missing condition, enchantment effects, armor ratings, and weight limits. Spec: [inventory-equipment.md](inventory-equipment.md). |
+| **Inventory and equipment** | Equip, unequip, use, and read rules shipped (phases 77-78); armor ratings parsed and summed for combat damage reduction (phase 79). Still missing condition, enchantment effects, and weight limits. Spec: [inventory-equipment.md](inventory-equipment.md). |
 | **AI packages** | A front wander ends after its duration and can play idle2–idle9 while standing ([phase 54](phases/phase54-wander-duration.md)). A front travel walks to its point when it is within 7168 ([phase 55](phases/phase55-travel.md)). A front follow walks toward the named actor and stands when close ([phase 56](phases/phase56-follow.md)). A front escort leads the follower and waits when they lag ([phase 57](phases/phase57-escort.md)). Activate is not run. Work order: [ai-packages.md](ai-packages.md). |
 | **Navmesh** | Overlay is [phase 42](phases/phase42-navmesh-bake.md). Straight wander dests use Detour ([phase 43](phases/phase43-navmesh-path.md)). Leftover of [nav-paths.md](nav-paths.md) **6**. |
 | **Saves** | No `.ess` / OpenMW save. |

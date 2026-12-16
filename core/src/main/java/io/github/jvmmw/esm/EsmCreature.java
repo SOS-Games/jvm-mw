@@ -30,6 +30,13 @@ public final class EsmCreature {
     public int magicka;
     public int fatigue;
     public boolean hasStats;
+    /** NPDT level and attributes. Zero-filled on records under 96 bytes (pools only). */
+    public int level;
+    public final int[] attributes = new int[8];
+    /** Generalized combat stat standing in for weapon skills on creatures. */
+    public int combat;
+    /** NPDT attack damage: min and max pairs for attack types 0, 1, 2. */
+    public final int[] attacks = new int[6];
     /** First AI_W distance, printed as wander=. The placed actor walks the front row instead. */
     public int wanderDistance;
     /** Every AI package in file order. Each placement copies this. */

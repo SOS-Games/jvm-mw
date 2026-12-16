@@ -18,9 +18,15 @@ trading all build on this spec.
   and two-handed refusal. Worn marks prune whenever counts
   drop (barter, script removals, use). NPC visuals keep their
   separate `PRT`-based auto-equip for mannequins.
-- Still missing: item condition, enchantment effects, armor
-  rating numbers, and weight limits. Scroll casting and
-  spell learning need the magic rules.
+- Armor rating numbers parse with the rest of `AODT` (phase 79),
+  and `CombatRules.armorRating` sums the worn set per slot
+  (cuirass x0.3; shield, helmet, greaves, boots, and each
+  pauldron x0.1; each gauntlet x0.05) to reduce melee damage.
+  Item condition is parsed on weapons and armor but never
+  scales damage or rating yet.
+- Still missing: item condition effects, enchantment effects,
+  and weight limits. Scroll casting and spell learning need
+  the magic rules.
 
 ## Design
 

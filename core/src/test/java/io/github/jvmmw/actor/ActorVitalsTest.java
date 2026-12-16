@@ -62,6 +62,22 @@ class ActorVitalsTest {
     }
 
     @Test
+    void damageReducesClampsAndIgnoresNonPositive() {
+        ActorVitals vitals = ActorVitals.person();
+        float start = vitals.health;
+        vitals.damage(30f);
+        assertEquals(start - 30f, vitals.health);
+        vitals.damage(0f);
+        assertEquals(start - 30f, vitals.health);
+        vitals.damage(-5f);
+        assertEquals(start - 30f, vitals.health);
+        assertFalse(vitals.dead());
+        vitals.damage(1_000_000f);
+        assertEquals(0f, vitals.health);
+        assertTrue(vitals.dead());
+    }
+
+    @Test
     void restoreRefillsPools() {
         ActorVitals vitals = ActorVitals.person();
         vitals.health = 0f;

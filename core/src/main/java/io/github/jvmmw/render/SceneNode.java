@@ -31,6 +31,8 @@ public final class SceneNode {
     public final List<MeshInstance> meshes = new ArrayList<>();
     public boolean skipMeshes;
     public boolean actor;
+    /** False hides this subtree from every draw walk (the first-person player body). */
+    public boolean visible = true;
     /** Pathgrid / navmesh overlays. Water cameras skip these. */
     public boolean debugDraw;
     /** Direct child of the cell root. The cull walk can reject this whole subtree. */

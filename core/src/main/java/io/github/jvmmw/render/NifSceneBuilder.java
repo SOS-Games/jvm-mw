@@ -110,21 +110,40 @@ public final class NifSceneBuilder {
         instanceGpus = owned;
         ensureWhite();
         try {
+        List<NiTriBasedGeom> candidates = new ArrayList<>();
+        List<NiTriShapeData> datas = new ArrayList<>();
+        List<List<NiAvObject>> paths = new ArrayList<>();
         for (NifRecord rec : nif.records) {
             if (!(rec instanceof NiTriBasedGeom geom) || geom.skin < 0 || geom.skipMeshes || skipMwDrawable(geom.name)) {
-                continue;
-            }
-            if (!filterMatches(geom.name, filter)) {
                 continue;
             }
             NifRecord dataRec = nif.get(geom.data);
             if (!(dataRec instanceof NiTriShapeData data) || data.vertices.length == 0 || data.triangles.length < 3) {
                 continue;
             }
-            List<NiAvObject> path = pathTo(geom);
-            MeshInstance inst = uploadSkinned(geom, data, path, boneWorld);
+            candidates.add(geom);
+            datas.add(data);
+            paths.add(pathTo(geom));
+        }
+        boolean anyMatch = false;
+        for (NiTriBasedGeom geom : candidates) {
+            if (filterMatches(geom.name, filter)) {
+                anyMatch = true;
+                break;
+            }
+        }
+        // Single-purpose part meshes (racial skin pieces) name their one or
+        // two geometries after the file, not the bone, so no filter matches.
+        // The file is that part, so copy what it has. Many-geometry meshes
+        // (robes spanning several part types) keep the filter rule.
+        boolean copyAll = !anyMatch && candidates.size() <= 2;
+        for (int i = 0; i < candidates.size(); i++) {
+            if (!copyAll && !filterMatches(candidates.get(i).name, filter)) {
+                continue;
+            }
+            MeshInstance inst = uploadSkinned(candidates.get(i), datas.get(i), paths.get(i), boneWorld);
             SceneNode node = new SceneNode();
-            node.name = geom.name;
+            node.name = candidates.get(i).name;
             node.meshes.add(inst);
             dest.addChild(node);
         }

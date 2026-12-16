@@ -2,6 +2,7 @@ package io.github.jvmmw.render;
 
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
+import io.github.jvmmw.esm.CombatRules;
 import io.github.jvmmw.esm.EsmCreature;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmLevc;
@@ -1043,6 +1044,96 @@ public final class CellSceneBuilder {
         float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
         return actor.dist < doorDist && actor.dist < contDist && actor.dist < itemDist
             ? actor.npc : null;
+    }
+
+    /**
+     * Dead NPC corpse under the crosshair when it wins the usual E arbitration
+     * (a nearer door, container, or item still beats it), else null. Checked
+     * before dialogue so the dead do not talk.
+     */
+    public ContainerOpen.Placed corpseLootLooking(Vector3 origin, Vector3 direction) {
+        NpcMannequin.CorpsePick corpse = mannequin.nearestCorpse(origin, direction, cell);
+        if (corpse == null) {
+            return null;
+        }
+        DoorSwing.Hit door = doors.nearest(origin, direction);
+        if (door != null && door.dist <= corpse.dist) {
+            return null;
+        }
+        ContainerOpen.Hit cont = containers.nearest(origin, direction);
+        if (cont != null && cont.dist <= corpse.dist) {
+            return null;
+        }
+        ItemTake.Hit item = items.nearest(origin, direction);
+        if (item != null && item.dist <= corpse.dist) {
+            return null;
+        }
+        return corpse.placed;
+    }
+
+    /** Nearest living actor inside the swing's reach and front arc, or null for an air swing. */
+    public SceneNode meleeTarget(float reach, Vector3 eyeGl, float fwdX, float fwdY) {
+        return mannequin.meleeTarget(reach, eyeGl, fwdX, fwdY);
+    }
+
+    /** Resolve the player's swing on one actor. Null when the target is gone or dead. */
+    public CombatRules.Strike playerStrike(SceneNode target, CombatRules.Fighter fighter,
+                                           double raw, Random rng) {
+        return mannequin.playerStrike(target, fighter, raw, rng);
+    }
+
+    /** Hand this frame's player snapshot and horizontal facing to the actors. */
+    public void setPlayerFighter(CombatRules.Fighter fighter, float fwdX, float fwdY) {
+        mannequin.setPlayerFighter(fighter, fwdX, fwdY);
+    }
+
+    /** Vitals of the actor built on this placed node, or null when not tracked here. */
+    public io.github.jvmmw.actor.ActorVitals vitalsOf(SceneNode placed) {
+        return mannequin.vitalsOf(placed);
+    }
+
+    private boolean avatarTried;
+
+    /** Player body at the feet (TES), facing yaw. Built once per cell on first call. */
+    public void updatePlayerAvatar(float dt, float feetX, float feetY, float feetZ,
+                                   float yaw, float speed, boolean visible) {
+        if (mannequin == null) {
+            return;
+        }
+        if (!avatarTried) {
+            avatarTried = true;
+            try {
+                SceneNode node = mannequin.buildPlayerAvatar(cell);
+                if (node != null) {
+                    buildingRoot.addChild(node);
+                }
+            } catch (Exception e) {
+                log.append("player avatar fail ").append(e.getMessage()).append('\n');
+            }
+        }
+        mannequin.updatePlayerAvatar(dt, feetX, feetY, feetZ, yaw, speed, visible);
+    }
+
+    /** Player swing clip on the avatar body. A null weapon means fists. */
+    public void playerSwingAnim(EsmObject weapon, int attackType) {
+        if (mannequin != null) {
+            mannequin.playerSwingAnim(weapon, attackType);
+        }
+    }
+
+    /** Player health damage from actor strikes since the last drain. Clears on read. */
+    public float drainPlayerDamage() {
+        return mannequin.drainPlayerDamage();
+    }
+
+    /** Player block fatigue from actor strikes since the last drain. Clears on read. */
+    public float drainBlockFatigue() {
+        return mannequin.drainBlockFatigue();
+    }
+
+    /** Every actor goes passive and cooldowns clear (player death respawn). */
+    public void clearHostiles() {
+        mannequin.clearHostiles();
     }
 
     /** The loaded cell record (dialogue data, spawn names), or null. */

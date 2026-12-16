@@ -65,6 +65,7 @@ import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
+import io.github.jvmmw.esm.CombatRules;
 import io.github.jvmmw.esm.BarterRules;
 import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.UseRules;
@@ -104,6 +105,8 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
+import java.util.Locale;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -183,6 +186,29 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final PlayerStats playerStats = PlayerStats.person();
     /** Worn equipment by slot, one owned unit per slot. */
     private final Map<Integer, String> wornBySlot = new HashMap<>();
+    /** Enemy bar: seconds shown after a damaging hit, and the fade at the end (vanilla GMST defaults). */
+    private static final float ENEMY_BAR_TIME = 3f;
+    private static final float ENEMY_BAR_FADE = 0.5f;
+
+    /** Last actor the player damaged; its health bar shows while the timer runs. */
+    private SceneNode enemyTarget;
+    private float enemyBarLeft;
+
+    /** Held attack inputs: holding the mouse button or F keeps swinging. */
+    private boolean attackHeldKey;
+    private boolean attackHeldMouse;
+
+    /** Third-person view (V): camera behind the player body. Wheel zooms. Starts on. */
+    private boolean thirdPerson = true;
+    private float camDist = 256f;
+    private final Vector3 tmpCamPos = new Vector3();
+    private final Vector3 tmpHead = new Vector3();
+
+    /** Combat rolls for the player's swings. Actor strikes roll inside the mannequin. */
+    private final Random combatRng = new Random();
+    private float playerAttackCooldownLeft;
+    /** Seconds the "You died" line stays on the status label after a respawn. */
+    private float playerDeathLeft;
     private Skin skin;
     private Window hudWin;
     private ScrollPane hudScroll;
@@ -297,6 +323,15 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreviewInventory;
     private boolean uiPreviewCharacter;
     private boolean uiPreviewAll;
+    /** Avatar-only preview (launcher arg "avatar"): render just the player body on black, capture, exit. No world, sound, or UI. */
+    private boolean avatarPreview;
+    private float avatarPreviewYawDeg = 180f;
+    private long avatarPreviewDeadlineNanos;
+    private boolean avatarPreviewDone;
+    private NpcMannequin avatarMannequin;
+    private SceneNode avatarRoot;
+    private PerspectiveCamera avatarCam;
+    private static final com.badlogic.gdx.math.Matrix4 AVATAR_IDENTITY = new com.badlogic.gdx.math.Matrix4();
     private int uiPreviewAllStep;
     private int uiPreviewAllFrames;
     private int uiPreviewAllFramesPerScreen = 45;
@@ -320,6 +355,29 @@ public final class JvmMwApp extends ApplicationAdapter {
         startupArgs = args == null ? new String[0] : args;
         parseShotArgs();
         parseUiPreviewArgs();
+        parseAvatarPreviewArgs();
+    }
+
+    /** Avatar preview args: {@code avatar [yawDeg] [waitSeconds]}. Defaults: front view after 1s of idle. */
+    private void parseAvatarPreviewArgs() {
+        avatarPreview = startupArgs.length >= 1 && "avatar".equalsIgnoreCase(startupArgs[0]);
+        if (!avatarPreview) {
+            return;
+        }
+        long waitNanos = 1_000_000_000L;
+        try {
+            if (startupArgs.length >= 2) {
+                avatarPreviewYawDeg = Float.parseFloat(startupArgs[1]);
+            }
+            if (startupArgs.length >= 3) {
+                waitNanos = (long) (Double.parseDouble(startupArgs[2]) * 1_000_000_000d);
+            }
+        } catch (NumberFormatException e) {
+            Gdx.app.log("JVM-MW", "bad avatar args, ignoring avatar preview");
+            avatarPreview = false;
+            return;
+        }
+        avatarPreviewDeadlineNanos = System.nanoTime() + waitNanos;
     }
 
     private void parseUiPreviewArgs() {
@@ -406,22 +464,28 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void create() {
-        BulletWorld.initNatives();
+        if (!avatarPreview) {
+            BulletWorld.initNatives();
+        }
         camera = new PerspectiveCamera(50f, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         camera.near = 1f;
         camera.far = 8000f;
         renderer = new ForwardRenderer();
         renderer.profiler = profiler;
-        if (!uiPreview) {
+        if (!uiPreview && !avatarPreview) {
             try {
                 audio = AudioBox.createDefault();
             } catch (RuntimeException e) {
                 audio = null;
             }
         }
-        buildUi();
+        if (!avatarPreview) {
+            buildUi();
+        }
         if (uiPreview) {
             setupUiPreview();
+        } else if (avatarPreview) {
+            setupAvatarPreview();
         } else {
             requestLoad(startupLoadKey(), false);
         }
@@ -472,6 +536,19 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                     return true;
                 }
+                if (keycode == Input.Keys.F) {
+                    attackHeldKey = true;
+                    if (cellBuilder != null && !isLoading() && uiStack != null
+                        && "-".equals(uiStack.currentName())) {
+                        playerAttack();
+                    }
+                    return true;
+                }
+                if (keycode == Input.Keys.V) {
+                    thirdPerson = !thirdPerson;
+                    Gdx.app.log("JVM-MW", thirdPerson ? "third person on" : "third person off");
+                    return true;
+                }
                 if (keycode == Input.Keys.E) {
                     if (!isLoading() && uiStack != null
                         && ("loot".equals(uiStack.currentName())
@@ -483,6 +560,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                             || "character".equals(uiStack.currentName()))) {
                         uiStack.pop();
                         return true;
+                    }
+                    if (cellBuilder != null && !isLoading()) {
+                        ContainerOpen.Placed corpse = cellBuilder.corpseLootLooking(eye, lookDir);
+                        if (corpse != null) {
+                            openLootPane(corpse);
+                            return true;
+                        }
                     }
                     if (cellBuilder != null && !isLoading() && DebugVars.dialogue) {
                         EsmNpc npc = cellBuilder.lookedNpc(eye, lookDir);
@@ -557,12 +641,24 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
 
             @Override
+            public boolean keyUp(int keycode) {
+                if (keycode == Input.Keys.F) {
+                    attackHeldKey = false;
+                }
+                return false;
+            }
+
+            @Override
             public boolean scrolled(float amountX, float amountY) {
                 // Wheel dollies only in mouse-look. With a pane open or
                 // the cursor free, the wheel belongs to the stage (the
                 // debug window and every pane scroll from it).
                 if ((uiStack != null && uiStack.modalOpen()) || !Gdx.input.isCursorCatched()) {
                     return false;
+                }
+                if (thirdPerson) {
+                    camDist = Math.max(96f, Math.min(640f, camDist + amountY * 64f));
+                    return true;
                 }
                 boolean shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
                     || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
@@ -573,8 +669,20 @@ public final class JvmMwApp extends ApplicationAdapter {
         InputAdapter lockOnClick = new InputAdapter() {
             @Override
             public boolean touchDown(int screenX, int screenY, int pointer, int button) {
-                if (isLoading() || (uiStack != null && uiStack.modalOpen())
-                    || Gdx.input.isCursorCatched() || button != Input.Buttons.LEFT) {
+                if (isLoading() || (uiStack != null && uiStack.modalOpen())) {
+                    return false;
+                }
+                if (Gdx.input.isCursorCatched()) {
+                    if (button == Input.Buttons.LEFT) {
+                        attackHeldMouse = true;
+                        if (cellBuilder != null && uiStack != null
+                            && "-".equals(uiStack.currentName())) {
+                            playerAttack();
+                        }
+                    }
+                    return button == Input.Buttons.LEFT;
+                }
+                if (button != Input.Buttons.LEFT) {
                     return false;
                 }
                 Vector2 at = stage.screenToStageCoordinates(tmpScreen.set(screenX, screenY));
@@ -584,8 +692,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                 Gdx.input.setCursorCatched(true);
                 return true;
             }
+
+            @Override
+            public boolean touchUp(int screenX, int screenY, int pointer, int button) {
+                if (button == Input.Buttons.LEFT) {
+                    attackHeldMouse = false;
+                }
+                return false;
+            }
         };
-        Gdx.input.setInputProcessor(new InputMultiplexer(look, lockOnClick, stage));
+        if (!avatarPreview) {
+            Gdx.input.setInputProcessor(new InputMultiplexer(look, lockOnClick, stage));
+        }
         Gdx.input.setCursorCatched(false);
     }
 
@@ -1351,6 +1469,160 @@ public final class JvmMwApp extends ApplicationAdapter {
         return fallback;
     }
 
+    /**
+     * One melee swing: the cooldown is spent first (air swings included), the
+     * nearest actor in reach and arc takes the strike, and fatigue is charged
+     * hit or miss. Full swing strength stands in for the missing attack
+     * animations; fist damage goes to health until knockdown exists.
+     */
+    private void playerAttack() {
+        if (cellBuilder == null || loadedCell == null || isLoading()) {
+            return;
+        }
+        if (uiStack == null || !"-".equals(uiStack.currentName())) {
+            return;
+        }
+        if (playerAttackCooldownLeft > 0f) {
+            return;
+        }
+        pruneWorn();
+        EsmObject weapon = meleeWeapon();
+        boolean hasWeapon = weapon != null;
+        double speed = hasWeapon ? weapon.weaponSpeed : 1.0;
+        playerAttackCooldownLeft = (float) CombatRules.attackCooldownSeconds(speed);
+        CombatRules.Fighter fighter = buildPlayerFighter();
+        fighter.attackStrength = 1.0;
+        int skillIdx = CombatRules.SKILL_HAND_TO_HAND;
+        if (hasWeapon) {
+            int weaponSkill = CombatRules.weaponSkillFor(weapon.weaponType);
+            if (weaponSkill >= 0) {
+                skillIdx = weaponSkill;
+            }
+            fighter.weaponWeight = weapon.weight;
+        }
+        fighter.skill = playerStats.skill(skillIdx);
+        if (DebugVars.balancedCombat) {
+            fighter.strength += Math.min(20, fighter.skill / 5);
+        }
+        int attackType = combatRng.nextInt(3);
+        cellBuilder.playerSwingAnim(weapon, attackType);
+        double raw = hasWeapon
+            ? CombatRules.weaponDamage(weapon, attackType, 1.0, fighter.strength)
+            : CombatRules.handToHandDamage(fighter.skill, 1.0);
+        double reach = hasWeapon
+            ? CombatRules.meleeReach(true, weapon.weaponReach > 0f ? weapon.weaponReach : 1.0)
+            : CombatRules.meleeReach(false, 0.0);
+        float fwdX = lookDir.x;
+        float fwdY = -lookDir.z;
+        SceneNode target = cellBuilder.meleeTarget((float) reach, eye, fwdX, fwdY);
+        CombatRules.Strike strike = null;
+        if (target != null) {
+            strike = cellBuilder.playerStrike(target, fighter, raw, combatRng);
+        }
+        if (strike == null) {
+            strike = new CombatRules.Strike(false, false, 0.0,
+                CombatRules.attackFatigueCost(fighter), 0.0);
+        }
+        playerVitals.fatigue = Math.max(0f, playerVitals.fatigue - (float) strike.fatigueCost);
+        String who = target != null && target.name != null ? target.name : "?";
+        if (!strike.hit) {
+            Gdx.app.log("JVM-MW", "combat miss target=" + who);
+        } else if (strike.blocked) {
+            Gdx.app.log("JVM-MW", "combat blocked target=" + who);
+        } else {
+            Gdx.app.log("JVM-MW", "combat hit target=" + who + " dmg=" + Math.round(strike.damage));
+            if (target != null && strike.damage > 0) {
+                enemyTarget = target;
+                enemyBarLeft = ENEMY_BAR_TIME;
+            }
+        }
+    }
+
+    /** Melee weapon in CarriedRight (types 0..8), or null for fists. */
+    private EsmObject meleeWeapon() {
+        EsmObject obj = wornObject(EquipRules.SLOT_CARRIED_RIGHT);
+        if (obj == null || !"WEAP".equals(obj.rec)) {
+            return null;
+        }
+        return obj.weaponType >= 0 && obj.weaponType <= 8 ? obj : null;
+    }
+
+    /** Player snapshot shared by the swing and the per-frame defender hand-in. */
+    private CombatRules.Fighter buildPlayerFighter() {
+        CombatRules.Fighter fighter = new CombatRules.Fighter();
+        fighter.strength = playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH);
+        fighter.agility = playerStats.attribute(CombatRules.ATTRIBUTE_AGILITY);
+        fighter.luck = playerStats.attribute(CombatRules.ATTRIBUTE_LUCK);
+        fighter.blockSkill = playerStats.skill(CombatRules.SKILL_BLOCK);
+        fighter.fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
+        fighter.armorRating = CombatRules.armorRating(wornObjects());
+        EsmObject shield = wornObject(EquipRules.SLOT_CARRIED_LEFT);
+        fighter.hasShield = shield != null && "ARMO".equals(shield.rec)
+            && shield.armorType == EsmObject.ARMO_SHIELD;
+        return fighter;
+    }
+
+    private EsmObject wornObject(int slot) {
+        if (loadedCell == null) {
+            return null;
+        }
+        String id = wornBySlot.get(slot);
+        return id == null ? null : loadedCell.objects.get(id.toLowerCase(Locale.ROOT));
+    }
+
+    /** Worn slot to record map for the armor rating. Unknown ids drop out. */
+    private Map<Integer, EsmObject> wornObjects() {
+        Map<Integer, EsmObject> worn = new HashMap<>();
+        if (loadedCell == null) {
+            return worn;
+        }
+        for (Map.Entry<Integer, String> entry : wornBySlot.entrySet()) {
+            EsmObject obj = loadedCell.objects.get(entry.getValue().toLowerCase(Locale.ROOT));
+            if (obj != null) {
+                worn.put(entry.getKey(), obj);
+            }
+        }
+        return worn;
+    }
+
+    /** Attack cooldown and the death line, ticked by frame delta beside the cell update. */
+    private void tickCombatTimers(float dt) {
+        if (DebugVars.balancedCombat && !playerVitals.dead()) {
+            playerVitals.fatigue = Math.min(playerVitals.baseFatigue, playerVitals.fatigue + dt);
+            playerVitals.magicka = Math.min(playerVitals.baseMagicka, playerVitals.magicka + dt);
+        }
+        if (playerAttackCooldownLeft > 0f) {
+            playerAttackCooldownLeft = Math.max(0f, playerAttackCooldownLeft - dt);
+        }
+        if ((attackHeldKey || attackHeldMouse) && playerAttackCooldownLeft <= 0f) {
+            playerAttack();
+        }
+        if (playerDeathLeft > 0f) {
+            playerDeathLeft = Math.max(0f, playerDeathLeft - dt);
+        }
+    }
+
+    /** Actor strike results after the cell update: damage, block fatigue, death respawn. */
+    private void drainCombatResults() {
+        float blockFatigue = cellBuilder.drainBlockFatigue();
+        if (blockFatigue > 0f) {
+            playerVitals.fatigue = Math.max(0f, playerVitals.fatigue - blockFatigue);
+        }
+        float damage = cellBuilder.drainPlayerDamage();
+        if (damage > 0f) {
+            playerVitals.damage(damage);
+        }
+        if (playerVitals.dead()) {
+            playerVitals.restore();
+            playerAttackCooldownLeft = 0f;
+            playerDeathLeft = 3f;
+            cellBuilder.clearHostiles();
+            doorArrival = false;
+            frameCellCamera();
+            Gdx.app.log("JVM-MW", "player died, respawned at spawn");
+        }
+    }
+
     /** Item ids (lowercase) the mannequin currently wears, from its equip picks. */
     private Set<String> wornIds(EsmNpc npc) {
         Set<String> worn = new HashSet<>();
@@ -1826,7 +2098,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             String label = cellBuilder == null ? item.item : cellBuilder.itemName(item.item);
             labels.add(item.count > 1 ? label + " x" + item.count : label);
         }
-        loot.show("Container", labels, skin);
+        String heading = lootPlaced.title != null && !lootPlaced.title.isEmpty()
+            ? lootPlaced.title : "Container";
+        loot.show(heading, labels, skin);
         loot.onResize(stage.getWidth(), stage.getHeight());
     }
 
@@ -2010,6 +2284,64 @@ public final class JvmMwApp extends ApplicationAdapter {
         Texture tex = new Texture(pm);
         pm.dispose();
         return new NinePatchDrawable(new NinePatch(tex, border + 1, border + 1, border + 1, border + 1));
+    }
+
+    /** Avatar preview setup: census records only, build the player body, frame it on black. No world, sound, or UI. */
+    private void setupAvatarPreview() {
+        try {
+            EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), TestData.CENSUS_CELL);
+            avatarMannequin = new NpcMannequin(TestData.testdataRoot());
+            SceneNode placed = avatarMannequin.buildPlayerAvatar(cell);
+            avatarRoot = new SceneNode();
+            // TES Z-up to GL Y-up, matching the cell root conversion.
+            avatarRoot.local.setToRotation(1, 0, 0, -90);
+            if (placed != null) {
+                avatarRoot.addChild(placed);
+            }
+            avatarCam = new PerspectiveCamera(50f, 800, 600);
+            avatarCam.near = 1f;
+            avatarCam.far = 4000f;
+            avatarCam.position.set(0f, 125f, 340f);
+            avatarCam.up.set(0, 1, 0);
+            avatarCam.lookAt(0f, 95f, 0f);
+            avatarCam.update();
+            Gdx.app.log("JVM-MW", "avatar preview ready");
+        } catch (Exception e) {
+            Gdx.app.log("JVM-MW", "avatar preview failed: " + e);
+            Gdx.app.exit();
+        }
+    }
+
+    /** Avatar preview frame: idle the body, render it alone, capture to uitest/avatar.png at the deadline. */
+    private void renderAvatarPreview() {
+        float dt = Gdx.graphics.getDeltaTime();
+        if (avatarMannequin != null) {
+            float yawRad = (float) Math.toRadians(avatarPreviewYawDeg);
+            avatarMannequin.updatePlayerAvatar(dt, 0f, 0f, 0f, yawRad, 0f, true);
+        }
+        Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
+        if (avatarRoot != null && avatarCam != null) {
+            avatarCam.up.set(0, 1, 0);
+            avatarCam.lookAt(0f, 95f, 0f);
+            avatarCam.update();
+            avatarRoot.updateWorld(AVATAR_IDENTITY);
+            renderer.render(avatarCam, avatarRoot);
+        }
+        if (!avatarPreviewDone && System.nanoTime() >= avatarPreviewDeadlineNanos) {
+            avatarPreviewDone = true;
+            captureAvatarPreview();
+            Gdx.app.exit();
+        }
+    }
+
+    /** Avatar capture: the 3D renderer leaves its frame right-side up in the readback, unlike Scene2D (no row flip). */
+    private void captureAvatarPreview() {
+        Pixmap pm = Pixmap.createFromFrameBuffer(0, 0, 800, 600);
+        Gdx.files.local("uitest").file().mkdirs();
+        com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local("uitest/avatar.png"), pm);
+        pm.dispose();
+        Gdx.app.log("JVM-MW", "avatar preview screenshot uitest/avatar.png glError=" + Gdx.gl.glGetError());
     }
 
     /** Preview mode: sample panes at fixed spots, dev windows hidden. */
@@ -2748,6 +3080,27 @@ public final class JvmMwApp extends ApplicationAdapter {
         aimShadow.setPosition(x + 1f, y - 1f);
     }
 
+    /** Last damaged actor's health bar, fading out a few seconds after the last hit (OpenMW-style). */
+    private void syncEnemyBar() {
+        if (hud == null) {
+            return;
+        }
+        if (enemyTarget == null || enemyBarLeft <= 0f || cellBuilder == null || isLoading()) {
+            hud.hideEnemy();
+            return;
+        }
+        enemyBarLeft -= Gdx.graphics.getDeltaTime();
+        io.github.jvmmw.actor.ActorVitals vitals = cellBuilder.vitalsOf(enemyTarget);
+        if (enemyBarLeft <= 0f || vitals == null || vitals.dead()) {
+            enemyTarget = null;
+            hud.hideEnemy();
+            return;
+        }
+        float fraction = vitals.baseHealth > 0f ? vitals.health / vitals.baseHealth : 0f;
+        float alpha = Math.min(1f, enemyBarLeft / ENEMY_BAR_FADE);
+        hud.showEnemy(fraction, alpha);
+    }
+
     private void stepHour(float delta) {
         renderer.cycle.playing = false;
         if (playClock != null) {
@@ -2778,6 +3131,10 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void render() {
+        if (avatarPreview) {
+            renderAvatarPreview();
+            return;
+        }
         if (uiPreview) {
             renderUiPreview();
             return;
@@ -2792,8 +3149,26 @@ public final class JvmMwApp extends ApplicationAdapter {
         maybeRecenterGrid();
         camera.viewportWidth = Gdx.graphics.getWidth();
         camera.viewportHeight = Gdx.graphics.getHeight();
-        camera.position.set(eye);
-        camera.direction.set(lookDir);
+        if (thirdPerson) {
+            tmpHead.set(eye);
+            tmpHead.y -= 12f;
+            float dist = camDist;
+            for (int i = 0; i < 5; i++) {
+                camera.position.set(tmpCamPos.set(tmpHead)
+                    .add(lookDir.x * -dist, lookDir.y * -dist, lookDir.z * -dist));
+                camera.position.y += dist * 0.22f;
+                if (dist <= 96f || !BulletWorld.blockedSegment(tmpHead.x, tmpHead.y, tmpHead.z,
+                        camera.position.x, camera.position.y, camera.position.z)) {
+                    break;
+                }
+                dist *= 0.55f;
+            }
+            camera.lookAt(tmpHead.x + lookDir.x * 128f, tmpHead.y + lookDir.y * 128f,
+                tmpHead.z + lookDir.z * 128f);
+        } else {
+            camera.position.set(eye);
+            camera.direction.set(lookDir);
+        }
         camera.up.set(0, 1, 0);
         camera.update();
 
@@ -2805,7 +3180,14 @@ public final class JvmMwApp extends ApplicationAdapter {
             applyExteriorCycle(mood);
             mood.updateFlicker(Gdx.graphics.getDeltaTime());
             profiler.begin(FrameProfiler.UPDATE);
+            tickCombatTimers(Gdx.graphics.getDeltaTime());
+            cellBuilder.setPlayerFighter(buildPlayerFighter(), lookDir.x, -lookDir.z);
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
+            float avatarYaw = (float) Math.atan2(lookDir.x, -lookDir.z);
+            float avatarSpeed = (float) Math.hypot(BulletWorld.lastVx, BulletWorld.lastVz);
+            cellBuilder.updatePlayerAvatar(Gdx.graphics.getDeltaTime(), eye.x, -eye.z,
+                eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, thirdPerson);
+            drainCombatResults();
             profiler.end(FrameProfiler.UPDATE);
             if (mood.exterior && WaterMesh.eyeBelow(eye.y)) {
                 mood.underwaterFogColor(underFog);
@@ -2864,6 +3246,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             posLabel.setText(posLine());
         }
         syncAimName();
+        syncEnemyBar();
         if (status != null) {
             String err = lastError.isEmpty() ? "" : " err=" + lastError;
             String shortName = currentVfs.isEmpty() ? "?" : currentVfs.substring(currentVfs.lastIndexOf('/') + 1);
@@ -2877,7 +3260,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             String fps = String.format(java.util.Locale.US, " fps=%.0f", profiler.fps);
             status.setText(isLoading() ? loaderCaption.replace('\n', ' ')
-                : shortName + "  glError=" + lastGlError + extra + walkStatus() + fps + err);
+                : shortName + "  glError=" + lastGlError + extra + walkStatus() + fps + err
+                + (playerDeathLeft > 0f ? " You died" : ""));
         }
         stage.act(Gdx.graphics.getDeltaTime());
         stage.draw();
@@ -3151,6 +3535,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         boolean shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
             || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
         float speed = Math.max(60f, moveScale) * 0.4f * dt;
+        if (DebugVars.balancedCombat) {
+            int speedAttr = Math.max(1, playerStats.attribute(CombatRules.ATTRIBUTE_SPEED));
+            speed *= (speedAttr + 20f) / speedAttr;
+        }
         if (loadedCell != null && !loadedCell.interior) {
             speed *= shift ? 30f : 9f;
         } else {
@@ -3211,6 +3599,9 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void resize(int width, int height) {
+        if (avatarPreview) {
+            return;
+        }
         camera.viewportWidth = width;
         camera.viewportHeight = height;
         camera.update();

@@ -8,18 +8,36 @@ have nothing to agree on.
 
 ## Where things stand
 
-- `EsmNpc` carries race, body, packages, and inventory only. No
-  stats block is parsed, so no actor has health, magicka, or fatigue
-  numbers yet.
-- `EsmCreature` carries mesh, flags, and scale. Its `WEAPON` flag is
-  read and printed, but no creature attack data is parsed.
-- `EsmObject` knows weapons and armor as placeable meshes (`WEAP`,
-  `ARMO` records, body-part slots). No damage or armor values are
-  parsed.
-- Actors animate idle and walk groups only (`playGroup` in
-  `NpcMannequin`). Attack and hit groups exist in the data files but
-  are never played.
-- The player is a fly camera with no body and no stats.
+- `ActorVitals` holds current and base health, magicka, and
+  fatigue per actor and for the player (phase 76 stats plus the
+  earlier vitals slice); the HUD bars read the player's pools.
+- Phase 79 parses the combat numbers and adds the pure
+  `CombatRules` formulas (hit chance, melee and hand-to-hand
+  damage, shield block, armor reduction, fatigue costs):
+  `WPDT` damage/speed/reach/health/flags and `AODT` rating/health
+  on `EsmObject`, and level, attributes, combat stat, and the six
+  attack numbers on `EsmCreature`.
+- Phase 80 applies strikes through `ActorVitals.damage`: the
+  player's left-click or **F** swing and actor strikes both
+  resolve in `CombatRules`. A killed NPC freezes as a lootable
+  corpse (E opens the loot pane); a killed creature is removed.
+- BBC-style mode (`jvmmw.debug.balancedCombat`, on by default):
+  every swing connects unless blocked (both directions), +20
+  Speed for everyone, player Strength +1 per 5 weapon skill
+  (cap 20), actors +10 Strength, and fatigue and magicka regen
+  1 point per second. Missing BBC pieces are tracked in
+  [balanced-combat.md](balanced-combat.md). Player death shows
+  a message, refills the pools, clears hostility, and respawns
+  at the cell spawn.
+- Still missing: ranged and magic damage kinds, condition
+  scaling (weapon and armor health parse but are unused), armor
+  skill scaling, knockdown and true hand-to-hand fatigue
+  routing, creature corpse loot, and NPC gold transfer on
+  death.
+- Actors play swing, flinch, and (people) death animations
+  (`playGroup` segments in `NpcMannequin`); the player body in
+  third person (**V**, on by default) plays swing, walk, and
+  idle clips from the same groups.
 
 ## Design
 

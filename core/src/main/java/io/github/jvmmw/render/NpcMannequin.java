@@ -9,6 +9,8 @@ import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.AiPackage;
 import io.github.jvmmw.esm.CellRef;
+import io.github.jvmmw.esm.CombatRules;
+import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.EsmBodyPart;
 import io.github.jvmmw.esm.EsmCreature;
 import io.github.jvmmw.esm.EsmFile;
@@ -168,6 +170,9 @@ public final class NpcMannequin {
     /** Vanilla GMST fIdleChanceMultiplier. A roll above this keeps the plain idle. */
     /** How far R sends an escort, in the direction you are looking. */
     private static final float ESCORT_LEAD = 2048f;
+    /** Creatures turn hostile inside this horizontal range and give up past the leash. */
+    private static final float AGGRO_RANGE = 1024f;
+    private static final float LEASH_RANGE = 4096f;
     private static final float IDLE_CHANCE_MULT = 0.75f;
     private static final String[] IDLE_GROUPS = {
         "idle2", "idle3", "idle4", "idle5", "idle6", "idle7", "idle8", "idle9"
@@ -184,6 +189,19 @@ public final class NpcMannequin {
     private final Vector3 aimPoint = new Vector3();
     private final Map<Long, PathgridGraph> graphs = new HashMap<>();
     private final Random wanderRng = new Random();
+    private final Random combatRng = new Random();
+    /** Player snapshot handed in each frame before {@link #update}; null until the first hand-in. */
+    /** Player body for third-person view. Built per cell, driven by the app, never in the actor list. */
+    private NpcActor playerAvatar;
+
+
+
+    private CombatRules.Fighter playerFighter;
+    private float playerFwdX;
+    private float playerFwdY;
+    /** Actor strike results waiting for the app to drain after the cell update. */
+    private float pendingPlayerDamage;
+    private float pendingBlockFatigue;
     private final float[] hourUnused = new float[1];
     private final float[] followerPos = new float[3];
     private float playerX;
@@ -301,6 +319,12 @@ public final class NpcMannequin {
             dst.spentReady = src.spentReady;
             dst.badIdles = src.badIdles;
             dst.idleChosen = src.idleChosen;
+            dst.dead = src.dead;
+            dst.hostile = src.hostile;
+            dst.attackCooldownLeft = src.attackCooldownLeft;
+            dst.vitals.health = src.vitals.health;
+            dst.vitals.fatigue = src.vitals.fatigue;
+            dst.corpse = src.corpse;
             dst.graph = src.graph == PathgridGraph.NONE ? PathgridGraph.NONE : graphFor(cell, dst.tesPos);
             stickLand(dst);
             EsmTransforms.setActorLocal(dst.placed.local, dst.tesPos, dst.yaw, dst.sx, dst.sy, dst.sz);
@@ -378,6 +402,8 @@ public final class NpcMannequin {
         }
         NpcActor actor = new NpcActor(placed, skeleton, boneNodes);
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromNpc(npc);
+        actor.npcRecord = npc;
+        cacheNpcGear(actor, npc, cell);
         collectSkins(placed, actor.skins);
         addAnimSource(actor, XBASE);
         if (!defaultSkel.equals(XBASE)) {
@@ -427,6 +453,7 @@ public final class NpcMannequin {
         builder.copyCreatureGeometry(boneWorld, placed, skeleton, ownedGpus);
         NpcActor actor = new NpcActor(placed, skeleton, boneNodes);
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromCreature(crea);
+        actor.creaRecord = crea;
         collectSkins(placed, actor.skins);
         if (crea.bipedal()) {
             addAnimSource(actor, XBASE);
@@ -444,6 +471,123 @@ public final class NpcMannequin {
         actor.creature = true;
         actor.refKey = ref.takeKey();
         return placed;
+    }
+
+    /**
+     * Player body for third-person view: a bare racial body cloned from a
+     * real NPC record's race, head, hair, and sex. Built through the same
+     * path as placed NPCs, then detached from the actor list so packages
+     * never drive it. The app positions and animates it every frame.
+     */
+    public SceneNode buildPlayerAvatar(EsmFile.LoadedCell cell) throws Exception {
+        if (playerAvatar != null) {
+            return playerAvatar.placed;
+        }
+        EsmNpc template = pickAvatarTemplate(cell.npcs.values());
+        if (template == null) {
+            return null;
+        }
+        EsmNpc npc = new EsmNpc();
+        npc.id = "player";
+        npc.name = "Player";
+        npc.race = template.race;
+        npc.head = template.head;
+        npc.hair = template.hair;
+        npc.flags = template.flags;
+        npc.model = template.model;
+        CellRef ref = new CellRef();
+        ref.refId = "player";
+        SceneNode placed = build(npc, ref, cell);
+        for (int i = actors.size() - 1; i >= 0; i--) {
+            if (actors.get(i).placed == placed) {
+                playerAvatar = actors.remove(i);
+                break;
+            }
+        }
+        if (playerAvatar != null) {
+            playerAvatar.hostile = false;
+            playerAvatar.dead = false;
+        }
+        return placed;
+    }
+
+    /** Template record for the player body: a plain human male if there is one, else any male, else anyone. */
+    static EsmNpc pickAvatarTemplate(java.util.Collection<EsmNpc> npcs) {
+        EsmNpc anyMale = null;
+        EsmNpc any = null;
+        for (EsmNpc npc : npcs) {
+            if (npc == null) {
+                continue;
+            }
+            if (any == null) {
+                any = npc;
+            }
+            if (!npc.female()) {
+                if (anyMale == null) {
+                    anyMale = npc;
+                }
+                String race = npc.race == null ? "" : npc.race.toLowerCase(Locale.ROOT);
+                if (race.equals("imperial") || race.equals("nord") || race.equals("breton")
+                    || race.equals("redguard") || race.equals("dunmer")) {
+                    return npc;
+                }
+            }
+        }
+        return anyMale != null ? anyMale : any;
+    }
+
+    /** Drive the player body: feet in TES, facing yaw, walk or idle pose, one-shot swings. Hidden in first person. */
+    public void updatePlayerAvatar(float dt, float feetX, float feetY, float feetZ,
+                                   float yaw, float speed, boolean visible) {
+        NpcActor actor = playerAvatar;
+        if (actor == null) {
+            return;
+        }
+        actor.placed.visible = visible;
+        actor.tesPos[0] = feetX;
+        actor.tesPos[1] = feetY;
+        actor.tesPos[2] = feetZ;
+        actor.yaw = yaw;
+        boolean moving = speed > 1f && dt > 0f;
+        actor.moving = moving;
+        actor.walking = moving;
+        actor.moved = moving ? speed * dt : 0f;
+        syncWalkAnim(actor);
+        if (actor.specialIdle && idleFinished(actor)) {
+            actor.specialIdle = false;
+            playIdle(actor);
+        }
+        if (actor.idle != null) {
+            float animDt = walkAnimDt(actor, dt);
+            actor.idle.time += animDt;
+            if (!actor.specialIdle) {
+                float span = actor.idle.loopStop - actor.idle.loopStart;
+                if (span > 0f && actor.idle.time >= actor.idle.loopStop) {
+                    actor.idle.time = actor.idle.loopStart
+                        + ((actor.idle.time - actor.idle.loopStart) % span);
+                }
+            }
+            if (visible) {
+                pose(actor, dt);
+            }
+        }
+        EsmTransforms.setActorLocal(actor.placed.local, actor.tesPos, actor.yaw, actor.sx, actor.sy, actor.sz);
+        actor.placed.moved = true;
+        // pose() rewrote skeleton worlds relative to identity; refresh this
+        // subtree from the parent now, since the cell builder's moved-pass
+        // already ran this frame (placed NPCs get refreshed after posing).
+        if (actor.placed.parent != null) {
+            actor.placed.updateWorld(actor.placed.parent.world);
+        }
+        placeActorBound(actor);
+    }
+
+    /** Player swing clip on the avatar body. A null weapon means fists. */
+    public void playerSwingAnim(EsmObject weapon, int attackType) {
+        if (playerAvatar != null) {
+            playerAvatar.weaponObj = weapon;
+            playAttackAnim(playerAvatar, attackType);
+        }
     }
 
     /** Vitals of the actor built on this placed node, or null when not tracked here. */
@@ -464,14 +608,71 @@ public final class NpcMannequin {
         playerKnown = true;
     }
 
+    /** Player snapshot and horizontal facing (TES), handed in before each update. */
+    public void setPlayerFighter(CombatRules.Fighter fighter, float fwdX, float fwdY) {
+        playerFighter = fighter;
+        playerFwdX = fwdX;
+        playerFwdY = fwdY;
+    }
+
+    /** Player health damage from actor strikes since the last drain. Clears on read. */
+    public float drainPlayerDamage() {
+        float drained = pendingPlayerDamage;
+        pendingPlayerDamage = 0f;
+        return drained;
+    }
+
+    /** Player block fatigue from actor strikes since the last drain. Clears on read. */
+    public float drainBlockFatigue() {
+        float drained = pendingBlockFatigue;
+        pendingBlockFatigue = 0f;
+        return drained;
+    }
+
+    /** Every living actor goes passive and cooldowns clear. Player death respawn uses this. */
+    public void clearHostiles() {
+        for (NpcActor actor : actors) {
+            actor.hostile = false;
+            actor.attackCooldownLeft = 0f;
+        }
+    }
+
     public void update(float dt, float hoursPassed, EsmFile.LoadedCell cell, PerspectiveCamera cam) {
         navBudget = 4;
         frameIndex++;
         int index = 0;
-        for (NpcActor actor : actors) {
+        Iterator<NpcActor> it = actors.iterator();
+        while (it.hasNext()) {
+            NpcActor actor = it.next();
+            if (actor.dead) {
+                if (actor.creature) {
+                    actor.placed.removeFromParent();
+                    it.remove();
+                    continue;
+                }
+                actor.moving = false;
+                if (actor.idle != null) {
+                    actor.idle.time += dt;
+                    if (actorInView(actor, cam)) {
+                        pose(actor, dt);
+                    }
+                }
+                placeActorBound(actor);
+                index++;
+                continue;
+            }
             spendHours(actor, hoursPassed, cell);
+            if (DebugVars.balancedCombat) {
+                actor.vitals.fatigue = Math.min(actor.vitals.baseFatigue, actor.vitals.fatigue + dt);
+                actor.vitals.magicka = Math.min(actor.vitals.baseMagicka, actor.vitals.magicka + dt);
+            }
             if (BulletWorld.readyAt(actor.tesPos[0], actor.tesPos[1])) {
-                wander(actor, dt, wanderScale(actor), cell);
+                updateHostility(actor);
+                if (actor.hostile) {
+                    combatStep(actor, dt, wanderScale(actor));
+                } else {
+                    wander(actor, dt, wanderScale(actor), cell);
+                }
                 if (needsFloor(actor, index, actorInView(actor, cam))) {
                     stickLand(actor);
                 }
@@ -520,6 +721,442 @@ public final class NpcMannequin {
             placeActorBound(actor);
             index++;
         }
+    }
+
+    /** Creature aggro at short range; anyone hostile beds down past the leash. */
+    private void updateHostility(NpcActor actor) {
+        if (!playerKnown) {
+            return;
+        }
+        float dx = playerX - actor.tesPos[0];
+        float dy = playerY - actor.tesPos[1];
+        float d2 = dx * dx + dy * dy;
+        if (!actor.hostile) {
+            if (actor.creature && d2 <= AGGRO_RANGE * AGGRO_RANGE) {
+                actor.hostile = true;
+            }
+        } else if (d2 > LEASH_RANGE * LEASH_RANGE) {
+            actor.hostile = false;
+            actor.attackCooldownLeft = 0f;
+            if (actor.walking) {
+                beginStand(actor);
+            }
+        }
+    }
+
+    /**
+     * Hostile step in place of the package walk, copied from {@link #follow}:
+     * chase the player feet, stand and strike inside reach. The package stack
+     * is untouched, so going passive resumes the front package.
+     */
+    private void combatStep(NpcActor actor, float dt, float scale) {
+        actor.moving = false;
+        actor.moved = 0f;
+        float dx = playerX - actor.tesPos[0];
+        float dy = playerY - actor.tesPos[1];
+        float reach = (float) actorReach(actor);
+        float strikeRange = reach + actorRadius(actor);
+        boolean inRange = dx * dx + dy * dy <= strikeRange * strikeRange
+            && Math.abs(playerZ - actor.tesPos[2]) <= reach;
+        if (inRange) {
+            if (actor.walking) {
+                beginStand(actor);
+            }
+            turnToward(actor, (float) Math.atan2(dx, dy), dt);
+            actor.attackCooldownLeft -= dt;
+            if (actor.attackCooldownLeft <= 0f) {
+                if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
+                    actorStrike(actor);
+                    actor.attackCooldownLeft = (float) actorCooldown(actor);
+                } else {
+                    actor.attackCooldownLeft = 0.1f;
+                }
+            }
+            return;
+        }
+        float adx = playerX - actor.combatAimX;
+        float ady = playerY - actor.combatAimY;
+        if (!actor.walking || adx * adx + ady * ady > 128f * 128f) {
+            actor.combatAimX = playerX;
+            actor.combatAimY = playerY;
+            armWalkTo(actor, playerX, playerY, playerZ);
+        }
+        if (actor.walking) {
+            stepPath(actor, dt, scale);
+        }
+        turnToward(actor, (float) Math.atan2(dx, dy), dt);
+    }
+
+    /** One actor swing at the player through the phase 79 rules. Results pend for the app drain. */
+    private void actorStrike(NpcActor actor) {
+        if (playerFighter == null) {
+            return;
+        }
+        CombatRules.Fighter att = attackerFighter(actor);
+        int attackType = combatRng.nextInt(3);
+        playAttackAnim(actor, attackType);
+        double raw;
+        if (actor.creature) {
+            raw = CombatRules.creatureDamage(actor.creaRecord, attackType, 1.0, att.strength);
+        } else if (actor.weaponObj != null) {
+            raw = CombatRules.weaponDamage(actor.weaponObj, attackType, 1.0, att.strength);
+        } else {
+            raw = CombatRules.handToHandDamage(att.skill, 1.0);
+        }
+        double angle = attackAngleDeg(playerFwdX, playerFwdY,
+            actor.tesPos[0] - playerX, actor.tesPos[1] - playerY);
+        CombatRules.Strike strike = CombatRules.resolve(raw, att, playerFighter, false,
+            CombatRules.blockAngleOk(angle), false, false,
+            combatRng.nextInt(100), combatRng.nextInt(100), DebugVars.balancedCombat);
+        actor.vitals.fatigue = Math.max(0f, actor.vitals.fatigue - (float) strike.fatigueCost);
+        pendingPlayerDamage += (float) strike.damage;
+        pendingBlockFatigue += (float) strike.blockFatigueCost;
+    }
+
+    /**
+     * Swing clip for an actor strike, one shot. Creatures use attack1-3 by
+     * attack type. People use their weapon group's segment for the rolled
+     * attack type ({@code <type> start} to {@code <type> small follow stop};
+     * the groups carry no plain start/stop keys), falling back to the
+     * large follow stop, then to fists.
+     */
+    private void playAttackAnim(NpcActor actor, int attackType) {
+        boolean ok;
+        if (actor.creature) {
+            ok = playOneShot(actor, "attack" + (attackType + 1))
+                || playOneShot(actor, "attack1") || playOneShot(actor, "attack2")
+                || playOneShot(actor, "attack3");
+        } else {
+            String group = actor.weaponObj != null
+                ? CombatRules.weaponAnimGroup(actor.weaponObj.weaponType) : "handtohand";
+            String type = CombatRules.attackTypeName(attackType);
+            ok = playGroup(actor, group, type + " start", type + " small follow stop", false, true)
+                || playGroup(actor, group, type + " start", type + " large follow stop", false, true)
+                || playGroup(actor, group, "start", "stop", false, false);
+            if (!ok && !"handtohand".equals(group)) {
+                ok = playGroup(actor, "handtohand", type + " start", type + " small follow stop", false, true)
+                    || playGroup(actor, "handtohand", type + " start", type + " large follow stop", false, true)
+                    || playGroup(actor, "handtohand", "start", "stop", false, false);
+            }
+        }
+        if (ok) {
+            actor.specialIdle = true;
+        }
+    }
+
+    /** Flinch clip when a landed hit damages this actor, one shot. */
+    private void playHitAnim(NpcActor actor) {
+        int count = actor.creature ? 3 : 5;
+        int first = combatRng.nextInt(count);
+        for (int i = 0; i < count; i++) {
+            if (playOneShot(actor, "hit" + ((first + i) % count + 1))) {
+                actor.specialIdle = true;
+                return;
+            }
+        }
+    }
+
+    /** Death clip for a killed person, one shot. Creatures are swept out instead. */
+    private boolean playDeathAnim(NpcActor actor) {
+        int first = combatRng.nextInt(5);
+        for (int i = 0; i < 5; i++) {
+            if (playOneShot(actor, "death" + ((first + i) % 5 + 1))) {
+                actor.specialIdle = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean playOneShot(NpcActor actor, String group) {
+        return playGroup(actor, group, "start", "stop", false, false);
+    }
+
+    /**
+     * The player's swing landing on one actor, resolved here where the defender
+     * snapshot lives. Damage, fatigue, hostility, and death apply at once.
+     * Returns null when the target is gone or already dead.
+     */
+    public CombatRules.Strike playerStrike(SceneNode targetPlaced, CombatRules.Fighter attacker,
+                                           double raw, Random rng) {
+        NpcActor actor = byPlaced(targetPlaced);
+        if (actor == null || actor.dead) {
+            return null;
+        }
+        boolean unaware = !actor.creature && !actor.hostile;
+        CombatRules.Fighter defender = snapshot(actor);
+        double angle = attackAngleDeg(Math.sin(actor.yaw), Math.cos(actor.yaw),
+            playerX - actor.tesPos[0], playerY - actor.tesPos[1]);
+        CombatRules.Strike strike = CombatRules.resolve(raw, attacker, defender, unaware,
+            CombatRules.blockAngleOk(angle), false, unaware,
+            rng.nextInt(100), rng.nextInt(100), DebugVars.balancedCombat);
+        actor.vitals.fatigue = Math.max(0f, actor.vitals.fatigue - (float) strike.fatigueCost);
+        if (strike.blockFatigueCost > 0) {
+            actor.vitals.fatigue = Math.max(0f,
+                actor.vitals.fatigue - (float) strike.blockFatigueCost);
+        }
+        if (strike.hit) {
+            if (strike.damage > 0) {
+                actor.vitals.damage((float) strike.damage);
+            }
+            if (!actor.creature) {
+                actor.hostile = true;
+            }
+            if (actor.vitals.dead()) {
+                kill(actor);
+            } else if (strike.damage > 0) {
+                playHitAnim(actor);
+            }
+        }
+        return strike;
+    }
+
+    private void kill(NpcActor actor) {
+        actor.dead = true;
+        actor.hostile = false;
+        actor.attackCooldownLeft = 0f;
+        actor.walking = false;
+        actor.moving = false;
+        actor.playingWalk = false;
+        actor.waypoints.clear();
+        if (!actor.creature && !playDeathAnim(actor)) {
+            playIdle(actor);
+            pose(actor, 0f);
+        }
+    }
+
+    /**
+     * Nearest living actor the player's swing can reach: inside reach plus its
+     * radius, within reach overhead, inside the 60 degree front arc, and with
+     * no Bullet wall between the eye and its chest. Null swings at air.
+     */
+    public SceneNode meleeTarget(float reach, Vector3 eyeGl, float fwdX, float fwdY) {
+        NpcActor best = null;
+        float bestD2 = Float.POSITIVE_INFINITY;
+        for (NpcActor actor : actors) {
+            if (actor.dead || !playerKnown) {
+                continue;
+            }
+            float dx = actor.tesPos[0] - playerX;
+            float dy = actor.tesPos[1] - playerY;
+            float limit = reach + actorRadius(actor);
+            if (dx * dx + dy * dy > limit * limit) {
+                continue;
+            }
+            if (Math.abs(actor.tesPos[2] - playerZ) > reach) {
+                continue;
+            }
+            if (!CombatRules.inArc(fwdX, fwdY, dx, dy)) {
+                continue;
+            }
+            float chestZ = actor.tesPos[2] + 64f * actor.sz;
+            if (BulletWorld.blockedSegment(eyeGl.x, eyeGl.y, eyeGl.z,
+                actor.tesPos[0], chestZ, -actor.tesPos[1])) {
+                continue;
+            }
+            float d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = actor;
+            }
+        }
+        return best == null ? null : best.placed;
+    }
+
+    /** Corpse pick for E: nearest dead NPC in door range, loot holder built once. */
+    public CorpsePick nearestCorpse(Vector3 origin, Vector3 direction, EsmFile.LoadedCell cell) {
+        pickRay.set(origin, direction);
+        NpcActor best = null;
+        float bestDist = DoorSwing.MAX_ACTIVATE;
+        for (NpcActor actor : actors) {
+            if (!actor.dead || actor.creature) {
+                continue;
+            }
+            pickBox.inf();
+            actor.placed.collectAabb(pickBox);
+            if (!pickBox.isValid() || !Intersector.intersectRayBounds(pickRay, pickBox, pickHit)) {
+                continue;
+            }
+            float dist = origin.dst(pickHit);
+            if (dist > bestDist) {
+                continue;
+            }
+            best = actor;
+            bestDist = dist;
+        }
+        if (best == null) {
+            return null;
+        }
+        if (best.corpse == null) {
+            best.corpse = buildCorpse(best, cell);
+        }
+        return new CorpsePick(best.corpse, bestDist);
+    }
+
+    private static ContainerOpen.Placed buildCorpse(NpcActor actor, EsmFile.LoadedCell cell) {
+        List<EsmObject.ContItem> contents = new ArrayList<>();
+        EsmNpc npc = actor.npcRecord;
+        if (npc != null) {
+            for (Map.Entry<String, Integer> entry : npc.inventoryCounts.entrySet()) {
+                String id = entry.getKey();
+                int count = entry.getValue() == null ? 0 : entry.getValue();
+                if (id == null || count <= 0 || "gold_001".equalsIgnoreCase(id)) {
+                    continue;
+                }
+                contents.add(new EsmObject.ContItem(id, count));
+            }
+        }
+        String title = cell == null ? "" : displayName(actor, cell);
+        if (title.isEmpty()) {
+            title = actor.placed.name == null ? "" : actor.placed.name;
+        }
+        String refId = actor.placed.name == null ? "" : actor.placed.name;
+        return ContainerOpen.corpse(actor.placed, refId, title, contents);
+    }
+
+    public static final class CorpsePick {
+        public final ContainerOpen.Placed placed;
+        public final float dist;
+
+        CorpsePick(ContainerOpen.Placed placed, float dist) {
+            this.placed = placed;
+            this.dist = dist;
+        }
+    }
+
+    private NpcActor byPlaced(SceneNode placed) {
+        if (placed == null) {
+            return null;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.placed == placed) {
+                return actor;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Angle of a target direction against a forward, in degrees from -180 to
+     * 180. Zero is straight ahead, positive turns toward the defender's right
+     * (east of a north facing), negative toward the left. The shield arc in
+     * {@link CombatRules#blockAngleOk} takes this sign.
+     */
+    static double attackAngleDeg(double fwdX, double fwdY, double dx, double dy) {
+        double angle = Math.toDegrees(Math.atan2(dx, dy) - Math.atan2(fwdX, fwdY));
+        while (angle > 180.0) {
+            angle -= 360.0;
+        }
+        while (angle <= -180.0) {
+            angle += 360.0;
+        }
+        return angle;
+    }
+
+    /** Defender side of a strike for this actor. Skill and swing fields stay zeroed. */
+    private static CombatRules.Fighter snapshot(NpcActor actor) {
+        CombatRules.Fighter fighter = new CombatRules.Fighter();
+        if (actor.creature) {
+            EsmCreature crea = actor.creaRecord;
+            if (crea != null) {
+                fighter.strength = crea.attributes[0];
+                fighter.agility = crea.attributes[3];
+                fighter.luck = crea.attributes[7];
+            }
+            fighter.skill = crea != null ? crea.combat : 0;
+            fighter.blockSkill = 0;
+            fighter.armorRating = 0;
+            fighter.hasShield = false;
+        } else {
+            EsmNpc npc = actor.npcRecord;
+            boolean auto = npc == null || npc.autocalc;
+            if (auto) {
+                fighter.strength = 40;
+                fighter.agility = 40;
+                fighter.luck = 40;
+                fighter.blockSkill = 10;
+            } else {
+                fighter.strength = npc.attributes[0];
+                fighter.agility = npc.attributes[3];
+                fighter.luck = npc.attributes[7];
+                fighter.blockSkill = npc.skills[CombatRules.SKILL_BLOCK];
+            }
+            fighter.skill = npcSkill(actor, auto);
+            fighter.armorRating = actor.armorRating;
+            fighter.hasShield = actor.hasShield;
+        }
+        if (DebugVars.balancedCombat) {
+            fighter.strength += 10;
+        }
+        fighter.fatigueTerm = CombatRules.fatigueTerm(
+            actor.vitals.fatigue, actor.vitals.baseFatigue);
+        return fighter;
+    }
+
+    /** Attacker side: the snapshot at a full swing with its weapon weight. */
+    private static CombatRules.Fighter attackerFighter(NpcActor actor) {
+        CombatRules.Fighter fighter = snapshot(actor);
+        fighter.attackStrength = 1.0;
+        fighter.weaponWeight = actor.weaponObj != null ? actor.weaponObj.weight : 0;
+        return fighter;
+    }
+
+    /** NPC weapon skill, or hand to hand unarmed. Autocalc records take the fallback row. */
+    private static int npcSkill(NpcActor actor, boolean auto) {
+        int idx = CombatRules.SKILL_HAND_TO_HAND;
+        if (actor.weaponObj != null) {
+            int weaponSkill = CombatRules.weaponSkillFor(actor.weaponObj.weaponType);
+            if (weaponSkill >= 0) {
+                idx = weaponSkill;
+            }
+        }
+        if (auto || actor.npcRecord == null) {
+            return idx == CombatRules.SKILL_HAND_TO_HAND ? 10 : 20;
+        }
+        return actor.npcRecord.skills[idx];
+    }
+
+    private static double actorReach(NpcActor actor) {
+        if (!actor.creature && actor.weaponObj != null) {
+            float reach = actor.weaponObj.weaponReach;
+            return CombatRules.meleeReach(true, reach > 0f ? reach : 1.0);
+        }
+        return CombatRules.meleeReach(false, 0);
+    }
+
+    private static double actorCooldown(NpcActor actor) {
+        double speed = !actor.creature && actor.weaponObj != null ? actor.weaponObj.weaponSpeed : 1.0;
+        return CombatRules.attackCooldownSeconds(speed);
+    }
+
+    /**
+     * Combat gear off the inventory once at build: the first melee weapon, the
+     * first armor piece per slot for the rating, and the shield flag. The
+     * visual equip picks stay separate; this reads through {@link EquipRules}.
+     */
+    private static void cacheNpcGear(NpcActor actor, EsmNpc npc, EsmFile.LoadedCell cell) {
+        Map<Integer, EsmObject> armor = new HashMap<>();
+        for (String itemId : npc.inventory) {
+            if (itemId == null) {
+                continue;
+            }
+            EsmObject obj = cell.objects.get(itemId.toLowerCase(Locale.ROOT));
+            if (obj == null) {
+                continue;
+            }
+            int slot = EquipRules.slotFor(obj);
+            if (slot == EquipRules.SLOT_CARRIED_RIGHT && actor.weaponObj == null
+                && "WEAP".equals(obj.rec) && obj.weaponType >= 0 && obj.weaponType <= 8) {
+                actor.weaponObj = obj;
+            }
+            if ("ARMO".equals(obj.rec) && slot >= 0 && !armor.containsKey(slot)) {
+                armor.put(slot, obj);
+            }
+        }
+        actor.armorBySlot = armor;
+        actor.armorRating = CombatRules.armorRating(armor);
+        EsmObject shield = armor.get(EquipRules.SLOT_CARRIED_LEFT);
+        actor.hasShield = shield != null && shield.armorType == EsmObject.ARMO_SHIELD;
     }
 
     /** New path query this frame, or false when the budget is spent. The actor tries again next frame. */
@@ -1635,6 +2272,9 @@ public final class NpcMannequin {
         NpcActor best = null;
         float bestDist = maxDist;
         for (NpcActor actor : actors) {
+            if (actor.dead) {
+                continue;
+            }
             pickBox.inf();
             actor.placed.collectAabb(pickBox);
             if (!pickBox.isValid() || !Intersector.intersectRayBounds(pickRay, pickBox, pickHit)) {
@@ -1939,10 +2579,16 @@ public final class NpcMannequin {
     }
 
     private boolean playGroup(NpcActor actor, String group, boolean looping) {
+        return playGroup(actor, group, "start", "stop", looping, false);
+    }
+
+    private boolean playGroup(NpcActor actor, String group, String startEvent, String stopEvent,
+                              boolean looping, boolean segment) {
         KfFile chosen = null;
         KfFile.IdleLoop loop = null;
         if (actor.kf != null) {
-            loop = actor.kf.play(group, "start", "stop", looping);
+            loop = segment ? actor.kf.playSegment(group, startEvent, stopEvent)
+                : actor.kf.play(group, startEvent, stopEvent, looping);
             if (loop != null) {
                 chosen = actor.kf;
             }
@@ -1953,7 +2599,8 @@ public final class NpcMannequin {
                 if (kf == actor.kf) {
                     continue;
                 }
-                loop = kf.play(group, "start", "stop", looping);
+                loop = segment ? kf.playSegment(group, startEvent, stopEvent)
+                    : kf.play(group, startEvent, stopEvent, looping);
                 if (loop != null) {
                     chosen = kf;
                     break;
@@ -2269,6 +2916,21 @@ public final class NpcMannequin {
         /** Last point the follow path aimed at. */
         float followAimX;
         float followAimY;
+        /** Combat: dead actors freeze (NPC) or sweep out (creature). Hostile chases the player. */
+        boolean dead;
+        boolean hostile;
+        float attackCooldownLeft;
+        float combatAimX;
+        float combatAimY;
+        /** Lazily built corpse loot holder for a dead NPC. */
+        ContainerOpen.Placed corpse;
+        EsmNpc npcRecord;
+        EsmCreature creaRecord;
+        /** First melee weapon from the inventory, or null unarmed. Creatures never carry one. */
+        EsmObject weaponObj;
+        Map<Integer, EsmObject> armorBySlot = Map.of();
+        double armorRating;
+        boolean hasShield;
         PathgridGraph graph = PathgridGraph.NONE;
         final List<float[]> waypoints = new ArrayList<>();
         boolean playingWalk;

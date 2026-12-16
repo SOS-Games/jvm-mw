@@ -8,7 +8,7 @@ import io.github.jvmmw.esm.EsmNpc;
  * values (combat-core slice 1). Bases come from the ESM stats block when
  * the record carries one; otherwise per-kind defaults stand in until
  * race, class, and level derivation lands with character creation.
- * Damage arrives in slice 2; this class only holds the numbers.
+ * {@link #damage} takes health off, clamped at zero; {@link #dead} reads the result.
  */
 public final class ActorVitals {
     // Placeholder kind defaults, in one table on purpose: replace with
@@ -67,6 +67,14 @@ public final class ActorVitals {
         health = baseHealth;
         magicka = baseMagicka;
         fatigue = baseFatigue;
+    }
+
+    /** Takes health off, clamped at 0. Non-positive amounts do nothing. */
+    public void damage(float amount) {
+        if (amount <= 0f || Float.isNaN(amount)) {
+            return;
+        }
+        health = Math.max(0f, health - amount);
     }
 
     public boolean dead() {

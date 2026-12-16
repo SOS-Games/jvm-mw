@@ -150,6 +150,39 @@ public final class KfFile {
         return loop;
     }
 
+    /**
+     * One-shot segment: from the first {@code group: start} key to the first
+     * {@code group: stop} key after it. Weapon groups hold one segment per
+     * attack type back to back, so the backward search in {@link #play}
+     * would run a chop segment out to the last thrust follow stop.
+     */
+    public IdleLoop playSegment(String group, String start, String stop) {
+        return segment(textKeys, group, start, stop);
+    }
+
+    static IdleLoop segment(List<TextKey> keys, String group, String start, String stop) {
+        int startIdx = -1;
+        int stopIdx = -1;
+        for (int i = 0; i < keys.size(); i++) {
+            if (startIdx < 0 && equalsEvent(keys.get(i).text, group, start)) {
+                startIdx = i;
+            } else if (startIdx >= 0 && equalsEvent(keys.get(i).text, group, stop)) {
+                stopIdx = i;
+                break;
+            }
+        }
+        if (startIdx < 0 || stopIdx < 0 || keys.get(startIdx).time > keys.get(stopIdx).time) {
+            return null;
+        }
+        IdleLoop loop = new IdleLoop();
+        loop.startTime = keys.get(startIdx).time;
+        loop.stopTime = keys.get(stopIdx).time;
+        loop.loopStart = loop.startTime;
+        loop.loopStop = Float.MAX_VALUE;
+        loop.time = loop.startTime;
+        return loop;
+    }
+
     public String describe() {
         StringBuilder sb = new StringBuilder();
         sb.append("kf=").append(filename).append(" tracks=").append(tracks.size()).append('\n');

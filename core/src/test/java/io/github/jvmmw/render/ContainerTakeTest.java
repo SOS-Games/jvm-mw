@@ -37,6 +37,22 @@ class ContainerTakeTest {
     }
 
     @Test
+    void corpseFactoryCopiesContentsTitleAndTakes() {
+        List<EsmObject.ContItem> contents = List.of(
+            new EsmObject.ContItem("iron dagger", 1),
+            new EsmObject.ContItem("bread", 2));
+        ContainerOpen.Placed corpse = ContainerOpen.corpse(
+            new SceneNode(), "sellus gravius", "Sellus Gravius", contents);
+        assertEquals("Sellus Gravius", corpse.title);
+        assertEquals(2, corpse.contents.size());
+        assertEquals(List.of("iron dagger"), ContainerOpen.take(corpse, 0));
+        assertEquals(1, corpse.contents.size());
+        assertEquals(2, contents.size());
+        assertEquals(List.of("bread", "bread"), ContainerOpen.takeAll(corpse));
+        assertTrue(corpse.contents.isEmpty());
+    }
+
+    @Test
     void takeAllEmptiesAndBadIndexIsSafe() {
         ContainerOpen.Placed placed = placedWith(List.of(
             new EsmObject.ContItem("gold_001", 2),

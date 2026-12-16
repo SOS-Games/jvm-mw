@@ -49,6 +49,8 @@ public final class ContainerOpen {
         public final KfFile kf;
         /** This placement's own copy of the record contents. Taking mutates it. */
         public final List<io.github.jvmmw.esm.EsmObject.ContItem> contents = new ArrayList<>();
+        /** Loot pane heading. Empty shows "Container"; corpses carry the actor name. */
+        public String title = "";
         final Map<String, SceneNode> bones = new HashMap<>();
         final List<Bind> bindings = new ArrayList<>();
         KfFile.IdleLoop playing;
@@ -123,6 +125,23 @@ public final class ContainerOpen {
             }
         }
         containers.add(placed);
+        return placed;
+    }
+
+    /**
+     * A dead NPC's loot holder: no lid animation (null kf), never registered
+     * in {@link #containers}. Taking mutates the contents copy, so reopening
+     * the corpse shows what remains.
+     */
+    public static Placed corpse(SceneNode node, String refId, String title,
+        List<io.github.jvmmw.esm.EsmObject.ContItem> contents) {
+        Placed placed = new Placed(node, refId, null);
+        placed.title = title == null ? "" : title;
+        if (contents != null) {
+            for (io.github.jvmmw.esm.EsmObject.ContItem item : contents) {
+                placed.contents.add(new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count));
+            }
+        }
         return placed;
     }
 

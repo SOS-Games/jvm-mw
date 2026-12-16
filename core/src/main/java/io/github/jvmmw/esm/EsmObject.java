@@ -50,6 +50,21 @@ public final class EsmObject {
     public int weaponType = -1;
     public float weight;
     public int value;
+    /** Weapon condition pool from WPDT. Stored for later phases; combat does not scale by it yet. */
+    public int weaponHealth;
+    public float weaponSpeed;
+    public float weaponReach;
+    public int weaponFlags;
+    public int chopMin;
+    public int chopMax;
+    public int slashMin;
+    public int slashMax;
+    public int thrustMin;
+    public int thrustMax;
+    /** Armor condition pool from AODT. Stored for later phases; combat does not scale by it yet. */
+    public int armorHealth;
+    /** Raw armor rating from AODT, before slot weighting. */
+    public int armorRating;
     /** Potion effects from ENAM subrecords. Empty for non-potions. */
     public final List<EsmEffect> effects = new ArrayList<>();
     /** Ingredient effect ids from IRDT. -1 marks an empty slot. */

@@ -1395,6 +1395,9 @@ public final class ForwardRenderer {
     }
 
     private void collectNode(PerspectiveCamera cam, SceneNode node, boolean reflection) {
+        if (!node.visible) {
+            return;
+        }
         if (reflection && node.actor) {
             return;
         }

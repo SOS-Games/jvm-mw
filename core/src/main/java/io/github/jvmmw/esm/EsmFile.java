@@ -576,23 +576,72 @@ public final class EsmFile {
                     esm.skipRestOfSub();
                 }
                 case "AODT" -> {
+                    // type i32, weight f32, value i32, health i32, enchant i32,
+                    // armor rating i32. Short records read what fits.
                     esm.getSubHeader();
                     if ("ARMO".equals(rec)) {
-                        obj.armorType = esm.getI32();
-                        obj.weight = esm.getF32();
-                        obj.value = esm.getI32();
+                        if (esm.leftSub() >= 4) {
+                            obj.armorType = esm.getI32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            obj.weight = esm.getF32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            obj.value = esm.getI32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            obj.armorHealth = esm.getI32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            esm.skip(4);
+                        }
+                        if (esm.leftSub() >= 4) {
+                            obj.armorRating = esm.getI32();
+                        }
                     }
                     esm.skipRestOfSub();
                 }
                 case "WPDT", "BKDT", "MCDT", "ALDT", "LKDT", "PBDT" -> {
                     // weight (f32), value (i32): same head in all six.
-                    // WEAP also carries its type (i16) right after the value.
+                    // WEAP WPDT then carries type (i16), health (u16), speed
+                    // and reach (f32), enchant (u16), chop, slash and thrust
+                    // min/max byte pairs, and flags (i32), 32 bytes in all.
+                    // Short records read what fits.
                     esm.getSubHeader();
                     if (esm.leftSub() >= 8) {
                         obj.weight = esm.getF32();
                         obj.value = esm.getI32();
-                        if ("WEAP".equals(rec) && esm.leftSub() >= 2) {
-                            obj.weaponType = esm.getI16();
+                        if ("WEAP".equals(rec)) {
+                            if (esm.leftSub() >= 2) {
+                                obj.weaponType = esm.getI16();
+                            }
+                            if (esm.leftSub() >= 2) {
+                                obj.weaponHealth = esm.getU16();
+                            }
+                            if (esm.leftSub() >= 4) {
+                                obj.weaponSpeed = esm.getF32();
+                            }
+                            if (esm.leftSub() >= 4) {
+                                obj.weaponReach = esm.getF32();
+                            }
+                            if (esm.leftSub() >= 2) {
+                                esm.skip(2);
+                            }
+                            if (esm.leftSub() >= 2) {
+                                obj.chopMin = esm.getU8();
+                                obj.chopMax = esm.getU8();
+                            }
+                            if (esm.leftSub() >= 2) {
+                                obj.slashMin = esm.getU8();
+                                obj.slashMax = esm.getU8();
+                            }
+                            if (esm.leftSub() >= 2) {
+                                obj.thrustMin = esm.getU8();
+                                obj.thrustMax = esm.getU8();
+                            }
+                            if (esm.leftSub() >= 4) {
+                                obj.weaponFlags = esm.getI32();
+                            }
                         }
                     }
                     esm.skipRestOfSub();
@@ -774,10 +823,28 @@ public final class EsmFile {
                     esm.skipRestOfSub();
                 }
                 case "NPDT" -> {
-                    // Creature NPDT: type, level, 8 attribute ints, then the
-                    // health/magicka/fatigue ints (OpenMW NPDTstruct, 96 bytes).
+                    // Creature NPDT, 96 bytes: type, level, 8 attribute ints,
+                    // health/magicka/fatigue, soul, combat, magic, stealth,
+                    // 6 attack ints, gold. Records under 96 bytes read the
+                    // pools only, as before.
                     esm.getSubHeader();
-                    if (esm.leftSub() >= 52) {
+                    if (esm.leftSub() >= 96) {
+                        esm.skip(4);
+                        crea.level = esm.getI32();
+                        for (int i = 0; i < crea.attributes.length; i++) {
+                            crea.attributes[i] = esm.getI32();
+                        }
+                        crea.health = esm.getI32();
+                        crea.magicka = esm.getI32();
+                        crea.fatigue = esm.getI32();
+                        esm.skip(4);
+                        crea.combat = esm.getI32();
+                        esm.skip(8);
+                        for (int i = 0; i < crea.attacks.length; i++) {
+                            crea.attacks[i] = esm.getI32();
+                        }
+                        crea.hasStats = true;
+                    } else if (esm.leftSub() >= 52) {
                         esm.skip(40);
                         crea.health = esm.getI32();
                         crea.magicka = esm.getI32();

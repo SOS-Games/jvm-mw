@@ -18,7 +18,7 @@ public final class Lwjgl3Launcher {
         config.setTitle("JVM-MW");
         config.useVsync(true);
         config.setWindowedMode(1280, 720);
-        if (args.length > 0 && "ui".equalsIgnoreCase(args[0])) {
+        if (args.length > 0 && ("ui".equalsIgnoreCase(args[0]) || "avatar".equalsIgnoreCase(args[0]))) {
             // UI preview mode: exact design size so captures are pixel-stable.
             config.setWindowedMode(800, 600);
         }

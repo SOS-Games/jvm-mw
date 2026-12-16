@@ -15,7 +15,17 @@ in [big-topics.md](big-topics.md). Depends on
 - The `AIDT` row (hello, fight, flee, alarm, services) is not
   parsed. NPCs therefore have no aggression numbers.
 - Actors run their front package only: wander with duration, travel
-  within one cell, follow, escort. Being hit changes nothing.
+  within one cell, follow, escort. Phase 80 added a minimal fight
+  step ahead of the packages, not a package kind: a creature turns
+  hostile within 1024 of the player, an NPC turns hostile only
+  after a landed player hit (blocked counts, a miss does not),
+  both chase, face the player, and strike in reach, and both go
+  passive again past 4096. The package stack is untouched, so
+  ending a fight resumes the front package.
+- Still missing: `AIDT` fight/flee/alarm numbers, detection
+  distance and facing cone, awareness rolls, fleeing, packs, and
+  hostile-versus-hostile fights. Actors only ever fight the
+  player, and only the player can target actors.
 - Actors still walk through walls and each other (leftover physics
   work), and use Detour paths for wander destinations.
 

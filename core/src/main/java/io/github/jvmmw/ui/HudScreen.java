@@ -26,6 +26,8 @@ public final class HudScreen extends UiScreen {
     private final Bar healthBar = new Bar(0.78f, 0.16f, 0.16f);
     private final Bar magickaBar = new Bar(0.16f, 0.24f, 0.82f);
     private final Bar fatigueBar = new Bar(0.2f, 0.66f, 0.24f);
+    /** Last damaged enemy's health, bottom center (OpenMW-style). */
+    private final Bar enemyBar = new Bar(0.78f, 0.16f, 0.16f);
     private final Actor crosshair;
     private final Texture whiteTex;
     private final TextureRegion white;
@@ -65,6 +67,10 @@ public final class HudScreen extends UiScreen {
         crosshair.setSize(13f, 13f);
         crosshair.setTouchable(Touchable.disabled);
         root.addActor(crosshair);
+        enemyBar.setSize(180f, 10f);
+        enemyBar.setTouchable(Touchable.disabled);
+        enemyBar.setVisible(false);
+        root.addActor(enemyBar);
     }
 
     /** Place bars bottom-left and the crosshair center for this stage size. */
@@ -77,6 +83,20 @@ public final class HudScreen extends UiScreen {
         healthBar.setPosition(MARGIN, y, Align.bottomLeft);
         crosshair.setPosition(stageWidth * 0.5f - crosshair.getWidth() * 0.5f,
             stageHeight * 0.5f - crosshair.getHeight() * 0.5f, Align.bottomLeft);
+        enemyBar.setPosition(stageWidth * 0.5f - enemyBar.getWidth() * 0.5f,
+            MARGIN, Align.bottomLeft);
+    }
+
+    /** Show the enemy bar at this health fraction and fade strength. */
+    public void showEnemy(float fraction, float alpha) {
+        enemyBar.setFraction(fraction);
+        enemyBar.setAlpha(alpha);
+        enemyBar.setVisible(true);
+    }
+
+    /** Hide the enemy bar. */
+    public void hideEnemy() {
+        enemyBar.setVisible(false);
     }
 
     /** Push fresh pool values in. No allocation. */
@@ -104,6 +124,7 @@ public final class HudScreen extends UiScreen {
         private final float g;
         private final float b;
         private float fraction = 1f;
+        private float alpha = 1f;
 
         Bar(float r, float g, float b) {
             this.r = r;
@@ -113,6 +134,10 @@ public final class HudScreen extends UiScreen {
 
         void setFraction(float value) {
             fraction = Math.max(0f, Math.min(1f, value));
+        }
+
+        void setAlpha(float value) {
+            alpha = Math.max(0f, Math.min(1f, value));
         }
 
         float fraction() {
@@ -129,9 +154,9 @@ public final class HudScreen extends UiScreen {
             float oldG = batch.getColor().g;
             float oldB = batch.getColor().b;
             float oldA = batch.getColor().a;
-            batch.setColor(0f, 0f, 0f, 0.45f * parentAlpha);
+            batch.setColor(0f, 0f, 0f, 0.45f * parentAlpha * alpha);
             batch.draw(white, x, y, w, h);
-            batch.setColor(r, g, b, parentAlpha);
+            batch.setColor(r, g, b, parentAlpha * alpha);
             batch.draw(white, x, y, w * fraction, h);
             batch.setColor(oldR, oldG, oldB, oldA);
         }
