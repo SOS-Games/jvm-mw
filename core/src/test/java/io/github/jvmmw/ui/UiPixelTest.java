@@ -22,6 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   gradlew :lwjgl3:run --args="ui dialogue 3" (dialogue pane alone)
  *   gradlew :lwjgl3:run --args="ui journal 3"  (journal pane alone)
  *   gradlew :lwjgl3:run --args="ui barter 3"   (barter window alone)
+ *   gradlew :lwjgl3:run --args="ui character 3" (character sheet alone)
+ *   gradlew :lwjgl3:run --args="ui book 3"     (book read pane alone)
+ *   gradlew :lwjgl3:run --args="ui inventory 3" (inventory pane alone)
+ * One run captures every screen above (normal, black, dialogue, journal,
+ * barter, character, book, inventory, pieces) by cycling through them:
+ *   gradlew :lwjgl3:run --args="ui all"
  * Bands are image coordinates (row 0 at the top). Thresholds sit at
  * roughly half the measured counts so pattern changes do not flake,
  * while a missing border, scrollbar, or button still fails loudly.
@@ -108,9 +114,8 @@ class UiPixelTest {
         assertEquals(800, img.getWidth());
         assertEquals(600, img.getHeight());
 
-        // Window interiors are the translucent dark blue fill.
+        // Window interior is the translucent dark blue fill.
         assertDark(img, 250, 250);
-        assertDark(img, 700, 500);
 
         // Loot pane border: gold beads along top, bottom, and left edges.
         assertAtLeast("loot top border", goldCount(img, 30, 488, 52, 62), 40 * goldFactor);
@@ -133,9 +138,6 @@ class UiPixelTest {
         assertAtLeast("take buttons", goldCount(img, 410, 465, 100, 350), 800 * goldFactor);
         assertAtLeast("bottom buttons", goldCount(img, 150, 360, 380, 418), 150 * goldFactor);
 
-        // Character pane border and title.
-        assertAtLeast("character top border", goldCount(img, 600, 790, 408, 418), 15 * goldFactor);
-        assertAtLeast("character title", goldCount(img, 650, 750, 420, 445), 50 * goldFactor);
     }
 
     @Test
@@ -199,11 +201,63 @@ class UiPixelTest {
         BufferedImage img = loadCapture("ui-barter.png");
         assertEquals(800, img.getWidth());
         assertEquals(600, img.getHeight());
-        assertAtLeast("barter top border", goldCount(img, 80, 669, 40, 64), 1000);
-        assertAtLeast("barter stock rows", goldCount(img, 80, 374, 100, 249), 800);
-        assertAtLeast("barter your rows", goldCount(img, 375, 669, 100, 249), 500);
-        assertAtLeast("barter piles", goldCount(img, 80, 669, 300, 399), 400);
+        assertAtLeast("barter top border", goldCount(img, 80, 669, 26, 50), 1000);
+        assertAtLeast("barter stock rows", goldCount(img, 80, 374, 86, 249), 800);
+        assertAtLeast("barter your rows", goldCount(img, 375, 669, 86, 249), 500);
+        assertAtLeast("barter piles", goldCount(img, 80, 669, 286, 399), 400);
         assertAtLeast("barter offer row", goldCount(img, 80, 669, 460, 507), 300);
-        assertLessSaturated("barter top border", img, 80, 40, 669, 55);
+        assertLessSaturated("barter top border", img, 80, 26, 669, 41);
+    }
+
+    /**
+     * Character-only capture ("ui character" launcher mode): the sheet
+     * window spans roughly x158-655, y64-589 (top-origin) and fits its
+     * stats without a scrollbar at the sample size. Top border alone
+     * holds about 2228 gold pixels in its 8 px band.
+     */
+    @Test
+    void characterPreviewPixels() throws Exception {
+        BufferedImage img = loadCapture("ui-character.png");
+        assertEquals(800, img.getWidth());
+        assertEquals(600, img.getHeight());
+        assertAtLeast("character top border", goldCount(img, 158, 655, 64, 88), 1000);
+        assertAtLeast("character title", goldCount(img, 300, 520, 73, 103), 50);
+        assertAtLeast("character stats", goldCount(img, 190, 620, 180, 480), 300);
+        assertAtLeast("character close row", goldCount(img, 158, 655, 540, 589), 200);
+        assertLessSaturated("character top border", img, 158, 64, 655, 79);
+    }
+
+    /**
+     * Book-only capture ("ui book" launcher mode): the read pane spans
+     * roughly x170-627, y32-457. Top border alone holds about 2032
+     * gold pixels in its 8 px band.
+     */
+    @Test
+    void bookPreviewPixels() throws Exception {
+        BufferedImage img = loadCapture("ui-book.png");
+        assertEquals(800, img.getWidth());
+        assertEquals(600, img.getHeight());
+        assertAtLeast("book top border", goldCount(img, 170, 627, 32, 56), 1000);
+        assertAtLeast("book title", goldCount(img, 300, 520, 41, 71), 50);
+        assertAtLeast("book text", goldCount(img, 190, 600, 140, 320), 100);
+        assertAtLeast("book close row", goldCount(img, 170, 627, 415, 457), 100);
+        assertLessSaturated("book top border", img, 170, 32, 627, 47);
+    }
+
+    /**
+     * Inventory-only capture ("ui inventory" launcher mode): the pane
+     * spans roughly x170-643, y52-457, with action buttons down the
+     * right side. Top border alone holds about 2108 gold pixels in
+     * its 8 px band.
+     */
+    @Test
+    void inventoryPreviewPixels() throws Exception {
+        BufferedImage img = loadCapture("ui-inventory.png");
+        assertEquals(800, img.getWidth());
+        assertEquals(600, img.getHeight());
+        assertAtLeast("inventory top border", goldCount(img, 170, 643, 52, 76), 1000);
+        assertAtLeast("inventory buttons", goldCount(img, 500, 643, 140, 350), 400);
+        assertAtLeast("inventory close row", goldCount(img, 170, 643, 415, 457), 100);
+        assertLessSaturated("inventory top border", img, 170, 52, 643, 67);
     }
 }

@@ -41,6 +41,12 @@ public final class EsmNpc {
     public int services;
     /** NPDT gold pool. -1 when the record carries none. */
     public int gold = -1;
+    /** NPDT attribute bytes in stored order (52-byte form only). Zeroed when autocalculating. */
+    public final int[] attributes = new int[8];
+    /** NPDT skill bytes in stored order (52-byte form only). Zeroed when autocalculating. */
+    public final int[] skills = new int[27];
+    /** True for the 12-byte NPDT form; its numbers derive from class, race, and level later. */
+    public boolean autocalc;
     /** 52-byte NPDT skill/attribute reads for barter prices. -1 when absent. */
     public int mercantile = -1;
     public int personality = -1;

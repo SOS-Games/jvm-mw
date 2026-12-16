@@ -37,6 +37,12 @@ public final class EsmFile {
     public final Map<String, EsmCreature> creatures = new LinkedHashMap<>();
     public final Map<String, EsmLevc> levc = new LinkedHashMap<>();
     public final Map<String, EsmRace> races = new LinkedHashMap<>();
+    /** {@code SKIL} id (lowercase) → skill record. */
+    public final Map<String, EsmSkill> skills = new LinkedHashMap<>();
+    /** {@code SKIL} INDX → skill record. Null until that record loads. */
+    public final EsmSkill[] skillsByIndex = new EsmSkill[27];
+    /** {@code CLAS} id (lowercase) → class record. */
+    public final Map<String, EsmClass> classes = new LinkedHashMap<>();
     public final Map<String, EsmBodyPart> bodies = new LinkedHashMap<>();
     public final Set<String> actorIds = new HashSet<>();
     public final List<String> interiorNames = new ArrayList<>();
@@ -81,6 +87,10 @@ public final class EsmFile {
                 file.readInfo(esm);
             } else if ("GLOB".equals(rec)) {
                 file.readGlob(esm);
+            } else if ("SKIL".equals(rec)) {
+                file.readSkill(esm);
+            } else if ("CLAS".equals(rec)) {
+                file.readClass(esm);
             } else {
                 esm.skipRecord();
             }
@@ -104,6 +114,10 @@ public final class EsmFile {
                 file.readLevc(esm);
             } else if ("RACE".equals(rec)) {
                 file.readRace(esm);
+            } else if ("SKIL".equals(rec)) {
+                file.readSkill(esm);
+            } else if ("CLAS".equals(rec)) {
+                file.readClass(esm);
             } else if ("BODY".equals(rec)) {
                 file.readBody(esm);
             } else if ("CELL".equals(rec)) {
@@ -144,6 +158,8 @@ public final class EsmFile {
         found.creatures = file.creatures;
         found.levc = file.levc;
         found.races = file.races;
+        found.skills = file.skills;
+        found.classes = file.classes;
         found.bodies = file.bodies;
         found.actorIds = file.actorIds;
         found.dials = file.dials;
@@ -178,6 +194,10 @@ public final class EsmFile {
                 file.readLevc(esm);
             } else if ("RACE".equals(rec)) {
                 file.readRace(esm);
+            } else if ("SKIL".equals(rec)) {
+                file.readSkill(esm);
+            } else if ("CLAS".equals(rec)) {
+                file.readClass(esm);
             } else if ("BODY".equals(rec)) {
                 file.readBody(esm);
             } else if ("LTEX".equals(rec)) {
@@ -217,6 +237,8 @@ public final class EsmFile {
         center.creatures = file.creatures;
         center.levc = file.levc;
         center.races = file.races;
+        center.skills = file.skills;
+        center.classes = file.classes;
         center.bodies = file.bodies;
         center.actorIds = file.actorIds;
         center.landTextures = file.landTextures;
@@ -548,7 +570,7 @@ public final class EsmFile {
                     esm.getSubHeader();
                     if ("CLOT".equals(rec)) {
                         obj.clothType = esm.getI32();
-                        esm.getF32();
+                        obj.weight = esm.getF32();
                         obj.value = esm.getU16();
                     }
                     esm.skipRestOfSub();
@@ -557,17 +579,40 @@ public final class EsmFile {
                     esm.getSubHeader();
                     if ("ARMO".equals(rec)) {
                         obj.armorType = esm.getI32();
-                        esm.getF32();
+                        obj.weight = esm.getF32();
                         obj.value = esm.getI32();
                     }
                     esm.skipRestOfSub();
                 }
-                case "WPDT", "BKDT", "MCDT", "IRDT", "ALDT", "LKDT", "PBDT" -> {
-                    // weight (f32), value (i32): same head in all seven.
+                case "WPDT", "BKDT", "MCDT", "ALDT", "LKDT", "PBDT" -> {
+                    // weight (f32), value (i32): same head in all six.
+                    // WEAP also carries its type (i16) right after the value.
                     esm.getSubHeader();
                     if (esm.leftSub() >= 8) {
-                        esm.skip(4);
+                        obj.weight = esm.getF32();
                         obj.value = esm.getI32();
+                        if ("WEAP".equals(rec) && esm.leftSub() >= 2) {
+                            obj.weaponType = esm.getI16();
+                        }
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "IRDT" -> {
+                    // weight (f32), value (i32), effects, skills, attributes:
+                    // four i32 ids in each group, 56 bytes in all.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 8) {
+                        obj.weight = esm.getF32();
+                        obj.value = esm.getI32();
+                        for (int i = 0; i < obj.ingredientEffects.length && esm.leftSub() >= 4; i++) {
+                            obj.ingredientEffects[i] = esm.getI32();
+                        }
+                        for (int i = 0; i < obj.ingredientSkills.length && esm.leftSub() >= 4; i++) {
+                            obj.ingredientSkills[i] = esm.getI32();
+                        }
+                        for (int i = 0; i < obj.ingredientAttributes.length && esm.leftSub() >= 4; i++) {
+                            obj.ingredientAttributes[i] = esm.getI32();
+                        }
                     }
                     esm.skipRestOfSub();
                 }
@@ -575,10 +620,39 @@ public final class EsmFile {
                     // type (i32), quality (f32), weight (f32), value (i32).
                     esm.getSubHeader();
                     if (esm.leftSub() >= 16) {
-                        esm.skip(12);
+                        esm.skip(8);
+                        obj.weight = esm.getF32();
                         obj.value = esm.getI32();
                     }
                     esm.skipRestOfSub();
+                }
+                case "ENAM" -> {
+                    // Potion effect, 24 bytes: effect id (i16), skill (i8),
+                    // attribute (i8), range, area, duration, magnitude low
+                    // and high (i32 each). Potions repeat this subrecord.
+                    esm.getSubHeader();
+                    if ("ALCH".equals(rec) && esm.leftSub() >= 24) {
+                        int effectId = esm.getI16();
+                        int skill = esm.getI8();
+                        int attribute = esm.getI8();
+                        int range = esm.getI32();
+                        int area = esm.getI32();
+                        int duration = esm.getI32();
+                        int magnMin = esm.getI32();
+                        int magnMax = esm.getI32();
+                        obj.effects.add(new EsmEffect(effectId, skill, attribute, range, area,
+                            duration, magnMin, magnMax));
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "BNAM" -> {
+                    // Book text at the top level. Body part BNAM entries are
+                    // read inside the INDX case and never reach this branch.
+                    if ("BOOK".equals(rec)) {
+                        obj.bookText = esm.getHString();
+                    } else {
+                        esm.skipHSub();
+                    }
                 }
                 case "INDX" -> {
                     EsmPartRef part = new EsmPartRef();
@@ -826,12 +900,13 @@ public final class EsmFile {
                     int size = esm.leftSub();
                     if (size == 52) {
                         npc.level = esm.getI16();
-                        esm.skip(6);
-                        npc.personality = esm.getU8();
-                        npc.luck = esm.getU8();
-                        esm.skip(24);
-                        npc.mercantile = esm.getU8();
-                        esm.skip(3);
+                        for (int i = 0; i < npc.attributes.length; i++) {
+                            npc.attributes[i] = esm.getU8();
+                        }
+                        for (int i = 0; i < npc.skills.length; i++) {
+                            npc.skills[i] = esm.getU8();
+                        }
+                        esm.skip(1);
                         npc.health = esm.getU16();
                         npc.magicka = esm.getU16();
                         npc.fatigue = esm.getU16();
@@ -840,6 +915,9 @@ public final class EsmFile {
                         npc.rank = esm.getU8();
                         esm.skip(1);
                         npc.gold = esm.getI32();
+                        npc.personality = npc.attributes[6];
+                        npc.luck = npc.attributes[7];
+                        npc.mercantile = npc.skills[24];
                         npc.hasStats = true;
                     } else if (size >= 12) {
                         npc.level = esm.getI16();
@@ -848,11 +926,13 @@ public final class EsmFile {
                         npc.rank = esm.getU8();
                         esm.skip(3);
                         npc.gold = esm.getI32();
+                        npc.autocalc = true;
                     } else if (size >= 5) {
                         npc.level = esm.getI16();
                         npc.disposition = esm.getU8();
                         npc.reputation = esm.getU8();
                         npc.rank = esm.getU8();
+                        npc.autocalc = true;
                     }
                     esm.skipRestOfSub();
                 }
@@ -1101,6 +1181,72 @@ public final class EsmFile {
         }
         if (!race.id.isEmpty()) {
             races.put(race.id.toLowerCase(Locale.ROOT), race);
+        }
+    }
+
+    private void readSkill(EsmReader esm) {
+        EsmSkill skill = new EsmSkill();
+        boolean hasIndex = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> skill.id = esm.getHString();
+                case "INDX" -> {
+                    esm.getSubHeader();
+                    skill.index = esm.getI32();
+                    hasIndex = true;
+                    esm.skipRestOfSub();
+                }
+                case "SKDT" -> {
+                    // Governing attribute (i32), specialization (i32), then
+                    // four floats this slice does not keep.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 8) {
+                        skill.attribute = esm.getI32();
+                        skill.specialization = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!skill.id.isEmpty()) {
+            skills.put(skill.id.toLowerCase(Locale.ROOT), skill);
+        }
+        if (hasIndex && skill.index >= 0 && skill.index < skillsByIndex.length) {
+            skillsByIndex[skill.index] = skill;
+        }
+    }
+
+    private void readClass(EsmReader esm) {
+        EsmClass cls = new EsmClass();
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> cls.id = esm.getHString();
+                case "CLDT" -> {
+                    // 2 favored attributes, specialization, 5 [minor, major]
+                    // skill pairs, playable, services: 15 i32s in all.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 60) {
+                        for (int i = 0; i < cls.favoredAttributes.length; i++) {
+                            cls.favoredAttributes[i] = esm.getI32();
+                        }
+                        cls.specialization = esm.getI32();
+                        for (int slot = 0; slot < cls.skillPairs.length; slot++) {
+                            cls.skillPairs[slot][0] = esm.getI32();
+                            cls.skillPairs[slot][1] = esm.getI32();
+                        }
+                        cls.playable = esm.getI32();
+                        cls.services = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!cls.id.isEmpty()) {
+            classes.put(cls.id.toLowerCase(Locale.ROOT), cls);
         }
     }
 
@@ -1511,6 +1657,8 @@ public final class EsmFile {
         public Map<String, EsmCreature> creatures = Map.of();
         public Map<String, EsmLevc> levc = Map.of();
         public Map<String, EsmRace> races = Map.of();
+        public Map<String, EsmSkill> skills = Map.of();
+        public Map<String, EsmClass> classes = Map.of();
         public Map<String, EsmBodyPart> bodies = Map.of();
         public Set<String> actorIds = Set.of();
         public Map<Integer, String> landTextures = Map.of();

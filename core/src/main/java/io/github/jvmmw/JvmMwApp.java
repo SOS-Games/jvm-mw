@@ -45,6 +45,7 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 
 import io.github.jvmmw.actor.ActorVitals;
+import io.github.jvmmw.actor.PlayerStats;
 import io.github.jvmmw.audio.AudioBox;
 import io.github.jvmmw.ui.GameFonts;
 import io.github.jvmmw.render.ContainerOpen;
@@ -54,6 +55,7 @@ import io.github.jvmmw.ui.InventoryScreen;
 import io.github.jvmmw.ui.BarterScreen;
 import io.github.jvmmw.ui.DialogueScreen;
 import io.github.jvmmw.ui.JournalScreen;
+import io.github.jvmmw.ui.BookScreen;
 import io.github.jvmmw.ui.LootScreen;
 import io.github.jvmmw.ui.MenuTextures;
 import io.github.jvmmw.ui.UiScreen;
@@ -64,6 +66,8 @@ import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.BarterRules;
+import io.github.jvmmw.esm.EquipRules;
+import io.github.jvmmw.esm.UseRules;
 import io.github.jvmmw.esm.DialogueScripts;
 import io.github.jvmmw.esm.DialogueSelect;
 import io.github.jvmmw.esm.JournalEntry;
@@ -162,6 +166,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private List<String> barterSellPileIds = List.of();
     private String barterStatus = "";
     private JournalScreen journal;
+    private BookScreen book;
     /** Quest id (lowercase) → highest journal stage recorded. */
     private final Map<String, Integer> journalStages = new LinkedHashMap<>();
     /** Append-only journal entries, oldest first. */
@@ -174,6 +179,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Item ids the player has taken from containers, one entry per unit. */
     private final List<String> playerLoot = new ArrayList<>();
     private final ActorVitals playerVitals = ActorVitals.person();
+    /** Player attributes and skills. Mercantile seeds from the debug var at start. */
+    private final PlayerStats playerStats = PlayerStats.person();
+    /** Worn equipment by slot, one owned unit per slot. */
+    private final Map<Integer, String> wornBySlot = new HashMap<>();
     private Skin skin;
     private Window hudWin;
     private ScrollPane hudScroll;
@@ -284,6 +293,23 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreviewDialogue;
     private boolean uiPreviewJournal;
     private boolean uiPreviewBarter;
+    private boolean uiPreviewBook;
+    private boolean uiPreviewInventory;
+    private boolean uiPreviewCharacter;
+    private boolean uiPreviewAll;
+    private int uiPreviewAllStep;
+    private int uiPreviewAllFrames;
+    private int uiPreviewAllFramesPerScreen = 45;
+    private static final int UI_ALL_NORMAL = 0;
+    private static final int UI_ALL_BLACK = 1;
+    private static final int UI_ALL_DIALOGUE = 2;
+    private static final int UI_ALL_JOURNAL = 3;
+    private static final int UI_ALL_BARTER = 4;
+    private static final int UI_ALL_CHARACTER = 5;
+    private static final int UI_ALL_BOOK = 6;
+    private static final int UI_ALL_INVENTORY = 7;
+    private static final int UI_ALL_PIECES = 8;
+    private static final int UI_ALL_LAST = UI_ALL_PIECES;
     private long uiPreviewDeadlineNanos;
     private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
@@ -299,6 +325,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void parseUiPreviewArgs() {
         uiPreview = startupArgs.length >= 1 && "ui".equalsIgnoreCase(startupArgs[0]);
         long waitNanos = 2_000_000_000L;
+        boolean sawWait = false;
         if (uiPreview) {
             for (int i = 1; i < startupArgs.length; i++) {
                 if ("black".equalsIgnoreCase(startupArgs[i])) {
@@ -311,14 +338,28 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewJournal = true;
                 } else if ("barter".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewBarter = true;
+                } else if ("book".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewBook = true;
+                } else if ("inventory".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewInventory = true;
+                } else if ("character".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewCharacter = true;
+                } else if ("all".equalsIgnoreCase(startupArgs[i]) || "cycle".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewAll = true;
                 } else {
                     try {
                         waitNanos = (long) (Double.parseDouble(startupArgs[i]) * 1_000_000_000d);
+                        sawWait = true;
                     } catch (NumberFormatException e) {
                         // Keep the default wait.
                     }
                 }
             }
+        }
+        if (uiPreviewAll) {
+            long seconds = waitNanos / 1_000_000_000L;
+            int frames = sawWait ? (int) Math.max(15, Math.min(240, seconds * 60)) : 45;
+            uiPreviewAllFramesPerScreen = frames;
         }
         uiPreviewDeadlineNanos = System.nanoTime() + waitNanos;
     }
@@ -437,6 +478,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                             || "inventory".equals(uiStack.currentName())
                             || "dialogue".equals(uiStack.currentName())
                             || "barter".equals(uiStack.currentName())
+                            || "book".equals(uiStack.currentName())
                             || "journal".equals(uiStack.currentName())
                             || "character".equals(uiStack.currentName()))) {
                         uiStack.pop();
@@ -1339,17 +1381,17 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private int barterBuyPrice(String itemId) {
-        return BarterRules.buyPrice(barterBaseValue(itemId), Math.round(DebugVars.mercantile),
+        return BarterRules.buyPrice(barterBaseValue(itemId), playerStats.mercantile(),
             barterNpc != null && barterNpc.mercantile >= 0 ? barterNpc.mercantile : 25,
-            dispositionBase(barterNpc), 40, 40,
+            dispositionBase(barterNpc), playerStats.luck(), playerStats.personality(),
             barterNpc != null && barterNpc.luck >= 0 ? barterNpc.luck : 40,
             barterNpc != null && barterNpc.personality >= 0 ? barterNpc.personality : 40);
     }
 
     private int barterSellPrice(String itemId) {
-        return BarterRules.sellPrice(barterBaseValue(itemId), Math.round(DebugVars.mercantile),
+        return BarterRules.sellPrice(barterBaseValue(itemId), playerStats.mercantile(),
             barterNpc != null && barterNpc.mercantile >= 0 ? barterNpc.mercantile : 25,
-            dispositionBase(barterNpc), 40, 40,
+            dispositionBase(barterNpc), playerStats.luck(), playerStats.personality(),
             barterNpc != null && barterNpc.luck >= 0 ? barterNpc.luck : 40,
             barterNpc != null && barterNpc.personality >= 0 ? barterNpc.personality : 40);
     }
@@ -1555,6 +1597,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         for (int i = 0; i < playerGold[0]; i++) {
             playerLoot.add("gold_001");
         }
+        pruneWorn();
         buyPile.clear();
         sellPile.clear();
         barterStatus = "";
@@ -1629,6 +1672,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     i++;
                 }
             }
+            pruneWorn();
         }
 
         @Override
@@ -1786,15 +1830,139 @@ public final class JvmMwApp extends ApplicationAdapter {
         loot.onResize(stage.getWidth(), stage.getHeight());
     }
 
-    /** Open the inventory pane (Tab). Contents are rebuilt on open only. */
+    /** Open the inventory pane (Tab). Contents are rebuilt on open and after each action. */
     private void openInventoryPane() {
         if (inventory == null || uiStack == null) {
             return;
         }
-        inventory.show(InventoryScreen.summarize(playerLoot,
-            id -> cellBuilder == null ? id : cellBuilder.itemName(id)), skin);
+        inventory.show(inventoryRows(), skin);
         uiStack.push(inventory);
         inventory.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /** Grouped inventory rows with equip, use, and read actions from the rules. */
+    private List<InventoryScreen.Row> inventoryRows() {
+        pruneWorn();
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (String id : playerLoot) {
+            counts.merge(id.toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
+        }
+        List<InventoryScreen.Row> rows = new ArrayList<>(counts.size());
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            String id = entry.getKey();
+            int n = entry.getValue();
+            String name = barterItemName(id);
+            EsmObject obj = barterObject(id);
+            int wornUnits = EquipRules.wornCount(wornBySlot, id);
+            boolean canEquip = obj != null && EquipRules.slotFor(obj) >= 0
+                && EquipRules.canEquip(wornBySlot, obj);
+            boolean canUse = obj != null && (UseRules.isPotion(obj) || UseRules.isIngredient(obj));
+            boolean canRead = obj != null && UseRules.isBook(obj);
+            rows.add(new InventoryScreen.Row(id, n > 1 ? name + " x" + n : name, wornUnits,
+                canEquip, canUse, canRead));
+        }
+        return rows;
+    }
+
+    private void refreshInventoryPane() {
+        if (inventory != null && skin != null) {
+            inventory.show(inventoryRows(), skin);
+            inventory.onResize(stage.getWidth(), stage.getHeight());
+        }
+    }
+
+    /** Drop worn marks for units no longer owned (sold, removed, or used). */
+    private void pruneWorn() {
+        EquipRules.prune(playerCounts(), wornBySlot);
+    }
+
+    /** Remove one unit of an item from the carry list. */
+    private boolean consumeLootUnit(String itemId) {
+        for (int i = 0; i < playerLoot.size(); i++) {
+            if (playerLoot.get(i).equalsIgnoreCase(itemId)) {
+                playerLoot.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void equipFromInventory(String itemId) {
+        EsmObject obj = barterObject(itemId);
+        if (obj != null && EquipRules.equip(playerCounts(), wornBySlot, itemId, obj)) {
+            refreshInventoryPane();
+        }
+    }
+
+    private void unequipFromInventory(String itemId) {
+        for (int slot = 0; slot < EquipRules.SLOT_NAMES.length; slot++) {
+            String wornId = wornBySlot.get(slot);
+            if (wornId != null && wornId.equalsIgnoreCase(itemId)) {
+                EquipRules.unequipSlot(wornBySlot, slot);
+                break;
+            }
+        }
+        refreshInventoryPane();
+    }
+
+    private void useFromInventory(String itemId) {
+        EsmObject obj = barterObject(itemId);
+        if (obj == null || !consumeLootUnit(itemId)) {
+            return;
+        }
+        if (UseRules.isPotion(obj)) {
+            UseRules.applyPotion(obj.effects, playerVitals, playerStats);
+        } else if (UseRules.isIngredient(obj)) {
+            int roll = java.util.concurrent.ThreadLocalRandom.current().nextInt(100);
+            if (UseRules.ingredientRollSucceeds(playerStats, roll)) {
+                UseRules.applyIngredient(obj, playerVitals, playerStats);
+            }
+        } else {
+            playerLoot.add(obj.id.isEmpty() ? itemId : obj.id);
+            return;
+        }
+        pruneWorn();
+        refreshInventoryPane();
+    }
+
+    private void readFromInventory(String itemId) {
+        EsmObject obj = barterObject(itemId);
+        if (obj == null || book == null || uiStack == null) {
+            return;
+        }
+        book.show(barterItemName(itemId), obj.bookText, skin);
+        uiStack.push(book);
+        book.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /** Append attributes, skills (three per line), and worn gear to sheet lines. */
+    private void appendStatsLines(List<String> lines) {
+        lines.add("Attributes");
+        for (int half = 0; half < 4; half++) {
+            int a = half * 2;
+            lines.add(PlayerStats.ATTRIBUTE_NAMES[a] + " " + playerStats.attribute(a)
+                + " · " + PlayerStats.ATTRIBUTE_NAMES[a + 1] + " " + playerStats.attribute(a + 1));
+        }
+        lines.add("Skills");
+        for (int i = 0; i < PlayerStats.SKILL_NAMES.length; i += 3) {
+            StringBuilder sb = new StringBuilder();
+            for (int k = 0; k < 3 && i + k < PlayerStats.SKILL_NAMES.length; k++) {
+                if (k > 0) {
+                    sb.append("   ");
+                }
+                sb.append(PlayerStats.SKILL_NAMES[i + k]).append(' ').append(playerStats.skill(i + k));
+            }
+            lines.add(sb.toString());
+        }
+        if (!wornBySlot.isEmpty()) {
+            lines.add("Worn");
+            for (int slot = 0; slot < EquipRules.SLOT_NAMES.length; slot++) {
+                String wornId = wornBySlot.get(slot);
+                if (wornId != null) {
+                    lines.add(EquipRules.SLOT_NAMES[slot] + ": " + barterItemName(wornId));
+                }
+            }
+        }
     }
 
     /** Open the character sheet (C). Lines rebuild on open only. */
@@ -1802,16 +1970,18 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (character == null || uiStack == null) {
             return;
         }
+        pruneWorn();
         int gold = 0;
         for (String id : playerLoot) {
             if ("gold_001".equalsIgnoreCase(id)) {
                 gold++;
             }
         }
-        character.show(CharacterScreen.sheetLines(playerVitals.health, playerVitals.baseHealth,
-            playerVitals.magicka, playerVitals.baseMagicka,
-            playerVitals.fatigue, playerVitals.baseFatigue,
-            playerLoot.size(), gold), skin);
+        List<String> lines = new ArrayList<>(CharacterScreen.sheetLines(playerVitals.health,
+            playerVitals.baseHealth, playerVitals.magicka, playerVitals.baseMagicka,
+            playerVitals.fatigue, playerVitals.baseFatigue, playerLoot.size(), gold));
+        appendStatsLines(lines);
+        character.show(lines, skin);
         uiStack.push(character);
         character.onResize(stage.getWidth(), stage.getHeight());
     }
@@ -1851,6 +2021,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (perfHud != null) {
             perfHud.setVisible(false);
         }
+        if (uiPreviewAll) {
+            showUiPreviewStep(UI_ALL_NORMAL);
+            return;
+        }
         if (uiPreviewPieces) {
             setupUiPieces();
             return;
@@ -1867,6 +2041,23 @@ public final class JvmMwApp extends ApplicationAdapter {
             setupUiBarterPreview();
             return;
         }
+        if (uiPreviewBook) {
+            setupUiBookPreview();
+            return;
+        }
+        if (uiPreviewInventory) {
+            setupUiInventoryPreview();
+            return;
+        }
+        if (uiPreviewCharacter) {
+            setupUiCharacterPreview();
+            return;
+        }
+        setupUiNormalPreview();
+    }
+
+    /** Combined preview (loot pane): also the black variant, which differs only in clear color. */
+    private void setupUiNormalPreview() {
         java.util.List<String> lootLabels = java.util.Arrays.asList(
             "Iron Dagger x2", "Gold x12", "Flora Muckspur", "Lockpick x5", "Steel Longsword",
             "Cheap Wine", "Bread", "Torch x3", "Soul Gem (Common)", "Moon Sugar",
@@ -1875,11 +2066,78 @@ public final class JvmMwApp extends ApplicationAdapter {
         loot.placeWindow(16f, 180f);
         loot.root().setVisible(true);
         stage.getRoot().addActor(loot.root());
-        character.show(CharacterScreen.sheetLines(84, 100, 50, 100, 150, 150, 3, 12), skin);
-        character.placeWindow(600f, 16f);
+        Gdx.app.log("JVM-MW", "ui preview ready");
+    }
+
+    /** One step of the all-screens cycle (ui all): clear the stage, then set up that screen. */
+    private void showUiPreviewStep(int step) {
+        uiPreviewAllStep = step;
+        uiPreviewAllFrames = 0;
+        uiPreviewBlack = step == UI_ALL_BLACK;
+        stage.getRoot().clearChildren();
+        switch (step) {
+            case UI_ALL_DIALOGUE -> setupUiDialoguePreview();
+            case UI_ALL_JOURNAL -> setupUiJournalPreview();
+            case UI_ALL_BARTER -> setupUiBarterPreview();
+            case UI_ALL_CHARACTER -> setupUiCharacterPreview();
+            case UI_ALL_BOOK -> setupUiBookPreview();
+            case UI_ALL_INVENTORY -> setupUiInventoryPreview();
+            case UI_ALL_PIECES -> setupUiPieces();
+            default -> setupUiNormalPreview();
+        }
+        Gdx.app.log("JVM-MW", "ui all step " + step + " ready");
+    }
+
+    private static String uiPreviewAllPath(int step) {
+        return switch (step) {
+            case UI_ALL_BLACK -> "uitest/ui-black.png";
+            case UI_ALL_DIALOGUE -> "uitest/ui-dialogue.png";
+            case UI_ALL_JOURNAL -> "uitest/ui-journal.png";
+            case UI_ALL_BARTER -> "uitest/ui-barter.png";
+            case UI_ALL_CHARACTER -> "uitest/ui-character.png";
+            case UI_ALL_BOOK -> "uitest/ui-book.png";
+            case UI_ALL_INVENTORY -> "uitest/ui-inventory.png";
+            case UI_ALL_PIECES -> "uitest/ui-pieces.png";
+            default -> "uitest/ui-preview.png";
+        };
+    }
+
+    /** Read the framebuffer back upright and write it to a uitest PNG. */
+    private void captureUiPreviewTo(String shotPath) {
+        Pixmap pm = Pixmap.createFromFrameBuffer(0, 0, 800, 600);
+        // Framebuffer readback comes out upside down; flip rows so the
+        // file is a normal top-down image for pixel tests and viewers.
+        int w = pm.getWidth();
+        int h = pm.getHeight();
+        byte[] src = new byte[w * h * 4];
+        pm.getPixels().duplicate().get(src);
+        byte[] flipped = new byte[src.length];
+        int rowBytes = w * 4;
+        for (int y = 0; y < h; y++) {
+            System.arraycopy(src, (h - 1 - y) * rowBytes, flipped, y * rowBytes, rowBytes);
+        }
+        Pixmap upright = new Pixmap(w, h, Pixmap.Format.RGBA8888);
+        upright.getPixels().put(flipped);
+        Gdx.files.local("uitest").file().mkdirs();
+        com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local(shotPath), upright);
+        upright.dispose();
+        pm.dispose();
+        Gdx.app.log("JVM-MW", "ui preview screenshot " + shotPath + " glError=" + Gdx.gl.glGetError());
+    }
+
+    /** Character-only preview (ui character): sample sheet with stats and worn gear. */
+    private void setupUiCharacterPreview() {
+        java.util.List<String> sheet = new ArrayList<>(
+            CharacterScreen.sheetLines(84, 100, 50, 100, 150, 150, 3, 12));
+        appendStatsLines(sheet);
+        sheet.add("Worn");
+        sheet.add("Cuirass: Iron Cuirass");
+        sheet.add("CarriedRight: Iron Dagger");
+        character.show(sheet, skin);
+        character.placeWindow(158f, 8f);
         character.root().setVisible(true);
         stage.getRoot().addActor(character.root());
-        Gdx.app.log("JVM-MW", "ui preview ready");
+        Gdx.app.log("JVM-MW", "ui character preview ready");
     }
 
     /** Pieces showcase: each menu texture alone, enlarged, for defect hunting. */
@@ -1971,6 +2229,35 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "ui barter preview ready");
     }
 
+    /** Book-only preview (ui book): sample title and text, centered. */
+    private void setupUiBookPreview() {
+        book.show("The Lusty Argonian Maid",
+            "It was a bright cold day in December, and the winds of winter whispered through the "
+                + "trees of eastern Morrowind. Crassius Curio leaned back in his chair and "
+                + "sighed, the latest volume of his beloved series open before him.\n\n"
+                + "\"Oh, Polonius,\" she cried, \"you doway with my virtue!\"",
+            skin);
+        book.placeWindow(170f, 140f);
+        book.root().setVisible(true);
+        stage.getRoot().addActor(book.root());
+        Gdx.app.log("JVM-MW", "ui book preview ready");
+    }
+
+    /** Inventory-only preview (ui inventory): sample rows with action buttons. */
+    private void setupUiInventoryPreview() {
+        inventory.show(java.util.Arrays.asList(
+            new InventoryScreen.Row("iron_cuirass", "Iron Cuirass", 1, false, false, false),
+            new InventoryScreen.Row("iron_dagger", "Iron Dagger x2", 0, true, false, false),
+            new InventoryScreen.Row("p_restore_health_s", "Standard Restore Health Potion", 0, false, true, false),
+            new InventoryScreen.Row("ingred_corkbulb_root_01", "Corkbulb Root x3", 0, false, true, false),
+            new InventoryScreen.Row("book_skillmarksman1", "The Far Shores of Long Blade", 0, false, false, true),
+            new InventoryScreen.Row("gold_001", "Gold x12", 0, false, false, false)), skin);
+        inventory.placeWindow(170f, 140f);
+        inventory.root().setVisible(true);
+        stage.getRoot().addActor(inventory.root());
+        Gdx.app.log("JVM-MW", "ui inventory preview ready");
+    }
+
     private void renderUiPreview() {
         if (uiPreviewBlack) {
             Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
@@ -1980,36 +2267,35 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
         ForwardRenderer.resetForScene2d();
         updateLoader();
-        loot.placeWindow(16f, 180f);
-        character.placeWindow(600f, 16f);
+        if (!uiPreviewAll && !uiPreviewPieces && !uiPreviewDialogue && !uiPreviewJournal && !uiPreviewBarter
+            && !uiPreviewBook && !uiPreviewInventory && !uiPreviewCharacter) {
+            loot.placeWindow(16f, 180f);
+        }
         stage.act(Gdx.graphics.getDeltaTime());
         stage.draw();
+        if (uiPreviewAll) {
+            uiPreviewAllFrames++;
+            if (uiPreviewAllFrames >= uiPreviewAllFramesPerScreen) {
+                captureUiPreviewTo(uiPreviewAllPath(uiPreviewAllStep));
+                if (uiPreviewAllStep >= UI_ALL_LAST) {
+                    Gdx.app.exit();
+                } else {
+                    showUiPreviewStep(uiPreviewAllStep + 1);
+                }
+            }
+            return;
+        }
         if (!uiPreviewDone && System.nanoTime() >= uiPreviewDeadlineNanos) {
             uiPreviewDone = true;
-            Pixmap pm = Pixmap.createFromFrameBuffer(0, 0, 800, 600);
-            // Framebuffer readback comes out upside down; flip rows so the
-            // file is a normal top-down image for pixel tests and viewers.
-            int w = pm.getWidth();
-            int h = pm.getHeight();
-            byte[] src = new byte[w * h * 4];
-            pm.getPixels().duplicate().get(src);
-            byte[] flipped = new byte[src.length];
-            int rowBytes = w * 4;
-            for (int y = 0; y < h; y++) {
-                System.arraycopy(src, (h - 1 - y) * rowBytes, flipped, y * rowBytes, rowBytes);
-            }
-            Pixmap upright = new Pixmap(w, h, Pixmap.Format.RGBA8888);
-            upright.getPixels().put(flipped);
             String shotPath = uiPreviewPieces ? "uitest/ui-pieces.png"
+                : uiPreviewCharacter ? "uitest/ui-character.png"
+                : uiPreviewBook ? "uitest/ui-book.png"
+                : uiPreviewInventory ? "uitest/ui-inventory.png"
                 : uiPreviewBarter ? "uitest/ui-barter.png"
                 : uiPreviewJournal ? "uitest/ui-journal.png"
                 : uiPreviewDialogue ? "uitest/ui-dialogue.png"
                 : uiPreviewBlack ? "uitest/ui-black.png" : "uitest/ui-preview.png";
-            Gdx.files.local("uitest").file().mkdirs();
-            com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local(shotPath), upright);
-            upright.dispose();
-            pm.dispose();
-            Gdx.app.log("JVM-MW", "ui preview screenshot " + shotPath + " glError=" + Gdx.gl.glGetError());
+            captureUiPreviewTo(shotPath);
             Gdx.app.exit();
         }
     }
@@ -2264,6 +2550,26 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiStack.pop();
                 }
             }
+
+            @Override
+            public void onEquip(String itemId) {
+                equipFromInventory(itemId);
+            }
+
+            @Override
+            public void onUnequip(String itemId) {
+                unequipFromInventory(itemId);
+            }
+
+            @Override
+            public void onUse(String itemId) {
+                useFromInventory(itemId);
+            }
+
+            @Override
+            public void onRead(String itemId) {
+                readFromInventory(itemId);
+            }
         });
         dialogue = new DialogueScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         dialogue.setListener(new DialogueScreen.Listener() {
@@ -2319,6 +2625,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public void onCloseRequest() {
                 if ("journal".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
+            }
+        });
+        book = new BookScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        book.setListener(new BookScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                if ("book".equals(uiStack.currentName())) {
                     uiStack.pop();
                 }
             }
@@ -2919,6 +3234,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             if (journal != null) {
                 journal.onResize(stage.getWidth(), stage.getHeight());
+            }
+            if (book != null) {
+                book.onResize(stage.getWidth(), stage.getHeight());
             }
             if (barter != null) {
                 barter.onResize(stage.getWidth(), stage.getHeight());

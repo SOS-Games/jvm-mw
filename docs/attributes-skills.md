@@ -8,14 +8,21 @@ raising them over a career.
 
 ## Where things stand
 
-- No attribute or skill value is parsed or stored for any actor.
-  `EsmNpc` and `EsmCreature` carry no stats block in the reader.
-- `EsmRace` carries height, weight, and the beast flag only. Race
-  bonuses, class skills, and birthsign effects are unparsed
-  (character creation spec lists them as its first slice).
-- Several specced systems need readings and have designed around a
-  neutral default: mercantile for trading prices, weapon skills
-  for combat rolls, school skills for spell success.
+- Phase 76 parses the full NPC numbers: all 8 attributes and
+  27 skills from the 52-byte `NPDT`, with the 12-byte form
+  marked autocalc (its numbers are derived at runtime in
+  OpenMW; that derivation is still to come). `SKIL` records
+  give each skill's governing attribute, and `CLAS` records
+  carry favored attributes and major/minor skills.
+- The player has a `PlayerStats` store: attributes start at
+  40 and skills at 5, the level-1 base before race and class
+  choices exist. Mercantile seeds from
+  `jvmmw.debug.mercantile` so the old tuning knob still works.
+  The character sheet shows attributes, skills, and worn gear.
+- Barter prices read the player's mercantile, luck, and
+  personality from the store. Autocalc merchants keep the
+  fallback mercantile 25 until derivation lands. Nothing
+  raises a skill, and no training exists.
 
 ## Design
 

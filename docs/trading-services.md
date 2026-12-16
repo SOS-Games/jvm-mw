@@ -14,8 +14,9 @@ a conversation reaches a merchant. Price skill values come from
   clothing), and NPC records carry gold pool, services flag,
   mercantile/personality/luck, and inventory counts.
 - Prices follow OpenMW's barter formula (fatigue at full),
-  unit tested in `BarterRules`. Your mercantile comes from
-  `jvmmw.debug.mercantile` (default 0) until stats exist.
+  unit tested in `BarterRules`. Your mercantile, luck, and
+  personality come from the player stats store (phase 76);
+  mercantile seeds from `jvmmw.debug.mercantile` at start.
 - Talking to a merchant offers a **Barter** topic. The barter
   window (phase 75) shows their sellable stock (your carry list
   minus worn gear) and your goods, builds buy and sell piles by

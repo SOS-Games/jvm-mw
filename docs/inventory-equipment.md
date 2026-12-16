@@ -9,18 +9,18 @@ trading all build on this spec.
 
 ## Where things stand
 
-- NPC inventory is parsed: `EsmNpc.inventory` is the list of item
-  ids from the ESM, and `autoEquip` dresses people from it, preferring
-  armor over clothes and higher value within a kind. Body-part slots
-  (`PRT_*`) and armor and clothing types are already modeled on
-  `EsmObject`, along with a base `value`.
-- The player has no carry list. Taking an item records its ref key
-  in `takenKeys` so it stays gone across cell swaps, and unparents
-  the mesh. Nothing remembers owning it, and there are no counts.
-- There is no gold anywhere: no balance, no gold item, no prices
-  beyond the raw `value` field.
-- Containers play a lid animation only. Nothing inside a container
-  is listed, movable, or takeable as a group.
+- The carry list (`playerLoot`, one entry per unit) and the
+  gold stack shipped with looting and trading. Phases 77-78
+  added the rules on top: manual equip and unequip into the
+  19 worn slots, potions and ingredients usable from the
+  inventory, and books readable in a read pane.
+- `EquipRules` owns slot mapping, ring order, and the shield
+  and two-handed refusal. Worn marks prune whenever counts
+  drop (barter, script removals, use). NPC visuals keep their
+  separate `PRT`-based auto-equip for mannequins.
+- Still missing: item condition, enchantment effects, armor
+  rating numbers, and weight limits. Scroll casting and
+  spell learning need the magic rules.
 
 ## Design
 

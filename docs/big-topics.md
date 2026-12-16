@@ -31,7 +31,7 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **Combat AI** | No detection, fight, or flee behavior. Spec: [combat-ai.md](combat-ai.md). |
 | **Dialogue / journal** | Talk, topics, conditions, result-script subset, and journal shipped (phases 70–73). Remaining: persuasion, known-topic gating, general script flow, services entry points, book-format journal (queued in [next-topics.md](next-topics.md)). Spec: [dialogue.md](dialogue.md). |
 | **Trading and services** | Barter works (phases 74-75): merchant gold, stock, and services parsed; prices use the usual formula; buy and sell move items and gold. No training, repair, haggling, or restocking yet. Spec: [trading-services.md](trading-services.md). |
-| **Inventory and equipment** | Carry list shipped (loot and inventory panes); gold counts as an item. Remaining: equip and use rules. Spec: [inventory-equipment.md](inventory-equipment.md). |
+| **Inventory and equipment** | Equip, unequip, use, and read rules shipped (phases 77-78). Still missing condition, enchantment effects, armor ratings, and weight limits. Spec: [inventory-equipment.md](inventory-equipment.md). |
 | **AI packages** | A front wander ends after its duration and can play idle2–idle9 while standing ([phase 54](phases/phase54-wander-duration.md)). A front travel walks to its point when it is within 7168 ([phase 55](phases/phase55-travel.md)). A front follow walks toward the named actor and stands when close ([phase 56](phases/phase56-follow.md)). A front escort leads the follower and waits when they lag ([phase 57](phases/phase57-escort.md)). Activate is not run. Work order: [ai-packages.md](ai-packages.md). |
 | **Navmesh** | Overlay is [phase 42](phases/phase42-navmesh-bake.md). Straight wander dests use Detour ([phase 43](phases/phase43-navmesh-path.md)). Leftover of [nav-paths.md](nav-paths.md) **6**. |
 | **Saves** | No `.ess` / OpenMW save. |
@@ -43,7 +43,7 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **Crime and factions** | No bounty, jail, or faction standing. Spec: [crime-factions.md](crime-factions.md). |
 | **Rest and waiting** | No bed rest or wait menu, and no time passing on demand. Spec: [rest-waiting.md](rest-waiting.md). |
 | **Alchemy, spellmaking and enchanting stations** | No brewing, spellmaking, or enchanting stations. Spec: [alchemy-spellmaking.md](alchemy-spellmaking.md). Combat half: [combat-magic.md](combat-magic.md). |
-| **Attributes and skills** | No attribute or skill values for combat and trading to read. Spec: [attributes-skills.md](attributes-skills.md). |
+| **Attributes and skills** | NPC stats and skill/class records parsed; player store feeds barter prices and the character sheet. No training, leveling, or autocalc derivation yet. Spec: [attributes-skills.md](attributes-skills.md). |
 | **Level-up** | No level-up, and no rest to advance one. Spec: [level-up.md](level-up.md). |
 | **New game and character creation** | The player always starts at the census boat. No race, class, or birthsign choice. Spec: [character-creation.md](character-creation.md). |
 | **Fast travel** | No world map travel. |

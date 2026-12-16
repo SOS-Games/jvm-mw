@@ -47,7 +47,19 @@ public final class EsmObject {
     public int lightFlags;
     public int clothType = -1;
     public int armorType = -1;
+    public int weaponType = -1;
+    public float weight;
     public int value;
+    /** Potion effects from ENAM subrecords. Empty for non-potions. */
+    public final List<EsmEffect> effects = new ArrayList<>();
+    /** Ingredient effect ids from IRDT. -1 marks an empty slot. */
+    public final int[] ingredientEffects = {-1, -1, -1, -1};
+    /** Ingredient skill ids from IRDT. -1 marks an empty slot. */
+    public final int[] ingredientSkills = {-1, -1, -1, -1};
+    /** Ingredient attribute ids from IRDT. -1 marks an empty slot. */
+    public final int[] ingredientAttributes = {-1, -1, -1, -1};
+    /** Book text from the BNAM subrecord. Empty for non-books. */
+    public String bookText = "";
     public final List<EsmPartRef> parts = new ArrayList<>();
     /** Container contents from NPCO entries. Empty for non-containers. */
     public final List<ContItem> contents = new ArrayList<>();

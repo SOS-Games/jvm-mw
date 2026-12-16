@@ -3,6 +3,7 @@ package io.github.jvmmw.ui;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
@@ -22,6 +23,9 @@ public final class CharacterScreen extends UiScreen {
         /** The Close button was clicked: pop this screen off the stack. */
         void onCloseRequest();
     }
+
+    private static final float LIST_WIDTH = 460f;
+    private static final float LIST_HEIGHT = 420f;
 
     private final Table window;
     private final Table rows;
@@ -48,11 +52,16 @@ public final class CharacterScreen extends UiScreen {
             }
         });
 
+        ScrollPane list = new ScrollPane(rows, skin);
+        list.setFadeScrollBars(false);
+        list.setScrollingDisabled(true, false);
+        hoverScrollFocus(list);
+
         window.add(new Label("Character", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
             window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
         }
-        window.add(rows).padBottom(8f).row();
+        window.add(list).width(LIST_WIDTH).height(LIST_HEIGHT).padBottom(8f).row();
         window.add(close).align(Align.center);
         window.pack();
         ((Group) root()).addActor(window);

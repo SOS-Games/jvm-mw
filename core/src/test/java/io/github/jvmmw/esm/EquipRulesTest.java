@@ -1,0 +1,243 @@
+package io.github.jvmmw.esm;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** EquipRules slot mapping, ring order, shield rules, swaps, and prune. */
+class EquipRulesTest {
+    private static EsmObject armor(String id, int type) {
+        EsmObject obj = new EsmObject();
+        obj.rec = "ARMO";
+        obj.id = id;
+        obj.armorType = type;
+        return obj;
+    }
+
+    private static EsmObject cloth(String id, int type) {
+        EsmObject obj = new EsmObject();
+        obj.rec = "CLOT";
+        obj.id = id;
+        obj.clothType = type;
+        return obj;
+    }
+
+    private static EsmObject weapon(String id, int type) {
+        EsmObject obj = new EsmObject();
+        obj.rec = "WEAP";
+        obj.id = id;
+        obj.weaponType = type;
+        return obj;
+    }
+
+    private static Map<String, Integer> counts(Object... entries) {
+        Map<String, Integer> result = new LinkedHashMap<>();
+        for (int i = 0; i < entries.length; i += 2) {
+            result.put((String) entries[i], (Integer) entries[i + 1]);
+        }
+        return result;
+    }
+
+    @Test
+    void slotNamesCoverAllSlots() {
+        assertEquals(19, EquipRules.SLOT_NAMES.length);
+        assertEquals("Helmet", EquipRules.SLOT_NAMES[EquipRules.SLOT_HELMET]);
+        assertEquals("LeftRing", EquipRules.SLOT_NAMES[EquipRules.SLOT_LEFT_RING]);
+        assertEquals("RightRing", EquipRules.SLOT_NAMES[EquipRules.SLOT_RIGHT_RING]);
+        assertEquals("CarriedRight", EquipRules.SLOT_NAMES[EquipRules.SLOT_CARRIED_RIGHT]);
+        assertEquals("CarriedLeft", EquipRules.SLOT_NAMES[EquipRules.SLOT_CARRIED_LEFT]);
+        assertEquals("Ammunition", EquipRules.SLOT_NAMES[EquipRules.SLOT_AMMUNITION]);
+        assertEquals(18, EquipRules.SLOT_AMMUNITION);
+    }
+
+    @Test
+    void armorSlotsByType() {
+        int[] expected = {0, 1, 3, 4, 2, 7, 5, 6, 17, 5, 6};
+        for (int type = 0; type < expected.length; type++) {
+            assertEquals(expected[type], EquipRules.slotFor(armor("a", type)), "armor " + type);
+        }
+        assertEquals(-1, EquipRules.slotFor(armor("a", -1)));
+        assertEquals(-1, EquipRules.slotFor(armor("a", 11)));
+    }
+
+    @Test
+    void clothingSlotsByType() {
+        int[] expected = {9, 7, 8, 15, 11, 6, 5, 10, 12, 14};
+        for (int type = 0; type < expected.length; type++) {
+            assertEquals(expected[type], EquipRules.slotFor(cloth("c", type)), "cloth " + type);
+        }
+        assertEquals(-1, EquipRules.slotFor(cloth("c", -1)));
+        assertEquals(-1, EquipRules.slotFor(cloth("c", 10)));
+    }
+
+    @Test
+    void weaponSlotsAndKinds() {
+        for (int type = 0; type <= 11; type++) {
+            assertEquals(EquipRules.SLOT_CARRIED_RIGHT,
+                EquipRules.slotFor(weapon("w", type)), "weapon " + type);
+        }
+        assertEquals(EquipRules.SLOT_AMMUNITION, EquipRules.slotFor(weapon("w", 12)));
+        assertEquals(EquipRules.SLOT_AMMUNITION, EquipRules.slotFor(weapon("w", 13)));
+        assertEquals(-1, EquipRules.slotFor(weapon("w", -1)));
+        assertEquals(-1, EquipRules.slotFor(weapon("w", 14)));
+
+        int[] twoHanded = {2, 4, 5, 6, 8, 9, 10};
+        for (int type = 0; type <= 13; type++) {
+            boolean want = false;
+            for (int t : twoHanded) {
+                want |= type == t;
+            }
+            assertEquals(want, EquipRules.isTwoHanded(type), "two-handed " + type);
+            assertEquals(type == 12 || type == 13, EquipRules.isAmmo(type), "ammo " + type);
+            assertEquals(type == 11, EquipRules.isThrown(type), "thrown " + type);
+        }
+    }
+
+    @Test
+    void nonEquippableHasNoSlot() {
+        EsmObject misc = new EsmObject();
+        misc.rec = "MISC";
+        misc.id = "junk";
+        assertEquals(-1, EquipRules.slotFor(misc));
+        assertEquals(-1, EquipRules.slotFor(null));
+        assertFalse(EquipRules.canEquip(new HashMap<>(), misc));
+        assertFalse(EquipRules.canEquip(new HashMap<>(), null));
+    }
+
+    @Test
+    void ringOrderLeftThenRightThenRefuse() {
+        Map<String, Integer> owned = counts("ring a", 1, "ring b", 1, "ring c", 1);
+        Map<Integer, String> worn = new HashMap<>();
+        assertTrue(EquipRules.equip(owned, worn, "ring a", cloth("ring a", EsmObject.CLOT_RING)));
+        assertEquals("ring a", worn.get(EquipRules.SLOT_LEFT_RING));
+        assertTrue(EquipRules.equip(owned, worn, "Ring B", cloth("ring b", EsmObject.CLOT_RING)));
+        assertEquals("ring b", worn.get(EquipRules.SLOT_RIGHT_RING));
+        assertFalse(EquipRules.equip(owned, worn, "ring c", cloth("ring c", EsmObject.CLOT_RING)));
+        assertEquals(2, worn.size());
+        assertFalse(EquipRules.canEquip(worn, cloth("ring c", EsmObject.CLOT_RING)));
+    }
+
+    @Test
+    void shieldRefusedWithTwoHandedWorn() {
+        Map<String, Integer> owned = counts("claymore", 1, "shield", 1);
+        Map<Integer, String> worn = new HashMap<>();
+        assertTrue(EquipRules.equip(owned, worn, "claymore", weapon("claymore", 2)));
+        assertFalse(EquipRules.equip(owned, worn, "shield", armor("shield", EsmObject.ARMO_SHIELD)));
+        assertFalse(worn.containsKey(EquipRules.SLOT_CARRIED_LEFT));
+    }
+
+    @Test
+    void twoHandedRefusedWithShieldWorn() {
+        Map<String, Integer> owned = counts("claymore", 1, "shield", 1);
+        Map<Integer, String> worn = new HashMap<>();
+        assertTrue(EquipRules.equip(owned, worn, "shield", armor("shield", EsmObject.ARMO_SHIELD)));
+        assertFalse(EquipRules.equip(owned, worn, "claymore", weapon("claymore", 2)));
+        assertFalse(worn.containsKey(EquipRules.SLOT_CARRIED_RIGHT));
+    }
+
+    @Test
+    void shieldAllowedWithOneHandedWorn() {
+        Map<String, Integer> owned = counts("dagger", 1, "shield", 1);
+        Map<Integer, String> worn = new HashMap<>();
+        assertTrue(EquipRules.equip(owned, worn, "dagger", weapon("dagger", 0)));
+        assertTrue(EquipRules.equip(owned, worn, "shield", armor("shield", EsmObject.ARMO_SHIELD)));
+        assertEquals("shield", worn.get(EquipRules.SLOT_CARRIED_LEFT));
+    }
+
+    @Test
+    void shieldRulesOnHandBuiltWornMap() {
+        Map<Integer, String> withWeapon = new HashMap<>();
+        withWeapon.put(EquipRules.SLOT_CARRIED_RIGHT, "claymore");
+        assertFalse(EquipRules.canEquip(withWeapon, armor("shield", EsmObject.ARMO_SHIELD)));
+        Map<Integer, String> withShield = new HashMap<>();
+        withShield.put(EquipRules.SLOT_CARRIED_LEFT, "shield");
+        assertFalse(EquipRules.canEquip(withShield, weapon("claymore", 8)));
+        assertTrue(EquipRules.canEquip(withShield, weapon("dagger", 0)));
+    }
+
+    @Test
+    void thrownAndAmmoEquip() {
+        Map<String, Integer> owned = counts("throwing star", 1, "iron arrow", 20, "steel bolt", 5);
+        Map<Integer, String> worn = new HashMap<>();
+        assertTrue(EquipRules.equip(owned, worn, "throwing star", weapon("throwing star", 11)));
+        assertEquals("throwing star", worn.get(EquipRules.SLOT_CARRIED_RIGHT));
+        assertTrue(EquipRules.equip(owned, worn, "iron arrow", weapon("iron arrow", 12)));
+        assertTrue(EquipRules.isWorn(worn, EquipRules.SLOT_AMMUNITION, "Iron Arrow"));
+        assertTrue(EquipRules.equip(owned, worn, "steel bolt", weapon("steel bolt", 13)));
+        assertEquals("steel bolt", worn.get(EquipRules.SLOT_AMMUNITION));
+        assertEquals(counts("throwing star", 1, "iron arrow", 20, "steel bolt", 5), owned);
+    }
+
+    @Test
+    void swapOnOccupiedSlotKeepsCounts() {
+        Map<String, Integer> owned = counts("helm a", 1, "helm b", 1);
+        Map<Integer, String> worn = new HashMap<>();
+        assertTrue(EquipRules.equip(owned, worn, "helm a", armor("helm a", EsmObject.ARMO_HELMET)));
+        assertTrue(EquipRules.canEquip(worn, armor("helm b", EsmObject.ARMO_HELMET)));
+        assertTrue(EquipRules.equip(owned, worn, "helm b", armor("helm b", EsmObject.ARMO_HELMET)));
+        assertEquals("helm b", worn.get(EquipRules.SLOT_HELMET));
+        assertEquals(0, EquipRules.wornCount(worn, "helm a"));
+        assertEquals(counts("helm a", 1, "helm b", 1), owned);
+    }
+
+    @Test
+    void equipBeyondOwnedRefused() {
+        Map<String, Integer> owned = counts("sword", 1);
+        Map<Integer, String> worn = new HashMap<>();
+        assertFalse(EquipRules.equip(owned, worn, "missing", weapon("missing", 0)));
+        assertTrue(worn.isEmpty());
+        assertTrue(EquipRules.equip(owned, worn, "SWORD", weapon("sword", 0)));
+        assertEquals("sword", worn.get(EquipRules.SLOT_CARRIED_RIGHT));
+        assertFalse(EquipRules.equip(owned, worn, "sword", weapon("sword", 0)));
+        assertEquals(1, worn.size());
+        assertFalse(EquipRules.equip(null, worn, "sword", weapon("sword", 1)));
+        assertFalse(EquipRules.equip(owned, null, "sword", weapon("sword", 1)));
+        assertFalse(EquipRules.equip(owned, worn, "sword", null));
+    }
+
+    @Test
+    void unequipSlotClears() {
+        Map<String, Integer> owned = counts("cuirass", 1);
+        Map<Integer, String> worn = new HashMap<>();
+        assertTrue(EquipRules.equip(owned, worn, "cuirass", armor("cuirass", EsmObject.ARMO_CUIRASS)));
+        assertTrue(EquipRules.unequipSlot(worn, EquipRules.SLOT_CUIRASS));
+        assertTrue(worn.isEmpty());
+        assertFalse(EquipRules.unequipSlot(worn, EquipRules.SLOT_CUIRASS));
+        assertFalse(EquipRules.unequipSlot(null, EquipRules.SLOT_CUIRASS));
+    }
+
+    @Test
+    void pruneAfterCountLossLowestSlotFirst() {
+        Map<String, Integer> owned = counts("ring", 2);
+        Map<Integer, String> worn = new HashMap<>();
+        EsmObject ring = cloth("ring", EsmObject.CLOT_RING);
+        assertTrue(EquipRules.equip(owned, worn, "ring", ring));
+        assertTrue(EquipRules.equip(owned, worn, "ring", ring));
+        assertEquals(2, EquipRules.wornCount(worn, "RING"));
+        owned.put("ring", 1);
+        assertEquals(1, EquipRules.prune(owned, worn));
+        assertFalse(worn.containsKey(EquipRules.SLOT_LEFT_RING));
+        assertTrue(EquipRules.isWorn(worn, EquipRules.SLOT_RIGHT_RING, "ring"));
+        owned.remove("ring");
+        assertEquals(1, EquipRules.prune(owned, worn));
+        assertTrue(worn.isEmpty());
+        assertEquals(0, EquipRules.prune(null, worn));
+        assertEquals(0, EquipRules.prune(owned, null));
+    }
+
+    @Test
+    void pruneKeepsWornWithinOwned() {
+        Map<String, Integer> owned = counts("helm", 1, "boots", 1);
+        Map<Integer, String> worn = new HashMap<>();
+        assertTrue(EquipRules.equip(owned, worn, "helm", armor("helm", EsmObject.ARMO_HELMET)));
+        assertTrue(EquipRules.equip(owned, worn, "boots", armor("boots", EsmObject.ARMO_BOOTS)));
+        assertEquals(0, EquipRules.prune(owned, worn));
+        assertEquals(2, worn.size());
+    }
+}

@@ -19,12 +19,46 @@ import java.util.function.Function;
 
 /**
  * Inventory pane: what the player has taken, grouped by item with counts.
- * Read-only for now; the app pushes fresh labels in each time it opens.
+ * Rows carry Equip, Unequip, Use, and Read buttons where the rules allow.
+ * The app pushes fresh rows in each time it opens; this screen only shows
+ * them and reports button clicks. One unit acts at a time.
  */
 public final class InventoryScreen extends UiScreen {
     public interface Listener {
         /** The Close button was clicked: pop this screen off the stack. */
         void onCloseRequest();
+
+        /** Equip one unit of the item into its slot. */
+        void onEquip(String itemId);
+
+        /** Unequip one worn unit of the item. */
+        void onUnequip(String itemId);
+
+        /** Use (drink or eat) one unit of the item. */
+        void onUse(String itemId);
+
+        /** Open the read pane for one copy of the book. */
+        void onRead(String itemId);
+    }
+
+    /** One grouped inventory row: label plus the actions the rules allow. */
+    public static final class Row {
+        public final String itemId;
+        public final String label;
+        /** Units of this item currently worn, for the marker text. */
+        public final int wornUnits;
+        public final boolean canEquip;
+        public final boolean canUse;
+        public final boolean canRead;
+
+        public Row(String itemId, String label, int wornUnits, boolean canEquip, boolean canUse, boolean canRead) {
+            this.itemId = itemId;
+            this.label = label;
+            this.wornUnits = wornUnits;
+            this.canEquip = canEquip;
+            this.canUse = canUse;
+            this.canRead = canRead;
+        }
     }
 
     private static final float WIDTH = 460f;
@@ -74,17 +108,57 @@ public final class InventoryScreen extends UiScreen {
         this.listener = listener;
     }
 
-    /** Show the grouped item labels. Rebuilt on open only. */
-    public void show(List<String> labels, Skin skin) {
+    /** Show the grouped rows with their action buttons. Rebuilt on open and after each action. */
+    public void show(List<Row> items, Skin skin) {
         rows.clear();
-        if (labels.isEmpty()) {
+        if (items.isEmpty()) {
             rows.add(new Label("Nothing carried yet", skin)).align(Align.left).row();
         } else {
-            for (String label : labels) {
-                rows.add(new Label(label, skin)).align(Align.left).expandX().row();
+            for (Row item : items) {
+                String text = item.label + (item.wornUnits > 0 ? " (worn)" : "");
+                rows.add(new Label(text, skin)).align(Align.left).expandX();
+                if (item.wornUnits > 0) {
+                    rows.add(actionButton("Unequip", skin, () -> {
+                        if (listener != null) {
+                            listener.onUnequip(item.itemId);
+                        }
+                    })).padLeft(6f);
+                } else if (item.canEquip) {
+                    rows.add(actionButton("Equip", skin, () -> {
+                        if (listener != null) {
+                            listener.onEquip(item.itemId);
+                        }
+                    })).padLeft(6f);
+                }
+                if (item.canUse) {
+                    rows.add(actionButton("Use", skin, () -> {
+                        if (listener != null) {
+                            listener.onUse(item.itemId);
+                        }
+                    })).padLeft(6f);
+                }
+                if (item.canRead) {
+                    rows.add(actionButton("Read", skin, () -> {
+                        if (listener != null) {
+                            listener.onRead(item.itemId);
+                        }
+                    })).padLeft(6f);
+                }
+                rows.row();
             }
         }
         window.pack();
+    }
+
+    private TextButton actionButton(String text, Skin skin, Runnable action) {
+        TextButton button = new TextButton(text, skin);
+        button.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                action.run();
+            }
+        });
+        return button;
     }
 
     /** Center the pane for this stage size. */
