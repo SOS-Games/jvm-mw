@@ -29,7 +29,6 @@ import io.github.sosgames.engine.threed.RenderProbe;
 import java.lang.reflect.Method;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -575,6 +574,12 @@ public final class ForwardRenderer {
         glCache.invalidateProgram();
         glErrorPass = "";
         glErrCount = 0;
+        // Manual passes report this frame only; a skipped pass reads 0,
+        // not a stale count from an earlier frame.
+        pipeline.recordDraws(FramePasses.SHADOW, 0);
+        pipeline.recordDraws(FramePasses.REFLECTION_SKY, 0);
+        pipeline.recordDraws(FramePasses.SKY, 0);
+        pipeline.recordDraws(FramePasses.WATER, 0);
         MeshGpu.drawClock++;
         waterTime += Gdx.graphics.getDeltaTime();
         cycle.evaluate();
@@ -2618,7 +2623,8 @@ public final class ForwardRenderer {
      */
     private final class FboBackend implements RenderTargetBackend {
         private final ArrayList<int[]> slots = new ArrayList<>();
-        private final ArrayDeque<Integer> freeSlots = new ArrayDeque<>();
+        private int[] freeSlots = new int[8];
+        private int freeCount;
 
         @Override
         public int create(RenderTargetDesc desc, int w, int h) {
@@ -2638,8 +2644,8 @@ public final class ForwardRenderer {
             }
             int[] slot = new int[] {fbo, color, depth, desc.depthTexture() ? 1 : 0};
             int index;
-            if (!freeSlots.isEmpty()) {
-                index = freeSlots.removeFirst();
+            if (freeCount > 0) {
+                index = freeSlots[--freeCount];
                 slots.set(index, slot);
             } else {
                 slots.add(slot);
@@ -2655,7 +2661,10 @@ public final class ForwardRenderer {
                 return;
             }
             slots.set(handle - 1, null);
-            freeSlots.addLast(handle - 1);
+            if (freeCount == freeSlots.length) {
+                freeSlots = Arrays.copyOf(freeSlots, freeSlots.length << 1);
+            }
+            freeSlots[freeCount++] = handle - 1;
             IntBuffer ids = BufferUtils.newIntBuffer(1);
             ids.put(0, slot[0]);
             Gdx.gl30.glDeleteFramebuffers(1, ids);
