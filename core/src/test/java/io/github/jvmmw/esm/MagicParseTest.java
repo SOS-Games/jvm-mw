@@ -100,6 +100,20 @@ class MagicParseTest {
         return record("MGEF", subs.toByteArray());
     }
 
+    private static byte[] mgefRecordIcon(int index, String name, String icon) {
+        ByteArrayOutputStream subs = new ByteArrayOutputStream();
+        sub(subs, "INDX", ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0, index).array());
+        if (name != null) {
+            sub(subs, "NAME", str(name));
+        }
+        if (icon != null) {
+            sub(subs, "ITEX", str(icon));
+        }
+        subs.write(medt(2, 3.0f, 0, 1.5f), 0, 36 + 8);
+        return record("MGEF", subs.toByteArray());
+    }
+
     private static byte[] spellRecord(String id, String name, int type, int cost, int flags,
                                       byte[]... lines) {
         ByteArrayOutputStream subs = new ByteArrayOutputStream();
@@ -142,6 +156,13 @@ class MagicParseTest {
         assertEquals("WaterBreathing", water.id);
         assertNull(file.magicEffects.get("bogus"));
         assertEquals(2, file.magicEffects.size());
+    }
+
+    @Test
+    void mgefIconParsed() {
+        EsmFile file = load(mgefRecordIcon(14, "FireDamage", "s\\Tx_S_fire_damage.tga"));
+        assertNotNull(file.magicEffectsByIndex[14]);
+        assertEquals("s\\Tx_S_fire_damage.tga", file.magicEffectsByIndex[14].icon);
     }
 
     @Test

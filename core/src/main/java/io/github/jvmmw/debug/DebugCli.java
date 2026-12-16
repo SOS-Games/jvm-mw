@@ -76,7 +76,7 @@ public final class DebugCli {
             case "actor" -> actor(require(args, 1, "actor <id>"));
             case "levc" -> levc(require(args, 1, "levc <id>"));
             case "spell" -> spell(require(args, 1, "spell <id>[,<id>...]"));
-            case "kf" -> kf(require(args, 1, "kf <vfs-or-path>"));
+            case "kf" -> kf(require(args, 1, "kf <vfs-or-path> [key-filter]"));
             case "exterior" -> exterior(require(args, 1, "exterior <gridX> <gridY>"));
             case "pgrd" -> pgrd(require(args, 1, "pgrd <interior name> | <gridX> <gridY>"));
             case "collision", "col" -> CollisionDump.run(require(args, 1,
@@ -178,22 +178,59 @@ public final class DebugCli {
     }
 
     private static void nif(String path) throws Exception {
-        Path file = Path.of(path);
-        if (!Files.isRegularFile(file)) {
-            file = TestData.ensureNif(path.replace('\\', '/'));
+        // Comma-separated paths dump in one run (batch probe rule).
+        for (String one : path.split(",")) {
+            one = one.trim();
+            if (one.isEmpty()) {
+                continue;
+            }
+            try {
+                Path file = Path.of(one);
+                if (!Files.isRegularFile(file)) {
+                    file = TestData.ensureNif(one.replace('\\', '/'));
+                }
+                NifFile nif = NifFile.parse(Files.readAllBytes(file), file.toString());
+                System.out.println(file);
+                System.out.print(NifDump.dump(nif));
+            } catch (Exception e) {
+                System.out.println("FAILED " + one + ": " + e);
+            }
         }
-        NifFile nif = NifFile.parse(Files.readAllBytes(file), file.toString());
-        System.out.println(file);
-        System.out.print(NifDump.dump(nif));
     }
 
-    private static void kf(String path) throws Exception {
+    private static void kf(String arg) throws Exception {
+        // Optional trailing key filter: kf <path> spellcast prints that group's text keys.
+        String path = arg;
+        String filter = null;
+        int split = arg.lastIndexOf(' ');
+        if (split > 0) {
+            String head = arg.substring(0, split);
+            Path headFile = Path.of(head);
+            if (Files.isRegularFile(headFile) || TestData.vfsExists(head.replace('\\', '/'))) {
+                path = head;
+                filter = arg.substring(split + 1);
+            }
+        }
         Path file = Path.of(path);
         if (!Files.isRegularFile(file)) {
             file = TestData.ensureNif(path.replace('\\', '/'));
         }
         NifFile nif = NifFile.parse(Files.readAllBytes(file), file.toString());
-        System.out.print(io.github.jvmmw.nif.KfFile.load(nif, file.toString()).describe());
+        io.github.jvmmw.nif.KfFile kf = io.github.jvmmw.nif.KfFile.load(nif, file.toString());
+        System.out.print(kf.describe());
+        if (filter != null) {
+            // Comma-separated filters match in one run (batch probe rule).
+            String[] needles = filter.toLowerCase(Locale.ROOT).split(",");
+            for (io.github.jvmmw.nif.KfFile.TextKey key : kf.textKeys) {
+                String text = key.text.toLowerCase(Locale.ROOT);
+                for (String needle : needles) {
+                    if (text.contains(needle.trim())) {
+                        System.out.println("  key t=" + key.time + " \"" + key.text + "\"");
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     private static void exterior(String grid) throws Exception {
@@ -688,10 +725,12 @@ public final class DebugCli {
                 .append(" effect=").append(line.effectId).append(' ').append(name)
                 .append(" school=").append(mgef == null ? "?" : MagicRules.schoolName(mgef.school))
                 .append(" base=").append(mgef == null ? "?" : Float.toString(mgef.baseCost))
+                .append(" speed=").append(mgef == null ? "?" : Float.toString(mgef.speed))
                 .append(" range=").append(MagicRules.rangeName(line.range))
                 .append(" area=").append(line.area)
                 .append(" duration=").append(line.duration)
                 .append(" magn=").append(line.magnMin).append('-').append(line.magnMax)
+                .append(" icon=").append(mgef == null ? "?" : mgef.icon)
                 .append('\n');
         }
         return out.toString();

@@ -1083,6 +1083,7 @@ public final class EsmFile {
             String sub = esm.getSubName();
             switch (sub) {
                 case "NAME" -> effect.id = esm.getHString();
+                case "ITEX" -> effect.icon = esm.getHString();
                 case "INDX" -> {
                     esm.getSubHeader();
                     if (esm.leftSub() >= 4) {

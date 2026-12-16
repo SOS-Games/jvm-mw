@@ -360,9 +360,13 @@ pattern. The wiring mirrors `playRangedAnim`: a
 line. The player path adds `playerCastAnim` beside
 `playerRangedAnim`. Missing groups or keys leave the pose
 alone; firing never waits on a clip, the stated phase 82
-deviation. The avatar hand pose and any visible bolt mesh
-are in-game-pass items; bolts fly invisible when no model
-resolves, as arrows do today.
+deviation. The avatar hand pose is an in-game-pass item.
+Bolts carry a procedural glow mesh tinted by element (fire
+orange, frost blue, shock violet, poison green), with pooled
+glow flashes at cast start, touch delivery, and bolt impact
+(added after the first in-game pass, which reported no spell
+FX and no animation on failed casts; the cast clip now plays
+at cast start, before the success roll, as in vanilla).
 
 ### Debug gate and readouts
 

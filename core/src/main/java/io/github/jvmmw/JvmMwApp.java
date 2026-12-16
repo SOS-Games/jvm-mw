@@ -190,6 +190,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final PlayerStats playerStats = PlayerStats.person();
     /** Worn equipment by slot, one owned unit per slot. */
     private final Map<Integer, String> wornBySlot = new HashMap<>();
+    /** Starting template gear already issued into carry and worn slots. */
+    private boolean avatarSeeded;
     /** Enemy bar: seconds shown after a damaging hit, and the fade at the end (vanilla GMST defaults). */
     private static final float ENEMY_BAR_TIME = 3f;
     private static final float ENEMY_BAR_FADE = 0.5f;
@@ -223,6 +225,8 @@ public final class JvmMwApp extends ApplicationAdapter {
      */
     private final java.util.List<String> knownSpells = java.util.List.of("fireball", "hearth heal", "flame");
     private int selectedSpell;
+    /** TEMP cast diagnostic for the F3 dump: outcome of the last cast attempt. */
+    private String lastCastInfo = "-";
     /** Latched while G is held so one press casts once. */
     private boolean castKeyHeld;
 
@@ -240,16 +244,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private Skin skin;
     private Window hudWin;
     private ScrollPane hudScroll;
-    private Table hourRow;
     private Label status;
-    private Label hourLabel;
-    private Slider hourSlider;
-    private TextButton playClock;
-    private TextButton dumpButton;
-    private TextButton copyPosButton;
-    private float dumpCopiedLeft;
-    private float posCopiedLeft;
-    private boolean settingHour;
     private Table loader;
     private Image loaderImage;
     private Texture loaderTexture;
@@ -260,7 +255,6 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float walkHudHold;
     private Label perfLabel;
     private Table perfHud;
-    private Label posLabel;
     private Label aimName;
     private Label aimShadow;
     private final FrameProfiler profiler = new FrameProfiler();
@@ -1662,6 +1656,32 @@ public final class JvmMwApp extends ApplicationAdapter {
         return false;
     }
 
+    /** Display name of the selected spell for the HUD box, empty when none resolves. */
+    private String selectedSpellName() {
+        if (loadedCell == null || knownSpells.isEmpty()) {
+            return "";
+        }
+        EsmSpell spell = loadedCell.spells.get(knownSpells.get(selectedSpell));
+        if (spell == null) {
+            return "";
+        }
+        return spell.name != null && !spell.name.isEmpty() ? spell.name : spell.id;
+    }
+
+    /** ITEX icon of the selected spell's first effect, empty when none resolves. */
+    private String selectedSpellIcon() {
+        if (loadedCell == null || knownSpells.isEmpty()) {
+            return "";
+        }
+        EsmSpell spell = loadedCell.spells.get(knownSpells.get(selectedSpell));
+        if (spell == null || spell.effects.isEmpty()) {
+            return "";
+        }
+        EsmMagicEffect mgef = MagicRules.mgefAt(loadedCell.magicEffectsByIndex,
+            spell.effects.get(0).effectId);
+        return mgef == null ? "" : mgef.icon;
+    }
+
     /**
      * One cast attempt at the selected spell. Payment lands at cast
      * start before the chance roll, so a failed cast still costs;
@@ -1693,6 +1713,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         int cost = MagicRules.spellCost(spell, mgefs);
         double preMagicka = playerVitals.magicka;
         if (preMagicka < cost) {
+            lastCastInfo = "fizzle";
             Gdx.app.log("JVM-MW", "fizzle: not enough magicka spell=" + spellId);
             return;
         }
@@ -1707,10 +1728,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         double uncapped = MagicRules.uncappedCastChance(spell, mgefs, schools, willpower, luck,
             fatigueTerm, sound, silence, preMagicka);
         playerVitals.magicka -= cost;
-        if (combatRng.nextInt(100) >= chance) {
-            Gdx.app.log("JVM-MW", "spell failed spell=" + spellId);
-            return;
-        }
+        lastCastInfo = "cast-ok";
         String typeName = "target";
         if (!spell.effects.isEmpty()) {
             String range = MagicRules.rangeName(spell.effects.get(0).range);
@@ -1719,6 +1737,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         cellBuilder.playerCastAnim(typeName);
+        if (combatRng.nextInt(100) >= chance) {
+            lastCastInfo = "fail(" + (int) chance + "%)";
+            cellBuilder.spawnFizzle(eye.x + lookDir.x * 64f, eye.y + lookDir.y * 64f,
+                eye.z + lookDir.z * 64f);
+            Gdx.app.log("JVM-MW", "spell failed spell=" + spellId);
+            return;
+        }
+        cellBuilder.spawnFlash(eye.x + lookDir.x * 64f, eye.y + lookDir.y * 64f,
+            eye.z + lookDir.z * 64f, io.github.jvmmw.render.ProjectilePool.spellElement(spell));
         MagicRules.Caster caster = new MagicRules.Caster(willpower, luck, fatigueTerm, uncapped);
         if (spellHasRange(spell, 0)) {
             cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, true);
@@ -1728,6 +1755,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             float reach = (float) CombatRules.meleeReach(false, 0.0);
             SceneNode target = cellBuilder.meleeTarget(reach, eye, lookDir.x, -lookDir.z);
             if (target == null) {
+                lastCastInfo = "touch-miss";
                 Gdx.app.log("JVM-MW", "no target in reach spell=" + spellId);
             } else {
                 cellBuilder.touchStrike(target, spell.effects, mgefs, spell.id, caster);
@@ -1740,6 +1768,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 eye.x + lookDir.x * 48f, eye.y + lookDir.y * 48f, eye.z + lookDir.z * 48f,
                 lookDir.x * vel, lookDir.y * vel, lookDir.z * vel, spell, mgefs,
                 (float) willpower, (float) luck, (float) fatigueTerm, (float) uncapped);
+            lastCastInfo = "bolt" + (int) vel + (spawned ? "" : "-full");
             if (!spawned) {
                 Gdx.app.log("JVM-MW", "bolt pool full spell=" + spellId);
             }
@@ -1985,6 +2014,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         if (playerVitals.dead()) {
+            float deathTesX = eye.x;
+            float deathTesY = -eye.z;
+            float deathTesZ = eye.y - EYE_HEIGHT;
+            double deathYawRad = Math.toRadians(yaw);
+            float deathHeading = (float) Math.atan2(Math.sin(deathYawRad), -Math.cos(deathYawRad));
             cellBuilder.clearPlayerEffects();
             playerVitals.bonusHealth = 0f;
             playerVitals.bonusMagicka = 0f;
@@ -1995,9 +2029,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             playerAttackCooldownLeft = 0f;
             playerDeathLeft = 3f;
             cellBuilder.clearHostiles();
-            doorArrival = false;
-            frameCellCamera();
-            Gdx.app.log("JVM-MW", "player died, respawned at spawn");
+            placeEye(new float[]{deathTesX, deathTesY, deathTesZ}, deathHeading);
+            Gdx.app.log("JVM-MW", "player died, revived where they fell");
         }
     }
 
@@ -2525,7 +2558,38 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Drop worn marks for units no longer owned (sold, removed, or used). */
     private void pruneWorn() {
-        EquipRules.prune(playerCounts(), wornBySlot);
+        seedAvatarWorn();
+        if (EquipRules.prune(playerCounts(), wornBySlot) > 0) {
+            refreshAvatarDressing();
+        }
+    }
+
+    /**
+     * Issue the avatar template's starting outfit as real carry and worn
+     * gear, once the body exists. The template dressing alone left the
+     * player owning and wearing nothing: empty Tab menu, fists only.
+     */
+    private void seedAvatarWorn() {
+        if (avatarSeeded || cellBuilder == null || !cellBuilder.playerAvatarBuilt()) {
+            return;
+        }
+        avatarSeeded = true;
+        for (String id : cellBuilder.avatarSeedItemIds()) {
+            if (!playerCounts().containsKey(id)) {
+                playerLoot.add(id);
+            }
+            EsmObject obj = barterObject(id);
+            if (obj != null) {
+                EquipRules.equip(playerCounts(), wornBySlot, id, obj);
+            }
+        }
+    }
+
+    /** Re-dress the player body from the worn set after gear changes. */
+    private void refreshAvatarDressing() {
+        if (cellBuilder != null) {
+            cellBuilder.rebuildPlayerAvatar(new ArrayList<>(wornBySlot.values()));
+        }
     }
 
     /** Remove one unit of an item from the carry list. */
@@ -2542,17 +2606,22 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void equipFromInventory(String itemId) {
         EsmObject obj = barterObject(itemId);
         if (obj != null && EquipRules.equip(playerCounts(), wornBySlot, itemId, obj)) {
+            refreshAvatarDressing();
             refreshInventoryPane();
         }
     }
 
     private void unequipFromInventory(String itemId) {
+        boolean removed = false;
         for (int slot = 0; slot < EquipRules.SLOT_NAMES.length; slot++) {
             String wornId = wornBySlot.get(slot);
             if (wornId != null && wornId.equalsIgnoreCase(itemId)) {
-                EquipRules.unequipSlot(wornBySlot, slot);
+                removed = EquipRules.unequipSlot(wornBySlot, slot);
                 break;
             }
+        }
+        if (removed) {
+            refreshAvatarDressing();
         }
         refreshInventoryPane();
     }
@@ -3082,78 +3151,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         status = new Label("Loading…", skin);
         status.setWrap(true);
         body.add(status).width(420).colspan(3).row();
-        posLabel = new Label("gl=(0,0,0) tes=(0,0,0) grid=(0,0) recast=(0,0)", skin);
-        posLabel.setWrap(true);
-        body.add(posLabel).width(420).colspan(3).left().row();
-        dumpButton = new TextButton("Dump", skin);
-        dumpButton.addListener(new ClickListener() {
-            @Override
-            public void clicked(InputEvent event, float x, float y) {
-                debugSnapshot();
-            }
-        });
-        copyPosButton = new TextButton("Copy pos", skin);
-        copyPosButton.addListener(new ClickListener() {
-            @Override
-            public void clicked(InputEvent event, float x, float y) {
-                copyPosition();
-            }
-        });
-        body.add(dumpButton);
-        body.add(copyPosButton).row();
-        body.add(new Label("WASD walk on land, mouse look (click lock, Esc unlock), Space/Ctrl up-down (ceilings stop you), E activate (closer NPC opens talk, creature logs packages), R that NPC escorts you, scroll dolly, [ ] hour, Dump/F3 copy perf, F4 overlay, F5 pathgrid, F6 navmesh, F7 colliders (yellow land, orange kit).", skin))
-            .width(420).colspan(3).row();
-        body.add(meshButton("Chair", TestData.CHAIR));
-        body.add(meshButton("Shack", TestData.SHACK));
-        body.add(meshButton("Tree", TestData.TREE)).row();
-        body.add(meshButton("Glass", TestData.GLASS_DAGGER));
-        body.add(meshButton("Banner", TestData.BANNER));
-        body.add(meshButton("Dwrv", TestData.DWRV)).row();
-        body.add(meshButton("Cell", CELL_PREFIX + TestData.CENSUS_CELL));
-        body.add(meshButton("Cave", CELL_PREFIX + TestData.ADDAMASARTUS));
-        body.add(meshButton("Nix", CELL_PREFIX + TestData.PUNSABANIT)).row();
-        body.add(meshButton("Guild", CELL_PREFIX + TestData.WOLVERINE_GUILD));
         body.add(meshButton("Town", EXT_PREFIX + TestData.TOWN_GRID_X + "," + TestData.TOWN_GRID_Y));
-        body.add(meshButton("Zain", CELL_PREFIX + TestData.ZAINSIPILU)).row();
-        body.add(meshButton("Manor", CELL_PREFIX + TestData.VENIM_MANOR));
-        body.add(meshButton("Club", CELL_PREFIX + TestData.COUNCIL_CLUB)).row();
-        hourLabel = new Label(hourText(), skin);
-        hourSlider = new Slider(0f, 24f, 0.05f, false, skin);
-        hourSlider.setValue(renderer.cycle.hour);
-        hourSlider.addListener(new ChangeListener() {
-            @Override
-            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                if (settingHour) {
-                    return;
-                }
-                renderer.cycle.advanceTo(hourSlider.getValue());
-                renderer.cycle.playing = false;
-                if (playClock != null) {
-                    playClock.setText("Play");
-                }
-                hourLabel.setText(hourText());
-            }
-        });
-        playClock = new TextButton("Play", skin);
-        playClock.addListener(new ClickListener() {
-            @Override
-            public void clicked(InputEvent event, float x, float y) {
-                renderer.cycle.playing = !renderer.cycle.playing;
-                playClock.setText(renderer.cycle.playing ? "Pause" : "Play");
-            }
-        });
-        hourRow = new Table();
-        hourRow.pad(4, 6, 8, 6);
-        hourRow.add(hourLabel).width(80);
-        hourRow.add(hourSlider).width(250).height(20).padRight(6);
-        hourRow.add(playClock);
+        body.add(archerButton()).row();
         hudScroll = new ScrollPane(body, skin);
         hudScroll.setFadeScrollBars(false);
         hudScroll.setScrollingDisabled(true, false);
         UiScreen.hoverScrollFocus(hudScroll);
         hudWin = win;
         win.add(hudScroll).growX().row();
-        win.add(hourRow).growX();
         layoutHud();
         overlay.addActor(win);
 
@@ -3395,6 +3400,27 @@ public final class JvmMwApp extends ApplicationAdapter {
         stage.draw();
     }
 
+    /**
+     * Teleport to the Imperial Archer east of Seyda Neen (steel longbow,
+     * cell 0,-7), landing 1,400 units away facing him. Same placement the
+     * {@code tp} launcher arg uses; arrival fields are set after
+     * {@code requestLoad} because it clears them.
+     */
+    private TextButton archerButton() {
+        TextButton b = new TextButton("Archer", skin);
+        b.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                requestLoad(EXT_PREFIX + "0,-7", false);
+                System.arraycopy(new float[]{4576f, -57960f, 1826f}, 0, doorArrivalPos, 0, 3);
+                double yawRad = Math.toRadians(132.5);
+                doorArrivalYaw = (float) Math.atan2(Math.sin(yawRad), -Math.cos(yawRad));
+                doorArrival = true;
+            }
+        });
+        return b;
+    }
+
     private TextButton meshButton(String label, String vfs) {
         TextButton b = new TextButton(label, skin);
         b.addListener(new ClickListener() {
@@ -3407,23 +3433,19 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void layoutHud() {
-        if (hudWin == null || hudScroll == null || hourRow == null) {
+        if (hudWin == null || hudScroll == null) {
             return;
         }
         hudScroll.getColor().a = 1f;
         var scrollCell = hudWin.getCell(hudScroll);
-        var clockCell = hudWin.getCell(hourRow);
         scrollCell.maxHeight(Float.MAX_VALUE).minHeight(0);
-        clockCell.maxHeight(Float.MAX_VALUE).minHeight(0);
         hudWin.pack();
         float available = Math.max(160f, stage.getHeight() - 24f);
-        float clockH = hourRow.getPrefHeight();
         float chrome = hudWin.getPadTop() + hudWin.getPadBottom();
         float height = Math.min(hudWin.getPrefHeight(), available);
-        float scrollH = Math.max(48f, height - chrome - clockH);
-        height = Math.min(available, chrome + clockH + scrollH);
+        float scrollH = Math.max(48f, height - chrome);
+        height = Math.min(available, chrome + scrollH);
         scrollCell.height(scrollH).minHeight(scrollH).maxHeight(scrollH);
-        clockCell.height(clockH).minHeight(clockH).maxHeight(clockH);
         float[] fit = io.github.jvmmw.ui.UiScale.fitWindow(hudWin.getPrefWidth(), height,
             stage.getWidth(), stage.getHeight());
         hudWin.setSize(fit[0], fit[1]);
@@ -3481,30 +3503,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private void stepHour(float delta) {
         renderer.cycle.playing = false;
-        if (playClock != null) {
-            playClock.setText("Play");
-        }
         renderer.cycle.advance(delta);
-        syncHourHud();
-    }
-
-    private String hourText() {
-        int h = (int) renderer.cycle.hour;
-        int m = (int) ((renderer.cycle.hour - h) * 60f);
-        return String.format("hour %02d:%02d", h, m);
-    }
-
-    private void syncHourHud() {
-        if (hourSlider == null || hourLabel == null) {
-            return;
-        }
-        settingHour = true;
-        hourSlider.setValue(renderer.cycle.hour);
-        settingHour = false;
-        hourLabel.setText(hourText());
-        if (playClock != null) {
-            playClock.setText(renderer.cycle.playing ? "Pause" : "Play");
-        }
     }
 
     @Override
@@ -3552,7 +3551,6 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         Gdx.gl.glViewport(0, 0, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         renderer.cycle.tick(Gdx.graphics.getDeltaTime());
-        syncHourHud();
         CellLighting mood = (cellBuilder != null && !isLoading()) ? cellBuilder.lighting : null;
         if (mood != null) {
             applyExteriorCycle(mood);
@@ -3595,6 +3593,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (hud != null) {
             hud.root().setVisible(DebugVars.hud);
             hud.applyValues(playerVitals);
+            hud.setSelectedSpell(selectedSpellName(), selectedSpellIcon());
         }
         if (root != null) {
             renderer.render(camera, root, mood);
@@ -3605,25 +3604,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         updateLoader();
         updateWalkTiles();
         fillSceneCounts();
-        if (dumpCopiedLeft > 0f) {
-            dumpCopiedLeft -= Gdx.graphics.getDeltaTime();
-            if (dumpCopiedLeft <= 0f && dumpButton != null) {
-                dumpButton.setText("Dump");
-            }
-        }
-        if (posCopiedLeft > 0f) {
-            posCopiedLeft -= Gdx.graphics.getDeltaTime();
-            if (posCopiedLeft <= 0f && copyPosButton != null) {
-                copyPosButton.setText("Copy pos");
-            }
-        }
         if (perfLabel != null && perfHudOn) {
             String hud = profiler.hudText();
             String debug = DebugVars.hudLine();
             perfLabel.setText(debug.isEmpty() ? hud : hud + "\n" + debug);
-        }
-        if (posLabel != null) {
-            posLabel.setText(posLine());
         }
         syncAimName();
         syncEnemyBar();
@@ -3706,6 +3690,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             snapshotBuf.append("bullet=").append(BulletWorld.alive() ? 1 : 0)
                 .append(" bodies=").append(BulletWorld.bodyCount())
                 .append(" shots=").append(cellBuilder.activeShots())
+                .append(" lastCast=").append(lastCastInfo)
                 .append(" land=").append(BulletWorld.landCount())
                 .append(" world=").append(BulletWorld.worldCount())
                 .append(" btFloorY=");
@@ -3786,6 +3771,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             snapshotBuf.append("bullet=0\n");
         }
         snapshotBuf.append("glError=").append(lastGlError).append('\n');
+        if (cellBuilder != null) {
+            snapshotBuf.append("hostile=").append(cellBuilder.hostileSummary()).append('\n');
+            snapshotBuf.append("actors:\n").append(cellBuilder.allActorsSummary());
+            snapshotBuf.append("unregistered:\n").append(cellBuilder.unregisteredSummary(eye));
+            snapshotBuf.append("glErrPass=").append(renderer == null ? "-" : renderer.glErrorPass)
+                .append(" glErrCount=").append(renderer == null ? 0 : renderer.glErrCount).append('\n');
+        }
         profiler.appendDump(snapshotBuf);
         DebugVars.appendDump(snapshotBuf);
         return snapshotBuf.toString();
@@ -3806,10 +3798,6 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void copyPosition() {
         String text = posLine();
         copySnapshot(text);
-        if (copyPosButton != null) {
-            copyPosButton.setText("Copied");
-            posCopiedLeft = 1.5f;
-        }
     }
 
     private void writeSnapshotFile(String text) {
@@ -3858,10 +3846,6 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "F3\n" + text.trim());
         copySnapshot(text);
         writeSnapshotFile(text);
-        if (dumpButton != null) {
-            dumpButton.setText("Copied");
-            dumpCopiedLeft = 1.5f;
-        }
     }
 
     private void fillSceneCounts() {

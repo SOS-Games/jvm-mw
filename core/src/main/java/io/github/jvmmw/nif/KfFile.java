@@ -44,6 +44,7 @@ public final class KfFile {
     }
 
     public static final class IdleLoop {
+        public String group;
         public float startTime;
         public float stopTime;
         public float loopStart;
@@ -132,6 +133,7 @@ public final class KfFile {
             return null;
         }
         IdleLoop loop = new IdleLoop();
+        loop.group = group;
         loop.startTime = textKeys.get(startIdx).time;
         loop.stopTime = textKeys.get(stopIdx).time;
         loop.loopStart = loop.startTime;
@@ -175,11 +177,32 @@ public final class KfFile {
             return null;
         }
         IdleLoop loop = new IdleLoop();
+        loop.group = group;
         loop.startTime = keys.get(startIdx).time;
         loop.stopTime = keys.get(stopIdx).time;
         loop.loopStart = loop.startTime;
         loop.loopStop = Float.MAX_VALUE;
         loop.time = loop.startTime;
+        return loop;
+    }
+
+    public IdleLoop playHold(String group, String start, String stop) {
+        return holdSegment(textKeys, group, start, stop);
+    }
+
+    /**
+     * Like {@link #segment} but the loop window sits at the stop pose and
+     * stopTime moves out of reach, so the pose holds until the caller
+     * replaces it (a drawn bow held between shots).
+     */
+    static IdleLoop holdSegment(List<TextKey> keys, String group, String start, String stop) {
+        IdleLoop loop = segment(keys, group, start, stop);
+        if (loop == null) {
+            return null;
+        }
+        loop.loopStart = Math.max(loop.startTime, loop.stopTime - 0.05f);
+        loop.loopStop = loop.stopTime;
+        loop.stopTime = Float.MAX_VALUE;
         return loop;
     }
 

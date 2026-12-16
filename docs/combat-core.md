@@ -27,8 +27,9 @@ have nothing to agree on.
   (cap 20), actors +10 Strength, and fatigue and magicka regen
   1 point per second. Missing BBC pieces are tracked in
   [balanced-combat.md](balanced-combat.md). Player death shows
-  a message, refills the pools, clears hostility, and respawns
-  at the cell spawn.
+  a message, refills the pools, clears hostility, and revives
+  where they fell. Killed creatures stay as corpses like people
+  (their loot is still missing).
 - Phases 83-84 add the magic channel: effect instances tick
   through `ActorVitals` (damage, restore, and fortify bonuses
   on the maxima), and a tick death runs the same corpse,

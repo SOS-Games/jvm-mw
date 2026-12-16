@@ -1,6 +1,7 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.esm.CombatRules;
+import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmSpell;
@@ -8,6 +9,7 @@ import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.resource.TexturePaths;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
@@ -31,6 +33,20 @@ public final class ProjectilePool {
     private static final float MAX_AGE_SECONDS = 5.0f;
     private static final float MAX_PATH_LENGTH = 6000f;
     private static final float VISUAL_RADIUS = 96f;
+    private static final int FLASH_CAPACITY = 8;
+    private static final float FLASH_SECONDS = 0.28f;
+    /** Bolt/flash glow colors by element index: fire, frost, shock, poison, other. */
+    private static final float[][] ELEMENT_COLORS = {
+        {1.0f, 0.42f, 0.08f},
+        {0.45f, 0.85f, 1.0f},
+        {0.62f, 0.55f, 1.0f},
+        {0.35f, 1.0f, 0.35f},
+        {0.75f, 0.85f, 1.0f},
+        {0.45f, 0.45f, 0.45f},
+    };
+
+    /** Element index of the grey failed-cast fizzle puff. */
+    public static final int FIZZLE_KIND = 5;
 
     private static final class Slot {
         boolean active;
@@ -56,6 +72,8 @@ public final class ProjectilePool {
         EsmObject weapon;
         /** True for a spell bolt: gravity-free flight carrying effect lines. */
         boolean bolt;
+        /** True when the visual is a raw ammo mesh whose tip points along local +Y. */
+        boolean visualYForward;
         EsmSpell spell;
         EsmMagicEffect[] mgefs;
         /** Caster snapshot frozen at cast time, for the resistance roll on impact. */
@@ -65,6 +83,21 @@ public final class ProjectilePool {
         float casterUncappedChance;
         SceneNode node;
         String builtAmmoKey = "";
+        /** Element index of this flight's spell (bolts only). */
+        int element;
+        int builtBoltKind = -1;
+    }
+
+    private static final class FlashSlot {
+        SceneNode node;
+        MeshInstance[] instances;
+        boolean active;
+        float age;
+        float life = FLASH_SECONDS;
+        boolean fizzle;
+        float px;
+        float py;
+        float pz;
     }
 
     private final Slot[] slots = new Slot[CAPACITY];
@@ -79,6 +112,10 @@ public final class ProjectilePool {
     private final Matrix4 mat = new Matrix4();
     private final CombatRules.Fighter attacker = new CombatRules.Fighter();
     private final MagicRules.Caster boltCaster = new MagicRules.Caster();
+    private final FlashSlot[] flashes = new FlashSlot[FLASH_CAPACITY];
+    private MeshGpu[] elementMeshes;
+    private MeshGpu[] flashMeshes;
+    private final Matrix4 flashMat = new Matrix4();
 
     public ProjectilePool() {
         for (int i = 0; i < CAPACITY; i++) {
@@ -118,8 +155,17 @@ public final class ProjectilePool {
             slot.spell = null;
             slot.mgefs = null;
             slot.weapon = null;
+            slot.builtBoltKind = -1;
             if (slot.node != null) {
                 slot.node.visible = false;
+            }
+        }
+        for (FlashSlot flash : flashes) {
+            if (flash != null) {
+                flash.active = false;
+                if (flash.node != null) {
+                    flash.node.visible = false;
+                }
             }
         }
         activeCount = 0;
@@ -174,12 +220,14 @@ public final class ProjectilePool {
         slot.shooterPlaced = shooterPlaced;
         slot.weapon = weapon;
         slot.bolt = false;
+        slot.visualYForward = ammo != null && ammo.model != null && !ammo.model.isEmpty();
         slot.spell = null;
         slot.mgefs = null;
         slot.casterWillpower = 0f;
         slot.casterLuck = 0f;
         slot.casterFatigueTerm = 1f;
         slot.casterUncappedChance = 100f;
+        slot.builtBoltKind = -1;
         ensureNode(slot);
         ensureVisual(slot, ammo);
         orient(slot);
@@ -190,9 +238,9 @@ public final class ProjectilePool {
 
     /**
      * Launch one spell bolt: gravity-free flight carrying the spell's
-     * effect lines and the caster snapshot frozen at cast time. No
-     * model resolves for a bolt, so it flies invisible like an arrow
-     * with a missing model. False when no slot is free.
+     * effect lines and the caster snapshot frozen at cast time. The
+     * visual is a procedural glow octahedron tinted by the first
+     * line's element. False when no slot is free.
      */
     public boolean spawnBolt(float px, float py, float pz, float vx, float vy, float vz,
                              EsmSpell spell, EsmMagicEffect[] mgefs,
@@ -231,16 +279,18 @@ public final class ProjectilePool {
         slot.shooterPlaced = shooterPlaced;
         slot.weapon = null;
         slot.bolt = true;
+        slot.visualYForward = false;
         slot.spell = spell;
         slot.mgefs = mgefs;
         slot.casterWillpower = casterWillpower;
         slot.casterLuck = casterLuck;
         slot.casterFatigueTerm = casterFatigueTerm;
         slot.casterUncappedChance = casterUncappedChance;
+        slot.element = spellElement(spell);
         ensureNode(slot);
-        ensureVisual(slot, null);
+        ensureBoltVisual(slot);
         orient(slot);
-        slot.node.visible = !slot.node.children.isEmpty();
+        slot.node.visible = true;
         activeCount++;
         return true;
     }
@@ -273,7 +323,15 @@ public final class ProjectilePool {
             float fActor = -1f;
             SceneNode hitPlaced = null;
             boolean hitPlayer = false;
-            boolean skipShooter = ProjectileMath.ownerSkipped(slot.pathLength);
+            boolean skipShooter = false;
+            if (slot.shooterPlaced != null) {
+                // Skip the shooter while the arrow starts inside his hit
+                // box, however far that box reaches past the bow.
+                box.inf();
+                slot.shooterPlaced.collectAabb(box);
+                skipShooter = box.isValid() && x0 >= box.min.x && x0 <= box.max.x
+                    && y0 >= box.min.y && y0 <= box.max.y && z0 >= box.min.z && z0 <= box.max.z;
+            }
             int count = mannequin.actorCount();
             for (int i = 0; i < count; i++) {
                 if (!mannequin.actorLivingAt(i)) {
@@ -313,12 +371,18 @@ public final class ProjectilePool {
                 slot.pz = z0 + segDz * fActor;
                 slot.pathLength += segLen * fActor;
                 resolveActorHit(slot, mannequin, rng, hitPlaced, hitPlayer);
+                if (slot.bolt) {
+                    spawnFlash(slot.px, slot.py, slot.pz, slot.element);
+                }
                 despawn(slot);
             } else if (hasWorld) {
                 slot.px = x0 + segDx * fWorld;
                 slot.py = y0 + segDy * fWorld;
                 slot.pz = z0 + segDz * fWorld;
                 slot.pathLength += segLen * fWorld;
+                if (slot.bolt) {
+                    spawnFlash(slot.px, slot.py, slot.pz, slot.element);
+                }
                 despawn(slot);
             } else {
                 slot.px = x1;
@@ -332,6 +396,7 @@ public final class ProjectilePool {
                 }
             }
         }
+        stepFlashes(dt);
     }
 
     private void resolveActorHit(Slot slot, NpcMannequin mannequin, Random rng,
@@ -399,13 +464,26 @@ public final class ProjectilePool {
         } else {
             fwd.nor();
         }
-        zAxis.set(-fwd.x, -fwd.y, -fwd.z);
-        xAxis.set(0f, 1f, 0f).crs(zAxis);
-        if (xAxis.len2() < 1e-12f) {
-            xAxis.set(1f, 0f, 0f).crs(zAxis);
+        if (slot.visualYForward) {
+            // Raw ammo meshes are unconverted NIF space: the tip sits at
+            // local +Y (iron arrow tip vertex at raw y=+2.63), so the
+            // shaft axis is Y, not Z. Point +Y along the velocity.
+            yAxis.set(fwd);
+            xAxis.set(0f, 1f, 0f).crs(yAxis);
+            if (xAxis.len2() < 1e-12f) {
+                xAxis.set(1f, 0f, 0f).crs(yAxis);
+            }
+            xAxis.nor();
+            zAxis.set(xAxis).crs(yAxis);
+        } else {
+            zAxis.set(-fwd.x, -fwd.y, -fwd.z);
+            xAxis.set(0f, 1f, 0f).crs(zAxis);
+            if (xAxis.len2() < 1e-12f) {
+                xAxis.set(1f, 0f, 0f).crs(zAxis);
+            }
+            xAxis.nor();
+            yAxis.set(zAxis).crs(xAxis);
         }
-        xAxis.nor();
-        yAxis.set(zAxis).crs(xAxis);
         posVec.set(slot.px, slot.py, slot.pz);
         mat.set(xAxis, yAxis, zAxis, posVec);
         slot.node.local.set(mat);
@@ -437,6 +515,209 @@ public final class ProjectilePool {
             slot.node.addChild(NpcMannequin.cloneTree(GpuCache.meshTemplate(vfs)));
         } catch (Exception e) {
             Gdx.app.log("ProjectilePool", "shot visual missing model=" + model);
+        }
+    }
+
+    /** Glow element index for one effect kind: 0 fire, 1 frost, 2 shock, 3 poison/disease, 4 other. */
+    public static int elementIndex(int effectId) {
+        switch (effectId) {
+            case 14:
+                return 0;
+            case 16:
+                return 1;
+            case 15:
+                return 2;
+            case 23:
+            case 27:
+                return 3;
+            default:
+                return 4;
+        }
+    }
+
+    /** Glow element of a spell's first effect line; 4 when it has none. */
+    public static int spellElement(EsmSpell spell) {
+        if (spell == null || spell.effects.isEmpty()) {
+            return 4;
+        }
+        EsmEffect first = spell.effects.get(0);
+        return first == null ? 4 : elementIndex(first.effectId);
+    }
+
+    /** One shared glow octahedron per element, built lazily on the GL thread. */
+    private MeshGpu elementMesh(int kind) {
+        return glowMesh(kind, false);
+    }
+
+    /** Unit glow octahedron for flashes; scaled by the flash animation, never the bolt size. */
+    private MeshGpu flashMesh(int kind) {
+        return glowMesh(kind, true);
+    }
+
+    private MeshGpu glowMesh(int kind, boolean unit) {
+        MeshGpu[] cache = unit ? flashMeshes : elementMeshes;
+        if (cache == null) {
+            cache = new MeshGpu[ELEMENT_COLORS.length];
+            if (unit) {
+                flashMeshes = cache;
+            } else {
+                elementMeshes = cache;
+            }
+        }
+        int k = kind >= 0 && kind < ELEMENT_COLORS.length ? kind : ELEMENT_COLORS.length - 1;
+        MeshGpu mesh = cache[k];
+        if (mesh != null) {
+            return mesh;
+        }
+        float[][] pts = unit
+            ? new float[][]{{0f, 0f, -1f}, {0f, 0f, 1f}, {1f, 0f, 0f}, {-1f, 0f, 0f}, {0f, 1f, 0f}, {0f, -1f, 0f}}
+            : new float[][]{{0f, 0f, -16f}, {0f, 0f, 12f}, {3f, 0f, 0f}, {-3f, 0f, 0f}, {0f, 3f, 0f}, {0f, -3f, 0f}};
+        int[][] tris = {
+            {0, 2, 4}, {0, 4, 3}, {0, 3, 5}, {0, 5, 2},
+            {1, 4, 2}, {1, 3, 4}, {1, 5, 3}, {1, 2, 5},
+        };
+        float[] v = new float[pts.length * MeshGpu.STRIDE_FLOATS];
+        float[] rgb = ELEMENT_COLORS[k];
+        for (int i = 0; i < pts.length; i++) {
+            int o = i * MeshGpu.STRIDE_FLOATS;
+            v[o] = pts[i][0];
+            v[o + 1] = pts[i][1];
+            v[o + 2] = pts[i][2];
+            v[o + 5] = 1f;
+            v[o + 8] = rgb[0];
+            v[o + 9] = rgb[1];
+            v[o + 10] = rgb[2];
+            v[o + 11] = 1f;
+        }
+        short[] idx = new short[tris.length * 3];
+        for (int i = 0; i < tris.length; i++) {
+            for (int j = 0; j < 3; j++) {
+                idx[i * 3 + j] = (short) tris[i][j];
+            }
+        }
+        mesh = new MeshGpu(v, idx);
+        int white = GpuCache.whiteId();
+        mesh.baseTex = white;
+        mesh.darkTex = white;
+        mesh.detailTex = white;
+        mesh.glowTex = white;
+        mesh.textureId = white;
+        mesh.colorMode = MeshGpu.COLOR_EMISSION;
+        mesh.ambient[0] = mesh.ambient[1] = mesh.ambient[2] = 0f;
+        mesh.diffuse[0] = mesh.diffuse[1] = mesh.diffuse[2] = 0f;
+        mesh.alphaBlend = true;
+        mesh.blendSrc = GL20.GL_SRC_ALPHA;
+        mesh.blendDst = GL20.GL_ONE;
+        mesh.depthWrite = false;
+        mesh.cull = false;
+        mesh.noSorter = true;
+        cache[k] = mesh;
+        return mesh;
+    }
+
+    private void ensureBoltVisual(Slot slot) {
+        if (slot.builtBoltKind == slot.element && !slot.node.children.isEmpty()) {
+            return;
+        }
+        slot.builtBoltKind = slot.element;
+        for (int i = slot.node.children.size() - 1; i >= 0; i--) {
+            slot.node.children.get(i).removeFromParent();
+        }
+        SceneNode bolt = new SceneNode();
+        bolt.name = "bolt";
+        bolt.meshes.add(new MeshInstance(elementMesh(slot.element)));
+        slot.node.addChild(bolt);
+    }
+
+    /** Show one glow flash at a GL point for {@link #FLASH_SECONDS}. Reuses the oldest slot when full. */
+    public void spawnFlash(float px, float py, float pz, int element) {
+        spawnGlow(px, py, pz, element, FLASH_SECONDS, false);
+    }
+
+    /** Small grey puff for a failed cast chance roll: shorter and dimmer than a real flash. */
+    public void spawnFizzle(float px, float py, float pz) {
+        spawnGlow(px, py, pz, FIZZLE_KIND, 0.18f, true);
+    }
+
+    private void spawnGlow(float px, float py, float pz, int element, float life, boolean fizzle) {
+        if (holder == null) {
+            return;
+        }
+        ensureFlashes();
+        FlashSlot flash = null;
+        for (FlashSlot candidate : flashes) {
+            if (!candidate.active) {
+                flash = candidate;
+                break;
+            }
+        }
+        if (flash == null) {
+            flash = flashes[0];
+            for (FlashSlot candidate : flashes) {
+                if (candidate.age > flash.age) {
+                    flash = candidate;
+                }
+            }
+        }
+        int kind = element >= 0 && element < ELEMENT_COLORS.length ? element : ELEMENT_COLORS.length - 1;
+        flash.node.meshes.clear();
+        flash.node.meshes.add(flash.instances[kind]);
+        flash.active = true;
+        flash.age = 0f;
+        flash.life = life;
+        flash.fizzle = fizzle;
+        flash.px = px;
+        flash.py = py;
+        flash.pz = pz;
+        flash.node.visible = true;
+        placeFlash(flash, fizzle ? 3f : 6f);
+        flash.node.boundAround(px, py, pz, VISUAL_RADIUS);
+        flash.node.moved = true;
+    }
+
+    private void ensureFlashes() {
+        if (flashes[0] != null) {
+            return;
+        }
+        for (int i = 0; i < flashes.length; i++) {
+            FlashSlot flash = new FlashSlot();
+            flash.node = new SceneNode();
+            flash.node.name = "flash";
+            flash.node.visible = false;
+            flash.instances = new MeshInstance[ELEMENT_COLORS.length];
+            for (int k = 0; k < ELEMENT_COLORS.length; k++) {
+                flash.instances[k] = new MeshInstance(flashMesh(k));
+            }
+            holder.addChild(flash.node);
+            flashes[i] = flash;
+        }
+    }
+
+    private void placeFlash(FlashSlot flash, float scale) {
+        flashMat.idt().translate(flash.px, flash.py, flash.pz).scale(scale, scale, scale);
+        flash.node.local.set(flashMat);
+        flash.node.moved = true;
+    }
+
+    private void stepFlashes(float dt) {
+        for (FlashSlot flash : flashes) {
+            if (flash == null || !flash.active) {
+                continue;
+            }
+            flash.age += dt;
+            float t = flash.age / flash.life;
+            if (t >= 1f) {
+                flash.active = false;
+                flash.node.visible = false;
+                flash.node.boundAround(0f, -100000f, 0f, 1f);
+                flash.node.moved = true;
+                continue;
+            }
+            float scale = flash.fizzle ? 3f + 7f * t : 6f + 30f * t;
+            if (t > 0.7f) {
+                scale *= 1f - (t - 0.7f) / 0.3f * 0.6f;
+            }
+            placeFlash(flash, scale);
         }
     }
 }

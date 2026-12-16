@@ -72,6 +72,12 @@ public final class MeshGpu {
     /** Horizon culling hysteresis state: true while the last test blocked this mesh. */
     public boolean horizonBlocked;
 
+    /** Frame counter value at the last main-pass draw; the F3 actor list reads staleness from it. */
+    public int drawStamp;
+
+    /** Monotonic frame counter stamped by the renderer. */
+    public static int drawClock;
+
     /** Consecutive blocked tests while waiting out the cull debounce. */
     public short horizonBlockedFrames;
     /** Layer texture ids for {@link #landBlend}, sampler array slots 0..n-1. */
@@ -108,6 +114,7 @@ public final class MeshGpu {
     }
 
     public MeshGpu(float[] interleaved, short[] indices, boolean dynamic) {
+        drawStamp = drawClock;
         this.verts = interleaved;
         this.indices = indices;
         indexCount = indices.length;

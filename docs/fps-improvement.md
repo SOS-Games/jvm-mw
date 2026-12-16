@@ -80,7 +80,8 @@ At the high view, per frame:
 - Fixed shot spots: town low (`-12381 -73919 1026 178 -1`), high
   (`-11056 -72286 7828 170 -15`), very high
   (`-11056 -72286 17576 162 -20`). Compare fps, frameP95Ms, draws,
-  tris buckets, and culled splits before and after each slice.
+  tris buckets, culled splits, hitches33, worstFrameMs sections, pass
+  totals, and jvmGcColl before and after each slice.
 - Acceptance per slice: no `glError`, no visible popping beyond
   what the slice already documents, and a dump from the changed
   spot attached to the phase doc.

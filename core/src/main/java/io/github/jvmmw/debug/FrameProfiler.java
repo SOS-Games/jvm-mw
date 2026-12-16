@@ -2,6 +2,9 @@ package io.github.jvmmw.debug;
 
 import io.github.sosgames.engine.core.SectionProfiler;
 
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryUsage;
 import java.util.Arrays;
 import java.util.Locale;
 
@@ -10,7 +13,9 @@ import java.util.Locale;
  * the F4 overlay. Wait until n=60 before treating fps as settled.
  * Drawing passes also keep a GPU time when the driver can measure one.
  * The overlay prints that as cpu/gpu milliseconds. The GPU half stays on
- * the latest finished frame that drew the water cameras.
+ * the latest finished frame that drew the water cameras. Dump also carries
+ * pacing counts, update/render pass totals, the worst finished frame since
+ * the last load, and JVM GC/heap totals at dump time.
  */
 public final class FrameProfiler {
     public static final int WALK_STEP = 0;
@@ -78,6 +83,9 @@ public final class FrameProfiler {
     /** 95th percentile frame time over the sample window, milliseconds. */
     public float frameP95Ms;
     private final float[] histScratch = new float[WINDOW];
+    /** Slowest finished frame since {@link #resetWindow}, milliseconds. */
+    public float worstFrameMs;
+    private final float[] worstSectionMs = new float[SECTION_COUNT];
     public int meshes;
     public int placed;
     public int npc;
@@ -141,6 +149,12 @@ public final class FrameProfiler {
         lastCulledHorizon = culledHorizon;
         lastCulledChunks = culledChunks;
         float nowMs = sectionNs[FRAME] / 1_000_000f;
+        if (nowMs > worstFrameMs) {
+            worstFrameMs = nowMs;
+            for (int i = 0; i < SECTION_COUNT; i++) {
+                worstSectionMs[i] = sectionNs[i] / 1_000_000f;
+            }
+        }
         frameHist[histIndex] = nowMs;
         histIndex = (histIndex + 1) % WINDOW;
         if (histCount < WINDOW) {
@@ -183,6 +197,8 @@ public final class FrameProfiler {
         frameMs = frame;
         frameMaxMs = frame;
         fps = 60f;
+        worstFrameMs = 0f;
+        Arrays.fill(worstSectionMs, 0f);
     }
 
     public void begin(int section) {
@@ -319,14 +335,32 @@ public final class FrameProfiler {
     }
 
     public void appendDump(StringBuilder sb) {
-        sb.append(String.format(Locale.US, "fps=%.1f frameMs=%.1f frameMaxMs=%.1f frameP95Ms=%.1f fpsSamples=%d%n",
-            fps, frameMs, frameMaxMs, frameP95Ms, histCount));
+        sb.append(String.format(Locale.US, "fps=%.1f frameMs=%.1f frameMaxMs=%.1f frameP95Ms=%.1f fpsSamples=%d frameLastMs=%.1f frameMedMs=%.1f hitches33=%d%n",
+            fps, frameMs, frameMaxMs, frameP95Ms, histCount, sectionMs(FRAME), frameMedianMs(), hitchCount33()));
         sb.append("ms");
         for (int i = 0; i < NAMES.length; i++) {
             if (i > 0) {
                 sb.append(" ms");
             }
             sb.append('.').append(NAMES[i]).append('=').append(String.format(Locale.US, "%.1f", sectionMs(i)));
+        }
+        sb.append('\n');
+        float passUpdate = sectionMs(WALK_STEP) + sectionMs(UPDATE);
+        float passRender = 0f;
+        for (int section : GPU_SECTIONS) {
+            passRender += sectionMs(section);
+        }
+        float passHud = sectionMs(HUD);
+        float passUntimed = sectionMs(FRAME) - (passUpdate + passRender + passHud);
+        if (passUntimed < 0f) {
+            passUntimed = 0f;
+        }
+        sb.append(String.format(Locale.US, "passUpdateMs=%.1f passRenderMs=%.1f passHudMs=%.1f passUntimedMs=%.1f%n",
+            passUpdate, passRender, passHud, passUntimed));
+        sb.append("worstFrameMs=").append(String.format(Locale.US, "%.1f", worstFrameMs));
+        for (int i = 0; i < NAMES.length; i++) {
+            sb.append(" worst.").append(NAMES[i]).append('=')
+                .append(String.format(Locale.US, "%.1f", worstSectionMs[i]));
         }
         sb.append('\n');
         if (gpuOn) {
@@ -341,6 +375,11 @@ public final class FrameProfiler {
                     .append(String.format(Locale.US, "%.1f", gpuMs[section]));
             }
             sb.append(" gpu.water=").append(gpuWaterFrame ? 1 : 0);
+            float gpuTotal = 0f;
+            for (int section : GPU_SECTIONS) {
+                gpuTotal += gpuMs[section];
+            }
+            sb.append(" gpuTotalMs=").append(String.format(Locale.US, "%.1f", gpuTotal));
             sb.append('\n');
         } else {
             sb.append("gpu=off\n");
@@ -377,6 +416,60 @@ public final class FrameProfiler {
                 walkParseMs, walkGpuMs, walkSwapMs));
         }
         PerfTrace.appendDump(sb);
+        appendJvmDump(sb);
+    }
+
+    /** Window frames over 33 ms. Cold scan of the ring; no per-frame cost. */
+    private int hitchCount33() {
+        int hitches = 0;
+        for (int i = 0; i < histCount; i++) {
+            if (frameHist[i] > 33.0f) {
+                hitches++;
+            }
+        }
+        return hitches;
+    }
+
+    /** Median window frame, milliseconds. Cold sort into the reused scratch. */
+    private float frameMedianMs() {
+        if (histCount == 0) {
+            return 0f;
+        }
+        System.arraycopy(frameHist, 0, histScratch, 0, histCount);
+        Arrays.sort(histScratch, 0, histCount);
+        int mid = histCount / 2;
+        if ((histCount & 1) == 1) {
+            return histScratch[mid];
+        }
+        return (histScratch[mid - 1] + histScratch[mid]) * 0.5f;
+    }
+
+    /** JVM GC totals and heap at dump time. MXBeans are read here only, never per frame. */
+    private static void appendJvmDump(StringBuilder sb) {
+        long collections = 0L;
+        long gcTimeMs = 0L;
+        for (GarbageCollectorMXBean gc : ManagementFactory.getGarbageCollectorMXBeans()) {
+            long count = gc.getCollectionCount();
+            long time = gc.getCollectionTime();
+            if (count > 0L) {
+                collections += count;
+            }
+            if (time > 0L) {
+                gcTimeMs += time;
+            }
+        }
+        MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+        sb.append("jvmGcColl=").append(collections)
+            .append(" jvmGcTimeMs=").append(gcTimeMs)
+            .append(" jvmHeapUsedMB=").append(String.format(Locale.US, "%.1f", heap.getUsed() / 1048576.0))
+            .append(" jvmHeapMaxMB=");
+        long heapMax = heap.getMax();
+        if (heapMax < 0L) {
+            sb.append("-1");
+        } else {
+            sb.append(String.format(Locale.US, "%.1f", heapMax / 1048576.0));
+        }
+        sb.append('\n');
     }
 
     private String gpuPair(int section, String name) {

@@ -139,6 +139,21 @@ public final class ForwardRenderer {
     private CellLighting frameLighting;
     /** CPU milliseconds spent in the shadow pass on the last frame. F3 reads this as ms.shadow. */
     public float shadowMs;
+
+    /** First GL error pass and this frame's GL error count, for the F3 dump. */
+    public String glErrorPass = "";
+    public int glErrCount;
+
+    private void chkGl(String tag) {
+        int e;
+        while ((e = Gdx.gl.glGetError()) != 0) {
+            glErrCount++;
+            if (glErrorPass.isEmpty()) {
+                glErrorPass = tag + ":" + e;
+            }
+        }
+    }
+
     /** Caster draws in the last shadow pass. */
     public int shadowDraws;
     /** Caster triangles in the last shadow pass. */
@@ -555,6 +570,9 @@ public final class ForwardRenderer {
         frameLighting = lighting;
         // HUD and libGDX bound programs since the last frame. Wrap memory stays.
         glCache.invalidateProgram();
+        glErrorPass = "";
+        glErrCount = 0;
+        MeshGpu.drawClock++;
         waterTime += Gdx.graphics.getDeltaTime();
         cycle.evaluate();
         if (lighting != null && lighting.exterior) {
@@ -601,6 +619,7 @@ public final class ForwardRenderer {
                 long shadowStart = System.nanoTime();
                 renderShadowPass(cam, root, lighting);
                 shadowMs = (System.nanoTime() - shadowStart) / 1_000_000f;
+                chkGl("shadow");
             } else {
                 shadowMs = 0f;
             }
@@ -615,6 +634,7 @@ public final class ForwardRenderer {
                 } finally {
                     endTimed(FrameProfiler.RTT_REFLECT);
                 }
+                chkGl("reflect");
                 if (profiler != null) {
                     profiler.setRtt(false);
                 }
@@ -635,6 +655,7 @@ public final class ForwardRenderer {
                 } finally {
                     endTimed(FrameProfiler.SKY);
                 }
+                chkGl("sky");
             }
             prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
             // One walk for land, solid meshes, and leaves. Pass 1 draws first.
@@ -645,12 +666,14 @@ public final class ForwardRenderer {
             } finally {
                 endTimed(FrameProfiler.TERRAIN);
             }
+            chkGl("terrain");
             beginTimed(FrameProfiler.OPAQUE);
             try {
                 drawCollected(cam, 0, lighting, false);
             } finally {
                 endTimed(FrameProfiler.OPAQUE);
             }
+            chkGl("opaque");
             // Depth is land and buildings. Ask whether the water quad is in front
             // of that, without writing color or depth. The answer is used next frames.
             if (plane) {
@@ -679,6 +702,7 @@ public final class ForwardRenderer {
                 } finally {
                     endTimed(FrameProfiler.WATER);
                 }
+                chkGl("water");
             }
             prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
             // Pass 2 last: alpha blend (leaves, glass). Depth is already filled.
@@ -688,6 +712,7 @@ public final class ForwardRenderer {
             } finally {
                 endTimed(FrameProfiler.ALPHA);
             }
+            chkGl("alpha");
             Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
             Gdx.gl.glFrontFace(GL20.GL_CCW);
             if (glCache.bindProgram(0)) {
@@ -1522,7 +1547,7 @@ public final class ForwardRenderer {
         uniform1f(uAlphaRef, mesh.alphaRef, 2);
         uniform1i(uAdjustCoverage, mesh.alphaTest && !mesh.alphaBlend ? 1 : 0, 7);
         meshUniformValid = true;
-        if (mesh.cull) {
+        if (mesh.cull && !DebugVars.noCullFace) {
             Gdx.gl.glEnable(GL20.GL_CULL_FACE);
         } else {
             Gdx.gl.glDisable(GL20.GL_CULL_FACE);
@@ -1532,7 +1557,10 @@ public final class ForwardRenderer {
             cw = !cw;
         }
         Gdx.gl.glFrontFace(cw ? GL20.GL_CW : GL20.GL_CCW);
-        if (mesh.depthTest || mesh.depthWrite) {
+        if (DebugVars.noDepth || (DebugVars.bodiesOnTop && inst.skinNif != null)) {
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glDepthFunc(GL20.GL_ALWAYS);
+        } else if (mesh.depthTest || mesh.depthWrite) {
             Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
             Gdx.gl.glDepthFunc(mesh.depthTest ? mesh.depthFunc : GL20.GL_ALWAYS);
         } else {
@@ -1556,6 +1584,9 @@ public final class ForwardRenderer {
         }
         Gdx.gl30.glBindVertexArray(mesh.vao);
         Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+        if (!reflection) {
+            mesh.drawStamp = MeshGpu.drawClock;
+        }
         if (profiler != null) {
             profiler.addDraw(pass, mesh.indexCount, mesh.farChunk);
         }
@@ -1602,6 +1633,14 @@ public final class ForwardRenderer {
     private boolean chunkCulled(PerspectiveCamera cam, SceneNode node, boolean reflection) {
         if (!node.chunk || !node.boundReady) {
             return false;
+        }
+        // Bisect aid: with any debug cull toggle on, draw only
+        // the chunk holding the camera, to keep the uncull passes playable.
+        if ((DebugVars.noCull || DebugVars.noDepth || DebugVars.noCullFace) && !node.actor
+            && (cam.position.x < node.bMinX || cam.position.x > node.bMaxX
+                || cam.position.y < node.bMinY || cam.position.y > node.bMaxY
+                || cam.position.z < node.bMinZ || cam.position.z > node.bMaxZ)) {
+            return true;
         }
         if (reflection && node.bMaxY < WaterMesh.HEIGHT) {
             return true;
@@ -1651,6 +1690,9 @@ public final class ForwardRenderer {
      * then far clutter, then frustum (with the box mirrored for the reflection pass).
      */
     private boolean frustumCulled(PerspectiveCamera cam, SceneNode node, MeshGpu mesh, boolean reflection) {
+        if (DebugVars.noCull) {
+            return false;
+        }
         if (mesh.localMin[0] > mesh.localMax[0]) {
             return false;
         }
@@ -1688,7 +1730,8 @@ public final class ForwardRenderer {
         if ((tiny || tooFar) && profiler != null) {
             profiler.addCulledFeature();
         }
-        return tiny || tooFar;
+        boolean skip = tiny || tooFar;
+        return skip;
     }
 
     /**

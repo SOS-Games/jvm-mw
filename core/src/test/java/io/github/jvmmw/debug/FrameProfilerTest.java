@@ -40,4 +40,46 @@ class FrameProfilerTest {
         assertTrue(profiler.frameP95Ms >= 0f);
         assertTrue(profiler.frameP95Ms <= profiler.frameMaxMs + 0.001f);
     }
+
+    @Test
+    void dumpShowsPacingPassTotalsWorstAndJvm() throws InterruptedException {
+        FrameProfiler profiler = new FrameProfiler();
+        StringBuilder fresh = new StringBuilder();
+        profiler.appendDump(fresh);
+        assertTrue(fresh.toString().contains("frameMedMs=0.0"));
+        assertTrue(fresh.toString().contains("hitches33=0"));
+        assertTrue(fresh.toString().contains("worstFrameMs=0.0"));
+
+        profiler.setGpuEnabled(true);
+        profiler.setGpuMs(FrameProfiler.SKY, 1.5f);
+        profiler.beginFrame();
+        profiler.begin(FrameProfiler.UPDATE);
+        Thread.sleep(50L);
+        profiler.end(FrameProfiler.UPDATE);
+        profiler.endFrame();
+
+        assertTrue(profiler.worstFrameMs >= 40f);
+        assertTrue(profiler.sectionMs(FrameProfiler.UPDATE) >= 40f);
+        StringBuilder slow = new StringBuilder();
+        profiler.appendDump(slow);
+        String slowText = slow.toString();
+        assertTrue(slowText.contains("hitches33=1"));
+        assertTrue(slowText.contains("frameLastMs="));
+        assertTrue(slowText.contains("passUpdateMs="));
+        assertTrue(slowText.contains("passRenderMs="));
+        assertTrue(slowText.contains("worst.update="));
+        assertTrue(slowText.contains("gpuTotalMs=1.5"));
+        assertTrue(slowText.contains("jvmGcColl="));
+        assertTrue(slowText.contains("jvmHeapUsedMB="));
+
+        profiler.resetWindow();
+        assertEquals(0f, profiler.worstFrameMs);
+        profiler.beginFrame();
+        profiler.endFrame();
+        StringBuilder settled = new StringBuilder();
+        profiler.appendDump(settled);
+        assertTrue(settled.toString().contains("frameMedMs=16.7"));
+        assertTrue(settled.toString().contains("hitches33=0"));
+        assertTrue(profiler.worstFrameMs > 0f);
+    }
 }

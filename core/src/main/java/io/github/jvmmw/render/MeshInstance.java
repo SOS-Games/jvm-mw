@@ -28,15 +28,16 @@ public final class MeshInstance {
         this.mesh = mesh;
     }
 
-    public void reskin(Map<String, Matrix4> boneWorld) {
+    public int reskin(Map<String, Matrix4> boneWorld) {
         if (skinNif == null || bindVerts == null) {
-            return;
+            return 0;
         }
         System.arraycopy(bindVerts, 0, workVerts, 0, bindVerts.length);
         if (bindNorms.length > 0) {
             System.arraycopy(bindNorms, 0, workNorms, 0, bindNorms.length);
         }
-        Skinning.apply(skinNif, skinGeom, workVerts, workNorms.length == 0 ? null : workNorms, boneWorld);
+        int skinResult = Skinning.apply(skinNif, skinGeom, workVerts,
+            workNorms.length == 0 ? null : workNorms, boneWorld);
         int n = workVerts.length / 3;
         for (int i = 0; i < n; i++) {
             int o = i * MeshGpu.STRIDE_FLOATS;
@@ -50,5 +51,6 @@ public final class MeshInstance {
             }
         }
         mesh.updateVertices(interleaved);
+        return skinResult;
     }
 }

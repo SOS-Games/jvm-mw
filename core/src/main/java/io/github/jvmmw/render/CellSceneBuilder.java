@@ -1121,10 +1121,61 @@ public final class CellSceneBuilder {
             casterWillpower, casterLuck, casterFatigueTerm, casterUncappedChance, null);
     }
 
+    /** TEMP chase diagnostic for the F3 dump. */
+    public String hostileSummary() {
+        return mannequin == null ? "-" : mannequin.hostileSummary();
+    }
+
+    /** Every actor nearest-first, for the F3 file dump. */
+    public String allActorsSummary() {
+        return mannequin == null ? "-" : mannequin.allActorsSummary();
+    }
+
+    /** TEMP diagnostic: actor roots in the scene graph the mannequin does not know. */
+    public String unregisteredSummary(com.badlogic.gdx.math.Vector3 eye) {
+        java.util.List<SceneNode> roots = new java.util.ArrayList<>();
+        if (buildingRoot != null) {
+            collectActorRoots(buildingRoot, roots);
+        }
+        roots.sort((a, b) -> Float.compare(dist2(eye, a), dist2(eye, b)));
+        StringBuilder out = new StringBuilder();
+        int missing = 0;
+        for (SceneNode root : roots) {
+            if (mannequin != null && mannequin.hasPlaced(root)) {
+                continue;
+            }
+            missing++;
+            out.append(root.name).append(" d=").append((int) Math.sqrt(dist2(eye, root)))
+                .append(" w=").append((int) root.world.val[12]).append(',')
+                .append((int) root.world.val[13]).append(',').append((int) root.world.val[14])
+                .append('\n');
+        }
+        out.append("count=").append(missing).append('/').append(roots.size()).append('\n');
+        return out.toString();
+    }
+
+    private static void collectActorRoots(SceneNode node, java.util.List<SceneNode> out) {
+        if (node.actor) {
+            out.add(node);
+            return;
+        }
+        for (SceneNode child : node.children) {
+            collectActorRoots(child, out);
+        }
+    }
+
+    private static float dist2(com.badlogic.gdx.math.Vector3 eye, SceneNode node) {
+        float dx = eye.x - node.world.val[12];
+        float dy = eye.y - node.world.val[13];
+        float dz = eye.z - node.world.val[14];
+        return dx * dx + dy * dy + dz * dz;
+    }
+
     /** Arrows and bolts currently in flight (F3 readout). */
     public int activeShots() {
         return projectiles.activeShots();
     }
+
 
     /** Spawn shots NPC archers and casters queued during the mannequin update, then clear the queue. */
     private void drainPendingShots() {
@@ -1152,6 +1203,17 @@ public final class CellSceneBuilder {
             }
         }
         mannequin.pendingShotCount = 0;
+        mannequin.drainFlashes(projectiles);
+    }
+
+    /** Show one cast or impact glow flash at a GL point. */
+    public void spawnFlash(float px, float py, float pz, int element) {
+        projectiles.spawnFlash(px, py, pz, element);
+    }
+
+    /** Show one failed-cast fizzle puff at a GL point. */
+    public void spawnFizzle(float px, float py, float pz) {
+        projectiles.spawnFizzle(px, py, pz);
     }
 
     /** Take the last player-arrow impact. False when none landed since the last drain. */
@@ -1204,6 +1266,32 @@ public final class CellSceneBuilder {
             }
         }
         mannequin.updatePlayerAvatar(dt, feetX, feetY, feetZ, yaw, speed, visible);
+    }
+
+    /** Re-dress the player body from the worn item ids (equip/unequip). */
+    public void rebuildPlayerAvatar(java.util.Collection<String> wornIds) {
+        if (mannequin == null) {
+            return;
+        }
+        try {
+            SceneNode node = mannequin.rebuildPlayerAvatar(cell, wornIds);
+            if (node != null && node.parent == null) {
+                buildingRoot.addChild(node);
+            }
+            avatarTried = true;
+        } catch (Exception e) {
+            log.append("player avatar rebuild fail ").append(e.getMessage()).append('\n');
+        }
+    }
+
+    /** True once the player body has been built in this builder. */
+    public boolean playerAvatarBuilt() {
+        return mannequin != null && mannequin.playerAvatarBuilt();
+    }
+
+    /** Starting gear the avatar is dressed in, for seeding the player's carry. */
+    public java.util.List<String> avatarSeedItemIds() {
+        return mannequin == null ? java.util.List.of() : mannequin.avatarSeedItemIds();
     }
 
     /** Player swing clip on the avatar body. A null weapon means fists. */

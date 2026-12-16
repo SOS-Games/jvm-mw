@@ -23,4 +23,6 @@ public final class EsmMagicEffect {
     public int flags;
     /** Projectile speed multiplier from MEDT. */
     public float speed;
+    /** ITEX icon path as stored, for example {@code k\k_fireball.dds}. */
+    public String icon = "";
 }

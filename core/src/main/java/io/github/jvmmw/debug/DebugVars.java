@@ -115,6 +115,18 @@ public final class DebugVars {
      */
     public static boolean travelMode = b("travelMode", false);
 
+    /**
+     * Bisect switches from the vanishing-skin hunt (root cause was posing
+     * stranding rigid pieces at the origin; all off by default now).
+     * noCull draws every mesh in surviving chunks; noDepth forces the
+     * depth func always; noCullFace disables back-face culling;
+     * bodiesOnTop lets body skins always pass the depth test.
+     */
+    public static boolean noCull = b("noCull", false);
+    public static boolean noDepth = b("noDepth", false);
+    public static boolean noCullFace = b("noCullFace", false);
+    public static boolean bodiesOnTop = b("bodiesOnTop", false);
+
     /** Ambient loop gain, 0 to 1. Default is 30% of the old 0.4. */
     public static float ambientVolume = f("ambientVolume", 0.12f);
 
@@ -155,6 +167,10 @@ public final class DebugVars {
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
         shared.register("combat", () -> combat ? "1" : "0", DebugVars::writeCombat);
         shared.register("travelMode", () -> travelMode ? "1" : "0", DebugVars::writeTravelMode);
+        shared.register("noCull", () -> noCull ? "1" : "0", DebugVars::writeNoCull);
+        shared.register("noDepth", () -> noDepth ? "1" : "0", DebugVars::writeNoDepth);
+        shared.register("noCullFace", () -> noCullFace ? "1" : "0", DebugVars::writeNoCullFace);
+        shared.register("bodiesOnTop", () -> bodiesOnTop ? "1" : "0", DebugVars::writeBodiesOnTop);
         engineRegistered = true;
     }
 
@@ -208,6 +224,26 @@ public final class DebugVars {
 
     private static void writeTravelMode(String raw) {
         travelMode = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeNoCull(String raw) {
+        noCull = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeNoDepth(String raw) {
+        noDepth = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeNoCullFace(String raw) {
+        noCullFace = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeBodiesOnTop(String raw) {
+        bodiesOnTop = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
@@ -280,6 +316,10 @@ public final class DebugVars {
             .append(" balancedCombat=").append(balancedCombat ? 1 : 0)
             .append(" combat=").append(combat ? 1 : 0)
             .append(" travelMode=").append(travelMode ? 1 : 0)
+            .append(" noCull=").append(noCull ? 1 : 0)
+            .append(" noDepth=").append(noDepth ? 1 : 0)
+            .append(" noCullFace=").append(noCullFace ? 1 : 0)
+            .append(" bodiesOnTop=").append(bodiesOnTop ? 1 : 0)
             .append('\n');
     }
 

@@ -184,6 +184,8 @@ public final class NpcMannequin {
     /** Creatures turn hostile inside this horizontal range and give up past the leash. */
     private static final float AGGRO_RANGE = 1024f;
     private static final float LEASH_RANGE = 4096f;
+    /** After a blocked shot, ranged actors close to this range before standing to fire again. */
+    private static final float GOOD_SHOT_RANGE = 1200f;
     private static final float IDLE_CHANCE_MULT = 0.75f;
     private static final String[] IDLE_GROUPS = {
         "idle2", "idle3", "idle4", "idle5", "idle6", "idle7", "idle8", "idle9"
@@ -204,6 +206,8 @@ public final class NpcMannequin {
     /** Player snapshot handed in each frame before {@link #update}; null until the first hand-in. */
     /** Player body for third-person view. Built per cell, driven by the app, never in the actor list. */
     private NpcActor playerAvatar;
+    /** Template starting clothes by item id, kept when the player re-dresses. */
+    private List<String> avatarSeedIds;
 
 
 
@@ -243,6 +247,11 @@ public final class NpcMannequin {
     final float[] pendingShotCasterUncapped = new float[PENDING_SHOTS];
     /** Seconds between NPC cast attempts. */
     static final float CAST_COOLDOWN_SECONDS = 2.0f;
+    /** Cast and touch glow flashes waiting for the cell builder to spawn them into the pool. */
+    static final int PENDING_FLASHES = 16;
+    int pendingFlashCount;
+    final float[] pendingFlashPos = new float[PENDING_FLASHES * 3];
+    final int[] pendingFlashKind = new int[PENDING_FLASHES];
     /** Last landed player bolt waiting for the app enemy-bar drain. */
     private boolean hasPendingSpell;
     private SceneNode pendingSpellTarget;
@@ -324,6 +333,84 @@ public final class NpcMannequin {
                 git.remove();
             }
         }
+    }
+
+    /** TEMP chase diagnostic for the F3 dump: every hostile actor's sight and walk state. */
+    public String hostileSummary() {
+        StringBuilder out = new StringBuilder();
+        int shown = 0;
+        for (NpcActor actor : actors) {
+            if (!actor.hostile || actor.dead || actor.vitals.dead() || shown >= 6) {
+                continue;
+            }
+            shown++;
+            float dx = playerX - actor.tesPos[0];
+            float dy = playerY - actor.tesPos[1];
+            float dist = (float) Math.sqrt(dx * dx + dy * dy);
+            float chestZ = actor.tesPos[2] + 64f * actor.sz;
+            boolean blocked = BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
+                playerX, playerZ + 64f, -playerY);
+            if (out.length() > 0) {
+                out.append(' ');
+            }
+            out.append(actor.placed.name)
+                .append(":b").append(blocked ? 1 : 0)
+                .append("w").append(actor.walking ? 1 : 0)
+                .append("d").append((int) dist)
+                .append("wp").append(actor.waypoints.size())
+                .append("a").append(actor.ammoLeft);
+        }
+        return out.length() == 0 ? "-" : out.toString();
+    }
+
+    /** TEMP diagnostic: true when this placed root belongs to a registered actor. */
+    public boolean hasPlaced(SceneNode placed) {
+        for (NpcActor actor : actors) {
+            if (actor.placed == placed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** TEMP vanishing-skin diagnostic: every actor nearest-first, for the F3 file dump. */
+    public String allActorsSummary() {
+        List<NpcActor> sorted = new ArrayList<>(actors);
+        sorted.sort((a, b) -> {
+            float ax = playerX - a.tesPos[0];
+            float ay = playerY - a.tesPos[1];
+            float bx = playerX - b.tesPos[0];
+            float by = playerY - b.tesPos[1];
+            return Float.compare(ax * ax + ay * ay, bx * bx + by * by);
+        });
+        StringBuilder out = new StringBuilder();
+        List<MeshInstance> tree = new ArrayList<>();
+        int idx = 0;
+        for (NpcActor actor : sorted) {
+            float dx = playerX - actor.tesPos[0];
+            float dy = playerY - actor.tesPos[1];
+            int stale = 0;
+            for (MeshInstance skin : actor.skins) {
+                if (MeshGpu.drawClock - skin.mesh.drawStamp > 3) {
+                    stale++;
+                }
+            }
+            tree.clear();
+            collectSkins(actor.placed, tree);
+            String clip = actor.idle != null && actor.idle.group != null ? actor.idle.group : "-";
+            out.append(idx++).append(' ').append(actor.placed.name)
+                .append(" d=").append((int) Math.sqrt(dx * dx + dy * dy))
+                .append(" stale=").append(stale).append('/').append(actor.skins.size())
+                .append(" tree=").append(tree.size())
+                .append(" view=").append(actor.wasInView ? 1 : 0)
+                .append(" dead=").append(actor.dead ? 1 : 0)
+                .append(" clip=").append(clip)
+                .append(" sp=").append(actor.specialIdle ? 1 : 0)
+                .append(" wk=").append(actor.playingWalk ? 1 : 0)
+                .append(" kf=").append(actor.kf != null ? actor.kf.filename : "-")
+                .append('\n');
+        }
+        return out.toString();
     }
 
     /** Keep overlapping wanderers on their last TES pose when the 5×5 rebuilds. */
@@ -464,11 +551,17 @@ public final class NpcMannequin {
         actor.npcRecord = npc;
         actor.lootCounts = inv.counts;
         cacheNpcGear(actor, cell, inv);
-        EsmObject held = actor.weaponObj != null ? actor.weaponObj : actor.rangedWeaponObj;
-        if (held != null && held.model != null && !held.model.isEmpty()) {
-            int part = CombatRules.isRangedWeaponType(held.weaponType) ? PRT_LHAND : PRT_WEAPON;
-            attachPart(part, TexturePaths.normalizeMeshPath(held.model), placed, boneWorld, boneNodes);
+        if (actor.rangedWeaponObj != null && actor.rangedWeaponObj.model != null
+            && !actor.rangedWeaponObj.model.isEmpty()) {
+            actor.heldRangedWrap = attachPart(PRT_LHAND,
+                TexturePaths.normalizeMeshPath(actor.rangedWeaponObj.model), placed, boneWorld, boneNodes);
         }
+        if (actor.weaponObj != null && actor.weaponObj.model != null && !actor.weaponObj.model.isEmpty()) {
+            actor.heldMeleeWrap = attachPart(PRT_WEAPON,
+                TexturePaths.normalizeMeshPath(actor.weaponObj.model), placed, boneWorld, boneNodes);
+        }
+        actor.heldRangedShown = actor.weaponObj == null;
+        applyHeldStance(actor);
         collectSkins(placed, actor.skins);
         addAnimSource(actor, XBASE);
         if (!defaultSkel.equals(XBASE)) {
@@ -552,6 +645,112 @@ public final class NpcMannequin {
         if (template == null) {
             return null;
         }
+        if (avatarSeedIds == null) {
+            avatarSeedIds = new ArrayList<>();
+            for (EsmObject item : autoEquip(template, cell)) {
+                if (item != null && item.id != null && !item.id.isEmpty()) {
+                    avatarSeedIds.add(item.id.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return buildAvatar(cell, template, null);
+    }
+
+    /**
+     * Re-dress the player body from the worn set: the template's starting
+     * clothes stay in any slot the player has not replaced. Called on
+     * equip/unequip; the old body's skinned meshes are disposed first.
+     */
+    public SceneNode rebuildPlayerAvatar(EsmFile.LoadedCell cell, java.util.Collection<String> wornIds)
+        throws Exception {
+        EsmNpc template = pickAvatarTemplate(cell.npcs.values());
+        if (template == null) {
+            return playerAvatar != null ? playerAvatar.placed : null;
+        }
+        if (avatarSeedIds == null) {
+            avatarSeedIds = new ArrayList<>();
+            for (EsmObject item : autoEquip(template, cell)) {
+                if (item != null && item.id != null && !item.id.isEmpty()) {
+                    avatarSeedIds.add(item.id.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        java.util.Set<Integer> wornSlots = new java.util.HashSet<>();
+        List<String> worn = new ArrayList<>();
+        if (wornIds != null) {
+            for (String id : wornIds) {
+                if (id == null || id.isEmpty()) {
+                    continue;
+                }
+                worn.add(id.toLowerCase(Locale.ROOT));
+                EsmObject obj = cell.objects.get(id.toLowerCase(Locale.ROOT));
+                int slot = obj == null ? -1 : slotFor(obj);
+                if (slot >= 0) {
+                    wornSlots.add(slot);
+                }
+            }
+        }
+        List<String> inventory = new ArrayList<>();
+        for (String id : avatarSeedIds) {
+            EsmObject obj = cell.objects.get(id);
+            int slot = obj == null ? -1 : slotFor(obj);
+            if (slot < 0 || !wornSlots.contains(slot)) {
+                inventory.add(id);
+            }
+        }
+        for (String id : worn) {
+            if (!inventory.contains(id)) {
+                inventory.add(id);
+            }
+        }
+        disposePlayerAvatar();
+        return buildAvatar(cell, template, inventory);
+    }
+
+    private void disposePlayerAvatar() {
+        if (playerAvatar == null) {
+            return;
+        }
+        playerAvatar.placed.removeFromParent();
+        for (MeshInstance skin : playerAvatar.skins) {
+            if (ownedGpus.remove(skin.mesh)) {
+                skin.mesh.dispose();
+            }
+        }
+        playerAvatar.skins.clear();
+        playerAvatar = null;
+    }
+
+    public boolean playerAvatarBuilt() {
+        return playerAvatar != null;
+    }
+
+    /** Starting gear the avatar is dressed in: seed clothes plus picked weapons. */
+    public List<String> avatarSeedItemIds() {
+        List<String> ids = new ArrayList<>();
+        if (playerAvatar == null) {
+            return ids;
+        }
+        if (avatarSeedIds != null) {
+            ids.addAll(avatarSeedIds);
+        }
+        addSeedId(ids, playerAvatar.weaponObj);
+        addSeedId(ids, playerAvatar.rangedWeaponObj);
+        addSeedId(ids, playerAvatar.ammoObj);
+        return ids;
+    }
+
+    private static void addSeedId(List<String> ids, EsmObject item) {
+        if (item != null && item.id != null && !item.id.isEmpty()) {
+            String id = item.id.toLowerCase(Locale.ROOT);
+            if (!ids.contains(id)) {
+                ids.add(id);
+            }
+        }
+    }
+
+    private SceneNode buildAvatar(EsmFile.LoadedCell cell, EsmNpc template, List<String> inventoryOverride)
+        throws Exception {
         EsmNpc npc = new EsmNpc();
         npc.id = "player";
         npc.name = "Player";
@@ -560,6 +759,12 @@ public final class NpcMannequin {
         npc.hair = template.hair;
         npc.flags = template.flags;
         npc.model = template.model;
+        if (inventoryOverride != null) {
+            npc.inventory.addAll(inventoryOverride);
+        } else {
+            npc.inventory.addAll(template.inventory);
+            npc.inventoryCounts.putAll(template.inventoryCounts);
+        }
         CellRef ref = new CellRef();
         ref.refId = "player";
         SceneNode placed = build(npc, ref, cell);
@@ -819,14 +1024,12 @@ public final class NpcMannequin {
         while (it.hasNext()) {
             NpcActor actor = it.next();
             if (actor.dead) {
-                if (actor.creature) {
-                    actor.placed.removeFromParent();
-                    it.remove();
-                    continue;
-                }
                 actor.moving = false;
                 if (actor.idle != null) {
-                    actor.idle.time += dt;
+                    // Hold the death clip's end pose. Unclamped time drifts
+                    // past the stop key into the next groups baked into the
+                    // same KF tracks, so the corpse keeps animating.
+                    actor.idle.time = Math.min(actor.idle.time + dt, actor.idle.stopTime);
                     if (actorInView(actor, cam)) {
                         pose(actor, dt);
                     }
@@ -866,7 +1069,11 @@ public final class NpcMannequin {
             }
             syncWalkAnim(actor);
             if (actor.specialIdle && (actor.walking || actor.moving)) {
+                // Movement replaces the one-shot: dropping playingWalk makes
+                // syncWalkAnim restart the walk clip next frame, instead of
+                // gliding to the destination on the finished clip's end pose.
                 actor.specialIdle = false;
+                actor.playingWalk = false;
             } else if (actor.specialIdle && idleFinished(actor)) {
                 actor.specialIdle = false;
                 playIdle(actor);
@@ -879,12 +1086,28 @@ public final class NpcMannequin {
                     actor.idleChosen = false;
                 }
             }
+            if (actor.bowHeld && (actor.walking || actor.moving || !actor.heldRangedShown || !actor.hostile)) {
+                actor.bowHeld = false;
+                if (!actor.specialIdle && !actor.walking && !actor.moving) {
+                    playIdle(actor);
+                }
+            }
+            if (!actor.bowHeld && !actor.specialIdle && !actor.walking && !actor.moving
+                && actor.hostile && actor.heldRangedShown && !actor.creature
+                && actor.rangedWeaponObj != null
+                && (actor.rangedWeaponObj.weaponType == 9 || actor.rangedWeaponObj.weaponType == 10)) {
+                // Bow (9) or crossbow (10) held aimed while standing hostile.
+                if (playBowHold(actor, actor.rangedWeaponObj)) {
+                    actor.bowHeld = true;
+                    actor.specialIdle = true;
+                }
+            }
             rollStandingIdle(actor);
             boolean view = actorInView(actor, cam);
             if (actor.idle != null) {
                 float animDt = walkAnimDt(actor, dt);
                 actor.idle.time += animDt;
-                if (!actor.specialIdle) {
+                if (!actor.specialIdle || actor.bowHeld) {
                     float span = actor.idle.loopStop - actor.idle.loopStart;
                     if (span > 0f && actor.idle.time >= actor.idle.loopStop) {
                         actor.idle.time = actor.idle.loopStart
@@ -928,6 +1151,53 @@ public final class NpcMannequin {
     }
 
     /**
+     * True when a shot fired from this actor's chest toward the player
+     * chest reaches the player. The chest segment alone can graze a
+     * building corner the arrow itself hits; then the archer would stand
+     * and shoot the wall forever instead of chasing around it.
+     */
+    private boolean shotClear(NpcActor actor, float chestZ) {
+        float sx = actor.tesPos[0];
+        float sy = chestZ;
+        float sz = -actor.tesPos[1];
+        float tx = playerX;
+        float ty = playerZ + 64f;
+        float tz = -playerY;
+        float dx = tx - sx;
+        float dy = ty - sy;
+        float dz = tz - sz;
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-4f) {
+            return true;
+        }
+        float ux = dx / len;
+        float uy = dy / len;
+        float uz = dz / len;
+        float frac = BulletWorld.projectileSweep(sx + ux * 48f, sy + uy * 48f, sz + uz * 48f,
+            tx, ty, tz);
+        return frac < 0f || frac > 0.95f;
+    }
+
+    /**
+     * Effective stand-and-shoot clearance: sight segment and shot sweep
+     * both reach the player, and after any recent blockage the actor
+     * keeps closing to {@link #GOOD_SHOT_RANGE} before standing, so a
+     * corner graze does not leave him sniping at a wall.
+     */
+    private boolean standClear(NpcActor actor, float chestZ, float dist2, float strikeRange) {
+        if (dist2 <= strikeRange * strikeRange || dist2 > LEASH_RANGE * LEASH_RANGE) {
+            return false;
+        }
+        boolean blocked = BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
+            playerX, playerZ + 64f, -playerY) || !shotClear(actor, chestZ);
+        if (blocked) {
+            actor.losBlockedLeft = 2.5f;
+            return false;
+        }
+        return actor.losBlockedLeft <= 0f || dist2 <= GOOD_SHOT_RANGE * GOOD_SHOT_RANGE;
+    }
+
+    /**
      * Hostile step in place of the package walk, copied from {@link #follow}:
      * chase the player feet, stand and strike inside reach. The package stack
      * is untouched, so going passive resumes the front package.
@@ -937,6 +1207,9 @@ public final class NpcMannequin {
         actor.moved = 0f;
         if (actor.castCooldownLeft > 0f) {
             actor.castCooldownLeft -= dt;
+        }
+        if (actor.losBlockedLeft > 0f) {
+            actor.losBlockedLeft -= dt;
         }
         float dx = playerX - actor.tesPos[0];
         float dy = playerY - actor.tesPos[1];
@@ -964,9 +1237,7 @@ public final class NpcMannequin {
             && !actor.npcRecord.spells.isEmpty() && currentCell != null) {
             float dist2 = dx * dx + dy * dy;
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
-            boolean clear = dist2 > strikeRange * strikeRange && dist2 <= LEASH_RANGE * LEASH_RANGE
-                && !BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
-                    playerX, playerZ + 64f, -playerY);
+            boolean clear = standClear(actor, chestZ, dist2, strikeRange);
             if (clear) {
                 EsmSpell spell = pickCastSpell(actor);
                 if (spell != null) {
@@ -987,9 +1258,7 @@ public final class NpcMannequin {
         if (!actor.creature && actor.rangedWeaponObj != null && actor.ammoLeft > 0) {
             float dist2 = dx * dx + dy * dy;
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
-            boolean clear = dist2 > strikeRange * strikeRange && dist2 <= LEASH_RANGE * LEASH_RANGE
-                && !BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
-                    playerX, playerZ + 64f, -playerY);
+            boolean clear = standClear(actor, chestZ, dist2, strikeRange);
             if (clear) {
                 if (actor.walking) {
                     beginStand(actor);
@@ -1028,6 +1297,8 @@ public final class NpcMannequin {
      * corpse loot cannot resurrect it.
      */
     private void fireRanged(NpcActor actor) {
+        setHeldStance(actor, true);
+        actor.bowHeld = false;
         CombatRules.Fighter att = rangedAttackerFighter(actor, 1.0);
         double raw = CombatRules.rangedDamage(actor.rangedWeaponObj, actor.ammoObj, 1.0, att.strength);
         actor.vitals.fatigue = Math.max(0f,
@@ -1117,10 +1388,17 @@ public final class NpcMannequin {
         double chance = MagicRules.castChance(spell, mgefs, schoolScratch, willpower, luck,
             fatigueTerm, sound, silence, magicka);
         actor.vitals.magicka = Math.max(0f, actor.vitals.magicka - cost);
+        playCastAnim(actor, firstRangeName(spell));
+        float castFx = (float) Math.sin(actor.yaw);
+        float castFz = -(float) Math.cos(actor.yaw);
+        float fx = actor.tesPos[0] + castFx * 48f;
+        float fy = actor.tesPos[2] + 64f * actor.sz;
+        float fz = -actor.tesPos[1] + castFz * 48f;
         if (combatRng.nextInt(100) >= chance) {
+            queueFizzle(fx, fy, fz);
             return;
         }
-        playCastAnim(actor, firstRangeName(spell));
+        queueFlash(fx, fy, fz, ProjectilePool.spellElement(spell));
         float sx = actor.tesPos[0];
         float sy = actor.tesPos[2] + 64f * actor.sz;
         float sz = -actor.tesPos[1];
@@ -1255,6 +1533,16 @@ public final class NpcMannequin {
     }
 
     /**
+     * Held aimed pose between shots: plays the last part of the draw-in
+     * once, then loops at full draw until the stance ends.
+     */
+    private boolean playBowHold(NpcActor actor, EsmObject weapon) {
+        String group = CombatRules.weaponAnimGroup(weapon.weaponType);
+        return playGroupInternal(actor, group, "shoot min attack", "shoot release", false, true, true)
+            || playGroupInternal(actor, group, "shoot start", "shoot release", false, true, true);
+    }
+
+    /**
      * Swing clip for an actor strike, one shot. Creatures use attack1-3 by
      * attack type. People use their weapon group's segment for the rolled
      * attack type ({@code <type> start} to {@code <type> small follow stop};
@@ -1262,6 +1550,7 @@ public final class NpcMannequin {
      * large follow stop, then to fists.
      */
     private void playAttackAnim(NpcActor actor, int attackType) {
+        setHeldStance(actor, false);
         boolean ok;
         if (actor.creature) {
             ok = playOneShot(actor, "attack" + (attackType + 1))
@@ -1297,7 +1586,7 @@ public final class NpcMannequin {
         }
     }
 
-    /** Death clip for a killed person, one shot. Creatures are swept out instead. */
+    /** Death clip for any killed actor, one shot; the corpse then stays in the cell. */
     private boolean playDeathAnim(NpcActor actor) {
         int first = combatRng.nextInt(5);
         for (int i = 0; i < 5; i++) {
@@ -1490,6 +1779,8 @@ public final class NpcMannequin {
             return false;
         }
         applyFiltered(actor.effects, lines, 1, mgefs, sourceId, caster, actorTarget(actor));
+        queueFlash(actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, -actor.tesPos[1],
+            lines.isEmpty() ? 4 : ProjectilePool.elementIndex(lines.get(0).effectId));
         if (!actor.creature) {
             actor.hostile = true;
         }
@@ -1500,6 +1791,42 @@ public final class NpcMannequin {
     public void applyPlayerSpell(List<EsmEffect> lines, int rangeFilter, EsmMagicEffect[] mgefs,
                                  String sourceId, MagicRules.Caster caster, boolean selfCast) {
         applyFiltered(playerEffects, lines, rangeFilter, mgefs, sourceId, caster, playerTarget(selfCast));
+        if (selfCast && !lines.isEmpty()) {
+            queueFlash(playerX, playerZ + 64f, -playerY,
+                ProjectilePool.elementIndex(lines.get(0).effectId));
+        }
+    }
+
+    /** Queue one glow flash (GL point, element kind) for the cell builder to spawn into the pool. */
+    private void queueFlash(float px, float py, float pz, int element) {
+        if (pendingFlashCount >= PENDING_FLASHES) {
+            return;
+        }
+        int i = pendingFlashCount++;
+        pendingFlashPos[i * 3] = px;
+        pendingFlashPos[i * 3 + 1] = py;
+        pendingFlashPos[i * 3 + 2] = pz;
+        pendingFlashKind[i] = element;
+    }
+
+    /** Queue one failed-cast fizzle puff (kind -1) for the cell builder. */
+    private void queueFizzle(float px, float py, float pz) {
+        queueFlash(px, py, pz, -1);
+    }
+
+    /** Spawn every queued flash into the pool and clear the queue. */
+    void drainFlashes(ProjectilePool pool) {
+        for (int i = 0; i < pendingFlashCount; i++) {
+            float x = pendingFlashPos[i * 3];
+            float y = pendingFlashPos[i * 3 + 1];
+            float z = pendingFlashPos[i * 3 + 2];
+            if (pendingFlashKind[i] < 0) {
+                pool.spawnFizzle(x, y, z);
+            } else {
+                pool.spawnFlash(x, y, z, pendingFlashKind[i]);
+            }
+        }
+        pendingFlashCount = 0;
     }
 
     /**
@@ -1637,9 +1964,9 @@ public final class NpcMannequin {
         actor.moving = false;
         actor.playingWalk = false;
         actor.waypoints.clear();
-        if (!actor.creature && !playDeathAnim(actor)) {
-            playIdle(actor);
+        if (!playDeathAnim(actor)) {
             pose(actor, 0f);
+            actor.idle = null;
         }
     }
 
@@ -3248,21 +3575,21 @@ public final class NpcMannequin {
         }
     }
 
-    private void attachPart(int type, String mesh, SceneNode actor, Map<String, Matrix4> boneWorld,
+    private SceneNode attachPart(int type, String mesh, SceneNode actor, Map<String, Matrix4> boneWorld,
         Map<String, SceneNode> boneNodes) throws Exception {
         if (mesh == null || mesh.isEmpty() || !TestData.vfsExists(mesh)) {
-            return;
+            return null;
         }
         String bone = PART_BONE[type];
         String filter = type == PRT_HAIR ? "hair" : bone;
         PartNif part = partNif(mesh);
         if (part.builder.isSkeleton()) {
             part.builder.copyMatchingSkinned(filter, boneWorld, actor, ownedGpus);
-            return;
+            return null;
         }
         SceneNode attach = boneNodes.get(bone.toLowerCase(Locale.ROOT));
         if (attach == null) {
-            return;
+            return null;
         }
         SceneNode clone = cloneTree(part.rigid);
         Vector3 offset = findBoneOffset(clone);
@@ -3280,6 +3607,26 @@ public final class NpcMannequin {
         }
         wrap.addChild(clone);
         attach.addChild(wrap);
+        return wrap;
+    }
+
+    /** Show the held bow/crossbow or the held melee weapon, whichever the stance needs. */
+    private static void applyHeldStance(NpcActor actor) {
+        if (actor.heldMeleeWrap != null) {
+            actor.heldMeleeWrap.visible = !actor.heldRangedShown;
+            actor.heldMeleeWrap.moved = true;
+        }
+        if (actor.heldRangedWrap != null) {
+            actor.heldRangedWrap.visible = actor.heldRangedShown;
+            actor.heldRangedWrap.moved = true;
+        }
+    }
+
+    private static void setHeldStance(NpcActor actor, boolean ranged) {
+        if (actor.heldRangedShown != ranged) {
+            actor.heldRangedShown = ranged;
+            applyHeldStance(actor);
+        }
     }
 
     private static EsmBodyPart[] racialSkin(EsmNpc npc, EsmFile.LoadedCell cell) {
@@ -3391,10 +3738,16 @@ public final class NpcMannequin {
 
     private boolean playGroup(NpcActor actor, String group, String startEvent, String stopEvent,
                               boolean looping, boolean segment) {
+        return playGroupInternal(actor, group, startEvent, stopEvent, looping, segment, false);
+    }
+
+    private boolean playGroupInternal(NpcActor actor, String group, String startEvent, String stopEvent,
+                              boolean looping, boolean segment, boolean hold) {
         KfFile chosen = null;
         KfFile.IdleLoop loop = null;
         if (actor.kf != null) {
-            loop = segment ? actor.kf.playSegment(group, startEvent, stopEvent)
+            loop = hold ? actor.kf.playHold(group, startEvent, stopEvent)
+                : segment ? actor.kf.playSegment(group, startEvent, stopEvent)
                 : actor.kf.play(group, startEvent, stopEvent, looping);
             if (loop != null) {
                 chosen = actor.kf;
@@ -3406,7 +3759,8 @@ public final class NpcMannequin {
                 if (kf == actor.kf) {
                     continue;
                 }
-                loop = segment ? kf.playSegment(group, startEvent, stopEvent)
+                loop = hold ? kf.playHold(group, startEvent, stopEvent)
+                    : segment ? kf.playSegment(group, startEvent, stopEvent)
                     : kf.play(group, startEvent, stopEvent, looping);
                 if (loop != null) {
                     chosen = kf;
@@ -3422,13 +3776,18 @@ public final class NpcMannequin {
             actor.bindings.clear();
             actor.accumRoot = null;
             for (KfFile.BoneTrack track : chosen.tracks.values()) {
-                SceneNode node = actor.boneNodes.get(track.bone.toLowerCase(Locale.ROOT));
+                String boneKey = track.bone.toLowerCase(Locale.ROOT);
+                SceneNode node = actor.boneNodes.get(boneKey);
                 if (node == null) {
                     Gdx.app.log("NpcMannequin", group + ": missing bone " + track.bone);
                     continue;
                 }
                 BoneBinding bind = new BoneBinding(node, track.controller, track.data);
-                bind.rest.set(node.local);
+                // Rest must be the bind pose captured at build, never the
+                // current pose: a mid-pose capture poisons every track that
+                // lacks a component (the "swimming guard" after a kf switch).
+                Matrix4 restLocal = actor.restLocals.get(boneKey);
+                bind.rest.set(restLocal != null ? restLocal : node.local);
                 actor.bindings.add(bind);
             }
             actor.accumRoot = actor.boneNodes.get("bip01");
@@ -3538,6 +3897,13 @@ public final class NpcMannequin {
             skin.reskin(actor.boneWorld);
         }
         PerfTrace.end();
+        // Rigids under bones (bare skin pieces, armor, held weapons) draw
+        // through node worlds, but the skeleton pass above rooted them at
+        // identity for skinning. Living actors got rescued by the cell
+        // moved-pass; dead ones never refresh, so their rigid pieces sat
+        // at the bind-pose origin and frustum-culled away. Restore true
+        // worlds here, after skinning no longer needs the identity root.
+        actor.placed.updateWorld(actor.placed.parent != null ? actor.placed.parent.world : id);
     }
 
     private void xyzQuat(NiKeyframeData data, float time, Quaternion out) {
@@ -3672,6 +4038,8 @@ public final class NpcMannequin {
         io.github.jvmmw.actor.ActorVitals vitals = io.github.jvmmw.actor.ActorVitals.person();
         final SceneNode skeleton;
         final Map<String, SceneNode> boneNodes;
+        /** Pristine bind-pose locals per bone, captured before any pose runs. */
+        final Map<String, Matrix4> restLocals = new HashMap<>();
         final List<KfFile> sources = new ArrayList<>();
         final List<BoneBinding> bindings = new ArrayList<>();
         final List<MeshInstance> skins = new ArrayList<>();
@@ -3701,6 +4069,8 @@ public final class NpcMannequin {
         /** idle2–idle9 groups this kf does not have. */
         int badIdles;
         boolean specialIdle;
+        /** Holding the full-draw bow pose between shots. */
+        boolean bowHeld;
         /** This stand already rolled. A gesture keeps him still until the clip ends. */
         boolean idleChosen;
         /** This placement's package stack. A copy of the record, front row active. */
@@ -3728,6 +4098,8 @@ public final class NpcMannequin {
         boolean hostile;
         float attackCooldownLeft;
         float castCooldownLeft;
+        /** Seconds left of guaranteed closing after a blocked shot; ranged actors advance meanwhile. */
+        float losBlockedLeft;
         /** Live spell and enchantment instances on this actor, ticked in update. */
         final List<EffectInstance> effects = new ArrayList<>();
         float combatAimX;
@@ -3740,6 +4112,10 @@ public final class NpcMannequin {
         EsmObject weaponObj;
         /** First bow or crossbow from the inventory, or null. NPC records only; creatures never shoot. */
         EsmObject rangedWeaponObj;
+        /** Attach wraps for the held melee and ranged meshes; the stance toggles which shows. */
+        SceneNode heldMeleeWrap;
+        SceneNode heldRangedWrap;
+        boolean heldRangedShown;
         /** Matching ammo id (lowercase) and record, with units left to fire. */
         String ammoItemId = "";
         /** This actor's rolled inventory counts for corpse loot; null falls back to the template. */
@@ -3764,6 +4140,9 @@ public final class NpcMannequin {
             this.placed = placed;
             this.skeleton = skeleton;
             this.boneNodes = boneNodes;
+            for (Map.Entry<String, SceneNode> e : boneNodes.entrySet()) {
+                restLocals.put(e.getKey(), new Matrix4(e.getValue().local));
+            }
         }
     }
 

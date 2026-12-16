@@ -181,16 +181,40 @@ public final class NifSceneBuilder {
                 dest.addChild(node);
                 continue;
             }
-            SceneNode host = findNamed(skeleton, geom.name.toLowerCase(java.util.Locale.ROOT));
+            SceneNode host = findNamed(skeleton, rigidHostName(geom.name));
             if (host == null) {
                 host = dest;
             }
             MeshGpu gpu = upload(data, path);
-            host.meshes.add(new MeshInstance(gpu));
+            // Hang the piece under its bone with its own local transform, so
+            // rigid bells and horns sit where the skeleton puts them instead
+            // of at the actor origin (netch bell).
+            SceneNode node = new SceneNode();
+            node.name = geom.name;
+            geom.transform.toMatrix(node.local);
+            node.meshes.add(new MeshInstance(gpu));
+            host.addChild(node);
         }
         } finally {
             instanceGpus = null;
         }
+    }
+
+    /** Bone a rigid creature piece hangs under: "Tri Netch_cowbody 0" rides the Netch_cowbody bone. */
+    private static String rigidHostName(String geomName) {
+        String key = geomName.toLowerCase(java.util.Locale.ROOT).trim();
+        if (key.startsWith("tri ")) {
+            key = key.substring(4).trim();
+        }
+        int sp = key.lastIndexOf(' ');
+        if (sp > 0) {
+            String tail = key.substring(sp + 1);
+            boolean digits = !tail.isEmpty() && tail.chars().allMatch(Character::isDigit);
+            if (digits) {
+                key = key.substring(0, sp).trim();
+            }
+        }
+        return key;
     }
 
     private static SceneNode findNamed(SceneNode node, String key) {

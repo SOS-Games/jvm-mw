@@ -1,15 +1,21 @@
 package io.github.jvmmw.ui;
 
 import io.github.jvmmw.actor.ActorVitals;
+import io.github.jvmmw.resource.TestData;
 
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.Batch;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.utils.Align;
+
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * The always-on HUD (ui-framework slice 2): health, magicka, and fatigue
@@ -31,6 +37,13 @@ public final class HudScreen extends UiScreen {
     private final Actor crosshair;
     private final Texture whiteTex;
     private final TextureRegion white;
+    /** Selected spell name and first-effect icon, bottom-right (classic Morrowind box). */
+    private final Actor spellBox;
+    private final BitmapFont spellFont;
+    private final Map<String, TextureRegion> spellIcons = new HashMap<>();
+    private String spellName = "";
+    private String spellIconPath = "";
+    private TextureRegion spellIcon;
 
     public HudScreen() {
         super("hud", new Group());
@@ -71,6 +84,39 @@ public final class HudScreen extends UiScreen {
         enemyBar.setTouchable(Touchable.disabled);
         enemyBar.setVisible(false);
         root.addActor(enemyBar);
+        spellFont = GameFonts.loadDefault();
+        spellBox = new Actor() {
+            @Override
+            public void draw(Batch batch, float parentAlpha) {
+                float x = getX();
+                float y = getY();
+                float w = getWidth();
+                float h = getHeight();
+                float oldR = batch.getColor().r;
+                float oldG = batch.getColor().g;
+                float oldB = batch.getColor().b;
+                float oldA = batch.getColor().a;
+                batch.setColor(0f, 0f, 0f, 0.45f * parentAlpha);
+                batch.draw(white, x, y, w, h);
+                float iconSize = 32f;
+                float pad = 4f;
+                if (spellIcon != null) {
+                    batch.setColor(1f, 1f, 1f, parentAlpha);
+                    batch.draw(spellIcon, x + pad, y + (h - iconSize) * 0.5f, iconSize, iconSize);
+                }
+                float textX = x + pad + iconSize + 6f;
+                float textY = y + h * 0.5f + spellFont.getCapHeight() * 0.5f;
+                spellFont.setColor(0f, 0f, 0f, parentAlpha);
+                spellFont.draw(batch, spellName, textX + 1f, textY - 1f);
+                spellFont.setColor(1f, 1f, 1f, parentAlpha);
+                spellFont.draw(batch, spellName, textX, textY);
+                batch.setColor(oldR, oldG, oldB, oldA);
+            }
+        };
+        spellBox.setSize(180f, 40f);
+        spellBox.setTouchable(Touchable.disabled);
+        spellBox.setVisible(false);
+        root.addActor(spellBox);
     }
 
     /** Place bars bottom-left and the crosshair center for this stage size. */
@@ -85,6 +131,61 @@ public final class HudScreen extends UiScreen {
             stageHeight * 0.5f - crosshair.getHeight() * 0.5f, Align.bottomLeft);
         enemyBar.setPosition(stageWidth * 0.5f - enemyBar.getWidth() * 0.5f,
             MARGIN, Align.bottomLeft);
+        spellBox.setPosition(stageWidth - MARGIN - spellBox.getWidth(), MARGIN, Align.bottomLeft);
+    }
+
+    /**
+     * Show the selected spell by name with its first effect's icon.
+     * Repeat calls with the same values are no-ops, so the app can push
+     * the selection every frame.
+     */
+    public void setSelectedSpell(String name, String icon) {
+        String n = name == null ? "" : name;
+        String i = icon == null ? "" : icon;
+        if (n.equals(spellName) && i.equals(spellIconPath)) {
+            return;
+        }
+        spellName = n;
+        spellIconPath = i;
+        spellIcon = null;
+        if (!i.isEmpty()) {
+            String path = resolveIconPath(i);
+            if (path != null) {
+                TextureRegion region = spellIcons.get(path);
+                if (region == null) {
+                    try {
+                        region = MenuTextures.region(path);
+                        spellIcons.put(path, region);
+                    } catch (Exception e) {
+                        region = null;
+                    }
+                }
+                spellIcon = region;
+            }
+        }
+        spellBox.setVisible(!n.isEmpty());
+    }
+
+    /** Big icon first (b_ prefix), then the plain icon, under icons/ then textures/. */
+    private static String resolveIconPath(String icon) {
+        String rel = icon.replace('\\', '/').toLowerCase(Locale.ROOT);
+        int slash = rel.lastIndexOf('/');
+        String dir = slash >= 0 ? rel.substring(0, slash + 1) : "";
+        String file = slash >= 0 ? rel.substring(slash + 1) : rel;
+        int dot = file.lastIndexOf('.');
+        String stem = dot >= 0 ? file.substring(0, dot) : file;
+        String[] candidates = {
+            "textures/icons/" + dir + "b_" + stem + ".dds",
+            "textures/icons/" + dir + stem + ".dds",
+            "textures/" + dir + "b_" + stem + ".dds",
+            "textures/" + dir + stem + ".dds"
+        };
+        for (String candidate : candidates) {
+            if (TestData.vfsExists(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /** Show the enemy bar at this health fraction and fade strength. */
@@ -116,6 +217,11 @@ public final class HudScreen extends UiScreen {
 
     public void dispose() {
         whiteTex.dispose();
+        spellFont.dispose();
+        for (TextureRegion region : spellIcons.values()) {
+            region.getTexture().dispose();
+        }
+        spellIcons.clear();
     }
 
     /** One filled bar: dark track, colored fill to the current fraction. */
