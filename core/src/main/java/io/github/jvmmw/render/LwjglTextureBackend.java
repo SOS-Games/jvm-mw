@@ -15,7 +15,9 @@ import java.nio.IntBuffer;
  * libGDX upload for engine-gl DDS images: the same GL calls, filter and
  * wrap setup, and mip handling the old DdsTexture upload used. Filter
  * and wrap memory lives in its own one-unit cache, invalidated whole on
- * every delete, exactly as before.
+ * every delete, exactly as before. Uncompressed uploads additionally
+ * save and restore {@code GL_UNPACK_ALIGNMENT} around the level loop,
+ * and a failed upload deletes its half-built texture before rethrowing.
  */
 final class LwjglTextureBackend implements TextureBackend {
     private static final GlStateCache UPLOAD_CACHE = new GlStateCache(1);
@@ -53,16 +55,22 @@ final class LwjglTextureBackend implements TextureBackend {
                 int format = image.bpp >= 4 ? GL20.GL_RGBA : GL20.GL_RGB;
                 int w = image.width;
                 int h = image.height;
+                // Save the caller's alignment once, upload packed rows at 1,
+                // then restore it (also on failure, via the finally below).
                 IntBuffer align = BufferUtils.newIntBuffer(1);
-                for (int level = 0; level < image.levels.size(); level++) {
-                    ByteBuffer pixels = image.levels.get(level);
+                Gdx.gl.glGetIntegerv(GL20.GL_UNPACK_ALIGNMENT, align);
+                int savedAlign = align.get(0);
+                try {
                     Gdx.gl.glPixelStorei(GL20.GL_UNPACK_ALIGNMENT, 1);
-                    Gdx.gl.glGetIntegerv(GL20.GL_UNPACK_ALIGNMENT, align);
-                    Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, level, format, w, h, 0,
-                        format, GL20.GL_UNSIGNED_BYTE, pixels);
-                    Gdx.gl.glPixelStorei(GL20.GL_UNPACK_ALIGNMENT, align.get(0));
-                    w = Math.max(1, w / 2);
-                    h = Math.max(1, h / 2);
+                    for (int level = 0; level < image.levels.size(); level++) {
+                        ByteBuffer pixels = image.levels.get(level);
+                        Gdx.gl.glTexImage2D(GL20.GL_TEXTURE_2D, level, format, w, h, 0,
+                            format, GL20.GL_UNSIGNED_BYTE, pixels);
+                        w = Math.max(1, w / 2);
+                        h = Math.max(1, h / 2);
+                    }
+                } finally {
+                    Gdx.gl.glPixelStorei(GL20.GL_UNPACK_ALIGNMENT, savedAlign);
                 }
             }
             // Compressed uploads carry their own mips; generating here would

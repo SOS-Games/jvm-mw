@@ -2325,11 +2325,16 @@ public final class NpcMannequin {
         actor.placed.boundAround(actor.tesPos[0], actor.tesPos[2], -actor.tesPos[1], r);
     }
 
+    /** Scratch engine frustum for actor visibility; set from the camera each call. */
+    private static final io.github.sosgames.engine.threed.Frustum ACTOR_FRUSTUM =
+        new io.github.sosgames.engine.threed.Frustum();
+
     private static boolean actorInView(NpcActor actor, PerspectiveCamera cam) {
         if (cam == null) {
             return true;
         }
-        return cam.frustum.sphereInFrustum(
+        ACTOR_FRUSTUM.set(cam.combined.val);
+        return ACTOR_FRUSTUM.intersectsSphere(
             actor.tesPos[0], actor.tesPos[2], -actor.tesPos[1], actorRadius(actor));
     }
 

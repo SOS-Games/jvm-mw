@@ -97,9 +97,11 @@ public final class ForwardRenderer {
     /** Shadow ortho depth range from that eye. */
     private static final float SHADOW_NEAR = 100f;
     private static final float SHADOW_FAR = 21000f;
+    // Not on the libGDX GL20/GL30 interfaces (checked against gdx 1.14):
+    // clip-distance enable and clip-control enums, reached reflectively.
     private static final int GL_CLIP_DISTANCE0 = 0x3000;
-    private static final int GL_TEXTURE_COMPARE_MODE = 0x884C;
-    /** glClearBuffer target. Not on the libGDX GL30 interface. */
+    /** glClearBuffer target. GL_DEPTH, not GL_DEPTH_BUFFER_BIT: that is the
+     *  glClear mask bit and glClearBufferfv rejects it (main view goes blue). */
     private static final int GL_DEPTH = 0x1801;
     private static final int GL_LOWER_LEFT = 0x8CA1;
     private static final int GL_ZERO_TO_ONE = 0x935F;
@@ -1869,7 +1871,7 @@ public final class ForwardRenderer {
             Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
             Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
         }
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL20.GL_NONE);
+        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL30.GL_TEXTURE_COMPARE_MODE, GL20.GL_NONE);
         Gdx.gl.glDisable(GL20.GL_CULL_FACE);
         Gdx.gl.glDisable(GL20.GL_BLEND);
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
@@ -2506,7 +2508,7 @@ public final class ForwardRenderer {
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_CLAMP_TO_EDGE);
         Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_CLAMP_TO_EDGE);
         glCache.setTextureWrap(tex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
-        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL20.GL_NONE);
+        Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL30.GL_TEXTURE_COMPARE_MODE, GL20.GL_NONE);
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, 0);
         return tex;
     }
