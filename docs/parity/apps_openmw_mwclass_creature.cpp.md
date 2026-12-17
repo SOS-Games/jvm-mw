@@ -1,0 +1,16 @@
+# Parity ledger: apps/openmw/mwclass/creature.cpp (movement scope)
+
+OpenMW commit: `f4bec41444214a7903bebd178389ca22ca13f646` (tag openmw-0.51.0).
+Tracker: [missing-items.md](missing-items.md).
+
+Scope note: this ledger covers only the movement speed functions of this
+file. Java homes are MovementRules plus NpcMannequin wander/combat scales.
+
+| OpenMW function | Lines | Java location | Status |
+|---|---|---|---|
+| Creature::getMaxSpeed | 526-560 | MovementRules.creatureMaxSpeed, wired through NpcMannequin scales | PORTED: fly (record flag or levitate), swim, and walk branches match; normalized encumbrance reads 0 for Java creatures so the overencumbered zero never fires |
+| Creature::getWalkSpeed | 899-907 | MovementRules.creatureWalkSpeed | PORTED |
+| Creature::getRunSpeed | 909-912 | MovementRules.creatureWalkSpeed (run equals walk) | PORTED |
+| Creature::getSwimSpeed | 914-920 | MovementRules.npcSwimSpeed over the creature walk speed | PORTED |
+
+Counts for this file (4 rows): PORTED 4, DIFFERS 0, SKIPPED 0, MISSING 0.

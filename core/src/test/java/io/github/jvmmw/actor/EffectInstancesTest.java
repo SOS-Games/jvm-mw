@@ -89,6 +89,27 @@ class EffectInstancesTest {
         assertEquals(93f, vitals.health, 0.0001f);
     }
 
+    // OpenMW spelleffects.cpp:1354 @ f4bec41: continuous magnitudes re-roll
+    // each tick (here a fixed roll of 42 in span 0..100, self target so no
+    // resistance scaling); the null-rng path keeps the application roll.
+    @Test
+    void continuousKindsRerollEachTick() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        EffectInstances.applyLines(list, List.of(line(14, 0, 0, 10, 0, 100)), byIndex,
+            "test spell", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        java.util.Random fixed = new java.util.Random() {
+            @Override
+            public int nextInt(int bound) {
+                return 42;
+            }
+        };
+        EffectInstances.tick(list, vitals, 1f, true, fixed);
+        assertEquals(58f, vitals.health, 0.0001f);
+        assertEquals(42f, list.get(0).lastRolled, 0.0001f);
+    }
+
     @Test
     void restoreHealsToCapAndExpires() {
         EsmMagicEffect[] byIndex = byIndex(mgef(75, 0));
@@ -212,5 +233,197 @@ class EffectInstancesTest {
         inactive.id = "other spell";
         inactive.effects.add(line(14, 0, 0, 10, 5, 5));
         assertTrue(EffectInstances.canRecast(list, inactive, byIndex));
+    }
+
+    private static EsmEffect attrLine(int effectId, int attribute, int duration, int magn) {
+        return new EsmEffect(effectId, -1, attribute, 0, 0, duration, magn, magn);
+    }
+
+    private static EsmEffect skillLine(int effectId, int skill, int duration, int magn) {
+        return new EsmEffect(effectId, skill, -1, 0, 0, duration, magn, magn);
+    }
+
+    private static ActorStats npcStats() {
+        ActorStats stats = ActorStats.empty(true);
+        for (int i = 0; i < stats.attributes.length; i++) {
+            stats.attributes[i].setBase(40);
+        }
+        stats.skills[10].setBase(30);
+        return stats;
+    }
+
+    // spelleffects.cpp:825-837 + removal 1147-1159 @ f4bec41: Fortify Attribute
+    // writes the modifier pool once (applied once), expiry subtracts the roll.
+    @Test
+    void fortifyAttributeLandsOnceAndReverses() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(79, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.applyLines(list, List.of(attrLine(79, 0, 3, 10)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
+        EffectInstances.tick(list, vitals, stats, 1f, true, null);
+        EffectInstances.tick(list, vitals, stats, 1f, true, null);
+        assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
+        EffectInstances.tick(list, vitals, stats, 1f, true, null);
+        assertEquals(40f, stats.modifiedAttribute(0), 0.0001f);
+        assertEquals(0f, stats.attributes[0].getModifier(), 0.0001f);
+        assertTrue(list.isEmpty());
+    }
+
+    // spelleffects.cpp:819-824 + removal 1145-1146: Drain Attribute fills the
+    // damage pool once, expiry restores the roll out of it.
+    @Test
+    void drainAttributeDamagesPoolAndRestores() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(17, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.applyLines(list, List.of(attrLine(17, 1, 2, 15)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(25f, stats.modifiedAttribute(1), 0.0001f);
+        assertEquals(15f, stats.attributes[1].getDamage(), 0.0001f);
+        EffectInstances.tick(list, vitals, stats, 1f, true, null);
+        assertEquals(25f, stats.modifiedAttribute(1), 0.0001f);
+        EffectInstances.tick(list, vitals, stats, 1f, true, null);
+        assertEquals(40f, stats.modifiedAttribute(1), 0.0001f);
+        assertEquals(0f, stats.attributes[1].getDamage(), 0.0001f);
+    }
+
+    // spelleffects.cpp:87-96: Damage Attribute caps the hit at the modified
+    // value and the pool damage is permanent.
+    @Test
+    void damageAttributeCapsAtModifiedAndSticks() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(22, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.applyLines(list, List.of(attrLine(22, 2, 0, 55)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(0f, stats.modifiedAttribute(2), 0.0001f);
+        assertEquals(40f, stats.attributes[2].getDamage(), 0.0001f);
+        EffectInstances.tick(list, vitals, stats, 1f, true, null);
+        assertEquals(40f, stats.attributes[2].getDamage(), 0.0001f);
+    }
+
+    // spelleffects.cpp:734-735 + 98-105: Restore Attribute lowers the damage pool.
+    @Test
+    void restoreAttributeReducesDamagePool() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(74, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        stats.attributes[2].damage(30);
+        EffectInstances.applyLines(list, List.of(attrLine(74, 2, 0, 10)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(20f, stats.attributes[2].getDamage(), 0.0001f);
+        assertEquals(20f, stats.modifiedAttribute(2), 0.0001f);
+    }
+
+    // spelleffects.cpp:116-137: Damage Skill caps like Damage Attribute;
+    // Restore Skill lowers the pool.
+    @Test
+    void damageSkillCapsAndRestoreSkillHeals() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(26, 0), mgef(78, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.applyLines(list, List.of(skillLine(26, 10, 0, 50)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(0f, stats.modifiedSkill(10), 0.0001f);
+        assertEquals(30f, stats.skills[10].getDamage(), 0.0001f);
+        EffectInstances.applyLines(list, List.of(skillLine(78, 10, 0, 5)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(25f, stats.skills[10].getDamage(), 0.0001f);
+        assertEquals(5f, stats.modifiedSkill(10), 0.0001f);
+    }
+
+    // spelleffects.cpp:1251-1255: re-applying a landed applied-once effect
+    // from the same source does not write the pools again; a new source does.
+    @Test
+    void fortifyRefreshDoesNotDoubleApply() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(79, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.applyLines(list, List.of(attrLine(79, 0, 10, 10)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
+        EffectInstances.applyLines(list, List.of(attrLine(79, 0, 10, 10)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
+        assertEquals(10f, stats.attributes[0].getModifier(), 0.0001f);
+        EffectInstances.applyLines(list, List.of(attrLine(79, 0, 10, 10)), byIndex,
+            "other", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(60f, stats.modifiedAttribute(0), 0.0001f);
+    }
+
+    // spelleffects.cpp:839-859: skill kinds skip creatures; attribute kinds land.
+    @Test
+    void creatureSkipsSkillKindsButNotAttributes() {
+        EsmMagicEffect[] byIndex = byIndex(
+            mgef(83, MagicRules.FLAG_APPLIED_ONCE), mgef(21, MagicRules.FLAG_APPLIED_ONCE),
+            mgef(17, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = ActorStats.empty(false);
+        stats.attributes[1].setBase(40);
+        stats.skills[10].setBase(30);
+        EffectInstances.applyLines(list, List.of(skillLine(83, 10, 5, 15)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.applyLines(list, List.of(skillLine(21, 10, 5, 10)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.applyLines(list, List.of(attrLine(17, 1, 5, 15)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(30f, stats.modifiedSkill(10), 0.0001f);
+        assertEquals(0f, stats.skills[10].getModifier(), 0.0001f);
+        assertEquals(0f, stats.skills[10].getDamage(), 0.0001f);
+        assertEquals(25f, stats.modifiedAttribute(1), 0.0001f);
+    }
+
+    // stat.cpp:149-158 via removal: expiring a fortify whose pool already
+    // shrank converts the shortfall into damage.
+    @Test
+    void fortifyExpiryConvertsShortfallToDamage() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(79, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.applyLines(list, List.of(attrLine(79, 0, 2, 20)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(60f, stats.modifiedAttribute(0), 0.0001f);
+        stats.attributes[0].setModifier(5);
+        EffectInstances.tick(list, vitals, stats, 1f, true, null);
+        EffectInstances.tick(list, vitals, stats, 1f, true, null);
+        assertEquals(0f, stats.attributes[0].getModifier(), 0.0001f);
+        assertEquals(15f, stats.attributes[0].getDamage(), 0.0001f);
+        assertEquals(25f, stats.modifiedAttribute(0), 0.0001f);
+    }
+
+    @Test
+    void clearReversesLandedInstances() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(79, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.applyLines(list, List.of(attrLine(79, 0, 100, 10)), byIndex,
+            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
+        EffectInstances.clear(list, stats);
+        assertTrue(list.isEmpty());
+        assertEquals(40f, stats.modifiedAttribute(0), 0.0001f);
     }
 }

@@ -20,12 +20,14 @@ import java.util.Map;
 public final class CombatRules {
     /** Attribute indices in stored order. */
     public static final int ATTRIBUTE_STRENGTH = 0;
+    public static final int ATTRIBUTE_WILLPOWER = 2;
     public static final int ATTRIBUTE_AGILITY = 3;
     public static final int ATTRIBUTE_SPEED = 4;
     public static final int ATTRIBUTE_LUCK = 7;
 
     /** Skill indices in stored order that melee needs. */
     public static final int SKILL_BLOCK = 0;
+    public static final int SKILL_DESTRUCTION = 10;
     public static final int SKILL_BLUNT_WEAPON = 4;
     public static final int SKILL_LONG_BLADE = 5;
     public static final int SKILL_AXE = 6;
@@ -65,8 +67,25 @@ public final class CombatRules {
     /** Armor never cuts incoming health damage below this share. */
     public static final double ARMOR_MIN_MULT = 0.25;
 
-    /** A critical strike multiplies raw damage by this before armor. */
-    public static final double CRITICAL_STRIKE_MULT = 4.0;
+    /**
+     * Knockout damage multiplier (GMST fCombatKODamageMult): a hit on a
+     * knocked-down or unaware victim multiplies raw damage by this.
+     * OpenMW combat.cpp:281-284 @ f4bec41.
+     */
+    public static final double KO_DAMAGE_MULT = 1.5;
+
+    /** Chameleon and invisibility fold into hit chance at this rate (GMST fCombatInvisoMult). */
+    public static final double COMBAT_INVISO_MULT = 0.2;
+
+    /** Hand-to-hand hits on a helpless victim deal this share as health damage (GMST fHandtoHandHealthPer). */
+    public static final double HAND_TO_HAND_HEALTH_PER = 0.1;
+
+    /** Elemental shield damage scale before the save roll (GMST fElementalShieldMult). */
+    public static final double ELEMENTAL_SHIELD_MULT = 0.1;
+
+    /** Weapon record flag bits (OpenMW loadweap.hpp Flags @ f4bec41). */
+    public static final int WEAPON_FLAG_MAGICAL = 0x01;
+    public static final int WEAPON_FLAG_SILVER = 0x02;
 
     /** Fatigue costs: flat charge plus weapon weight times swing times rate. */
     public static final double ATTACK_FATIGUE_BASE = 2.0;
@@ -74,13 +93,50 @@ public final class CombatRules {
     public static final double BLOCK_FATIGUE_BASE = 4.0;
     public static final double BLOCK_FATIGUE_WEAPON_MULT = 1.0;
 
+    /** Encumbrance fatigue terms (GMST fFatigueAttackMult and fFatigueBlockMult); both are 0 in vanilla data. */
+    public static final double ATTACK_FATIGUE_ENC_MULT = 0.0;
+    public static final double BLOCK_FATIGUE_ENC_MULT = 0.0;
+
     /**
      * Melee reach in world units before the weapon reach multiplier:
-     * OpenMW {@code fCombatDistance} (100 in Morrowind.esm). The product
-     * is the full center-to-center range; body radii are not added on
-     * top (OpenMW's attack range already spans center to center).
+     * OpenMW {@code fCombatDistance}. The Morrowind.esm GMST value is
+     * 128 (read from the installed ESM for the parity pass, not 100).
+     * The product is the full center-to-center range; body radii are
+     * not added on top (OpenMW's attack range already spans center to
+     * center).
      */
-    public static final double COMBAT_DISTANCE = 100.0;
+    public static final double COMBAT_DISTANCE = 128.0;
+
+    /** GMST fHandToHandReach (Morrowind.esm). */
+    public static final float HAND_TO_HAND_REACH = 0.7460938f;
+
+    /** GMST fFleeDistance (Tribunal.esm). */
+    public static final float FLEE_DISTANCE = 3000.0f;
+
+    /** GMST combat delays in seconds (Morrowind.esm). Declared for parity; actor cooldowns still use weapon speed. */
+    public static final float COMBAT_DELAY_NPC = 0.1f;
+    public static final float COMBAT_DELAY_CREATURE = 0.1f;
+
+    /** GMST flee rating weights (Morrowind.esm). */
+    public static final float AI_FLEE_HEALTH_MULT = 7.0f;
+    public static final float AI_FLEE_FLEE_MULT = 0.3f;
+
+    /** Werewolf GMSTs (Tribunal.esm). */
+    public static final int WEREWOLF_LEVEL_TO_ATTACK = 20;
+    public static final int WEREWOLF_FLEE_MOD = 100;
+    public static final float COMBAT_DISTANCE_WEREWOLF_MOD = 0.3f;
+
+    /** Fight distance bias GMSTs (Morrowind.esm); see fightDistanceBias. */
+    public static final int FIGHT_DISTANCE_BASE = 20;
+    public static final float FIGHT_DISTANCE_MULTIPLIER = 0.002918186f;
+
+    /** GMST hit-contact angle tolerances (Morrowind.esm). Not degrees: the
+     * code divides by 90 to get a sine tolerance (60 gives about 41.8 degrees). */
+    public static final float COMBAT_ANGLE_XY = 60f;
+    public static final float COMBAT_ANGLE_Z = 60f;
+
+    /** OpenMW AI_REACTION_TIME (aitimer.hpp): the fixed aim-delta window. */
+    public static final float AI_REACTION_TIME = 0.25f;
 
     /** An attacker only swings at targets within this many degrees ahead. */
     public static final double COMBAT_ANGLE_DEGREES = 60.0;
@@ -121,6 +177,29 @@ public final class CombatRules {
         public boolean hasShield;
         public double weaponWeight;
         public double attackStrength;
+        /** Willpower and Destruction skill, for the elemental shield save roll when this fighter attacks. */
+        public int willpower;
+        public int destructionSkill;
+        /** Rolled magic effect magnitudes that feed hit chance (OpenMW combat.cpp:320-341 @ f4bec41). */
+        public double fortifyAttack;
+        public double blind;
+        public double chameleon;
+        public double invisibility;
+        public double sanctuary;
+        /** Current fatigue pool; below zero switches the whole defense term off. */
+        public double fatigueCurrent;
+        /** Modified fatigue pool, for the elemental shield save roll. */
+        public double fatigueMax;
+        /** Resist and weakness to normal weapons magnitudes, percent. */
+        public double resistNormalWeapons;
+        public double weaknessToNormalWeapons;
+        /** Weapon record flags and enchanted state of the held weapon, for normal-weapon resistance. */
+        public int weaponFlags;
+        public boolean weaponEnchanted;
+        /** Whether a weapon is held at all (bare hands hold none). */
+        public boolean hasWeapon;
+        /** Normalized encumbrance 0..1 for the fatigue cost terms; both multipliers are 0 in vanilla data. */
+        public double encumbranceNormalized;
 
         public Fighter() {
         }
@@ -161,14 +240,17 @@ public final class CombatRules {
 
     /**
      * How tired a fighter fights. Full pools give 1.25, empty
-     * pools 0.75, and a base at or under zero reads as neutral 1.
+     * pools 0.75.
+     *
+     * OpenMW creaturestats.cpp getFatigueTerm @ f4bec41: a modified
+     * maximum whose floor is zero counts as fully rested (ratio 1),
+     * and the ratio is floored at zero but never capped above, so
+     * current fatigue over the modified maximum pushes the term
+     * past 1.25.
      */
     public static double fatigueTerm(double current, double base) {
-        if (base <= 0) {
-            return 1.0;
-        }
-        double ratio = clamp01(current / base);
-        return FATIGUE_BASE - FATIGUE_MULT * (1.0 - ratio);
+        double normalised = Math.floor(base) == 0 ? 1.0 : Math.max(0.0, current / base);
+        return FATIGUE_BASE - FATIGUE_MULT * (1.0 - normalised);
     }
 
     /**
@@ -182,11 +264,21 @@ public final class CombatRules {
     public static int hitChance(Fighter attacker, Fighter defender, boolean unaware) {
         Fighter att = orEmpty(attacker);
         Fighter def = orEmpty(defender);
-        double attackTerm = (att.skill + att.agility / 5.0 + att.luck / 10.0) * att.fatigueTerm;
-        double defenseTerm = unaware
-            ? 0.0
-            : (def.agility / 5.0 + def.luck / 10.0) * def.fatigueTerm;
-        return (int) Math.round(attackTerm - defenseTerm);
+        // OpenMW combat.cpp:310-344 @ f4bec41 (getHitChance).
+        double defenseTerm = 0.0;
+        if (def.fatigueCurrent >= 0) {
+            if (!unaware) {
+                defenseTerm = (def.agility / 5.0 + def.luck / 10.0) * def.fatigueTerm
+                    + Math.min(100.0, def.sanctuary);
+            }
+            defenseTerm += Math.min(100.0, COMBAT_INVISO_MULT * def.chameleon);
+            defenseTerm += Math.min(100.0, COMBAT_INVISO_MULT * def.invisibility);
+        }
+        double attackTerm = (att.skill + att.agility / 5.0 + att.luck / 10.0) * att.fatigueTerm
+            + att.fortifyAttack - att.blind;
+        // OpenMW returns round(...) with halves away from zero.
+        double diff = attackTerm - defenseTerm;
+        return (int) (diff >= 0 ? Math.floor(diff + 0.5) : Math.ceil(diff - 0.5));
     }
 
     /**
@@ -300,11 +392,78 @@ public final class CombatRules {
         return meleeDamage(min, max, attackStrength, strength);
     }
 
-    /** Bare-hand damage: skill times a swing-scaled slice. */
-    public static double handToHandDamage(double skill, double attackStrength) {
-        double swing = clamp01(attackStrength);
-        return skill * (HAND_TO_HAND_MIN_MULT
-            + (HAND_TO_HAND_MAX_MULT - HAND_TO_HAND_MIN_MULT) * swing);
+    /**
+     * Bare-hand damage. OpenMW combat.cpp:472-508 @ f4bec41
+     * (getHandToHandDamage).
+     *
+     * Skill times the swing-scaled slice between the min and max
+     * hand-to-hand multipliers, then Strength over 40 (the default
+     * launcher setting factors strength for everyone; there are no
+     * werewolves in this port), then the health-damage tenth when
+     * the victim is helpless. The swing fraction is not clamped.
+     */
+    public static double handToHandDamage(double skill, double strength,
+                                          double attackStrength, boolean healthdmg) {
+        double damage = skill * (HAND_TO_HAND_MIN_MULT
+            + (HAND_TO_HAND_MAX_MULT - HAND_TO_HAND_MIN_MULT) * attackStrength);
+        damage *= strength / 40.0;
+        if (healthdmg) {
+            damage *= HAND_TO_HAND_HEALTH_PER;
+        }
+        return damage;
+    }
+
+    /**
+     * Whether normal-weapon resistance applies to a weapon.
+     * OpenMW combat.cpp:180-191 @ f4bec41 (isNormalWeapon). An empty
+     * weapon (bare hands) is never a normal weapon; an enchanted
+     * weapon counts as magical under the default settings.
+     */
+    public static boolean isNormalWeapon(boolean hasWeapon, int weaponFlags, boolean enchanted) {
+        if (!hasWeapon) {
+            return false;
+        }
+        boolean silver = (weaponFlags & WEAPON_FLAG_SILVER) != 0;
+        boolean magical = (weaponFlags & WEAPON_FLAG_MAGICAL) != 0;
+        return !silver && !magical && !enchanted;
+    }
+
+    /**
+     * Normal-weapon resistance applied to raw damage.
+     * OpenMW combat.cpp:193-207 @ f4bec41 (resistNormalWeapon). The
+     * cut is capped at full immunity; weakness can push damage
+     * above raw.
+     */
+    public static double resistNormalWeaponDamage(double damage, boolean normalWeapon,
+                                                  double resistancePercent, double weaknessPercent) {
+        if (!normalWeapon) {
+            return damage;
+        }
+        double resistance = resistancePercent / 100.0;
+        double weakness = weaknessPercent / 100.0;
+        return damage * (1.0 - Math.min(1.0, resistance - weakness));
+    }
+
+    /**
+     * Damage one elemental shield deals to the attacker who just
+     * landed a hit. OpenMW combat.cpp:346-399 @ f4bec41
+     * (applyElementalShields, before its final scaleDamage step).
+     *
+     * The attacker saves with Destruction plus Willpower and Luck
+     * slices, scaled by the same 1.25 fatigue curve. The roll is
+     * 0 to 99; the chance saved caps at 100 together with the
+     * attacker's element resistance.
+     */
+    public static double elementalShieldDamage(double magnitude, int destructionSkill,
+                                                double willpower, double luck,
+                                                double fatigueCurrent, double fatigueMax,
+                                                double elementResistance, int saveRoll) {
+        double saveTerm = destructionSkill + 0.2 * willpower + 0.1 * luck;
+        double normalised = Math.floor(fatigueMax) == 0 ? 1.0 : Math.max(0.0, fatigueCurrent / fatigueMax);
+        saveTerm *= 1.25 * normalised;
+        double x = Math.max(0.0, saveTerm - saveRoll);
+        x = Math.min(100.0, x + elementResistance);
+        return ELEMENTAL_SHIELD_MULT * magnitude * (1.0 - 0.01 * x);
     }
 
     /**
@@ -385,18 +544,42 @@ public final class CombatRules {
         return Math.max(reduced, 1.0);
     }
 
-    /** Fatigue a swing costs the attacker, hit or miss. Unarmed swings cost the flat charge. */
+    /**
+     * Fatigue a swing costs the attacker, hit or miss. Unarmed
+     * swings cost the flat charge.
+     * OpenMW combat.cpp:526-548 @ f4bec41 (applyFatigueLoss).
+     */
     public static double attackFatigueCost(Fighter attacker) {
         Fighter att = orEmpty(attacker);
-        return ATTACK_FATIGUE_BASE
-            + att.weaponWeight * att.attackStrength * ATTACK_FATIGUE_WEAPON_MULT;
+        double encumbrance = Math.min(1.0, att.encumbranceNormalized);
+        double cost = ATTACK_FATIGUE_BASE + encumbrance * ATTACK_FATIGUE_ENC_MULT;
+        if (att.weaponWeight != 0) {
+            cost += att.weaponWeight * att.attackStrength * ATTACK_FATIGUE_WEAPON_MULT;
+        }
+        return cost;
     }
 
-    /** Fatigue a successful block costs the defender. Read the weight off the attacker. */
+    /**
+     * Fatigue a successful block costs the defender. Read the
+     * weight off the attacker.
+     * OpenMW combat.cpp:157-168 @ f4bec41 (inside blockMeleeAttack):
+     * the defender pays, so callers pass the defender for the
+     * encumbrance term and the attacker for the weapon term.
+     */
     public static double blockFatigueCost(Fighter attacker) {
+        return blockFatigueCost(attacker, attacker);
+    }
+
+    /** Block fatigue with separate attacker and defender snapshots. */
+    public static double blockFatigueCost(Fighter attacker, Fighter defender) {
         Fighter att = orEmpty(attacker);
-        return BLOCK_FATIGUE_BASE
-            + att.weaponWeight * att.attackStrength * BLOCK_FATIGUE_WEAPON_MULT;
+        Fighter def = orEmpty(defender);
+        double encumbrance = Math.min(1.0, def.encumbranceNormalized);
+        double cost = BLOCK_FATIGUE_BASE + encumbrance * BLOCK_FATIGUE_ENC_MULT;
+        if (att.weaponWeight != 0) {
+            cost += att.weaponWeight * att.attackStrength * BLOCK_FATIGUE_WEAPON_MULT;
+        }
+        return cost;
     }
 
     /**
@@ -441,7 +624,191 @@ public final class CombatRules {
 
     /** Melee reach in world units. Bare hands reach the base distance. */
     public static double meleeReach(boolean hasWeapon, double weaponReach) {
-        return hasWeapon ? COMBAT_DISTANCE * weaponReach : COMBAT_DISTANCE;
+        return meleeReach(hasWeapon, weaponReach, false);
+    }
+
+    // OpenMW combat.cpp:590-600 @ f4bec41: weapon reach scales the combat
+    // distance; bare hands use fHandToHandReach for NPCs and the plain
+    // combat distance for creatures.
+    public static double meleeReach(boolean hasWeapon, double weaponReach, boolean npcKind) {
+        if (hasWeapon) {
+            return COMBAT_DISTANCE * weaponReach;
+        }
+        return npcKind ? COMBAT_DISTANCE * HAND_TO_HAND_REACH : COMBAT_DISTANCE;
+    }
+
+    // OpenMW aicombataction.cpp @ f4bec41: combat range suggestions and
+    // flee ratings. Pure math ports; see docs/parity ledgers for what is
+    // wired into the fight step today and what still waits on AIDT.
+
+    // OpenMW aicombataction.cpp:26-48 @ f4bec41
+    public static float suggestCombatRange(boolean touch) {
+        if (touch) {
+            return (float) COMBAT_DISTANCE;
+        }
+        float distance = (float) COMBAT_DISTANCE * Math.max(2.0f, HAND_TO_HAND_REACH);
+        return distance * 4;
+    }
+
+    // OpenMW aicombataction.cpp:301-313 @ f4bec41. dist and dzAbs are the
+    // caller-computed 3D distance and absolute height difference.
+    public static float distanceMinusHalfExtents(float dist, float dzAbs,
+                                                 float halfY1, float halfY2, boolean minusZDist) {
+        if (minusZDist) {
+            dist -= dzAbs;
+        }
+        return dist - halfY1 - halfY2;
+    }
+
+    /**
+     * OpenMW aicombataction.cpp:315-426 @ f4bec41. weaponReach below 0
+     * means no active weapon. targetEffectSpeed is the first target-range
+     * effect speed of the selected spell or enchantment, or 0 when none
+     * was found. hasSpellAndEnchant keeps OpenMW's && quirk literally:
+     * the hand-to-hand branch needs both a selected spell and a selected
+     * enchanted item.
+     */
+    public static float maxAttackDistance(float weaponReach, boolean weaponRanged, float ammoSpeed,
+                                          boolean spellDraw, float targetEffectSpeed,
+                                          boolean hasSpellAndEnchant, boolean werewolf) {
+        float dist = 1.0f;
+        if (weaponReach < 0f && hasSpellAndEnchant) {
+            dist = HAND_TO_HAND_REACH;
+        } else if (spellDraw) {
+            dist = 1.0f;
+            if (targetEffectSpeed > 0f) {
+                dist = targetEffectSpeed;
+            }
+            dist *= Math.max(1000.0f, (float) MagicRules.TARGET_SPELL_MAX_SPEED);
+        } else if (weaponReach >= 0f) {
+            if (weaponRanged) {
+                dist = (float) PROJECTILE_MAX_SPEED;
+                dist *= ammoSpeed;
+            } else if (weaponReach > 1f) {
+                dist = weaponReach;
+            }
+        }
+        dist = dist > 0f ? dist : 1.0f;
+        float combatDistance = (float) COMBAT_DISTANCE;
+        if (werewolf) {
+            combatDistance *= (COMBAT_DISTANCE_WEREWOLF_MOD + 1.0f);
+        }
+        if (dist < combatDistance) {
+            dist *= combatDistance;
+        }
+        return dist;
+    }
+
+    // OpenMW combat.cpp:550-569 @ f4bec41 (getFightDistanceBias). The
+    // caller supplies the aggro distance (2D or 3D per canActorMoveByZAxis).
+    public static float fightDistanceBias(float aggroDist) {
+        return FIGHT_DISTANCE_BASE - FIGHT_DISTANCE_MULTIPLIER * aggroDist;
+    }
+
+    // OpenMW aicombataction.cpp:507-538 @ f4bec41
+    public static float vanillaRateFlee(int flee, float healthRatio, int level,
+                                        boolean actorIsNpc, boolean enemyIsNpc, boolean enemyWerewolf,
+                                        float fightDistanceBias) {
+        if (flee >= 100) {
+            return flee;
+        }
+        float rating = (1.0f - healthRatio) * AI_FLEE_HEALTH_MULT + flee * AI_FLEE_FLEE_MULT;
+        if (actorIsNpc && enemyIsNpc && enemyWerewolf && level < WEREWOLF_LEVEL_TO_ATTACK) {
+            rating = WEREWOLF_FLEE_MOD;
+        }
+        if (rating != 0.0f) {
+            rating += fightDistanceBias;
+        }
+        return rating;
+    }
+
+    // OpenMW aicombataction.cpp:540-554 @ f4bec41. fleeRating is
+    // vanillaRateFlee's result; values under 100 never flee.
+    public static boolean makeFleeDecision(float fleeRating, float antiFleeRating, boolean hasSummons) {
+        if (fleeRating < 100.0f) {
+            fleeRating = 0.0f;
+        }
+        if (fleeRating > antiFleeRating) {
+            return true;
+        }
+        // Run away after summoning a creature if we have nothing to use but fists.
+        return antiFleeRating == 0.0f && hasSummons;
+    }
+
+    /**
+     * OpenMW aicombat.cpp:730-749 @ f4bec41 (chooseBestAttack). Averages
+     * are the integer means of each damage pair, as in C++. Note the
+     * boundary quirks this keeps: roll 0 always picks slash, even for a
+     * weapon with no slash damage.
+     */
+    public static int chooseBestAttack(int slashAvg, int chopAvg, int thrustAvg, float rollClosed) {
+        float roll = rollClosed * (slashAvg + chopAvg + thrustAvg);
+        if (roll <= slashAvg) {
+            return ATTACK_SLASH;
+        } else if (roll <= (slashAvg + thrustAvg)) {
+            return ATTACK_THRUST;
+        } else {
+            return ATTACK_CHOP;
+        }
+    }
+
+    /** chooseBestAttack over a weapon record's damage pairs. */
+    public static int chooseBestAttack(EsmObject weapon, float rollClosed) {
+        int slash = (weapon.slashMin + weapon.slashMax) / 2;
+        int chop = (weapon.chopMin + weapon.chopMax) / 2;
+        int thrust = (weapon.thrustMin + weapon.thrustMax) / 2;
+        return chooseBestAttack(slash, chop, thrust, rollClosed);
+    }
+
+    /**
+     * OpenMW aicombat.cpp:751-816 @ f4bec41 (AimDirToMovingTarget),
+     * adapted to GL axes (y up): the perpendicular is dir cross up
+     * instead of OpenMW's dir cross (0,0,1) in TES axes. dirToTarget is
+     * the unnormalized vector to the target; out receives dir plus
+     * target motion times the collision time. A projectile too slow for
+     * the perpendicular speed returns the plain direction, as in OpenMW.
+     */
+    public static void aimDirToMovingTarget(float dirX, float dirY, float dirZ,
+                                            float lastX, float lastY, float lastZ,
+                                            float tgtX, float tgtY, float tgtZ,
+                                            float duration, float projSpeed, float[] out) {
+        float moveX = (tgtX - lastX) / duration;
+        float moveY = (tgtY - lastY) / duration;
+        float moveZ = (tgtZ - lastZ) / duration;
+        float dist = (float) Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
+        float perpX = -dirZ;
+        float perpY = 0f;
+        float perpZ = dirX;
+        float perpLen = (float) Math.sqrt(perpX * perpX + perpY * perpY + perpZ * perpZ);
+        if (perpLen > 1e-12f) {
+            perpX /= perpLen;
+            perpY /= perpLen;
+            perpZ /= perpLen;
+        } else {
+            perpX = 0f;
+            perpY = 0f;
+            perpZ = 0f;
+        }
+        float dirLen = dist;
+        float dirNx = dirLen > 1e-12f ? dirX / dirLen : 0f;
+        float dirNy = dirLen > 1e-12f ? dirY / dirLen : 0f;
+        float dirNz = dirLen > 1e-12f ? dirZ / dirLen : 0f;
+        float velPerp = moveX * perpX + moveY * perpY + moveZ * perpZ;
+        float velDir = moveX * dirNx + moveY * dirNy + moveZ * dirNz;
+        float tCollision = 0f;
+        float projVelDirSquared = projSpeed * projSpeed - velPerp * velPerp;
+        if (projVelDirSquared > 0f) {
+            float moveLen = (float) Math.sqrt(moveX * moveX + moveY * moveY + moveZ * moveZ);
+            float moveNx = moveLen > 1e-12f ? moveX / moveLen : 0f;
+            float moveNy = moveLen > 1e-12f ? moveY / moveLen : 0f;
+            float moveNz = moveLen > 1e-12f ? moveZ / moveLen : 0f;
+            float projDistDiff = dirX * moveNx + dirY * moveNy + dirZ * moveNz;
+            projDistDiff = (float) Math.sqrt(Math.max(0f, dist * dist - projDistDiff * projDistDiff));
+            tCollision = projDistDiff / ((float) Math.sqrt(projVelDirSquared) - velDir);
+        }
+        out[0] = dirX + moveX * tCollision;
+        out[1] = dirY + moveY * tCollision;
+        out[2] = dirZ + moveZ * tCollision;
     }
 
     /** Seconds between swings at a weapon speed. Dead speeds count as 1. */
@@ -493,12 +860,64 @@ public final class CombatRules {
         return cross * cross <= COMBAT_ANGLE_TAN_SQUARED * dot * dot;
     }
 
+    // OpenMW combat.cpp:578-588 @ f4bec41: center distance minus both
+    // forward half extents. The caller passes the 3D center distance.
+    public static float distanceToBounds(float centerDist, float halfY1, float halfY2) {
+        return centerDist - halfY1 - halfY2;
+    }
+
+    // OpenMW combat.cpp:571-576 and pathfinding.hpp:32-40 @ f4bec41:
+    // actors that swim or fly measure ignoring Z; everyone else is 3D.
+    public static float aggroDistance(float dx, float dy, float dz, boolean canMoveByZ) {
+        if (canMoveByZ) {
+            return (float) Math.sqrt(dx * dx + dy * dy);
+        }
+        return (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    // OpenMW combat.cpp:602-606 @ f4bec41: strict reach on height and bounds distance.
+    public static boolean isInMeleeReach(float heightDiffAbs, float boundsDist, float reach) {
+        return heightDiffAbs < reach && boundsDist < reach;
+    }
+
+    /**
+     * OpenMW combat.cpp:651-662 @ f4bec41, the horizontal half of
+     * getHitContact. The target direction is normalized; behind is out
+     * (dot at most 0), and the perpendicular dot (the sine of the angle
+     * between facing and target) may not exceed the fCombatAngleXY
+     * tolerance over 90. Facing must be unit length, as in OpenMW.
+     */
+    public static boolean inHitArc(double fwdX, double fwdY, double toX, double toY) {
+        double len = Math.sqrt(toX * toX + toY * toY);
+        if (len <= 0) {
+            return false;
+        }
+        double nx = toX / len;
+        double ny = toY / len;
+        if (nx * fwdX + ny * fwdY <= 0) {
+            return false;
+        }
+        double perp = nx * fwdY - ny * fwdX;
+        return Math.abs(perp) <= COMBAT_ANGLE_XY / 90f;
+    }
+
+    /**
+     * OpenMW combat.cpp:665-678 @ f4bec41, the vertical half of
+     * getHitContact. feetZ and headZ are the z components of the
+     * normalized eye-to-feet and eye-to-head directions.
+     */
+    public static boolean verticalAngleOk(float verticalAngle, float feetZ, float headZ) {
+        float tolerance = COMBAT_ANGLE_Z / 90f;
+        return !(verticalAngle - headZ > tolerance || verticalAngle - feetZ < -tolerance);
+    }
+
     /**
      * One full strike in order. The attacker pays fatigue hit or
      * miss. A failed hit roll deals nothing. A shield inside its
      * arc with a passing block roll zeroes the damage and costs
      * the defender block fatigue. Otherwise raw damage takes
-     * the critical multiplier when set, then armor reduction.
+     * normal-weapon resistance, the knockout multiplier when the
+     * victim is down or unaware, then armor reduction.
      */
     public static Strike resolve(double rawDamage, Fighter attacker, Fighter defender,
                                  boolean unaware, boolean blockAngleOk, boolean defenderStill,
@@ -523,11 +942,17 @@ public final class CombatRules {
         }
         if (def.hasShield && blockAngleOk
             && blockRoll < blockChance(att, def, defenderStill)) {
-            return new Strike(true, true, 0.0, fatigueCost, blockFatigueCost(att));
+            return new Strike(true, true, 0.0, fatigueCost, blockFatigueCost(att, def));
         }
         double damage = rawDamage;
+        // OpenMW combat.cpp:269-288 @ f4bec41: normal-weapon
+        // resistance first, then the knockout multiplier. The
+        // critical flag carries the knocked-down-or-unaware state.
+        boolean normal = isNormalWeapon(att.hasWeapon, att.weaponFlags, att.weaponEnchanted);
+        damage = resistNormalWeaponDamage(damage, normal,
+            def.resistNormalWeapons, def.weaknessToNormalWeapons);
         if (critical) {
-            damage *= CRITICAL_STRIKE_MULT;
+            damage *= KO_DAMAGE_MULT;
         }
         damage = reduceByArmor(damage, def.armorRating);
         return new Strike(true, false, damage, fatigueCost, 0.0);

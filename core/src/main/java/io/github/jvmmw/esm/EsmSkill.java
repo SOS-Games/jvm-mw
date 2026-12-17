@@ -6,9 +6,9 @@
 package io.github.jvmmw.esm;
 
 /**
- * A skill: its stored index, governing attribute index, and specialization
- * (combat, magic, or stealth). The use-, level-, and skill-description
- * floats in SKDT are not kept.
+ * A skill: its stored index, governing attribute index, specialization
+ * (combat, magic, or stealth), and the four SKDT use values. What each
+ * use value means depends on the skill (see the use types in SkillRules).
  */
 public final class EsmSkill {
     public String id = "";
@@ -18,4 +18,6 @@ public final class EsmSkill {
     public int attribute;
     /** Specialization index from SKDT. */
     public int specialization;
+    /** SKDT use values; index 0..3 selects by use type. */
+    public final float[] useValue = new float[4];
 }

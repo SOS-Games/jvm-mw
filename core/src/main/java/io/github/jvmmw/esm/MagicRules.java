@@ -27,6 +27,31 @@ public final class MagicRules {
      */
     public static final double EFFECT_COST_MULT = 0.5;
 
+    /** Effect cost methods (OpenMW spellutil.hpp EffectCostMethod @ f4bec41). */
+    public static final int COST_GAME_SPELL = 0;
+    public static final int COST_PLAYER_SPELL = 1;
+    public static final int COST_GAME_ENCHANTMENT = 2;
+    public static final int COST_GAME_POTION = 3;
+
+    /** GMST iAlchemyMod: potion cost multiplier (spellutil.cpp:75 @ f4bec41). */
+    public static final int ALCHEMY_MOD = 2;
+    /** GMST iMagicItemChargeOnce (spellutil.cpp:151 @ f4bec41). */
+    public static final int CHARGE_ONCE = 1;
+    /** GMST iMagicItemChargeStrike (spellutil.cpp:156 @ f4bec41). */
+    public static final int CHARGE_STRIKE = 10;
+    /** GMST iMagicItemChargeUse (spellutil.cpp:161 @ f4bec41). */
+    public static final int CHARGE_USE = 5;
+    /** GMST iMagicItemChargeConst (spellutil.cpp:166 @ f4bec41). */
+    public static final int CHARGE_CONST = 10;
+    /** GMST fEnduranceMod (spellutil.cpp:213 @ f4bec41). */
+    public static final float ENDURANCE_MOD = 0.1f;
+    /** GMST fIntelligenceMod (spellutil.cpp:217 @ f4bec41). */
+    public static final float INTELLIGENCE_MOD = 0.2f;
+    /** GMST fFatigueSpellBase (worldimp.cpp:2854 @ f4bec41); 0 in vanilla data. */
+    public static final float FATIGUE_SPELL_BASE = 0f;
+    /** GMST fFatigueSpellMult (worldimp.cpp:2857 @ f4bec41); 0 in vanilla data. */
+    public static final float FATIGUE_SPELL_MULT = 0f;
+
     /**
      * Vanilla {@code fTargetSpellMaxSpeed} GMST value. Confirmed
      * against the shipped Morrowind.esm at phase 84 implementation
@@ -53,28 +78,52 @@ public final class MagicRules {
     public static final int EFFECT_FIRE_DAMAGE = 14;
     public static final int EFFECT_SHOCK_DAMAGE = 15;
     public static final int EFFECT_FROST_DAMAGE = 16;
+    public static final int EFFECT_DRAIN_ATTRIBUTE = 17;
+    public static final int EFFECT_DRAIN_SKILL = 21;
+    public static final int EFFECT_DAMAGE_ATTRIBUTE = 22;
     public static final int EFFECT_DAMAGE_HEALTH = 23;
     public static final int EFFECT_DAMAGE_MAGICKA = 24;
     public static final int EFFECT_DAMAGE_FATIGUE = 25;
+    public static final int EFFECT_DAMAGE_SKILL = 26;
     public static final int EFFECT_POISON = 27;
     public static final int EFFECT_WEAKNESS_TO_FIRE = 28;
     public static final int EFFECT_WEAKNESS_TO_FROST = 29;
     public static final int EFFECT_WEAKNESS_TO_SHOCK = 30;
     public static final int EFFECT_WEAKNESS_TO_MAGICKA = 31;
     public static final int EFFECT_WEAKNESS_TO_POISON = 35;
+    public static final int EFFECT_WEAKNESS_TO_NORMAL_WEAPONS = 36;
+    public static final int EFFECT_INVISIBILITY = 39;
+    public static final int EFFECT_CHAMELEON = 40;
+    public static final int EFFECT_SANCTUARY = 42;
+    public static final int EFFECT_PARALYZE = 45;
     public static final int EFFECT_SILENCE = 46;
+    public static final int EFFECT_BLIND = 47;
     public static final int EFFECT_SOUND = 48;
+    public static final int EFFECT_RESTORE_ATTRIBUTE = 74;
     public static final int EFFECT_RESTORE_HEALTH = 75;
     public static final int EFFECT_RESTORE_MAGICKA = 76;
     public static final int EFFECT_RESTORE_FATIGUE = 77;
+    public static final int EFFECT_RESTORE_SKILL = 78;
+    public static final int EFFECT_FORTIFY_ATTRIBUTE = 79;
     public static final int EFFECT_FORTIFY_HEALTH = 80;
     public static final int EFFECT_FORTIFY_MAGICKA = 81;
     public static final int EFFECT_FORTIFY_FATIGUE = 82;
+    public static final int EFFECT_FORTIFY_SKILL = 83;
+    public static final int EFFECT_ABSORB_ATTRIBUTE = 85;
+    public static final int EFFECT_ABSORB_SKILL = 89;
     public static final int EFFECT_RESIST_FIRE = 90;
     public static final int EFFECT_RESIST_FROST = 91;
     public static final int EFFECT_RESIST_SHOCK = 92;
     public static final int EFFECT_RESIST_MAGICKA = 93;
     public static final int EFFECT_RESIST_POISON = 97;
+    public static final int EFFECT_RESIST_NORMAL_WEAPONS = 98;
+    public static final int EFFECT_SPELL_ABSORPTION = 67;
+    public static final int EFFECT_REFLECT = 68;
+    public static final int EFFECT_SWIFT_SWIM = 1;
+    public static final int EFFECT_WATER_WALKING = 2;
+    public static final int EFFECT_JUMP = 9;
+    public static final int EFFECT_LEVITATE = 10;
+    public static final int EFFECT_FORTIFY_ATTACK = 117;
 
     /**
      * Stored-order skill index per school index (MEDT order:
@@ -163,6 +212,13 @@ public final class MagicRules {
         RESIST_FOR[EFFECT_DAMAGE_HEALTH] = EFFECT_RESIST_MAGICKA;
         RESIST_FOR[EFFECT_DAMAGE_MAGICKA] = EFFECT_RESIST_MAGICKA;
         RESIST_FOR[EFFECT_DAMAGE_FATIGUE] = EFFECT_RESIST_MAGICKA;
+        // loadmgef.cpp:294-309 @ f4bec41: drain, damage, and absorb attribute and skill resist as magicka.
+        RESIST_FOR[EFFECT_DRAIN_ATTRIBUTE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DRAIN_SKILL] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DAMAGE_ATTRIBUTE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DAMAGE_SKILL] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_ABSORB_ATTRIBUTE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_ABSORB_SKILL] = EFFECT_RESIST_MAGICKA;
         WEAKNESS_FOR[EFFECT_FIRE_DAMAGE] = EFFECT_WEAKNESS_TO_FIRE;
         WEAKNESS_FOR[EFFECT_FROST_DAMAGE] = EFFECT_WEAKNESS_TO_FROST;
         WEAKNESS_FOR[EFFECT_SHOCK_DAMAGE] = EFFECT_WEAKNESS_TO_SHOCK;
@@ -170,6 +226,13 @@ public final class MagicRules {
         WEAKNESS_FOR[EFFECT_DAMAGE_HEALTH] = EFFECT_WEAKNESS_TO_MAGICKA;
         WEAKNESS_FOR[EFFECT_DAMAGE_MAGICKA] = EFFECT_WEAKNESS_TO_MAGICKA;
         WEAKNESS_FOR[EFFECT_DAMAGE_FATIGUE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        // loadmgef.cpp:368-383 @ f4bec41: same six kinds weaken as magicka.
+        WEAKNESS_FOR[EFFECT_DRAIN_ATTRIBUTE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DRAIN_SKILL] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DAMAGE_ATTRIBUTE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DAMAGE_SKILL] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_ABSORB_ATTRIBUTE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_ABSORB_SKILL] = EFFECT_WEAKNESS_TO_MAGICKA;
         SHIELD_FOR[EFFECT_FIRE_DAMAGE] = EFFECT_FIRE_SHIELD;
         SHIELD_FOR[EFFECT_SHOCK_DAMAGE] = EFFECT_LIGHTNING_SHIELD;
         SHIELD_FOR[EFFECT_FROST_DAMAGE] = EFFECT_FROST_SHIELD;
@@ -239,12 +302,22 @@ public final class MagicRules {
      * effect row costs nothing.
      */
     public static float effectCost(EsmEffect line, EsmMagicEffect mgef) {
+        return effectCost(line, mgef, COST_GAME_SPELL);
+    }
+
+    /**
+     * One line's cost under one cost method.
+     * OpenMW spellutil.cpp:51-84 @ f4bec41 (calcEffectCost). The
+     * PlayerSpell and GamePotion methods floor the area at 1; the
+     * potion method also swaps the cost multiplier for iAlchemyMod.
+     */
+    public static float effectCost(EsmEffect line, EsmMagicEffect mgef, int method) {
         if (line == null || mgef == null) {
             return 0f;
         }
         boolean noMagnitude = (mgef.flags & FLAG_NO_MAGNITUDE) != 0;
-        int minMagn = noMagnitude ? 1 : Math.max(1, line.magnMin);
-        int maxMagn = noMagnitude ? 1 : Math.max(1, line.magnMax);
+        float minMagn = noMagnitude ? 1 : Math.max(1, line.magnMin);
+        float maxMagn = noMagnitude ? 1 : Math.max(1, line.magnMax);
         int duration;
         if ((mgef.flags & FLAG_NO_DURATION) != 0) {
             duration = 1;
@@ -254,9 +327,154 @@ public final class MagicRules {
                 duration = Math.max(1, duration);
             }
         }
-        float cost = 0.5f * (minMagn + maxMagn) * 0.1f * mgef.baseCost * duration
-            + 0.05f * Math.max(0, line.area) * mgef.baseCost;
-        return cost * (float) EFFECT_COST_MULT;
+        int durationOffset = 0;
+        int minArea = 0;
+        float costMult = (float) EFFECT_COST_MULT;
+        if (method == COST_PLAYER_SPELL) {
+            durationOffset = 1;
+            minArea = 1;
+        } else if (method == COST_GAME_POTION) {
+            minArea = 1;
+            costMult = ALCHEMY_MOD;
+        }
+        float x = 0.5f * (minMagn + maxMagn);
+        x *= 0.1f * mgef.baseCost;
+        x *= durationOffset + duration;
+        x += 0.05f * Math.max(minArea, line.area) * mgef.baseCost;
+        return x * costMult;
+    }
+
+    /** Total line cost under one cost method (OpenMW spellutil.cpp:10-49 @ f4bec41). */
+    private static float totalCost(List<EsmEffect> lines, EsmMagicEffect[] byIndex, int method) {
+        float cost = 0f;
+        if (lines != null) {
+            for (EsmEffect line : lines) {
+                float lineCost = Math.max(0f, effectCost(line, mgefAt(byIndex, line.effectId), method));
+                if (line.range == 2) {
+                    lineCost *= TARGET_RANGE_MULT;
+                }
+                cost += lineCost;
+            }
+        }
+        return cost;
+    }
+
+    /** Potion value from its lines (OpenMW spellutil.cpp:168-183 @ f4bec41, getPotionValue). */
+    public static int potionValue(List<EsmEffect> lines, EsmMagicEffect[] byIndex) {
+        return Math.round(totalCost(lines, byIndex, COST_GAME_POTION));
+    }
+
+    /**
+     * Skill-adjusted enchantment cast cost (OpenMW spellutil.cpp:104-118
+     * @ f4bec41). The Enchanting skill discounts the cost a tenth of a
+     * percent per point over 10; the result floors at 1.
+     */
+    public static int effectiveEnchantmentCastCost(float castCost, int enchantingSkill) {
+        float result = castCost - (castCost / 100.0f) * (enchantingSkill - 10);
+        if (result <= 0) {
+            result = 1;
+        }
+        return (int) result;
+    }
+
+    /** Enchantment cast cost with the skill adjustment (spellutil.cpp:120-137 @ f4bec41). */
+    public static int effectiveEnchantmentCastCost(EsmEnchantment enchantment, EsmMagicEffect[] byIndex,
+                                                   int enchantingSkill) {
+        if (enchantment == null) {
+            return 0;
+        }
+        float castCost = enchantment.autocalc()
+            ? totalCost(enchantment.effects, byIndex, COST_GAME_ENCHANTMENT)
+            : enchantment.cost;
+        return effectiveEnchantmentCastCost(castCost, enchantingSkill);
+    }
+
+    /**
+     * Charge to cast this enchantment (OpenMW spellutil.cpp:139-166
+     * @ f4bec41, getEnchantmentCharge). Non-autocalc enchantments carry
+     * their stored charge; autocalc ones charge by type. Java never
+     * spends charge yet (items are counts, no per-instance charge).
+     */
+    public static int enchantmentCharge(EsmEnchantment enchantment, EsmMagicEffect[] byIndex) {
+        if (enchantment == null) {
+            return 0;
+        }
+        if (!enchantment.autocalc()) {
+            return enchantment.charge;
+        }
+        return switch (enchantment.type) {
+            case EsmEnchantment.CAST_ONCE -> CHARGE_ONCE;
+            case EsmEnchantment.WHEN_STRIKES -> (int) totalCost(enchantment.effects, byIndex, COST_GAME_ENCHANTMENT) * CHARGE_STRIKE;
+            case EsmEnchantment.WHEN_USED -> (int) totalCost(enchantment.effects, byIndex, COST_GAME_ENCHANTMENT) * CHARGE_USE;
+            case EsmEnchantment.CONSTANT_EFFECT -> CHARGE_CONST;
+            default -> 0;
+        };
+    }
+
+    /** One rolled ingredient effect (OpenMW spellutil.cpp:185-247 @ f4bec41). */
+    public static final class IngredientRoll {
+        public final int effectId;
+        public final int skill;
+        public final int attribute;
+        public final int duration;
+        public final int magnitude;
+
+        public IngredientRoll(int effectId, int skill, int attribute, int duration, int magnitude) {
+            this.effectId = effectId;
+            this.skill = skill;
+            this.attribute = attribute;
+            this.duration = duration;
+            this.magnitude = magnitude;
+        }
+    }
+
+    /**
+     * Rolls one ingredient effect (OpenMW spellutil.cpp:185-247
+     * @ f4bec41, rollIngredientEffect). Null when the Alchemy roll
+     * fails. The caller picks the slot (OpenMW index 0) and resolves
+     * the effect row; Java rows carry no skill or attribute, so those
+     * come from the ingredient record slots.
+     */
+    public static IngredientRoll rollIngredientEffect(int effectId, int skill, int attribute,
+                                                      EsmMagicEffect mgef, int alchemySkill,
+                                                      int intelligence, int luck, int endurance,
+                                                      double fatigueTerm, int roll0to99) {
+        if (mgef == null) {
+            return null;
+        }
+        float x = (alchemySkill + INTELLIGENCE_MOD * intelligence + 0.1f * luck) * (float) fatigueTerm;
+        if (roll0to99 > x) {
+            return null;
+        }
+        int y = 1 + (int) (x * 0.1f);
+        int duration = y;
+        if ((mgef.flags & FLAG_NO_DURATION) == 0) {
+            duration = Math.max(1, duration);
+            duration = (int) (duration * (1 + 0.01f * endurance) * ENDURANCE_MOD / mgef.baseCost);
+            if (duration < 1) {
+                duration = 1;
+            }
+        }
+        int magnitude = 1;
+        if ((mgef.flags & FLAG_NO_MAGNITUDE) == 0) {
+            magnitude = y;
+        }
+        return new IngredientRoll(effectId, skill, attribute, duration, magnitude);
+    }
+
+    /** Whether a landed spell of this type and flag grows its school skill (spellutil.cpp:362-370 @ f4bec41). */
+    public static boolean spellIncreasesSkill(int type, boolean always) {
+        return type == EsmSpell.TYPE_SPELL && !always;
+    }
+
+    /** Whether a landed spell grows its school skill (spellutil.cpp:367-370 @ f4bec41). */
+    public static boolean spellIncreasesSkill(EsmSpell spell) {
+        return spell != null && spellIncreasesSkill(spell.type, spell.always());
+    }
+
+    /** Reflect and absorb protection roll (spelleffects.cpp:336-365 @ f4bec41): succeeds under the magnitude. */
+    public static boolean protectionSucceeds(int roll0to99, double magnitude) {
+        return roll0to99 < magnitude;
     }
 
     /** Rounded line-cost sum; target-range lines carry the 1.5 multiplier. */
@@ -366,22 +584,32 @@ public final class MagicRules {
     }
 
     /**
-     * Cast chance before the 0..100 clamp, after the type, silence,
-     * magicka, and always arms. The resistance roll reads this.
+     * Cast chance before the 0..100 clamp. Check order follows
+     * OpenMW spellutil.cpp:267-303 @ f4bec41 (getSpellSuccessChance):
+     * powers, silence, type, magicka (when asked), always. The
+     * resistance roll reads this with checkMagicka off. Java has no
+     * god mode arm; callers pass powerReady true until once-per-day
+     * power tracking exists.
      */
     public static double uncappedCastChance(EsmSpell spell, EsmMagicEffect[] byIndex, int[] schoolSkills,
                                             double willpower, double luck, double fatigueTerm,
-                                            double soundMagnitude, double silenceMagnitude, double magicka) {
+                                            double soundMagnitude, double silenceMagnitude, double magicka,
+                                            boolean checkMagicka, boolean powerReady) {
         if (spell == null) {
+            return 0.0;
+        }
+        if (spell.type == EsmSpell.TYPE_POWER) {
+            return powerReady ? 100.0 : 0.0;
+        }
+        // TODO(godmode): OpenMW returns 100 under god mode (spellutil.cpp:282-283); Java has no god mode.
+        if (silenceMagnitude > 0) {
             return 0.0;
         }
         if (spell.type != EsmSpell.TYPE_SPELL) {
             return 100.0;
         }
-        if (silenceMagnitude > 0) {
-            return 0.0;
-        }
-        if (magicka < spellCost(spell, byIndex)) {
+        int cost = spellCost(spell, byIndex);
+        if (checkMagicka && cost > 0 && magicka < cost) {
             return 0.0;
         }
         if (spell.always()) {
@@ -392,14 +620,16 @@ public final class MagicRules {
     }
 
     /**
-     * Cast chance clamped to 0..100. Callers roll 0..99 against it:
-     * under the chance succeeds.
+     * Cast chance clamped to 0..100 for the success roll itself.
+     * Callers roll 0..99 against it: under the chance succeeds.
+     * Follows OpenMW spellcasting.cpp:401 @ f4bec41: the roll path
+     * passes checkMagicka false (payment happens before the roll).
      */
     public static double castChance(EsmSpell spell, EsmMagicEffect[] byIndex, int[] schoolSkills,
                                     double willpower, double luck, double fatigueTerm,
                                     double soundMagnitude, double silenceMagnitude, double magicka) {
         double chance = uncappedCastChance(spell, byIndex, schoolSkills, willpower, luck, fatigueTerm,
-            soundMagnitude, silenceMagnitude, magicka);
+            soundMagnitude, silenceMagnitude, magicka, false, true);
         return Math.max(0.0, Math.min(100.0, chance));
     }
 

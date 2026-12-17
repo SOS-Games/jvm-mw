@@ -44,6 +44,11 @@ public final class HudScreen extends UiScreen {
     private String spellName = "";
     private String spellIconPath = "";
     private TextureRegion spellIcon;
+    /** Overencumbered warning icon above the spell box (vanilla icons/weight.dds). */
+    private final Actor encumbranceBox;
+    private TextureRegion encumbranceIcon;
+    private boolean encumbranceIconTried;
+    private boolean overencumbered;
 
     public HudScreen() {
         super("hud", new Group());
@@ -117,6 +122,34 @@ public final class HudScreen extends UiScreen {
         spellBox.setTouchable(Touchable.disabled);
         spellBox.setVisible(false);
         root.addActor(spellBox);
+        encumbranceBox = new Actor() {
+            @Override
+            public void draw(Batch batch, float parentAlpha) {
+                float x = getX();
+                float y = getY();
+                float w = getWidth();
+                float h = getHeight();
+                float oldR = batch.getColor().r;
+                float oldG = batch.getColor().g;
+                float oldB = batch.getColor().b;
+                float oldA = batch.getColor().a;
+                batch.setColor(0f, 0f, 0f, 0.45f * parentAlpha);
+                batch.draw(white, x, y, w, h);
+                if (encumbranceIcon != null) {
+                    batch.setColor(1f, 1f, 1f, parentAlpha);
+                    batch.draw(encumbranceIcon, x + (w - 32f) * 0.5f, y + (h - 32f) * 0.5f, 32f, 32f);
+                } else {
+                    spellFont.setColor(1f, 0.25f, 0.25f, parentAlpha);
+                    spellFont.draw(batch, "!", x + w * 0.5f - 3f,
+                        y + h * 0.5f + spellFont.getCapHeight() * 0.5f);
+                }
+                batch.setColor(oldR, oldG, oldB, oldA);
+            }
+        };
+        encumbranceBox.setSize(40f, 40f);
+        encumbranceBox.setTouchable(Touchable.disabled);
+        encumbranceBox.setVisible(false);
+        root.addActor(encumbranceBox);
     }
 
     /** Place bars bottom-left and the crosshair center for this stage size. */
@@ -132,6 +165,44 @@ public final class HudScreen extends UiScreen {
         enemyBar.setPosition(stageWidth * 0.5f - enemyBar.getWidth() * 0.5f,
             MARGIN, Align.bottomLeft);
         spellBox.setPosition(stageWidth - MARGIN - spellBox.getWidth(), MARGIN, Align.bottomLeft);
+        encumbranceBox.setPosition(stageWidth - MARGIN - encumbranceBox.getWidth(),
+            MARGIN + spellBox.getHeight() + 8f, Align.bottomLeft);
+    }
+
+    /**
+     * Show the weight icon while the player is over the carry limit.
+     * Repeat calls with the same value are no-ops.
+     */
+    public void setOverencumbered(boolean over) {
+        if (over == overencumbered) {
+            return;
+        }
+        overencumbered = over;
+        if (over && !encumbranceIconTried) {
+            encumbranceIconTried = true;
+            String[] candidates = {
+                "icons/weight.dds", "textures/icons/weight.dds", "textures/icons/b_weight.dds"
+            };
+            for (String path : candidates) {
+                if (!TestData.vfsExists(path)) {
+                    continue;
+                }
+                TextureRegion region = spellIcons.get(path);
+                if (region == null) {
+                    try {
+                        region = MenuTextures.region(path);
+                        spellIcons.put(path, region);
+                    } catch (Exception e) {
+                        region = null;
+                    }
+                }
+                encumbranceIcon = region;
+                if (region != null) {
+                    break;
+                }
+            }
+        }
+        encumbranceBox.setVisible(over);
     }
 
     /**

@@ -20,6 +20,8 @@ public final class EsmSpell {
     public static final int ALWAYS = 0x4;
     /** SPDT type for a normal spell. Powers and other types never roll. */
     public static final int TYPE_SPELL = 0;
+    /** SPDT type for a once-per-day power. */
+    public static final int TYPE_POWER = 1;
 
     public String id = "";
     public String name = "";

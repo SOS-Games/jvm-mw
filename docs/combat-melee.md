@@ -37,8 +37,8 @@ Depends on [combat core](combat-core.md) for damage and death.
 - Actors walk through walls and each other still; actor capsules are
   leftover physics work (see [physics.md](physics.md)). Actor
   strikes use the chase step and reach test, not a swing sweep.
-  Reach is the weapon reach stat times 100 (OpenMW
-  `fCombatDistance`), measured center to center for both sides,
+  Reach is the weapon reach stat times 128 (`fCombatDistance` in
+  Morrowind.esm), measured center to center for both sides,
   with no body radius added on top.
 - A damaging player hit shows that actor's health bar at the
   bottom center for three seconds (fading over the last half

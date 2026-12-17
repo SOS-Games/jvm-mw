@@ -66,6 +66,8 @@ public final class ProjectilePool {
         float fatigueTerm;
         float weaponWeight;
         float draw;
+        float fortifyAttack;
+        float blind;
         /** Shooter placed node, or null for a player shot. */
         SceneNode shooterPlaced;
         /** Firing weapon for an arrow (enchant on hit); null for bolts. */
@@ -186,6 +188,7 @@ public final class ProjectilePool {
     public boolean spawn(float px, float py, float pz, float vx, float vy, float vz,
                          double rawDamage, int skill, int agility, int luck, int strength,
                          float fatigueTerm, float weaponWeight, float draw,
+                         float fortifyAttack, float blind,
                          SceneNode shooterPlaced, EsmObject ammo, EsmObject weapon) {
         if (holder == null) {
             return false;
@@ -217,6 +220,8 @@ public final class ProjectilePool {
         slot.fatigueTerm = fatigueTerm;
         slot.weaponWeight = weaponWeight;
         slot.draw = draw;
+        slot.fortifyAttack = fortifyAttack;
+        slot.blind = blind;
         slot.shooterPlaced = shooterPlaced;
         slot.weapon = weapon;
         slot.bolt = false;
@@ -276,6 +281,8 @@ public final class ProjectilePool {
         slot.fatigueTerm = 1f;
         slot.weaponWeight = 0f;
         slot.draw = 0f;
+        slot.fortifyAttack = 0f;
+        slot.blind = 0f;
         slot.shooterPlaced = shooterPlaced;
         slot.weapon = null;
         slot.bolt = true;
@@ -426,6 +433,12 @@ public final class ProjectilePool {
         attacker.hasShield = false;
         attacker.weaponWeight = slot.weaponWeight;
         attacker.attackStrength = slot.draw;
+        attacker.fortifyAttack = slot.fortifyAttack;
+        attacker.blind = slot.blind;
+        attacker.hasWeapon = slot.weapon != null;
+        attacker.weaponFlags = slot.weapon != null ? slot.weapon.weaponFlags : 0;
+        attacker.weaponEnchanted = slot.weapon != null && slot.weapon.enchantId != null
+            && !slot.weapon.enchantId.isEmpty();
         if (hitPlayer) {
             mannequin.rangedHitPlayer(attacker, slot.rawDamage, rng);
         } else if (hitPlaced != null) {

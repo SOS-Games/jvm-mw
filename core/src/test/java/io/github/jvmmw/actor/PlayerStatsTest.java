@@ -1,9 +1,12 @@
 package io.github.jvmmw.actor;
 
 import io.github.jvmmw.debug.DebugVars;
+import io.github.jvmmw.esm.EsmSkill;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** PlayerStats level-1 base, mercantile seed, clamping, and vanilla tables. */
 class PlayerStatsTest {
@@ -65,6 +68,116 @@ class PlayerStatsTest {
         assertEquals(0, stats.skill(27));
         assertEquals(0, stats.attribute(-1));
         assertEquals(0, stats.attribute(8));
+    }
+
+    @Test
+    void readsReturnModifiedValues() {
+        float saved = DebugVars.mercantile;
+        try {
+            DebugVars.mercantile = 0f;
+            PlayerStats stats = PlayerStats.person();
+            stats.stats().attributes[0].damage(25);
+            assertEquals(15, stats.attribute(0));
+            stats.stats().skills[24].setModifier(10);
+            assertEquals(10, stats.mercantile());
+            assertEquals(40, stats.attributes[0]);
+        } finally {
+            DebugVars.mercantile = saved;
+        }
+    }
+
+    @Test
+    void settersWriteBaseUnderPoolDamage() {
+        PlayerStats stats = PlayerStats.person();
+        stats.stats().attributes[6].damage(10);
+        assertEquals(30, stats.personality());
+        stats.setAttribute(6, 50);
+        assertEquals(50, stats.attributes[6]);
+        assertEquals(40, stats.personality());
+    }
+
+    private static EsmSkill longBladeSkill() {
+        EsmSkill skill = new EsmSkill();
+        skill.index = 5;
+        skill.attribute = 0;
+        skill.specialization = 0;
+        skill.useValue[0] = 6.25f;
+        return skill;
+    }
+
+    // playerskillhandlers.lua:154-171: progress grows by gain over requirement.
+    // At base 9 misc the requirement is 12.5, so 6.25 gain is exactly half a bar.
+    @Test
+    void skillUsedAccumulatesAndLevels() {
+        PlayerStats stats = PlayerStats.person();
+        stats.setSkill(5, 9);
+        assertFalse(stats.skillUsed(5, longBladeSkill(), 0, 1f, false, false, false));
+        assertEquals(9, stats.skill(5));
+        assertEquals(0.5f, stats.stats().skills[5].getProgress(), 0.0001f);
+        assertTrue(stats.skillUsed(5, longBladeSkill(), 0, 1f, false, false, false));
+        assertEquals(10, stats.skill(5));
+        assertEquals(10, stats.skills[5]);
+        assertEquals(0f, stats.stats().skills[5].getProgress(), 0.0001f);
+        assertEquals(0, stats.levelProgress());
+        assertEquals(1, stats.skillIncreasesForAttribute(0));
+        assertEquals(1, stats.skillIncreasesForSpecialization(0));
+        assertEquals(1, stats.level());
+    }
+
+    @Test
+    void majorSkillUseAddsLevelProgress() {
+        PlayerStats stats = PlayerStats.person();
+        stats.setSkill(5, 9);
+        assertFalse(stats.skillUsed(5, longBladeSkill(), 0, 1f, true, false, false));
+        assertTrue(stats.skillUsed(5, longBladeSkill(), 0, 1f, true, false, false));
+        assertEquals(10, stats.skill(5));
+        assertEquals(1, stats.levelProgress());
+    }
+
+    // playerskillhandlers.lua:72-75: a capped skill refuses the raise and keeps progress.
+    @Test
+    void cappedSkillRefusesRaiseAndKeepsProgress() {
+        PlayerStats stats = PlayerStats.person();
+        stats.setSkill(5, 100);
+        stats.stats().skills[5].setProgress(0.9f);
+        EsmSkill big = longBladeSkill();
+        big.useValue[0] = 100f;
+        assertFalse(stats.skillUsed(5, big, 0, 1f, false, false, false));
+        assertEquals(100, stats.skill(5));
+        assertEquals(0.9f, stats.stats().skills[5].getProgress(), 0.0001f);
+    }
+
+    @Test
+    void zeroGainAndBadInputsDoNothing() {
+        PlayerStats stats = PlayerStats.person();
+        stats.setSkill(5, 9);
+        EsmSkill flat = longBladeSkill();
+        flat.useValue[0] = 0f;
+        assertFalse(stats.skillUsed(5, flat, 0, 1f, false, false, false));
+        assertEquals(0f, stats.stats().skills[5].getProgress(), 0.0001f);
+        assertFalse(stats.skillUsed(-1, flat, 0, 1f, false, false, false));
+        assertFalse(stats.skillUsed(27, flat, 0, 1f, false, false, false));
+        assertFalse(stats.skillUsed(5, null, 0, 1f, false, false, false));
+    }
+
+    // npcstats.cpp:222-244: progress pays 10, attribute counters clear,
+    // health gains 10% of base Endurance (40 -> 4), level rises.
+    @Test
+    void levelUpBanksHealthAndClearsCounters() {
+        PlayerStats stats = PlayerStats.person();
+        stats.setSkill(5, 9);
+        assertFalse(stats.skillUsed(5, longBladeSkill(), 0, 1f, false, false, false));
+        assertTrue(stats.skillUsed(5, longBladeSkill(), 0, 1f, false, false, false));
+        assertEquals(1, stats.skillIncreasesForAttribute(0));
+        stats.setLevelProgress(10);
+        ActorVitals vitals = ActorVitals.person();
+        stats.levelUp(vitals);
+        assertEquals(2, stats.level());
+        assertEquals(0, stats.levelProgress());
+        assertEquals(104f, vitals.baseHealth, 0.0001f);
+        assertEquals(104f, vitals.health, 0.0001f);
+        assertEquals(0, stats.skillIncreasesForAttribute(0));
+        assertEquals(1, stats.skillIncreasesForSpecialization(0));
     }
 
     @Test

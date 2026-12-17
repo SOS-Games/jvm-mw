@@ -1,0 +1,15 @@
+# Parity ledger: apps/openmw/mwphysics/physicssystem.cpp (movement scope)
+
+OpenMW commit: `f4bec41444214a7903bebd178389ca22ca13f646` (tag openmw-0.51.0).
+Tracker: [missing-items.md](missing-items.md).
+
+Scope note: this ledger covers only the jump handling of this file. The
+Bullet step itself is engine work (jvm-engine CharacterMotor), fed with
+speeds from MovementRules.
+
+| OpenMW function | Lines | Java location | Status |
+|---|---|---|---|
+| handleJump | 61-90 | JvmMwApp movement block (jump impulse) plus MovementRules.jumpFatigueLoss | PORTED: impulse, ground and swimming gates, fatigue loss, and the Acrobatics skill use all match |
+| stepActors (movement application) | stepActors region | jvm-engine CharacterMotor.move fed by MovementRules speeds | SKIPPED: collision stepping is the engine motor's job in both stacks; only the fed speeds are parity-relevant here |
+
+Counts for this file (2 rows): PORTED 1, DIFFERS 0, SKIPPED 1, MISSING 0.

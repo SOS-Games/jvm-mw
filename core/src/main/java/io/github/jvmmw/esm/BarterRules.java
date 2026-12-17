@@ -7,35 +7,127 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * OpenMW barter pricing (fatigue factors at full value) and one-unit
- * gold and stock transfers between a merchant and the player.
+ * OpenMW barter pricing and one-unit gold and stock transfers between
+ * a merchant and the player. Prices follow
+ * MechanicsManager::getBarterOffer (mechanicsmanagerimp.cpp:574-601
+ * @ f4bec41) with the 75 percent offer caps from
+ * TradeWindow::updateOffer (tradewindow.cpp:608-645 @ f4bec41).
  */
 public final class BarterRules {
+    /** GMST fBargainOfferBase (tradewindow.cpp:87 @ f4bec41). */
+    public static final float BARGAIN_OFFER_BASE = 50f;
+    /** GMST fBargainOfferMulti (tradewindow.cpp:86 @ f4bec41); negative in vanilla data. */
+    public static final float BARGAIN_OFFER_MULTI = -4f;
+    /** GMST fDispositionMod (tradewindow.cpp:83 @ f4bec41). */
+    public static final float DISPOSITION_MOD = 1f;
+    /** GMST iBarterSuccessDisposition (tradewindow.cpp:452 @ f4bec41). */
+    public static final int BARTER_SUCCESS_DISPOSITION = 1;
+    /** GMST iBarterFailDisposition (tradewindow.cpp:453 @ f4bec41). */
+    public static final int BARTER_FAIL_DISPOSITION = -1;
+    /** Offer cap share of base price (tradewindow.cpp:624, 635 @ f4bec41). */
+    public static final float OFFER_CAP_FRACTION = 0.75f;
+
     private BarterRules() {
     }
 
+    /**
+     * Price the player pays. OpenMW mechanicsmanagerimp.cpp:574-601
+     * @ f4bec41 (getBarterOffer, buying branch): zero base prices and
+     * creature merchants return the base price unchanged, the result
+     * floors at 1 gold, and the offer cap keeps the price at or above
+     * 75 percent of base (tradewindow.cpp:627 @ f4bec41).
+     */
     public static int buyPrice(int baseValue, int playerMercantile, int sellerMercantile,
                                int disposition, int playerLuck, int playerPersonality,
-                               int sellerLuck, int sellerPersonality) {
-        if (baseValue <= 0) {
-            return 0;
+                               int sellerLuck, int sellerPersonality,
+                               float playerFatigueTerm, float sellerFatigueTerm,
+                               boolean creatureMerchant) {
+        if (baseValue == 0 || creatureMerchant) {
+            return baseValue;
         }
-        float pcTerm = pcTerm(playerMercantile, disposition, playerLuck, playerPersonality);
-        float npcTerm = npcTerm(sellerMercantile, sellerLuck, sellerPersonality);
-        int price = (int) (baseValue * 0.01f * (100f - 0.5f * (pcTerm - npcTerm)));
-        return Math.max(1, price);
+        float pcTerm = pcTerm(playerMercantile, disposition, playerLuck, playerPersonality, playerFatigueTerm);
+        float npcTerm = npcTerm(sellerMercantile, sellerLuck, sellerPersonality, sellerFatigueTerm);
+        float buyTerm = 0.01f * (100f - 0.5f * (pcTerm - npcTerm));
+        int price = Math.max(1, (int) (baseValue * buyTerm));
+        int cap = (int) Math.max(1f, OFFER_CAP_FRACTION * baseValue);
+        return Math.max(cap, price);
     }
 
+    /**
+     * Price the merchant pays the player. OpenMW
+     * mechanicsmanagerimp.cpp:598-600 @ f4bec41 (selling branch): the
+     * one-gold floor applies, and NPC merchants cap the price at 75
+     * percent of base (tradewindow.cpp:638 @ f4bec41). Creature
+     * merchants return the base price through the early return, so
+     * the cap never binds for them, as in OpenMW.
+     */
     public static int sellPrice(int baseValue, int playerMercantile, int sellerMercantile,
                                 int disposition, int playerLuck, int playerPersonality,
-                                int sellerLuck, int sellerPersonality) {
-        if (baseValue <= 0) {
-            return 0;
+                                int sellerLuck, int sellerPersonality,
+                                float playerFatigueTerm, float sellerFatigueTerm,
+                                boolean creatureMerchant) {
+        if (baseValue == 0 || creatureMerchant) {
+            return baseValue;
         }
-        float pcTerm = pcTerm(playerMercantile, disposition, playerLuck, playerPersonality);
-        float npcTerm = npcTerm(sellerMercantile, sellerLuck, sellerPersonality);
-        int price = (int) (baseValue * 0.01f * (50f - 0.5f * (npcTerm - pcTerm)));
-        return Math.max(1, price);
+        float pcTerm = pcTerm(playerMercantile, disposition, playerLuck, playerPersonality, playerFatigueTerm);
+        float npcTerm = npcTerm(sellerMercantile, sellerLuck, sellerPersonality, sellerFatigueTerm);
+        float sellTerm = 0.01f * (50f - 0.5f * (npcTerm - pcTerm));
+        int price = Math.max(1, (int) (baseValue * sellTerm));
+        int cap = (int) Math.max(1f, OFFER_CAP_FRACTION * baseValue);
+        return Math.min(cap, price);
+    }
+
+    /**
+     * Whether the merchant accepts the player's counter-offer.
+     * OpenMW tradewindow.cpp:48-116 @ f4bec41 (haggle). Offers are
+     * signed: a negative merchant offer means the player is buying.
+     * The roll runs 1 to 100. Terms here take raw skill and attribute
+     * values with no caps, unlike getBarterOffer.
+     */
+    public static boolean haggle(int playerOffer, int merchantOffer, boolean merchantIsNpc,
+                                 int disposition, int playerMercantile, int playerLuck,
+                                 int playerPersonality, int merchantMercantile, int merchantLuck,
+                                 int merchantPersonality, float playerFatigueTerm,
+                                 float merchantFatigueTerm, int roll) {
+        // accept if merchant offer is better than player offer
+        if (playerOffer <= merchantOffer) {
+            return true;
+        }
+        // reject if npc is a creature
+        if (!merchantIsNpc) {
+            return false;
+        }
+        boolean buying = merchantOffer < 0;
+        int a = Math.abs(merchantOffer);
+        int b = Math.abs(playerOffer);
+        int d = buying ? 100 * (a - b) / a : 100 * (b - a) / b;
+        int clampedDisposition = Math.max(0, Math.min(disposition, 100));
+        float dispositionTerm = DISPOSITION_MOD * (clampedDisposition - 50);
+        float pcTerm = (dispositionTerm + playerMercantile + 0.1f * playerLuck
+            + 0.2f * playerPersonality) * playerFatigueTerm;
+        float npcTerm = (merchantMercantile + 0.1f * merchantLuck
+            + 0.2f * merchantPersonality) * merchantFatigueTerm;
+        float x = BARGAIN_OFFER_MULTI * d + BARGAIN_OFFER_BASE + (int) (pcTerm - npcTerm);
+        // reject if roll fails (or if player tries to buy things and get money)
+        return !(roll > x || (merchantOffer < 0 && 0 < playerOffer));
+    }
+
+    /**
+     * Mercantile skill gain from a successful haggle.
+     * OpenMW tradewindow.cpp:99-113 @ f4bec41. Zero when the player
+     * pays the full merchant offer.
+     */
+    public static int mercantileSkillGain(int playerOffer, int merchantOffer) {
+        boolean buying = merchantOffer < 0;
+        int finalPrice = Math.abs(playerOffer);
+        int initialMerchantOffer = Math.abs(merchantOffer);
+        if (!buying && finalPrice > initialMerchantOffer) {
+            return (int) Math.floor(100f * (finalPrice - initialMerchantOffer) / finalPrice);
+        }
+        if (buying && finalPrice < initialMerchantOffer) {
+            return (int) Math.floor(100f * (initialMerchantOffer - finalPrice) / initialMerchantOffer);
+        }
+        return 0;
     }
 
     public static Map<String, Integer> sellableStock(Map<String, Integer> inventoryCounts,
@@ -107,28 +199,22 @@ public final class BarterRules {
         return true;
     }
 
+    // OpenMW mechanicsmanagerimp.cpp:589-596 @ f4bec41: each term caps
+    // above only (skill 100, luck and personality slices 10); there is
+    // no lower clamp, then the fatigue term scales the whole sum.
     private static float pcTerm(int playerMercantile, int disposition, int playerLuck,
-                                int playerPersonality) {
+                                int playerPersonality, float fatigueTerm) {
         int clampedDisposition = Math.max(0, Math.min(disposition, 100));
-        return (clampedDisposition - 50) + clampMercantile(playerMercantile)
-            + luckTerm(playerLuck) + personalityTerm(playerPersonality);
+        return ((clampedDisposition - 50) + Math.min(playerMercantile, 100)
+            + Math.min(0.1f * playerLuck, 10f)
+            + Math.min(0.2f * playerPersonality, 10f)) * fatigueTerm;
     }
 
-    private static float npcTerm(int sellerMercantile, int sellerLuck, int sellerPersonality) {
-        return clampMercantile(sellerMercantile) + luckTerm(sellerLuck)
-            + personalityTerm(sellerPersonality);
-    }
-
-    private static int clampMercantile(int value) {
-        return Math.max(0, Math.min(value, 100));
-    }
-
-    private static float luckTerm(int luck) {
-        return Math.min(0.1f * Math.max(0, luck), 10f);
-    }
-
-    private static float personalityTerm(int personality) {
-        return Math.min(0.2f * Math.max(0, personality), 10f);
+    private static float npcTerm(int sellerMercantile, int sellerLuck, int sellerPersonality,
+                                 float fatigueTerm) {
+        return (Math.min(sellerMercantile, 100)
+            + Math.min(0.1f * sellerLuck, 10f)
+            + Math.min(0.2f * sellerPersonality, 10f)) * fatigueTerm;
     }
 
     private static int valueOrZero(Map<String, Integer> counts, String key) {

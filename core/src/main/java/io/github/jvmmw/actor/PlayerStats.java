@@ -1,17 +1,34 @@
 package io.github.jvmmw.actor;
 
 import io.github.jvmmw.debug.DebugVars;
+import io.github.jvmmw.esm.EsmSkill;
+import io.github.jvmmw.esm.SkillRules;
 
 import java.util.Arrays;
 
 /**
- * The player attribute and skill numbers, in stored ESM order. This is the
- * level-1 base store only: race and class choices, training, and leveling
- * are later phases. Barter reads mercantile, personality, and luck here.
+ * The player attribute and skill numbers, in stored ESM order. Reads
+ * return modified values (base minus damage plus modifier, truncated
+ * to int) from the pools in {@link #stats()}, the same numbers OpenMW
+ * mechanics use. The int arrays mirror the pool bases for the few
+ * readers that want raw bases. Barter reads mercantile, personality,
+ * and luck here.
  */
 public final class PlayerStats {
     /** Mercantile skill index in stored order. */
-    private static final int SKILL_MERCANTILE = 24;
+    public static final int SKILL_MERCANTILE = 24;
+    /** Enchant skill index in stored order. */
+    public static final int SKILL_ENCHANT = 9;
+    /** Alchemy skill index in stored order. */
+    public static final int SKILL_ALCHEMY = 16;
+    /** Athletics skill index in stored order. */
+    public static final int SKILL_ATHLETICS = 8;
+    /** Acrobatics skill index in stored order. */
+    public static final int SKILL_ACROBATICS = 19;
+    /** Intelligence attribute index in stored order. */
+    public static final int ATTRIBUTE_INTELLIGENCE = 1;
+    /** Endurance attribute index in stored order. */
+    public static final int ATTRIBUTE_ENDURANCE = 5;
     private static final int ATTRIBUTE_PERSONALITY = 6;
     private static final int ATTRIBUTE_LUCK = 7;
 
@@ -34,8 +51,21 @@ public final class PlayerStats {
         3, 0, 5, 5, 0, 0, 0, 5, 4, 1, 2, 2, 6, 1, 2, 2, 1, 4, 1, 3, 0, 3, 4, 3, 6, 6, 4,
     };
 
+    /** Base values, mirrored from the pools by the setters. */
     public final int[] attributes = new int[8];
+    /** Base values, mirrored from the pools by the setters. */
     public final int[] skills = new int[27];
+
+    private final ActorStats stats = ActorStats.empty(true);
+
+    /** Character level; rises only through {@link #levelUp}. */
+    private int level = 1;
+    /** Level-up progress toward the next level. */
+    private int levelProgress;
+    /** Skill increases per attribute this level. */
+    private final int[] skillIncreasesForAttribute = new int[8];
+    /** Skill increases per specialization; these keep accumulating across levels. */
+    private final int[] skillIncreasesForSpecialization = new int[3];
 
     public PlayerStats() {
     }
@@ -49,18 +79,132 @@ public final class PlayerStats {
         PlayerStats stats = new PlayerStats();
         Arrays.fill(stats.attributes, 40);
         Arrays.fill(stats.skills, 5);
+        for (int i = 0; i < stats.attributes.length; i++) {
+            stats.stats.attributes[i].setBase(40);
+        }
+        for (int i = 0; i < stats.skills.length; i++) {
+            stats.stats.skills[i].setBase(5);
+        }
         stats.setSkill(SKILL_MERCANTILE, Math.round(DebugVars.mercantile));
         return stats;
     }
 
-    /** Attribute value, or 0 when the index is out of range. */
-    public int attribute(int index) {
-        return index < 0 || index >= attributes.length ? 0 : attributes[index];
+    /** The live pools effect kinds write to. */
+    public ActorStats stats() {
+        return stats;
     }
 
-    /** Skill value, or 0 when the index is out of range. */
+    /** Modified attribute value, or 0 when the index is out of range. */
+    public int attribute(int index) {
+        return (int) stats.modifiedAttribute(index);
+    }
+
+    /** Modified skill value, or 0 when the index is out of range. */
     public int skill(int index) {
-        return index < 0 || index >= skills.length ? 0 : skills[index];
+        return (int) stats.modifiedSkill(index);
+    }
+
+    /** Modified attributes as a fresh int array, for readers that take a table. */
+    public int[] modifiedAttributes() {
+        int[] out = new int[attributes.length];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = attribute(i);
+        }
+        return out;
+    }
+
+    /** Modified skills as a fresh int array, for readers that take a table. */
+    public int[] modifiedSkills() {
+        int[] out = new int[skills.length];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = skill(i);
+        }
+        return out;
+    }
+
+    /** Character level, 1 until {@link #levelUp} runs. */
+    public int level() {
+        return level;
+    }
+
+    /** Level-up progress collected toward the next level. */
+    public int levelProgress() {
+        return levelProgress;
+    }
+
+    // npcstats.cpp:217-220 @ f4bec41
+    public void setLevelProgress(int progress) {
+        levelProgress = progress;
+    }
+
+    /** Skill increases banked for one attribute this level, or 0 out of range. */
+    public int skillIncreasesForAttribute(int attribute) {
+        return attribute < 0 || attribute >= skillIncreasesForAttribute.length
+            ? 0 : skillIncreasesForAttribute[attribute];
+    }
+
+    /** Skill increases banked for one specialization, or 0 out of range. */
+    public int skillIncreasesForSpecialization(int spec) {
+        return spec < 0 || spec >= skillIncreasesForSpecialization.length
+            ? 0 : skillIncreasesForSpecialization[spec];
+    }
+
+    /**
+     * One successful skill use: progress grows by gain over requirement,
+     * and a full bar raises the skill. Returns true when the skill rose.
+     * OpenMW skillhandlers.lua:49-74 and playerskillhandlers.lua:154-171
+     * @ f4bec41. The class flags are all false until character creation
+     * exists, so every skill counts as misc here.
+     */
+    public boolean skillUsed(int skillIdx, EsmSkill skill, int useType, float scale,
+                             boolean major, boolean minor, boolean sameSpec) {
+        if (skillIdx < 0 || skillIdx >= stats.skills.length || skill == null) {
+            return false;
+        }
+        float gain = SkillRules.skillGain(skill, useType, scale);
+        SkillValue pool = stats.skills[skillIdx];
+        if ((pool.getBase() >= 100 && gain > 0) || (pool.getBase() <= 0 && gain < 0)) {
+            return false;
+        }
+        float requirement = SkillRules.progressRequirement(pool.getBase(), major, minor, sameSpec);
+        pool.setProgress(pool.getProgress() + gain / requirement);
+        if (pool.getProgress() >= 1f) {
+            return skillLevelUp(skillIdx, skill, major, minor);
+        }
+        return false;
+    }
+
+    // playerskillhandlers.lua:70-117 (usage source) @ f4bec41. A skill at
+    // the cap refuses the raise and keeps its progress.
+    private boolean skillLevelUp(int skillIdx, EsmSkill skill, boolean major, boolean minor) {
+        SkillValue pool = stats.skills[skillIdx];
+        if (pool.getBase() >= 100) {
+            return false;
+        }
+        pool.setBase(pool.getBase() + 1);
+        skills[skillIdx] = (int) pool.getBase();
+        levelProgress += SkillRules.levelUpProgress(major, minor);
+        if (skill.attribute >= 0 && skill.attribute < skillIncreasesForAttribute.length) {
+            skillIncreasesForAttribute[skill.attribute] += SkillRules.levelUpAttributeIncrease(major, minor);
+        }
+        if (skill.specialization >= 0 && skill.specialization < skillIncreasesForSpecialization.length) {
+            skillIncreasesForSpecialization[skill.specialization] += SkillRules.LEVEL_UP_SPECIALIZATION;
+        }
+        pool.setProgress(0);
+        return true;
+    }
+
+    // npcstats.cpp:222-244 @ f4bec41. Attribute gains themselves are
+    // applied by the level-up dialog in OpenMW; Java has none yet, so
+    // this only banks the health gain and clears the counters.
+    public void levelUp(ActorVitals vitals) {
+        levelProgress = Math.max(0, levelProgress - SkillRules.LEVEL_UP_TOTAL);
+        Arrays.fill(skillIncreasesForAttribute, 0);
+        float healthGain = stats.attributes[ATTRIBUTE_ENDURANCE].getBase()
+            * SkillRules.LEVEL_UP_HEALTH_END_MULT;
+        vitals.baseHealth += healthGain;
+        vitals.health = Math.max(1f, vitals.health + healthGain);
+        level++;
     }
 
     public int mercantile() {
@@ -75,17 +219,19 @@ public final class PlayerStats {
         return attribute(ATTRIBUTE_LUCK);
     }
 
-    /** Sets an attribute, clamped to 0..100. Out-of-range indices are ignored. */
+    /** Sets the base attribute, clamped to 0..100. Out-of-range indices are ignored. */
     public void setAttribute(int index, int value) {
         if (index >= 0 && index < attributes.length) {
             attributes[index] = clamp(value);
+            stats.attributes[index].setBase(attributes[index]);
         }
     }
 
-    /** Sets a skill, clamped to 0..100. Out-of-range indices are ignored. */
+    /** Sets the base skill, clamped to 0..100. Out-of-range indices are ignored. */
     public void setSkill(int index, int value) {
         if (index >= 0 && index < skills.length) {
             skills[index] = clamp(value);
+            stats.skills[index].setBase(skills[index]);
         }
     }
 

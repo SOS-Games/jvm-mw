@@ -243,15 +243,20 @@ class CombatRulesTest {
         assertArrayEquals(new int[6], crea.attacks);
     }
 
+    // OpenMW creaturestats.cpp getFatigueTerm @ f4bec41: floor(max)==0 counts
+    // as rested, ratio floored at 0, never capped above.
     @Test
     void fatigueTermEdges() {
         assertEquals(1.25, CombatRules.fatigueTerm(100, 100), 1e-9);
         assertEquals(0.75, CombatRules.fatigueTerm(0, 100), 1e-9);
         assertEquals(1.0, CombatRules.fatigueTerm(50, 100), 1e-9);
-        assertEquals(1.25, CombatRules.fatigueTerm(150, 100), 1e-9);
+        // 150/100 = 1.5 ratio: 1.25 - 0.5 * (1 - 1.5) = 1.5.
+        assertEquals(1.5, CombatRules.fatigueTerm(150, 100), 1e-9);
         assertEquals(0.75, CombatRules.fatigueTerm(-10, 100), 1e-9);
-        assertEquals(1.0, CombatRules.fatigueTerm(50, 0), 1e-9);
-        assertEquals(1.0, CombatRules.fatigueTerm(0, -5), 1e-9);
+        // floor(0) == 0 takes the rested branch: 1.25.
+        assertEquals(1.25, CombatRules.fatigueTerm(50, 0), 1e-9);
+        // floor(-5) != 0: ratio max(0, 0 / -5) = 0, term 0.75.
+        assertEquals(0.75, CombatRules.fatigueTerm(0, -5), 1e-9);
     }
 
     @Test
@@ -271,6 +276,108 @@ class CombatRulesTest {
     @Test
     void hitChanceUnawareDropsDefense() {
         assertEquals(65, CombatRules.hitChance(mirrored(1.0), mirrored(1.0), true));
+    }
+
+    // OpenMW combat.cpp:337-341 @ f4bec41: attack term gains FortifyAttack
+    // and loses Blind after the fatigue scale. Mirrored 50s base is 65.
+    @Test
+    void hitChanceFortifyAndBlind() {
+        CombatRules.Fighter att = mirrored(1.0);
+        att.fortifyAttack = 10;
+        assertEquals(60, CombatRules.hitChance(att, mirrored(1.0), false));
+        att.fortifyAttack = 0;
+        att.blind = 25;
+        assertEquals(25, CombatRules.hitChance(att, mirrored(1.0), false));
+    }
+
+    // OpenMW combat.cpp:325-335 @ f4bec41: sanctuary joins evasion, invisibility
+    // terms add at 0.2 each capped at 100, and all of it drops when the
+    // defender's current fatigue is below zero.
+    @Test
+    void hitChanceSanctuaryInvisibilityAndFatigueGate() {
+        CombatRules.Fighter att = mirrored(1.0);
+        CombatRules.Fighter def = mirrored(1.0);
+        def.sanctuary = 30;
+        assertEquals(20, CombatRules.hitChance(att, def, false));
+        def.sanctuary = 0;
+        def.invisibility = 100;
+        assertEquals(30, CombatRules.hitChance(att, def, false));
+        // Unaware drops evasion but not the invisibility term: 65 - 20 = 45.
+        assertEquals(45, CombatRules.hitChance(att, def, true));
+        def.sanctuary = 50;
+        def.fatigueCurrent = -1;
+        assertEquals(65, CombatRules.hitChance(att, def, false));
+    }
+
+    // OpenMW returns round(...) with halves away from zero (combat.cpp:343):
+    // defense (25/5) * 0.5 = 2.5 against attack 0 gives -2.5, rounding to -3.
+    @Test
+    void hitChanceRoundsHalfAwayFromZero() {
+        CombatRules.Fighter att = fighter(0, 0, 0, 0, 1.0);
+        CombatRules.Fighter def = fighter(0, 25, 0, 0, 0.5);
+        assertEquals(-3, CombatRules.hitChance(att, def, false));
+    }
+
+    // OpenMW combat.cpp:281-284 @ f4bec41: knockout hits multiply by
+    // fCombatKODamageMult 1.5 before armor. Raw 10 becomes 15 at armor 0.
+    @Test
+    void knockoutMultiplierIsOnePointFive() {
+        CombatRules.Strike strike = CombatRules.resolve(10, mirrored(1.0), mirrored(1.0),
+            true, false, false, true, 0, 0);
+        assertTrue(strike.hit);
+        assertEquals(15.0, strike.damage, 1e-9);
+    }
+
+    // OpenMW combat.cpp:180-207 @ f4bec41: plain weapons are normal; silver,
+    // magical, and enchanted are not; bare hands never are.
+    @Test
+    void normalWeaponResistance() {
+        assertFalse(CombatRules.isNormalWeapon(false, 0, false));
+        assertTrue(CombatRules.isNormalWeapon(true, 0, false));
+        assertFalse(CombatRules.isNormalWeapon(true, CombatRules.WEAPON_FLAG_SILVER, false));
+        assertFalse(CombatRules.isNormalWeapon(true, CombatRules.WEAPON_FLAG_MAGICAL, false));
+        assertFalse(CombatRules.isNormalWeapon(true, 0, true));
+        assertEquals(5.0, CombatRules.resistNormalWeaponDamage(10, true, 50, 0), 1e-9);
+        assertEquals(0.0, CombatRules.resistNormalWeaponDamage(10, true, 150, 0), 1e-9);
+        assertEquals(20.0, CombatRules.resistNormalWeaponDamage(10, true, 0, 100), 1e-9);
+        assertEquals(10.0, CombatRules.resistNormalWeaponDamage(10, false, 100, 0), 1e-9);
+    }
+
+    // resolve applies the resistance before armor (combat.cpp:269-288).
+    @Test
+    void resolveResistsNormalWeaponsOnly() {
+        CombatRules.Fighter att = mirrored(1.0);
+        att.hasWeapon = true;
+        CombatRules.Fighter def = mirrored(1.0);
+        def.resistNormalWeapons = 50;
+        assertEquals(5.0, CombatRules.resolve(10, att, def, false, false, false, false, 0, 0).damage, 1e-9);
+        att.weaponFlags = CombatRules.WEAPON_FLAG_SILVER;
+        assertEquals(10.0, CombatRules.resolve(10, att, def, false, false, false, false, 0, 0).damage, 1e-9);
+    }
+
+    // OpenMW combat.cpp:366-396 @ f4bec41: save term (50 + 0.2*50 + 0.1*50)
+    // * 1.25 = 81.25 at full fatigue. Roll 81 leaves 0.25 saved:
+    // 0.1 * 20 * (1 - 0.0025) = 1.995. Roll 0 leaves 81.25: 0.375.
+    @Test
+    void elementalShieldSaveRoll() {
+        assertEquals(1.995, CombatRules.elementalShieldDamage(20, 50, 50, 50, 100, 100, 0, 81), 1e-9);
+        assertEquals(0.375, CombatRules.elementalShieldDamage(20, 50, 50, 50, 100, 100, 0, 0), 1e-9);
+        // Zero modified fatigue counts as rested, same as full.
+        assertEquals(0.375, CombatRules.elementalShieldDamage(20, 50, 50, 50, 0, 0, 0, 0), 1e-9);
+        // Saved chance caps at 100 together with element resistance.
+        assertEquals(0.0, CombatRules.elementalShieldDamage(20, 50, 50, 50, 100, 100, 50, 0), 1e-9);
+    }
+
+    // OpenMW combat.cpp:542 @ f4bec41: the encumbrance term multiplies
+    // fFatigueAttackMult, which is 0 in vanilla data, so full encumbrance
+    // still costs only base plus weapon weight.
+    @Test
+    void attackFatigueIgnoresEncumbranceAtVanillaMult() {
+        CombatRules.Fighter att = mirrored(1.0);
+        att.encumbranceNormalized = 1.0;
+        att.weaponWeight = 2.0;
+        att.attackStrength = 1.0;
+        assertEquals(2.5, CombatRules.attackFatigueCost(att), 1e-9);
     }
 
     @Test
@@ -339,13 +446,18 @@ class CombatRulesTest {
         assertEquals(0.0, CombatRules.creatureDamage(null, 0, 1.0, 50), 1e-9);
     }
 
+    // OpenMW combat.cpp:472-508 @ f4bec41 at Strength 40 (factor 1.0):
+    // 50 * (0.1 + 0.4 * swing), swing not clamped.
     @Test
     void handToHandDamageScalesWithSwing() {
-        assertEquals(5.0, CombatRules.handToHandDamage(50, 0.0), 1e-9);
-        assertEquals(15.0, CombatRules.handToHandDamage(50, 0.5), 1e-9);
-        assertEquals(25.0, CombatRules.handToHandDamage(50, 1.0), 1e-9);
-        assertEquals(5.0, CombatRules.handToHandDamage(50, -1.0), 1e-9);
-        assertEquals(25.0, CombatRules.handToHandDamage(50, 2.0), 1e-9);
+        assertEquals(5.0, CombatRules.handToHandDamage(50, 40, 0.0, false), 1e-9);
+        assertEquals(15.0, CombatRules.handToHandDamage(50, 40, 0.5, false), 1e-9);
+        assertEquals(25.0, CombatRules.handToHandDamage(50, 40, 1.0, false), 1e-9);
+        assertEquals(-15.0, CombatRules.handToHandDamage(50, 40, -1.0, false), 1e-9);
+        assertEquals(45.0, CombatRules.handToHandDamage(50, 40, 2.0, false), 1e-9);
+        // Strength 80 doubles through the /40 factor; health damage keeps a tenth.
+        assertEquals(50.0, CombatRules.handToHandDamage(50, 80, 1.0, false), 1e-9);
+        assertEquals(2.5, CombatRules.handToHandDamage(50, 40, 1.0, true), 1e-9);
     }
 
     @Test
@@ -504,14 +616,16 @@ class CombatRulesTest {
         assertEquals(0.0, hit.blockFatigueCost, 1e-9);
     }
 
+    // OpenMW combat.cpp:281-284 @ f4bec41: knockout damage is raw x 1.5
+    // before armor: 15 at armor 60 keeps the quarter floor, 3.75.
     @Test
-    void resolveCriticalQuadruplesBeforeArmor() {
+    void resolveKnockoutMultipliesBeforeArmor() {
         CombatRules.Fighter def = mirrored(1.0);
         def.armorRating = 60;
         CombatRules.Strike crit = CombatRules.resolve(
             10, mirrored(1.0), def, false, false, false, true, 0, 0);
         assertTrue(crit.hit);
-        assertEquals(16.0, crit.damage, 1e-9);
+        assertEquals(3.75, crit.damage, 1e-9);
     }
 
     @Test
@@ -543,17 +657,146 @@ class CombatRulesTest {
 
     @Test
     void reachAndCooldown() {
-        // fCombatDistance is 100 (OpenMW/Morrowind.esm): the product is the
-        // full center-to-center range with no body radius added.
-        assertEquals(150.0, CombatRules.meleeReach(true, 1.5), 1e-9);
-        assertEquals(100.0, CombatRules.meleeReach(true, 1.0), 1e-9);
-        assertEquals(100.0, CombatRules.meleeReach(false, 1.5), 1e-9);
-        assertEquals(100.0, CombatRules.meleeReach(false, 9.0), 1e-9);
+        // fCombatDistance is 128 in Morrowind.esm (verified by reading the
+        // GMST record): the product is the full center-to-center range
+        // with no body radius added.
+        assertEquals(192.0, CombatRules.meleeReach(true, 1.5), 1e-9);
+        assertEquals(128.0, CombatRules.meleeReach(true, 1.0), 1e-9);
+        assertEquals(128.0, CombatRules.meleeReach(false, 1.5), 1e-9);
+        assertEquals(128.0, CombatRules.meleeReach(false, 9.0), 1e-9);
         assertEquals(1.0, CombatRules.attackCooldownSeconds(1.0), 1e-9);
         assertEquals(0.5, CombatRules.attackCooldownSeconds(2.0), 1e-9);
         assertEquals(2.0, CombatRules.attackCooldownSeconds(0.5), 1e-9);
         assertEquals(1.0, CombatRules.attackCooldownSeconds(0.0), 1e-9);
         assertEquals(1.0, CombatRules.attackCooldownSeconds(-3.0), 1e-9);
+    }
+
+    // OpenMW combat.cpp hit contact @ f4bec41. Expected values hand-computed:
+    // fCombatDistance 128, fHandToHandReach 0.7460938, angle tolerances 60/90.
+    @Test
+    void hitContactHelpersMatchOpenMw() {
+        // combat.cpp:590-600: NPC bare hands get the hand-to-hand factor.
+        assertEquals(95.5, CombatRules.meleeReach(false, 0, true), 0.001);
+        assertEquals(128.0, CombatRules.meleeReach(false, 0, false), 0.001);
+        assertEquals(192.0, CombatRules.meleeReach(true, 1.5, true), 0.001);
+        // combat.cpp:578-588: center distance minus both forward half extents.
+        assertEquals(130.0, CombatRules.distanceToBounds(200f, 30f, 40f), 0.001);
+        assertEquals(120.0, CombatRules.distanceToBounds(190f, 30f, 40f), 0.001);
+        // combat.cpp:602-606: strict reach on both terms.
+        assertTrue(CombatRules.isInMeleeReach(0f, 120f, 128f));
+        assertFalse(CombatRules.isInMeleeReach(0f, 128f, 128f));
+        assertFalse(CombatRules.isInMeleeReach(128f, 0f, 128f));
+        // combat.cpp:651-662: sine arc tolerance 60/90 (about 41.8 degrees).
+        assertTrue(CombatRules.inHitArc(0, 1, Math.sin(Math.toRadians(40)), Math.cos(Math.toRadians(40))));
+        assertFalse(CombatRules.inHitArc(0, 1, Math.sin(Math.toRadians(45)), Math.cos(Math.toRadians(45))));
+        assertTrue(CombatRules.inHitArc(0, 1, 2, Math.sqrt(5)));
+        assertFalse(CombatRules.inHitArc(0, 1, 0, -1));
+        assertFalse(CombatRules.inHitArc(0, 1, 0, 0));
+        // combat.cpp:665-678: vertical head and feet angle checks.
+        assertTrue(CombatRules.verticalAngleOk(0f, -0.5f, 0.1f));
+        assertFalse(CombatRules.verticalAngleOk(0f, 0.8f, 0.9f));
+        assertFalse(CombatRules.verticalAngleOk(1.0f, -0.5f, 0.2f));
+        // combat.cpp:571-576: XY distance when moving by Z, else 3D.
+        assertEquals(5.0, CombatRules.aggroDistance(3f, 4f, 12f, true), 0.001);
+        assertEquals(13.0, CombatRules.aggroDistance(3f, 4f, 12f, false), 0.001);
+    }
+
+    // OpenMW aicombataction.cpp / aicombat.cpp @ f4bec41 parity ports.
+    // Expected values are hand-computed from the C++ in each comment.
+
+    @Test
+    void suggestCombatRangeMatchesOpenMw() {
+        // Touch: fCombatDistance. Other: 128 * max(2, fHandToHandReach=1) * 4 = 1024.
+        assertEquals(128.0, CombatRules.suggestCombatRange(true), 0.001);
+        assertEquals(1024.0, CombatRules.suggestCombatRange(false), 0.001);
+    }
+
+    @Test
+    void distanceMinusHalfExtentsMatchesOpenMw() {
+        // 500 - 30 - 40 = 430; minus Z first: (500 - 100) - 30 - 40 = 330.
+        assertEquals(430.0, CombatRules.distanceMinusHalfExtents(500f, 100f, 30f, 40f, false), 0.001);
+        assertEquals(330.0, CombatRules.distanceMinusHalfExtents(500f, 100f, 30f, 40f, true), 0.001);
+    }
+
+    @Test
+    void maxAttackDistanceMatchesOpenMw() {
+        // No weapon, no spell branch: dist=1, then 1 * 128.
+        assertEquals(128.0, CombatRules.maxAttackDistance(-1f, false, 1f, false, 0f, false, false), 0.001);
+        // Melee reach 1.5: 1.5 * 128.
+        assertEquals(192.0, CombatRules.maxAttackDistance(1.5f, false, 1f, false, 0f, false, false), 0.001);
+        // Melee reach 0.5 is not > 1: dist stays 1, then * 128.
+        assertEquals(128.0, CombatRules.maxAttackDistance(0.5f, false, 1f, false, 0f, false, false), 0.001);
+        // Ranged: fProjectileMaxSpeed 3000 * ammo speed 1.2 (already past combat distance).
+        assertEquals(3600.0, CombatRules.maxAttackDistance(1.0f, true, 1.2f, false, 0f, false, false), 0.001);
+        // Spell draw with a target effect at speed 555: 555 * max(1000, 1000).
+        assertEquals(555000.0, CombatRules.maxAttackDistance(-1f, false, 1f, true, 555f, false, false), 0.001);
+        // Spell draw without a target effect: dist stays 1, then * 1000.
+        assertEquals(1000.0, CombatRules.maxAttackDistance(-1f, false, 1f, true, 0f, false, false), 0.001);
+        // Werewolf: combat distance 128 * 1.3 = 166.4; melee 1.5 * 166.4.
+        assertEquals(249.6, CombatRules.maxAttackDistance(1.5f, false, 1f, false, 0f, false, true), 0.01);
+    }
+
+    @Test
+    void fleeRatingsMatchOpenMw() {
+        // Bias at distance 0 is iFightDistanceBase = 20.
+        // 20 - 0.002918186 * 4000 = 8.3273 (Morrowind.esm multiplier).
+        assertEquals(8.3273, CombatRules.fightDistanceBias(4000f), 0.001);
+        assertEquals(20.0, CombatRules.fightDistanceBias(0f), 0.001);
+        assertEquals(5.4091, CombatRules.fightDistanceBias(5000f), 0.001);
+        // flee >= 100 shortcut returns the flee value itself, no bias.
+        assertEquals(100.0, CombatRules.vanillaRateFlee(100, 0.5f, 5, true, true, false, 20f), 0.001);
+        // Full health, flee 30: (1-1)*7 + 30*0.3 = 9, plus bias 20 = 29.
+        assertEquals(29.0, CombatRules.vanillaRateFlee(30, 1.0f, 5, true, true, false, 20f), 0.001);
+        // Half health: 0.5*7 + 9 + 20 = 32.5.
+        assertEquals(32.5, CombatRules.vanillaRateFlee(30, 0.5f, 5, true, true, false, 20f), 0.001);
+        // Werewolf enemy below level 20: rating = iWereWolfFleeMod 100, plus bias = 120.
+        assertEquals(120.0, CombatRules.vanillaRateFlee(30, 1.0f, 10, true, true, true, 20f), 0.001);
+        // Same at level 20: normal formula.
+        assertEquals(29.0, CombatRules.vanillaRateFlee(30, 1.0f, 20, true, true, true, 20f), 0.001);
+        assertTrue(CombatRules.makeFleeDecision(120f, 50f, false));
+        assertFalse(CombatRules.makeFleeDecision(100f, 100f, false));
+        assertTrue(CombatRules.makeFleeDecision(0f, 0f, true));
+        assertFalse(CombatRules.makeFleeDecision(0f, 0f, false));
+    }
+
+    @Test
+    void chooseBestAttackMatchesOpenMw() {
+        // roll = closed01 * (slash+chop+thrust); slash, then thrust, then chop.
+        assertEquals(CombatRules.ATTACK_SLASH, CombatRules.chooseBestAttack(10, 0, 0, 0f));
+        // Quirk pinned literally: roll 0 picks slash even with zero slash damage.
+        assertEquals(CombatRules.ATTACK_SLASH, CombatRules.chooseBestAttack(0, 10, 0, 0f));
+        // slash 5, chop 5, thrust 10 (sum 20): 0.25*20=5 <= 5 slash; 0.5*20=10 <= 15 thrust; 0.9*20=18 chop.
+        assertEquals(CombatRules.ATTACK_SLASH, CombatRules.chooseBestAttack(5, 5, 10, 0.25f));
+        assertEquals(CombatRules.ATTACK_THRUST, CombatRules.chooseBestAttack(5, 5, 10, 0.5f));
+        assertEquals(CombatRules.ATTACK_CHOP, CombatRules.chooseBestAttack(5, 5, 10, 0.9f));
+        // Weapon overload: avgs (4+8)/2=6, (2+4)/2=3, 0. 0.5*9=4.5 <= 6 slash; 0.9*9=8.1 chop.
+        EsmObject weapon = new EsmObject();
+        weapon.slashMin = 4;
+        weapon.slashMax = 8;
+        weapon.chopMin = 2;
+        weapon.chopMax = 4;
+        assertEquals(CombatRules.ATTACK_SLASH, CombatRules.chooseBestAttack(weapon, 0.5f));
+        assertEquals(CombatRules.ATTACK_CHOP, CombatRules.chooseBestAttack(weapon, 0.9f));
+    }
+
+    @Test
+    void aimDirToMovingTargetMatchesOpenMw() {
+        float[] out = new float[3];
+        // Stationary target: aim is the plain direction.
+        CombatRules.aimDirToMovingTarget(0f, 0f, -100f, 0f, 0f, -100f, 0f, 0f, -100f, 0.25f, 3000f, out);
+        assertEquals(0.0, out[0], 0.001);
+        assertEquals(-100.0, out[2], 0.001);
+        // Perpendicular mover crossing at (10 units / 0.25s) = 40 u/s:
+        // velPerp 40, projDistDiff 100, t = 100 / sqrt(3000^2 - 40^2) = 0.033336,
+        // out.x = 40 * 0.033336 = 1.3334.
+        CombatRules.aimDirToMovingTarget(0f, 0f, -100f, -5f, 0f, -100f, 5f, 0f, -100f, 0.25f, 3000f, out);
+        assertEquals(1.3334, out[0], 0.01);
+        assertEquals(0.0, out[1], 0.001);
+        assertEquals(-100.0, out[2], 0.001);
+        // Projectile slower than the perpendicular speed: plain direction.
+        CombatRules.aimDirToMovingTarget(0f, 0f, -100f, -5f, 0f, -100f, 5f, 0f, -100f, 0.25f, 10f, out);
+        assertEquals(0.0, out[0], 0.001);
+        assertEquals(-100.0, out[2], 0.001);
     }
 
     @Test
@@ -784,7 +1027,8 @@ class CombatRulesTest {
         bare.hasShield = true;
         CombatRules.Strike crit = CombatRules.resolveRanged(10, att, bare, false, true, 49, false);
         assertTrue(crit.hit);
-        assertEquals(40.0, crit.damage, 1e-9);
+        // Knockout multiplier 1.5 (fCombatKODamageMult), not the old 4.0.
+        assertEquals(15.0, crit.damage, 1e-9);
         assertEquals(0.0, crit.blockFatigueCost, 1e-9);
     }
 

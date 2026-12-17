@@ -1092,6 +1092,16 @@ public final class CellSceneBuilder {
         return mannequin.meleeTarget(reach, eyeGl, fwdX, fwdY);
     }
 
+    /** Whether the actor behind this placed node is paralyzed (hand-to-hand health damage check). */
+    public boolean meleeTargetParalyzed(SceneNode target) {
+        return mannequin != null && mannequin.targetParalyzed(target);
+    }
+
+    /** Live fatigue term for the NPC behind this record id, for barter pricing; full when not found. */
+    public float npcFatigueTerm(String recordId) {
+        return mannequin == null ? (float) CombatRules.FATIGUE_BASE : mannequin.npcFatigueTerm(recordId);
+    }
+
     /** Resolve the player's swing on one actor. Null when the target is gone or dead. */
     public CombatRules.Strike playerStrike(SceneNode target, CombatRules.Fighter fighter,
                                            double raw, Random rng) {
@@ -1109,7 +1119,8 @@ public final class CellSceneBuilder {
                                    EsmObject weapon) {
         return projectiles.spawn(px, py, pz, vx, vy, vz, raw, attacker.skill, attacker.agility,
             attacker.luck, attacker.strength, (float) attacker.fatigueTerm,
-            (float) attacker.weaponWeight, (float) attacker.attackStrength, null, ammo, weapon);
+            (float) attacker.weaponWeight, (float) attacker.attackStrength,
+            (float) attacker.fortifyAttack, (float) attacker.blind, null, ammo, weapon);
     }
 
     /** Spawn the player's cast bolt in GL flight space. False when the pool is full. */
@@ -1129,6 +1140,11 @@ public final class CellSceneBuilder {
     /** Every actor nearest-first, for the F3 file dump. */
     public String allActorsSummary() {
         return mannequin == null ? "-" : mannequin.allActorsSummary();
+    }
+
+    /** TEMP wall hunt: nearest actors, for the F3 dump. */
+    public String nearActorsSummary() {
+        return mannequin == null ? "-" : mannequin.nearActorsSummary();
     }
 
     /** TEMP diagnostic: actor roots in the scene graph the mannequin does not know. */
@@ -1198,6 +1214,7 @@ public final class CellSceneBuilder {
                     mannequin.pendingShotAgility[i], mannequin.pendingShotLuck[i],
                     mannequin.pendingShotStrength[i], mannequin.pendingShotFatigueTerm[i],
                     mannequin.pendingShotWeaponWeight[i], mannequin.pendingShotDraw[i],
+                    mannequin.pendingShotFortifyAttack[i], mannequin.pendingShotBlind[i],
                     mannequin.pendingShotShooter[i], mannequin.pendingShotAmmo[i],
                     mannequin.pendingShotWeapon[i]);
             }
@@ -1325,10 +1342,16 @@ public final class CellSceneBuilder {
         mannequin.setPlayerWillpower(willpower);
     }
 
-    /** Tick the player's effect instances on the player's vitals. */
-    public void tickPlayerEffects(float dt, io.github.jvmmw.actor.ActorVitals vitals) {
+    /** Player vertical angle and swim or flight state for hit contact, handed in per frame. */
+    public void setPlayerContactState(float verticalAngle, boolean swimmingOrFlying) {
+        mannequin.setPlayerContactState(verticalAngle, swimmingOrFlying);
+    }
+
+    /** Tick the player's effect instances on the player's vitals and stat pools. */
+    public void tickPlayerEffects(float dt, io.github.jvmmw.actor.ActorVitals vitals,
+                                  io.github.jvmmw.actor.ActorStats stats) {
         if (mannequin != null) {
-            mannequin.tickPlayerEffects(dt, vitals);
+            mannequin.tickPlayerEffects(dt, vitals, stats);
         }
     }
 
@@ -1391,9 +1414,19 @@ public final class CellSceneBuilder {
         return mannequin.drainPlayerDamage();
     }
 
+    /** Player magicka restored by spell absorption since the last drain. Clears on read. */
+    public float drainPlayerMagicka() {
+        return mannequin.drainPlayerMagicka();
+    }
+
     /** Player block fatigue from actor strikes since the last drain. Clears on read. */
     public float drainBlockFatigue() {
         return mannequin.drainBlockFatigue();
+    }
+
+    /** Player blocks since the last drain. Clears on read. */
+    public int drainBlockHits() {
+        return mannequin.drainBlockHits();
     }
 
     /** Every actor goes passive and cooldowns clear (player death respawn). */
@@ -1853,7 +1886,7 @@ public final class CellSceneBuilder {
         return 0.5f * (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    private static void absorbLocalBox(SceneNode node, float[] box, float ox, float oy, float oz) {
+    static void absorbLocalBox(SceneNode node, float[] box, float ox, float oy, float oz) {
         for (int i = 0; i < node.meshes.size(); i++) {
             MeshGpu mesh = node.meshes.get(i).mesh;
             if (mesh.localMin[0] > mesh.localMax[0]) {

@@ -28,6 +28,15 @@ in [big-topics.md](big-topics.md). Depends on
   player, and only the player can target actors.
 - Actors still walk through walls and each other (leftover physics
   work), and use Detour paths for wander destinations.
+- Parity pass (OpenMW `f4bec41`): the pure rating and aim math from
+  aicombataction.cpp and aicombat.cpp now lives in `CombatRules`
+  (`suggestCombatRange`, `maxAttackDistance`, `vanillaRateFlee`,
+  `makeFleeDecision`, `fightDistanceBias`, weighted
+  `chooseBestAttack`, and aim lead in `fireRanged`/`fireCast`), with
+  `engine combat.ai` dumping the values. The fight step itself still
+  differs: no action ratings, potions, fleeing, or combat movement.
+  Ledgers: [aicombat](parity/apps_openmw_mwmechanics_aicombat.cpp.md),
+  [aicombataction](parity/apps_openmw_mwmechanics_aicombataction.cpp.md).
 
 ## Design
 

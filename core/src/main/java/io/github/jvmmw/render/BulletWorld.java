@@ -609,6 +609,128 @@ public final class BulletWorld {
         return physics.blocked(x0, y0, z0, x1, y1, z1, ACTOR, PLAYER_MASK);
     }
 
+    private static final Vector3 aabbMin = new Vector3();
+    private static final Vector3 aabbMax = new Vector3();
+    private static final Matrix4 aabbMat = new Matrix4();
+
+    /**
+     * TEMP wall hunt for the F3 dump: the node bodies whose AABB comes
+     * closest to the standing capsule axis, nearest first. Clearance is
+     * AABB distance minus the capsule radius; an exclamation mark means
+     * the capsule contact test says that body is actually touching.
+     * The offset is the AABB centre relative to the player, in GL units.
+     */
+    public static String nearBodiesSummary(float glX, float glZ, float feetY, float eyeY) {
+        if (world == null || byNode.isEmpty()) {
+            return "-";
+        }
+        float top = feetY + HEIGHT;
+        float[] clear = new float[6];
+        SceneNode[] nodes = new SceneNode[6];
+        float[] cenX = new float[6];
+        float[] cenZ = new float[6];
+        int n = 0;
+        for (Map.Entry<SceneNode, Live> e : byNode.entrySet()) {
+            Live live = e.getValue();
+            live.obj.getWorldTransform(aabbMat);
+            live.shape.getAabb(aabbMat, aabbMin, aabbMax);
+            float dx = glX < aabbMin.x ? aabbMin.x - glX : glX > aabbMax.x ? glX - aabbMax.x : 0f;
+            float dz = glZ < aabbMin.z ? aabbMin.z - glZ : glZ > aabbMax.z ? glZ - aabbMax.z : 0f;
+            float dy = top < aabbMin.y ? aabbMin.y - top : feetY > aabbMax.y ? feetY - aabbMax.y : 0f;
+            float c = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) - RADIUS;
+            int at;
+            if (n < 6) {
+                at = n;
+            } else {
+                at = 0;
+                for (int i = 1; i < 6; i++) {
+                    if (clear[i] > clear[at]) {
+                        at = i;
+                    }
+                }
+                if (c >= clear[at]) {
+                    continue;
+                }
+            }
+            clear[at] = c;
+            nodes[at] = e.getKey();
+            cenX[at] = (aabbMin.x + aabbMax.x) * 0.5f - glX;
+            cenZ[at] = (aabbMin.z + aabbMax.z) * 0.5f - glZ;
+            n++;
+        }
+        int kept = Math.min(n, 6);
+        for (int i = 0; i < kept; i++) {
+            for (int j = i + 1; j < kept; j++) {
+                if (clear[j] < clear[i]) {
+                    float fc = clear[i];
+                    clear[i] = clear[j];
+                    clear[j] = fc;
+                    SceneNode sn = nodes[i];
+                    nodes[i] = nodes[j];
+                    nodes[j] = sn;
+                    float fx = cenX[i];
+                    cenX[i] = cenX[j];
+                    cenX[j] = fx;
+                    float fz = cenZ[i];
+                    cenZ[i] = cenZ[j];
+                    cenZ[j] = fz;
+                }
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < kept; i++) {
+            if (out.length() > 0) {
+                out.append(' ');
+            }
+            SceneNode node = nodes[i];
+            out.append(node != null && node.name != null && !node.name.isEmpty() ? node.name : "?")
+                .append(" c").append((int) clear[i])
+                .append(" r(").append((int) cenX[i]).append(',').append((int) cenZ[i]).append(')');
+            if (node != null && clear[i] < 80f && hitsPlayer(node, glX, eyeY, glZ)) {
+                out.append('!');
+            }
+        }
+        return out.length() == 0 ? "-" : out.toString();
+    }
+
+    private static final String[] DIR_NAMES = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    /** GL (x, z) per name. North is -z, matching the walk probe's compass. */
+    private static final float[][] DIR_GL = {
+        {0f, -1f}, {0.7071f, -0.7071f}, {1f, 0f}, {0.7071f, 0.7071f},
+        {0f, 1f}, {-0.7071f, 0.7071f}, {-1f, 0f}, {-0.7071f, -0.7071f}
+    };
+    private static final float[] DIR_LENS = {46f, 110f, 240f};
+
+    /**
+     * TEMP wall hunt for the F3 dump: segment casts from the capsule axis
+     * at height y in eight directions. The number is the shortest cast
+     * that hit something (46 is just past the capsule surface); a dash
+     * means clear to 240.
+     */
+    public static String dirBlockSummary(float glX, float glZ, float y) {
+        if (physics == null) {
+            return "-";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int d = 0; d < 8; d++) {
+            if (d > 0) {
+                out.append(' ');
+            }
+            out.append(DIR_NAMES[d]);
+            String mark = "-";
+            for (float len : DIR_LENS) {
+                float ex = glX + DIR_GL[d][0] * len;
+                float ez = glZ + DIR_GL[d][1] * len;
+                if (blockedSegment(glX, y, glZ, ex, y, ez)) {
+                    mark = Integer.toString((int) len);
+                    break;
+                }
+            }
+            out.append(mark);
+        }
+        return out.toString();
+    }
+
     /**
      * Closest fraction where a small sphere swept from one point to another
      * meets world geometry, or -1 when the path is clear. One shared shape

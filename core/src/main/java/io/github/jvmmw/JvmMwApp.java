@@ -82,6 +82,10 @@ import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmReader;
 import io.github.jvmmw.esm.EsmSpell;
 import io.github.jvmmw.esm.MagicRules;
+import io.github.jvmmw.esm.MovementRules;
+import io.github.jvmmw.esm.SkillRules;
+import io.github.jvmmw.esm.EsmEnchantment;
+import io.github.jvmmw.esm.EsmSkill;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.LevelledCreatures;
 import io.github.jvmmw.nif.NifFile;
@@ -262,6 +266,14 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float yaw = START_YAW;
     private float pitch = START_PITCH;
     private float moveScale = 180f;
+    /** Remaining jump takeoff velocity in units per second; 0 when grounded. */
+    private float jumpVertical;
+    private boolean jumpKeyWasDown;
+    /** Weapon skill of the last player shot, waiting for its result. */
+    private int pendingRangedSkill = -1;
+    /** Whole-second athletics accumulators. */
+    private float secondsOfRunning;
+    private float secondsOfSwimming;
     /** Last WASD input mask intent and step for the F3 dump: fwd=1 back=2 left=4 right=8. */
     private static final String[] MOVE_LABELS = {
         "-", "fwd", "back", "fwd+back", "left", "fwd+left", "back+left", "fwd+back+left",
@@ -270,6 +282,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String lastMoveLabel = "-";
     private float lastMoveDx;
     private float lastMoveDz;
+    /** Last computed carry ratio, for the HUD encumbrance icon. */
+    private float playerEncumbrance;
     private final Vector3 eye = new Vector3();
     private final Vector3 lookDir = new Vector3();
     private final Vector2 tmpScreen = new Vector2();
@@ -1742,15 +1756,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         int attackType = combatRng.nextInt(3);
         cellBuilder.playerSwingAnim(weapon, attackType);
-        double raw = hasWeapon
-            ? CombatRules.weaponDamage(weapon, attackType, 1.0, fighter.strength)
-            : CombatRules.handToHandDamage(fighter.skill, 1.0);
         double reach = hasWeapon
-            ? CombatRules.meleeReach(true, weapon.weaponReach > 0f ? weapon.weaponReach : 1.0)
-            : CombatRules.meleeReach(false, 0.0);
+            ? CombatRules.meleeReach(true, weapon.weaponReach > 0f ? weapon.weaponReach : 1.0, true)
+            : CombatRules.meleeReach(false, 0.0, true);
         float fwdX = lookDir.x;
         float fwdY = -lookDir.z;
         SceneNode target = cellBuilder.meleeTarget((float) reach, eye, fwdX, fwdY);
+        // OpenMW combat.cpp:482 @ f4bec41: bare-hand hits on a paralyzed victim deal health damage.
+        boolean healthdmg = target != null && cellBuilder.meleeTargetParalyzed(target);
+        double raw = hasWeapon
+            ? CombatRules.weaponDamage(weapon, attackType, 1.0, fighter.strength)
+            : CombatRules.handToHandDamage(fighter.skill, fighter.strength, 1.0, healthdmg);
         CombatRules.Strike strike = null;
         if (target != null) {
             strike = cellBuilder.playerStrike(target, fighter, raw, combatRng);
@@ -1760,8 +1776,20 @@ public final class JvmMwApp extends ApplicationAdapter {
                 CombatRules.attackFatigueCost(fighter), 0.0);
         }
         playerVitals.fatigue = Math.max(0f, playerVitals.fatigue - (float) strike.fatigueCost);
+        if (strike.hit && target != null) {
+            // OpenMW npc.cpp:668-673 @ f4bec41: a passed hit roll trains the weapon skill.
+            playerSkillUsed(skillIdx, SkillRules.USE_WEAPON_SUCCESSFUL_HIT, 1f);
+        }
         if (strike.hit && target != null && weapon != null) {
             cellBuilder.applyWeaponEnchantByPlayer(target, weapon);
+            // OpenMW spellcasting.cpp:350-351 @ f4bec41: a striking enchantment trains Enchant.
+            if (weapon.enchantId != null && !weapon.enchantId.isEmpty()
+                && loadedCell != null) {
+                EsmEnchantment ench = loadedCell.enchants.get(weapon.enchantId.toLowerCase(Locale.ROOT));
+                if (ench != null && ench.type == EsmEnchantment.WHEN_STRIKES) {
+                    playerSkillUsed(PlayerStats.SKILL_ENCHANT, SkillRules.USE_ENCHANT_CAST_ON_STRIKE, 1f);
+                }
+            }
         }
         String who = target != null && target.name != null ? target.name : "?";
         if (!strike.hit) {
@@ -1824,6 +1852,67 @@ public final class JvmMwApp extends ApplicationAdapter {
         return mgef == null ? "" : mgef.icon;
     }
 
+    /** Carried weight over Strength capacity (OpenMW class.cpp:479-496 @ f4bec41). */
+    private float playerNormalizedEncumbrance() {
+        if (loadedCell == null) {
+            return 0f;
+        }
+        float weight = 0f;
+        for (String item : playerLoot) {
+            EsmObject obj = loadedCell.objects.get(item.toLowerCase(java.util.Locale.ROOT));
+            if (obj != null) {
+                weight += obj.weight;
+            }
+        }
+        return MovementRules.normalizedEncumbrance(weight,
+            MovementRules.capacity(playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH)));
+    }
+
+    /** Player paralysis from live effects (OpenMW getMaxSpeed and getJump gates). */
+    private boolean paralyzedPlayer() {
+        return cellBuilder != null
+            && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_PARALYZE) > 0;
+    }
+
+    /**
+     * Player top speed in units per second (OpenMW npc.cpp:919-960
+     * @ f4bec41, getMaxSpeed). Travel mode keeps the old debug scale.
+     * Sneaking is always false (no player sneak stance in Java).
+     */
+    private float playerMoveSpeed(boolean running) {
+        float enc = playerNormalizedEncumbrance();
+        playerEncumbrance = enc;
+        if (DebugVars.travelMode) {
+            return Math.max(60f, moveScale) * 0.4f * (running ? 30f : 9f);
+        }
+        float levitate = cellBuilder == null ? 0
+            : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_LEVITATE);
+        float swift = cellBuilder == null ? 0
+            : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SWIFT_SWIM);
+        // Deviation from OpenMW (npc.cpp getMaxSpeed returns 0 over capacity):
+        // the player still walks at the full-load pace, so test hauls stay
+        // mobile. NPCs keep the hard stop in MovementRules.
+        if (enc > 1f) {
+            enc = 1f;
+        }
+        return MovementRules.npcMaxSpeed(playerStats.attribute(CombatRules.ATTRIBUTE_SPEED),
+            playerStats.skill(PlayerStats.SKILL_ATHLETICS), enc,
+            false, running, WaterMesh.eyeBelow(eye.y), levitate, swift,
+            paralyzedPlayer(), false, playerVitals.dead());
+    }
+
+    /** Player as a spell caster for potion and ingredient delivery (no spell record, so the uncapped chance reads 0). */
+    private MagicRules.Caster playerCaster() {
+        double fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
+        double sound = cellBuilder == null ? 0 : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SOUND);
+        double silence = cellBuilder == null ? 0 : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SILENCE);
+        double uncapped = MagicRules.uncappedCastChance(null,
+            loadedCell == null ? null : loadedCell.magicEffectsByIndex,
+            MagicRules.schoolSkills(playerStats.modifiedSkills()), playerStats.attribute(2), playerStats.luck(),
+            fatigueTerm, sound, silence, playerVitals.magicka, false, true);
+        return new MagicRules.Caster(playerStats.attribute(2), playerStats.luck(), fatigueTerm, uncapped);
+    }
+
     /**
      * One cast attempt at the selected spell. Payment lands at cast
      * start before the chance roll, so a failed cast still costs;
@@ -1859,7 +1948,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             Gdx.app.log("JVM-MW", "fizzle: not enough magicka spell=" + spellId);
             return;
         }
-        int[] schools = MagicRules.schoolSkills(playerStats.skills);
+        int[] schools = MagicRules.schoolSkills(playerStats.modifiedSkills());
         double willpower = playerStats.attribute(2);
         double luck = playerStats.luck();
         double fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
@@ -1868,8 +1957,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         double chance = MagicRules.castChance(spell, mgefs, schools, willpower, luck, fatigueTerm,
             sound, silence, preMagicka);
         double uncapped = MagicRules.uncappedCastChance(spell, mgefs, schools, willpower, luck,
-            fatigueTerm, sound, silence, preMagicka);
+            fatigueTerm, sound, silence, preMagicka, false, true);
         playerVitals.magicka -= cost;
+        // OpenMW worldimp.cpp:2854-2863 @ f4bec41: casting also drains
+        // fatigue by cost x (base + encumbrance x mult). Both GMSTs are
+        // 0 in vanilla data, so the loss is 0 today either way.
+        float castFatigueLoss = cost * (MagicRules.FATIGUE_SPELL_BASE
+            + playerNormalizedEncumbrance() * MagicRules.FATIGUE_SPELL_MULT);
+        playerVitals.fatigue = Math.max(0f, playerVitals.fatigue - castFatigueLoss);
         lastCastInfo = "cast-ok";
         String typeName = "target";
         if (!spell.effects.isEmpty()) {
@@ -1886,12 +1981,19 @@ public final class JvmMwApp extends ApplicationAdapter {
             Gdx.app.log("JVM-MW", "spell failed spell=" + spellId);
             return;
         }
+        // OpenMW spellcasting.cpp:429-430 @ f4bec41: a successful cast trains the school.
+        if (MagicRules.spellIncreasesSkill(spell)) {
+            int school = MagicRules.effectiveSchoolIndex(spell, mgefs, schools);
+            if (school >= 0 && school < MagicRules.SCHOOL_SKILL.length) {
+                playerSkillUsed(MagicRules.SCHOOL_SKILL[school], SkillRules.USE_SPELLCAST_SUCCESS, 1f);
+            }
+        }
         cellBuilder.spawnFlash(eye.x + lookDir.x * 64f, eye.y + lookDir.y * 64f,
             eye.z + lookDir.z * 64f, io.github.jvmmw.render.ProjectilePool.spellElement(spell));
         MagicRules.Caster caster = new MagicRules.Caster(willpower, luck, fatigueTerm, uncapped);
         if (spellHasRange(spell, 0)) {
             cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, true);
-            cellBuilder.tickPlayerEffects(0f, playerVitals);
+            cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
         }
         if (spellHasRange(spell, 1)) {
             float reach = (float) CombatRules.meleeReach(false, 0.0);
@@ -1959,6 +2061,42 @@ public final class JvmMwApp extends ApplicationAdapter {
      * minimum-draw shot. Fatigue, cooldown, and one ammo unit are spent
      * here; the hit roll happens when the arrow arrives.
      */
+    /**
+     * One successful player skill use. OpenMW skillhandlers.lua @ f4bec41:
+     * the gain comes from the skill record use values. Class flags stay
+     * misc until character creation exists.
+     */
+    private void playerSkillUsed(int skillIdx, int useType, float scale) {
+        if (loadedCell == null || skillIdx < 0 || skillIdx >= loadedCell.skillsByIndex.length) {
+            return;
+        }
+        EsmSkill skill = loadedCell.skillsByIndex[skillIdx];
+        if (skill == null) {
+            return;
+        }
+        if (playerStats.skillUsed(skillIdx, skill, useType, scale, false, false, false)) {
+            Gdx.app.log("JVM-MW", "skill increased " + PlayerStats.SKILL_NAMES[skillIdx]
+                + " to " + playerStats.skill(skillIdx));
+            if (playerStats.levelProgress() >= SkillRules.LEVEL_UP_TOTAL) {
+                Gdx.app.log("JVM-MW", "level up ready");
+            }
+        }
+    }
+
+    /** Armor skill of a random worn armor piece, or Unarmored when none is worn. */
+    private int randomWornArmorSkill() {
+        java.util.List<EsmObject> worn = new java.util.ArrayList<>();
+        for (EsmObject obj : wornObjects().values()) {
+            if (obj != null && "ARMO".equals(obj.rec)) {
+                worn.add(obj);
+            }
+        }
+        if (worn.isEmpty()) {
+            return SkillRules.SKILL_UNARMORED;
+        }
+        return SkillRules.armorSkill(worn.get(combatRng.nextInt(worn.size())));
+    }
+
     private void releaseShot() {
         if (!drawingRanged) {
             return;
@@ -1994,6 +2132,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             Gdx.app.log("JVM-MW", "ranged pool full, shot refused");
             return;
         }
+        pendingRangedSkill = skillIdx >= 0 ? skillIdx : CombatRules.SKILL_MARKSMAN;
         consumeLootUnit(ammoId);
         pruneWorn();
         playerVitals.fatigue = Math.max(0f,
@@ -2059,8 +2198,28 @@ public final class JvmMwApp extends ApplicationAdapter {
         fighter.agility = playerStats.attribute(CombatRules.ATTRIBUTE_AGILITY);
         fighter.luck = playerStats.attribute(CombatRules.ATTRIBUTE_LUCK);
         fighter.blockSkill = playerStats.skill(CombatRules.SKILL_BLOCK);
+        fighter.willpower = playerStats.attribute(CombatRules.ATTRIBUTE_WILLPOWER);
+        fighter.destructionSkill = playerStats.skill(CombatRules.SKILL_DESTRUCTION);
         fighter.fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
+        fighter.fatigueCurrent = playerVitals.fatigue;
+        fighter.fatigueMax = playerVitals.baseFatigue;
         fighter.armorRating = CombatRules.armorRating(wornObjects());
+        // OpenMW combat.cpp:320-341 @ f4bec41: effect magnitudes into hit chance.
+        if (cellBuilder != null) {
+            fighter.fortifyAttack = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FORTIFY_ATTACK);
+            fighter.blind = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_BLIND);
+            fighter.chameleon = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_CHAMELEON);
+            fighter.invisibility = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_INVISIBILITY);
+            fighter.sanctuary = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SANCTUARY);
+            fighter.resistNormalWeapons = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_RESIST_NORMAL_WEAPONS);
+            fighter.weaknessToNormalWeapons = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_WEAKNESS_TO_NORMAL_WEAPONS);
+        }
+        EsmObject held = wornObject(EquipRules.SLOT_CARRIED_RIGHT);
+        if (held != null && "WEAP".equals(held.rec)) {
+            fighter.hasWeapon = true;
+            fighter.weaponFlags = held.weaponFlags;
+            fighter.weaponEnchanted = held.enchantId != null && !held.enchantId.isEmpty();
+        }
         EsmObject shield = wornObject(EquipRules.SLOT_CARRIED_LEFT);
         fighter.hasShield = shield != null && "ARMO".equals(shield.rec)
             && shield.armorType == EsmObject.ARMO_SHIELD;
@@ -2100,7 +2259,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             castKeyHeld = false;
         }
         if (cellBuilder != null) {
-            cellBuilder.tickPlayerEffects(dt, playerVitals);
+            cellBuilder.tickPlayerEffects(dt, playerVitals, playerStats.stats());
         }
         if (playerAttackCooldownLeft > 0f) {
             playerAttackCooldownLeft = Math.max(0f, playerAttackCooldownLeft - dt);
@@ -2133,9 +2292,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (blockFatigue > 0f) {
             playerVitals.fatigue = Math.max(0f, playerVitals.fatigue - blockFatigue);
         }
+        // OpenMW combat.cpp:172-173 @ f4bec41: each player block trains Block.
+        int blocks = cellBuilder.drainBlockHits();
+        for (int i = 0; i < blocks; i++) {
+            playerSkillUsed(CombatRules.SKILL_BLOCK, SkillRules.USE_BLOCK_SUCCESS, 1f);
+        }
         float damage = cellBuilder.drainPlayerDamage();
         if (damage > 0f) {
             playerVitals.damage(damage);
+            // OpenMW combat/local.lua:178-188 @ f4bec41: a random worn piece
+            // (or Unarmored) trains when health damage lands.
+            playerSkillUsed(randomWornArmorSkill(), SkillRules.USE_ARMOR_HIT_BY_OPPONENT, 1f);
+        }
+        float absorbed = cellBuilder.drainPlayerMagicka();
+        if (absorbed > 0f) {
+            playerVitals.magicka = Math.min(playerVitals.maxMagicka(), playerVitals.magicka + absorbed);
         }
         if (cellBuilder.drainShotResult()) {
             SceneNode target = cellBuilder.shotResultTarget();
@@ -2146,11 +2317,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                 Gdx.app.log("JVM-MW", "ranged miss target=" + who);
             } else {
                 Gdx.app.log("JVM-MW", "ranged hit target=" + who + " dmg=" + Math.round(shotDamage));
+                if (pendingRangedSkill >= 0) {
+                    // OpenMW combat.cpp:274-275 @ f4bec41: a passed shot roll trains the weapon skill.
+                    playerSkillUsed(pendingRangedSkill, SkillRules.USE_WEAPON_SUCCESSFUL_HIT, 1f);
+                }
                 if (target != null && shotDamage > 0f) {
                     enemyTarget = target;
                     enemyBarLeft = ENEMY_BAR_TIME;
                 }
             }
+            pendingRangedSkill = -1;
         }
         if (cellBuilder.drainSpellResult()) {
             SceneNode target = cellBuilder.spellResultTarget();
@@ -2211,20 +2387,43 @@ public final class JvmMwApp extends ApplicationAdapter {
         return obj == null ? 0 : obj.value;
     }
 
+    // OpenMW mechanicsmanagerimp.cpp:574-601 @ f4bec41 (getBarterOffer).
+    // Java barter only opens for NPC merchants, so the creature branch stays false.
     private int barterBuyPrice(String itemId) {
         return BarterRules.buyPrice(barterBaseValue(itemId), playerStats.mercantile(),
-            barterNpc != null && barterNpc.mercantile >= 0 ? barterNpc.mercantile : 25,
+            barterSellerMercantile(),
             dispositionBase(barterNpc), playerStats.luck(), playerStats.personality(),
-            barterNpc != null && barterNpc.luck >= 0 ? barterNpc.luck : 40,
-            barterNpc != null && barterNpc.personality >= 0 ? barterNpc.personality : 40);
+            barterSellerLuck(), barterSellerPersonality(),
+            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
     }
 
     private int barterSellPrice(String itemId) {
         return BarterRules.sellPrice(barterBaseValue(itemId), playerStats.mercantile(),
-            barterNpc != null && barterNpc.mercantile >= 0 ? barterNpc.mercantile : 25,
+            barterSellerMercantile(),
             dispositionBase(barterNpc), playerStats.luck(), playerStats.personality(),
-            barterNpc != null && barterNpc.luck >= 0 ? barterNpc.luck : 40,
-            barterNpc != null && barterNpc.personality >= 0 ? barterNpc.personality : 40);
+            barterSellerLuck(), barterSellerPersonality(),
+            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
+    }
+
+    private int barterSellerMercantile() {
+        return barterNpc != null && barterNpc.mercantile >= 0 ? barterNpc.mercantile : 25;
+    }
+
+    private int barterSellerLuck() {
+        return barterNpc != null && barterNpc.luck >= 0 ? barterNpc.luck : 40;
+    }
+
+    private int barterSellerPersonality() {
+        return barterNpc != null && barterNpc.personality >= 0 ? barterNpc.personality : 40;
+    }
+
+    private float barterPlayerFatigueTerm() {
+        return (float) CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
+    }
+
+    private float barterSellerFatigueTerm() {
+        return cellBuilder == null ? (float) CombatRules.FATIGUE_BASE
+            : cellBuilder.npcFatigueTerm(barterActorId);
     }
 
     /** Player carry counts by lowercase id, gold stack excluded. */
@@ -2384,6 +2583,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (barterStock == null || barterActorId == null) {
             return;
         }
+        // OpenMW tradewindow.cpp:400-407 @ f4bec41: nothing changes hands.
+        if (buyPile.isEmpty() && sellPile.isEmpty()) {
+            barterStatus = "You have nothing to trade.";
+            refreshBarter();
+            return;
+        }
         int buyTotal = 0;
         for (Map.Entry<String, Integer> e : buyPile.entrySet()) {
             buyTotal += barterBuyPrice(e.getKey()) * e.getValue();
@@ -2405,6 +2610,25 @@ public final class JvmMwApp extends ApplicationAdapter {
             refreshBarter();
             return;
         }
+        // OpenMW tradewindow.cpp:447-463 @ f4bec41: the haggle gate plus the
+        // disposition delta. The Java window offers no gold haggle input, so
+        // the player offer equals the merchant offer and the roll never engages.
+        int dispositionNow = dispositionBase(barterNpc);
+        boolean accepted = BarterRules.haggle(net, net, true, dispositionNow,
+            playerStats.mercantile(), playerStats.luck(), playerStats.personality(),
+            barterSellerMercantile(), barterSellerLuck(), barterSellerPersonality(),
+            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), combatRng.nextInt(100) + 1);
+        storeDisposition(dispositionNow + (accepted
+            ? BarterRules.BARTER_SUCCESS_DISPOSITION : BarterRules.BARTER_FAIL_DISPOSITION));
+        if (!accepted) {
+            barterStatus = "The merchant refuses your offer.";
+            refreshBarter();
+            return;
+        }
+        // OpenMW tradewindow.cpp:99-113 @ f4bec41: mercantile gain scales with
+        // the haggle saving; at list prices the scale is 0 and nothing trains.
+        playerSkillUsed(PlayerStats.SKILL_MERCANTILE, SkillRules.USE_MERCANTILE_SUCCESS,
+            BarterRules.mercantileSkillGain(net, net));
         Map<String, Integer> yours = playerCounts();
         for (Map.Entry<String, Integer> e : new ArrayList<>(buyPile.entrySet())) {
             for (int i = 0; i < e.getValue(); i++) {
@@ -2807,11 +3031,35 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         if (UseRules.isPotion(obj)) {
-            UseRules.applyPotion(obj.effects, playerVitals, playerStats);
+            // OpenMW spellcasting.cpp:385-390 @ f4bec41 (cast potion):
+            // every line lands on the drinker as a real effect.
+            if (cellBuilder != null && loadedCell != null) {
+                cellBuilder.applyPlayerSpell(obj.effects, -1, loadedCell.magicEffectsByIndex,
+                    obj.id, playerCaster(), true);
+                cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+            }
         } else if (UseRules.isIngredient(obj)) {
-            int roll = java.util.concurrent.ThreadLocalRandom.current().nextInt(100);
-            if (UseRules.ingredientRollSucceeds(playerStats, roll)) {
-                UseRules.applyIngredient(obj, playerVitals, playerStats);
+            // OpenMW spellcasting.cpp:445-465 @ f4bec41 (cast ingredient):
+            // slot 0 only, with the rolled duration and magnitude.
+            if (cellBuilder != null && loadedCell != null && obj.ingredientEffects[0] >= 0) {
+                EsmMagicEffect[] mgefs = loadedCell.magicEffectsByIndex;
+                int effectId = obj.ingredientEffects[0];
+                EsmMagicEffect mgef = effectId < mgefs.length ? mgefs[effectId] : null;
+                int roll = java.util.concurrent.ThreadLocalRandom.current().nextInt(100);
+                MagicRules.IngredientRoll landed = MagicRules.rollIngredientEffect(effectId,
+                    obj.ingredientSkills[0], obj.ingredientAttributes[0], mgef,
+                    playerStats.skill(PlayerStats.SKILL_ALCHEMY),
+                    playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE), playerStats.luck(),
+                    playerStats.attribute(PlayerStats.ATTRIBUTE_ENDURANCE),
+                    CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue), roll);
+                if (landed != null) {
+                    EsmEffect line = new EsmEffect(landed.effectId, landed.skill, landed.attribute,
+                        0, 0, landed.duration, landed.magnitude, landed.magnitude);
+                    cellBuilder.applyPlayerSpell(List.of(line), 0, mgefs, obj.id, playerCaster(), true);
+                    cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+                }
+                // OpenMW actioneat.cpp:14 @ f4bec41: eating the ingredient trains Alchemy.
+                playerSkillUsed(PlayerStats.SKILL_ALCHEMY, SkillRules.USE_ALCHEMY_USE_INGREDIENT, 1f);
             }
         } else {
             playerLoot.add(obj.id.isEmpty() ? itemId : obj.id);
@@ -3735,6 +3983,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setShotRng(combatRng);
             cellBuilder.setPlayerFighter(buildPlayerFighter(), lookDir.x, -lookDir.z);
             cellBuilder.setPlayerWillpower(playerStats.attribute(2));
+            cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
+                WaterMesh.eyeBelow(eye.y) || DebugVars.travelMode);
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
             float avatarYaw = (float) Math.atan2(lookDir.x, -lookDir.z);
             float avatarSpeed = (float) Math.hypot(BulletWorld.lastVx, BulletWorld.lastVz);
@@ -3769,6 +4019,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             hud.root().setVisible(DebugVars.hud);
             hud.applyValues(playerVitals);
             hud.setSelectedSpell(selectedSpellName(), selectedSpellIcon());
+            hud.setOverencumbered(playerEncumbrance > 1f);
         }
         if (root != null) {
             renderer.render(camera, root, mood);
@@ -3903,6 +4154,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(",").append((int) playerVitals.magicka).append("/").append((int) playerVitals.baseMagicka)
                 .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue);
             snapshotBuf.append(" spell=").append(knownSpells.get(selectedSpell));
+            snapshotBuf.append(" enc=").append(playerNormalizedEncumbrance())
+                .append(" spd=").append(playerMoveSpeed(false));
             snapshotBuf.append(" swing=").append(cellBuilder != null ? cellBuilder.lastSwing() : "-");
             int playerEffects = cellBuilder == null ? 0 : cellBuilder.playerEffectCount();
             if (playerEffects > 0) {
@@ -3943,6 +4196,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" src=").append(cellBuilder.navSource)
                 .append(" navPath=").append(cellBuilder.navPath)
                 .append(" patch=").append(cellBuilder.navPatch).append('\n');
+            snapshotBuf.append("nearBodies=")
+                .append(BulletWorld.nearBodiesSummary(eye.x, eye.z, tesZ, eye.y)).append('\n');
+            snapshotBuf.append("dirLow=").append(BulletWorld.dirBlockSummary(eye.x, eye.z, tesZ + 10f)).append('\n');
+            snapshotBuf.append("dirHigh=").append(BulletWorld.dirBlockSummary(eye.x, eye.z, tesZ + 64f)).append('\n');
+            snapshotBuf.append("nearActors=").append(cellBuilder.nearActorsSummary()).append('\n');
         } else {
             snapshotBuf.append("bullet=0\n");
         }
@@ -4126,12 +4384,15 @@ public final class JvmMwApp extends ApplicationAdapter {
         scrollAccum = 0f;
         boolean shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
             || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
-        float speed = Math.max(60f, moveScale) * 0.4f * dt;
-        if (DebugVars.travelMode) {
-            speed *= shift ? 30f : 9f;
-        } else {
-            speed *= shift ? 9f : 3f;
+        // Seed the starting outfit and debug weapons as soon as the avatar
+        // exists, so carry weight (and the HUD icon) is right from spawn
+        // instead of jumping on the first swing's pruneWorn.
+        if (!avatarSeeded) {
+            pruneWorn();
         }
+        // Top speed in units per second (OpenMW npc.cpp:919-960 @ f4bec41);
+        // travel mode keeps the old debug scale inside playerMoveSpeed.
+        float speed = playerMoveSpeed(shift) * dt;
         float radYaw = (float) Math.toRadians(yaw);
         float sin = (float) Math.sin(radYaw);
         float cos = (float) Math.cos(radYaw);
@@ -4158,12 +4419,62 @@ public final class JvmMwApp extends ApplicationAdapter {
             dx += cos * speed;
             dz -= sin * speed;
         }
-        if (!modal && Gdx.input.isKeyPressed(Input.Keys.SPACE)) {
+        boolean levitating = !DebugVars.travelMode && cellBuilder != null
+            && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_LEVITATE) > 0;
+        boolean swimmingNow = !DebugVars.travelMode && WaterMesh.eyeBelow(eye.y);
+        boolean spaceDown = !modal && Gdx.input.isKeyPressed(Input.Keys.SPACE);
+        boolean verticalFree = DebugVars.travelMode || levitating || swimmingNow;
+        if (spaceDown && verticalFree) {
             dy += speed;
+        } else if (spaceDown && !jumpKeyWasDown && BulletWorld.onGround) {
+            // OpenMW npc.cpp:962-998 @ f4bec41 (getJump) plus
+            // physicssystem.cpp:61-90 @ f4bec41 (handleJump fatigue).
+            float jumpMag = cellBuilder == null ? 0
+                : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_JUMP);
+            float enc = playerNormalizedEncumbrance();
+            jumpVertical = MovementRules.npcJump(
+                playerStats.skill(PlayerStats.SKILL_ACROBATICS), jumpMag, enc,
+                CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue),
+                shift, paralyzedPlayer(), false, playerVitals.dead());
+            if (jumpVertical > 0f) {
+                playerVitals.fatigue = Math.max(0f,
+                    playerVitals.fatigue - MovementRules.jumpFatigueLoss(enc));
+                // OpenMW physicssystem.cpp:71 @ f4bec41: jumping trains Acrobatics.
+                playerSkillUsed(PlayerStats.SKILL_ACROBATICS, SkillRules.USE_ACROBATICS_JUMP, 1f);
+            }
         }
-        if (!modal && (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
+        jumpKeyWasDown = spaceDown;
+        if (jumpVertical > 0f) {
+            dy += jumpVertical * dt;
+            jumpVertical -= MovementRules.GRAVITY * dt;
+            if (jumpVertical <= 0f) {
+                jumpVertical = 0f;
+            }
+        }
+        if (BulletWorld.onGround) {
+            jumpVertical = 0f;
+        }
+        if (!modal && verticalFree && (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
             || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT))) {
             dy -= speed;
+        }
+        // OpenMW character.cpp:2133-2153 @ f4bec41: whole seconds moving train
+        // Athletics (swimming, or running without sneaking). Java has no sneak
+        // stance, and debug travel mode never trains.
+        if (!modal && !DebugVars.travelMode && (forward || back || left || right)) {
+            if (swimmingNow) {
+                secondsOfSwimming += dt;
+                while (secondsOfSwimming > 1f) {
+                    playerSkillUsed(PlayerStats.SKILL_ATHLETICS, SkillRules.USE_ATHLETICS_SWIM_ONE_SECOND, 1f);
+                    secondsOfSwimming -= 1f;
+                }
+            } else if (shift) {
+                secondsOfRunning += dt;
+                while (secondsOfRunning > 1f) {
+                    playerSkillUsed(PlayerStats.SKILL_ATHLETICS, SkillRules.USE_ATHLETICS_RUN_ONE_SECOND, 1f);
+                    secondsOfRunning -= 1f;
+                }
+            }
         }
         int moveMask = (forward ? 1 : 0) | (back ? 2 : 0) | (left ? 4 : 0) | (right ? 8 : 0);
         lastMoveLabel = MOVE_LABELS[moveMask];

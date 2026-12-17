@@ -52,6 +52,7 @@ public final class EffectInstances {
                 ? 1f : line.duration;
             int magnitudeRoll = magnitudeRolls != null && i < magnitudeRolls.length ? magnitudeRolls[i] : 0;
             float rolled = MagicRules.magnitudeFor(line, mgef, magnitudeRoll);
+            float resistMultiplier = 1f;
             if (!targetIsCaster && MagicRules.hasResistEntry(line.effectId)) {
                 int resistRoll = resistRolls != null && i < resistRolls.length ? resistRolls[i] : 0;
                 boolean noMagnitude = (mgef.flags & MagicRules.FLAG_NO_MAGNITUDE) != 0;
@@ -62,22 +63,31 @@ public final class EffectInstances {
                 if (multiplier == 0.0) {
                     continue;
                 }
+                resistMultiplier = (float) multiplier;
                 rolled = (float) (rolled * multiplier);
             }
             EffectInstance existing = find(list, line.effectId, line.skill, line.attribute, source);
             EffectInstance instance = existing != null ? existing : new EffectInstance();
+            // OpenMW spelleffects.cpp:1251-1255 @ f4bec41: a landed applied-once effect
+            // ignores later applications, so a refresh keeps its roll and only
+            // restarts the clock. Re-rolling here would double-apply the pools.
+            boolean keepLanded = existing != null && existing.appliedOnceDone
+                && (mgef.flags & MagicRules.FLAG_APPLIED_ONCE) != 0;
             instance.effectId = line.effectId;
             instance.skill = line.skill;
             instance.attribute = line.attribute;
             instance.magnMin = line.magnMin;
             instance.magnMax = line.magnMax;
-            instance.lastRolled = rolled;
+            if (!keepLanded) {
+                instance.lastRolled = rolled;
+                instance.resistMultiplier = resistMultiplier;
+                instance.appliedOnceDone = false;
+            }
             instance.flags = mgef.flags;
             instance.harmful = (mgef.flags & MagicRules.FLAG_HARMFUL) != 0;
             instance.sourceId = source;
             instance.durationTotal = durationTotal;
             instance.timeLeft = durationTotal;
-            instance.appliedOnceDone = false;
             if (existing == null) {
                 list.add(instance);
             }
@@ -107,6 +117,30 @@ public final class EffectInstances {
      * full and continuous kinds not at all.
      */
     public static void tick(List<EffectInstance> list, ActorVitals vitals, float dt, boolean harmfulOn) {
+        tick(list, vitals, dt, harmfulOn, null);
+    }
+
+    /**
+     * Tick with per-tick re-rolls for continuous kinds.
+     * OpenMW spelleffects.cpp:1354 @ f4bec41 re-rolls the magnitude on
+     * every application frame; continuous kinds here re-roll each
+     * tick against the resistance multiplier fixed at application,
+     * and passive aggregates read the fresh roll. A null rng keeps
+     * the rolled-once behavior. Applied-once kinds never re-roll.
+     */
+    public static void tick(List<EffectInstance> list, ActorVitals vitals, float dt, boolean harmfulOn,
+                            java.util.Random rng) {
+        tick(list, vitals, null, dt, harmfulOn, rng);
+    }
+
+    /**
+     * Tick with attribute and skill pools. A null {@code stats} skips
+     * the attribute and skill kinds (the vitals-only behavior). Landed
+     * drain, fortify, and absorb instances reverse their pool writes
+     * once when they expire, per removeMagicEffect.
+     */
+    public static void tick(List<EffectInstance> list, ActorVitals vitals, ActorStats stats, float dt,
+                            boolean harmfulOn, java.util.Random rng) {
         if (list == null) {
             return;
         }
@@ -117,10 +151,23 @@ public final class EffectInstances {
                 continue;
             }
             boolean appliedOnce = (instance.flags & MagicRules.FLAG_APPLIED_ONCE) != 0;
-            boolean pending = appliedOnce && !instance.appliedOnceDone;
-            float amount = MagicRules.tickAmount(instance.lastRolled, dt, instance.timeLeft, pending);
-            if (vitals != null) {
-                applyKind(instance, vitals, amount, harmfulOn);
+            // Zero-duration kinds land in full once, like the wrapper's
+            // duration==0 path (spelleffects.cpp:1360 @ f4bec41).
+            boolean onceKind = appliedOnce || instance.durationTotal <= 0f;
+            boolean pending = onceKind && !instance.appliedOnceDone;
+            float rolled = instance.lastRolled;
+            if (rng != null && !appliedOnce) {
+                int span = Math.max(0, instance.magnMax - instance.magnMin);
+                float fresh = instance.magnMin + (span == 0 ? 0 : rng.nextInt(span + 1));
+                rolled = fresh * instance.resistMultiplier;
+                instance.lastRolled = rolled;
+            }
+            // OpenMW spelleffects.cpp:1251-1255 @ f4bec41: a landed applied-once
+            // effect is not applied again while it stays active.
+            float amount = onceKind && !pending ? 0f
+                : MagicRules.tickAmount(rolled, dt, instance.timeLeft, pending);
+            if (vitals != null && amount != 0f) {
+                applyKind(instance, vitals, stats, amount, harmfulOn);
             }
             if (pending) {
                 instance.appliedOnceDone = true;
@@ -134,13 +181,17 @@ public final class EffectInstances {
             }
             instance.timeLeft = Math.max(0f, instance.timeLeft - dt);
             if (instance.timeLeft <= 0f) {
+                if (vitals != null && stats != null && instance.appliedOnceDone) {
+                    reverseKind(instance, stats);
+                }
                 list.remove(i);
             }
         }
         recomputeBonuses(list, vitals);
     }
 
-    private static void applyKind(EffectInstance instance, ActorVitals vitals, float amount, boolean harmfulOn) {
+    private static void applyKind(EffectInstance instance, ActorVitals vitals, ActorStats stats, float amount,
+                                  boolean harmfulOn) {
         switch (instance.effectId) {
             case MagicRules.EFFECT_FIRE_DAMAGE, MagicRules.EFFECT_SHOCK_DAMAGE,
                  MagicRules.EFFECT_FROST_DAMAGE, MagicRules.EFFECT_DAMAGE_HEALTH,
@@ -174,11 +225,182 @@ public final class EffectInstances {
                     vitals.fatigue = Math.min(vitals.maxFatigue(), vitals.fatigue + amount);
                 }
             }
+            case MagicRules.EFFECT_DAMAGE_ATTRIBUTE -> {
+                if (harmfulOn && stats != null) {
+                    damageAttribute(instance, stats, amount);
+                }
+            }
+            case MagicRules.EFFECT_DRAIN_ATTRIBUTE -> {
+                if (harmfulOn && stats != null) {
+                    AttributeValue pool = attributePool(stats, instance.attribute);
+                    if (pool != null) {
+                        pool.damage(amount);
+                    }
+                }
+            }
+            case MagicRules.EFFECT_FORTIFY_ATTRIBUTE -> {
+                if (stats != null) {
+                    fortifyAttribute(instance, stats, amount);
+                }
+            }
+            case MagicRules.EFFECT_RESTORE_ATTRIBUTE -> {
+                if (stats != null) {
+                    restoreAttribute(instance, stats, amount);
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_ATTRIBUTE -> {
+                // Target side only; the caster gain needs a caster stats
+                // reference no live instance carries (ledger DIFFERS).
+                if (harmfulOn && stats != null) {
+                    AttributeValue pool = attributePool(stats, instance.attribute);
+                    if (pool != null) {
+                        pool.damage(amount);
+                    }
+                }
+            }
+            case MagicRules.EFFECT_DAMAGE_SKILL -> {
+                if (harmfulOn && stats != null && stats.npcKind) {
+                    damageSkill(instance, stats, amount);
+                }
+            }
+            case MagicRules.EFFECT_DRAIN_SKILL -> {
+                if (harmfulOn && stats != null && stats.npcKind) {
+                    SkillValue pool = skillPool(stats, instance.skill);
+                    if (pool != null) {
+                        pool.damage(amount);
+                    }
+                }
+            }
+            case MagicRules.EFFECT_FORTIFY_SKILL -> {
+                if (stats != null && stats.npcKind) {
+                    fortifySkill(instance, stats, amount);
+                }
+            }
+            case MagicRules.EFFECT_RESTORE_SKILL -> {
+                if (stats != null && stats.npcKind) {
+                    restoreSkill(instance, stats, amount);
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_SKILL -> {
+                if (harmfulOn && stats != null && stats.npcKind) {
+                    SkillValue pool = skillPool(stats, instance.skill);
+                    if (pool != null) {
+                        pool.damage(amount);
+                    }
+                }
+            }
             default -> {
-                // Fortify kinds feed the bonus recompute; resist, weakness,
+                // Fortify pool kinds feed the bonus recompute; resist, weakness,
                 // shield, silence, and sound are passive aggregates.
             }
         }
+    }
+
+    /**
+     * Drops every instance, reversing landed pool writes first. Used when
+     * a whole list goes away at once (respawn, cell change) instead of
+     * expiring one by one.
+     */
+    public static void clear(List<EffectInstance> list, ActorStats stats) {
+        if (list == null) {
+            return;
+        }
+        if (stats != null) {
+            for (EffectInstance instance : list) {
+                if (instance != null && instance.appliedOnceDone) {
+                    reverseKind(instance, stats);
+                }
+            }
+        }
+        list.clear();
+    }
+
+    /**
+     * Undoes a landed instance's pool writes once at expiry, per
+     * removeMagicEffect (spelleffects.cpp:1145-1197 @ f4bec41). Damage
+     * and restore kinds are permanent or instant and never reverse.
+     * Absorb reverses the target side only.
+     */
+    private static void reverseKind(EffectInstance instance, ActorStats stats) {
+        float roll = instance.lastRolled;
+        switch (instance.effectId) {
+            case MagicRules.EFFECT_DRAIN_ATTRIBUTE, MagicRules.EFFECT_ABSORB_ATTRIBUTE ->
+                restoreAttribute(instance, stats, roll);
+            case MagicRules.EFFECT_FORTIFY_ATTRIBUTE -> fortifyAttribute(instance, stats, -roll);
+            case MagicRules.EFFECT_DRAIN_SKILL -> {
+                if (stats.npcKind) {
+                    restoreSkill(instance, stats, roll);
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_SKILL -> {
+                if (stats.npcKind) {
+                    restoreSkill(instance, stats, roll);
+                }
+            }
+            case MagicRules.EFFECT_FORTIFY_SKILL -> {
+                if (stats.npcKind) {
+                    fortifySkill(instance, stats, -roll);
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    // OpenMW spelleffects.cpp:87-96 @ f4bec41: Damage Attribute caps at the modified value.
+    private static void damageAttribute(EffectInstance instance, ActorStats stats, float amount) {
+        AttributeValue pool = attributePool(stats, instance.attribute);
+        if (pool != null) {
+            pool.damage(Math.min(pool.getModified(), amount));
+        }
+    }
+
+    // OpenMW spelleffects.cpp:98-105 @ f4bec41
+    private static void restoreAttribute(EffectInstance instance, ActorStats stats, float amount) {
+        AttributeValue pool = attributePool(stats, instance.attribute);
+        if (pool != null) {
+            pool.restore(amount);
+        }
+    }
+
+    // OpenMW spelleffects.cpp:107-114 @ f4bec41
+    private static void fortifyAttribute(EffectInstance instance, ActorStats stats, float amount) {
+        AttributeValue pool = attributePool(stats, instance.attribute);
+        if (pool != null) {
+            pool.setModifier(pool.getModifier() + amount);
+        }
+    }
+
+    // OpenMW spelleffects.cpp:116-123 @ f4bec41: Damage Skill caps at the modified value.
+    private static void damageSkill(EffectInstance instance, ActorStats stats, float amount) {
+        SkillValue pool = skillPool(stats, instance.skill);
+        if (pool != null) {
+            pool.damage(Math.min(pool.getModified(), amount));
+        }
+    }
+
+    // OpenMW spelleffects.cpp:125-130 @ f4bec41
+    private static void restoreSkill(EffectInstance instance, ActorStats stats, float amount) {
+        SkillValue pool = skillPool(stats, instance.skill);
+        if (pool != null) {
+            pool.restore(amount);
+        }
+    }
+
+    // OpenMW spelleffects.cpp:132-137 @ f4bec41
+    private static void fortifySkill(EffectInstance instance, ActorStats stats, float amount) {
+        SkillValue pool = skillPool(stats, instance.skill);
+        if (pool != null) {
+            pool.setModifier(pool.getModifier() + amount);
+        }
+    }
+
+    private static AttributeValue attributePool(ActorStats stats, int index) {
+        return index >= 0 && index < stats.attributes.length ? stats.attributes[index] : null;
+    }
+
+    private static SkillValue skillPool(ActorStats stats, int index) {
+        return index >= 0 && index < stats.skills.length ? stats.skills[index] : null;
     }
 
     /** Fortify pool bonuses are the live kind sums, never a stored delta. */

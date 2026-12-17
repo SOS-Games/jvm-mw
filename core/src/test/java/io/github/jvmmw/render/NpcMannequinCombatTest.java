@@ -89,17 +89,21 @@ class NpcMannequinCombatTest {
 
     /** Enemy reach is the weapon stat times fCombatDistance, nothing added:
      *  the old code also added the 256-unit culling bound, so swings
-     *  landed from several body lengths away. */
+     *  landed from several body lengths away. Bare hands use the NPC
+     *  hand-to-hand factor (128 * 0.7460938 = 95.5, combat.cpp:597-599). */
     @Test
     void actorReachIsWeaponStatTimesCombatDistance() {
         NpcMannequin.NpcActor actor = new NpcMannequin.NpcActor(
             new SceneNode(), new SceneNode(), Map.of());
-        assertEquals(100.0, NpcMannequin.actorReach(actor), 0.001);
+        assertEquals(95.5, NpcMannequin.actorReach(actor), 0.001);
         actor.weaponObj = new EsmObject();
         actor.weaponObj.weaponReach = 1.5f;
-        assertEquals(150.0, NpcMannequin.actorReach(actor), 0.001);
+        assertEquals(192.0, NpcMannequin.actorReach(actor), 0.001);
         actor.creature = true;
-        assertEquals(100.0, NpcMannequin.actorReach(actor), 0.001);
+        // combat.cpp:592-596 checks the weapon first, any kind.
+        assertEquals(192.0, NpcMannequin.actorReach(actor), 0.001);
+        actor.weaponObj = null;
+        assertEquals(128.0, NpcMannequin.actorReach(actor), 0.001);
     }
 
     /** After a movement cancel clears specialIdle, a finished one-shot must

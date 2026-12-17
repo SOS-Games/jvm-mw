@@ -91,7 +91,9 @@ class MagicRulesTest {
         assertEquals(48.5, MagicRules.castChance(fire, byIndex, schools, 40, 40, 0.5, 0, 0, 100), 1e-6);
         assertEquals(87.0, MagicRules.castChance(fire, byIndex, schools, 40, 40, 1.0, 10, 0, 100), 1e-6);
         assertEquals(0.0, MagicRules.castChance(fire, byIndex, schools, 40, 40, 1.0, 0, 1, 100), 1e-9);
-        assertEquals(0.0, MagicRules.castChance(fire, byIndex, schools, 40, 40, 1.0, 0, 0, 14), 1e-9);
+        // The roll path passes checkMagicka false (spellcasting.cpp:401);
+        // the magicka gate lives in the checked uncapped variant.
+        assertEquals(97.0, MagicRules.castChance(fire, byIndex, schools, 40, 40, 1.0, 0, 0, 14), 1e-6);
         assertEquals(97.0, MagicRules.castChance(fire, byIndex, schools, 40, 40, 1.0, 0, 0, 15), 1e-6);
 
         EsmSpell twoLine = spell(0, 0, EsmSpell.AUTOCALC,
@@ -169,5 +171,126 @@ class MagicRulesTest {
             line(14, 2, 0, 1, 1, 1), line(15, 2, 0, 1, 1, 1)), byIndex), 1e-9);
         assertEquals(1.0, MagicRules.averageMgefSpeed(List.of(line(99, 2, 0, 1, 1, 1)), byIndex), 1e-9);
         assertEquals(3000.0, MagicRules.boltSpeed(2000, 1.5), 1e-9);
+    }
+
+    // spellutil.cpp:51-84 @ f4bec41: PlayerSpell adds 1 to duration and
+    // floors area at 1; GamePotion floors area at 1 and swaps in iAlchemyMod 2.
+    // Line (10,5,15) base 3: base work 30, area term 0.05*3=0.15 at area floor 1.
+    @Test
+    void effectCostMethods() {
+        EsmMagicEffect fire = mgef(14, 2, 3.0f, 0);
+        EsmEffect line = line(14, 0, 0, 10, 5, 15);
+        assertEquals(15f, MagicRules.effectCost(line, fire, MagicRules.COST_GAME_SPELL), 0.001f);
+        assertEquals(15f, MagicRules.effectCost(line, fire, MagicRules.COST_GAME_ENCHANTMENT), 0.001f);
+        assertEquals(16.575f, MagicRules.effectCost(line, fire, MagicRules.COST_PLAYER_SPELL), 0.001f);
+        assertEquals(60.3f, MagicRules.effectCost(line, fire, MagicRules.COST_GAME_POTION), 0.001f);
+    }
+
+    // spellutil.cpp:168-183: potion value rounds the GamePotion total,
+    // target lines included: 60.3 * 1.5 = 90.45 rounds to 90.
+    @Test
+    void potionValueRoundsGamePotionTotal() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 2, 3.0f, 0));
+        assertEquals(90, MagicRules.potionValue(List.of(line(14, 2, 0, 10, 5, 15)), byIndex));
+    }
+
+    // spellutil.cpp:104-118: cost - cost/100 * (skill - 10), floored at 1.
+    @Test
+    void effectiveEnchantmentCastCostMath() {
+        assertEquals(100, MagicRules.effectiveEnchantmentCastCost(100f, 10));
+        assertEquals(80, MagicRules.effectiveEnchantmentCastCost(100f, 30));
+        assertEquals(105, MagicRules.effectiveEnchantmentCastCost(100f, 5));
+        assertEquals(1, MagicRules.effectiveEnchantmentCastCost(10f, 200));
+        assertEquals(30, MagicRules.effectiveEnchantmentCastCost(37.5f, 30));
+    }
+
+    // spellutil.cpp:139-166: stored charge when not autocalc; by type when
+    // autocalc. Strike charge is int(total) * 10: int(22.5) * 10 = 220.
+    @Test
+    void enchantmentChargeMath() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 2, 3.0f, 0));
+        EsmEnchantment enchantment = new EsmEnchantment();
+        enchantment.cost = 20;
+        enchantment.charge = 77;
+        assertEquals(77, MagicRules.enchantmentCharge(enchantment, byIndex));
+        enchantment.flags = EsmEnchantment.AUTOCALC;
+        enchantment.effects.add(line(14, 2, 0, 10, 5, 15));
+        enchantment.type = EsmEnchantment.WHEN_STRIKES;
+        assertEquals(220, MagicRules.enchantmentCharge(enchantment, byIndex));
+        enchantment.type = EsmEnchantment.WHEN_USED;
+        assertEquals(110, MagicRules.enchantmentCharge(enchantment, byIndex));
+        enchantment.type = EsmEnchantment.CAST_ONCE;
+        assertEquals(1, MagicRules.enchantmentCharge(enchantment, byIndex));
+        enchantment.type = EsmEnchantment.CONSTANT_EFFECT;
+        assertEquals(10, MagicRules.enchantmentCharge(enchantment, byIndex));
+        enchantment.type = 9;
+        assertEquals(0, MagicRules.enchantmentCharge(enchantment, byIndex));
+    }
+
+    // spellutil.cpp:185-247: x = (100 + 0.2*40 + 0.1*40) * 1.25 = 140;
+    // y = 1 + int(140 * 0.1) = 15; duration int(15 * 1.4 * 0.1 / 1) = 2.
+    @Test
+    void ingredientRollMath() {
+        EsmMagicEffect row = mgef(75, 5, 1.0f, 0);
+        MagicRules.IngredientRoll roll = MagicRules.rollIngredientEffect(75, -1, -1, row,
+            100, 40, 40, 40, 1.25, 0);
+        assertEquals(15, roll.magnitude);
+        assertEquals(2, roll.duration);
+        // Roll at the mark still succeeds; one over fails.
+        assertEquals(15, MagicRules.rollIngredientEffect(75, -1, -1, row,
+            100, 40, 40, 40, 1.25, 140).magnitude);
+        assertEquals(null, MagicRules.rollIngredientEffect(75, -1, -1, row,
+            100, 40, 40, 40, 1.25, 141));
+        // Endurance 100 stretches duration: int(15 * 2 * 0.1) = 3.
+        assertEquals(3, MagicRules.rollIngredientEffect(75, -1, -1, row,
+            100, 40, 40, 100, 1.25, 0).duration);
+        // No-duration rows keep y; no-magnitude rows roll magnitude 1.
+        EsmMagicEffect noDuration = mgef(75, 5, 1.0f, MagicRules.FLAG_NO_DURATION);
+        assertEquals(15, MagicRules.rollIngredientEffect(75, -1, -1, noDuration,
+            100, 40, 40, 40, 1.25, 0).duration);
+        EsmMagicEffect noMagnitude = mgef(75, 5, 1.0f, MagicRules.FLAG_NO_MAGNITUDE);
+        assertEquals(1, MagicRules.rollIngredientEffect(75, -1, -1, noMagnitude,
+            100, 40, 40, 40, 1.25, 0).magnitude);
+        assertEquals(null, MagicRules.rollIngredientEffect(75, -1, -1, null,
+            100, 40, 40, 40, 1.25, 0));
+    }
+
+    // spellutil.cpp:362-370: only normal, non-always spells grow the school.
+    @Test
+    void spellIncreasesSkillCases() {
+        assertTrue(MagicRules.spellIncreasesSkill(EsmSpell.TYPE_SPELL, false));
+        assertFalse(MagicRules.spellIncreasesSkill(EsmSpell.TYPE_SPELL, true));
+        assertFalse(MagicRules.spellIncreasesSkill(EsmSpell.TYPE_POWER, false));
+        assertTrue(MagicRules.spellIncreasesSkill(spell(0, 5, 0)));
+        assertFalse(MagicRules.spellIncreasesSkill(spell(0, 5, EsmSpell.ALWAYS)));
+        assertFalse(MagicRules.spellIncreasesSkill((EsmSpell) null));
+    }
+
+    // spelleffects.cpp:348,355: protection succeeds under the magnitude.
+    @Test
+    void protectionRollCases() {
+        assertTrue(MagicRules.protectionSucceeds(49, 50));
+        assertFalse(MagicRules.protectionSucceeds(50, 50));
+        assertTrue(MagicRules.protectionSucceeds(0, 0.5));
+        assertFalse(MagicRules.protectionSucceeds(0, 0));
+    }
+
+    // spellutil.cpp:267-303 check order: power, silence, type, magicka, always.
+    // Stored-cost spell (cost 50) at schools 40: base 2*40 - 50 + 8 + 4 = 42.
+    @Test
+    void castChanceCheckOrder() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 2, 3.0f, 0));
+        int[] schools = {40, 40, 40, 40, 40, 40};
+        EsmSpell normal = spell(0, 50, 0, line(14, 0, 0, 10, 5, 15));
+        assertEquals(0.0, MagicRules.uncappedCastChance(normal, byIndex, schools, 40, 40, 1.0, 0, 0, 10, true, true), 1e-9);
+        assertEquals(42.0, MagicRules.uncappedCastChance(normal, byIndex, schools, 40, 40, 1.0, 0, 0, 10, false, true), 1e-9);
+        assertEquals(42.0, MagicRules.uncappedCastChance(normal, byIndex, schools, 40, 40, 1.0, 0, 0, 100, true, true), 1e-9);
+        assertEquals(0.0, MagicRules.uncappedCastChance(normal, byIndex, schools, 40, 40, 1.0, 0, 10, 100, false, true), 1e-9);
+        EsmSpell power = spell(EsmSpell.TYPE_POWER, 0, 0, line(14, 0, 0, 10, 5, 15));
+        assertEquals(100.0, MagicRules.uncappedCastChance(power, byIndex, schools, 40, 40, 1.0, 0, 10, 0, true, true), 1e-9);
+        assertEquals(0.0, MagicRules.uncappedCastChance(power, byIndex, schools, 40, 40, 1.0, 0, 0, 100, false, false), 1e-9);
+        EsmSpell other = spell(2, 0, 0, line(14, 0, 0, 10, 5, 15));
+        assertEquals(100.0, MagicRules.uncappedCastChance(other, byIndex, schools, 40, 40, 1.0, 0, 0, 0, true, true), 1e-9);
+        assertEquals(0.0, MagicRules.uncappedCastChance(null, byIndex, schools, 40, 40, 1.0, 0, 0, 100, true, true), 1e-9);
     }
 }

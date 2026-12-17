@@ -29,57 +29,114 @@ class BarterRulesTest {
         return total;
     }
 
+    // mechanicsmanagerimp.cpp:578 @ f4bec41: only a zero base price returns
+    // early; a negative base flows to the one-gold floor.
     @Test
     void zeroBaseStaysZero() {
-        assertEquals(0, BarterRules.buyPrice(0, 50, 50, 80, 50, 50, 50, 50));
-        assertEquals(0, BarterRules.sellPrice(0, 50, 50, 80, 50, 50, 50, 50));
-        assertEquals(0, BarterRules.buyPrice(-5, 50, 50, 80, 50, 50, 50, 50));
-        assertEquals(0, BarterRules.sellPrice(-5, 50, 50, 80, 50, 50, 50, 50));
+        assertEquals(0, BarterRules.buyPrice(0, 50, 50, 80, 50, 50, 50, 50, 1.25f, 1.25f, false));
+        assertEquals(0, BarterRules.sellPrice(0, 50, 50, 80, 50, 50, 50, 50, 1.25f, 1.25f, false));
+        assertEquals(1, BarterRules.buyPrice(-5, 50, 50, 80, 50, 50, 50, 50, 1.25f, 1.25f, false));
+        assertEquals(1, BarterRules.sellPrice(-5, 50, 50, 80, 50, 50, 50, 50, 1.25f, 1.25f, false));
     }
 
     @Test
     void floorAtOne() {
-        int buy = BarterRules.buyPrice(1, 100, 0, 100, 100, 50, 0, 0);
-        int sell = BarterRules.sellPrice(1, 100, 0, 100, 100, 50, 0, 0);
+        int buy = BarterRules.buyPrice(1, 100, 0, 100, 100, 50, 0, 0, 1.25f, 1.25f, false);
+        int sell = BarterRules.sellPrice(1, 100, 0, 100, 100, 50, 0, 0, 1.25f, 1.25f, false);
         assertEquals(1, buy);
         assertTrue(sell >= 1);
-        assertEquals(1, BarterRules.sellPrice(1, 0, 100, 0, 0, 0, 100, 50));
+        assertEquals(1, BarterRules.sellPrice(1, 0, 100, 0, 0, 0, 100, 50, 1.25f, 1.25f, false));
     }
 
     @Test
     void mercantileDirection() {
-        int buyLowPlayer = BarterRules.buyPrice(1000, 0, 0, 50, 0, 0, 0, 0);
-        int buyHighPlayer = BarterRules.buyPrice(1000, 50, 0, 50, 0, 0, 0, 0);
-        int sellLowPlayer = BarterRules.sellPrice(1000, 0, 0, 50, 0, 0, 0, 0);
-        int sellHighPlayer = BarterRules.sellPrice(1000, 50, 0, 50, 0, 0, 0, 0);
+        int buyLowPlayer = BarterRules.buyPrice(1000, 0, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int buyHighPlayer = BarterRules.buyPrice(1000, 50, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int sellLowPlayer = BarterRules.sellPrice(1000, 0, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int sellHighPlayer = BarterRules.sellPrice(1000, 50, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
         assertTrue(buyHighPlayer < buyLowPlayer);
         assertTrue(sellHighPlayer > sellLowPlayer);
 
-        int buyLowSeller = BarterRules.buyPrice(1000, 0, 0, 50, 0, 0, 0, 0);
-        int buyHighSeller = BarterRules.buyPrice(1000, 0, 50, 50, 0, 0, 0, 0);
-        int sellLowSeller = BarterRules.sellPrice(1000, 0, 0, 50, 0, 0, 0, 0);
-        int sellHighSeller = BarterRules.sellPrice(1000, 0, 50, 50, 0, 0, 0, 0);
+        int buyLowSeller = BarterRules.buyPrice(1000, 0, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int buyHighSeller = BarterRules.buyPrice(1000, 0, 50, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int sellLowSeller = BarterRules.sellPrice(1000, 0, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int sellHighSeller = BarterRules.sellPrice(1000, 0, 50, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
         assertTrue(buyHighSeller > buyLowSeller);
         assertTrue(sellHighSeller < sellLowSeller);
     }
 
     @Test
     void dispositionDirection() {
-        int buyLowDisposition = BarterRules.buyPrice(1000, 0, 0, 0, 0, 0, 0, 0);
-        int buyHighDisposition = BarterRules.buyPrice(1000, 0, 0, 100, 0, 0, 0, 0);
-        int sellLowDisposition = BarterRules.sellPrice(1000, 0, 0, 0, 0, 0, 0, 0);
-        int sellHighDisposition = BarterRules.sellPrice(1000, 0, 0, 100, 0, 0, 0, 0);
+        int buyLowDisposition = BarterRules.buyPrice(1000, 0, 0, 0, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int buyHighDisposition = BarterRules.buyPrice(1000, 0, 0, 100, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int sellLowDisposition = BarterRules.sellPrice(1000, 0, 0, 0, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int sellHighDisposition = BarterRules.sellPrice(1000, 0, 0, 100, 0, 0, 0, 0, 1.25f, 1.25f, false);
         assertTrue(buyHighDisposition < buyLowDisposition);
         assertTrue(sellHighDisposition > sellLowDisposition);
     }
 
     @Test
     void buyBeatsSellSpread() {
-        int buy = BarterRules.buyPrice(100, 0, 0, 50, 0, 0, 0, 0);
-        int sell = BarterRules.sellPrice(100, 0, 0, 50, 0, 0, 0, 0);
+        int buy = BarterRules.buyPrice(100, 0, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
+        int sell = BarterRules.sellPrice(100, 0, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false);
         assertEquals(100, buy);
         assertEquals(50, sell);
         assertTrue(buy > sell);
+    }
+
+    // mechanicsmanagerimp.cpp:595-598 @ f4bec41: both terms scale by fatigue.
+    // Player Mercantile 50 alone: rested term 62.5 gives raw 687, but the
+    // 75 percent offer cap holds the charge at 750; tired term 37.5 gives
+    // raw 812, above the cap.
+    @Test
+    void fatigueChangesPrices() {
+        assertEquals(750, BarterRules.buyPrice(1000, 50, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false));
+        assertEquals(812, BarterRules.buyPrice(1000, 50, 0, 50, 0, 0, 0, 0, 0.75f, 1.25f, false));
+    }
+
+    // mechanicsmanagerimp.cpp:578 @ f4bec41: creature merchants return the
+    // base price in both directions (and skip the sell cap).
+    @Test
+    void creatureMerchantPaysBase() {
+        assertEquals(1000, BarterRules.buyPrice(1000, 50, 50, 50, 50, 50, 50, 50, 1.25f, 1.25f, true));
+        assertEquals(1000, BarterRules.sellPrice(1000, 50, 50, 50, 50, 50, 50, 50, 1.25f, 1.25f, true));
+    }
+
+    // tradewindow.cpp:624-638 @ f4bec41: the 75 percent cap binds both ways
+    // at this base: buyTerm underflows, sellTerm overflows, each lands on 750.
+    @Test
+    void offerCapsBind() {
+        assertEquals(750, BarterRules.buyPrice(1000, 100, 0, 100, 100, 50, 0, 0, 1.25f, 1.25f, false));
+        assertEquals(750, BarterRules.sellPrice(1000, 100, 0, 100, 100, 50, 0, 0, 1.25f, 1.25f, false));
+    }
+
+    // mechanicsmanagerimp.cpp:590-591 @ f4bec41: terms cap above only.
+    // Luck -1000 slices to -100 (no lower clamp): buyTerm 1.5, price 1500.
+    @Test
+    void noLowerClampOnTerms() {
+        assertEquals(1500, BarterRules.buyPrice(1000, 0, 0, 50, -1000, 0, 0, 0, 1f, 1f, false));
+    }
+
+    // tradewindow.cpp:48-116 @ f4bec41 (haggle). Selling: demanding 110
+    // against 100 gives d = 9, x = -4*9 + 50 + 50 = 64, so roll 64 accepts
+    // and 65 rejects.
+    @Test
+    void haggleGate() {
+        assertTrue(BarterRules.haggle(50, 100, true, 50, 0, 0, 0, 0, 0, 0, 1f, 1f, 100));
+        assertFalse(BarterRules.haggle(150, 100, false, 50, 50, 0, 0, 0, 0, 0, 1f, 1f, 1));
+        assertTrue(BarterRules.haggle(110, 100, true, 50, 50, 0, 0, 0, 0, 0, 1f, 1f, 64));
+        assertFalse(BarterRules.haggle(110, 100, true, 50, 50, 0, 0, 0, 0, 0, 1f, 1f, 65));
+        // Buying while demanding money back always rejects.
+        assertFalse(BarterRules.haggle(10, -100, true, 50, 100, 0, 0, 0, 0, 0, 1f, 1f, 1));
+    }
+
+    // tradewindow.cpp:104-111 @ f4bec41: gain is the percent saved, floored.
+    @Test
+    void skillGainMath() {
+        assertEquals(9, BarterRules.mercantileSkillGain(110, 100));
+        assertEquals(50, BarterRules.mercantileSkillGain(-50, -100));
+        assertEquals(0, BarterRules.mercantileSkillGain(100, 100));
+        assertEquals(0, BarterRules.mercantileSkillGain(-100, -100));
     }
 
     @Test

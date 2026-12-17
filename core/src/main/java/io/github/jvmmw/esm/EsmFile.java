@@ -195,6 +195,7 @@ public final class EsmFile {
         found.magicEffectsByIndex = file.magicEffectsByIndex;
         found.races = file.races;
         found.skills = file.skills;
+        found.skillsByIndex = file.skillsByIndex;
         found.classes = file.classes;
         found.bodies = file.bodies;
         found.actorIds = file.actorIds;
@@ -287,6 +288,7 @@ public final class EsmFile {
         center.magicEffectsByIndex = file.magicEffectsByIndex;
         center.races = file.races;
         center.skills = file.skills;
+        center.skillsByIndex = file.skillsByIndex;
         center.classes = file.classes;
         center.bodies = file.bodies;
         center.actorIds = file.actorIds;
@@ -1547,11 +1549,16 @@ public final class EsmFile {
                 }
                 case "SKDT" -> {
                     // Governing attribute (i32), specialization (i32), then
-                    // four floats this slice does not keep.
+                    // the four use values (f32 each), 24 bytes in all.
                     esm.getSubHeader();
                     if (esm.leftSub() >= 8) {
                         skill.attribute = esm.getI32();
                         skill.specialization = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 16) {
+                        for (int i = 0; i < skill.useValue.length; i++) {
+                            skill.useValue[i] = esm.getF32();
+                        }
                     }
                     esm.skipRestOfSub();
                 }
@@ -2011,6 +2018,7 @@ public final class EsmFile {
         public EsmMagicEffect[] magicEffectsByIndex = new EsmMagicEffect[0];
         public Map<String, EsmRace> races = Map.of();
         public Map<String, EsmSkill> skills = Map.of();
+        public EsmSkill[] skillsByIndex = new EsmSkill[0];
         public Map<String, EsmClass> classes = Map.of();
         public Map<String, EsmBodyPart> bodies = Map.of();
         public Set<String> actorIds = Set.of();

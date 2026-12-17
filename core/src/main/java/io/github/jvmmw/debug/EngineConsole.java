@@ -1,17 +1,38 @@
 package io.github.jvmmw.debug;
 
+import io.github.jvmmw.actor.ActorStats;
+import io.github.jvmmw.actor.ActorVitals;
+import io.github.jvmmw.actor.EffectInstance;
+import io.github.jvmmw.actor.EffectInstances;
+import io.github.jvmmw.actor.PlayerStats;
+import io.github.jvmmw.esm.EsmSkill;
+import io.github.jvmmw.esm.SkillRules;
+import io.github.jvmmw.esm.BarterRules;
+import io.github.jvmmw.esm.CombatRules;
+import io.github.jvmmw.esm.EsmEffect;
+import io.github.jvmmw.esm.EsmEnchantment;
+import io.github.jvmmw.esm.EsmMagicEffect;
+import io.github.jvmmw.esm.EsmSpell;
+import io.github.jvmmw.esm.MagicRules;
+import io.github.jvmmw.esm.MovementRules;
 import io.github.jvmmw.render.FramePasses;
 import io.github.sosgames.engine.console.BuiltinConsoleModule;
+import io.github.sosgames.engine.console.Command;
 import io.github.sosgames.engine.console.CommandRegistry;
+import io.github.sosgames.engine.console.CommandResult;
+import io.github.sosgames.engine.console.Json;
 import io.github.sosgames.engine.gl.GlConsoleModule;
 import io.github.sosgames.engine.physics.PhysicsConsoleModule;
 import io.github.sosgames.engine.threed.RenderConsoleModule;
 import io.github.sosgames.engine.threed.RenderProbe;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Engine console wired into the headless debug CLI. Commands are help,
- * engine.info, debug.vars, gl.timers, profile.sections, render.passes, and
- * physics.stats. No window. gl.timers stays unbound until the viewer has
+ * engine.info, debug.vars, gl.timers, profile.sections, render.passes,
+ * physics.stats, combat.ai, and barter.prices. No window. gl.timers stays unbound until the viewer has
  * created a pass timer. physics.stats stays unbound until a cell has a
  * collision world. render.passes binds a fresh frame pipeline here so the
  * headless CLI reports the pass order; item counts stay zero until the
@@ -39,7 +60,431 @@ public final class EngineConsole {
         new GlConsoleModule().register(registry);
         new RenderConsoleModule().register(registry);
         new PhysicsConsoleModule().register(registry);
+        registry.register(new CombatAiCommand());
+        registry.register(new BarterPricesCommand());
+        registry.register(new MagicSpellCommand());
+        registry.register(new MagicAttributesCommand());
+        registry.register(new SkillProgressionCommand());
+        registry.register(new CombatContactCommand());
+        registry.register(new MovementSpeedsCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
+    }
+
+    /**
+     * Parity dump for the OpenMW combat AI ports (aicombat.cpp and
+     * aicombataction.cpp @ f4bec41): GMST-backed constants and sample
+     * outputs of the pure rating/aim helpers, so the values can be
+     * compared against OpenMW without a fight running.
+     */
+    private static final class CombatAiCommand implements Command {
+        @Override
+        public String name() {
+            return "combat.ai";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW combat AI parity constants and sample ratings";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            float[] aim = new float[3];
+            CombatRules.aimDirToMovingTarget(0f, 0f, -100f, -5f, 0f, -100f, 5f, 0f, -100f,
+                CombatRules.AI_REACTION_TIME, 3000f, aim);
+            float bias0 = CombatRules.fightDistanceBias(0f);
+            Json.Obj data = Json.obj()
+                .put("fCombatDistance", CombatRules.COMBAT_DISTANCE)
+                .put("fHandToHandReach", (double) CombatRules.HAND_TO_HAND_REACH)
+                .put("suggestTouch", (double) CombatRules.suggestCombatRange(true))
+                .put("suggestRanged", (double) CombatRules.suggestCombatRange(false))
+                .put("fightBias0", (double) bias0)
+                .put("fightBias4000", (double) CombatRules.fightDistanceBias(4000f))
+                .put("maxDistMelee15", (double) CombatRules.maxAttackDistance(1.5f, false, 1f, false, 0f, false, false))
+                .put("maxDistRangedAmmo12", (double) CombatRules.maxAttackDistance(1.0f, true, 1.2f, false, 0f, false, false))
+                .put("fleeFullHealth30", (double) CombatRules.vanillaRateFlee(30, 1.0f, 5, true, true, false, bias0))
+                .put("fleeHalfHealth30", (double) CombatRules.vanillaRateFlee(30, 0.5f, 5, true, true, false, bias0))
+                .put("aimLeadX", (double) aim[0])
+                .put("aimLeadZ", (double) aim[2])
+                // OpenMW combat.cpp melee values (vanilla GMSTs) @ f4bec41.
+                .put("koDamageMult", CombatRules.KO_DAMAGE_MULT)
+                .put("combatInvisoMult", CombatRules.COMBAT_INVISO_MULT)
+                .put("handToHandHealthPer", CombatRules.HAND_TO_HAND_HEALTH_PER)
+                .put("elementalShieldMult", CombatRules.ELEMENTAL_SHIELD_MULT)
+                .put("fatigueTermFull", CombatRules.fatigueTerm(100, 100))
+                .put("fatigueTermOverFull", CombatRules.fatigueTerm(150, 100))
+                .put("fatigueTermZeroBase", CombatRules.fatigueTerm(50, 0))
+                .put("handToHandSample", CombatRules.handToHandDamage(50, 40, 1.0, false))
+                .put("handToHandHealthSample", CombatRules.handToHandDamage(50, 40, 1.0, true))
+                .put("shieldSample", CombatRules.elementalShieldDamage(20, 50, 50, 50, 100, 100, 0, 0));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW barter ports (getBarterOffer in
+     * mechanicsmanagerimp.cpp:574-601 and haggle in tradewindow.cpp:48-116
+     * @ f4bec41): vanilla GMSTs and sample prices at mirrored stats, so the
+     * numbers can be compared against OpenMW without a merchant open.
+     */
+    private static final class BarterPricesCommand implements Command {
+        @Override
+        public String name() {
+            return "barter.prices";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW barter prices and haggle samples at vanilla GMSTs";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            Json.Obj data = Json.obj()
+                .put("fBargainOfferBase", (double) BarterRules.BARGAIN_OFFER_BASE)
+                .put("fBargainOfferMulti", (double) BarterRules.BARGAIN_OFFER_MULTI)
+                .put("fDispositionMod", (double) BarterRules.DISPOSITION_MOD)
+                .put("barterSuccessDisposition", (double) BarterRules.BARTER_SUCCESS_DISPOSITION)
+                .put("barterFailDisposition", (double) BarterRules.BARTER_FAIL_DISPOSITION)
+                .put("offerCapFraction", (double) BarterRules.OFFER_CAP_FRACTION)
+                // Mirrored 50s at full fatigue: terms cancel, buy 1000, sell 500.
+                .put("buyMirrored50", (double) BarterRules.buyPrice(1000, 50, 50, 50, 50, 50, 50, 50, 1.25f, 1.25f, false))
+                .put("sellMirrored50", (double) BarterRules.sellPrice(1000, 50, 50, 50, 50, 50, 50, 50, 1.25f, 1.25f, false))
+                // Player Mercantile 50 rest zero: rested raw 687 held at the 750 cap, tired (0.75) 812.
+                .put("buySkill50Rested", (double) BarterRules.buyPrice(1000, 50, 0, 50, 0, 0, 0, 0, 1.25f, 1.25f, false))
+                .put("buySkill50Tired", (double) BarterRules.buyPrice(1000, 50, 0, 50, 0, 0, 0, 0, 0.75f, 1.25f, false))
+                // Offer caps bind at 750 of a 1000 base.
+                .put("buyCapped", (double) BarterRules.buyPrice(1000, 100, 0, 100, 100, 50, 0, 0, 1.25f, 1.25f, false))
+                .put("sellCapped", (double) BarterRules.sellPrice(1000, 100, 0, 100, 100, 50, 0, 0, 1.25f, 1.25f, false))
+                .put("creatureBuyBase", (double) BarterRules.buyPrice(1000, 50, 50, 50, 50, 50, 50, 50, 1.25f, 1.25f, true))
+                // Haggle: demanding 110 against 100 with Mercantile 50 accepts through roll 64.
+                .put("haggleAccept64", BarterRules.haggle(110, 100, true, 50, 50, 0, 0, 0, 0, 0, 1f, 1f, 64))
+                .put("haggleReject65", BarterRules.haggle(110, 100, true, 50, 50, 0, 0, 0, 0, 0, 1f, 1f, 65))
+                .put("skillGain110vs100", (double) BarterRules.mercantileSkillGain(110, 100));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW spell ports (spellutil.cpp,
+     * spellcasting.cpp, spellresistance.cpp @ f4bec41): sample costs,
+     * chances, potion value, enchantment charge, and an ingredient
+     * roll, so the numbers can be compared against OpenMW directly.
+     */
+    private static final class MagicSpellCommand implements Command {
+        @Override
+        public String name() {
+            return "magic.spell";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW spell cost, chance, potion, enchantment, and ingredient samples";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            EsmMagicEffect mgef = new EsmMagicEffect();
+            mgef.baseCost = 10f;
+            mgef.school = 0;
+            EsmMagicEffect[] mgefs = new EsmMagicEffect[15];
+            mgefs[14] = mgef;
+            EsmEffect line = new EsmEffect(14, -1, -1, 2, 0, 5, 10, 10);
+            EsmSpell spell = new EsmSpell();
+            spell.type = EsmSpell.TYPE_SPELL;
+            spell.flags = EsmSpell.AUTOCALC;
+            spell.effects.add(line);
+            EsmEnchantment enchant = new EsmEnchantment();
+            enchant.type = EsmEnchantment.WHEN_STRIKES;
+            enchant.flags = EsmEnchantment.AUTOCALC;
+            enchant.effects.add(new EsmEffect(14, -1, -1, 2, 0, 5, 10, 10));
+            int[] schools = {40, 40, 40, 40, 40, 40};
+            EsmMagicEffect ingredientMgef = new EsmMagicEffect();
+            ingredientMgef.baseCost = 1f;
+            MagicRules.IngredientRoll roll = MagicRules.rollIngredientEffect(75, -1, -1,
+                ingredientMgef, 100, 40, 40, 40, 1.25, 0);
+            Json.Obj data = Json.obj()
+                .put("effectCostGameSpell", (double) MagicRules.effectCost(line, mgef, MagicRules.COST_GAME_SPELL))
+                .put("effectCostPlayerSpell", (double) MagicRules.effectCost(line, mgef, MagicRules.COST_PLAYER_SPELL))
+                .put("effectCostGamePotion", (double) MagicRules.effectCost(line, mgef, MagicRules.COST_GAME_POTION))
+                .put("spellCostSample", (double) MagicRules.spellCost(spell, mgefs))
+                .put("potionValueSample", (double) MagicRules.potionValue(spell.effects, mgefs))
+                .put("enchantChargeSample", (double) MagicRules.enchantmentCharge(enchant, mgefs))
+                .put("enchantCastCostSkill30", (double) MagicRules.effectiveEnchantmentCastCost(37.5f, 30))
+                .put("enchantCastCostSkill5", (double) MagicRules.effectiveEnchantmentCastCost(37.5f, 5))
+                .put("baseCastChance", MagicRules.baseCastChance(spell, mgefs, schools, 40, 40))
+                .put("uncappedRested", MagicRules.uncappedCastChance(spell, mgefs, schools, 40, 40, 1.25, 0, 0, 100, false, true))
+                .put("uncappedNoMagickaChecked", MagicRules.uncappedCastChance(spell, mgefs, schools, 40, 40, 1.25, 0, 0, 10, true, true))
+                .put("uncappedNoMagickaUnchecked", MagicRules.uncappedCastChance(spell, mgefs, schools, 40, 40, 1.25, 0, 0, 10, false, true))
+                .put("uncappedSilenced", MagicRules.uncappedCastChance(spell, mgefs, schools, 40, 40, 1.25, 0, 10, 100, false, true))
+                .put("ingredientDuration", roll == null ? -1.0 : (double) roll.duration)
+                .put("ingredientMagnitude", roll == null ? -1.0 : (double) roll.magnitude)
+                .put("spellIncreasesSkill", MagicRules.spellIncreasesSkill(spell))
+                .put("protectionRoll50of50", MagicRules.protectionSucceeds(50, 50))
+                .put("protectionRoll49of50", MagicRules.protectionSucceeds(49, 50));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW attribute and skill effect ports
+     * (spelleffects.cpp kinds and stat.cpp pools @ f4bec41): a scripted
+     * sequence on fresh pools. Attributes base 40, Destruction base 30.
+     * Fortify Strength 10 and Drain Intelligence 15 run 5s; Damage
+     * Willpower 55 is capped at the modified 40; Damage Destruction 20
+     * lands under a Fortify Destruction 15. Two Agility fortifies from
+     * different sources overlap, and a Speed pool with modifier 5 takes
+     * a 12 point fortify reversal into damage.
+     */
+    private static final class MagicAttributesCommand implements Command {
+        @Override
+        public String name() {
+            return "magic.attributes";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW attribute and skill effect pool samples (damage, drain, fortify, restore)";
+        }
+
+        private static EsmMagicEffect mgef(int index, int flags) {
+            EsmMagicEffect mgef = new EsmMagicEffect();
+            mgef.index = index;
+            mgef.flags = flags;
+            return mgef;
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            EsmMagicEffect[] mgefs = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+            // Legacy hardcoded MEDT flags (loadmgef.cpp @ f4bec41).
+            mgefs[MagicRules.EFFECT_DRAIN_ATTRIBUTE] = mgef(MagicRules.EFFECT_DRAIN_ATTRIBUTE, 0x11d2);
+            mgefs[MagicRules.EFFECT_DRAIN_SKILL] = mgef(MagicRules.EFFECT_DRAIN_SKILL, 0x11d1);
+            mgefs[MagicRules.EFFECT_DAMAGE_ATTRIBUTE] = mgef(MagicRules.EFFECT_DAMAGE_ATTRIBUTE, 0x1d2);
+            mgefs[MagicRules.EFFECT_DAMAGE_SKILL] = mgef(MagicRules.EFFECT_DAMAGE_SKILL, 0x1d1);
+            mgefs[MagicRules.EFFECT_RESTORE_ATTRIBUTE] = mgef(MagicRules.EFFECT_RESTORE_ATTRIBUTE, 0x1c2);
+            mgefs[MagicRules.EFFECT_RESTORE_SKILL] = mgef(MagicRules.EFFECT_RESTORE_SKILL, 0x1c1);
+            mgefs[MagicRules.EFFECT_FORTIFY_ATTRIBUTE] = mgef(MagicRules.EFFECT_FORTIFY_ATTRIBUTE, 0x11c2);
+            mgefs[MagicRules.EFFECT_FORTIFY_SKILL] = mgef(MagicRules.EFFECT_FORTIFY_SKILL, 0x11c1);
+            ActorStats stats = ActorStats.empty(true);
+            for (int i = 0; i < stats.attributes.length; i++) {
+                stats.attributes[i].setBase(40);
+            }
+            stats.skills[10].setBase(30);
+            ActorVitals vitals = ActorVitals.person();
+            List<EffectInstance> list = new ArrayList<>();
+            MagicRules.Caster caster = new MagicRules.Caster(40, 40, 1.0, 100);
+            MagicRules.Target self = new MagicRules.Target(40, 40, 1.0, 100, true);
+            int[] noRolls = {0};
+            EffectInstances.applyLines(list, List.of(
+                new EsmEffect(MagicRules.EFFECT_FORTIFY_ATTRIBUTE, -1, 0, 0, 0, 5, 10, 10),
+                new EsmEffect(MagicRules.EFFECT_DRAIN_ATTRIBUTE, -1, 1, 0, 0, 5, 15, 15),
+                new EsmEffect(MagicRules.EFFECT_DAMAGE_ATTRIBUTE, -1, 2, 0, 0, 0, 55, 55),
+                new EsmEffect(MagicRules.EFFECT_FORTIFY_SKILL, 10, -1, 0, 0, 5, 15, 15),
+                new EsmEffect(MagicRules.EFFECT_DAMAGE_SKILL, 10, -1, 0, 0, 0, 20, 20)),
+                mgefs, "script1", caster, self, new int[]{0, 0, 0, 0, 0}, new int[]{0, 0, 0, 0, 0});
+            EffectInstances.tick(list, vitals, stats, 0f, true, null);
+            double strDuring = stats.modifiedAttribute(0);
+            double intDuring = stats.modifiedAttribute(1);
+            double wilAfterDamage = stats.modifiedAttribute(2);
+            double destrDuring = stats.modifiedSkill(10);
+            EffectInstances.applyLines(list, List.of(
+                new EsmEffect(MagicRules.EFFECT_RESTORE_ATTRIBUTE, -1, 2, 0, 0, 0, 10, 10)),
+                mgefs, "script1", caster, self, noRolls, noRolls);
+            EffectInstances.tick(list, vitals, stats, 0f, true, null);
+            double wilAfterRestore = stats.modifiedAttribute(2);
+            for (int i = 0; i < 5; i++) {
+                EffectInstances.tick(list, vitals, stats, 1f, true, null);
+            }
+            double strAfter = stats.modifiedAttribute(0);
+            double intAfter = stats.modifiedAttribute(1);
+            double destrAfterFortifyExpiry = stats.modifiedSkill(10);
+            EffectInstances.applyLines(list, List.of(
+                new EsmEffect(MagicRules.EFFECT_FORTIFY_ATTRIBUTE, -1, 3, 0, 0, 3, 30, 30)),
+                mgefs, "script-g", caster, self, noRolls, noRolls);
+            EffectInstances.applyLines(list, List.of(
+                new EsmEffect(MagicRules.EFFECT_FORTIFY_ATTRIBUTE, -1, 3, 0, 0, 10, 20, 20)),
+                mgefs, "script-h", caster, self, noRolls, noRolls);
+            EffectInstances.tick(list, vitals, stats, 0f, true, null);
+            double agiDuring = stats.modifiedAttribute(3);
+            for (int i = 0; i < 3; i++) {
+                EffectInstances.tick(list, vitals, stats, 1f, true, null);
+            }
+            double agiAfterFirstExpiry = stats.modifiedAttribute(3);
+            for (int i = 0; i < 7; i++) {
+                EffectInstances.tick(list, vitals, stats, 1f, true, null);
+            }
+            double agiAfter = stats.modifiedAttribute(3);
+            EffectInstances.applyLines(list, List.of(
+                new EsmEffect(MagicRules.EFFECT_RESTORE_SKILL, 10, -1, 0, 0, 0, 4, 4)),
+                mgefs, "script1", caster, self, noRolls, noRolls);
+            EffectInstances.tick(list, vitals, stats, 0f, true, null);
+            double destrAfterRestore = stats.modifiedSkill(10);
+            stats.attributes[4].setModifier(5);
+            stats.attributes[4].setModifier(stats.attributes[4].getModifier() - 12);
+            Json.Obj data = Json.obj()
+                .put("strDuring", strDuring)
+                .put("strAfter", strAfter)
+                .put("intDuring", intDuring)
+                .put("intAfter", intAfter)
+                .put("wilAfterDamage", wilAfterDamage)
+                .put("wilAfterRestore", wilAfterRestore)
+                .put("agiDuring", agiDuring)
+                .put("agiAfterFirstExpiry", agiAfterFirstExpiry)
+                .put("agiAfter", agiAfter)
+                .put("destrDuring", destrDuring)
+                .put("destrAfterFortifyExpiry", destrAfterFortifyExpiry)
+                .put("destrAfterRestore", destrAfterRestore)
+                .put("convDamage", (double) stats.attributes[4].getDamage())
+                .put("convModified", (double) stats.modifiedAttribute(4));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW skill progression ports
+     * (skillhandlers.lua, playerskillhandlers.lua, npcstats.cpp
+     * @ f4bec41): requirements at base 9, weapon uses at gain 6.25
+     * (exactly half the misc requirement per use) raising LongBlade
+     * 9 to 10 under misc and major flags, then a level-up at 10
+     * progress with Endurance base 40.
+     */
+    private static final class SkillProgressionCommand implements Command {
+        @Override
+        public String name() {
+            return "skill.progression";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW skill progression requirement, gain, counter, and level-up samples";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            EsmSkill longBlade = new EsmSkill();
+            longBlade.index = 5;
+            longBlade.attribute = 0;
+            longBlade.specialization = 0;
+            longBlade.useValue[0] = 6.25f;
+            PlayerStats stats = PlayerStats.person();
+            stats.setSkill(5, 9);
+            Json.Obj data = Json.obj()
+                .put("reqMiscAt9", (double) SkillRules.progressRequirement(9, false, false, false))
+                .put("reqMinorAt9", (double) SkillRules.progressRequirement(9, false, true, false))
+                .put("reqMajorAt9", (double) SkillRules.progressRequirement(9, true, false, false))
+                .put("reqMajorSpecAt9", (double) SkillRules.progressRequirement(9, true, false, true))
+                .put("multFor0", SkillRules.levelUpAttributeMultiplier(0))
+                .put("multFor1", SkillRules.levelUpAttributeMultiplier(1))
+                .put("multFor5", SkillRules.levelUpAttributeMultiplier(5))
+                .put("multFor10", SkillRules.levelUpAttributeMultiplier(10));
+            boolean rose = stats.skillUsed(5, longBlade, 0, 1f, false, false, false);
+            data.put("roseAfter1Use", rose)
+                .put("progressAfter1Use", (double) stats.stats().skills[5].getProgress())
+                .put("longBladeAfter1Use", stats.skill(5));
+            rose = stats.skillUsed(5, longBlade, 0, 1f, false, false, false);
+            data.put("roseAfter2Uses", rose)
+                .put("longBladeAfter2Uses", stats.skill(5))
+                .put("progressAfterLevelUp", (double) stats.stats().skills[5].getProgress())
+                .put("levelProgressAfterMisc", stats.levelProgress())
+                .put("strIncreasesAfterMisc", stats.skillIncreasesForAttribute(0))
+                .put("specIncreasesAfterMisc", stats.skillIncreasesForSpecialization(0));
+            stats.setSkill(5, 9);
+            stats.stats().skills[5].setProgress(0);
+            for (int i = 0; i < 2; i++) {
+                stats.skillUsed(5, longBlade, 0, 1f, true, false, false);
+            }
+            data.put("levelProgressAfterMajor", stats.levelProgress());
+            stats.setLevelProgress(10);
+            ActorVitals vitals = ActorVitals.person();
+            stats.levelUp(vitals);
+            data.put("levelAfterLevelUp", stats.level())
+                .put("levelProgressAfterLevelUp", stats.levelProgress())
+                .put("baseHealthAfterLevelUp", (double) vitals.baseHealth)
+                .put("healthAfterLevelUp", (double) vitals.health)
+                .put("strIncreasesAfterLevelUp", stats.skillIncreasesForAttribute(0))
+                .put("specIncreasesAfterLevelUp", stats.skillIncreasesForSpecialization(0));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW hit-contact ports (combat.cpp
+     * getDistanceToBounds, isInMeleeReach, getHitContact arc and vertical
+     * checks, getAggroDistance, getMeleeWeaponReach @ f4bec41): boundary
+     * samples around the 128 reach and the 60 over 90 sine tolerances.
+     */
+    private static final class CombatContactCommand implements Command {
+        @Override
+        public String name() {
+            return "combat.contact";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW hit-contact distance, arc, vertical, and reach samples";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            double rad40 = Math.toRadians(40);
+            double rad45 = Math.toRadians(45);
+            Json.Obj data = Json.obj()
+                .put("boundsDist200", (double) CombatRules.distanceToBounds(200f, 30f, 40f))
+                .put("boundsDist190", (double) CombatRules.distanceToBounds(190f, 30f, 40f))
+                .put("reach120In", CombatRules.isInMeleeReach(0f, 120f, 128f))
+                .put("reachAtLimitOut", CombatRules.isInMeleeReach(0f, 128f, 128f))
+                .put("heightAtLimitOut", CombatRules.isInMeleeReach(128f, 0f, 128f))
+                .put("arc40In", CombatRules.inHitArc(0, 1, Math.sin(rad40), Math.cos(rad40)))
+                .put("arc45Out", CombatRules.inHitArc(0, 1, Math.sin(rad45), Math.cos(rad45)))
+                .put("arcBoundaryIn", CombatRules.inHitArc(0, 1, 2, Math.sqrt(5)))
+                .put("arcBehindOut", CombatRules.inHitArc(0, 1, 0, -1))
+                .put("verticalBelowOk", CombatRules.verticalAngleOk(0f, -0.5f, 0.1f))
+                .put("verticalAboveSkip", CombatRules.verticalAngleOk(0f, 0.8f, 0.9f))
+                .put("aggroXY", (double) CombatRules.aggroDistance(3f, 4f, 10f, true))
+                .put("aggro3D", (double) CombatRules.aggroDistance(3f, 4f, 10f, false))
+                .put("fightBias4000", (double) CombatRules.fightDistanceBias(4000f))
+                .put("h2hNpcReach", CombatRules.meleeReach(false, 0, true))
+                .put("h2hCreatureReach", CombatRules.meleeReach(false, 0, false));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW movement ports (npc.cpp and
+     * creature.cpp speed and jump formulas, class.cpp encumbrance
+     * @ f4bec41): vanilla GMSTs and sample speeds at Speed 40.
+     */
+    private static final class MovementSpeedsCommand implements Command {
+        @Override
+        public String name() {
+            return "movement.speeds";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW walk, run, swim, fly, creature, and jump samples at vanilla GMSTs";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            Json.Obj data = Json.obj()
+                .put("fMinWalkSpeed", (double) MovementRules.MIN_WALK_SPEED)
+                .put("fMaxWalkSpeed", (double) MovementRules.MAX_WALK_SPEED)
+                .put("walkSpeed40", (double) MovementRules.npcWalkSpeed(40, 0f, false))
+                .put("walkSpeed40Sneak", (double) MovementRules.npcWalkSpeed(40, 0f, true))
+                .put("runSpeed40Athletics10", (double) MovementRules.npcMaxSpeed(40, 10, 0f, false, true, false, 0, 0, false, false, false))
+                .put("swimSpeed40Athletics10", (double) MovementRules.npcMaxSpeed(40, 10, 0f, false, false, true, 0, 0, false, false, false))
+                .put("flySpeed40Levitate60", (double) MovementRules.npcMaxSpeed(40, 10, 0f, false, false, false, 60, 0, false, false, false))
+                .put("creatureWalk40", (double) MovementRules.creatureWalkSpeed(40))
+                .put("creatureFlyFlag40", (double) MovementRules.creatureMaxSpeed(40, 0, 0f, true, false, 0, 0, false, false, false, false))
+                .put("jumpAcrobatics5", (double) MovementRules.npcJump(5, 0, 0f, 1.25, false, false, false, false))
+                .put("jumpFatigueLoss", (double) MovementRules.jumpFatigueLoss(0f))
+                .put("capacityStrength40", (double) MovementRules.capacity(40))
+                .put("normalizedEnc100of200", (double) MovementRules.normalizedEncumbrance(100, 200))
+                .put("gravity", (double) MovementRules.GRAVITY);
+            return CommandResult.ok(data);
+        }
     }
 }
