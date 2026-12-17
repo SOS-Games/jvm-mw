@@ -339,6 +339,32 @@ public final class JvmMwApp extends ApplicationAdapter {
     private long shotDeadlineNanos = -1;
     private boolean shotDone;
 
+    // Shot sequence (launcher arg "shotseq <file> [waitSec]"): steps run in one
+    // launch, each dumping build/shotseq-<n>.txt when it finishes. Step kinds:
+    //   tp   <tesX> <tesY> <tesZ> <yaw> <pitch>      teleport, wait, dump
+    //   look <yaw> <pitch>                            turn in place, wait, dump
+    //   walk <tesX> <tesY> <seconds> [yaw] [pitch]    walk there through the normal
+    //                                                 Bullet movement (walls block),
+    //                                                 dump on arrival or timeout
+    // Blank lines and lines starting with # are skipped. First step must be tp.
+    private boolean shotSeq;
+    private final java.util.List<ShotStep> shotSteps = new java.util.ArrayList<>();
+    private int shotStepIndex;
+    private boolean shotWalk;
+    private float shotWalkTesX;
+    private float shotWalkTesY;
+    private boolean shotWalkArrived;
+
+    private static final class ShotStep {
+        int kind; // 0 tp, 1 look, 2 walk
+        float x;
+        float y;
+        float z;
+        float yaw;
+        float pitch;
+        float seconds;
+    }
+
     // UI preview mode (launcher arg "ui"): no game load, panes on screen,
     // screenshot to uitest/, then exit. For pixel tests. A "black" arg
     // clears to pure black so stretched texture extents show up.
@@ -384,6 +410,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     public void setStartupArgs(String[] args) {
         startupArgs = args == null ? new String[0] : args;
         parseShotArgs();
+        parseShotSeqArgs();
         parseTpArgs();
         parseUiPreviewArgs();
         parseAvatarPreviewArgs();
@@ -494,6 +521,121 @@ public final class JvmMwApp extends ApplicationAdapter {
         } catch (NumberFormatException e) {
             Gdx.app.log("JVM-MW", "bad shot args, ignoring shot mode");
         }
+    }
+
+    private void parseShotSeqArgs() {
+        if (startupArgs.length < 2 || !"shotseq".equalsIgnoreCase(startupArgs[0])) {
+            return;
+        }
+        try {
+            float waitSec = 4f;
+            if (startupArgs.length >= 3) {
+                waitSec = Float.parseFloat(startupArgs[2]);
+            }
+            for (String raw : Files.readAllLines(Path.of(startupArgs[1]))) {
+                String line = raw.trim();
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+                String[] p = line.split("\\s+");
+                ShotStep s = new ShotStep();
+                s.yaw = Float.NaN;
+                s.pitch = Float.NaN;
+                switch (p[0].toLowerCase()) {
+                    case "tp" -> {
+                        s.kind = 0;
+                        s.x = Float.parseFloat(p[1]);
+                        s.y = Float.parseFloat(p[2]);
+                        s.z = Float.parseFloat(p[3]);
+                        s.yaw = Float.parseFloat(p[4]);
+                        s.pitch = Float.parseFloat(p[5]);
+                        s.seconds = waitSec;
+                    }
+                    case "look" -> {
+                        s.kind = 1;
+                        s.yaw = Float.parseFloat(p[1]);
+                        s.pitch = Float.parseFloat(p[2]);
+                        s.seconds = waitSec;
+                    }
+                    case "walk" -> {
+                        s.kind = 2;
+                        s.x = Float.parseFloat(p[1]);
+                        s.y = Float.parseFloat(p[2]);
+                        s.seconds = Float.parseFloat(p[3]);
+                        if (p.length >= 5) {
+                            s.yaw = Float.parseFloat(p[4]);
+                        }
+                        if (p.length >= 6) {
+                            s.pitch = Float.parseFloat(p[5]);
+                        }
+                    }
+                    default -> throw new IllegalArgumentException("bad step: " + line);
+                }
+                shotSteps.add(s);
+            }
+            if (shotSteps.isEmpty() || shotSteps.get(0).kind != 0) {
+                throw new IllegalArgumentException("first step must be tp");
+            }
+            ShotStep first = shotSteps.get(0);
+            shotMode = true;
+            shotSeq = true;
+            shotTesX = first.x;
+            shotTesY = first.y;
+            shotTesZ = first.z;
+            shotYaw = first.yaw;
+            shotPitch = first.pitch;
+            shotWaitNanos = (long) (waitSec * 1_000_000_000d);
+            shotStartNanos = System.nanoTime();
+        } catch (Exception e) {
+            System.err.println("bad shotseq args, ignoring shotseq: " + e.getMessage());
+            shotSteps.clear();
+            shotSeq = false;
+            shotMode = false;
+        }
+    }
+
+    /** Applies the next sequence step. False means the sequence is finished and the app has exited. */
+    private boolean advanceShotStep(long now) {
+        shotStepIndex++;
+        shotStartNanos = now;
+        if (shotStepIndex >= shotSteps.size()) {
+            shotDone = true;
+            Gdx.app.log("JVM-MW", "shotseq done");
+            Gdx.app.exit();
+            return false;
+        }
+        ShotStep s = shotSteps.get(shotStepIndex);
+        shotWalk = false;
+        shotWalkArrived = false;
+        shotDeadlineNanos = -1;
+        switch (s.kind) {
+            case 0 -> {
+                shotTesX = s.x;
+                shotTesY = s.y;
+                shotTesZ = s.z;
+                shotYaw = s.yaw;
+                shotPitch = s.pitch;
+            }
+            case 1 -> {
+                shotYaw = s.yaw;
+                shotPitch = s.pitch;
+            }
+            case 2 -> {
+                shotWalk = true;
+                shotWalkTesX = s.x;
+                shotWalkTesY = s.y;
+                if (!Float.isNaN(s.yaw)) {
+                    shotYaw = s.yaw;
+                }
+                if (!Float.isNaN(s.pitch)) {
+                    shotPitch = s.pitch;
+                }
+                shotDeadlineNanos = now + (long) (s.seconds * 1_000_000_000d);
+            }
+            default -> {
+            }
+        }
+        return true;
     }
 
     private String startupLoadKey() {
@@ -3801,8 +3943,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void writeSnapshotFile(String text) {
+        writeSnapshotFile(text, "debug-snapshot.txt");
+    }
+
+    private void writeSnapshotFile(String text, String name) {
         try {
-            Path out = Path.of("build/debug-snapshot.txt");
+            Path out = Path.of("build/" + name);
             Files.createDirectories(out.getParent());
             Files.writeString(out, text);
         } catch (Exception e) {
@@ -3832,8 +3978,14 @@ public final class JvmMwApp extends ApplicationAdapter {
             shotDeadlineNanos = now + shotWaitNanos;
         }
         boolean due = shotDeadlineNanos >= 0 && now >= shotDeadlineNanos;
+        boolean arrived = shotSeq && shotWalk && shotWalkArrived;
         boolean giveUp = shotStartNanos != 0 && now - shotStartNanos >= SHOT_GIVE_UP_NANOS;
-        if (due || giveUp) {
+        if (due || arrived || giveUp) {
+            if (shotSeq && !giveUp) {
+                debugSnapshotTo("shotseq-" + shotStepIndex + ".txt");
+                advanceShotStep(now);
+                return;
+            }
             shotDone = true;
             debugSnapshot();
             Gdx.app.log("JVM-MW", "shot done");
@@ -3846,6 +3998,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "F3\n" + text.trim());
         copySnapshot(text);
         writeSnapshotFile(text);
+    }
+
+    private void debugSnapshotTo(String name) {
+        String text = snapshotText();
+        Gdx.app.log("JVM-MW", "F3\n" + text.trim());
+        copySnapshot(text);
+        writeSnapshotFile(text, name);
     }
 
     private void fillSceneCounts() {
@@ -3894,6 +4053,35 @@ public final class JvmMwApp extends ApplicationAdapter {
             pitch = Math.max(-89f, Math.min(89f, pitch - Gdx.input.getDeltaY() * 0.4f));
         }
         if (shotMode) {
+            if (shotSeq && shotWalk && !shotWalkArrived && cellBuilder != null && !isLoading()) {
+                // Walk through the normal Bullet movement, so walls block and slide
+                // and the controller handles ground height. A wall that stops the
+                // walk ends the step at the seconds cap instead of arriving.
+                float dtWalk = Gdx.graphics.getDeltaTime();
+                float dx = shotWalkTesX - shotTesX;
+                float dz = shotTesY - shotWalkTesY;
+                float dist = (float) Math.hypot(dx, dz);
+                float stepLen = 240f * dtWalk;
+                if (dist <= Math.max(stepLen, 1f)) {
+                    shotTesX = shotWalkTesX;
+                    shotTesY = shotWalkTesY;
+                    shotWalkArrived = true;
+                    BulletWorld.lastVx = 0f;
+                    BulletWorld.lastVz = 0f;
+                } else if (BulletWorld.readyAtGl(shotTesX, -shotTesY)) {
+                    float mx = dx / dist * stepLen;
+                    float mz = dz / dist * stepLen;
+                    if (!BulletWorld.readyAtGl(shotTesX + mx, -shotTesY + mz)) {
+                        BulletWorld.noteGateBlock();
+                    } else {
+                        eye.set(shotTesX, shotTesZ + EYE_HEIGHT, -shotTesY);
+                        BulletWorld.move(eye, mx, 0f, mz, dtWalk);
+                        shotTesX = eye.x;
+                        shotTesY = -eye.z;
+                        shotTesZ = eye.y - EYE_HEIGHT;
+                    }
+                }
+            }
             eye.set(shotTesX, shotTesZ + EYE_HEIGHT, -shotTesY);
             yaw = shotYaw;
             pitch = Math.max(-89f, Math.min(89f, shotPitch));

@@ -1,6 +1,5 @@
 package io.github.jvmmw.render;
 
-import io.github.jvmmw.resource.DdsTexture;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
@@ -19,7 +18,7 @@ public final class SkySun {
     public static final float DISTANCE = 1000f;
     public static final float SCALE = 450f;
 
-    private DdsTexture texture;
+    private int texture;
     private MeshGpu mesh;
     private SceneNode body;
     public SceneNode root;
@@ -31,7 +30,7 @@ public final class SkySun {
     public void load() throws Exception {
         String vfs = TexturePaths.correctTexturePath(TEXTURE, TestData::vfsExists);
         texture = GpuCache.texture(vfs);
-        if (texture == null) {
+        if (texture == 0) {
             throw new IllegalStateException("sun texture " + vfs);
         }
         mesh = uploadQuad();
@@ -40,7 +39,7 @@ public final class SkySun {
         mesh.alphaBlend = true;
         mesh.depthWrite = false;
         mesh.cull = false;
-        mesh.baseTex = texture.textureId;
+        mesh.baseTex = texture;
         mesh.baseWrapS = GL20.GL_CLAMP_TO_EDGE;
         mesh.baseWrapT = GL20.GL_CLAMP_TO_EDGE;
 
@@ -103,7 +102,7 @@ public final class SkySun {
             mesh.dispose();
             mesh = null;
         }
-        texture = null;
+        texture = 0;
         root = null;
         body = null;
     }

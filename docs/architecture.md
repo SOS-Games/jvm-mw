@@ -43,6 +43,7 @@ Tasks agents actually run, from the repo root (working dir is the repo root for 
 | `compileJava` / `:core:compileJava` | Compile. No test suite. |
 | `lwjgl3:run` | Window. macOS adds `-XstartOnFirstThread` in `lwjgl3/build.gradle`. |
 | `:core:debugCli --args="help"` | Headless. Main `io.github.jvmmw.debug.DebugCli`. Registered in `core/build.gradle` (`debugCli`). |
+| `lwjgl3:run --args="shot <tesX> <tesY> <tesZ> <yaw> <pitch> [waitSec]"` | Pin camera, wait, dump `build/debug-snapshot.txt`, exit. `shotseq <file> [waitSec]` runs tp/look/walk steps from a file in one launch (walk uses normal Bullet movement, so walls block), dumping `build/shotseq-<n>.txt` per step. |
 | `:lwjgl3:jar` | Fat jar `jvm-mw-0.1.0.jar`. |
 
 `debugCli` commands (`DebugCli.main`): `nif`, `cell`, `interiors`, `spawn`, `npc`, `crea`, `actor`, `levc`, `kf`, `exterior`, `pgrd`, `collision` (`col`), `navdb`, `navpath`, `engine`. When to use each: [AGENTS.md](../AGENTS.md). `main` also runs `AiPackage.check*` self-checks before the command. `engine` prints one JSON object (`help`, `engine.info`, `debug.vars`, `gl.timers`, `profile.sections`, `physics.stats`, `physics.bodies`, `physics.raycast`).
@@ -55,9 +56,9 @@ Tasks agents actually run, from the repo root (working dir is the repo root for 
 
 `FrameProfiler` copies each finished frame’s section totals into `SectionProfiler.shared()` after the overlay numbers are stored. `profile.sections` prints that. `PerfTrace` stays on its own: worker threads record those spans, and the section profiler is single-threaded. The F4 line, Dump text, and 60-frame window are still `FrameProfiler`.
 
-`engine-3d` adoption: each walk fills one `FlatRenderList` from the visible pool (material = pass bucket, shader 1 = cutout, depth = closest-point distance squared) and `drawCollected` selects through the `FramePasses` pipeline. Terrain and opaque keep the old front-to-back order with cutouts after solids; alpha keeps walk order with no distance sort, as before. Sky, water, and the refraction copy are pipeline records (target and order); their draws stay manual. `render.passes` is wired in `EngineConsole` (headless binds a fresh pipeline) and bound by `ForwardRenderer` in the viewer, with each pass's last selected count as `items`.
+`engine-3d` adoption: each walk fills one `FlatRenderList` from the visible pool (material = pass bucket, shader 1 = cutout, depth = closest-point distance squared) and `drawCollected` selects through the `FramePasses` pipeline. Terrain and opaque keep the old front-to-back order with cutouts after solids; alpha keeps walk order with no distance sort, as before. Sky, water, and the shadow depth pass draw no flat items; they record real draw counts with `recordDraws` (reset at frame start) and their draws stay manual. The refraction copy is a blit and records none. `render.passes` is wired in `EngineConsole` (headless binds a fresh pipeline) and bound by `ForwardRenderer` in the viewer, with each pass's last selected count as `items`.
 
-Adopted from `engine-gl`: `GlStateCache` wrap memory in `bindUnit` (per texture id; unit bindings stay in `ForwardRenderer.unitTex`), program binds at every `glUseProgram` site in `ForwardRenderer` (the cache forgets only the program at frame start via `invalidateProgram()`, because HUD/libGDX bind programs between frames), filter memory at upload (`DdsTexture`, the white texture in `GpuCache`, and frame-target creation; each upload cache invalidates on dispose because GL may recycle ids), `ShaderVariants.injectDefines` for the world shader's `ALPHA_TEST` line (byte-identical to the old hand-built prefix), and the `RenderTargetDesc` factory for the scene, reflection, and refraction targets through the GL `FboBackend` in `ForwardRenderer`. Resize now recreates ids instead of reallocating in place; every use reads ids through the backend accessors. Formats stay as before: RGBA8 color everywhere (NEAREST on the scene target), depth renderbuffers on scene and reflection, a depth texture on refraction. Target creation always sets filter and wrap on the fresh GL object, then records them; backend dispose forgets the ids. The cache answer alone is not trusted at creation, because a recycled id can still hold a deleted texture's entry, and a fresh texture with default params is incomplete.
+Adopted from `engine-gl`: `GlStateCache` wrap memory in `bindUnit` (per texture id; unit bindings stay in `ForwardRenderer.unitTex`), program binds at every `glUseProgram` site in `ForwardRenderer` (the cache forgets only the program at frame start via `invalidateProgram()`, because HUD/libGDX bind programs between frames), filter memory at upload (`LwjglTextureBackend` over engine-gl `DdsParser`, the white texture in `GpuCache`, and frame-target creation; each upload cache invalidates on dispose because GL may recycle ids), `ShaderVariants.injectDefines` for the world shader's `ALPHA_TEST` line (byte-identical to the old hand-built prefix), and the `RenderTargetDesc` factory for the scene, reflection, and refraction targets through the GL `FboBackend` in `ForwardRenderer`. Resize now recreates ids instead of reallocating in place; every use reads ids through the backend accessors. Formats stay as before: RGBA8 color everywhere (NEAREST on the scene target), depth renderbuffers on scene and reflection, a depth texture on refraction. Target creation always sets filter and wrap on the fresh GL object, then records them; backend dispose forgets the ids. DDS decode and upload-once caching run through engine-gl `TextureCache` (`GpuCache` supplies VFS reads by key, `LwjglTextureBackend` uploads; dispose forgets ids in the state cache first). The cache answer alone is not trusted at creation, because a recycled id can still hold a deleted texture's entry, and a fresh texture with default params is incomplete.
 
 ## Modules and packages
 
@@ -93,7 +94,7 @@ flowchart TD
 | `io.github.jvmmw.lwjgl3` | `Lwjgl3Launcher` (GL 3.3, 1280×720, vsync, depth 24, no stencil, no MSAA). `StartupHelper` is third-party Apache (damios), not this port: restart the JVM for macOS `-XstartOnFirstThread`, Windows native extract, Linux NVIDIA `__GL_THREADED_OPTIMIZATIONS=0`. |
 | `bsa` | `BsaArchive`. Morrowind BSA (`header id 0x100`). Lookup by lowercase path. Extract one file to a dest. |
 | `vfs` | `VfsManager` (last registered source wins), `FileSystemArchive` (loose files). |
-| `resource` | `TestData` (data path, VFS mount, HUD cell names, extract-to-`testdata/`), `DdsTexture` (DDS upload), `TexturePaths` (mesh/texture path fixups). |
+| `resource` | `TestData` (data path, VFS mount, HUD cell names, extract-to-`testdata/`), `TexturePaths` (mesh/texture path fixups). DDS decode and upload live in engine-gl (`DdsParser`, `TextureCache`). |
 | `esm` | ESM records the viewer uses. Not a full plugin list. One `Morrowind.esm` per load. |
 | `nif` | `.nif` / `.kf` records. Parse only. No GL. |
 | `render` | Scene graph, GPU meshes, forward frame, cell build, actors, Bullet, Recast/Detour, sky, water, doors, containers, take. |
@@ -112,9 +113,9 @@ flowchart TD
   TestData --> VfsManager
   VfsManager --> cache["gitignored testdata/"]
   cache --> NifFile
-  cache --> DdsTexture
+  cache --> LwjglTextureBackend
   NifFile --> NifSceneBuilder
-  DdsTexture --> GpuCache
+  LwjglTextureBackend --> GpuCache
   NifSceneBuilder --> GpuCache
   EsmFile --> CellSceneBuilder
   GpuCache --> CellSceneBuilder
@@ -265,7 +266,7 @@ Config keys, in order env, then `-D`, then gitignored `local.properties` (`TestD
 
 VFS build (`TestData.vfs`, `131`): `Morrowind.bsa` if present, then the data dir, then each extra dir. `VfsManager.buildIndex` (`67`) lets the later source replace the same lowercase path. `normalize` lowercases and flips backslashes.
 
-`TestData.ensureNif` (`111`) extracts the nif and every external `NiSourceTexture`, after `TexturePaths.correctTexturePath`. `DdsTexture.load` uploads every mip before it enables the mip filter (`resource/DdsTexture.java` class comment). Setting the filter earlier leaves new land white.
+`TestData.ensureNif` (`111`) extracts the nif and every external `NiSourceTexture`, after `TexturePaths.correctTexturePath`. `LwjglTextureBackend` uploads every mip before it enables the mip filter (engine-gl `DdsParser` does the decode). Setting the filter earlier leaves new land white.
 
 `GpuCache` (`render/GpuCache.java`): process-lifetime maps of DDS, `NifSceneBuilder`, static mesh templates (`build(false)`), and bone templates (`buildBones`). Cell swaps must not dispose these. Skinned copies and land blend maps are per cell and do go away (class comment, `20`). A 1×1 white texture is created on first `whiteId`.
 
@@ -359,7 +360,7 @@ Header present, by package:
 
 No header (this repo’s host, or a derived shader/algorithm living in an unmarked file):
 
-- Host: `JvmMwApp`, `AwtText`, `Lwjgl3Launcher`, all of `debug/`, `TestData`, `DdsTexture`
+- Host: `JvmMwApp`, `AwtText`, `Lwjgl3Launcher`, all of `debug/`, `TestData`
 - Scene and GPU: `SceneNode`, `MeshGpu`, `MeshInstance`, `NifSceneBuilder`, `ForwardRenderer`, `CellSceneBuilder`, `CellLight`, `CellLighting`, `ClearCycle`, `SkyAtmosphere`, `SkyClouds`, `SkyStars`, `SkySun`
 - Bullet and nav: `BulletWorld`, `BulletColliderDebug`, `CollisionMesh`, `CollisionTris`, `NavmeshBaker`, `NavmeshCache`, `NavmeshDb`, `NavmeshDebug`, `NavmeshGaps`, `NavmeshQuery`
 - Third-party: `StartupHelper` (Apache, damios)

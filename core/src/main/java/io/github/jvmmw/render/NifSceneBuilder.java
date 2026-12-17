@@ -16,7 +16,6 @@ import io.github.jvmmw.nif.NiVertexColorProperty;
 import io.github.jvmmw.nif.NiZBufferProperty;
 import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.nif.NifRecord;
-import io.github.jvmmw.resource.DdsTexture;
 import io.github.jvmmw.resource.TexturePaths;
 
 import com.badlogic.gdx.Gdx;
@@ -533,9 +532,9 @@ public final class NifSceneBuilder {
         NifRecord src = nif.get(slot.source);
         if (src instanceof NiSourceTexture st && !st.file.isEmpty()) {
             String vfs = TexturePaths.correctTexturePath(st.file, exists);
-            DdsTexture dds = GpuCache.texture(vfs);
-            if (dds != null) {
-                return dds.textureId;
+            int tex = GpuCache.texture(vfs);
+            if (tex != 0) {
+                return tex;
             }
         }
         return whiteTex;

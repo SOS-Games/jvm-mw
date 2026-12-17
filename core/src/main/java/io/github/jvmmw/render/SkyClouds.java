@@ -1,7 +1,6 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.nif.NifFile;
-import io.github.jvmmw.resource.DdsTexture;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
@@ -27,7 +26,7 @@ public final class SkyClouds {
     public static final float SPEED = 1.25f;
 
     private NifSceneBuilder builder;
-    private DdsTexture texture;
+    private int texture;
     public SceneNode root;
     public float timer;
 
@@ -38,10 +37,10 @@ public final class SkyClouds {
         root = builder.build(true);
         String vfs = TexturePaths.correctTexturePath(TEXTURE, TestData::vfsExists);
         texture = GpuCache.texture(vfs);
-        if (texture == null) {
+        if (texture == 0) {
             throw new IllegalStateException("cloud texture " + vfs);
         }
-        mark(root, texture.textureId);
+        mark(root, texture);
         root.updateWorld(new Matrix4());
         Gdx.app.log("SkyClouds", "loaded " + MODEL + " tex=" + vfs);
     }
@@ -78,7 +77,7 @@ public final class SkyClouds {
             builder.dispose();
             builder = null;
         }
-        texture = null;
+        texture = 0;
         root = null;
     }
 }

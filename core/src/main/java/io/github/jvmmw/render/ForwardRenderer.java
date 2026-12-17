@@ -23,7 +23,9 @@ import io.github.sosgames.engine.gl.RenderTargetDesc;
 import io.github.sosgames.engine.gl.RenderTargetFactory;
 import io.github.sosgames.engine.gl.ShaderVariants;
 import io.github.sosgames.engine.threed.FlatRenderList;
+import io.github.sosgames.engine.threed.Frustum;
 import io.github.sosgames.engine.threed.RenderPipeline;
+import io.github.sosgames.engine.threed.ReversedZProjection;
 import io.github.sosgames.engine.threed.RenderProbe;
 
 import java.lang.reflect.Method;
@@ -332,6 +334,8 @@ public final class ForwardRenderer {
     /** Engine-3d list filled from the pool after each walk. Items stay in walk order. */
     private final FlatRenderList flatList = new FlatRenderList();
     private final RenderPipeline pipeline = FramePasses.create();
+    /** Engine frustum mirroring cam.frustum, refreshed in syncFrustum for mesh and chunk culling. */
+    private final Frustum cullFrustum = new Frustum();
     private int[] passOrder = new int[512];
     /** Last texture bound per unit (0–15; units 5–13 carry merged land layers). −1 means unknown. */
     private final int[] unitTex = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
@@ -666,6 +670,10 @@ public final class ForwardRenderer {
                 chkGl("sky");
             }
             prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
+            // The engine cull frustum only refreshes here and in the reflection pass;
+            // without this it goes stale on frames where no reflection ran (looking
+            // up, away from water), which culled body parts and passed everything else.
+            syncFrustum(cam);
             // One walk for land, solid meshes, and leaves. Pass 1 draws first.
             beginTimed(FrameProfiler.TERRAIN);
             try {
@@ -884,8 +892,11 @@ public final class ForwardRenderer {
     }
 
     /**
-     * Ortho camera along the sun, centered on the eye point and snapped to
-     * shadow texels in light space so walking does not swim the map.
+     * Ortho camera along the sun, centered on the ground under the eye and
+     * snapped to shadow texels in light space so walking does not swim the
+     * map. Centering on the ground keeps the terrain inside the fixed
+     * near/far span at any eye height; centering on the eye pushed the
+     * ground past the far plane once the eye flew high enough.
      * Builds view rows from a right/up/backward basis, then a symmetric
      * ortho, then folds the 0..1 bias into {@link #shadowMatrix}.
      */
@@ -932,7 +943,14 @@ public final class ForwardRenderer {
         lightRight.set(rx, ry, rz);
         lightUp.set(ux, uy, uz);
         float half = shadowHalf();
-        shadowCenter.set(cam.position.x, cam.position.y, cam.position.z);
+        float centerY = cam.position.y;
+        if (lighting != null && lighting.horizonHeights != null) {
+            float groundY = lighting.horizonAt(cam.position.x, -cam.position.z);
+            if (Float.isFinite(groundY)) {
+                centerY = Math.min(groundY, cam.position.y);
+            }
+        }
+        shadowCenter.set(cam.position.x, centerY, cam.position.z);
         float texel = 2f * half / SHADOW_SIZE;
         float dotR = shadowCenter.x * rx + shadowCenter.y * ry + shadowCenter.z * rz;
         float dotU = shadowCenter.x * ux + shadowCenter.y * uy + shadowCenter.z * uz;
@@ -1316,6 +1334,9 @@ public final class ForwardRenderer {
         // Keep fragments with world.y >= water height (the side that should appear in the mirror).
         // The mirror draws with shadows off: sampling there doubles the PCF cost for a blurry map.
         prepareWorldPrograms(cam, lighting, false, below, 0f, 1f, 0f, -WaterMesh.HEIGHT, false);
+        // cam.combined is still the player matrix here (only cam.view was mirrored),
+        // so this refreshes the cull frustum the mirror walk tests against.
+        syncFrustum(cam);
         collectVisible(cam, root, true);
         drawCollected(cam, 1, lighting, true);
         drawCollected(cam, 0, lighting, true);
@@ -1631,6 +1652,7 @@ public final class ForwardRenderer {
     private void syncFrustum(PerspectiveCamera cam) {
         frustumInv.set(cam.combined).inv();
         cam.frustum.update(frustumInv);
+        cullFrustum.set(cam.combined.val);
     }
 
     /**
@@ -1668,12 +1690,14 @@ public final class ForwardRenderer {
             aabbMin.set(minX, minY, minZ);
             aabbMax.set(maxX, maxY, maxZ);
             cullBox.set(aabbMin, aabbMax);
-            return !cam.frustum.boundsInFrustum(cullBox);
+            return !cullFrustum.intersectsAabb(cullBox.min.x, cullBox.min.y, cullBox.min.z,
+                cullBox.max.x, cullBox.max.y, cullBox.max.z);
         }
         aabbMin.set(minX, minY, minZ);
         aabbMax.set(maxX, maxY, maxZ);
         cullBox.set(aabbMin, aabbMax);
-        if (!cam.frustum.boundsInFrustum(cullBox)) {
+        if (!cullFrustum.intersectsAabb(cullBox.min.x, cullBox.min.y, cullBox.min.z,
+            cullBox.max.x, cullBox.max.y, cullBox.max.z)) {
             return true;
         }
         if (node.debugDraw || terrainChunk(node)) {
@@ -1708,7 +1732,8 @@ public final class ForwardRenderer {
         cullBox.inf();
         mesh.expandWorldAabb(node.world, cullBox);
         if (node.debugDraw) {
-            return !cam.frustum.boundsInFrustum(cullBox);
+            return !cullFrustum.intersectsAabb(cullBox.min.x, cullBox.min.y, cullBox.min.z,
+                cullBox.max.x, cullBox.max.y, cullBox.max.z);
         }
         if (reflection && waterPlaneClipped()) {
             return true;
@@ -1723,7 +1748,8 @@ public final class ForwardRenderer {
         if (reflection) {
             reflectCullBoxOverWater();
         }
-        if (!cam.frustum.boundsInFrustum(cullBox)) {
+        if (!cullFrustum.intersectsAabb(cullBox.min.x, cullBox.min.y, cullBox.min.z,
+            cullBox.max.x, cullBox.max.y, cullBox.max.z)) {
             if (profiler != null) {
                 profiler.addCulledFrustum();
             }
@@ -2514,21 +2540,7 @@ public final class ForwardRenderer {
     /** Near is window depth 1, far is 0. The camera matrix itself is left alone for culling. */
     private void refreshDrawCombined(PerspectiveCamera cam) {
         drawProj.set(cam.projection);
-        if (clipZeroToOne) {
-            float n = Math.abs(cam.near);
-            float f = Math.abs(cam.far);
-            if (n < 1e-4f) {
-                n = 1e-4f;
-            }
-            if (!(f > n)) {
-                f = n + 1f;
-            }
-            drawProj.val[Matrix4.M22] = n / (f - n);
-            drawProj.val[Matrix4.M23] = (f * n) / (f - n);
-        } else {
-            drawProj.val[Matrix4.M22] = -drawProj.val[Matrix4.M22];
-            drawProj.val[Matrix4.M23] = -drawProj.val[Matrix4.M23];
-        }
+        ReversedZProjection.applyReversedZ(drawProj.val, cam.near, cam.far, clipZeroToOne);
         drawCombined.set(drawProj).mul(cam.view);
     }
 

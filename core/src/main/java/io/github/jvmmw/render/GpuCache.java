@@ -7,7 +7,10 @@ package io.github.jvmmw.render;
 
 import io.github.jvmmw.nif.NifFile;
 import io.github.sosgames.engine.gl.GlStateCache;
-import io.github.jvmmw.resource.DdsTexture;
+import io.github.sosgames.engine.gl.DdsImage;
+import io.github.sosgames.engine.gl.DdsParser;
+import io.github.sosgames.engine.gl.TextureCache;
+import io.github.sosgames.engine.gl.TextureProbe;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
@@ -30,9 +33,8 @@ public final class GpuCache {
     private GpuCache() {
     }
 
-    private static final DdsTexture.Cpu MISSING = new DdsTexture.Cpu(0, 0, 0, false, 0, 0, java.util.List.of());
-    private static final Map<String, DdsTexture> textures = new ConcurrentHashMap<>();
-    private static final Map<String, DdsTexture.Cpu> decoded = new ConcurrentHashMap<>();
+    // Decoded images and uploaded textures live in the engine TextureCache
+    // below; this class keeps only the Morrowind path rules around it.
     private static final Map<String, NifFile> parsed = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Object> parseLocks = new ConcurrentHashMap<>();
     private static final Map<String, NifSceneBuilder> nifs = new ConcurrentHashMap<>();
@@ -49,8 +51,19 @@ public final class GpuCache {
      */
     public static final GlStateCache TEXTURE_CACHE = new GlStateCache(5);
 
+    /**
+     * Decoded DDS images and uploaded textures by VFS path. Disposal
+     * forgets each handle in {@link #TEXTURE_CACHE} before deleting it.
+     */
+    private static final TextureCache TEXTURES =
+        new TextureCache(new LwjglTextureBackend(), TEXTURE_CACHE);
+
+    static {
+        TextureProbe.bind(TEXTURES);
+    }
+
     public static int texGpu() {
-        return textures.size();
+        return TEXTURES.count();
     }
 
     public static int nifGpu() {
@@ -97,48 +110,52 @@ public final class GpuCache {
 
     /** Decode a texture on a worker. Upload happens later on the main thread. */
     public static void prefetchTexture(String vfs) {
-        if (vfs == null || vfs.isEmpty() || textures.containsKey(vfs) || decoded.containsKey(vfs)) {
+        if (vfs == null || vfs.isEmpty() || TEXTURES.handle(vfs) != 0 || TEXTURES.hasImage(vfs)) {
             return;
         }
         Object lock = parseLocks.computeIfAbsent("tex:" + vfs, k -> new Object());
         synchronized (lock) {
-            if (textures.containsKey(vfs) || decoded.containsKey(vfs)) {
+            if (TEXTURES.handle(vfs) != 0 || TEXTURES.hasImage(vfs)) {
                 return;
             }
-            try {
-                decoded.put(vfs, DdsTexture.decode(TestData.readBytes(vfs), vfs));
-            } catch (Exception e) {
-                decoded.put(vfs, MISSING);
-            }
+            TEXTURES.image(vfs, () -> decodeQuiet(vfs));
         }
     }
 
-    public static DdsTexture texture(String vfs) {
-        if (vfs == null || vfs.isEmpty()) {
+    private static DdsImage decodeQuiet(String vfs) {
+        try {
+            return DdsParser.parse(TestData.readBytes(vfs), vfs);
+        } catch (Exception e) {
             return null;
         }
-        DdsTexture hit = textures.get(vfs);
-        if (hit != null) {
-            return hit;
+    }
+
+    /** Uploaded texture id for a VFS path, or 0 when missing or unreadable. */
+    public static int texture(String vfs) {
+        if (vfs == null || vfs.isEmpty()) {
+            return 0;
         }
         try {
-            DdsTexture.Cpu cpu = decoded.get(vfs);
-            if (cpu == MISSING) {
-                return null;
+            int hit = TEXTURES.handle(vfs);
+            if (hit != 0) {
+                return hit;
             }
-            if (cpu == null) {
-                cpu = DdsTexture.decode(TestData.readBytes(vfs), vfs);
-                decoded.put(vfs, cpu);
+            DdsImage image = TEXTURES.image(vfs, () -> decodeLogged(vfs));
+            if (image == null || !image.usable()) {
+                return 0;
             }
-            if (cpu.width <= 0 || cpu.levels.isEmpty()) {
-                return null;
-            }
-            DdsTexture dds = DdsTexture.upload(cpu);
-            textures.put(vfs, dds);
-            return dds;
+            return TEXTURES.texture(vfs, image);
         } catch (Exception e) {
             Gdx.app.error("GpuCache", "Texture failed: " + vfs + " " + e.getMessage());
-            decoded.put(vfs, MISSING);
+            return 0;
+        }
+    }
+
+    private static DdsImage decodeLogged(String vfs) {
+        try {
+            return DdsParser.parse(TestData.readBytes(vfs), vfs);
+        } catch (Exception e) {
+            Gdx.app.error("GpuCache", "Texture failed: " + vfs + " " + e.getMessage());
             return null;
         }
     }
@@ -203,12 +220,7 @@ public final class GpuCache {
         parsed.clear();
         meshTemplates.clear();
         boneTemplates.clear();
-        for (DdsTexture dds : textures.values()) {
-            TEXTURE_CACHE.forgetTexture(dds.textureId);
-            dds.dispose();
-        }
-        textures.clear();
-        decoded.clear();
+        TEXTURES.disposeAll();
         if (whiteTex != 0) {
             TEXTURE_CACHE.forgetTexture(whiteTex);
             Gdx.gl.glDeleteTexture(whiteTex);

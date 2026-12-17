@@ -6,7 +6,6 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.esm.LandRecord;
-import io.github.jvmmw.resource.DdsTexture;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
@@ -558,7 +557,7 @@ public final class LandMesh {
     }
 
     private int bind(String vfs) {
-        DdsTexture dds = GpuCache.texture(vfs);
-        return dds != null ? dds.textureId : GpuCache.whiteId();
+        int tex = GpuCache.texture(vfs);
+        return tex != 0 ? tex : GpuCache.whiteId();
     }
 }

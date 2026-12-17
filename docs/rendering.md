@@ -24,7 +24,7 @@ Window: `Lwjgl3Launcher` requests GL 3.3, 1280×720, RGBA8, depth 24, no stencil
 | Node tree | `SceneNode` | `render/SceneNode.java` |
 | `.nif` → meshes | `NifSceneBuilder` | `render/NifSceneBuilder.java` |
 | Shared textures and static VAOs | `GpuCache` | `render/GpuCache.java` |
-| DDS upload | `DdsTexture` | `resource/DdsTexture.java` |
+| DDS decode and upload cache | engine-gl `DdsParser` + `TextureCache`; upload in `LwjglTextureBackend` | `render/GpuCache.java` (VFS reads and keys) |
 | Land layers | `LandMesh` | `render/LandMesh.java` |
 | Cell root, lights, water follow | `CellSceneBuilder` | `render/CellSceneBuilder.java` |
 | CPU skin | `Skinning`, `NpcMannequin` | `nif/Skinning.java`, `render/NpcMannequin.java` |
@@ -106,7 +106,7 @@ terrainPass ? 1 : alphaBlend ? 2 : 0
 
 Scene-graph order inside the alpha pass. Land and solid meshes are sorted front to back so the early depth test can drop hidden pixels. Cutout meshes (alpha test, no blend) draw after the solid ones. `noSorter` only changes whether a blended mesh writes depth.
 
-One walk fills the pool, then one engine-3d flat list: material is the pass bucket above, shader 1 marks cutout, depth is the closest-point distance squared. The `FramePasses` terrain and opaque passes select and sort that list front to back with cutouts after solids and ties in walk order. The alpha pass selects in walk order with no distance sort, as the old alpha list drew. The main frame draws through those selections. The reflection walk is separate and does not keep alpha. There is no refraction scene walk. `render.passes` reports the ten passes in draw order (shadow depth, reflection sky/terrain/opaque, sky, terrain, opaque, refraction copy, water, alpha) and each pass's last selected item count. Sky, water, the refraction copy, and the shadow depth pass draw no flat items through this list; their passes record target and order only and their drawing code stays manual in `ForwardRenderer`. The shadow depth pass runs before the reflection block, into its own standard-depth target; the main passes keep reversed-Z.
+One walk fills the pool, then one engine-3d flat list: material is the pass bucket above, shader 1 marks cutout, depth is the closest-point distance squared. The `FramePasses` terrain and opaque passes select and sort that list front to back with cutouts after solids and ties in walk order. The alpha pass selects in walk order with no distance sort, as the old alpha list drew. The main frame draws through those selections. The reflection walk is separate and does not keep alpha. There is no refraction scene walk. `render.passes` reports the ten passes in draw order (shadow depth, reflection sky/terrain/opaque, sky, terrain, opaque, refraction copy, water, alpha) and each pass's last selected item count. Sky, water, and the shadow depth pass draw no flat items through this list; they record real draw counts with `recordDraws` (reset at frame start) and report them as items, and their drawing code stays manual in `ForwardRenderer`. The refraction copy is a blit and records no draws. The shadow depth pass runs before the reflection block, into its own standard-depth target; the main passes keep reversed-Z.
 
 ### State set per world mesh (`573`)
 
@@ -143,7 +143,7 @@ pixels = radius * viewportPx / (abs(viewZ) * 2 * tan(fov/2))
 
 Distance (`717`): squared distance from the camera to the AABB, 0 if the camera is inside. Drop when it exceeds `7168²` (`CellLighting.VIEW_DISTANCE`). Land is exempt. A mesh whose longest world axis is ≥ 128 (`LANDMARK_EXTENT`, `709`) is exempt (trees, shacks). The test uses the unmirrored box and the real camera position. The camera is not moved for the reflection pass.
 
-Frustum: `MeshGpu.expandWorldAabb` transforms the 8 corners by `node.world` and tests `cam.frustum.boundsInFrustum` (libGDX: false only when all 8 corners are outside one plane). On the reflection pass the box is mirrored over `y = -1` first: `y' = 2*HEIGHT - y`. The frustum object stays the player frustum. `renderReflection` does not call `camera.update()` or `syncFrustum` until after the matrices are restored. Rebuilding the frustum from the reflected `combined` inverts the planes and culls everything but sky; that comment is the constraint.
+Frustum: `MeshGpu.expandWorldAabb` transforms the 8 corners by `node.world` and tests the engine-3d `Frustum` mirrored from `cam.frustum` in `syncFrustum` (positive-vertex AABB test: false only when all 8 corners are outside one plane; decisions pinned against libGDX by captured-case tests). `syncFrustum` refreshes it before both walks every frame, because libGDX refreshes its own frustum in `camera.update()` and the folded copy otherwise goes stale on frames with no reflection pass. On the reflection pass the box is mirrored over `y = -1` first: `y' = 2*HEIGHT - y`. The frustum object stays the player frustum. `renderReflection` does not call `camera.update()` or `syncFrustum` until after the matrices are restored. Rebuilding the frustum from the reflected `combined` inverts the planes and culls everything but sky; that comment is the constraint.
 
 Before that per-mesh test, each direct child of the cell root is a chunk with one world box (32 units of slack). The walk does not open a chunk outside the frustum. On the main view it also skips a chunk that is small and past 7168, or smaller than 2 pixels, using the same rules as a mesh. Land chunks stay once they touch the frustum. The reflection walk mirrors the chunk box and tests that against the player frustum, and it skips a chunk whose top is below `y = HEIGHT`. Meshes inside a skipped chunk are not visited. `ms.terrain` and `ms.rttReflect` include this walk; the draws themselves are the lists it fills. `tan(fov/2)` is computed once per walk.
 
@@ -159,7 +159,7 @@ The main view draws into a window-sized framebuffer: an RGBA8 color texture and 
 
 Depth is reversed. Near is 1, far is 0, the clear is 0, and the test is `GL_GEQUAL` (`GL_EQUAL` on later land layers). The camera’s projection is not modified, so the frustum stays the normal [−1, 1] box. Draws use a copy, `drawCombined`.
 
-`glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE)` is on for the 3D passes when the context is GL 4.5 or exposes `GL_ARB_clip_control`, and it is turned off again before the HUD. The reversed matrix is `M22 = near / (far - near)`, `M23 = far * near / (far - near)`. Without clip control, those two elements of the ordinary projection are negated, which still puts near at window depth 1 and far at 0. Both paths store the same window depth. The water shader converts a sample with:
+`glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE)` is on for the 3D passes when the context is GL 4.5 or exposes `GL_ARB_clip_control`, and it is turned off again before the HUD. The reversed matrix is `M22 = near / (far - near)`, `M23 = far * near / (far - near)`. Without clip control, those two elements of the ordinary projection are negated, which still puts near at window depth 1 and far at 0. Both paths store the same window depth. The depth row is written by engine-3d `ReversedZProjection.applyReversedZ` on a copy of `cam.projection`, which stays untouched for the frustum and feature-size tests. The water shader converts a sample with:
 
 ```text
 viewZ = (near * far) / (depth * (far - near) + near)
@@ -234,9 +234,9 @@ Sky roots are owned by `ForwardRenderer`, not the cell tree. Atmosphere, clouds,
 
 `MeshGpu` constructor (`86`) uploads an interleaved float VBO and a `short` index buffer. `dynamic == true` uses `GL_DYNAMIC_DRAW` (skinned parts only, `NifSceneBuilder.java:281`). Static meshes and land use `GL_STATIC_DRAW`. Index type is `GL_UNSIGNED_SHORT`. Land is 65×65 (`LandRecord.SIZE`); 64×64×6 indices fit in that type.
 
-`GpuCache` (`25`) interns DDS by VFS path and static NIF templates (`meshTemplate` → `build(false)`). `cloneTree` (`NpcMannequin.java:2002`) shares the `MeshGpu`. Material flags live on `MeshGpu`, not on the instance. Two placements of one chair share the VAO and the material. Skinned copies, land meshes, blend maps, and the water mesh are not in that cache. `GpuCache.dispose` runs from `ForwardRenderer.dispose` (`1120`). `CellSceneBuilder.dispose` releases land, water, and `NpcMannequin.ownedGpus` (`909`).
+`GpuCache` interns DDS by VFS path through the engine-gl `TextureCache` (VFS reads stay here as the decode supplier; `LwjglTextureBackend` does the GL upload) and static NIF templates (`meshTemplate` → `build(false)`). `cloneTree` (`NpcMannequin.java:2002`) shares the `MeshGpu`. Material flags live on `MeshGpu`, not on the instance. Two placements of one chair share the VAO and the material. Skinned copies, land meshes, blend maps, and the water mesh are not in that cache. `GpuCache.dispose` runs from `ForwardRenderer.dispose` (`1120`). `CellSceneBuilder.dispose` releases land, water, and `NpcMannequin.ownedGpus` (`909`).
 
-`DdsTexture.load` (`31`): DXT1/3/5 or uncompressed RGB/RGBA. Min filter stays `GL_LINEAR` and `GL_TEXTURE_MAX_LEVEL` stays 0 until every mip is uploaded, then max level is `count-1` and min filter becomes `GL_LINEAR_MIPMAP_LINEAR` if there is more than one mip (`109`). Setting a mipmap filter on an incomplete texture samples white. Blend maps repeat that rule (`LandMesh.java:251`): `GL_R8`, unpack alignment 1, 17×17, linear, clamp, max level 0, before `glTexImage2D`.
+Engine-gl `DdsParser` decodes DXT1/3/5 or uncompressed RGB/RGBA into level buffers, and `LwjglTextureBackend` uploads them. Min filter stays `GL_LINEAR` and `GL_TEXTURE_MAX_LEVEL` stays 0 until every mip is uploaded, then max level is `count-1` and min filter becomes `GL_LINEAR_MIPMAP_LINEAR` if there is more than one mip. Setting a mipmap filter on an incomplete texture samples white. Blend maps repeat that rule (`LandMesh.java:251`): `GL_R8`, unpack alignment 1, 17×17, linear, clamp, max level 0, before `glTexImage2D`.
 
 `flattenOnto` (`330`) walks ancestor properties onto the mesh. Alpha blend/test, blend factors, depth, stencil-both and alpha → `cull = false`. Dest blend `GL_DST_ALPHA` is rewritten to `GL_ONE` (`386`). Textures: slot 0 base, 1 dark, 2 detail, 4 glow (`465`). Missing source → 1×1 white (`GpuCache.whiteId`).
 
@@ -343,7 +343,7 @@ The headless `debugCli` does not create a GL context. It cannot validate a shade
 - Do not frustum-cull sky or the water plane.
 - The reflection map is half the window, same aspect as the screen. [phase33-water-rtt.md](phases/phase33-water-rtt.md) said to keep it at 512×512; that rule is superseded. The separate refraction scene pass is gone: [phase59-main-refraction.md](phases/phase59-main-refraction.md) supersedes that other rule in the same phase doc. Refraction is a window-sized copy.
 - Shared `MeshGpu` means shared materials. Per-placement data is the `SceneNode` transform and `MeshInstance.frontClockwise` / skin fields.
-- DDS and blend maps must be complete before the first sample or the first outdoor frame flashes white (`DdsTexture.java:16`, `LandMesh.java:34`).
+- DDS and blend maps must be complete before the first sample or the first outdoor frame flashes white (engine-gl `DdsParser`/`TextureCache`, `LandMesh.java:34`).
 - `glGetError` after `render` is the frame's `glError=` (`1250`). A non-zero value is a failed invariant, not a profiler section.
 
 ## Divergence
