@@ -116,6 +116,26 @@ public final class DebugVars {
     public static boolean travelMode = b("travelMode", false);
 
     /**
+     * Item id issued into the player inventory at spawn (carry only, not
+     * worn), for testing a weapon type without finding one in the world.
+     * Unset: nothing extra spawns.
+     */
+    public static String startItem = value("startItem");
+
+    /**
+     * Seed one weapon of every type (0..13) into the player inventory at
+     * spawn, carry only. Picks the first object id per type in sorted
+     * order, which may come from a mod. For swing-animation testing.
+     */
+    public static boolean startAllWeapons = b("startAllWeapons", false);
+
+    /**
+     * Bow/crossbow draw and cooldown speed multiplier (1 = vanilla). Test
+     * aid: 10 draws and re-fires ten times faster at full strength.
+     */
+    public static float rangedSpeedMult = f("rangedSpeedMult", 1f);
+
+    /**
      * Bisect switches from the vanishing-skin hunt (root cause was posing
      * stranding rigid pieces at the origin; all off by default now).
      * noCull draws every mesh in surviving chunks; noDepth forces the
@@ -175,6 +195,9 @@ public final class DebugVars {
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
         shared.register("combat", () -> combat ? "1" : "0", DebugVars::writeCombat);
         shared.register("travelMode", () -> travelMode ? "1" : "0", DebugVars::writeTravelMode);
+        shared.register("startItem", () -> startItem == null ? "" : startItem, null);
+        shared.register("startAllWeapons", () -> startAllWeapons ? "1" : "0", null);
+        shared.register("rangedSpeedMult", () -> Float.toString(rangedSpeedMult), DebugVars::writeRangedSpeedMult);
         shared.register("noCull", () -> noCull ? "1" : "0", DebugVars::writeNoCull);
         shared.register("noDepth", () -> noDepth ? "1" : "0", DebugVars::writeNoDepth);
         shared.register("noCullFace", () -> noCullFace ? "1" : "0", DebugVars::writeNoCullFace);
@@ -228,6 +251,17 @@ public final class DebugVars {
     private static void writeCombat(String raw) {
         combat = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeRangedSpeedMult(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                rangedSpeedMult = Math.max(0.05f, value);
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
     }
 
     private static void writeTravelMode(String raw) {
@@ -328,6 +362,9 @@ public final class DebugVars {
             .append(" noDepth=").append(noDepth ? 1 : 0)
             .append(" noCullFace=").append(noCullFace ? 1 : 0)
             .append(" bodiesOnTop=").append(bodiesOnTop ? 1 : 0)
+            .append(" startItem=").append(startItem == null ? "" : startItem)
+            .append(" startAllWeapons=").append(startAllWeapons ? 1 : 0)
+            .append(" rangedSpeedMult=").append(rangedSpeedMult)
             .append('\n');
     }
 

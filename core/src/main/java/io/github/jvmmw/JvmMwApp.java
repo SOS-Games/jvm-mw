@@ -1998,7 +1998,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         pruneWorn();
         playerVitals.fatigue = Math.max(0f,
             playerVitals.fatigue - (float) CombatRules.attackFatigueCost(fighter));
-        playerAttackCooldownLeft = (float) maxSeconds;
+        playerAttackCooldownLeft = (float) (maxSeconds / Math.max(0.05f, DebugVars.rangedSpeedMult));
         cellBuilder.playerRangedAnim(weapon, true);
     }
 
@@ -2111,7 +2111,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                 || (!attackHeldKey && !attackHeldMouse)) {
                 cancelDraw();
             } else {
-                drawSeconds += dt;
+                drawSeconds += dt * Math.max(0.05f, DebugVars.rangedSpeedMult);
+                // Holding the attack at full draw looses on its own, then the
+                // held-input branch below re-draws after the cooldown.
+                if (drawWeapon != null
+                    && drawSeconds >= CombatRules.attackCooldownSeconds(drawWeapon.weaponSpeed)) {
+                    releaseShot();
+                }
             }
         } else if ((attackHeldKey || attackHeldMouse) && playerAttackCooldownLeft <= 0f) {
             playerAttack();
@@ -2723,6 +2729,33 @@ public final class JvmMwApp extends ApplicationAdapter {
             EsmObject obj = barterObject(id);
             if (obj != null) {
                 EquipRules.equip(playerCounts(), wornBySlot, id, obj);
+            }
+        }
+        if (DebugVars.startItem != null && !DebugVars.startItem.isBlank()) {
+            String id = DebugVars.startItem.toLowerCase(java.util.Locale.ROOT).trim();
+            if (barterObject(id) != null && !playerCounts().containsKey(id)) {
+                playerLoot.add(id);
+            }
+        }
+        if (DebugVars.startAllWeapons && loadedCell != null) {
+            java.util.List<String> ids = new java.util.ArrayList<>(loadedCell.objects.keySet());
+            java.util.Collections.sort(ids);
+            java.util.Set<Integer> seenTypes = new java.util.HashSet<>();
+            for (String id : ids) {
+                EsmObject obj = loadedCell.objects.get(id);
+                if (obj == null || !"WEAP".equals(obj.rec) || obj.weaponType < 0 || obj.weaponType > 13) {
+                    continue;
+                }
+                if (!seenTypes.add(obj.weaponType)) {
+                    continue;
+                }
+                int copies = obj.weaponType == 12 || obj.weaponType == 13 ? 500 : 1;
+                if (copies == 1 && playerCounts().containsKey(id)) {
+                    continue;
+                }
+                for (int i = 0; i < copies; i++) {
+                    playerLoot.add(id);
+                }
             }
         }
     }
@@ -3870,6 +3903,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(",").append((int) playerVitals.magicka).append("/").append((int) playerVitals.baseMagicka)
                 .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue);
             snapshotBuf.append(" spell=").append(knownSpells.get(selectedSpell));
+            snapshotBuf.append(" swing=").append(cellBuilder != null ? cellBuilder.lastSwing() : "-");
             int playerEffects = cellBuilder == null ? 0 : cellBuilder.playerEffectCount();
             if (playerEffects > 0) {
                 snapshotBuf.append(" effects=").append(playerEffects);

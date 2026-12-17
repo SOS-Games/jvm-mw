@@ -31,6 +31,12 @@ proves too small to read well.
 - **Depth pass.** A new engine-3d pass before the sky pass. It draws
   casters with a depth-only program: the world vertex shader plus a
   trivial fragment shader, so vertex layout matches the main draws.
+  The cascade itself (target, light camera, box test, pass state, and
+  the receiver GLSL snippet) lives in engine-3d as
+  `DirectionalShadowMap` and `ShadowGlsl`; `ForwardRenderer` keeps the
+  enable rule, the horizon-grid ground center, the depth programs, and
+  the caster walk. The pass still records its draw count on the
+  pipeline's `shadow` pass.
   Alpha-tested casters (leaves, banners) draw with the alpha-test
   variant so they cast cutout shapes, not boxes.
 - **Casters v1:** terrain (near + far chunks inside the box), opaque
@@ -67,6 +73,9 @@ proves too small to read well.
   the frame byte-identical in program text and equal in cost.
 - F3 gains `shadow=on/off` and `ms.shadow` timing.
 - `render.passes` lists the shadow pass with its draw count.
+- `shadows.stats` reports enabled, map size, box half-size, and last
+  pass caster/triangle counts. `lights.stats` reports the cell light
+  count and per-mesh pick averages.
 - `shot` mode screenshots are the repeatable eye test.
 
 ## Checks before calling it done

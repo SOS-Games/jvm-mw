@@ -23,7 +23,12 @@ Depends on [combat core](combat-core.md) for damage and death.
   the rolled attack type (`<type> start` to
   `<type> small follow stop` via `KfFile.playSegment`),
   falling back to fists. Landed hits
-  flinch (`hit1`–`hit5`), and a killed person plays a death
+  flinch (`hit1`–`hit5`) once per flinch: while a flinch plays,
+  further hits do not restart it and the actor does not swing or
+  cast out of it. A finished one-shot always hands over to idle
+  or walk, so poses from later groups in the animation file
+  (death, knockdown, swim) never leak into a standing actor.
+  A killed person plays a death
   clip and stays down; killed creatures are still removed at
   once. The swing itself is still a cooldown, a reach and
   front-arc test, one log line, and a fatigue charge — the
@@ -32,6 +37,9 @@ Depends on [combat core](combat-core.md) for damage and death.
 - Actors walk through walls and each other still; actor capsules are
   leftover physics work (see [physics.md](physics.md)). Actor
   strikes use the chase step and reach test, not a swing sweep.
+  Reach is the weapon reach stat times 100 (OpenMW
+  `fCombatDistance`), measured center to center for both sides,
+  with no body radius added on top.
 - A damaging player hit shows that actor's health bar at the
   bottom center for three seconds (fading over the last half
   second), OpenMW-style; each new hit refreshes it.

@@ -358,7 +358,8 @@ public final class NpcMannequin {
                 .append("w").append(actor.walking ? 1 : 0)
                 .append("d").append((int) dist)
                 .append("wp").append(actor.waypoints.size())
-                .append("a").append(actor.ammoLeft);
+                .append("a").append(actor.ammoLeft)
+                .append(":").append(actor.idle != null && actor.idle.group != null ? actor.idle.group : "-");
         }
         return out.length() == 0 ? "-" : out.toString();
     }
@@ -657,9 +658,11 @@ public final class NpcMannequin {
     }
 
     /**
-     * Re-dress the player body from the worn set: the template's starting
-     * clothes stay in any slot the player has not replaced. Called on
-     * equip/unequip; the old body's skinned meshes are disposed first.
+     * Re-dress the player body from the worn set, exactly as worn. Called
+     * on equip/unequip; the old body's skinned meshes are disposed first.
+     * The template's starting clothes enter only through the app seeding
+     * them into the worn set at first build: filling empty slots from the
+     * template here made unequipped starter clothing reappear on the body.
      */
     public SceneNode rebuildPlayerAvatar(EsmFile.LoadedCell cell, java.util.Collection<String> wornIds)
         throws Exception {
@@ -675,36 +678,25 @@ public final class NpcMannequin {
                 }
             }
         }
-        java.util.Set<Integer> wornSlots = new java.util.HashSet<>();
-        List<String> worn = new ArrayList<>();
+        disposePlayerAvatar();
+        return buildAvatar(cell, template, avatarDressingIds(wornIds));
+    }
+
+    /** The exact inventory a re-dress builds from: worn ids, lowercased, once each. */
+    static List<String> avatarDressingIds(java.util.Collection<String> wornIds) {
+        List<String> inventory = new ArrayList<>();
         if (wornIds != null) {
             for (String id : wornIds) {
                 if (id == null || id.isEmpty()) {
                     continue;
                 }
-                worn.add(id.toLowerCase(Locale.ROOT));
-                EsmObject obj = cell.objects.get(id.toLowerCase(Locale.ROOT));
-                int slot = obj == null ? -1 : slotFor(obj);
-                if (slot >= 0) {
-                    wornSlots.add(slot);
+                String key = id.toLowerCase(Locale.ROOT);
+                if (!inventory.contains(key)) {
+                    inventory.add(key);
                 }
             }
         }
-        List<String> inventory = new ArrayList<>();
-        for (String id : avatarSeedIds) {
-            EsmObject obj = cell.objects.get(id);
-            int slot = obj == null ? -1 : slotFor(obj);
-            if (slot < 0 || !wornSlots.contains(slot)) {
-                inventory.add(id);
-            }
-        }
-        for (String id : worn) {
-            if (!inventory.contains(id)) {
-                inventory.add(id);
-            }
-        }
-        disposePlayerAvatar();
-        return buildAvatar(cell, template, inventory);
+        return inventory;
     }
 
     private void disposePlayerAvatar() {
@@ -852,11 +844,18 @@ public final class NpcMannequin {
         placeActorBound(actor);
     }
 
+    /** Last player swing as weapon id:type:played group, for the F3 dump. */
+    public String lastSwing = "-";
+
     /** Player swing clip on the avatar body. A null weapon means fists. */
     public void playerSwingAnim(EsmObject weapon, int attackType) {
         if (playerAvatar != null) {
             playerAvatar.weaponObj = weapon;
             playAttackAnim(playerAvatar, attackType);
+            String played = playerAvatar.idle != null && playerAvatar.idle.group != null
+                ? playerAvatar.idle.group : "-";
+            lastSwing = (weapon != null ? weapon.id : "-") + ":"
+                + (weapon != null ? weapon.weaponType : -99) + ":" + played;
         }
     }
 
@@ -1068,11 +1067,15 @@ public final class NpcMannequin {
                 actor.moved = 0f;
             }
             syncWalkAnim(actor);
-            if (actor.specialIdle && (actor.walking || actor.moving)) {
+            if (actor.specialIdle && (actor.walking || actor.moving) && !hitPoseLocked(actor)) {
                 // Movement replaces the one-shot: dropping playingWalk makes
                 // syncWalkAnim restart the walk clip next frame, instead of
                 // gliding to the destination on the finished clip's end pose.
+                // A playing hit flinch is exempt: it finishes through the
+                // branch below, and syncWalkAnim's stale-clip net covers
+                // the stop-before-next-frame hole either way.
                 actor.specialIdle = false;
+                actor.hitClip = false;
                 actor.playingWalk = false;
             } else if (actor.specialIdle && idleFinished(actor)) {
                 actor.specialIdle = false;
@@ -1214,7 +1217,10 @@ public final class NpcMannequin {
         float dx = playerX - actor.tesPos[0];
         float dy = playerY - actor.tesPos[1];
         float reach = (float) actorReach(actor);
-        float strikeRange = reach + actorRadius(actor);
+        // Center-to-center range only: actorRadius is the 256-unit
+        // bounding sphere for culling, not a body radius. Adding it let
+        // enemies strike from several body lengths away.
+        float strikeRange = reach;
         boolean inRange = dx * dx + dy * dy <= strikeRange * strikeRange
             && Math.abs(playerZ - actor.tesPos[2]) <= reach;
         if (inRange) {
@@ -1224,7 +1230,9 @@ public final class NpcMannequin {
             turnToward(actor, (float) Math.atan2(dx, dy), dt);
             actor.attackCooldownLeft -= dt;
             if (actor.attackCooldownLeft <= 0f) {
-                if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
+                if (hitPoseLocked(actor)) {
+                    actor.attackCooldownLeft = 0.1f;
+                } else if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
                     actorStrike(actor);
                     actor.attackCooldownLeft = (float) actorCooldown(actor);
                 } else {
@@ -1245,7 +1253,9 @@ public final class NpcMannequin {
                         beginStand(actor);
                     }
                     turnToward(actor, (float) Math.atan2(dx, dy), dt);
-                    if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
+                    if (hitPoseLocked(actor)) {
+                        actor.castCooldownLeft = 0.1f;
+                    } else if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
                         fireCast(actor, spell);
                         actor.castCooldownLeft = CAST_COOLDOWN_SECONDS;
                     } else {
@@ -1266,7 +1276,9 @@ public final class NpcMannequin {
                 turnToward(actor, (float) Math.atan2(dx, dy), dt);
                 actor.attackCooldownLeft -= dt;
                 if (actor.attackCooldownLeft <= 0f) {
-                    if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
+                    if (hitPoseLocked(actor)) {
+                        actor.attackCooldownLeft = 0.1f;
+                    } else if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
                         fireRanged(actor);
                         actor.attackCooldownLeft = (float) rangedCooldown(actor);
                     } else {
@@ -1576,11 +1588,18 @@ public final class NpcMannequin {
 
     /** Flinch clip when a landed hit damages this actor, one shot. */
     private void playHitAnim(NpcActor actor) {
+        if (hitPoseLocked(actor)) {
+            // Already flinching: restarting the clip on every landed hit
+            // loops the fall/get-up cycle under sustained fire (spear
+            // cadence, fast arrows). Let this flinch run out.
+            return;
+        }
         int count = actor.creature ? 3 : 5;
         int first = combatRng.nextInt(count);
         for (int i = 0; i < count; i++) {
             if (playOneShot(actor, "hit" + ((first + i) % count + 1))) {
                 actor.specialIdle = true;
+                actor.hitClip = true;
                 return;
             }
         }
@@ -1971,8 +1990,8 @@ public final class NpcMannequin {
     }
 
     /**
-     * Nearest living actor the player's swing can reach: inside reach plus its
-     * radius, within reach overhead, inside the 60 degree front arc, and with
+     * Nearest living actor the player's swing can reach: inside reach
+     * (center to center), within reach overhead, inside the 60 degree front arc, and with
      * no Bullet wall between the eye and its chest. Null swings at air.
      */
     public SceneNode meleeTarget(float reach, Vector3 eyeGl, float fwdX, float fwdY) {
@@ -1984,7 +2003,7 @@ public final class NpcMannequin {
             }
             float dx = actor.tesPos[0] - playerX;
             float dy = actor.tesPos[1] - playerY;
-            float limit = reach + actorRadius(actor);
+            float limit = reach;
             if (dx * dx + dy * dy > limit * limit) {
                 continue;
             }
@@ -2178,7 +2197,7 @@ public final class NpcMannequin {
         return actor.npcRecord.skills[idx];
     }
 
-    private static double actorReach(NpcActor actor) {
+    static double actorReach(NpcActor actor) {
         if (!actor.creature && actor.weaponObj != null) {
             float reach = actor.weaponObj.weaponReach;
             return CombatRules.meleeReach(true, reach > 0f ? reach : 1.0);
@@ -2451,6 +2470,11 @@ public final class NpcMannequin {
     }
 
     /** The gesture reached its end, or idleDuration seconds when that knob is above 0. */
+    /** True while a hit flinch clip still owns the pose. */
+    static boolean hitPoseLocked(NpcActor actor) {
+        return actor.hitClip && !idleFinished(actor);
+    }
+
     private static boolean idleFinished(NpcActor actor) {
         if (actor.idle == null || actor.idle.time >= actor.idle.stopTime) {
             return true;
@@ -3205,7 +3229,7 @@ public final class NpcMannequin {
     }
 
     private void syncWalkAnim(NpcActor actor) {
-        if (actor.moving && !actor.playingWalk) {
+        if (actor.moving && !actor.playingWalk && !actor.specialIdle) {
             if (actor.noWalk) {
                 return;
             }
@@ -3214,10 +3238,28 @@ public final class NpcMannequin {
             } else {
                 actor.noWalk = true;
             }
-        } else if (!actor.walking && actor.playingWalk) {
+        } else if (!actor.walking && actor.playingWalk && !actor.specialIdle) {
             playGroup(actor, "idle");
             actor.playingWalk = false;
         }
+        if (needsBaseClip(actor)) {
+            // A one-shot ended with no base clip behind it (the movement
+            // cancel below clears specialIdle without starting a clip).
+            // Without this, the stale clip's time runs on into whatever
+            // groups follow it in the file: the guard replays death,
+            // knockdown, and swim poses seconds after one arrow hit.
+            playIdle(actor);
+        }
+    }
+
+    /**
+     * True when the current clip is a finished one-shot (no loop window)
+     * and no one-shot owns the pose anymore, so a base clip must take
+     * over before the stale time runs into later groups.
+     */
+    static boolean needsBaseClip(NpcActor actor) {
+        return !actor.specialIdle && actor.idle != null && idleFinished(actor)
+            && actor.idle.loopStop >= Float.MAX_VALUE / 2;
     }
 
     private static float wanderScale(NpcActor actor) {
@@ -3805,6 +3847,9 @@ public final class NpcMannequin {
         }
         actor.kf = chosen;
         actor.idle = loop;
+        // Any new clip replaces a hit flinch; playHitAnim re-arms the
+        // flag after its playOneShot succeeds.
+        actor.hitClip = false;
         actor.walkClipSpeed = "walkforward".equals(group) ? measureWalkClip(actor) : 0f;
         return true;
     }
@@ -4033,7 +4078,7 @@ public final class NpcMannequin {
     private record PartNif(NifSceneBuilder builder, SceneNode rigid) {
     }
 
-    private static final class NpcActor {
+    static final class NpcActor {
         final SceneNode placed;
         io.github.jvmmw.actor.ActorVitals vitals = io.github.jvmmw.actor.ActorVitals.person();
         final SceneNode skeleton;
@@ -4069,6 +4114,10 @@ public final class NpcMannequin {
         /** idle2–idle9 groups this kf does not have. */
         int badIdles;
         boolean specialIdle;
+        /** A hit flinch clip currently owns the pose: set by playHitAnim,
+         *  cleared by any other clip change. While it plays, fresh hits
+         *  must not restart it and swings must not replace it. */
+        boolean hitClip;
         /** Holding the full-draw bow pose between shots. */
         boolean bowHeld;
         /** This stand already rolled. A gesture keeps him still until the clip ends. */

@@ -543,10 +543,12 @@ class CombatRulesTest {
 
     @Test
     void reachAndCooldown() {
-        assertEquals(192.0, CombatRules.meleeReach(true, 1.5), 1e-9);
-        assertEquals(128.0, CombatRules.meleeReach(true, 1.0), 1e-9);
-        assertEquals(128.0, CombatRules.meleeReach(false, 1.5), 1e-9);
-        assertEquals(128.0, CombatRules.meleeReach(false, 9.0), 1e-9);
+        // fCombatDistance is 100 (OpenMW/Morrowind.esm): the product is the
+        // full center-to-center range with no body radius added.
+        assertEquals(150.0, CombatRules.meleeReach(true, 1.5), 1e-9);
+        assertEquals(100.0, CombatRules.meleeReach(true, 1.0), 1e-9);
+        assertEquals(100.0, CombatRules.meleeReach(false, 1.5), 1e-9);
+        assertEquals(100.0, CombatRules.meleeReach(false, 9.0), 1e-9);
         assertEquals(1.0, CombatRules.attackCooldownSeconds(1.0), 1e-9);
         assertEquals(0.5, CombatRules.attackCooldownSeconds(2.0), 1e-9);
         assertEquals(2.0, CombatRules.attackCooldownSeconds(0.5), 1e-9);

@@ -124,21 +124,23 @@ class EquipRulesTest {
     }
 
     @Test
-    void shieldRefusedWithTwoHandedWorn() {
+    void shieldUnequipsTwoHandedWorn() {
         Map<String, Integer> owned = counts("claymore", 1, "shield", 1);
         Map<Integer, String> worn = new HashMap<>();
         assertTrue(EquipRules.equip(owned, worn, "claymore", weapon("claymore", 2)));
-        assertFalse(EquipRules.equip(owned, worn, "shield", armor("shield", EsmObject.ARMO_SHIELD)));
-        assertFalse(worn.containsKey(EquipRules.SLOT_CARRIED_LEFT));
+        assertTrue(EquipRules.equip(owned, worn, "shield", armor("shield", EsmObject.ARMO_SHIELD)));
+        assertEquals("shield", worn.get(EquipRules.SLOT_CARRIED_LEFT));
+        assertFalse(worn.containsKey(EquipRules.SLOT_CARRIED_RIGHT));
     }
 
     @Test
-    void twoHandedRefusedWithShieldWorn() {
+    void twoHandedUnequipsShieldWorn() {
         Map<String, Integer> owned = counts("claymore", 1, "shield", 1);
         Map<Integer, String> worn = new HashMap<>();
         assertTrue(EquipRules.equip(owned, worn, "shield", armor("shield", EsmObject.ARMO_SHIELD)));
-        assertFalse(EquipRules.equip(owned, worn, "claymore", weapon("claymore", 2)));
-        assertFalse(worn.containsKey(EquipRules.SLOT_CARRIED_RIGHT));
+        assertTrue(EquipRules.equip(owned, worn, "claymore", weapon("claymore", 2)));
+        assertEquals("claymore", worn.get(EquipRules.SLOT_CARRIED_RIGHT));
+        assertFalse(worn.containsKey(EquipRules.SLOT_CARRIED_LEFT));
     }
 
     @Test
@@ -154,10 +156,10 @@ class EquipRulesTest {
     void shieldRulesOnHandBuiltWornMap() {
         Map<Integer, String> withWeapon = new HashMap<>();
         withWeapon.put(EquipRules.SLOT_CARRIED_RIGHT, "claymore");
-        assertFalse(EquipRules.canEquip(withWeapon, armor("shield", EsmObject.ARMO_SHIELD)));
+        assertTrue(EquipRules.canEquip(withWeapon, armor("shield", EsmObject.ARMO_SHIELD)));
         Map<Integer, String> withShield = new HashMap<>();
         withShield.put(EquipRules.SLOT_CARRIED_LEFT, "shield");
-        assertFalse(EquipRules.canEquip(withShield, weapon("claymore", 8)));
+        assertTrue(EquipRules.canEquip(withShield, weapon("claymore", 8)));
         assertTrue(EquipRules.canEquip(withShield, weapon("dagger", 0)));
     }
 
@@ -167,10 +169,10 @@ class EquipRulesTest {
         Map<Integer, String> worn = new HashMap<>();
         assertTrue(EquipRules.equip(owned, worn, "throwing star", weapon("throwing star", 11)));
         assertEquals("throwing star", worn.get(EquipRules.SLOT_CARRIED_RIGHT));
-        assertTrue(EquipRules.equip(owned, worn, "iron arrow", weapon("iron arrow", 12)));
-        assertTrue(EquipRules.isWorn(worn, EquipRules.SLOT_AMMUNITION, "Iron Arrow"));
-        assertTrue(EquipRules.equip(owned, worn, "steel bolt", weapon("steel bolt", 13)));
-        assertEquals("steel bolt", worn.get(EquipRules.SLOT_AMMUNITION));
+        // Ammo is carried, never worn: ranged weapons draw it from inventory.
+        assertFalse(EquipRules.equip(owned, worn, "iron arrow", weapon("iron arrow", 12)));
+        assertFalse(EquipRules.equip(owned, worn, "steel bolt", weapon("steel bolt", 13)));
+        assertFalse(worn.containsKey(EquipRules.SLOT_AMMUNITION));
         assertEquals(counts("throwing star", 1, "iron arrow", 20, "steel bolt", 5), owned);
     }
 

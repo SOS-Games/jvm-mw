@@ -124,18 +124,19 @@ public final class EquipRules {
         if (slot < 0) {
             return false;
         }
+        if ("WEAP".equals(obj.rec) && isAmmo(obj.weaponType)) {
+            // Ammo is carried, not worn: ranged weapons draw it from inventory.
+            return false;
+        }
         if (worn == null || worn.isEmpty()) {
             return true;
         }
         if (isRing(obj)) {
             return !worn.containsKey(SLOT_LEFT_RING) || !worn.containsKey(SLOT_RIGHT_RING);
         }
-        if (slot == SLOT_CARRIED_LEFT) {
-            return !twoHandedWorn(worn);
-        }
-        if ("WEAP".equals(obj.rec) && isTwoHanded(obj.weaponType)) {
-            return !worn.containsKey(SLOT_CARRIED_LEFT);
-        }
+        // Two-handed weapons and the shield trade places on equip (vanilla
+        // behavior): equipping either side puts the other back in inventory.
+        // equip() clears the opposite hand, so both sides stay equippable.
         return true;
     }
 
@@ -166,6 +167,11 @@ public final class EquipRules {
         }
         int slot = isRing(obj) && worn.containsKey(SLOT_LEFT_RING)
             ? SLOT_RIGHT_RING : slotFor(obj);
+        if ("WEAP".equals(obj.rec) && isTwoHanded(obj.weaponType)) {
+            unequipSlot(worn, SLOT_CARRIED_LEFT);
+        } else if (slot == SLOT_CARRIED_LEFT && twoHandedWorn(worn)) {
+            unequipSlot(worn, SLOT_CARRIED_RIGHT);
+        }
         worn.put(slot, key);
         markWeapon(worn, slot, key, obj);
         return true;

@@ -74,8 +74,13 @@ public final class CombatRules {
     public static final double BLOCK_FATIGUE_BASE = 4.0;
     public static final double BLOCK_FATIGUE_WEAPON_MULT = 1.0;
 
-    /** Melee reach in world units before the weapon reach multiplier. */
-    public static final double COMBAT_DISTANCE = 128.0;
+    /**
+     * Melee reach in world units before the weapon reach multiplier:
+     * OpenMW {@code fCombatDistance} (100 in Morrowind.esm). The product
+     * is the full center-to-center range; body radii are not added on
+     * top (OpenMW's attack range already spans center to center).
+     */
+    public static final double COMBAT_DISTANCE = 100.0;
 
     /** An attacker only swings at targets within this many degrees ahead. */
     public static final double COMBAT_ANGLE_DEGREES = 60.0;

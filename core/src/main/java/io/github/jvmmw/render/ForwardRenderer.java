@@ -22,11 +22,17 @@ import io.github.sosgames.engine.gl.RenderTargetBackend;
 import io.github.sosgames.engine.gl.RenderTargetDesc;
 import io.github.sosgames.engine.gl.RenderTargetFactory;
 import io.github.sosgames.engine.gl.ShaderVariants;
+import io.github.sosgames.engine.threed.DirectionalShadowMap;
 import io.github.sosgames.engine.threed.FlatRenderList;
 import io.github.sosgames.engine.threed.Frustum;
+import io.github.sosgames.engine.threed.Light;
+import io.github.sosgames.engine.threed.LightProbe;
+import io.github.sosgames.engine.threed.LightSelector;
 import io.github.sosgames.engine.threed.RenderPipeline;
 import io.github.sosgames.engine.threed.ReversedZProjection;
 import io.github.sosgames.engine.threed.RenderProbe;
+import io.github.sosgames.engine.threed.ShadowGlsl;
+import io.github.sosgames.engine.threed.ShadowProbe;
 
 import java.lang.reflect.Method;
 import java.nio.FloatBuffer;
@@ -165,7 +171,55 @@ public final class ForwardRenderer {
     private boolean frameShadows;
     private boolean shadowProgsReady;
     private boolean shadowBroken;
-    private RenderTarget shadowTarget;
+    /** Engine-3d shadow cascade: target, light camera, and pass state. */
+    private final DirectionalShadowMap shadowMap =
+        new DirectionalShadowMap(SHADOW_SIZE, SHADOW_EYE_DIST, SHADOW_NEAR, SHADOW_FAR);
+    /** Depth-pass GL state for the shadow cascade, in this renderer's calls. */
+    private final DirectionalShadowMap.PassState shadowPassState = new DirectionalShadowMap.PassState() {
+        @Override
+        public void bindTarget(RenderTarget target, int size) {
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(target.handle()));
+            Gdx.gl.glViewport(0, 0, size, size);
+        }
+
+        @Override
+        public void clipNegativeOneToOne() {
+            clipTo(GL_NEGATIVE_ONE_TO_ONE);
+        }
+
+        @Override
+        public void depthPassState() {
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glDepthFunc(GL20.GL_LESS);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glDisable(GL20.GL_BLEND);
+            Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+            Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+            Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
+            Gdx.gl.glColorMask(false, false, false, false);
+        }
+
+        @Override
+        public void clearDepthToOne() {
+            shadowClearOne.clear();
+            shadowClearOne.put(1f);
+            shadowClearOne.flip();
+            Gdx.gl30.glClearBufferfv(GL_DEPTH, 0, shadowClearOne);
+        }
+
+        @Override
+        public void restoreAfterPass() {
+            Gdx.gl.glColorMask(true, true, true, true);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
+        }
+
+        @Override
+        public void clipZeroToOne() {
+            clipTo(GL_ZERO_TO_ONE);
+            dirtyTextureUnits();
+        }
+    };
     private int depthSolidProg;
     private int depthCutoutProg;
     private int dSolidMvp;
@@ -181,15 +235,8 @@ public final class ForwardRenderer {
     private int dCutAlphaRef;
     private int dCutColorMode;
     private final Matrix4 shadowView = new Matrix4();
-    private final Matrix4 shadowProj = new Matrix4();
     private final Matrix4 shadowCombined = new Matrix4();
     private final Matrix4 shadowMatrix = new Matrix4();
-    private final Vector3 sunTo = new Vector3();
-    private final Vector3 lightRight = new Vector3();
-    private final Vector3 lightUp = new Vector3();
-    private final Vector3 shadowCenter = new Vector3();
-    private final Vector3 shadowEye = new Vector3();
-    private final Vector3 shadowCorner = new Vector3();
     private final FloatBuffer shadowClearOne = BufferUtils.newFloatBuffer(1);
     private int uMvp;
     private int uModel;
@@ -324,8 +371,13 @@ public final class ForwardRenderer {
     private final FloatBuffer pointPosBuf = BufferUtils.newFloatBuffer(MAX_LIGHTS * 3);
     private final FloatBuffer pointDiffBuf = BufferUtils.newFloatBuffer(MAX_LIGHTS * 3);
     private final FloatBuffer pointAttenBuf = BufferUtils.newFloatBuffer(MAX_LIGHTS * 4);
-    private final int[] pickIdx = new int[MAX_LIGHTS];
-    private final float[] pickD2 = new float[MAX_LIGHTS];
+    /** Engine-3d nearest-light picker; CellLights are copied into it once per frame. */
+    private final LightSelector lightSelector = new LightSelector(MAX_LIGHTS);
+    private Light[] engineLights = new Light[16];
+    private int engineLightsCount;
+    private final float[] pointPosArr = new float[MAX_LIGHTS * 3];
+    private final float[] pointDiffArr = new float[MAX_LIGHTS * 3];
+    private final float[] pointAttenArr = new float[MAX_LIGHTS * 4];
     private final Vector3 meshCenter = new Vector3();
     private final Matrix4 mvp = new Matrix4();
     /** One walk fills the pool. Reflection and the main view each collect, then draw. */
@@ -345,8 +397,6 @@ public final class ForwardRenderer {
     private final int[] iCache = new int[9];
     private final float[] fCache = new float[13];
     private SceneNode lastModelNode;
-    private int lastLightCount = -1;
-    private final int[] lastPick = new int[MAX_LIGHTS];
     // Target sizes live on the RenderTarget objects.
     private final int occProgram;
     private final int uOccMvp;
@@ -464,6 +514,8 @@ public final class ForwardRenderer {
 
     public ForwardRenderer() {
         RenderProbe.bind(pipeline);
+        LightProbe.bind(lightSelector);
+        ShadowProbe.bind(shadowMap);
         solid = new WorldProg(false, false, false);
         cutout = new WorldProg(true, false, false);
         land = new WorldProg(false, true, false);
@@ -604,6 +656,13 @@ public final class ForwardRenderer {
         progCutout = frameShadows ? cutoutSh : cutout;
         progLand = frameShadows ? landSh : land;
         shadowsActive = frameShadows;
+        if (!frameShadows) {
+            ShadowProbe.recordFrame(false, 0, 0);
+        }
+        lightSelector.resetStats();
+        if (lighting != null) {
+            fillEngineLights(lighting.lights);
+        }
         gpuTimer.beginFrame(profiler);
         try {
             clipTo(GL_ZERO_TO_ONE);
@@ -814,8 +873,9 @@ public final class ForwardRenderer {
             landProg = lSh.program;
             depthSolid = compile(VERT, DEPTH_FRAG);
             depthCut = compile(VERT, DEPTH_FRAG_CUTOUT);
-            RenderTarget target = RenderTargetFactory.create(fboBackend,
-                    RenderTargetDesc.rgba("shadow", SHADOW_SIZE, SHADOW_SIZE).depthTexture(true));
+            if (!shadowMap.ensureTarget(fboBackend)) {
+                throw new IllegalStateException("shadow target");
+            }
             solidSh = sSh;
             cutoutSh = cSh;
             landSh = lSh;
@@ -833,7 +893,6 @@ public final class ForwardRenderer {
             dCutAlphaFunc = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_alphaFunc");
             dCutAlphaRef = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_alphaRef");
             dCutColorMode = Gdx.gl.glGetUniformLocation(depthCutoutProg, "u_colorMode");
-            shadowTarget = target;
             shadowProgsReady = true;
             return true;
         } catch (RuntimeException e) {
@@ -867,82 +926,20 @@ public final class ForwardRenderer {
         computeShadowCamera(cam, lighting);
         shadowDraws = 0;
         shadowTris = 0;
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(shadowTarget.handle()));
-        Gdx.gl.glViewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
-        clipTo(GL_NEGATIVE_ONE_TO_ONE);
-        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
-        Gdx.gl.glDepthFunc(GL20.GL_LESS);
-        Gdx.gl.glDepthMask(true);
-        Gdx.gl.glDisable(GL20.GL_BLEND);
-        Gdx.gl.glDisable(GL20.GL_CULL_FACE);
-        Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
-        Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
-        Gdx.gl.glColorMask(false, false, false, false);
-        shadowClearOne.clear();
-        shadowClearOne.put(1f);
-        shadowClearOne.flip();
-        Gdx.gl30.glClearBufferfv(GL_DEPTH, 0, shadowClearOne);
+        shadowMap.beginPass(shadowPassState);
         castShadowNode(root);
-        Gdx.gl.glColorMask(true, true, true, true);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-        Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
-        clipTo(GL_ZERO_TO_ONE);
-        dirtyTextureUnits();
+        shadowMap.endPass(shadowPassState);
         pipeline.recordDraws(FramePasses.SHADOW, shadowDraws);
+        ShadowProbe.recordFrame(true, shadowDraws, shadowTris);
     }
 
     /**
-     * Ortho camera along the sun, centered on the ground under the eye and
-     * snapped to shadow texels in light space so walking does not swim the
-     * map. Centering on the ground keeps the terrain inside the fixed
-     * near/far span at any eye height; centering on the eye pushed the
-     * ground past the far plane once the eye flew high enough.
-     * Builds view rows from a right/up/backward basis, then a symmetric
-     * ortho, then folds the 0..1 bias into {@link #shadowMatrix}.
+     * Feeds the sun direction and the ground-under-eye center to the engine
+     * shadow cascade, then copies its matrices into the libGDX holders the
+     * uploads below use. Centering on the ground keeps the terrain inside
+     * the fixed near/far span at any eye height.
      */
     private void computeShadowCamera(PerspectiveCamera cam, CellLighting lighting) {
-        float sx = lighting.sunDir[0];
-        float sy = lighting.sunDir[1];
-        float sz = lighting.sunDir[2];
-        float len = (float) Math.sqrt(sx * sx + sy * sy + sz * sz);
-        if (len < 1e-6f) {
-            sx = 0f;
-            sy = 1f;
-            sz = 0f;
-            len = 1f;
-        }
-        sx /= len;
-        sy /= len;
-        sz /= len;
-        sunTo.set(sx, sy, sz);
-        float rx;
-        float ry;
-        float rz;
-        if (Math.abs(sy) > 0.99f) {
-            rx = 0f;
-            ry = -sz;
-            rz = sy;
-        } else {
-            rx = sz;
-            ry = 0f;
-            rz = -sx;
-        }
-        float rlen = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
-        if (rlen < 1e-6f) {
-            rx = 1f;
-            ry = 0f;
-            rz = 0f;
-            rlen = 1f;
-        }
-        rx /= rlen;
-        ry /= rlen;
-        rz /= rlen;
-        float ux = sy * rz - sz * ry;
-        float uy = sz * rx - sx * rz;
-        float uz = sx * ry - sy * rx;
-        lightRight.set(rx, ry, rz);
-        lightUp.set(ux, uy, uz);
-        float half = shadowHalf();
         float centerY = cam.position.y;
         if (lighting != null && lighting.horizonHeights != null) {
             float groundY = lighting.horizonAt(cam.position.x, -cam.position.z);
@@ -950,94 +947,17 @@ public final class ForwardRenderer {
                 centerY = Math.min(groundY, cam.position.y);
             }
         }
-        shadowCenter.set(cam.position.x, centerY, cam.position.z);
-        float texel = 2f * half / SHADOW_SIZE;
-        float dotR = shadowCenter.x * rx + shadowCenter.y * ry + shadowCenter.z * rz;
-        float dotU = shadowCenter.x * ux + shadowCenter.y * uy + shadowCenter.z * uz;
-        float snapR = Math.round(dotR / texel) * texel - dotR;
-        float snapU = Math.round(dotU / texel) * texel - dotU;
-        shadowCenter.x += rx * snapR + ux * snapU;
-        shadowCenter.y += ry * snapR + uy * snapU;
-        shadowCenter.z += rz * snapR + uz * snapU;
-        shadowEye.set(shadowCenter.x + sx * SHADOW_EYE_DIST,
-            shadowCenter.y + sy * SHADOW_EYE_DIST,
-            shadowCenter.z + sz * SHADOW_EYE_DIST);
-        shadowView.idt();
-        float[] v = shadowView.val;
-        v[0] = rx;
-        v[1] = ux;
-        v[2] = sx;
-        v[4] = ry;
-        v[5] = uy;
-        v[6] = sy;
-        v[8] = rz;
-        v[9] = uz;
-        v[10] = sz;
-        v[12] = -(rx * shadowEye.x + ry * shadowEye.y + rz * shadowEye.z);
-        v[13] = -(ux * shadowEye.x + uy * shadowEye.y + uz * shadowEye.z);
-        v[14] = -(sx * shadowEye.x + sy * shadowEye.y + sz * shadowEye.z);
-        v[15] = 1f;
-        shadowProj.idt();
-        float[] p = shadowProj.val;
-        p[0] = 1f / half;
-        p[5] = 1f / half;
-        p[10] = -2f / (SHADOW_FAR - SHADOW_NEAR);
-        p[14] = -(SHADOW_FAR + SHADOW_NEAR) / (SHADOW_FAR - SHADOW_NEAR);
-        p[15] = 1f;
-        shadowCombined.set(shadowProj).mul(shadowView);
-        // Bias to 0..1: scale xyz rows by a half, then push the w row in.
-        shadowMatrix.set(shadowCombined);
-        float[] m = shadowMatrix.val;
-        m[0] *= 0.5f;
-        m[1] *= 0.5f;
-        m[2] *= 0.5f;
-        m[4] *= 0.5f;
-        m[5] *= 0.5f;
-        m[6] *= 0.5f;
-        m[8] *= 0.5f;
-        m[9] *= 0.5f;
-        m[10] *= 0.5f;
-        m[12] = m[12] * 0.5f + 0.5f;
-        m[13] = m[13] * 0.5f + 0.5f;
-        m[14] = m[14] * 0.5f + 0.5f;
+        shadowMap.compute(lighting.sunDir[0], lighting.sunDir[1], lighting.sunDir[2],
+            cam.position.x, centerY, cam.position.z, shadowHalf());
+        shadowView.set(shadowMap.viewMatrix());
+        shadowCombined.set(shadowMap.combinedMatrix());
+        shadowMatrix.set(shadowMap.biasMatrix());
     }
 
     /** True when the world box overlaps the shadow ortho box in light view space. */
     private boolean inShadowViewBox(BoundingBox box) {
-        float half = shadowHalf();
-        float minX = Float.POSITIVE_INFINITY;
-        float minY = Float.POSITIVE_INFINITY;
-        float minZ = Float.POSITIVE_INFINITY;
-        float maxX = Float.NEGATIVE_INFINITY;
-        float maxY = Float.NEGATIVE_INFINITY;
-        float maxZ = Float.NEGATIVE_INFINITY;
-        for (int i = 0; i < 8; i++) {
-            shadowCorner.set(
-                (i & 1) == 0 ? box.min.x : box.max.x,
-                (i & 2) == 0 ? box.min.y : box.max.y,
-                (i & 4) == 0 ? box.min.z : box.max.z);
-            shadowCorner.mul(shadowView);
-            if (shadowCorner.x < minX) {
-                minX = shadowCorner.x;
-            }
-            if (shadowCorner.y < minY) {
-                minY = shadowCorner.y;
-            }
-            if (shadowCorner.z < minZ) {
-                minZ = shadowCorner.z;
-            }
-            if (shadowCorner.x > maxX) {
-                maxX = shadowCorner.x;
-            }
-            if (shadowCorner.y > maxY) {
-                maxY = shadowCorner.y;
-            }
-            if (shadowCorner.z > maxZ) {
-                maxZ = shadowCorner.z;
-            }
-        }
-        return maxX >= -half && minX <= half && maxY >= -half && minY <= half
-            && maxZ >= -SHADOW_FAR && minZ <= -SHADOW_NEAR;
+        return shadowMap.intersectsBox(box.min.x, box.min.y, box.min.z,
+            box.max.x, box.max.y, box.max.z);
     }
 
     /**
@@ -1156,7 +1076,7 @@ public final class ForwardRenderer {
         }
         meshUniformValid = false;
         lastModelNode = null;
-        lastLightCount = -1;
+        lightSelector.resetPick();
         upload(uView, cam.view);
         Gdx.gl.glUniform4f(uClipPlane, cx, cy, cz, cw);
         bindLighting(lighting, fogOff, underwater);
@@ -1175,10 +1095,10 @@ public final class ForwardRenderer {
         if (prog.uShadowMap >= 0) {
             Gdx.gl.glUniform1i(uShadowMap, SHADOW_UNIT);
             upload(uShadowMatrix, shadowMatrix);
-            Gdx.gl.glUniform3f(uShadowBias, shadowBias, shadowNormalBias, 1f / SHADOW_SIZE);
+            Gdx.gl.glUniform3f(uShadowBias, shadowBias, shadowNormalBias, 1f / shadowMap.size());
             Gdx.gl.glUniform1f(uShadowEnabled, shadows ? 1f : 0f);
-            if (shadowTarget != null) {
-                bindUnit(GL20.GL_TEXTURE0 + SHADOW_UNIT, fboBackend.depth(shadowTarget.handle()),
+            if (shadowMap.target() != null) {
+                bindUnit(GL20.GL_TEXTURE0 + SHADOW_UNIT, fboBackend.depth(shadowMap.target().handle()),
                     GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
             }
         }
@@ -1194,7 +1114,7 @@ public final class ForwardRenderer {
         }
         meshUniformValid = false;
         lastModelNode = null;
-        lastLightCount = -1;
+        lightSelector.resetPick();
     }
 
     private void bindLocations(WorldProg prog) {
@@ -1524,7 +1444,7 @@ public final class ForwardRenderer {
         int n = pipeline.select(passIndex, flatList, passOrder);
         meshUniformValid = false;
         lastModelNode = null;
-        lastLightCount = -1;
+        lightSelector.resetPick();
         world = null;
         dirtyTextureUnits();
         for (int i = 0; i < n; i++) {
@@ -2216,93 +2136,59 @@ public final class ForwardRenderer {
         }
     }
 
+    /** Copies this frame's cell lights into the engine selector's structs. */
+    private void fillEngineLights(List<CellLight> lights) {
+        if (engineLights.length < lights.size()) {
+            Light[] grown = new Light[Math.max(16, lights.size())];
+            for (int i = 0; i < grown.length; i++) {
+                grown[i] = new Light();
+            }
+            engineLights = grown;
+        }
+        engineLightsCount = lights.size();
+        for (int i = 0; i < lights.size(); i++) {
+            CellLight l = lights.get(i);
+            engineLights[i].set(l.pos[0], l.pos[1], l.pos[2],
+                l.diffuse[0], l.diffuse[1], l.diffuse[2],
+                l.radius, l.constant, l.linear, l.quadratic);
+        }
+        LightProbe.setCellLights(lights.size());
+    }
+
     /** Up to eight lights whose radius reaches this mesh. The shader fades out to twice that radius. */
     private void bindClosestLights(SceneNode node, MeshGpu mesh, List<CellLight> lights) {
         boolean haveBox = mesh.localMin[0] <= mesh.localMax[0];
+        boolean changed;
         if (haveBox) {
             lightBox.inf();
             mesh.expandWorldAabb(node.world, lightBox);
+            changed = lightSelector.select(engineLights, engineLightsCount, true,
+                lightBox.min.x, lightBox.min.y, lightBox.min.z,
+                lightBox.max.x, lightBox.max.y, lightBox.max.z, 0f, 0f, 0f);
         } else {
             node.world.getTranslation(meshCenter);
+            changed = lightSelector.select(engineLights, engineLightsCount,
+                meshCenter.x, meshCenter.y, meshCenter.z);
         }
-        Arrays.fill(pickD2, Float.POSITIVE_INFINITY);
-        Arrays.fill(pickIdx, -1);
-        for (int i = 0; i < lights.size(); i++) {
-            CellLight light = lights.get(i);
-            float reach = light.radius * 2f;
-            if (reach <= 0f) {
-                continue;
-            }
-            float d2;
-            if (haveBox) {
-                d2 = boxDistSq(light.pos[0], light.pos[1], light.pos[2], lightBox);
-            } else {
-                float dx = light.pos[0] - meshCenter.x;
-                float dy = light.pos[1] - meshCenter.y;
-                float dz = light.pos[2] - meshCenter.z;
-                d2 = dx * dx + dy * dy + dz * dz;
-            }
-            if (d2 > reach * reach) {
-                continue;
-            }
-            int worst = 0;
-            for (int s = 1; s < MAX_LIGHTS; s++) {
-                if (pickD2[s] > pickD2[worst]) {
-                    worst = s;
-                }
-            }
-            if (d2 < pickD2[worst]) {
-                pickD2[worst] = d2;
-                pickIdx[worst] = i;
-            }
-        }
-        boolean sameLights = countLights() == lastLightCount;
-        if (sameLights) {
-            for (int s = 0; s < MAX_LIGHTS; s++) {
-                if (pickIdx[s] != lastPick[s]) {
-                    sameLights = false;
-                    break;
-                }
-            }
-        }
-        if (sameLights) {
+        if (!changed) {
             return;
         }
-        System.arraycopy(pickIdx, 0, lastPick, 0, MAX_LIGHTS);
-        pointPosBuf.clear();
-        pointDiffBuf.clear();
-        pointAttenBuf.clear();
-        int count = 0;
-        for (int s = 0; s < MAX_LIGHTS; s++) {
-            if (pickIdx[s] < 0) {
-                continue;
-            }
-            CellLight light = lights.get(pickIdx[s]);
-            pointPosBuf.put(light.pos);
-            pointDiffBuf.put(light.diffuse);
-            pointAttenBuf.put(light.constant).put(light.linear).put(light.quadratic).put(light.radius);
-            count++;
-        }
-        lastLightCount = count;
+        int count = lightSelector.fillArrays(engineLights, pointPosArr, pointDiffArr, pointAttenArr);
         Gdx.gl.glUniform1i(uPointCount, count);
         if (count > 0) {
+            pointPosBuf.clear();
+            pointPosBuf.put(pointPosArr, 0, count * 3);
             pointPosBuf.flip();
+            pointDiffBuf.clear();
+            pointDiffBuf.put(pointDiffArr, 0, count * 3);
             pointDiffBuf.flip();
+            pointAttenBuf.clear();
+            pointAttenBuf.put(pointAttenArr, 0, count * 4);
             pointAttenBuf.flip();
             Gdx.gl.glUniform3fv(uPointPos, count, pointPosBuf);
             Gdx.gl.glUniform3fv(uPointDiffuse, count, pointDiffBuf);
             Gdx.gl.glUniform4fv(uPointAtten, count, pointAttenBuf);
         }
-    }
-
-    private int countLights() {
-        int n = 0;
-        for (int s = 0; s < MAX_LIGHTS; s++) {
-            if (pickIdx[s] >= 0) {
-                n++;
-            }
-        }
-        return n;
     }
 
     /** Bind when the unit changed. Set wrap when this texture is not already in that mode. */
@@ -2376,10 +2262,7 @@ public final class ForwardRenderer {
         if (depthCutoutProg != 0) {
             Gdx.gl.glDeleteProgram(depthCutoutProg);
         }
-        if (shadowTarget != null) {
-            shadowTarget.dispose();
-            shadowTarget = null;
-        }
+        shadowMap.dispose();
         Gdx.gl.glDeleteProgram(waterProgram);
         Gdx.gl.glDeleteProgram(skyProgram);
         Gdx.gl.glDeleteProgram(occProgram);
@@ -2992,31 +2875,10 @@ public final class ForwardRenderer {
 
     /**
      * Receiver declarations spliced into the SHADOWS variant only. The
-     * shadow matrix carries the 0..1 bias, the target is a plain depth
-     * texture (compare none), and the bias vector is
-     * (depth bias, normal offset world units, texel uv size).
+     * snippet lives in engine-3d ({@link ShadowGlsl}) and stays
+     * byte-identical to the text that used to be spliced by hand here.
      */
-    private static final String SHADOW_GLSL = """
-        uniform sampler2D u_shadowMap;
-        uniform mat4 u_shadowMatrix;
-        uniform vec3 u_shadowBias;
-        uniform float u_shadowEnabled;
-        float shadowFactor(vec3 n, vec3 worldPos) {
-            if (u_shadowEnabled < 0.5) return 1.0;
-            vec3 sp = worldPos + n * u_shadowBias.y;
-            vec4 sc = u_shadowMatrix * vec4(sp, 1.0);
-            vec2 uv = sc.xy;
-            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) return 1.0;
-            float lit = 0.0;
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dy = -1; dy <= 1; dy++) {
-                    float stored = texture(u_shadowMap, uv + vec2(float(dx), float(dy)) * u_shadowBias.z).x;
-                    lit += (sc.z - u_shadowBias.x <= stored) ? 1.0 : 0.0;
-                }
-            }
-            return lit / 9.0;
-        }
-        """;
+    private static final String SHADOW_GLSL = ShadowGlsl.text();
 
     /** Depth-only fragment for solid casters. The world vertex shader does the work. */
     private static final String DEPTH_FRAG = """

@@ -458,37 +458,75 @@ public final class ProjectilePool {
 
     /** Point the slot visual along its velocity at its position (GL space). */
     private void orient(Slot slot) {
-        fwd.set(slot.vx, slot.vy, slot.vz);
+        flightBasis(slot.vx, slot.vy, slot.vz, slot.visualYForward, fwd, xAxis, yAxis, zAxis);
+        posVec.set(slot.px, slot.py, slot.pz);
+        setBasisColumns(mat, xAxis, yAxis, zAxis, posVec);
+        slot.node.local.set(mat);
+        slot.node.moved = true;
+        slot.node.boundAround(slot.px, slot.py, slot.pz, VISUAL_RADIUS);
+    }
+
+    /**
+     * Write {@code x}/{@code y}/{@code z} as matrix COLUMNS plus the
+     * translation, in libGDX's column-major {@code val} layout.
+     * Matrix4.set(xAxis, yAxis, zAxis, pos) instead stores the axes as
+     * rows, which transposes the rotation: the arrow tip then lands on
+     * (x.y, y.y, z.y) instead of the velocity, aiming left or right
+     * depending on the facing (the reported bug).
+     */
+    static void setBasisColumns(Matrix4 mat, Vector3 x, Vector3 y, Vector3 z, Vector3 pos) {
+        float[] v = mat.val;
+        v[0] = x.x;
+        v[1] = x.y;
+        v[2] = x.z;
+        v[3] = 0f;
+        v[4] = y.x;
+        v[5] = y.y;
+        v[6] = y.z;
+        v[7] = 0f;
+        v[8] = z.x;
+        v[9] = z.y;
+        v[10] = z.z;
+        v[11] = 0f;
+        v[12] = pos.x;
+        v[13] = pos.y;
+        v[14] = pos.z;
+        v[15] = 1f;
+    }
+
+    /**
+     * Orthonormal flight basis with the visual's forward axis along the
+     * velocity. Raw ammo meshes are unconverted NIF space: the tip sits
+     * at local +Y (iron arrow tip vertex at raw y=+2.63, the far
+     * fletching end at y=-58.81), so +Y maps to the velocity. Spell
+     * bolts are procedural and point local -Z along the velocity.
+     * {@code fwd} is caller scratch for the normalized velocity.
+     */
+    static void flightBasis(float vx, float vy, float vz, boolean yForward,
+                            Vector3 fwd, Vector3 xOut, Vector3 yOut, Vector3 zOut) {
+        fwd.set(vx, vy, vz);
         if (fwd.len2() < 1e-12f) {
             fwd.set(0f, 0f, -1f);
         } else {
             fwd.nor();
         }
-        if (slot.visualYForward) {
-            // Raw ammo meshes are unconverted NIF space: the tip sits at
-            // local +Y (iron arrow tip vertex at raw y=+2.63), so the
-            // shaft axis is Y, not Z. Point +Y along the velocity.
-            yAxis.set(fwd);
-            xAxis.set(0f, 1f, 0f).crs(yAxis);
-            if (xAxis.len2() < 1e-12f) {
-                xAxis.set(1f, 0f, 0f).crs(yAxis);
+        if (yForward) {
+            yOut.set(fwd);
+            xOut.set(0f, 1f, 0f).crs(yOut);
+            if (xOut.len2() < 1e-12f) {
+                xOut.set(1f, 0f, 0f).crs(yOut);
             }
-            xAxis.nor();
-            zAxis.set(xAxis).crs(yAxis);
+            xOut.nor();
+            zOut.set(xOut).crs(yOut);
         } else {
-            zAxis.set(-fwd.x, -fwd.y, -fwd.z);
-            xAxis.set(0f, 1f, 0f).crs(zAxis);
-            if (xAxis.len2() < 1e-12f) {
-                xAxis.set(1f, 0f, 0f).crs(zAxis);
+            zOut.set(-fwd.x, -fwd.y, -fwd.z);
+            xOut.set(0f, 1f, 0f).crs(zOut);
+            if (xOut.len2() < 1e-12f) {
+                xOut.set(1f, 0f, 0f).crs(zOut);
             }
-            xAxis.nor();
-            yAxis.set(zAxis).crs(xAxis);
+            xOut.nor();
+            yOut.set(zOut).crs(xOut);
         }
-        posVec.set(slot.px, slot.py, slot.pz);
-        mat.set(xAxis, yAxis, zAxis, posVec);
-        slot.node.local.set(mat);
-        slot.node.moved = true;
-        slot.node.boundAround(slot.px, slot.py, slot.pz, VISUAL_RADIUS);
     }
 
     /** Swap the slot visual to this ammo kind's model. A missing model stays invisible. */

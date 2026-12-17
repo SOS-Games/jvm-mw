@@ -1301,6 +1301,11 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Last player swing as weapon id:type:played group, for the F3 dump. */
+    public String lastSwing() {
+        return mannequin == null ? "-" : mannequin.lastSwing;
+    }
+
     /** Player bow or crossbow clip on the avatar body: draw on begin, follow-through on release. */
     public void playerRangedAnim(EsmObject weapon, boolean release) {
         if (mannequin != null) {

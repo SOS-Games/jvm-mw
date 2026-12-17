@@ -2,6 +2,7 @@ package io.github.jvmmw.render;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.GL30;
 import com.badlogic.gdx.utils.BufferUtils;
 import io.github.sosgames.engine.gl.DdsImage;
 import io.github.sosgames.engine.gl.GlStateCache;
@@ -25,18 +26,19 @@ final class LwjglTextureBackend implements TextureBackend {
         Gdx.gl.glBindTexture(GL20.GL_TEXTURE_2D, textureId);
         try {
             GlStateCache cache = UPLOAD_CACHE;
-            boolean filter = cache.setTextureFilter(textureId, GL20.GL_LINEAR_MIPMAP_LINEAR,
-                GL20.GL_LINEAR);
-            if (filter) {
-                Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER,
-                    GL20.GL_LINEAR_MIPMAP_LINEAR);
+            // Old DdsTexture order: linear filter and zero levels first, every mip
+            // uploaded, and only then the mipmap filter. Turning the mipmap filter
+            // on early leaves the texture incomplete and samples white.
+            if (cache.setTextureFilter(textureId, GL20.GL_LINEAR, GL20.GL_LINEAR)) {
+                Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER, GL20.GL_LINEAR);
                 Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MAG_FILTER, GL20.GL_LINEAR);
             }
-            boolean wrap = cache.setTextureWrap(textureId, GL20.GL_REPEAT, GL20.GL_REPEAT);
-            if (wrap) {
+            if (cache.setTextureWrap(textureId, GL20.GL_REPEAT, GL20.GL_REPEAT)) {
                 Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_S, GL20.GL_REPEAT);
                 Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_WRAP_T, GL20.GL_REPEAT);
             }
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL30.GL_TEXTURE_BASE_LEVEL, 0);
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL30.GL_TEXTURE_MAX_LEVEL, 0);
             if (image.compressed) {
                 int w = image.width;
                 int h = image.height;
@@ -64,15 +66,18 @@ final class LwjglTextureBackend implements TextureBackend {
                 }
             }
             // Compressed uploads carry their own mips; generating here would
-            // mipmap-filter the DXT blocks into noise. A single-level image
-            // keeps the legacy behavior of no generated mips either way.
+            // mipmap-filter the DXT blocks into noise. A single-level uncompressed
+            // image keeps the legacy generate rule.
             if (image.levels.size() == 1 && !image.compressed) {
                 Gdx.gl30.glGenerateMipmap(GL20.GL_TEXTURE_2D);
             }
-            // Cap sampled levels so a 1px mip never minifies to a point.
-            int maxLevel = Math.max(0, image.levels.size() - 1);
-            Gdx.gl30.glTexParameteri(GL20.GL_TEXTURE_2D, 0x813D, maxLevel); // BASE_LEVEL
-            Gdx.gl30.glTexParameteri(GL20.GL_TEXTURE_2D, 0x8141, maxLevel); // MAX_LEVEL
+            Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL30.GL_TEXTURE_MAX_LEVEL,
+                Math.max(0, image.levels.size() - 1));
+            if (image.levels.size() > 1
+                && cache.setTextureFilter(textureId, GL20.GL_LINEAR_MIPMAP_LINEAR, GL20.GL_LINEAR)) {
+                Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER,
+                    GL20.GL_LINEAR_MIPMAP_LINEAR);
+            }
             return textureId;
         } catch (RuntimeException | Error e) {
             Gdx.gl.glDeleteTexture(textureId);

@@ -140,7 +140,16 @@ public final class NifDump {
                 if (dataRec instanceof NiTriShapeData data && data.vertices.length >= 3) {
                     float minx = Float.POSITIVE_INFINITY, miny = Float.POSITIVE_INFINITY, minz = Float.POSITIVE_INFINITY;
                     float maxx = Float.NEGATIVE_INFINITY, maxy = Float.NEGATIVE_INFINITY, maxz = Float.NEGATIVE_INFINITY;
+                    float loYx = 0f, loYz = 0f, hiYx = 0f, hiYz = 0f;
                     for (int i = 0; i + 2 < data.vertices.length; i += 3) {
+                        if (data.vertices[i + 1] < miny) {
+                            loYx = data.vertices[i];
+                            loYz = data.vertices[i + 2];
+                        }
+                        if (data.vertices[i + 1] > maxy) {
+                            hiYx = data.vertices[i];
+                            hiYz = data.vertices[i + 2];
+                        }
                         minx = Math.min(minx, data.vertices[i]);
                         miny = Math.min(miny, data.vertices[i + 1]);
                         minz = Math.min(minz, data.vertices[i + 2]);
@@ -148,11 +157,24 @@ public final class NifDump {
                         maxy = Math.max(maxy, data.vertices[i + 1]);
                         maxz = Math.max(maxz, data.vertices[i + 2]);
                     }
+                    int nLo = 0, nHi = 0;
+                    for (int i = 1; i + 2 < data.vertices.length; i += 3) {
+                        if (data.vertices[i] <= miny + 1f) {
+                            nLo++;
+                        }
+                        if (data.vertices[i] >= maxy - 1f) {
+                            nHi++;
+                        }
+                    }
                     sb.append(" verts=").append(data.numVertices)
                         .append(" tris=").append(data.triangles.length / 3)
                         .append(" aabb=(").append(fmt(minx)).append("..").append(fmt(maxx)).append(',')
                         .append(fmt(miny)).append("..").append(fmt(maxy)).append(',')
-                        .append(fmt(minz)).append("..").append(fmt(maxz)).append(')');
+                        .append(fmt(minz)).append("..").append(fmt(maxz)).append(')')
+                        .append(" yEnds lo=(").append(fmt(loYx)).append(',').append(fmt(miny)).append(',')
+                        .append(fmt(loYz)).append(")n=").append(nLo)
+                        .append(" hi=(").append(fmt(hiYx)).append(',').append(fmt(maxy)).append(',')
+                        .append(fmt(hiYz)).append(")n=").append(nHi);
                 }
             }
             for (int pidx : av.properties) {

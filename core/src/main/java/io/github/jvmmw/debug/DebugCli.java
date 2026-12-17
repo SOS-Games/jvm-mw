@@ -230,6 +230,31 @@ public final class DebugCli {
                     }
                 }
             }
+            // A filter naming a whole group also samples pelvis/spine poses
+            // at start, mid, and stop: hit recoil vs knockdown fall shows
+            // up as pelvis height (TES z).
+            for (String needle : needles) {
+                String group = needle.trim();
+                io.github.jvmmw.nif.KfFile.IdleLoop loop = kf.play(group, "start", "stop", false);
+                if (loop == null) {
+                    continue;
+                }
+                float[] times = {loop.startTime, (loop.startTime + loop.stopTime) / 2f, loop.stopTime};
+                for (io.github.jvmmw.nif.KfFile.BoneTrack track : kf.tracks.values()) {
+                    String bone = track.bone.toLowerCase(Locale.ROOT);
+                    if (!bone.equals("bip01") && !bone.contains("pelvis")) {
+                        continue;
+                    }
+                    for (float t : times) {
+                        com.badlogic.gdx.math.Quaternion q = new com.badlogic.gdx.math.Quaternion();
+                        if (!track.data.rotations.empty()) {
+                            track.data.rotations.interpQuat(t, q);
+                        }
+                        System.out.println("  pose " + group + " " + track.bone + " t=" + t
+                            + " quat=(" + q.x + "," + q.y + "," + q.z + "," + q.w + ")");
+                    }
+                }
+            }
         }
     }
 
