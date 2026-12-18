@@ -7,6 +7,8 @@ import io.github.jvmmw.esm.ItemModel.ItemStack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** ItemStack value, operator== port, ContainerStore::stacks, stacking keys. */
@@ -183,6 +185,114 @@ class ItemModelTest {
         e1.enchantCharge = 100f;
         e2.enchantCharge = -1f; // reads as full 100
         assertEquals(ItemModel.stackingKey(e1), ItemModel.stackingKey(e2));
+    }
+
+    private static EsmObject swordRecord() {
+        EsmObject obj = new EsmObject();
+        obj.rec = "WEAP";
+        obj.id = "Jeweled Sword";
+        obj.weaponType = 0;
+        obj.weaponHealth = 100;
+        obj.enchantId = "ench_sword";
+        obj.scriptId = "scripted_sword";
+        return obj;
+    }
+
+    @Test
+    void fromUnitFillsPerUnitFieldsAndType() {
+        ItemUnit unit = new ItemUnit("jeweled sword", swordRecord(), 3);
+        unit.setCharge(40);
+        unit.setEnchantmentCharge(25f);
+        unit.setSoul("Golden Saint");
+        Object creator = new Object();
+        ItemStack stack = ItemModel.fromUnit(unit, creator, ItemStack.Type.Equipped, 100f);
+        assertEquals("jeweled sword", stack.recordId);
+        assertSame(unit, stack.ref);
+        assertSame(creator, stack.creator);
+        assertSame(unit.obj, stack.obj);
+        assertEquals(ItemStack.Type.Equipped, stack.type);
+        assertEquals(3, stack.count);
+        assertTrue(stack.hasEnchantment);
+        assertTrue(stack.isEnchanted());
+        assertFalse(stack.isBound());
+        assertEquals(25f, stack.enchantCharge, 0.0001f);
+        assertEquals(100f, stack.maxEnchantCharge, 0.0001f);
+        assertEquals("golden saint", stack.soulId);
+        assertTrue(stack.hasScript);
+        assertTrue(stack.hasItemHealth);
+        assertEquals(40, stack.itemHealth);
+        assertEquals(100, stack.maxItemHealth);
+        assertEquals(-1f, stack.remainingUsageTime, 0.0001f);
+    }
+
+    @Test
+    void fromUnitUntouchedSentinelsReadFull() {
+        ItemUnit unit = new ItemUnit("jeweled sword", swordRecord(), 1);
+        ItemStack stack = ItemModel.fromUnit(unit, ItemStack.Type.Normal, 100f);
+        assertEquals(-1, unit.getCharge());
+        assertEquals(100, stack.itemHealth); // -1 reads as max (class.cpp:86-92)
+        assertEquals(-1f, stack.enchantCharge, 0.0001f); // sentinel preserved
+        assertNull(stack.creator);
+    }
+
+    @Test
+    void fromUnitUnresolvedRecordKeepsUnitRecordId() {
+        ItemUnit unit = new ItemUnit("Mystery Widget", null, -2);
+        ItemStack stack = ItemModel.fromUnit(unit, ItemStack.Type.Normal, 0f);
+        assertEquals("mystery widget", stack.recordId);
+        assertEquals(-2, stack.count); // signed count preserved
+        assertFalse(stack.hasItemHealth);
+        assertEquals(0, stack.maxItemHealth);
+        assertEquals(0, stack.itemHealth);
+    }
+
+    @Test
+    void fromUnitNullsGiveSentinelAndNormal() {
+        ItemStack empty = ItemModel.fromUnit(null, ItemStack.Type.Equipped, 10f);
+        assertEquals("", empty.recordId);
+        assertEquals(0, empty.count);
+        assertEquals(ItemStack.Type.Normal, empty.type);
+
+        ItemUnit unit = new ItemUnit("potion", null, 1);
+        assertEquals(ItemStack.Type.Normal,
+            ItemModel.fromUnit(unit, (ItemStack.Type) null, 0f).type);
+    }
+
+    @Test
+    void fromUnitLightUsageTime() {
+        EsmObject light = new EsmObject();
+        light.rec = "LIGH";
+        light.id = "torch";
+        light.lightUsageTime = 360;
+        ItemUnit fresh = new ItemUnit("torch", light, 1);
+        assertEquals(360f, ItemModel.fromUnit(fresh, ItemStack.Type.Normal, 0f).remainingUsageTime, 0.0001f);
+        ItemUnit burning = new ItemUnit("torch", light, 1);
+        burning.setChargeFloat(12.5f);
+        burning.setCharge(5);
+        assertEquals(12.5f, ItemModel.fromUnit(burning, ItemStack.Type.Normal, 0f).remainingUsageTime, 0.0001f);
+    }
+
+    @Test
+    void fromUnitStacksSeparateByConditionSoulAndIdentity() {
+        EsmObject record = swordRecord();
+        record.scriptId = "";
+        ItemUnit worn = new ItemUnit("jeweled sword", record, 1);
+        worn.setCharge(40);
+        ItemUnit pristine = new ItemUnit("jeweled sword", record, 1);
+        ItemStack wornStack = ItemModel.fromUnit(worn, ItemStack.Type.Normal, 100f);
+        ItemStack pristineStack = ItemModel.fromUnit(pristine, ItemStack.Type.Normal, 100f);
+        assertFalse(ItemModel.stacks(wornStack, pristineStack)); // partly used up
+        assertNotEquals(ItemModel.stackingKey(wornStack), ItemModel.stackingKey(pristineStack));
+
+        // Two projections of the same entry are the same physical unit.
+        ItemStack again = ItemModel.fromUnit(worn, ItemStack.Type.Normal, 100f);
+        assertTrue(ItemModel.sameBase(wornStack, again));
+        assertTrue(ItemModel.stacksEqual(wornStack, again));
+
+        ItemUnit filled = new ItemUnit("jeweled sword", record, 1);
+        filled.setSoul("golden saint");
+        assertFalse(ItemModel.stacks(pristineStack,
+            ItemModel.fromUnit(filled, ItemStack.Type.Normal, 100f)));
     }
 
     @Test

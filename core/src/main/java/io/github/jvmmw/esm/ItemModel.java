@@ -13,7 +13,10 @@ import java.util.Locale;
  * charge, soul, remaining usage, script presence, item health). Callers
  * fill those fields per unit; until the per-unit rebuild lands they stay
  * at their full/empty defaults and stacking reduces to record-id equality,
- * matching today's grouping in JvmMwApp.</p>
+ * matching today's grouping in JvmMwApp. {@link #fromUnit} is the per-unit
+ * projection the rebuild switches builders to: it fills every field off
+ * the entry, so stacking keys separate worn, spent, and soul-filled
+ * units from pristine ones.</p>
  *
  * <p>{@code equals}/{@code hashCode} are deliberately not overridden:
  * OpenMW {@code operator==} is not value equality (same physical ref, or
@@ -119,6 +122,63 @@ public final class ItemModel {
         public boolean isBound() {
             return (flags & FLAG_BOUND) != 0;
         }
+    }
+
+    /**
+     * Builds the display stack for one physical entry (wire_perunit
+     * T06): every per-unit field {@code stacks()} reads comes off the
+     * entry itself — signed count, item charge as health
+     * (class.cpp:86-92 @ f4bec41, −1 reads as maximum), enchantment
+     * charge (−1 sentinel kept), soul, script presence, and light
+     * remaining usage (light.cpp:208-215 @ f4bec41, −1 off lights as
+     * in {@code ContainerStore}). {@code maxEnchantCharge} is the
+     * caller's resolved maximum (e.g. {@code
+     * ContainerStore.EnchantChargeOf.maxChargeOf}); bound stays false
+     * (no bound registry in Java). {@code type} is the caller's
+     * typing input — {@code Equipped} for the worn entry, else
+     * {@code Normal} (null reads as {@code Normal}).
+     *
+     * <p>{@code ref} is the entry object itself: {@link #sameBase}
+     * compares it by reference and {@link #stackingKey}'s unit tag
+     * hashes its identity, which a boxed {@code unitId} cannot
+     * guarantee (and unstored entries all share unitId 0).</p>
+     *
+     * <p>A null entry yields the empty sentinel stack.</p>
+     */
+    public static ItemStack fromUnit(ItemUnit unit, Object creator, ItemStack.Type type,
+                                     float maxEnchantCharge) {
+        if (unit == null) {
+            return new ItemStack();
+        }
+        ItemStack stack = new ItemStack(unit.obj, creator, unit.getCount(false), false);
+        stack.recordId = unit.recordId;
+        stack.type = type == null ? ItemStack.Type.Normal : type;
+        stack.ref = unit;
+        stack.enchantCharge = unit.getEnchantmentCharge();
+        stack.maxEnchantCharge = maxEnchantCharge;
+        stack.soulId = unit.getSoul();
+        stack.hasScript = unit.obj != null && unit.obj.scriptId != null
+            && !unit.obj.scriptId.isEmpty();
+        stack.hasItemHealth = CombatRules.hasItemHealth(unit.obj);
+        stack.maxItemHealth = CombatRules.maxItemHealth(unit.obj);
+        stack.itemHealth = unit.getCharge() == -1 ? stack.maxItemHealth : unit.getCharge();
+        stack.remainingUsageTime = remainingUsageTime(unit);
+        return stack;
+    }
+
+    /** {@link #fromUnit(ItemUnit, Object, ItemStack.Type, float)} with no creator token. */
+    public static ItemStack fromUnit(ItemUnit unit, ItemStack.Type type, float maxEnchantCharge) {
+        return fromUnit(unit, null, type, maxEnchantCharge);
+    }
+
+    // OpenMW light.cpp:208-215 @ f4bec41 (Light::getRemainingUsageTime);
+    // the base Class returns -1 (class.cpp:163-166 @ f4bec41).
+    private static float remainingUsageTime(ItemUnit unit) {
+        if (unit.obj != null && "LIGH".equals(unit.obj.rec)) {
+            return unit.getCharge() == -1
+                ? (float) unit.obj.lightUsageTime : unit.getChargeFloat();
+        }
+        return -1f;
     }
 
     /** True when both stacks wrap the same physical unit (C++ mBase equality). */

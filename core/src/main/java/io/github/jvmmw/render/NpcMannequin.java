@@ -295,6 +295,9 @@ public final class NpcMannequin {
     private java.util.Map<String, ItemInstance> playerItems = new java.util.HashMap<>();
     /** Player worn slot to record id map, owned by the app; worn-slot breaks write through. */
     private java.util.Map<Integer, String> playerWornSlots = new java.util.HashMap<>();
+    /** Player per-unit store state (Phase 3 cut-over); shares the app's live refs. */
+    private io.github.jvmmw.esm.ContainerStore playerStore;
+    private java.util.Map<Integer, io.github.jvmmw.esm.ItemUnit> playerWornUnits = new java.util.HashMap<>();
     /** Set when a worn-slot break changed the app's worn map; the app rebuilds the avatar. */
     private boolean playerWornChanged;
     /** Player disposition inputs for derived disposition (mechanicsmanagerimp.cpp:486-572 @ f4bec41). */
@@ -1160,6 +1163,18 @@ public final class NpcMannequin {
         }
     }
 
+    /** Player state by exact unit (Phase 3); worn-set changes sync to the store. */
+    public void setPlayerItemState(io.github.jvmmw.esm.ContainerStore store,
+                                   java.util.Map<Integer, io.github.jvmmw.esm.ItemUnit> worn) {
+        playerStore = store;
+        if (worn != null) {
+            playerWornUnits = worn;
+        }
+        if (store != null && worn != null) {
+            store.setWornUnits(worn.values());
+        }
+    }
+
     /** Player disposition inputs for derived disposition, handed in per frame. */
     public void setPlayerDispositionInputs(int personality, boolean diseased, boolean weaponDrawn) {
         playerDispositionPersonality = personality;
@@ -1509,11 +1524,25 @@ public final class NpcMannequin {
     }
 
     private EsmObject playerWornObject(int slot) {
+        io.github.jvmmw.esm.ItemUnit unit = playerWornUnits.get(slot);
+        if (unit != null) {
+            if (unit.obj != null) {
+                return unit.obj;
+            }
+            return currentCell == null ? null : currentCell.objects.get(unit.recordId);
+        }
         if (currentCell == null) {
             return null;
         }
         String id = playerWornSlots.get(slot);
         return id == null ? null : currentCell.objects.get(id.toLowerCase(Locale.ROOT));
+    }
+
+    /** Sync the store's equipped set after a player worn-slot break. */
+    private void syncPlayerWornUnits() {
+        if (playerStore != null) {
+            playerStore.setWornUnits(playerWornUnits.values());
+        }
     }
 
     private void unequipActorArmorSlot(NpcActor actor, int slot) {
@@ -1568,6 +1597,20 @@ public final class NpcMannequin {
         if (weapon == null || !CombatRules.hasItemHealth(weapon)) {
             return false;
         }
+        io.github.jvmmw.esm.ItemUnit held = playerWornUnits.get(EquipRules.SLOT_CARRIED_RIGHT);
+        if (held != null && held.recordId.equalsIgnoreCase(weapon.id)) {
+            int unitCurrent = held.getCharge() == -1
+                ? CombatRules.maxItemHealth(weapon) : held.getCharge();
+            int unitWorn = CombatRules.reducedWeaponCondition(unitCurrent, damageAfterAdjust, hit);
+            held.setCharge(unitWorn);
+            if (unitWorn > 0) {
+                return false;
+            }
+            EquipRules.unequipUnitSlot(playerWornUnits, EquipRules.SLOT_CARRIED_RIGHT);
+            syncPlayerWornUnits();
+            playerWornChanged = true;
+            return true;
+        }
         ItemInstance inst = playerInstanceFor(weapon);
         int current = CombatRules.itemHealthCurrent(weapon, inst);
         int worn = CombatRules.reducedWeaponCondition(current, damageAfterAdjust, hit);
@@ -1600,6 +1643,20 @@ public final class NpcMannequin {
 
     /** Player half of the shield wear; a break clears the worn slot. */
     private void wearPlayerShield(double damage) {
+        io.github.jvmmw.esm.ItemUnit shieldUnit = playerWornUnits.get(EquipRules.SLOT_CARRIED_LEFT);
+        if (shieldUnit != null && shieldUnit.obj != null
+            && "ARMO".equals(shieldUnit.obj.rec) && shieldUnit.obj.armorType == EsmObject.ARMO_SHIELD) {
+            int unitCurrent = shieldUnit.getCharge() == -1
+                ? CombatRules.maxItemHealth(shieldUnit.obj) : shieldUnit.getCharge();
+            int unitWorn = CombatRules.shieldWornCondition(unitCurrent, damage);
+            shieldUnit.setCharge(unitWorn);
+            if (unitWorn == 0) {
+                EquipRules.unequipUnitSlot(playerWornUnits, EquipRules.SLOT_CARRIED_LEFT);
+                syncPlayerWornUnits();
+                playerWornChanged = true;
+            }
+            return;
+        }
         EsmObject shield = playerWornObject(EquipRules.SLOT_CARRIED_LEFT);
         if (shield == null || !"ARMO".equals(shield.rec) || shield.armorType != EsmObject.ARMO_SHIELD) {
             return;
@@ -1651,6 +1708,19 @@ public final class NpcMannequin {
         int slot = CombatRules.pickRandomArmorSlot(combatRng.nextInt(100), true, hasShield);
         EsmObject piece = playerWornObject(slot);
         if (piece == null || !"ARMO".equals(piece.rec)) {
+            return;
+        }
+        io.github.jvmmw.esm.ItemUnit pieceUnit = playerWornUnits.get(slot);
+        if (pieceUnit != null && pieceUnit.obj == piece) {
+            int unitMax = CombatRules.maxItemHealth(piece);
+            int unitCurrent = pieceUnit.getCharge() == -1 ? unitMax : pieceUnit.getCharge();
+            int unitWorn = Math.max(0, Math.min(unitMax, unitCurrent + delta));
+            pieceUnit.setCharge(unitWorn);
+            if (unitWorn == 0) {
+                EquipRules.unequipUnitSlot(playerWornUnits, slot);
+                syncPlayerWornUnits();
+                playerWornChanged = true;
+            }
             return;
         }
         ItemInstance inst = playerInstanceFor(piece);

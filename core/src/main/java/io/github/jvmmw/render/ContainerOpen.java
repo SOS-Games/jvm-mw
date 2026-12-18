@@ -14,6 +14,7 @@ import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.math.collision.Ray;
 
 import io.github.jvmmw.esm.ContainerStore;
+import io.github.jvmmw.esm.ItemStoreFill;
 import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.nif.KfFile;
 import io.github.jvmmw.nif.NiKeyframeController;
@@ -86,6 +87,22 @@ public final class ContainerOpen {
                 ItemUnit proto = new ItemUnit(id, resolver == null ? null : resolver.apply(id), item.count);
                 store.add(proto, item.count, maxChargeOf);
             }
+        }
+
+        /**
+         * Fill through {@link ItemStoreFill} (containerstore.cpp:709-718
+         * @ f4bec41): leveled ids roll through {@code roll}, scripted
+         * items split one by one, unresolvable ids skip. The two-arg
+         * overload above stays for callers without a roll function;
+         * it keeps leveled ids as unresolved entries instead.
+         */
+        public void ensureFilled(ItemStoreFill.Resolver resolver, ItemStoreFill.LevelledRoll roll,
+                                 ContainerStore.EnchantChargeOf maxChargeOf) {
+            if (filled) {
+                return;
+            }
+            filled = true;
+            ItemStoreFill.fill(store, template, "", resolver, roll, maxChargeOf);
         }
 
         boolean hasOpen() {

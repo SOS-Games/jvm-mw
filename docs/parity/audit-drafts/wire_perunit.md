@@ -6,6 +6,15 @@ inventories the OpenMW bodies that carry per-unit state, audits the Java
 counterparts, and designs the migration. Audit only: no Java or OpenMW
 edits are made by this document.
 
+Implementation status (Dec 2026, Phase 3 player cut): T01–T12
+seated. Player inventory is a ContainerStore; worn slots hold
+exact ItemUnits; EquipRules gained unit helpers and
+ItemModel.fromUnit; timed recharge runs on the store with a
+restack rebind; barter moves net counts (exact-entry transfer
+waits for Phase 8 merchant stores); NpcMannequin player wear
+reads units first with the pooled fallback retained. NPC actor
+stores and deletions (Phase 4) remain.
+
 - OpenMW pin: `f4bec41444214a7903bebd178389ca22ca13f646` (tag
   `openmw-0.51.0`), verified with
   `git -c safe.directory=D:/coding/morrowind/openmw -C openmw rev-parse HEAD`.

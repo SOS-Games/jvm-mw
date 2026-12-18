@@ -1,6 +1,7 @@
 package io.github.jvmmw.esm;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -8,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.WeakHashMap;
+import java.util.function.Predicate;
 
 /**
  * Player worn-gear rules over owned counts (lowercase item id to units)
@@ -16,6 +18,18 @@ import java.util.WeakHashMap;
  * swaps the old item back to carried-only. Rings take the left slot,
  * then the right. A shield refuses while a two-handed weapon is worn,
  * and a two-handed weapon refuses while a shield is worn.
+ *
+ * <p>The {@code *Unit} helpers at the end are the per-unit forms
+ * (wire_perunit T27/T28): they take a caller-owned slot-to-{@link
+ * ItemUnit} worn map and an exact entry to wear, and return the
+ * displaced entries instead of hiding the swap. This class holds no
+ * worn state itself — the {@code WEAPON_MARKS} side table below is
+ * keyed by the caller's String worn map, and the unit forms read the
+ * worn weapon's type off its entry instead. Health preference when
+ * several entries could fill a slot stays store-side
+ * ({@code ContainerStore.findReplacement}, containerstore.cpp:930-950
+ * @ f4bec41); {@link #selectEquipUnit} only filters a caller-ordered
+ * candidate list down to the first actually equippable entry.</p>
  */
 public final class EquipRules {
     public static final int SLOT_HELMET = 0;
@@ -244,6 +258,166 @@ public final class EquipRules {
             }
         }
         return removed;
+    }
+
+    // --- Per-unit forms (wire_perunit T27/T28). The worn map is the
+    // caller's slot-to-entry map; nothing here touches owned counts or
+    // a store, so equipping never changes how much is carried.
+
+    /** Worn slot for an exact entry, or -1 when it cannot be worn. */
+    public static int slotFor(ItemUnit unit) {
+        return unit == null ? -1 : slotFor(unit.obj);
+    }
+
+    /** Whether an exact entry is a ring (cloth type ring). */
+    public static boolean isRing(ItemUnit unit) {
+        return unit != null && unit.obj != null && isRing(unit.obj);
+    }
+
+    /** Whether this exact entry already occupies a worn slot (identity). */
+    public static boolean isUnitWorn(Map<Integer, ItemUnit> worn, ItemUnit unit) {
+        if (worn == null || unit == null) {
+            return false;
+        }
+        for (ItemUnit held : worn.values()) {
+            if (held == unit) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether an exact entry may be worn given the current worn set.
+     * Mirrors {@link #canEquip}: occupied slots do not block (equipping
+     * swaps), except rings need a free ring slot; an entry already worn
+     * and ammunition refuse outright.
+     */
+    public static boolean canEquipUnit(Map<Integer, ItemUnit> worn, ItemUnit unit) {
+        if (unit == null || slotFor(unit) < 0) {
+            return false;
+        }
+        if ("WEAP".equals(unit.obj.rec) && isAmmo(unit.obj.weaponType)) {
+            return false;
+        }
+        if (worn == null || worn.isEmpty()) {
+            return true;
+        }
+        if (isUnitWorn(worn, unit)) {
+            return false;
+        }
+        if (isRing(unit)) {
+            return !worn.containsKey(SLOT_LEFT_RING) || !worn.containsKey(SLOT_RIGHT_RING);
+        }
+        return true;
+    }
+
+    /**
+     * The slot {@link #equipUnit} would wear this entry in (rings take
+     * LeftRing, then RightRing), or -1 when {@link #canEquipUnit}
+     * refuses it.
+     */
+    public static int targetSlot(Map<Integer, ItemUnit> worn, ItemUnit unit) {
+        if (!canEquipUnit(worn, unit)) {
+            return -1;
+        }
+        if (isRing(unit) && worn != null && worn.containsKey(SLOT_LEFT_RING)) {
+            return SLOT_RIGHT_RING;
+        }
+        return slotFor(unit);
+    }
+
+    /**
+     * Wears one exact entry. A two-handed weapon clears CarriedLeft
+     * and a shield clears a worn two-handed weapon (read off the worn
+     * entry's own record, so hand-built worn maps behave the same).
+     * Returns the displaced entries — the cleared opposite-hand entry
+     * first, then the target slot's previous occupant — or null,
+     * changing nothing, when the entry cannot be worn. An empty list
+     * means the slot was free.
+     */
+    public static List<ItemUnit> equipUnit(Map<Integer, ItemUnit> worn, ItemUnit unit) {
+        if (worn == null) {
+            return null;
+        }
+        int slot = targetSlot(worn, unit);
+        if (slot < 0) {
+            return null;
+        }
+        List<ItemUnit> displaced = new ArrayList<>();
+        if ("WEAP".equals(unit.obj.rec) && isTwoHanded(unit.obj.weaponType)) {
+            ItemUnit shield = worn.remove(SLOT_CARRIED_LEFT);
+            if (shield != null) {
+                displaced.add(shield);
+            }
+        } else if (slot == SLOT_CARRIED_LEFT && twoHandedUnitWorn(worn)) {
+            ItemUnit weapon = worn.remove(SLOT_CARRIED_RIGHT);
+            if (weapon != null) {
+                displaced.add(weapon);
+            }
+        }
+        ItemUnit previous = worn.put(slot, unit);
+        if (previous != null) {
+            displaced.add(previous);
+        }
+        return displaced;
+    }
+
+    /** Clears one worn slot. Returns the entry worn there, or null. */
+    public static ItemUnit unequipUnitSlot(Map<Integer, ItemUnit> worn, int slot) {
+        return worn == null ? null : worn.remove(slot);
+    }
+
+    /**
+     * First candidate, in the caller's order, that is carried in a
+     * positive signed count, not already worn, and equippable; null
+     * when none qualifies. Candidate order carries any health
+     * preference (e.g. a store's {@code findReplacement} result first).
+     */
+    public static ItemUnit selectEquipUnit(Collection<ItemUnit> candidates,
+                                           Map<Integer, ItemUnit> worn) {
+        if (candidates == null) {
+            return null;
+        }
+        for (ItemUnit candidate : candidates) {
+            if (candidate != null && candidate.getCount(false) > 0
+                && canEquipUnit(worn, candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Drops worn entries the owner no longer holds (wire_perunit T28:
+     * presence in the store, not pooled counts), lowest slot first.
+     * Returns how many worn marks were removed.
+     */
+    public static int pruneUnits(Map<Integer, ItemUnit> worn, Predicate<ItemUnit> stillOwned) {
+        if (worn == null || worn.isEmpty() || stillOwned == null) {
+            return 0;
+        }
+        List<Integer> slots = new ArrayList<>(worn.keySet());
+        Collections.sort(slots);
+        int removed = 0;
+        for (int slot : slots) {
+            ItemUnit held = worn.get(slot);
+            if (held != null && !stillOwned.test(held)) {
+                worn.remove(slot);
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    private static boolean twoHandedUnitWorn(Map<Integer, ItemUnit> worn) {
+        ItemUnit held = worn.get(SLOT_CARRIED_RIGHT);
+        if (held == null) {
+            return false;
+        }
+        // An unresolved worn entry might be two-handed: safe side,
+        // matching twoHandedWorn on a hand-built String worn map.
+        return held.obj == null || isTwoHanded(held.obj.weaponType);
     }
 
     private static boolean isRing(EsmObject obj) {

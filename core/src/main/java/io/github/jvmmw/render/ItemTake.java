@@ -64,7 +64,8 @@ public final class ItemTake {
     }
 
     public Placed add(SceneNode node, CellRef ref, EsmObject obj) {
-        ItemUnit unit = new ItemUnit(ref.refId, obj, 1);
+        // NAM9 count rides the unit; an absent subrecord leaves CellRef's default 1.
+        ItemUnit unit = new ItemUnit(ref.refId, obj, ref.count);
         unit.chargeInt = ref.chargeInt;
         unit.chargeFloat = ref.chargeFloat;
         unit.chargeIntRemainder = ref.chargeIntRemainder;

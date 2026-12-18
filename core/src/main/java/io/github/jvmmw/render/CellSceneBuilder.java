@@ -3,6 +3,7 @@ package io.github.jvmmw.render;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.CombatRules;
+import io.github.jvmmw.esm.ContainerStore;
 import io.github.jvmmw.esm.EsmCreature;
 import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmFile;
@@ -11,6 +12,7 @@ import io.github.jvmmw.esm.EsmLevc;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmSpell;
+import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.LevelledCreatures;
@@ -102,10 +104,20 @@ public final class CellSceneBuilder {
     }
 
     private String lastTakenItem;
+    private ItemUnit lastTakenUnit;
 
-    /** Item id taken off the ground by the last activation, or null. Clears on read. */
+    /** Item id taken off the ground by the last activation, or null. Clears on read (and drops the paired unit). */
     public String consumeTakenItem() {
         String taken = lastTakenItem;
+        lastTakenItem = null;
+        lastTakenUnit = null;
+        return taken;
+    }
+
+    /** Unit taken off the ground by the last activation, or null. Clears on read (and drops the paired id). */
+    public ItemUnit consumeTakenItemUnit() {
+        ItemUnit taken = lastTakenUnit;
+        lastTakenUnit = null;
         lastTakenItem = null;
         return taken;
     }
@@ -1014,6 +1026,7 @@ public final class CellSceneBuilder {
         if (!item.item.book && item.item.takeKey != null) {
             takenKeys.add(item.item.takeKey);
             lastTakenItem = item.item.refId;
+            lastTakenUnit = item.item.unit;
         }
         return msg;
     }
@@ -1377,6 +1390,33 @@ public final class CellSceneBuilder {
         if (mannequin != null) {
             mannequin.setPlayerItemState(items, wornSlots);
         }
+    }
+
+    private ContainerStore playerItemStore;
+    private java.util.Map<Integer, ItemUnit> playerWornUnits;
+
+    /**
+     * Store-based player item state (wire_perunit T20). Retained here
+     * until the mannequin grows the matching setter (T19); the legacy
+     * pooled-map overload above stays live for current callers.
+     */
+    public void setPlayerItemState(ContainerStore store,
+                                   java.util.Map<Integer, ItemUnit> wornSlots) {
+        playerItemStore = store;
+        playerWornUnits = wornSlots;
+        if (mannequin != null) {
+            mannequin.setPlayerItemState(store, wornSlots);
+        }
+    }
+
+    /** Player store handed in beside the legacy pooled-map overload, or null. */
+    public ContainerStore getPlayerItemStore() {
+        return playerItemStore;
+    }
+
+    /** Worn slot-to-unit map handed in beside the legacy overload, or null. */
+    public java.util.Map<Integer, ItemUnit> getPlayerWornUnits() {
+        return playerWornUnits;
     }
 
     /** Player disposition inputs for derived disposition, handed in per frame. */

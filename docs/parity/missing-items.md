@@ -19,7 +19,8 @@ and sneak, water mediums, reaction cadence), then the spell-service
 wiring pass (the thirteen spell screens seated behind dialogue
 services and inventory triggers; skill-gain sites and the per-unit
 player cut remain), then the chargen boot gate (menu-first new
-game; saves remain).
+game; saves remain), then the per-unit player cut (player store
+done; NPC stores and saves remain).
 
 ## Port order (full audit, Dec 2026)
 
@@ -76,6 +77,9 @@ physicssystem have no open rows.
 27. chargen boot gate — done (menu before census load; controller
     over eight screens; build applies; Esc veto overlays the menu;
     saves, chargen door script exit, and preview-by-actor remain)
+28. per-unit player cut — done (ContainerStore player inventory;
+    worn exact units; timed recharge on the store; NPC stores and
+    exact-entry barter remain for Phase 8, saves for Phase 9)
 
 ## Whole-project coverage sweep
 
@@ -110,12 +114,15 @@ rolled up in this file). The shape of the remaining work:
   derived vitals, synthetic avatar), skill-use major/minor flags
   live, and the C sheet fed from StatsSheetModel with identity
   lists. Bypass debug modes (shot/tp/cell/interior/previews) skip
-  the gate unchanged. Still unwired behind named blockers:
+  the gate unchanged. The per-unit player cut then landed: the
+  player inventory is a ContainerStore of stacks with per-entry
+  condition, enchantment charge, and soul; worn slots hold exact
+  units; barter moves net counts (exact-entry transfer waits for
+  per-merchant stores). Still unwired behind named blockers:
   station activation (altars are script-driven upstream),
-  save persistence and cfg load (Pass 2), the per-unit player
-  inventory cut (world containers are per-unit; the player still
-  carries a count list, so item condition/charge/soul stay pooled
-  per record), skill-gain sites for crafting and service use,
+  save persistence and cfg load (Pass 2), per-actor stores for
+  NPCs and merchants (Phase 8; NPC item state stays pooled),
+  skill-gain sites for crafting and service use,
   world drop spawn, and GMST parsing (deferred except the parses
   Pass 1 consumed).
 - Lua is absent from the game: the engine ships a generic Lua host, but
@@ -164,7 +171,7 @@ rate functions are ported. What remains is input state, listed here.
 |---|---|---|---|
 | getBestActionRating | aicombataction.cpp:251-299 | Not ported as a function; single-target selector subsumes it | Multi-target selection only |
 | prepareNextAction divergences | aicombataction.cpp:162-249 | Selector wired; melee availability-driven, thrown swings as melee, creatures rate weapons only | Thrown execution; creature spells |
-| ActionEnchantedItem execution | aicombataction.cpp:70-85 | Selection and cast-branch execution with pooled charge spend | Player WhenUsed activation surface |
+| ActionEnchantedItem execution | aicombataction.cpp:70-85 | Selection and cast-branch execution (NPC pooled charge spend) | Player WhenUsed activation surface |
 | ActionSpell prepare and range | aicombataction.cpp:50-68 | Done: selected spell, draw state, range-typed stand-off | — |
 | ActionWeapon prepare | aicombataction.cpp:99-118 | Done: gear repoint on selection | Visual equip pass |
 | ActionWeapon ranged range | aicombataction.cpp:120-153 | Done: ranged stand-off uses getMaxAttackDistance | — |
@@ -214,19 +221,19 @@ the extents and eye points come from. See the combat.cpp ledger.
 
 ## Item condition landed (pooled instances)
 
-Owners carry one pooled ItemInstance per record (condition charge,
-enchantment charge, remainder). Wear, normalized reads, shield and
-picked-armor wear, barter scaling, and break-unequip run on it. Two
-physical units of one record still share the pooled state, and the
-OpenMW stacking rule (only full-health units stack) and save
-persistence (XCHG) wait on true per-unit identity.
+NPC owners still carry one pooled ItemInstance per record. The
+player migrated to true per-unit identity in the Phase 3 cut
+(ContainerStore stacks; worn slots hold exact units; wear writes
+the entry). OpenMW stacking (only full-health units stack, tiny
+floating-point tolerance) and save persistence (XCHG) wait on the
+saves phase; NPC per-actor stores wait on Phase 8.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| reduceWeaponCondition | combat.cpp:410-444 | Done: pooled condition, wear writers both directions, break-unequip | Per-unit identity |
-| Condition factor in adjustWeaponDamage | combat.cpp:446-470 | Done: real pooled normalized health in melee and ranged damage | Per-unit identity |
-| Shield durability loss on block | combat.cpp:150-156 | Done: int of post-resistance damage, break unequips | Per-unit identity |
-| Armor wear on hit | combat/local.lua:182-206 | Done: floor delta to the weighted picked slot, clamped, unequip at zero | Per-unit identity; skill-adjusted rating |
+| reduceWeaponCondition | combat.cpp:410-444 | Done: per-unit condition on the player, pooled on NPCs; wear writers both directions, break-unequip | NPC per-unit identity (Phase 8) |
+| Condition factor in adjustWeaponDamage | combat.cpp:446-470 | Done: real normalized health (per-unit player, pooled NPCs) in melee and ranged damage | NPC per-unit identity (Phase 8) |
+| Shield durability loss on block | combat.cpp:150-156 | Done: int of post-resistance damage, break unequips | NPC per-unit identity (Phase 8) |
+| Armor wear on hit | combat/local.lua:182-206 | Done: floor delta to the weighted picked slot, clamped, unequip at zero | NPC per-unit identity (Phase 8); skill-adjusted rating |
 | Disintegrate condition | spelleffects.cpp | Remainder field carried, no writer | Effect landing sites |
 
 ## Combat.cpp leftovers
@@ -246,7 +253,7 @@ persistence (XCHG) wait on true per-unit identity.
 | Gold haggle input | tradewindow.cpp:48-116, 381-386 | List-price piles only; Mercantile gain wired but scale 0 | Add a gold offer input to the barter window, then the roll engages |
 | Stolen-item confiscation on sell-back | tradewindow.cpp:428-445 | No ownership tracking | Lands with item ownership |
 | Derived disposition formula | mechanicsmanagerimp.cpp:486-572 | Derivation ported and wired into barter prices and the haggle roll; same-race, faction reaction and rank, and bounty inputs read neutral | Player race, faction standing, and bounty state |
-| Item health in effective value | tradewindow.cpp:38-46 | Done: pooled normalized health scales the price | Per-unit identity |
+| Item health in effective value | tradewindow.cpp:38-46 | Done: normalized health scales the price (per-unit player entries) | Exact-entry transfer (Phase 8) |
 
 ## Skill progression leftovers
 
@@ -270,17 +277,17 @@ systems do not exist yet.
 
 ## Blocked on true per-unit items
 
-Java inventory stacks are counts by record id. Condition and charge
-pool per record on each owner (topics 21-22); OpenMW keeps them per
-physical unit, stacks only full-health units, and persists them in
-saves (XCHG). Timed recharge runs over the pooled instances.
+The player inventory is per-unit since the Phase 3 cut (store
+stacks; condition, charge, and soul on the entry). NPC owners
+still pool per record (Phase 8). Save persistence (XCHG) waits on
+the saves phase.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| Enchantment charge spend and check | spellcasting.cpp:303-336 | Done pooled: NPC WhenUsed, melee strikes both ways, projectile bypass, timed recharge | Per-unit identity; player WhenUsed surface |
+| Enchantment charge spend and check | spellcasting.cpp:303-336 | Done: NPC WhenUsed pooled; player entries per-unit (strikes and timed recharge on the store) | NPC per-unit identity (Phase 8); player WhenUsed surface |
 | CastOnce item consumption | spellcasting.cpp:366-367 | Done for NPCs (one stack unit consumed); player item casts do not exist yet | Player item activation surface |
-| Soul-gem recharge | recharge.cpp:39-108 | Recharge screen wired (spell-service pass): pooled enchantCharge writes, gem spent on success (Azura excepted); creature soul parsed | Per-unit identity (Phase 3 player-store cut) |
-| Stacking and save persistence | containerstore.cpp:374-401; cellref.cpp XCHG | ContainerStore stacks by the upstream rules and world containers/corpse loot are per-unit (wiring Pass 1); player inventory still counts freely, nothing persisted | Player-store cut, then save persistence (Pass 2) |
+| Soul-gem recharge | recharge.cpp:39-108 | Recharge screen wired (spell-service pass); per-entry enchantment charge writes since the Phase 3 cut, gem spent on success (Azura excepted); creature soul parsed | — |
+| Stacking and save persistence | containerstore.cpp:374-401; cellref.cpp XCHG | ContainerStore stacks by the upstream rules; world and player inventories per-unit; nothing persisted yet | Save persistence (Pass 2) |
 
 ## Missing effect kinds
 

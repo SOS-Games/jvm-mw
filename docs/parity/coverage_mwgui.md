@@ -88,7 +88,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | itemchargeview.cpp | Enchantment-charge picker list (repair/recharge) | none found (charge state in esm/ItemInstance) | PARTIAL | Charge tracked per instance; no charge/repair picker view. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| itemmodel.cpp | Base ItemModel + ProxyItemModel mapping | JvmMwApp lists/maps; esm/EquipRules, UseRules | PARTIAL | Counts/slots computed ad hoc; no model/proxy interface. Typed esm/ItemModel.ItemStack landed and used by both windows; per-unit identity still pooled (R2). ||
+| itemmodel.cpp | Base ItemModel + ProxyItemModel mapping | JvmMwApp lists/maps; esm/EquipRules, UseRules | PARTIAL | Counts/slots computed ad hoc; no model/proxy interface. Typed esm/ItemModel.ItemStack landed and used by both windows; per-unit identity still pooled (R2). | Wiring Pass 2 (per-unit player cut, Dec 2026): player stacks built from ItemUnit entries (ItemModel.fromUnit); worn slots hold exact units. |
 
 | itemselection.cpp | Pick-one-item dialog (category/filter) | none found | PARTIAL | No item-picker dialog in Java tree or docs search. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated as the shared picker for ingredients, apparatus, enchant item/soul, repair tool, recharge gem, and editor skill/attribute picks. |
 

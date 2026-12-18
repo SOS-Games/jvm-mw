@@ -4,10 +4,14 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** EquipRules slot mapping, ring order, shield rules, swaps, and prune. */
@@ -105,7 +109,7 @@ class EquipRulesTest {
         misc.rec = "MISC";
         misc.id = "junk";
         assertEquals(-1, EquipRules.slotFor(misc));
-        assertEquals(-1, EquipRules.slotFor(null));
+        assertEquals(-1, EquipRules.slotFor((EsmObject) null));
         assertFalse(EquipRules.canEquip(new HashMap<>(), misc));
         assertFalse(EquipRules.canEquip(new HashMap<>(), null));
     }
@@ -231,6 +235,123 @@ class EquipRulesTest {
         assertTrue(worn.isEmpty());
         assertEquals(0, EquipRules.prune(null, worn));
         assertEquals(0, EquipRules.prune(owned, null));
+    }
+
+    private static ItemUnit unit(String id, EsmObject obj, int count) {
+        return new ItemUnit(id, obj, count);
+    }
+
+    @Test
+    void unitSlotAndRingFromEntry() {
+        ItemUnit helm = unit("helm", armor("helm", EsmObject.ARMO_HELMET), 1);
+        assertEquals(EquipRules.SLOT_HELMET, EquipRules.slotFor(helm));
+        ItemUnit ring = unit("ring", cloth("ring", EsmObject.CLOT_RING), 1);
+        assertTrue(EquipRules.isRing(ring));
+        assertFalse(EquipRules.isRing(helm));
+        assertEquals(-1, EquipRules.slotFor((ItemUnit) null));
+        assertEquals(-1, EquipRules.slotFor(unit("x", null, 1)));
+        assertFalse(EquipRules.isRing(unit("x", null, 1)));
+    }
+
+    @Test
+    void equipUnitSwapReturnsDisplaced() {
+        ItemUnit helmA = unit("helm a", armor("helm a", EsmObject.ARMO_HELMET), 1);
+        ItemUnit helmB = unit("helm b", armor("helm b", EsmObject.ARMO_HELMET), 1);
+        Map<Integer, ItemUnit> worn = new HashMap<>();
+        assertEquals(List.of(), EquipRules.equipUnit(worn, helmA));
+        assertSame(helmA, worn.get(EquipRules.SLOT_HELMET));
+        assertEquals(List.of(helmA), EquipRules.equipUnit(worn, helmB));
+        assertSame(helmB, worn.get(EquipRules.SLOT_HELMET));
+        assertEquals(EquipRules.SLOT_HELMET, EquipRules.targetSlot(worn, helmA));
+        assertSame(helmB, EquipRules.unequipUnitSlot(worn, EquipRules.SLOT_HELMET));
+        assertNull(EquipRules.unequipUnitSlot(worn, EquipRules.SLOT_HELMET));
+        assertNull(EquipRules.unequipUnitSlot(null, EquipRules.SLOT_HELMET));
+    }
+
+    @Test
+    void equipUnitRingsLeftRightThenRefuse() {
+        ItemUnit ringA = unit("ring a", cloth("ring a", EsmObject.CLOT_RING), 1);
+        ItemUnit ringB = unit("ring b", cloth("ring b", EsmObject.CLOT_RING), 1);
+        ItemUnit ringC = unit("ring c", cloth("ring c", EsmObject.CLOT_RING), 1);
+        Map<Integer, ItemUnit> worn = new HashMap<>();
+        assertEquals(EquipRules.SLOT_LEFT_RING, EquipRules.targetSlot(worn, ringA));
+        assertTrue(EquipRules.equipUnit(worn, ringA).isEmpty());
+        assertSame(ringA, worn.get(EquipRules.SLOT_LEFT_RING));
+        assertEquals(EquipRules.SLOT_RIGHT_RING, EquipRules.targetSlot(worn, ringB));
+        assertTrue(EquipRules.equipUnit(worn, ringB).isEmpty());
+        assertEquals(-1, EquipRules.targetSlot(worn, ringC));
+        assertNull(EquipRules.equipUnit(worn, ringC));
+        assertEquals(2, worn.size());
+        assertFalse(EquipRules.canEquipUnit(worn, ringC));
+    }
+
+    @Test
+    void equipUnitShieldTwoHandedBothWays() {
+        ItemUnit claymore = unit("claymore", weapon("claymore", 2), 1);
+        ItemUnit shield = unit("shield", armor("shield", EsmObject.ARMO_SHIELD), 1);
+        Map<Integer, ItemUnit> worn = new HashMap<>();
+        assertTrue(EquipRules.equipUnit(worn, claymore).isEmpty());
+        // Shield displaces the two-handed weapon, read off its entry.
+        assertEquals(List.of(claymore), EquipRules.equipUnit(worn, shield));
+        assertSame(shield, worn.get(EquipRules.SLOT_CARRIED_LEFT));
+        assertFalse(worn.containsKey(EquipRules.SLOT_CARRIED_RIGHT));
+        // Two-handed weapon displaces the shield back.
+        assertEquals(List.of(shield), EquipRules.equipUnit(worn, claymore));
+        assertSame(claymore, worn.get(EquipRules.SLOT_CARRIED_RIGHT));
+        assertFalse(worn.containsKey(EquipRules.SLOT_CARRIED_LEFT));
+
+        // Hand-built worn map: no marks exist, the entry record decides.
+        ItemUnit dagger = unit("dagger", weapon("dagger", 0), 1);
+        Map<Integer, ItemUnit> handBuilt = new HashMap<>();
+        handBuilt.put(EquipRules.SLOT_CARRIED_RIGHT, dagger);
+        assertTrue(EquipRules.equipUnit(handBuilt, shield).isEmpty());
+        assertSame(dagger, handBuilt.get(EquipRules.SLOT_CARRIED_RIGHT));
+    }
+
+    @Test
+    void equipUnitRefusalsChangeNothing() {
+        ItemUnit sword = unit("sword", weapon("sword", 0), 1);
+        ItemUnit arrow = unit("iron arrow", weapon("iron arrow", 12), 20);
+        Map<Integer, ItemUnit> worn = new HashMap<>();
+        assertTrue(EquipRules.equipUnit(worn, sword).isEmpty());
+        assertTrue(EquipRules.isUnitWorn(worn, sword));
+        assertNull(EquipRules.equipUnit(worn, sword)); // already worn
+        assertNull(EquipRules.equipUnit(worn, arrow)); // ammo is carried
+        assertNull(EquipRules.equipUnit(null, sword));
+        assertNull(EquipRules.equipUnit(worn, null));
+        assertEquals(1, worn.size());
+        assertFalse(EquipRules.canEquipUnit(worn, arrow));
+    }
+
+    @Test
+    void selectEquipUnitSkipsWornEmptyAndNegative() {
+        ItemUnit wornHelm = unit("helm a", armor("helm a", EsmObject.ARMO_HELMET), 1);
+        ItemUnit emptyHelm = unit("helm b", armor("helm b", EsmObject.ARMO_HELMET), 0);
+        ItemUnit restockHelm = unit("helm c", armor("helm c", EsmObject.ARMO_HELMET), -1);
+        ItemUnit spareHelm = unit("helm d", armor("helm d", EsmObject.ARMO_HELMET), 1);
+        Map<Integer, ItemUnit> worn = new HashMap<>();
+        worn.put(EquipRules.SLOT_HELMET, wornHelm);
+        // wornHelm is already worn, empty/restock carry nothing usable.
+        assertSame(spareHelm,
+            EquipRules.selectEquipUnit(List.of(wornHelm, emptyHelm, restockHelm, spareHelm), worn));
+        assertNull(EquipRules.selectEquipUnit(List.of(wornHelm), worn));
+        assertNull(EquipRules.selectEquipUnit(null, worn));
+    }
+
+    @Test
+    void pruneUnitsByStorePresence() {
+        ItemUnit helm = unit("helm", armor("helm", EsmObject.ARMO_HELMET), 1);
+        ItemUnit ring = unit("ring", cloth("ring", EsmObject.CLOT_RING), 1);
+        Map<Integer, ItemUnit> worn = new HashMap<>();
+        worn.put(EquipRules.SLOT_HELMET, helm);
+        worn.put(EquipRules.SLOT_LEFT_RING, ring);
+        Set<ItemUnit> held = Set.of(ring);
+        assertEquals(1, EquipRules.pruneUnits(worn, held::contains));
+        assertFalse(worn.containsKey(EquipRules.SLOT_HELMET));
+        assertSame(ring, worn.get(EquipRules.SLOT_LEFT_RING));
+        assertEquals(0, EquipRules.pruneUnits(worn, held::contains));
+        assertEquals(0, EquipRules.pruneUnits(null, held::contains));
+        assertEquals(0, EquipRules.pruneUnits(worn, null));
     }
 
     @Test

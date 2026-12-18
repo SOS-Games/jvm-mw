@@ -303,15 +303,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** NPC id (lowercase) Ã¢â€ â€™ current disposition, moved by result scripts. */
     private final Map<String, Integer> actorDispositions = new HashMap<>();
     private ContainerOpen.Placed lootPlaced;
-    /** Item ids the player has taken from containers, one entry per unit. */
-    private final List<String> playerLoot = new ArrayList<>();
+    /** Player inventory: one entry per stack, per-unit state on the entry. */
+    private final ContainerStore playerStore = new ContainerStore(true);
     private final ActorVitals playerVitals = ActorVitals.person();
     /** Player attributes and skills. Mercantile seeds from the debug var at start. */
     private final PlayerStats playerStats = PlayerStats.person();
-    /** Worn equipment by slot, one owned unit per slot. */
-    private final Map<Integer, String> wornBySlot = new HashMap<>();
-    /** Pooled per-record item instances (condition and charge), keyed by lowercase record id. */
-    private final Map<String, io.github.jvmmw.esm.ItemInstance> playerItems = new HashMap<>();
+    /** Worn equipment by slot, the exact carried units. */
+    private final Map<Integer, ItemUnit> wornUnits = new HashMap<>();
     /** Starting template gear already issued into carry and worn slots. */
     private boolean avatarSeeded;
     /** Enemy bar: seconds shown after a damaging hit, and the fade at the end (vanilla GMST defaults). */
@@ -964,9 +962,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                         if (opened != null) {
                             openLootPane(opened);
                         }
-                        String takenItem = cellBuilder.consumeTakenItem();
-                        if (takenItem != null) {
-                            playerLoot.add(takenItem);
+                        ItemUnit takenUnit = cellBuilder.consumeTakenItemUnit();
+                        if (takenUnit != null) {
+                            playerStore.add(takenUnit, takenUnit.getCount(), playerMaxCharge());
                         }
                     }
                     return true;
@@ -2009,13 +2007,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell == null) {
             return 0f;
         }
-        float weight = 0f;
-        for (String item : playerLoot) {
-            EsmObject obj = loadedCell.objects.get(item.toLowerCase(java.util.Locale.ROOT));
-            if (obj != null) {
-                weight += obj.weight;
-            }
-        }
+        float weight = playerStore.getWeight();
         return MovementRules.normalizedEncumbrance(weight,
             MovementRules.capacity(playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH)));
     }
@@ -2328,9 +2320,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             return null;
         }
         Map<String, Integer> counts = playerCounts();
-        String wornId = wornBySlot.get(EquipRules.SLOT_AMMUNITION);
-        if (wornId != null) {
-            String key = wornId.toLowerCase(Locale.ROOT);
+        ItemUnit wornAmmo = wornUnits.get(EquipRules.SLOT_AMMUNITION);
+        if (wornAmmo != null) {
+            String key = wornAmmo.recordId.toLowerCase(Locale.ROOT);
             EsmObject obj = loadedCell.objects.get(key);
             if (counts.getOrDefault(key, 0) > 0 && obj != null && "WEAP".equals(obj.rec)
                 && obj.weaponType == needType) {
@@ -2394,45 +2386,108 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private EsmObject wornObject(int slot) {
-        if (loadedCell == null) {
+        ItemUnit unit = wornUnits.get(slot);
+        if (unit == null) {
             return null;
         }
-        String id = wornBySlot.get(slot);
-        return id == null ? null : loadedCell.objects.get(id.toLowerCase(Locale.ROOT));
+        return unit.obj != null ? unit.obj : barterObject(unit.recordId);
     }
 
-    /** Pooled instance for one player record; created untouched. */
-    private io.github.jvmmw.esm.ItemInstance playerInstanceFor(EsmObject obj) {
-        if (obj == null || obj.id == null) {
-            return null;
-        }
-        String key = obj.id.toLowerCase(Locale.ROOT);
-        io.github.jvmmw.esm.ItemInstance inst = playerItems.get(key);
-        if (inst == null) {
-            inst = new io.github.jvmmw.esm.ItemInstance(key, obj);
-            playerItems.put(key, inst);
-        } else {
-            inst.obj = obj;
-        }
-        return inst;
+    /** First live player entry of a record (store first-match). */
+    private ItemUnit findPlayerUnit(String itemId) {
+        return itemId == null ? null : playerStore.search(itemId.toLowerCase(Locale.ROOT));
     }
 
-    /** Normalized condition for one record, full when untouched. */
-    private double playerNormalizedHealth(EsmObject obj) {
-        if (obj == null) {
+    /** Condition of one entry; the -1 sentinel reads full. */
+    private static int unitHealthCurrent(ItemUnit unit) {
+        if (unit == null || unit.obj == null) {
+            return 0;
+        }
+        int max = CombatRules.maxItemHealth(unit.obj);
+        return unit.getCharge() == -1 ? max : unit.getCharge();
+    }
+
+    private static double unitHealthNormalized(ItemUnit unit) {
+        if (unit == null || unit.obj == null) {
             return 1.0;
         }
-        io.github.jvmmw.esm.ItemInstance inst = obj.id == null ? null
-            : playerItems.get(obj.id.toLowerCase(Locale.ROOT));
-        return CombatRules.itemHealthNormalized(obj, inst);
+        int max = CombatRules.maxItemHealth(unit.obj);
+        if (max == 0) {
+            return 0.0;
+        }
+        return (double) unitHealthCurrent(unit) / (double) max;
+    }
+
+    private void syncWornUnitsToStore() {
+        playerStore.setWornUnits(wornUnits.values());
+    }
+
+    /** Restack-on-full can replace worn entries; rebind slots to live units. */
+    private void rebindWornAfterRestack() {
+        boolean changed = false;
+        java.util.Iterator<Map.Entry<Integer, ItemUnit>> it = wornUnits.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, ItemUnit> entry = it.next();
+            if (!playerStore.entries().contains(entry.getValue())) {
+                ItemUnit replacement = findPlayerUnit(entry.getValue().recordId);
+                if (replacement != null) {
+                    entry.setValue(replacement);
+                } else {
+                    it.remove();
+                }
+                changed = true;
+            }
+        }
+        if (changed) {
+            syncWornUnitsToStore();
+        }
+    }
+
+    /** Worn record ids for avatar dressing rebuilds. */
+    private java.util.List<String> wornIdList() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (ItemUnit unit : wornUnits.values()) {
+            out.add(unit.recordId);
+        }
+        return out;
+    }
+
+    /** Total carried units (gold coins counted individually). */
+    private int totalItemCount() {
+        int total = 0;
+        for (ItemUnit unit : playerStore.liveEntries()) {
+            total += Math.abs(unit.getCount());
+        }
+        return total;
+    }
+
+    /** Add fresh entries of a record (resolved object attached when known). */
+    private void addPlayerUnits(String itemId, int count) {
+        if (itemId == null || count <= 0) {
+            return;
+        }
+        playerStore.add(new ItemUnit(itemId, barterObject(itemId), count), count, playerMaxCharge());
+    }
+
+    /** Normalized condition of the worn unit of a record, full when unworn. */
+    private double playerNormalizedHealth(EsmObject obj) {
+        if (obj == null || obj.id == null) {
+            return 1.0;
+        }
+        for (ItemUnit unit : wornUnits.values()) {
+            if (unit.recordId.equalsIgnoreCase(obj.id)) {
+                return unitHealthNormalized(unit);
+            }
+        }
+        return 1.0;
     }
 
     /** Normalized condition by lowercase record id for the armor rating. */
     private Map<String, Double> playerNormalizedHealthMap() {
         Map<String, Double> out = new HashMap<>();
-        for (io.github.jvmmw.esm.ItemInstance inst : playerItems.values()) {
-            if (inst.obj != null) {
-                out.put(inst.recordId, CombatRules.itemHealthNormalized(inst.obj, inst));
+        for (ItemUnit unit : wornUnits.values()) {
+            if (unit.obj != null) {
+                out.put(unit.recordId, unitHealthNormalized(unit));
             }
         }
         return out;
@@ -2447,17 +2502,18 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (weapon == null || !CombatRules.hasItemHealth(weapon)) {
             return;
         }
-        io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(weapon);
-        int current = CombatRules.itemHealthCurrent(weapon, inst);
+        ItemUnit held = wornUnits.get(EquipRules.SLOT_CARRIED_RIGHT);
+        if (held == null || !held.recordId.equalsIgnoreCase(weapon.id)) {
+            return;
+        }
+        int current = unitHealthCurrent(held);
         int worn = CombatRules.reducedWeaponCondition(current, damageAfterAdjust, hit);
-        inst.charge = worn;
+        held.setCharge(worn);
         if (worn == 0) {
-            String heldId = wornBySlot.get(EquipRules.SLOT_CARRIED_RIGHT);
-            if (heldId != null && heldId.equalsIgnoreCase(weapon.id)) {
-                EquipRules.unequipSlot(wornBySlot, EquipRules.SLOT_CARRIED_RIGHT);
-                if (cellBuilder != null) {
-                    cellBuilder.rebuildPlayerAvatar(new ArrayList<>(wornBySlot.values()));
-                }
+            EquipRules.unequipUnitSlot(wornUnits, EquipRules.SLOT_CARRIED_RIGHT);
+            syncWornUnitsToStore();
+            if (cellBuilder != null) {
+                cellBuilder.rebuildPlayerAvatar(wornIdList());
             }
         }
     }
@@ -2468,8 +2524,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell == null) {
             return worn;
         }
-        for (Map.Entry<Integer, String> entry : wornBySlot.entrySet()) {
-            EsmObject obj = loadedCell.objects.get(entry.getValue().toLowerCase(Locale.ROOT));
+        for (Map.Entry<Integer, ItemUnit> entry : wornUnits.entrySet()) {
+            EsmObject obj = entry.getValue().obj != null ? entry.getValue().obj
+                : loadedCell.objects.get(entry.getValue().recordId.toLowerCase(Locale.ROOT));
             if (obj != null) {
                 worn.put(entry.getKey(), obj);
             }
@@ -2483,12 +2540,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell == null) {
             return out;
         }
-        for (String itemId : wornBySlot.values()) {
-            if (itemId == null) {
+        for (ItemUnit wornUnit : wornUnits.values()) {
+            if (wornUnit == null) {
                 continue;
             }
-            String lower = itemId.toLowerCase(java.util.Locale.ROOT);
-            EsmObject obj = loadedCell.objects.get(lower);
+            String lower = wornUnit.recordId.toLowerCase(java.util.Locale.ROOT);
+            EsmObject obj = wornUnit.obj != null ? wornUnit.obj : loadedCell.objects.get(lower);
             if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
                 continue;
             }
@@ -2728,23 +2785,16 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Player carry counts by lowercase id, gold stack excluded. */
     private Map<String, Integer> playerCounts() {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        for (String item : playerLoot) {
-            String key = item.toLowerCase(java.util.Locale.ROOT);
-            if (!"gold_001".equals(key)) {
-                counts.merge(key, 1, Integer::sum);
+        for (ItemUnit unit : playerStore.liveEntries()) {
+            if (!"gold_001".equals(unit.recordId)) {
+                counts.merge(unit.recordId, Math.abs(unit.getCount()), Integer::sum);
             }
         }
         return counts;
     }
 
     private int playerGoldNow() {
-        int gold = 0;
-        for (String item : playerLoot) {
-            if ("gold_001".equalsIgnoreCase(item)) {
-                gold++;
-            }
-        }
-        return gold;
+        return playerStore.count("gold_001");
     }
 
     private int merchantGoldNow() {
@@ -2837,26 +2887,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
-    /** Spend gold units from the loot list; false when short (nothing spent). */
+    /** Spend gold from the store; false when short (nothing spent). */
     private boolean spendGold(int amount) {
         if (amount < 0 || playerGoldNow() < amount) {
             return false;
         }
-        int left = amount;
-        java.util.Iterator<String> it = playerLoot.iterator();
-        while (left > 0 && it.hasNext()) {
-            if ("gold_001".equalsIgnoreCase(it.next())) {
-                it.remove();
-                left--;
-            }
-        }
-        return left == 0;
+        return playerStore.remove("gold_001", amount) == amount;
     }
 
     private void addLootUnits(String itemId, int count) {
-        for (int i = 0; i < count; i++) {
-            playerLoot.add(itemId);
-        }
+        addPlayerUnits(itemId, count);
     }
 
     /** Remove units by id (all-or-nothing); false when short (nothing removed). */
@@ -2865,24 +2905,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             return false;
         }
         String key = itemId.toLowerCase(java.util.Locale.ROOT);
-        int have = 0;
-        for (String held : playerLoot) {
-            if (key.equalsIgnoreCase(held)) {
-                have++;
-            }
-        }
-        if (have < count) {
+        if (playerStore.count(key) < count) {
             return false;
         }
-        int left = count;
-        java.util.Iterator<String> it = playerLoot.iterator();
-        while (left > 0 && it.hasNext()) {
-            if (key.equalsIgnoreCase(it.next())) {
-                it.remove();
-                left--;
-            }
-        }
-        return true;
+        return playerStore.remove(key, count) == count;
     }
 
     private String generatedId(String prefix) {
@@ -2920,12 +2946,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (gemId == null || loadedCell == null) {
             return 0;
         }
-        io.github.jvmmw.esm.ItemInstance inst =
-            playerItems.get(gemId.toLowerCase(java.util.Locale.ROOT));
-        if (inst == null || inst.soul == null || inst.soul.isEmpty()) {
+        ItemUnit unit = findPlayerUnit(gemId);
+        if (unit == null || unit.getSoul() == null || unit.getSoul().isEmpty()) {
             return 0;
         }
-        EsmCreature creature = loadedCell.creatures.get(inst.soul.toLowerCase(java.util.Locale.ROOT));
+        EsmCreature creature = loadedCell.creatures.get(unit.getSoul().toLowerCase(java.util.Locale.ROOT));
         return creature == null ? 0 : SoulGemUse.gemCharge(creature.soul);
     }
 
@@ -3161,15 +3186,17 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private java.util.List<MerchantRepairScreen.DamagedRow> merchantRepairRows() {
         java.util.List<MerchantRepairScreen.DamagedRow> rows = new java.util.ArrayList<>();
-        for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
-            EsmObject obj = barterObject(e.getKey());
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (ItemUnit unit : playerStore.liveEntries()) {
+            if (!seen.add(unit.recordId)) {
+                continue;
+            }
+            EsmObject obj = unit.obj != null ? unit.obj : barterObject(unit.recordId);
             if (obj == null || !CombatRules.hasItemHealth(obj)) {
                 continue;
             }
-            io.github.jvmmw.esm.ItemInstance inst =
-                playerItems.get(e.getKey().toLowerCase(java.util.Locale.ROOT));
-            rows.add(new MerchantRepairScreen.DamagedRow(e.getKey(), barterItemName(e.getKey()),
-                CombatRules.itemHealthCurrent(obj, inst), CombatRules.maxItemHealth(obj), obj.value));
+            rows.add(new MerchantRepairScreen.DamagedRow(unit.recordId, barterItemName(unit.recordId),
+                unitHealthCurrent(unit), CombatRules.maxItemHealth(obj), obj.value));
         }
         return rows;
     }
@@ -3232,15 +3259,17 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         java.util.List<RepairScreen.RepairableRow> rows = new java.util.ArrayList<>();
-        for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
-            EsmObject obj = barterObject(e.getKey());
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (ItemUnit unit : playerStore.liveEntries()) {
+            if (!seen.add(unit.recordId)) {
+                continue;
+            }
+            EsmObject obj = unit.obj != null ? unit.obj : barterObject(unit.recordId);
             if (obj == null || !CombatRules.hasItemHealth(obj)) {
                 continue;
             }
-            io.github.jvmmw.esm.ItemInstance inst =
-                playerItems.get(e.getKey().toLowerCase(java.util.Locale.ROOT));
-            rows.add(new RepairScreen.RepairableRow(e.getKey(), barterItemName(e.getKey()),
-                CombatRules.itemHealthCurrent(obj, inst), CombatRules.maxItemHealth(obj)));
+            rows.add(new RepairScreen.RepairableRow(unit.recordId, barterItemName(unit.recordId),
+                unitHealthCurrent(unit), CombatRules.maxItemHealth(obj)));
         }
         pendingRepairToolId = null;
         repair.open(rows);
@@ -3252,17 +3281,19 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell == null) {
             return rows;
         }
-        for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
-            EsmObject obj = barterObject(e.getKey());
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (ItemUnit unit : playerStore.liveEntries()) {
+            if (!seen.add(unit.recordId)) {
+                continue;
+            }
+            EsmObject obj = unit.obj != null ? unit.obj : barterObject(unit.recordId);
             if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
                 continue;
             }
             EsmEnchantment ench = loadedCell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
             int maxCharge = ench == null ? 0 : ench.charge;
-            io.github.jvmmw.esm.ItemInstance inst =
-                playerItems.get(e.getKey().toLowerCase(java.util.Locale.ROOT));
-            float charge = inst == null || inst.enchantCharge < 0f ? maxCharge : inst.enchantCharge;
-            rows.add(new RechargeScreen.RechargeableRow(e.getKey(), barterItemName(e.getKey()),
+            float charge = unit.getEnchantmentCharge() < 0f ? maxCharge : unit.getEnchantmentCharge();
+            rows.add(new RechargeScreen.RechargeableRow(unit.recordId, barterItemName(unit.recordId),
                 charge, maxCharge));
         }
         return rows;
@@ -3318,9 +3349,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             case REPAIR_TOOL -> {
                 pendingRepairToolId = key;
                 if (obj != null && repair != null) {
-                    io.github.jvmmw.esm.ItemInstance inst =
-                        playerItems.get(key);
-                    int uses = inst == null || inst.charge == -1 ? obj.toolUses : inst.charge;
+                    ItemUnit toolUnit = findPlayerUnit(key);
+                    int uses = toolUnit == null || toolUnit.getCharge() == -1
+                        ? obj.toolUses : toolUnit.getCharge();
                     repair.setTool(barterItemName(key), uses, obj.toolQuality);
                 }
             }
@@ -3405,13 +3436,18 @@ public final class JvmMwApp extends ApplicationAdapter {
         String cloneKey = newItemId.toLowerCase(java.util.Locale.ROOT);
         loadedCell.objects.put(cloneKey, clone);
         generatedObjectIds.add(cloneKey);
-        tryRemoveLootUnits(pendingEnchantItemId, 1);
-        addLootUnits(cloneKey, 1);
-        io.github.jvmmw.esm.ItemInstance inst = new io.github.jvmmw.esm.ItemInstance(cloneKey, clone);
-        inst.enchantCharge = charge;
-        playerItems.put(cloneKey, inst);
+        ItemUnit baseUnit = findPlayerUnit(pendingEnchantItemId);
+        if (baseUnit != null) {
+            playerStore.remove(baseUnit, 1);
+        }
+        ItemUnit cloneUnit = new ItemUnit(cloneKey, clone, 1);
+        cloneUnit.setEnchantmentCharge(charge);
+        playerStore.add(cloneUnit, 1, playerMaxCharge());
         if (!SoulGemUse.isAzuraStarId(pendingEnchantGemId)) {
-            tryRemoveLootUnits(pendingEnchantGemId, 1);
+            ItemUnit gemUnit = findPlayerUnit(pendingEnchantGemId);
+            if (gemUnit != null) {
+                playerStore.remove(gemUnit, 1);
+            }
         }
         creditServiceMerchant(price);
         pendingEnchantItemId = null;
@@ -3518,7 +3554,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 || identity.raceId == null || identity.raceId.isEmpty()) {
             return;
         }
-        cellBuilder.rebuildPlayerAvatar(identity, new java.util.ArrayList<>(wornBySlot.values()));
+        cellBuilder.rebuildPlayerAvatar(identity, wornIdList());
     }
 
     /** J-5: seat loaded store snapshots into the controller, once. */
@@ -3721,6 +3757,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         playerSkillUsed(PlayerStats.SKILL_MERCANTILE, SkillRules.USE_MERCANTILE_SUCCESS,
             BarterRules.mercantileSkillGain(net, net));
         Map<String, Integer> yours = playerCounts();
+        Map<String, Integer> before = new HashMap<>(yours);
+        int goldBefore = playerGold[0];
         for (Map.Entry<String, Integer> e : new ArrayList<>(buyPile.entrySet())) {
             for (int i = 0; i < e.getValue(); i++) {
                 BarterRules.buy(barterStock, yours, merchantGold, playerGold,
@@ -3734,14 +3772,24 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         merchantGoldStore.put(barterActorId, merchantGold[0]);
-        playerLoot.clear();
-        for (Map.Entry<String, Integer> e : yours.entrySet()) {
-            for (int i = 0; i < e.getValue(); i++) {
-                playerLoot.add(e.getKey());
+        // Net count deltas onto the player store. Exact-entry
+        // transfer waits for per-merchant stores (Phase 8).
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        ids.addAll(before.keySet());
+        ids.addAll(yours.keySet());
+        for (String id : ids) {
+            int delta = yours.getOrDefault(id, 0) - before.getOrDefault(id, 0);
+            if (delta > 0) {
+                addPlayerUnits(id, delta);
+            } else if (delta < 0) {
+                playerStore.remove(id, -delta);
             }
         }
-        for (int i = 0; i < playerGold[0]; i++) {
-            playerLoot.add("gold_001");
+        int goldDelta = playerGold[0] - goldBefore;
+        if (goldDelta > 0) {
+            addPlayerUnits("gold_001", goldDelta);
+        } else if (goldDelta < 0) {
+            playerStore.remove("gold_001", -goldDelta);
         }
         pruneWorn();
         buyPile.clear();
@@ -3852,22 +3900,12 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         @Override
         public void addItem(String itemId, int count) {
-            for (int i = 0; i < count; i++) {
-                playerLoot.add(itemId);
-            }
+            addPlayerUnits(itemId, count);
         }
 
         @Override
         public void removeItem(String itemId, int count) {
-            int left = count;
-            for (int i = 0; i < playerLoot.size() && left > 0;) {
-                if (playerLoot.get(i).equalsIgnoreCase(itemId)) {
-                    playerLoot.remove(i);
-                    left--;
-                } else {
-                    i++;
-                }
-            }
+            playerStore.remove(itemId, count);
             pruneWorn();
         }
 
@@ -3950,15 +3988,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         @Override
         public void transferGold(int gold) {
-            int left = gold;
-            for (int i = 0; i < playerLoot.size() && left > 0;) {
-                if (playerLoot.get(i).equalsIgnoreCase("gold_001")) {
-                    playerLoot.remove(i);
-                    left--;
-                } else {
-                    i++;
-                }
-            }
+            playerStore.remove("gold_001", gold);
         }
 
         @Override
@@ -4004,16 +4034,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private int derivedDispositionCalc(EsmNpc npc, boolean includeCharm, boolean clamp) {
         boolean diseased = playerCommonDisease() || playerBlightDisease();
         boolean weaponDrawn = false;
-        if (loadedCell != null) {
-            for (String itemId : wornBySlot.values()) {
-                if (itemId == null) {
-                    continue;
-                }
-                EsmObject obj = loadedCell.objects.get(itemId.toLowerCase(java.util.Locale.ROOT));
-                if (obj != null && obj.weaponType >= 0) {
-                    weaponDrawn = true;
-                    break;
-                }
+        for (ItemUnit wornUnit : wornUnits.values()) {
+            if (wornUnit != null && wornUnit.obj != null && wornUnit.obj.weaponType >= 0) {
+                weaponDrawn = true;
+                break;
             }
         }
         float charm = !includeCharm || cellBuilder == null || npc == null || npc.id == null ? 0f
@@ -4238,13 +4262,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public int inventoryCount(String itemId) {
-                int count = 0;
-                for (String item : playerLoot) {
-                    if (item.equalsIgnoreCase(itemId)) {
-                        count++;
-                    }
-                }
-                return count;
+                return itemId == null ? 0 : playerStore.count(itemId);
             }
 
             @Override
@@ -4478,21 +4496,17 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         for (ItemUnit unit : ContainerOpen.take(lootPlaced, entry, count)) {
-            playerLoot.add(unit.recordId);
+            int n = unit.getCount();
+            if (n != 0) {
+                playerStore.add(unit, n, playerMaxCharge());
+            }
         }
         refreshLootPane();
         refreshInventoryPane();
     }
 
     private void removeLootUnits(String recordId, int count) {
-        int left = count;
-        java.util.Iterator<String> it = playerLoot.iterator();
-        while (it.hasNext() && left > 0) {
-            if (it.next().equalsIgnoreCase(recordId)) {
-                it.remove();
-                left--;
-            }
-        }
+        playerStore.remove(recordId, count);
     }
 
     private void handleWindowDrop(ItemModel.ItemStack item, int count) {
@@ -4502,31 +4516,51 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (item.creator == lootPlaced && lootPlaced != null) {
             takeFromContainer(item, count);
         } else if (lootPlaced != null) {
-            ItemUnit proto = new ItemUnit(item.recordId, item.obj, count);
+            ItemUnit src = item.ref instanceof ItemUnit u ? u : null;
+            ItemUnit proto = src != null ? src : new ItemUnit(item.recordId, item.obj, count);
             ContainerOpen.putBack(lootPlaced, proto, count, playerMaxCharge());
-            removeLootUnits(item.recordId, count);
+            if (src != null) {
+                playerStore.remove(src, count);
+            } else {
+                removeLootUnits(item.recordId, count);
+            }
             refreshLootPane();
             refreshInventoryPane();
         } else {
-            removeLootUnits(item.recordId, count);
+            ItemUnit src = item.ref instanceof ItemUnit u ? u : null;
+            if (src != null) {
+                playerStore.remove(src, count);
+            } else {
+                removeLootUnits(item.recordId, count);
+            }
             refreshInventoryPane();
         }
     }
 
     /** One click on an inventory stack: read, equip/unequip, or use. */
     private void useEquipOne(String itemId) {
-        EsmObject obj = barterObject(itemId);
+        ItemUnit unit = findPlayerUnit(itemId);
+        if (unit != null) {
+            useEquipOne(unit);
+        }
+    }
+
+    private void useEquipOne(ItemUnit unit) {
+        if (unit == null) {
+            return;
+        }
+        EsmObject obj = unit.obj != null ? unit.obj : barterObject(unit.recordId);
         if (obj == null) {
             return;
         }
+        String itemId = unit.recordId;
         // mwclass use dispatch with Action guards (ServiceTriggers);
         // force=false for inventory double-clicks.
-        io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(obj);
-        boolean soulPresent = SoulGemUse.soulPresent(inst);
+        boolean soulPresent = unit.getSoul() != null && !unit.getSoul().isEmpty();
         boolean creatureFound = false;
-        if (soulPresent && loadedCell != null && inst.soul != null && !inst.soul.isEmpty()) {
+        if (soulPresent && loadedCell != null) {
             creatureFound = loadedCell.creatures.containsKey(
-                inst.soul.toLowerCase(java.util.Locale.ROOT));
+                unit.getSoul().toLowerCase(java.util.Locale.ROOT));
         }
         ServiceTriggers.UseDecision decision = ServiceTriggers.classifyUse(
             obj, soulPresent, creatureFound, playerInCombat(), false);
@@ -4536,7 +4570,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 return;
             }
             case DRINK, EAT -> {
-                useFromInventory(itemId);
+                useFromInventory(unit);
                 return;
             }
             case OPEN_ALCHEMY -> {
@@ -4564,16 +4598,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // Falls through to the equip dispatch below.
             }
         }
-        int slot = EquipRules.slotFor(obj);
+        int slot = EquipRules.slotFor(unit);
         if (slot >= 0) {
-            String wornId = wornBySlot.get(slot);
-            if (wornId != null && wornId.equalsIgnoreCase(itemId)) {
-                unequipFromInventory(itemId);
+            if (EquipRules.isUnitWorn(wornUnits, unit)) {
+                unequipUnit(unit);
             } else {
-                equipFromInventory(itemId);
+                equipUnit(unit);
             }
         } else {
-            useFromInventory(itemId);
+            useFromInventory(unit);
         }
     }
 
@@ -4600,36 +4633,33 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         pruneWorn();
-        Map<String, Integer> counts = new LinkedHashMap<>();
-        for (String id : playerLoot) {
-            counts.merge(id.toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
-        }
         List<ItemModel.ItemStack> stacks = new ArrayList<>();
         float carried = 0f;
-        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
-            String id = entry.getKey();
-            int n = entry.getValue();
-            EsmObject obj = barterObject(id);
-            ItemModel.ItemStack stack = new ItemModel.ItemStack(obj, "player", n, false);
-            if (obj == null) {
-                stack.recordId = id;
+        ContainerStore.EnchantChargeOf maxCharge = playerMaxCharge();
+        for (ItemUnit unit : playerStore.liveEntries()) {
+            EsmObject obj = unit.obj != null ? unit.obj : barterObject(unit.recordId);
+            if (unit.obj == null && obj != null) {
+                unit.obj = obj;
             }
-            stacks.add(stack);
+            boolean worn = EquipRules.isUnitWorn(wornUnits, unit);
+            stacks.add(ItemModel.fromUnit(unit, "player",
+                worn ? ItemModel.ItemStack.Type.Equipped : ItemModel.ItemStack.Type.Normal,
+                maxCharge.maxChargeOf(unit)));
             if (obj != null) {
-                carried += obj.weight * n;
+                carried += obj.weight * Math.abs(unit.getCount());
             }
         }
         List<InventoryWindow.WornSlot> worn = new ArrayList<>();
-        List<Integer> slots = new ArrayList<>(wornBySlot.keySet());
+        List<Integer> slots = new ArrayList<>(wornUnits.keySet());
         java.util.Collections.sort(slots);
         Map<Integer, EsmObject> wornObjs = new LinkedHashMap<>();
         for (Integer slot : slots) {
-            String wornId = wornBySlot.get(slot);
-            if (wornId == null) {
+            ItemUnit wornUnit = wornUnits.get(slot);
+            if (wornUnit == null) {
                 continue;
             }
-            worn.add(new InventoryWindow.WornSlot(String.valueOf(slot), barterItemName(wornId)));
-            EsmObject wornObj = barterObject(wornId);
+            worn.add(new InventoryWindow.WornSlot(String.valueOf(slot), barterItemName(wornUnit.recordId)));
+            EsmObject wornObj = wornUnit.obj != null ? wornUnit.obj : barterObject(wornUnit.recordId);
             if (wornObj != null) {
                 wornObjs.put(slot, wornObj);
             }
@@ -4643,7 +4673,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Drop worn marks for units no longer owned (sold, removed, or used). */
     private void pruneWorn() {
         seedAvatarWorn();
-        if (EquipRules.prune(playerCounts(), wornBySlot) > 0) {
+        if (EquipRules.pruneUnits(wornUnits, unit -> playerStore.entries().contains(unit)) > 0) {
+            syncWornUnitsToStore();
             refreshAvatarDressing();
         }
     }
@@ -4659,18 +4690,19 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         avatarSeeded = true;
         for (String id : cellBuilder.avatarSeedItemIds()) {
-            if (!playerCounts().containsKey(id)) {
-                playerLoot.add(id);
+            if (playerStore.count(id) == 0) {
+                addPlayerUnits(id, 1);
             }
-            EsmObject obj = barterObject(id);
-            if (obj != null) {
-                EquipRules.equip(playerCounts(), wornBySlot, id, obj);
+            ItemUnit unit = findPlayerUnit(id);
+            if (unit != null && unit.obj != null) {
+                EquipRules.equipUnit(wornUnits, unit);
             }
         }
+        syncWornUnitsToStore();
         if (DebugVars.startItem != null && !DebugVars.startItem.isBlank()) {
             String id = DebugVars.startItem.toLowerCase(java.util.Locale.ROOT).trim();
-            if (barterObject(id) != null && !playerCounts().containsKey(id)) {
-                playerLoot.add(id);
+            if (barterObject(id) != null && playerStore.count(id) == 0) {
+                addPlayerUnits(id, 1);
             }
         }
         if (DebugVars.startAllWeapons && loadedCell != null) {
@@ -4686,12 +4718,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     continue;
                 }
                 int copies = obj.weaponType == 12 || obj.weaponType == 13 ? 500 : 1;
-                if (copies == 1 && playerCounts().containsKey(id)) {
+                if (copies == 1 && playerStore.count(id) > 0) {
                     continue;
                 }
-                for (int i = 0; i < copies; i++) {
-                    playerLoot.add(id);
-                }
+                addPlayerUnits(id, copies);
             }
         }
     }
@@ -4699,61 +4729,81 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Re-dress the player body from the worn set after gear changes. */
     private void refreshAvatarDressing() {
         if (cellBuilder != null) {
-            cellBuilder.rebuildPlayerAvatar(new ArrayList<>(wornBySlot.values()));
+            cellBuilder.rebuildPlayerAvatar(wornIdList());
         }
     }
 
-    /** Remove one unit of an item from the carry list. */
+    /** Remove one unit of an item from the carry. */
     private boolean consumeLootUnit(String itemId) {
-        for (int i = 0; i < playerLoot.size(); i++) {
-            if (playerLoot.get(i).equalsIgnoreCase(itemId)) {
-                playerLoot.remove(i);
-                return true;
-            }
-        }
-        return false;
+        return playerStore.remove(itemId, 1) == 1;
     }
 
     /**
-     * Whether a record's pooled condition is spent. OpenMW
+     * Whether an entry's condition is spent. OpenMW
      * mwclass/actionequip.cpp @ f4bec41 refuses broken gear.
      */
-    private boolean playerItemBroken(EsmObject obj) {
-        if (obj == null || !CombatRules.hasItemHealth(obj)) {
-            return false;
+    private boolean playerItemBroken(ItemUnit unit) {
+        return unit != null && unit.obj != null && CombatRules.hasItemHealth(unit.obj)
+            && unit.getCharge() == 0;
+    }
+
+    private void equipUnit(ItemUnit unit) {
+        if (unit == null || unit.obj == null || playerItemBroken(unit)) {
+            return;
         }
-        io.github.jvmmw.esm.ItemInstance inst = obj.id == null ? null
-            : playerItems.get(obj.id.toLowerCase(Locale.ROOT));
-        return CombatRules.itemHealthCurrent(obj, inst) == 0;
+        if (EquipRules.equipUnit(wornUnits, unit) == null) {
+            return;
+        }
+        syncWornUnitsToStore();
+        refreshAvatarDressing();
+        refreshInventoryPane();
     }
 
     private void equipFromInventory(String itemId) {
-        EsmObject obj = barterObject(itemId);
-        if (obj != null && !playerItemBroken(obj)
-            && EquipRules.equip(playerCounts(), wornBySlot, itemId, obj)) {
-            refreshAvatarDressing();
-            refreshInventoryPane();
+        ItemUnit unit = findPlayerUnit(itemId);
+        if (unit != null) {
+            equipUnit(unit);
         }
     }
 
-    private void unequipFromInventory(String itemId) {
-        boolean removed = false;
+    private void unequipUnit(ItemUnit unit) {
+        if (unit == null) {
+            return;
+        }
         for (int slot = 0; slot < EquipRules.SLOT_NAMES.length; slot++) {
-            String wornId = wornBySlot.get(slot);
-            if (wornId != null && wornId.equalsIgnoreCase(itemId)) {
-                removed = EquipRules.unequipSlot(wornBySlot, slot);
+            if (wornUnits.get(slot) == unit) {
+                EquipRules.unequipUnitSlot(wornUnits, slot);
+                syncWornUnitsToStore();
+                refreshAvatarDressing();
                 break;
             }
         }
-        if (removed) {
-            refreshAvatarDressing();
+        refreshInventoryPane();
+    }
+
+    private void unequipFromInventory(String itemId) {
+        for (ItemUnit unit : new ArrayList<>(wornUnits.values())) {
+            if (unit.recordId.equalsIgnoreCase(itemId)) {
+                unequipUnit(unit);
+                return;
+            }
         }
         refreshInventoryPane();
     }
 
     private void useFromInventory(String itemId) {
-        EsmObject obj = barterObject(itemId);
-        if (obj == null || !consumeLootUnit(itemId)) {
+        ItemUnit unit = findPlayerUnit(itemId);
+        if (unit != null) {
+            useFromInventory(unit);
+        }
+    }
+
+    private void useFromInventory(ItemUnit unit) {
+        if (unit == null) {
+            return;
+        }
+        EsmObject obj = unit.obj != null ? unit.obj : barterObject(unit.recordId);
+        if (obj == null || playerStore.remove(unit, 1) < 1) {
             return;
         }
         if (UseRules.isPotion(obj)) {
@@ -4790,7 +4840,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 playerSkillUsed(PlayerStats.SKILL_ALCHEMY, SkillRules.USE_ALCHEMY_USE_INGREDIENT, 1f);
             }
         } else {
-            playerLoot.add(obj.id.isEmpty() ? itemId : obj.id);
+            addPlayerUnits(obj.id.isEmpty() ? unit.recordId : obj.id, 1);
             return;
         }
         pruneWorn();
@@ -4826,12 +4876,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             lines.add(sb.toString());
         }
-        if (!wornBySlot.isEmpty()) {
+        if (!wornUnits.isEmpty()) {
             lines.add("Worn");
             for (int slot = 0; slot < EquipRules.SLOT_NAMES.length; slot++) {
-                String wornId = wornBySlot.get(slot);
-                if (wornId != null) {
-                    lines.add(EquipRules.SLOT_NAMES[slot] + ": " + barterItemName(wornId));
+                ItemUnit wornUnit = wornUnits.get(slot);
+                if (wornUnit != null) {
+                    lines.add(EquipRules.SLOT_NAMES[slot] + ": " + barterItemName(wornUnit.recordId));
                 }
             }
         }
@@ -4886,16 +4936,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         input.minorSkillIds = minorIds;
         input.miscSkillIds = miscIds;
         List<String> lines = new ArrayList<>(StatsSheetModel.build(input));
-        lines.add("Items carried: " + playerLoot.size());
+        lines.add("Items carried: " + totalItemCount());
         if (gold > 0) {
             lines.add("Gold: " + gold);
         }
-        if (!wornBySlot.isEmpty()) {
+        if (!wornUnits.isEmpty()) {
             lines.add("Worn");
             for (int slot = 0; slot < EquipRules.SLOT_NAMES.length; slot++) {
-                String wornId = wornBySlot.get(slot);
-                if (wornId != null) {
-                    lines.add(EquipRules.SLOT_NAMES[slot] + ": " + barterItemName(wornId));
+                ItemUnit wornUnit = wornUnits.get(slot);
+                if (wornUnit != null) {
+                    lines.add(EquipRules.SLOT_NAMES[slot] + ": " + barterItemName(wornUnit.recordId));
                 }
             }
         }
@@ -4908,13 +4958,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         pruneWorn();
-        int gold = 0;
-        for (String id : playerLoot) {
-            if ("gold_001".equalsIgnoreCase(id)) {
-                gold++;
-            }
-        }
-        List<String> lines = characterSheetLines(gold);
+        List<String> lines = characterSheetLines(playerGoldNow());
         character.show(lines, skin);
         uiStack.push(character);
         character.onResize(stage.getWidth(), stage.getHeight());
@@ -5523,7 +5567,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public void onTakeAll() {
                 for (ItemUnit unit : ContainerOpen.takeAll(lootPlaced)) {
-                    playerLoot.add(unit.recordId);
+                    int n = unit.getCount();
+                    if (n != 0) {
+                        playerStore.add(unit, n, playerMaxCharge());
+                    }
                 }
                 refreshLootPane();
                 refreshInventoryPane();
@@ -5576,7 +5623,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public void onUseEquip(ItemModel.ItemStack stack, int count) {
                 for (int i = 0; i < count; i++) {
-                    useEquipOne(stack.recordId);
+                    if (stack.ref instanceof ItemUnit unit) {
+                        useEquipOne(unit);
+                    } else {
+                        useEquipOne(stack.recordId);
+                    }
                 }
                 refreshInventoryPane();
             }
@@ -5584,16 +5635,25 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public void onDropItem(ItemModel.ItemStack stack, int count) {
                 // No world-drop spawn path yet: units leave the inventory.
-                removeLootUnits(stack.recordId, count);
+                if (stack.ref instanceof ItemUnit unit) {
+                    playerStore.remove(unit, count);
+                } else {
+                    removeLootUnits(stack.recordId, count);
+                }
                 refreshInventoryPane();
             }
 
             @Override
             public void onTransferItem(ItemModel.ItemStack stack, int count) {
                 if (lootPlaced != null) {
-                    ItemUnit proto = new ItemUnit(stack.recordId, stack.obj, count);
+                    ItemUnit src = stack.ref instanceof ItemUnit u ? u : null;
+                    ItemUnit proto = src != null ? src : new ItemUnit(stack.recordId, stack.obj, count);
                     ContainerOpen.putBack(lootPlaced, proto, count, playerMaxCharge());
-                    removeLootUnits(stack.recordId, count);
+                    if (src != null) {
+                        playerStore.remove(src, count);
+                    } else {
+                        removeLootUnits(stack.recordId, count);
+                    }
                     refreshLootPane();
                 }
                 refreshInventoryPane();
@@ -5608,7 +5668,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public void onDragItem(ItemModel.ItemStack stack, int count) {
                 for (int i = 0; i < count; i++) {
-                    useEquipOne(stack.recordId);
+                    if (stack.ref instanceof ItemUnit unit) {
+                        useEquipOne(unit);
+                    } else {
+                        useEquipOne(stack.recordId);
+                    }
                 }
                 refreshInventoryPane();
             }
@@ -5620,9 +5684,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                     return;
                 }
                 try {
-                    String wornId = wornBySlot.get(Integer.parseInt(slotLabel.substring(0, colon).trim()));
-                    if (wornId != null) {
-                        unequipFromInventory(wornId);
+                    ItemUnit wornUnit = wornUnits.get(Integer.parseInt(slotLabel.substring(0, colon).trim()));
+                    if (wornUnit != null) {
+                        unequipUnit(wornUnit);
                     }
                 } catch (NumberFormatException ignored) {
                     // Slot label carries no number: nothing to unequip.
@@ -5959,9 +6023,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (obj == null || !spendGold(price)) {
                     return;
                 }
-                io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(obj);
-                if (inst != null) {
-                    inst.charge = CombatRules.maxItemHealth(obj);
+                ItemUnit unit = findPlayerUnit(itemId);
+                if (unit != null && unit.obj != null) {
+                    unit.setCharge(CombatRules.maxItemHealth(unit.obj));
                 }
                 creditServiceMerchant(price);
                 merchantRepair.open(merchantRepairRows(), playerGoldNow());
@@ -6094,20 +6158,16 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onRepairAttempt(String itemId, RepairRules.RepairAttempt attempt, int toolUsesAfter) {
-                EsmObject obj = barterObject(itemId);
-                if (obj != null && attempt != null) {
-                    io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(obj);
-                    if (inst != null) {
-                        inst.charge = attempt.newHealth();
+                if (attempt != null) {
+                    ItemUnit unit = findPlayerUnit(itemId);
+                    if (unit != null) {
+                        unit.setCharge(attempt.newHealth());
                     }
                 }
                 if (pendingRepairToolId != null) {
-                    EsmObject tool = barterObject(pendingRepairToolId);
-                    if (tool != null) {
-                        io.github.jvmmw.esm.ItemInstance toolInst = playerInstanceFor(tool);
-                        if (toolInst != null) {
-                            toolInst.charge = toolUsesAfter;
-                        }
+                    ItemUnit toolUnit = findPlayerUnit(pendingRepairToolId);
+                    if (toolUnit != null) {
+                        toolUnit.setCharge(toolUsesAfter);
                     }
                 }
                 refreshInventoryWindow();
@@ -6155,13 +6215,12 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onRechargeAttempt(String itemId, RechargeRules.RechargeAttempt attempt) {
-                EsmObject obj = barterObject(itemId);
-                if (obj == null || attempt == null) {
+                if (attempt == null) {
                     return;
                 }
-                io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(obj);
-                if (inst != null) {
-                    inst.enchantCharge = attempt.newCharge();
+                ItemUnit unit = findPlayerUnit(itemId);
+                if (unit != null) {
+                    unit.setEnchantmentCharge(attempt.newCharge());
                 }
                 if (attempt.success() && pendingRechargeGemId != null
                         && !SoulGemUse.isAzuraStarId(pendingRechargeGemId)) {
@@ -6261,26 +6320,28 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (loadedCell == null) {
                     return out;
                 }
-                for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
-                    EsmObject obj = barterObject(e.getKey());
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (ItemUnit unit : playerStore.liveEntries()) {
+                    if (!seen.add(unit.recordId)) {
+                        continue;
+                    }
+                    EsmObject obj = unit.obj != null ? unit.obj : barterObject(unit.recordId);
                     if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
                         continue;
                     }
                     EsmEnchantment ench =
                         loadedCell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
-                    io.github.jvmmw.esm.ItemInstance inst =
-                        playerItems.get(e.getKey().toLowerCase(java.util.Locale.ROOT));
-                    int slot = EquipRules.slotFor(obj);
-                    out.add(new io.github.jvmmw.actor.SpellListModel.ItemInput(e.getKey(),
-                        barterItemName(e.getKey()), e.getValue(),
+                    int slot = EquipRules.slotFor(unit);
+                    out.add(new io.github.jvmmw.actor.SpellListModel.ItemInput(unit.recordId,
+                        barterItemName(unit.recordId), playerStore.count(unit.recordId),
                         ench == null ? 0 : ench.type,
                         ench == null ? 0 : EnchantingRules.effectiveCastCost(ench.effects,
                             loadedCell.magicEffectsByIndex, ench.type, playerStats.skill(9)),
-                        inst == null ? -1f : inst.enchantCharge,
+                        unit.getEnchantmentCharge(),
                         ench == null ? 0 : ench.charge,
-                        wornBySlot.containsValue(e.getKey()),
+                        EquipRules.isUnitWorn(wornUnits, unit),
                         slot >= 0,
-                        slot >= 0 && wornBySlot.get(slot) == null,
+                        slot >= 0 && wornUnits.get(slot) == null,
                         ench == null ? obj.effects : ench.effects));
                 }
                 return out;
@@ -6632,7 +6693,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setShotRng(combatRng);
             cellBuilder.setPlayerFighter(buildPlayerFighter(), lookDir.x, -lookDir.z);
             cellBuilder.setPlayerWillpower(playerStats.attribute(2));
-            cellBuilder.setPlayerItemState(playerItems, wornBySlot);
+            cellBuilder.setPlayerItemState(playerStore, wornUnits);
             // OpenMW worldimp.cpp:2100-2103 @ f4bec41: swimming tests the
             // feet plus 1.8 half extents against the cell level. The eye
             // test stays for fog and audio only.
@@ -6657,28 +6718,19 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
             boolean playerWeaponDrawn = false;
-            if (loadedCell != null) {
-                for (String wornId : wornBySlot.values()) {
-                    if (wornId == null) {
-                        continue;
-                    }
-                    EsmObject wornObj = loadedCell.objects.get(wornId.toLowerCase(Locale.ROOT));
-                    if (wornObj != null && wornObj.weaponType >= 0) {
-                        playerWeaponDrawn = true;
-                        break;
-                    }
+            for (ItemUnit wornUnit : wornUnits.values()) {
+                if (wornUnit == null || wornUnit.obj == null) {
+                    continue;
+                }
+                if (wornUnit.obj.weaponType >= 0) {
+                    playerWeaponDrawn = true;
+                    break;
                 }
             }
             cellBuilder.setPlayerDispositionInputs(playerStats.personality(),
                 playerDiseased, playerWeaponDrawn);
             if (loadedCell != null) {
-                float carriedWeight = 0f;
-                for (String carried : playerLoot) {
-                    EsmObject carriedObj = loadedCell.objects.get(carried.toLowerCase(java.util.Locale.ROOT));
-                    if (carriedObj != null) {
-                        carriedWeight += carriedObj.weight;
-                    }
-                }
+                float carriedWeight = playerStore.getWeight();
                 float playerEnc = MovementRules.encumbrance(carriedWeight,
                     cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FEATHER),
                     cellBuilder.playerEffectAggregate(MagicRules.EFFECT_BURDEN));
@@ -6686,11 +6738,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                     playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
                 boolean wornArmor = false;
                 boolean wornWeapon = false;
-                for (String wornId : wornBySlot.values()) {
-                    if (wornId == null) {
+                for (ItemUnit wornUnit : wornUnits.values()) {
+                    if (wornUnit == null) {
                         continue;
                     }
-                    EsmObject wornObj = loadedCell.objects.get(wornId.toLowerCase(java.util.Locale.ROOT));
+                    EsmObject wornObj = wornUnit.obj != null ? wornUnit.obj
+                        : loadedCell.objects.get(wornUnit.recordId.toLowerCase(java.util.Locale.ROOT));
                     if (wornObj != null) {
                         if ("ARMO".equals(wornObj.rec)) {
                             wornArmor = true;
@@ -6714,26 +6767,17 @@ public final class JvmMwApp extends ApplicationAdapter {
             drainCombatResults();
             if (cellBuilder.consumePlayerWornChanged()) {
                 pruneWorn();
-                cellBuilder.rebuildPlayerAvatar(new ArrayList<>(wornBySlot.values()));
+                cellBuilder.rebuildPlayerAvatar(wornIdList());
             }
             // OpenMW recharge.cpp:23-37 @ f4bec41: timed recharge tick.
-            if (loadedCell != null && !playerItems.isEmpty()) {
-                float rechargeDt = Gdx.graphics.getDeltaTime();
-                for (io.github.jvmmw.esm.ItemInstance inst : playerItems.values()) {
-                    if (inst.obj == null || inst.obj.enchantId == null || inst.obj.enchantId.isEmpty()) {
-                        continue;
-                    }
-                    EsmEnchantment rechargeEnchant = loadedCell.enchants.get(
-                        inst.obj.enchantId.toLowerCase(Locale.ROOT));
-                    if (rechargeEnchant == null
-                        || (rechargeEnchant.type != EsmEnchantment.WHEN_USED
-                            && rechargeEnchant.type != EsmEnchantment.WHEN_STRIKES)) {
-                        continue;
-                    }
-                    float rechargeMax = MagicRules.enchantmentCharge(rechargeEnchant,
-                        loadedCell.magicEffectsByIndex);
-                    inst.enchantCharge = MagicRules.rechargedCharge(inst.enchantCharge, rechargeMax, rechargeDt);
-                }
+            if (loadedCell != null) {
+                playerStore.rechargeItems(Gdx.graphics.getDeltaTime(),
+                    unit -> unit.obj == null || unit.obj.enchantId == null
+                        || unit.obj.enchantId.isEmpty()
+                        ? null
+                        : loadedCell.enchants.get(unit.obj.enchantId.toLowerCase(Locale.ROOT)),
+                    playerMaxCharge(), MagicRules.MAGIC_ITEM_RECHARGE_PER_SECOND);
+                rebindWornAfterRestack();
             }
             profiler.end(FrameProfiler.UPDATE);
             if (mood.exterior && WaterMesh.eyeBelow(eye.y)) {
@@ -6894,7 +6938,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" lastReady=").append(BulletWorld.lastReady())
                 .append(" col=").append(cellBuilder == null ? "-" : cellBuilder.colDebug())
                 .append(" screen=").append(uiStack == null ? "-" : uiStack.currentName())
-                .append(" inv=").append(playerLoot.size())
+                .append(" inv=").append(totalItemCount())
                 .append(" shadow=").append(renderer.shadowsActive ? "on" : "off")
                 .append(" shadowMs=").append(renderer.shadowMs)
                 .append(" shadowDraws=").append(renderer.shadowDraws)
