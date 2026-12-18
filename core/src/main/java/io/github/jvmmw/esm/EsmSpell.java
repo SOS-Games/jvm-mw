@@ -16,6 +16,8 @@ import java.util.List;
 public final class EsmSpell {
     /** SPDT flag bit 0: cost is computed from the effect lines, not stored. */
     public static final int AUTOCALC = 0x1;
+    /** SPDT flag bit 1: selectable by the player autocalc (loadspel.hpp:36 @ f4bec41). */
+    public static final int PCSTART = 0x2;
     /** SPDT flag bit 2: casting always succeeds. */
     public static final int ALWAYS = 0x4;
     /** SPDT spell types (loadspel.hpp:23-31 @ f4bec41). */
@@ -37,6 +39,10 @@ public final class EsmSpell {
 
     public boolean autocalc() {
         return (flags & AUTOCALC) != 0;
+    }
+
+    public boolean pcStart() {
+        return (flags & PCSTART) != 0;
     }
 
     public boolean always() {

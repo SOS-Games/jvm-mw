@@ -8,14 +8,19 @@ casting, enchanted wear) is specced in
 
 ## Where things stand
 
-- Ingredients and potions are takeable meshes. Effect data for
-  ingredients is not parsed, so eating or brewing does nothing.
-- Combat magic is specced to parse effect and spell data and to
-  apply effect instances. Crafting needs that data plus three
-  station interactions that do not exist: the alembic set, the
-  spellmaking altar, and the enchanting altar.
-- No alchemy, enchanting, or spellmaking skill values exist
-  (attributes and skills row owns them).
+- Crafting screens and pure rules landed with the mwgui batch and
+  were wired in the spell-service pass (Dec 2026): using an
+  apparatus item opens alchemy with the best owned tools, brews
+  consume ingredients and insert generated potion records;
+  spellmaking at a SPELLMAKING-service NPC inserts a generated
+  spell and teaches it; enchanting (NPC service or filled soul gem)
+  inserts a generated enchantment on a cloned item record.
+- Still missing: station activation at the alembic set and altars
+  (script-driven upstream), skill-gain sites for crafting, and the
+  per-unit player inventory cut (condition, charge, and soul stay
+  pooled per record until then).
+- Alchemy, enchanting, and spellmaking skill values exist on the
+  player stats (attributes and skills row).
 
 ## Design
 

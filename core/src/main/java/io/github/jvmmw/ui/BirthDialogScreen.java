@@ -114,6 +114,24 @@ public final class BirthDialogScreen extends UiScreen {
         root().setVisible(true);
     }
 
+    /** Preselect a sign by id; unknown or empty ids keep the current row. */
+    // OpenMW mwgui/birth.cpp:108-123 @ f4bec41 (setBirthId)
+    public void setBirthId(String birthId) {
+        if (birthId == null || birthId.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < signs.size(); i++) {
+            String id = signs.get(i).id;
+            if (id != null && id.equalsIgnoreCase(birthId)) {
+                selectedIndex = i;
+                rebuild();
+                window.pack();
+                root().setVisible(true);
+                return;
+            }
+        }
+    }
+
     private void rebuild() {
         signRows.clear();
         for (int i = 0; i < signs.size(); i++) {

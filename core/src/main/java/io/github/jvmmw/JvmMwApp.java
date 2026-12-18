@@ -54,6 +54,36 @@ import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.InventoryWindow;
 import io.github.jvmmw.ui.BarterScreen;
+import io.github.jvmmw.ui.SpellBuyingScreen;
+import io.github.jvmmw.ui.TravelScreen;
+import io.github.jvmmw.ui.SpellCreationScreen;
+import io.github.jvmmw.ui.EnchantingScreen;
+import io.github.jvmmw.ui.TrainingScreen;
+import io.github.jvmmw.ui.MerchantRepairScreen;
+import io.github.jvmmw.ui.CompanionWindow;
+import io.github.jvmmw.ui.AlchemyScreen;
+import io.github.jvmmw.ui.RepairScreen;
+import io.github.jvmmw.ui.RechargeScreen;
+import io.github.jvmmw.ui.SoulGemScreen;
+import io.github.jvmmw.ui.ItemSelectionDialog;
+import io.github.jvmmw.ui.SpellListScreen;
+import io.github.jvmmw.ui.ChargenNameScreen;
+import io.github.jvmmw.ui.RaceDialogScreen;
+import io.github.jvmmw.ui.ClassChoiceScreen;
+import io.github.jvmmw.ui.PickClassScreen;
+import io.github.jvmmw.ui.CreateClassScreen;
+import io.github.jvmmw.ui.ClassQuestionScreen;
+import io.github.jvmmw.ui.BirthDialogScreen;
+import io.github.jvmmw.ui.ReviewScreen;
+import io.github.jvmmw.ui.MainMenuScreen;
+import io.github.jvmmw.ui.SaveGameScreen;
+import io.github.jvmmw.ui.SettingsScreen;
+import io.github.jvmmw.ui.LoadingScreen;
+import io.github.jvmmw.ui.StatsSheetModel;
+import io.github.jvmmw.actor.ChargenController;
+import io.github.jvmmw.actor.PlayerIdentity;
+import io.github.jvmmw.esm.PlayerBuildRules;
+import io.github.jvmmw.esm.ChargenQuestionTexts;
 import io.github.jvmmw.ui.DialogueWindowScreen;
 import io.github.jvmmw.ui.PersuasionScreen;
 import io.github.jvmmw.ui.JournalWindowScreen;
@@ -107,6 +137,18 @@ import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.MovementRules;
 import io.github.jvmmw.esm.SkillRules;
 import io.github.jvmmw.esm.EsmEnchantment;
+import io.github.jvmmw.esm.EsmCreature;
+import io.github.jvmmw.esm.ItemSortFilter;
+import io.github.jvmmw.esm.AlchemyRules;
+import io.github.jvmmw.esm.GeneratedRecords;
+import io.github.jvmmw.esm.SoulGemUse;
+import io.github.jvmmw.esm.EnchantingRules;
+import io.github.jvmmw.esm.ServiceTriggers;
+import io.github.jvmmw.esm.RepairRules;
+import io.github.jvmmw.esm.RechargeRules;
+import io.github.jvmmw.esm.TravelRules;
+import io.github.jvmmw.esm.TrainingRules;
+import io.github.jvmmw.esm.SpellMakingRules;
 import io.github.jvmmw.esm.EsmSkill;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.LevelledCreatures;
@@ -186,6 +228,51 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** AIDT services bits that mean "this merchant trades" (OpenMW AllItems). */
     private static final int BARTER_SERVICES = 0x27FF;
     private BarterScreen barter;
+    private SpellBuyingScreen spellBuying;
+    private TravelScreen travelScreen;
+    private SpellCreationScreen spellCreation;
+    private EnchantingScreen enchanting;
+    private TrainingScreen training;
+    private MerchantRepairScreen merchantRepair;
+    private CompanionWindow companionWindow;
+    private AlchemyScreen alchemy;
+    private RepairScreen repair;
+    private RechargeScreen recharge;
+    private SoulGemScreen soulGemDialog;
+    private ItemSelectionDialog itemPicker;
+    private ItemSelectionDialog namePicker;
+    private SpellListScreen spellList;
+    // Chargen boot gate (Phase 7): menu-before-world new game.
+    private boolean chargenBoot;
+    private boolean chargenActive;
+    private boolean chargenFed;
+    private final PlayerIdentity playerIdentity = new PlayerIdentity();
+    private final PlayerIdentity previewIdentity = new PlayerIdentity();
+    private ChargenController chargenController;
+    private MainMenuScreen mainMenuScreen;
+    private SaveGameScreen saveGameScreen;
+    private SettingsScreen settingsScreen;
+    private LoadingScreen loadingScreen;
+    // Spell-service picker routing (one pending pick at a time).
+    private enum ServicePick {NONE, ALCHEMY_INGREDIENT, ALCHEMY_TOOL, ENCHANT_ITEM, ENCHANT_SOUL, REPAIR_TOOL, RECHARGE_GEM, EDITOR_SKILL, EDITOR_ATTRIBUTE}
+
+    private ServicePick pendingPick = ServicePick.NONE;
+    private int pendingAlchemySlot = -1;
+    private int pendingAlchemyToolType = -1;
+    private int pendingPickEffectId = -1;
+    private boolean pendingPickEnchanting;
+    private String pendingSoulGemId;
+    private String pendingRepairToolId;
+    private String pendingRechargeGemId;
+    private String pendingEnchantItemId;
+    private String pendingEnchantGemId;
+    private java.util.List<EsmNpc.TransportDest> pendingTravelDests = java.util.List.of();
+    private final String[] alchemySlotIds = new String[4];
+    // Generated-record dedup sets and id counter (session-local).
+    private final java.util.Set<String> generatedEnchantIds = new java.util.HashSet<>();
+    private final java.util.Set<String> generatedObjectIds = new java.util.HashSet<>();
+    private final java.util.Set<String> generatedSpellIds = new java.util.HashSet<>();
+    private int generatedCounter;
     /** Merchant stock/gold by NPC id (lowercase), seeded on first trade. */
     private final Map<String, Map<String, Integer>> merchantStock = new HashMap<>();
     private final Map<String, Integer> merchantGoldStore = new HashMap<>();
@@ -714,6 +801,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         return EXT_PREFIX + TestData.TOWN_GRID_X + "," + TestData.TOWN_GRID_Y;
     }
 
+    /** Debug entry modes bypass menu + chargen (spec section 4.1). */
+    private boolean hasStartupCellArg() {
+        return startupArgs.length >= 2
+            && ("cell".equalsIgnoreCase(startupArgs[0])
+                || "interior".equalsIgnoreCase(startupArgs[0]));
+    }
+
     @Override
     public void create() {
         if (!avatarPreview) {
@@ -734,10 +828,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!avatarPreview) {
             buildUi();
         }
+        chargenBoot = !uiPreview && !avatarPreview && !shotMode && !tpMode && !hasStartupCellArg();
         if (uiPreview) {
             setupUiPreview();
         } else if (avatarPreview) {
             setupAvatarPreview();
+        } else if (chargenBoot) {
+            // J-1: menu before world; census pair loads behind it.
+            chargenActive = true;
+            requestLoad(CELL_PREFIX + TestData.CENSUS_CELL, false);
+            pushChargenScreen(loadingScreen);
+            pushChargenScreen(mainMenuScreen);
         } else {
             requestLoad(startupLoadKey(), false);
         }
@@ -747,6 +848,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (keycode == Input.Keys.ESCAPE) {
                     if (uiStack != null && uiStack.handleEscape()) {
                         return true;
+                    }
+                    // J-6: a vetoing chargen screen (Review) gets the
+                    // main menu as overlay instead of popping.
+                    if (chargenActive && uiStack != null && mainMenuScreen != null) {
+                        UiScreen top = uiStack.topScreen();
+                        if (top != null && top != mainMenuScreen && !top.canExit()) {
+                            pushChargenScreen(mainMenuScreen);
+                            return true;
+                        }
                     }
                     if (isLoading()) {
                         Gdx.input.setCursorCatched(false);
@@ -2124,7 +2234,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (skill == null) {
             return;
         }
-        if (playerStats.skillUsed(skillIdx, skill, useType, scale, false, false, false)) {
+        boolean major = playerIdentity.isMajor(skillIdx);
+        boolean minor = playerIdentity.isMinor(skillIdx);
+        boolean sameSpec = playerIdentity.isSameSpecialization(skill);
+        if (playerStats.skillUsed(skillIdx, skill, useType, scale, major, minor, sameSpec)) {
             Gdx.app.log("JVM-MW", "skill increased " + PlayerStats.SKILL_NAMES[skillIdx]
                 + " to " + playerStats.skill(skillIdx));
             if (playerStats.levelProgress() >= SkillRules.LEVEL_UP_TOTAL) {
@@ -2638,6 +2751,216 @@ public final class JvmMwApp extends ApplicationAdapter {
         return barterActorId == null ? 0 : merchantGoldStore.getOrDefault(barterActorId, 0);
     }
 
+    // ---- Spell services (dialogue services + inventory triggers) ----
+
+    private void popService(String name) {
+        if (uiStack != null && name.equals(uiStack.currentName())) {
+            uiStack.pop();
+        }
+    }
+
+    private void pushService(UiScreen screen) {
+        if (screen == null || uiStack == null) {
+            return;
+        }
+        uiStack.push(screen);
+        if (stage == null) {
+            return;
+        }
+        float w = stage.getWidth();
+        float h = stage.getHeight();
+        // onResize lives on each concrete screen, not on UiScreen.
+        if (screen instanceof SpellBuyingScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof TravelScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof SpellCreationScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof EnchantingScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof TrainingScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof MerchantRepairScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof CompanionWindow s) {
+            s.onResize(w, h);
+        } else if (screen instanceof AlchemyScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof RepairScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof RechargeScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof SoulGemScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof ItemSelectionDialog s) {
+            s.onResize(w, h);
+        } else if (screen instanceof SpellListScreen s) {
+            s.onResize(w, h);
+        }
+    }
+
+    /** Merchant buy-offer over a base value with the talking actor's terms. */
+    private int serviceBuyPrice(int baseValue) {
+        return BarterRules.buyPrice(baseValue, playerStats.mercantile(),
+            barterSellerMercantile(), derivedDisposition(barterNpc), playerStats.luck(),
+            playerStats.personality(), barterSellerLuck(), barterSellerPersonality(),
+            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
+    }
+
+    /** Point barter terms at the talking actor; seed merchant gold once. */
+    private void beginServiceMerchant() {
+        if (talkNpc == null) {
+            return;
+        }
+        String key = talkNpc.id == null ? "" : talkNpc.id.toLowerCase(java.util.Locale.ROOT);
+        barterActorId = key;
+        barterNpc = talkNpc;
+        merchantGoldStore.putIfAbsent(key, DebugVars.merchantGold >= 0f
+            ? Math.round(DebugVars.merchantGold) : Math.max(0, talkNpc.gold));
+    }
+
+    private String serviceMerchantKey() {
+        if (barterActorId != null && !barterActorId.isEmpty()) {
+            return barterActorId;
+        }
+        return talkNpc == null || talkNpc.id == null ? ""
+            : talkNpc.id.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private void creditServiceMerchant(int amount) {
+        if (amount <= 0) {
+            return;
+        }
+        String key = serviceMerchantKey();
+        if (!key.isEmpty()) {
+            merchantGoldStore.merge(key, amount, Integer::sum);
+        }
+    }
+
+    /** Spend gold units from the loot list; false when short (nothing spent). */
+    private boolean spendGold(int amount) {
+        if (amount < 0 || playerGoldNow() < amount) {
+            return false;
+        }
+        int left = amount;
+        java.util.Iterator<String> it = playerLoot.iterator();
+        while (left > 0 && it.hasNext()) {
+            if ("gold_001".equalsIgnoreCase(it.next())) {
+                it.remove();
+                left--;
+            }
+        }
+        return left == 0;
+    }
+
+    private void addLootUnits(String itemId, int count) {
+        for (int i = 0; i < count; i++) {
+            playerLoot.add(itemId);
+        }
+    }
+
+    /** Remove units by id (all-or-nothing); false when short (nothing removed). */
+    private boolean tryRemoveLootUnits(String itemId, int count) {
+        if (itemId == null || count < 0) {
+            return false;
+        }
+        String key = itemId.toLowerCase(java.util.Locale.ROOT);
+        int have = 0;
+        for (String held : playerLoot) {
+            if (key.equalsIgnoreCase(held)) {
+                have++;
+            }
+        }
+        if (have < count) {
+            return false;
+        }
+        int left = count;
+        java.util.Iterator<String> it = playerLoot.iterator();
+        while (left > 0 && it.hasNext()) {
+            if (key.equalsIgnoreCase(it.next())) {
+                it.remove();
+                left--;
+            }
+        }
+        return true;
+    }
+
+    private String generatedId(String prefix) {
+        return prefix + "_" + (++generatedCounter);
+    }
+
+    /**
+     * True when any living hostile actor is up. Reuses the F3 hostile
+     * summary ("-" when none); OpenMW's in-combat predicate is broader
+     * (recent attackers too), noted in the ledger.
+     */
+    private boolean playerInCombat() {
+        if (cellBuilder == null) {
+            return false;
+        }
+        String summary = cellBuilder.hostileSummary();
+        return summary != null && !summary.isEmpty() && !"-".equals(summary);
+    }
+
+    private java.util.List<EsmSpell> knownSpellRecords() {
+        java.util.List<EsmSpell> out = new java.util.ArrayList<>();
+        if (loadedCell != null) {
+            for (String id : knownSpells.getSpells()) {
+                EsmSpell spell = loadedCell.spells.get(id);
+                if (spell != null) {
+                    out.add(spell);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Soul value of one filled gem unit (0 when empty or unknown). */
+    private int soulValueOfGem(String gemId) {
+        if (gemId == null || loadedCell == null) {
+            return 0;
+        }
+        io.github.jvmmw.esm.ItemInstance inst =
+            playerItems.get(gemId.toLowerCase(java.util.Locale.ROOT));
+        if (inst == null || inst.soul == null || inst.soul.isEmpty()) {
+            return 0;
+        }
+        EsmCreature creature = loadedCell.creatures.get(inst.soul.toLowerCase(java.util.Locale.ROOT));
+        return creature == null ? 0 : SoulGemUse.gemCharge(creature.soul);
+    }
+
+    /**
+     * Enchanting item kind for one record (EnchantingRules KIND_*).
+     * Class getEnchantmentPoints throws for other kinds upstream;
+     * KIND_OTHER covers them with points 0.
+     */
+    private static int enchantKindOf(EsmObject obj) {
+        if (obj == null || obj.rec == null) {
+            return EnchantingRules.KIND_OTHER;
+        }
+        return switch (obj.rec) {
+            case "ARMO" -> EnchantingRules.KIND_ARMOR;
+            case "CLOT" -> EnchantingRules.KIND_CLOTHING;
+            case "WEAP" -> EnchantingRules.KIND_WEAPON;
+            case "BOOK" -> EnchantingRules.KIND_BOOK;
+            default -> EnchantingRules.KIND_OTHER;
+        };
+    }
+
+    /** Weapon class for enchanting (loadweap.hpp Type @ f4bec41). */
+    private static int enchantWeaponClassOf(EsmObject obj) {
+        if (obj == null || !"WEAP".equals(obj.rec)) {
+            return EnchantingRules.WEAPON_OTHER;
+        }
+        return switch (obj.weaponType) {
+            case 9, 10 -> EnchantingRules.WEAPON_RANGED;
+            case 11 -> EnchantingRules.WEAPON_THROWN;
+            case 12 -> EnchantingRules.WEAPON_AMMO;
+            case 0, 1, 2, 3, 4, 5, 6, 7, 8 -> EnchantingRules.WEAPON_MELEE;
+            default -> EnchantingRules.WEAPON_OTHER;
+        };
+    }
+
     /** Open barter for the talking actor (dialogue stays open underneath). */
     private void openBarter() {
         if (barter == null || uiStack == null || talkNpc == null || loadedCell == null) {
@@ -2661,6 +2984,583 @@ public final class JvmMwApp extends ApplicationAdapter {
         refreshBarter();
         uiStack.push(barter);
         barter.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /** Player item stacks over counted loot, filtered by record predicate. */
+    private java.util.List<ItemModel.ItemStack> playerItemStacks(
+            java.util.function.Predicate<EsmObject> keep, String creator) {
+        java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
+        for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
+            EsmObject obj = barterObject(e.getKey());
+            if (obj == null || keep != null && !keep.test(obj)) {
+                continue;
+            }
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(obj, creator, e.getValue(), false);
+            if (stack.recordId == null || stack.recordId.isEmpty()) {
+                stack.recordId = e.getKey();
+            }
+            stacks.add(stack);
+        }
+        return stacks;
+    }
+
+    private void openServicePicker(ServicePick kind, java.util.List<ItemModel.ItemStack> stacks, int filter) {
+        if (itemPicker == null || uiStack == null) {
+            return;
+        }
+        pendingPick = kind;
+        itemPicker.setFilter(filter);
+        itemPicker.setCategory(ItemSortFilter.CATEGORY_ALL);
+        itemPicker.openContainer(stacks);
+        pushService(itemPicker);
+    }
+
+    private void openNamePicker(ServicePick kind, String[] names) {
+        if (namePicker == null || uiStack == null) {
+            return;
+        }
+        pendingPick = kind;
+        java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
+        for (String name : names) {
+            ItemModel.ItemStack stack = new ItemModel.ItemStack();
+            stack.recordId = name.toLowerCase(java.util.Locale.ROOT);
+            stack.count = 1;
+            stacks.add(stack);
+        }
+        namePicker.setFilter(0);
+        namePicker.setCategory(ItemSortFilter.CATEGORY_ALL);
+        namePicker.openContainer(stacks);
+        pushService(namePicker);
+    }
+
+    /** Buy-spells list for the talking actor (dialogue stays underneath). */
+    private void openSpellBuying() {
+        if (spellBuying == null || uiStack == null || talkNpc == null || loadedCell == null) {
+            return;
+        }
+        beginServiceMerchant();
+        spellBuying.setBarterOffer(base -> serviceBuyPrice(base));
+        java.util.List<EsmSpell> offered = new java.util.ArrayList<>();
+        for (String id : talkNpc.spells) {
+            EsmSpell spell = loadedCell.spells.get(id.toLowerCase(java.util.Locale.ROOT));
+            if (spell != null && spell.type == EsmSpell.TYPE_SPELL && !knownSpells.hasSpell(id)) {
+                offered.add(spell);
+            }
+        }
+        spellBuying.open(offered, loadedCell.magicEffectsByIndex, playerGoldNow());
+        pushService(spellBuying);
+    }
+
+    private static String travelGridName(EsmNpc.TransportDest dest) {
+        int gx = Math.floorDiv((int) dest.pos[0], 8192);
+        int gy = Math.floorDiv((int) dest.pos[1], 8192);
+        return gx + "," + gy;
+    }
+
+    /** Travel destinations from the talking actor's transport list. */
+    private void openTravel() {
+        if (travelScreen == null || uiStack == null || talkNpc == null) {
+            return;
+        }
+        beginServiceMerchant();
+        pendingTravelDests = talkNpc.transport;
+        java.util.List<TravelScreen.Destination> destinations = new java.util.ArrayList<>();
+        for (int i = 0; i < pendingTravelDests.size(); i++) {
+            EsmNpc.TransportDest dest = pendingTravelDests.get(i);
+            double dx = dest.pos[0] - eye.x;
+            double dy = dest.pos[1] + eye.z;
+            double dz = dest.pos[2] - eye.y;
+            int base = TravelRules.basePrice(false, dx, dy, dz, 0);
+            int price = TravelRules.offerPrice(base, playerStats.mercantile(),
+                barterSellerMercantile(), derivedDisposition(barterNpc), playerStats.luck(),
+                playerStats.personality(), barterSellerLuck(), barterSellerPersonality(),
+                barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
+            int hours = TravelRules.travelHours(false, dx, dy);
+            String name = dest.cellName != null && !dest.cellName.isEmpty()
+                ? dest.cellName : travelGridName(dest);
+            destinations.add(new TravelScreen.Destination(String.valueOf(i), name, price, hours));
+        }
+        travelScreen.show(destinations, playerGoldNow());
+        pushService(travelScreen);
+    }
+
+    private void openSpellCreation() {
+        if (spellCreation == null || uiStack == null || loadedCell == null) {
+            return;
+        }
+        beginServiceMerchant();
+        spellCreation.setBarterOffer(base -> serviceBuyPrice(base));
+        spellCreation.open(knownSpellRecords(), loadedCell.magicEffectsByIndex, playerGoldNow(),
+            MagicRules.schoolSkills(playerStats.skills),
+            playerStats.attribute(CombatRules.ATTRIBUTE_WILLPOWER),
+            playerStats.attribute(CombatRules.ATTRIBUTE_LUCK));
+        pushService(spellCreation);
+    }
+
+    private void openEnchantingNpc() {
+        if (enchanting == null || uiStack == null || talkNpc == null || loadedCell == null) {
+            return;
+        }
+        beginServiceMerchant();
+        pendingEnchantItemId = null;
+        pendingEnchantGemId = null;
+        enchanting.setBarterOffer(base -> serviceBuyPrice(base));
+        enchanting.open(true, knownSpellRecords(), loadedCell.magicEffectsByIndex, playerGoldNow(),
+            talkNpc.skills[9], talkNpc.attributes[1], talkNpc.attributes[7],
+            barterSellerFatigueTerm());
+        pushService(enchanting);
+    }
+
+    /** Self-enchanting after the soul-gem prompt; gem pre-seeded. */
+    private void openEnchantingSelf(String gemId) {
+        if (enchanting == null || uiStack == null || loadedCell == null) {
+            return;
+        }
+        pendingEnchantItemId = null;
+        pendingEnchantGemId = gemId;
+        enchanting.open(false, knownSpellRecords(), loadedCell.magicEffectsByIndex, playerGoldNow(),
+            playerStats.skill(9), playerStats.attribute(1), playerStats.attribute(7),
+            barterPlayerFatigueTerm());
+        pushService(enchanting);
+        if (gemId != null) {
+            enchanting.setSoulGem(barterItemName(gemId), soulValueOfGem(gemId));
+            enchanting.setBatchInputs(1f, playerCounts().getOrDefault(
+                gemId.toLowerCase(java.util.Locale.ROOT), 1));
+        }
+    }
+
+    private void openTraining() {
+        if (training == null || uiStack == null || talkNpc == null) {
+            return;
+        }
+        beginServiceMerchant();
+        training.setBarterOffer(base -> serviceBuyPrice(base));
+        float[] values = new float[talkNpc.skills.length];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = talkNpc.skills[i];
+        }
+        java.util.List<TrainingScreen.TrainingOption> options = new java.util.ArrayList<>();
+        for (int idx : TrainingRules.bestSkills(values)) {
+            options.add(new TrainingScreen.TrainingOption(idx, PlayerStats.SKILL_NAMES[idx],
+                talkNpc.skills[idx], playerStats.skills[idx],
+                playerStats.attribute(PlayerStats.SKILL_GOVERNING[idx])));
+        }
+        training.open(options, playerGoldNow());
+        pushService(training);
+    }
+
+    private void openMerchantRepair() {
+        if (merchantRepair == null || uiStack == null || loadedCell == null) {
+            return;
+        }
+        beginServiceMerchant();
+        merchantRepair.setBarterOffer(base -> serviceBuyPrice(base));
+        merchantRepair.open(merchantRepairRows(), playerGoldNow());
+        pushService(merchantRepair);
+    }
+
+    private java.util.List<MerchantRepairScreen.DamagedRow> merchantRepairRows() {
+        java.util.List<MerchantRepairScreen.DamagedRow> rows = new java.util.ArrayList<>();
+        for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
+            EsmObject obj = barterObject(e.getKey());
+            if (obj == null || !CombatRules.hasItemHealth(obj)) {
+                continue;
+            }
+            io.github.jvmmw.esm.ItemInstance inst =
+                playerItems.get(e.getKey().toLowerCase(java.util.Locale.ROOT));
+            rows.add(new MerchantRepairScreen.DamagedRow(e.getKey(), barterItemName(e.getKey()),
+                CombatRules.itemHealthCurrent(obj, inst), CombatRules.maxItemHealth(obj), obj.value));
+        }
+        return rows;
+    }
+
+    private void openCompanionShare() {
+        if (companionWindow == null || uiStack == null || talkNpc == null) {
+            return;
+        }
+        java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
+        float encumbrance = 0f;
+        for (Map.Entry<String, Integer> e : talkNpc.inventoryCounts.entrySet()) {
+            EsmObject obj = barterObject(e.getKey());
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(obj, "companion", e.getValue(), false);
+            if (obj == null) {
+                stack.recordId = e.getKey();
+            }
+            stacks.add(stack);
+            if (obj != null) {
+                encumbrance += obj.weight * e.getValue();
+            }
+        }
+        String heading = talkNpc.name != null && !talkNpc.name.isEmpty() ? talkNpc.name : talkNpc.id;
+        int capacity = (int) MovementRules.capacity(playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
+        companionWindow.setPtr(heading, stacks, encumbrance, capacity);
+        pushService(companionWindow);
+    }
+
+    private void openAlchemy() {
+        if (alchemy == null || uiStack == null || loadedCell == null) {
+            return;
+        }
+        java.util.Arrays.fill(alchemySlotIds, null);
+        java.util.List<AlchemyScreen.IngredientRow> rows = new java.util.ArrayList<>();
+        for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
+            EsmObject obj = barterObject(e.getKey());
+            if (obj != null && "INGR".equals(obj.rec)) {
+                rows.add(new AlchemyScreen.IngredientRow(e.getKey(), barterItemName(e.getKey()),
+                    e.getValue(), obj));
+            }
+        }
+        alchemy.open(rows, loadedCell.magicEffectsByIndex, playerStats.skill(16),
+            playerStats.attribute(1), playerStats.attribute(7));
+        // Auto-best owned apparatus per tool type (AlchemyRules TOOL_*).
+        for (int t = 0; t < AlchemyRules.TOOL_COUNT; t++) {
+            float best = Float.NaN;
+            for (String id : playerCounts().keySet()) {
+                EsmObject obj = barterObject(id);
+                if (obj != null && "APPA".equals(obj.rec) && obj.apparatusType == t
+                        && (Float.isNaN(best) || obj.apparatusQuality > best)) {
+                    best = obj.apparatusQuality;
+                }
+            }
+            alchemy.setTool(t, best);
+        }
+        pushService(alchemy);
+    }
+
+    private void openRepairSelf() {
+        if (repair == null || uiStack == null || loadedCell == null) {
+            return;
+        }
+        java.util.List<RepairScreen.RepairableRow> rows = new java.util.ArrayList<>();
+        for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
+            EsmObject obj = barterObject(e.getKey());
+            if (obj == null || !CombatRules.hasItemHealth(obj)) {
+                continue;
+            }
+            io.github.jvmmw.esm.ItemInstance inst =
+                playerItems.get(e.getKey().toLowerCase(java.util.Locale.ROOT));
+            rows.add(new RepairScreen.RepairableRow(e.getKey(), barterItemName(e.getKey()),
+                CombatRules.itemHealthCurrent(obj, inst), CombatRules.maxItemHealth(obj)));
+        }
+        pendingRepairToolId = null;
+        repair.open(rows);
+        pushService(repair);
+    }
+
+    private java.util.List<RechargeScreen.RechargeableRow> rechargeRows() {
+        java.util.List<RechargeScreen.RechargeableRow> rows = new java.util.ArrayList<>();
+        if (loadedCell == null) {
+            return rows;
+        }
+        for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
+            EsmObject obj = barterObject(e.getKey());
+            if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
+                continue;
+            }
+            EsmEnchantment ench = loadedCell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
+            int maxCharge = ench == null ? 0 : ench.charge;
+            io.github.jvmmw.esm.ItemInstance inst =
+                playerItems.get(e.getKey().toLowerCase(java.util.Locale.ROOT));
+            float charge = inst == null || inst.enchantCharge < 0f ? maxCharge : inst.enchantCharge;
+            rows.add(new RechargeScreen.RechargeableRow(e.getKey(), barterItemName(e.getKey()),
+                charge, maxCharge));
+        }
+        return rows;
+    }
+
+    private void openRecharge() {
+        if (recharge == null || uiStack == null || loadedCell == null) {
+            return;
+        }
+        pendingRechargeGemId = null;
+        recharge.open(rechargeRows());
+        pushService(recharge);
+    }
+
+    /** Route one item-picker result to the screen that asked for it. */
+    private void handleServicePick(String recordId) {
+        if (recordId == null || recordId.isEmpty()) {
+            return;
+        }
+        String key = recordId.toLowerCase(java.util.Locale.ROOT);
+        EsmObject obj = barterObject(key);
+        switch (pendingPick) {
+            case ALCHEMY_INGREDIENT -> {
+                if (obj != null && pendingAlchemySlot >= 0 && pendingAlchemySlot < alchemySlotIds.length
+                        && alchemy != null
+                        && alchemy.setIngredient(pendingAlchemySlot, obj,
+                            playerCounts().getOrDefault(key, 0))) {
+                    alchemySlotIds[pendingAlchemySlot] = key;
+                }
+            }
+            case ALCHEMY_TOOL -> {
+                if (obj != null && alchemy != null) {
+                    alchemy.setTool(pendingAlchemyToolType, obj.apparatusQuality);
+                }
+            }
+            case ENCHANT_ITEM -> {
+                pendingEnchantItemId = key;
+                if (obj != null && enchanting != null) {
+                    enchanting.setItem(barterItemName(key), enchantKindOf(obj),
+                        enchantWeaponClassOf(obj), obj.enchantPoints);
+                    enchanting.setBatchInputs(1f, playerCounts().getOrDefault(key, 1));
+                }
+            }
+            case ENCHANT_SOUL -> {
+                pendingEnchantGemId = key;
+                if (enchanting != null) {
+                    enchanting.setSoulGem(barterItemName(key), soulValueOfGem(key));
+                    String item = pendingEnchantItemId;
+                    enchanting.setBatchInputs(1f, item == null ? 1
+                        : playerCounts().getOrDefault(item.toLowerCase(java.util.Locale.ROOT), 1));
+                }
+            }
+            case REPAIR_TOOL -> {
+                pendingRepairToolId = key;
+                if (obj != null && repair != null) {
+                    io.github.jvmmw.esm.ItemInstance inst =
+                        playerItems.get(key);
+                    int uses = inst == null || inst.charge == -1 ? obj.toolUses : inst.charge;
+                    repair.setTool(barterItemName(key), uses, obj.toolQuality);
+                }
+            }
+            case RECHARGE_GEM -> {
+                pendingRechargeGemId = key;
+                if (recharge != null) {
+                    recharge.setGem(barterItemName(key), soulValueOfGem(key),
+                        playerCounts().getOrDefault(key, 1));
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    /** Route one skill/attribute name-picker result into the open editor. */
+    private void handleNamePick(String recordId) {
+        if (recordId == null) {
+            return;
+        }
+        if (pendingPick == ServicePick.EDITOR_SKILL) {
+            int idx = -1;
+            for (int i = 0; i < PlayerStats.SKILL_NAMES.length; i++) {
+                if (PlayerStats.SKILL_NAMES[i].equalsIgnoreCase(recordId)) {
+                    idx = i;
+                }
+            }
+            if (idx < 0) {
+                return;
+            }
+            if (pendingPickEnchanting && enchanting != null) {
+                enchanting.editor().addEffectWithSkill(pendingPickEffectId, idx);
+            } else if (spellCreation != null) {
+                spellCreation.editor().addEffectWithSkill(pendingPickEffectId, idx);
+            }
+        } else if (pendingPick == ServicePick.EDITOR_ATTRIBUTE) {
+            int idx = -1;
+            for (int i = 0; i < PlayerStats.ATTRIBUTE_NAMES.length; i++) {
+                if (PlayerStats.ATTRIBUTE_NAMES[i].equalsIgnoreCase(recordId)) {
+                    idx = i;
+                }
+            }
+            if (idx < 0) {
+                return;
+            }
+            if (pendingPickEnchanting && enchanting != null) {
+                enchanting.editor().addEffectWithAttribute(pendingPickEffectId, idx);
+            } else if (spellCreation != null) {
+                spellCreation.editor().addEffectWithAttribute(pendingPickEffectId, idx);
+            }
+        }
+    }
+
+    /**
+     * Apply a finished enchanting buy: generated enchantment record,
+     * cloned item record carrying it, one loot unit swapped, gem spent
+     * (Azura's Star excepted).
+     */
+    private void applyEnchantingCreate(String name, java.util.List<EsmEffect> effects,
+                                       int castStyle, int price) {
+        if (loadedCell == null || pendingEnchantItemId == null || pendingEnchantGemId == null) {
+            return;
+        }
+        EsmObject base = barterObject(pendingEnchantItemId);
+        if (base == null || playerCounts().getOrDefault(
+                pendingEnchantItemId.toLowerCase(java.util.Locale.ROOT), 0) < 1
+                || playerCounts().getOrDefault(
+                    pendingEnchantGemId.toLowerCase(java.util.Locale.ROOT), 0) < 1
+                || price < 0 || playerGoldNow() < price) {
+            return;
+        }
+        if (!spendGold(price)) {
+            return;
+        }
+        int charge = soulValueOfGem(pendingEnchantGemId);
+        int cost = EnchantingRules.baseCastCost(effects, loadedCell.magicEffectsByIndex, castStyle);
+        EsmEnchantment ench = GeneratedRecords.findOrInsertEnchantment(loadedCell.enchants,
+            generatedEnchantIds, generatedId("jvmmw_ench"), castStyle, cost, charge, 0, effects);
+        String newItemId = generatedId("jvmmw_item");
+        EsmObject clone = base.copy(newItemId);
+        clone.enchantId = ench.id;
+        String cloneKey = newItemId.toLowerCase(java.util.Locale.ROOT);
+        loadedCell.objects.put(cloneKey, clone);
+        generatedObjectIds.add(cloneKey);
+        tryRemoveLootUnits(pendingEnchantItemId, 1);
+        addLootUnits(cloneKey, 1);
+        io.github.jvmmw.esm.ItemInstance inst = new io.github.jvmmw.esm.ItemInstance(cloneKey, clone);
+        inst.enchantCharge = charge;
+        playerItems.put(cloneKey, inst);
+        if (!SoulGemUse.isAzuraStarId(pendingEnchantGemId)) {
+            tryRemoveLootUnits(pendingEnchantGemId, 1);
+        }
+        creditServiceMerchant(price);
+        pendingEnchantItemId = null;
+        pendingEnchantGemId = null;
+        popService("enchanting");
+        refreshInventoryWindow();
+    }
+
+    /** Move units from the talking companion to the player (instant take). */
+    private void companionGiveToPlayer(ItemModel.ItemStack stack, int count) {
+        if (stack == null || talkNpc == null || count <= 0) {
+            return;
+        }
+        String key = stack.recordId == null ? "" : stack.recordId.toLowerCase(java.util.Locale.ROOT);
+        int have = talkNpc.inventoryCounts.getOrDefault(key, 0);
+        int moved = Math.min(count, have);
+        if (moved <= 0) {
+            return;
+        }
+        if (moved >= have) {
+            talkNpc.inventoryCounts.remove(key);
+        } else {
+            talkNpc.inventoryCounts.put(key, have - moved);
+        }
+        Map<String, Integer> stock = merchantStock.get(serviceMerchantKey());
+        if (stock != null && stock.containsKey(key)) {
+            int left = stock.get(key) - moved;
+            if (left <= 0) {
+                stock.remove(key);
+            } else {
+                stock.put(key, left);
+            }
+        }
+        addLootUnits(key, moved);
+        refreshCompanionWindow();
+        refreshInventoryWindow();
+    }
+
+    private void refreshCompanionWindow() {
+        if (companionWindow == null || talkNpc == null) {
+            return;
+        }
+        java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
+        float encumbrance = 0f;
+        for (Map.Entry<String, Integer> e : talkNpc.inventoryCounts.entrySet()) {
+            EsmObject obj = barterObject(e.getKey());
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(obj, "companion", e.getValue(), false);
+            if (obj == null) {
+                stack.recordId = e.getKey();
+            }
+            stacks.add(stack);
+            if (obj != null) {
+                encumbrance += obj.weight * e.getValue();
+            }
+        }
+        String heading = talkNpc.name != null && !talkNpc.name.isEmpty() ? talkNpc.name : talkNpc.id;
+        int capacity = (int) MovementRules.capacity(playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
+        companionWindow.setPtr(heading, stacks, encumbrance, capacity);
+    }
+
+    /** J-2/J-3: push a boot/chargen shell screen and lay it out. */
+    private void pushChargenScreen(UiScreen screen) {
+        if (screen == null || uiStack == null) {
+            return;
+        }
+        uiStack.push(screen);
+        if (stage == null) {
+            return;
+        }
+        float w = stage.getWidth();
+        float h = stage.getHeight();
+        if (screen instanceof MainMenuScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof LoadingScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof SaveGameScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof SettingsScreen s) {
+            s.onResize(w, h);
+        }
+    }
+
+    /** J-3: apply one chargen rebuild (bases, spells, vitals, avatar). */
+    private void applyChargenBuild(PlayerIdentity identity, PlayerBuildRules.BuildResult result) {
+        if (result == null) {
+            return;
+        }
+        playerStats.applyBases(result.attributeBases, result.skillBases);
+        knownSpells.removeAllSpells();
+        for (String spellId : result.spellAdds) {
+            knownSpells.addSpell(spellId);
+        }
+        knownSpells.setSelectedSpell(result.spellAdds.isEmpty() ? "" : result.spellAdds.get(0));
+        playerVitals.applyDerivedBases(result.attributeBases[0],
+            result.attributeBases[5], result.attributeBases[1]);
+        rebuildChargenAvatar(identity);
+        avatarSeeded = false;
+        seedAvatarWorn();
+        refreshAvatarDressing();
+    }
+
+    private void rebuildChargenAvatar(PlayerIdentity identity) {
+        if (cellBuilder == null || identity == null
+                || identity.raceId == null || identity.raceId.isEmpty()) {
+            return;
+        }
+        cellBuilder.rebuildPlayerAvatar(identity, new java.util.ArrayList<>(wornBySlot.values()));
+    }
+
+    /** J-5: seat loaded store snapshots into the controller, once. */
+    private void feedChargenStoresOnce() {
+        if (!chargenBoot || chargenFed || chargenController == null
+                || loadedCell == null || isLoading()) {
+            return;
+        }
+        chargenController.setStores(
+            new java.util.ArrayList<>(loadedCell.races.values()),
+            new java.util.ArrayList<>(loadedCell.classes.values()),
+            new java.util.ArrayList<>(loadedCell.bodies.values()),
+            new java.util.ArrayList<>(loadedCell.birthSigns.values()),
+            loadedCell.spells,
+            new java.util.ArrayList<>(loadedCell.spells.values()),
+            loadedCell.skillsByIndex,
+            ChargenQuestionTexts.buildSteps(combatRng));
+        chargenController.setPlayerRecord(loadedCell.npcs.get("player"));
+        chargenController.setEffectsByIndex(loadedCell.magicEffectsByIndex);
+        chargenFed = true;
+    }
+
+    /** J-7: loading overlay for the census-under-menu first load only. */
+    private void tickChargenLoading() {
+        if (!chargenBoot || loadingScreen == null || uiStack == null) {
+            return;
+        }
+        if (isLoading()) {
+            loadingScreen.show("Loading...");
+        } else {
+            loadingScreen.hide();
+            uiStack.removeMode("loading");
+        }
+    }
+
+    private void showSoulGemDialog(String gemId) {
+        if (soulGemDialog == null || uiStack == null) {
+            return;
+        }
+        pendingSoulGemId = gemId;
+        soulGemDialog.show(barterItemName(gemId));
+        pushService(soulGemDialog);
     }
 
     /** Rebuild every barter row label from the piles and counts. */
@@ -3619,9 +4519,50 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (obj == null) {
             return;
         }
-        if (UseRules.isBook(obj)) {
-            readFromInventory(itemId);
-            return;
+        // mwclass use dispatch with Action guards (ServiceTriggers);
+        // force=false for inventory double-clicks.
+        io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(obj);
+        boolean soulPresent = SoulGemUse.soulPresent(inst);
+        boolean creatureFound = false;
+        if (soulPresent && loadedCell != null && inst.soul != null && !inst.soul.isEmpty()) {
+            creatureFound = loadedCell.creatures.containsKey(
+                inst.soul.toLowerCase(java.util.Locale.ROOT));
+        }
+        ServiceTriggers.UseDecision decision = ServiceTriggers.classifyUse(
+            obj, soulPresent, creatureFound, playerInCombat(), false);
+        switch (decision.kind()) {
+            case READ -> {
+                readFromInventory(itemId);
+                return;
+            }
+            case DRINK, EAT -> {
+                useFromInventory(itemId);
+                return;
+            }
+            case OPEN_ALCHEMY -> {
+                openAlchemy();
+                return;
+            }
+            case OPEN_REPAIR -> {
+                openRepairSelf();
+                return;
+            }
+            case SOULGEM_PROMPT -> {
+                showSoulGemDialog(itemId);
+                return;
+            }
+            case EMPTY_GEM_MESSAGE, COMBAT_REFUSAL -> {
+                if (decision.messageKey() != null) {
+                    queueMessage("#{" + decision.messageKey() + "}");
+                }
+                return;
+            }
+            case NOOP -> {
+                return;
+            }
+            case EQUIP -> {
+                // Falls through to the equip dispatch below.
+            }
         }
         int slot = EquipRules.slotFor(obj);
         if (slot >= 0) {
@@ -3896,6 +4837,71 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
+    /**
+     * C-1: the C-key sheet from StatsSheetModel.build with the
+     * chargen identity's major/minor lists, plus carried/gold/worn
+     * lines the model does not own.
+     */
+    private List<String> characterSheetLines(int gold) {
+        StatsSheetModel.Input input = new StatsSheetModel.Input();
+        input.playerName = playerIdentity.name == null ? "" : playerIdentity.name;
+        input.raceName = playerIdentity.raceDisplayName(loadedCell == null ? Map.of() : loadedCell.races);
+        input.className = playerIdentity.classDisplayName(loadedCell == null ? Map.of() : loadedCell.classes);
+        input.birthSignName =
+            playerIdentity.birthSignDisplayName(loadedCell == null ? Map.of() : loadedCell.birthSigns);
+        input.health = playerVitals.health;
+        input.maxHealth = playerVitals.baseHealth;
+        input.magicka = playerVitals.magicka;
+        input.maxMagicka = playerVitals.baseMagicka;
+        input.fatigue = playerVitals.fatigue;
+        input.maxFatigue = playerVitals.baseFatigue;
+        input.attributeModified = playerStats.modifiedAttributes();
+        input.attributeBases = playerStats.attributes.clone();
+        input.levelProgress = playerStats.levelProgress();
+        java.util.List<String> majorIds = new java.util.ArrayList<>();
+        java.util.List<String> minorIds = new java.util.ArrayList<>();
+        java.util.List<String> miscIds = new java.util.ArrayList<>();
+        int count = loadedCell == null ? 0
+            : Math.min(loadedCell.skillsByIndex.length, PlayerStats.SKILL_NAMES.length);
+        for (int i = 0; i < count; i++) {
+            EsmSkill skill = loadedCell.skillsByIndex[i];
+            if (skill == null) {
+                continue;
+            }
+            boolean major = playerIdentity.isMajor(i);
+            boolean minor = playerIdentity.isMinor(i);
+            float requirement = SkillRules.progressRequirement(playerStats.skills[i], major, minor,
+                playerIdentity.isSameSpecialization(skill));
+            input.skillValues.put(skill.id, new StatsSheetModel.SkillRow(skill.id,
+                PlayerStats.SKILL_NAMES[i], playerStats.skill(i), playerStats.skills[i], 0f, requirement, true));
+            if (major) {
+                majorIds.add(skill.id);
+            } else if (minor) {
+                minorIds.add(skill.id);
+            } else {
+                miscIds.add(skill.id);
+            }
+        }
+        input.majorSkillIds = majorIds;
+        input.minorSkillIds = minorIds;
+        input.miscSkillIds = miscIds;
+        List<String> lines = new ArrayList<>(StatsSheetModel.build(input));
+        lines.add("Items carried: " + playerLoot.size());
+        if (gold > 0) {
+            lines.add("Gold: " + gold);
+        }
+        if (!wornBySlot.isEmpty()) {
+            lines.add("Worn");
+            for (int slot = 0; slot < EquipRules.SLOT_NAMES.length; slot++) {
+                String wornId = wornBySlot.get(slot);
+                if (wornId != null) {
+                    lines.add(EquipRules.SLOT_NAMES[slot] + ": " + barterItemName(wornId));
+                }
+            }
+        }
+        return lines;
+    }
+
     /** Open the character sheet (C). Lines rebuild on open only. */
     private void openCharacterPane() {
         if (character == null || uiStack == null) {
@@ -3908,10 +4914,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 gold++;
             }
         }
-        List<String> lines = new ArrayList<>(CharacterScreen.sheetLines(playerVitals.health,
-            playerVitals.baseHealth, playerVitals.magicka, playerVitals.baseMagicka,
-            playerVitals.fatigue, playerVitals.baseFatigue, playerLoot.size(), gold));
-        appendStatsLines(lines);
+        List<String> lines = characterSheetLines(gold);
         character.show(lines, skin);
         uiStack.push(character);
         character.onResize(stage.getWidth(), stage.getHeight());
@@ -4673,14 +5676,30 @@ public final class JvmMwApp extends ApplicationAdapter {
                     case REPAIR -> DialogueManager.ServiceType.REPAIR;
                     case COMPANION_SHARE -> null;
                 };
-                if (dialogueManager != null && type != null
-                    && dialogueManager.checkServiceRefused(dialogue::addResponse, type)) {
-                    return;
+                // Any refusal first, then the specific service
+                // (dialogue.cpp:443-465 @ f4bec41).
+                if (dialogueManager != null) {
+                    if (dialogueManager.checkServiceRefused(dialogue::addResponse)) {
+                        return;
+                    }
+                    if (type != null
+                            && dialogueManager.checkServiceRefused(dialogue::addResponse, type)) {
+                        return;
+                    }
                 }
-                // Only barter has a wired screen this pass; the
-                // spell-service screens land with the spell phase.
-                if (service == DialogueWindowScreen.Service.BARTER) {
-                    openBarter();
+                switch (service) {
+                    case BARTER -> openBarter();
+                    case SPELLS -> openSpellBuying();
+                    case TRAVEL -> {
+                        if (talkNpc != null && ServiceTriggers.canTravel(!talkNpc.transport.isEmpty())) {
+                            openTravel();
+                        }
+                    }
+                    case SPELLMAKING -> openSpellCreation();
+                    case ENCHANTING -> openEnchantingNpc();
+                    case TRAINING -> openTraining();
+                    case REPAIR -> openMerchantRepair();
+                    case COMPANION_SHARE -> openCompanionShare();
                 }
             }
 
@@ -4772,6 +5791,675 @@ public final class JvmMwApp extends ApplicationAdapter {
                 barterStock = null;
             }
         });
+        spellBuying = new SpellBuyingScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        spellBuying.setListener(new SpellBuyingScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("spellbuying");
+            }
+
+            @Override
+            public void onBuySpell(String spellId, int price) {
+                if (spellId != null && spendGold(price)) {
+                    knownSpells.addSpell(spellId);
+                    creditServiceMerchant(price);
+                    spellBuying.setPlayerGold(playerGoldNow());
+                }
+            }
+        });
+        travelScreen = new TravelScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        travelScreen.setListener(new TravelScreen.Listener() {
+            @Override
+            public void onTravel(TravelScreen.Destination destination) {
+                int index;
+                try {
+                    index = Integer.parseInt(destination.id());
+                } catch (RuntimeException e) {
+                    return;
+                }
+                if (index < 0 || index >= pendingTravelDests.size()) {
+                    return;
+                }
+                if (!spendGold(destination.price())) {
+                    return;
+                }
+                creditServiceMerchant(destination.price());
+                if (renderer != null && renderer.cycle != null) {
+                    renderer.cycle.hoursPassed += destination.hours();
+                }
+                EsmNpc.TransportDest dest = pendingTravelDests.get(index);
+                String key = dest.cellName != null && !dest.cellName.isEmpty()
+                    ? dest.cellName : EXT_PREFIX + travelGridName(dest);
+                requestLoad(key, false);
+                System.arraycopy(new float[]{dest.pos[0], dest.pos[2], -dest.pos[1]},
+                    0, doorArrivalPos, 0, 3);
+                doorArrivalYaw = (float) Math.atan2(Math.sin(dest.rot[2]), -Math.cos(dest.rot[2]));
+                doorArrival = true;
+                popService("travel");
+            }
+
+            @Override
+            public void onCloseRequest() {
+                popService("travel");
+            }
+        });
+        spellCreation = new SpellCreationScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        spellCreation.setListener(new SpellCreationScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("spellcreation");
+            }
+
+            @Override
+            public void onBuy(String name, java.util.List<EsmEffect> effects, int price) {
+                if (loadedCell == null || !spendGold(price)) {
+                    return;
+                }
+                String newId = generatedId("jvmmw_spell");
+                EsmSpell spell = GeneratedRecords.insertSpell(loadedCell.spells,
+                    generatedSpellIds, newId, name, EsmSpell.TYPE_SPELL,
+                    SpellMakingRules.spellCost(effects, loadedCell.magicEffectsByIndex), 0, effects);
+                knownSpells.addSpell(spell.id);
+                creditServiceMerchant(price);
+                popService("spellcreation");
+            }
+        });
+        spellCreation.setEffectPickListener(new SpellCreationScreen.EffectPickListener() {
+            @Override
+            public void onSkillPick(int effectId) {
+                pendingPickEffectId = effectId;
+                pendingPickEnchanting = false;
+                openNamePicker(ServicePick.EDITOR_SKILL, PlayerStats.SKILL_NAMES);
+            }
+
+            @Override
+            public void onAttributePick(int effectId) {
+                pendingPickEffectId = effectId;
+                pendingPickEnchanting = false;
+                openNamePicker(ServicePick.EDITOR_ATTRIBUTE, PlayerStats.ATTRIBUTE_NAMES);
+            }
+        });
+        enchanting = new EnchantingScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        enchanting.setListener(new EnchantingScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("enchanting");
+            }
+
+            @Override
+            public void onPickItemRequest() {
+                openServicePicker(ServicePick.ENCHANT_ITEM,
+                    playerItemStacks(null, "player"), ItemSortFilter.FILTER_ONLY_ENCHANTABLE);
+            }
+
+            @Override
+            public void onPickSoulRequest() {
+                openServicePicker(ServicePick.ENCHANT_SOUL,
+                    playerItemStacks(obj -> SoulGemUse.isSoulGemId(obj.id), "player"),
+                    ItemSortFilter.FILTER_ONLY_CHARGED_SOULSTONES);
+            }
+
+            @Override
+            public void onBuyCreate(String name, java.util.List<EsmEffect> effects, int castStyle, int price) {
+                applyEnchantingCreate(name, effects, castStyle, price);
+            }
+        });
+        enchanting.setEffectPickListener(new EnchantingScreen.EffectPickListener() {
+            @Override
+            public void onSkillPick(int effectId) {
+                pendingPickEffectId = effectId;
+                pendingPickEnchanting = true;
+                openNamePicker(ServicePick.EDITOR_SKILL, PlayerStats.SKILL_NAMES);
+            }
+
+            @Override
+            public void onAttributePick(int effectId) {
+                pendingPickEffectId = effectId;
+                pendingPickEnchanting = true;
+                openNamePicker(ServicePick.EDITOR_ATTRIBUTE, PlayerStats.ATTRIBUTE_NAMES);
+            }
+        });
+        training = new TrainingScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        training.setListener(new TrainingScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("training");
+            }
+
+            @Override
+            public void onTrainSelected(int skillIndex, int price) {
+                if (skillIndex < 0 || skillIndex >= playerStats.skills.length || !spendGold(price)) {
+                    return;
+                }
+                playerStats.setSkill(skillIndex, playerStats.skills[skillIndex] + 1);
+                creditServiceMerchant(price);
+                // Training takes two hours (trainingwindow.cpp @ f4bec41);
+                // the progress animation is applied instantly here.
+                if (renderer != null && renderer.cycle != null) {
+                    renderer.cycle.hoursPassed += 2.0;
+                }
+                training.setProgress(1f);
+                training.finishTraining();
+            }
+
+            @Override
+            public void onTrainingFinished() {
+            }
+        });
+        merchantRepair = new MerchantRepairScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        merchantRepair.setListener(new MerchantRepairScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("merchantrepair");
+            }
+
+            @Override
+            public void onRepairItem(String itemId, int price) {
+                EsmObject obj = barterObject(itemId);
+                if (obj == null || !spendGold(price)) {
+                    return;
+                }
+                io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(obj);
+                if (inst != null) {
+                    inst.charge = CombatRules.maxItemHealth(obj);
+                }
+                creditServiceMerchant(price);
+                merchantRepair.open(merchantRepairRows(), playerGoldNow());
+                refreshInventoryWindow();
+            }
+        });
+        companionWindow = new CompanionWindow(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(), dragAndDrop);
+        companionWindow.setProfitProvider(new CompanionWindow.ProfitProvider() {
+            @Override
+            public boolean hasProfit() {
+                return false;
+            }
+
+            @Override
+            public int profit() {
+                return 0;
+            }
+        });
+        companionWindow.setListener(new CompanionWindow.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("companion");
+            }
+
+            @Override
+            public void onTakeItem(ItemModel.ItemStack stack, int count) {
+                companionGiveToPlayer(stack, count);
+            }
+
+            @Override
+            public void onDragItem(ItemModel.ItemStack stack, int count) {
+                companionGiveToPlayer(stack, count);
+            }
+
+            @Override
+            public void onNegativeProfitWarning() {
+            }
+        });
+        alchemy = new AlchemyScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        alchemy.setListener(new AlchemyScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("alchemy");
+            }
+
+            @Override
+            public void onIngredientPickRequest(int slot) {
+                pendingAlchemySlot = slot;
+                openServicePicker(ServicePick.ALCHEMY_INGREDIENT,
+                    playerItemStacks(obj -> "INGR".equals(obj.rec), "player"),
+                    ItemSortFilter.FILTER_ONLY_INGREDIENTS);
+            }
+
+            @Override
+            public void onApparatusPickRequest(int toolType) {
+                pendingAlchemyToolType = toolType;
+                openServicePicker(ServicePick.ALCHEMY_TOOL,
+                    playerItemStacks(obj -> "APPA".equals(obj.rec), "player"),
+                    ItemSortFilter.FILTER_ONLY_ALCHEMY_TOOLS);
+            }
+
+            @Override
+            public void onCreate(String name, java.util.List<EsmEffect> effects, int brewCount, int potionValue) {
+                if (loadedCell == null) {
+                    return;
+                }
+                Map<String, Integer> need = new java.util.LinkedHashMap<>();
+                java.util.List<EsmObject> slotObjs = new java.util.ArrayList<>();
+                for (String slotId : alchemySlotIds) {
+                    if (slotId != null) {
+                        need.merge(slotId.toLowerCase(java.util.Locale.ROOT), brewCount, Integer::sum);
+                        slotObjs.add(barterObject(slotId));
+                    }
+                }
+                for (Map.Entry<String, Integer> e : need.entrySet()) {
+                    if (!tryRemoveLootUnits(e.getKey(), e.getValue())) {
+                        queueMessage("Not enough ingredients");
+                        return;
+                    }
+                }
+                float weight = AlchemyRules.averageIngredientWeight(slotObjs);
+                EsmObject potion = GeneratedRecords.findOrInsertPotion(loadedCell.objects,
+                    generatedObjectIds, generatedId("jvmmw_potion"), name, "", weight,
+                    potionValue, 0, effects);
+                addLootUnits(potion.id, brewCount);
+                alchemy.afterBrew(brewCount);
+                refreshInventoryWindow();
+            }
+        });
+        repair = new RepairScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        repair.setCasterStats(new RepairScreen.CasterStats() {
+            @Override
+            public float strength() {
+                return playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH);
+            }
+
+            @Override
+            public float luck() {
+                return playerStats.attribute(CombatRules.ATTRIBUTE_LUCK);
+            }
+
+            @Override
+            public float armorerSkill() {
+                return playerStats.skill(1);
+            }
+
+            @Override
+            public float fatigueTerm() {
+                return barterPlayerFatigueTerm();
+            }
+
+            @Override
+            public int nextRoll0to99() {
+                return combatRng.nextInt(100);
+            }
+        });
+        repair.setListener(new RepairScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("repair");
+            }
+
+            @Override
+            public void onPickToolRequest() {
+                openServicePicker(ServicePick.REPAIR_TOOL,
+                    playerItemStacks(obj -> "REPA".equals(obj.rec), "player"),
+                    ItemSortFilter.FILTER_ONLY_REPAIR_TOOLS);
+            }
+
+            @Override
+            public void onRepairAttempt(String itemId, RepairRules.RepairAttempt attempt, int toolUsesAfter) {
+                EsmObject obj = barterObject(itemId);
+                if (obj != null && attempt != null) {
+                    io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(obj);
+                    if (inst != null) {
+                        inst.charge = attempt.newHealth();
+                    }
+                }
+                if (pendingRepairToolId != null) {
+                    EsmObject tool = barterObject(pendingRepairToolId);
+                    if (tool != null) {
+                        io.github.jvmmw.esm.ItemInstance toolInst = playerInstanceFor(tool);
+                        if (toolInst != null) {
+                            toolInst.charge = toolUsesAfter;
+                        }
+                    }
+                }
+                refreshInventoryWindow();
+            }
+        });
+        recharge = new RechargeScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        recharge.setCasterStats(new RechargeScreen.CasterStats() {
+            @Override
+            public float enchantSkill() {
+                return playerStats.skill(9);
+            }
+
+            @Override
+            public float intelligence() {
+                return playerStats.attribute(1);
+            }
+
+            @Override
+            public float luck() {
+                return playerStats.attribute(CombatRules.ATTRIBUTE_LUCK);
+            }
+
+            @Override
+            public float fatigueTerm() {
+                return barterPlayerFatigueTerm();
+            }
+
+            @Override
+            public int nextRoll0to99() {
+                return combatRng.nextInt(100);
+            }
+        });
+        recharge.setListener(new RechargeScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("recharge");
+            }
+
+            @Override
+            public void onPickGemRequest() {
+                openServicePicker(ServicePick.RECHARGE_GEM,
+                    playerItemStacks(obj -> SoulGemUse.isSoulGemId(obj.id), "player"),
+                    ItemSortFilter.FILTER_ONLY_CHARGED_SOULSTONES);
+            }
+
+            @Override
+            public void onRechargeAttempt(String itemId, RechargeRules.RechargeAttempt attempt) {
+                EsmObject obj = barterObject(itemId);
+                if (obj == null || attempt == null) {
+                    return;
+                }
+                io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(obj);
+                if (inst != null) {
+                    inst.enchantCharge = attempt.newCharge();
+                }
+                if (attempt.success() && pendingRechargeGemId != null
+                        && !SoulGemUse.isAzuraStarId(pendingRechargeGemId)) {
+                    tryRemoveLootUnits(pendingRechargeGemId, 1);
+                    pendingRechargeGemId = null;
+                }
+                refreshInventoryWindow();
+                if (attempt.success()) {
+                    recharge.open(rechargeRows());
+                }
+            }
+        });
+        soulGemDialog = new SoulGemScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        soulGemDialog.setListener(new SoulGemScreen.Listener() {
+            @Override
+            public void onRechargeChosen() {
+                popService("soulgem");
+                openRecharge();
+                if (pendingSoulGemId != null && recharge != null) {
+                    pendingRechargeGemId = pendingSoulGemId;
+                    recharge.setGem(barterItemName(pendingSoulGemId),
+                        soulValueOfGem(pendingSoulGemId),
+                        playerCounts().getOrDefault(
+                            pendingSoulGemId.toLowerCase(java.util.Locale.ROOT), 1));
+                }
+            }
+
+            @Override
+            public void onEnchantChosen() {
+                popService("soulgem");
+                openEnchantingSelf(pendingSoulGemId);
+            }
+
+            @Override
+            public void onCloseRequest() {
+                popService("soulgem");
+            }
+        });
+        itemPicker = new ItemSelectionDialog(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(), "Select an item");
+        itemPicker.setListener(new ItemSelectionDialog.Listener() {
+            @Override
+            public void onItemSelected(ItemModel.ItemStack stack) {
+                popService("itemselection");
+                if (stack != null) {
+                    handleServicePick(stack.recordId);
+                }
+                pendingPick = ServicePick.NONE;
+            }
+
+            @Override
+            public void onDialogCanceled() {
+                pendingPick = ServicePick.NONE;
+            }
+        });
+        namePicker = new ItemSelectionDialog(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(), "Choose");
+        namePicker.setListener(new ItemSelectionDialog.Listener() {
+            @Override
+            public void onItemSelected(ItemModel.ItemStack stack) {
+                popService("itemselection");
+                if (stack != null) {
+                    handleNamePick(stack.recordId);
+                }
+                pendingPick = ServicePick.NONE;
+            }
+
+            @Override
+            public void onDialogCanceled() {
+                pendingPick = ServicePick.NONE;
+            }
+        });
+        spellList = new SpellListScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        spellList.setProvider(new SpellListScreen.SpellListProvider() {
+            @Override
+            public java.util.List<io.github.jvmmw.actor.SpellListModel.SpellInput> spells() {
+                java.util.List<io.github.jvmmw.actor.SpellListModel.SpellInput> out =
+                    new java.util.ArrayList<>();
+                if (loadedCell == null) {
+                    return out;
+                }
+                for (EsmSpell spell : knownSpellRecords()) {
+                    int chance = (int) MagicRules.castChance(spell, loadedCell.magicEffectsByIndex,
+                        MagicRules.schoolSkills(playerStats.skills),
+                        playerStats.attribute(CombatRules.ATTRIBUTE_WILLPOWER),
+                        playerStats.attribute(CombatRules.ATTRIBUTE_LUCK),
+                        barterPlayerFatigueTerm(), 0f, 0f, playerVitals.magicka);
+                    out.add(new io.github.jvmmw.actor.SpellListModel.SpellInput(spell, chance));
+                }
+                return out;
+            }
+
+            @Override
+            public java.util.List<io.github.jvmmw.actor.SpellListModel.ItemInput> items() {
+                java.util.List<io.github.jvmmw.actor.SpellListModel.ItemInput> out =
+                    new java.util.ArrayList<>();
+                if (loadedCell == null) {
+                    return out;
+                }
+                for (Map.Entry<String, Integer> e : playerCounts().entrySet()) {
+                    EsmObject obj = barterObject(e.getKey());
+                    if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
+                        continue;
+                    }
+                    EsmEnchantment ench =
+                        loadedCell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
+                    io.github.jvmmw.esm.ItemInstance inst =
+                        playerItems.get(e.getKey().toLowerCase(java.util.Locale.ROOT));
+                    int slot = EquipRules.slotFor(obj);
+                    out.add(new io.github.jvmmw.actor.SpellListModel.ItemInput(e.getKey(),
+                        barterItemName(e.getKey()), e.getValue(),
+                        ench == null ? 0 : ench.type,
+                        ench == null ? 0 : EnchantingRules.effectiveCastCost(ench.effects,
+                            loadedCell.magicEffectsByIndex, ench.type, playerStats.skill(9)),
+                        inst == null ? -1f : inst.enchantCharge,
+                        ench == null ? 0 : ench.charge,
+                        wornBySlot.containsValue(e.getKey()),
+                        slot >= 0,
+                        slot >= 0 && wornBySlot.get(slot) == null,
+                        ench == null ? obj.effects : ench.effects));
+                }
+                return out;
+            }
+
+            @Override
+            public EsmMagicEffect[] byIndex() {
+                return loadedCell == null ? new EsmMagicEffect[0] : loadedCell.magicEffectsByIndex;
+            }
+
+            @Override
+            public String[] skillNames() {
+                return PlayerStats.SKILL_NAMES;
+            }
+
+            @Override
+            public String[] attributeNames() {
+                return PlayerStats.ATTRIBUTE_NAMES;
+            }
+
+            @Override
+            public String selectedSpellId() {
+                return knownSpells.getSelectedSpell();
+            }
+
+            @Override
+            public String selectedItemId() {
+                return "";
+            }
+
+            @Override
+            public java.util.List<io.github.jvmmw.actor.EffectInstance> activeEffects() {
+                // Active-effect strip source is deferred (ledger).
+                return java.util.List.of();
+            }
+
+            @Override
+            public String sourceDisplayName(String sourceId) {
+                if (loadedCell != null && sourceId != null) {
+                    EsmSpell spell = loadedCell.spells.get(sourceId.toLowerCase(java.util.Locale.ROOT));
+                    if (spell != null && spell.name != null && !spell.name.isEmpty()) {
+                        return spell.name;
+                    }
+                }
+                return sourceId == null ? "" : sourceId;
+            }
+
+            @Override
+            public boolean showEffectDuration() {
+                return true;
+            }
+        });
+        spellList.setListener(new SpellListScreen.Listener() {
+            @Override
+            public void onSpellSelected(String spellId) {
+                knownSpells.setSelectedSpell(spellId);
+            }
+
+            @Override
+            public void onEnchantedItemSelected(String itemId) {
+                EsmObject obj = barterObject(itemId);
+                if (obj != null && EquipRules.slotFor(obj) >= 0) {
+                    equipFromInventory(itemId);
+                }
+            }
+
+            @Override
+            public void onSpellDeleteRequested(String spellId) {
+                knownSpells.remove(spellId);
+                spellList.rebuild();
+            }
+
+            @Override
+            public void onCloseRequest() {
+                popService("spelllist");
+            }
+        });
+        // Chargen boot gate shells (J-2): menu, load/options shells,
+        // loading overlay, and the controller over the eight chargen
+        // screens. Stores stay empty until the first load pumps (J-5).
+        mainMenuScreen = new MainMenuScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        saveGameScreen = new SaveGameScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        saveGameScreen.setListener(new SaveGameScreen.Listener() {
+            @Override
+            public void onLoad(SaveGameScreen.Slot slot) {
+                // No persistence yet (Pass 2 saves); shell stays inert.
+            }
+
+            @Override
+            public void onCloseRequest() {
+                popService("savegame");
+            }
+        });
+        settingsScreen = new SettingsScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        settingsScreen.setListener(new SettingsScreen.Listener() {
+            @Override
+            public void onOk() {
+                popService("settings");
+            }
+
+            @Override
+            public void onCancel() {
+                popService("settings");
+            }
+        });
+        loadingScreen = new LoadingScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        chargenController = new ChargenController(uiStack, playerIdentity,
+            new ChargenNameScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
+            new RaceDialogScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
+            new ClassChoiceScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
+            new PickClassScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
+            new CreateClassScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
+            new ClassQuestionScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
+            new BirthDialogScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
+            new ReviewScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
+            mainMenuScreen,
+            java.util.List.of(), java.util.List.of(), java.util.List.of(), java.util.List.of(),
+            java.util.Map.of(), java.util.List.of(), null,
+            ChargenQuestionTexts.buildSteps(combatRng),
+            new ChargenController.ApplyCallback() {
+                @Override
+                public void onName(String name) {
+                    // Identity field already written by the controller.
+                }
+
+                @Override
+                public void onRace(String raceId, boolean female, String headId, String hairId) {
+                    // Identity fields already written by the controller.
+                }
+
+                @Override
+                public void onClass(io.github.jvmmw.esm.EsmClass clazz) {
+                    // Identity class already written by the controller.
+                }
+
+                @Override
+                public void onBirthsign(String birthsignId) {
+                    // Identity field already written by the controller.
+                }
+
+                @Override
+                public void onBuild(PlayerIdentity identity, PlayerBuildRules.BuildResult result) {
+                    applyChargenBuild(identity, result);
+                }
+
+                @Override
+                public void onFinished() {
+                    chargenActive = false;
+                }
+
+                @Override
+                public void onPreview(String raceId, boolean female, String headId, String hairId) {
+                    previewIdentity.raceId = raceId;
+                    previewIdentity.female = female;
+                    previewIdentity.headId = headId;
+                    previewIdentity.hairId = hairId;
+                    rebuildChargenAvatar(previewIdentity);
+                }
+
+                @Override
+                public void onLoadGame() {
+                    pushChargenScreen(saveGameScreen);
+                }
+
+                @Override
+                public void onOptions() {
+                    pushChargenScreen(settingsScreen);
+                }
+
+                @Override
+                public void onCredits() {
+                    // Status text only (spec J-2); no credits screen yet.
+                }
+
+                @Override
+                public void onExit() {
+                    Gdx.app.exit();
+                }
+            });
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
         // before the frame timer starts, so the loading screen does not hitch.
         AwtText.render("Loading Ã¢â‚¬Â¦", 42);
@@ -4900,6 +6588,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         profiler.begin(FrameProfiler.WALK_STEP);
         pumpWalkLoad();
         profiler.end(FrameProfiler.WALK_STEP);
+        feedChargenStoresOnce();
+        tickChargenLoading();
+        if (chargenController != null && chargenActive) {
+            chargenController.closeHiddenPicker();
+        }
         handleCamera();
         tickShot();
         maybeRecenterGrid();

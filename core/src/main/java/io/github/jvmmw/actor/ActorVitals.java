@@ -19,6 +19,9 @@ public final class ActorVitals {
     private static final float CREATURE_HEALTH = 100f;
     private static final float CREATURE_MAGICKA = 50f;
     private static final float CREATURE_FATIGUE = 100f;
+    // GMST fPCbaseMagickaMult, vanilla 1.0 (defaultgmsts.cpp:1779 @ f4bec41),
+    // read for the player at creaturestats.cpp:405-414 @ f4bec41.
+    private static final float PC_BASE_MAGICKA_MULT = 1.0f;
 
     public float health;
     public float magicka;
@@ -64,6 +67,22 @@ public final class ActorVitals {
         }
         return new ActorVitals(
             Math.max(0f, crea.health), Math.max(0f, crea.magicka), Math.max(0f, crea.fatigue));
+    }
+
+    /**
+     * Derived bases from the three governing attributes, for character
+     * creation builds: health is floor(0.5 * (strength + endurance))
+     * (npcstats.cpp:246-252 updateHealth @ f4bec41, base attributes) and
+     * magicka is PC_BASE_MAGICKA_MULT * intelligence
+     * (creaturestats.cpp:397-417 recalculateMagicka @ f4bec41). The
+     * fatigue base is kept as it stands (buildPlayer never re-derives
+     * it). Currents are then restored to the fortified maxima, the
+     * buildPlayer final loop (mechanicsmanagerimp.cpp:234-239 @ f4bec41).
+     */
+    public void applyDerivedBases(float strength, float endurance, float intelligence) {
+        baseHealth = (float) Math.floor(0.5f * (strength + endurance));
+        baseMagicka = PC_BASE_MAGICKA_MULT * intelligence;
+        restore();
     }
 
     /** Health maximum: base plus the live fortify bonus. */

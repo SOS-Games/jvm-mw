@@ -8,6 +8,7 @@ package io.github.jvmmw.render;
 import io.github.jvmmw.actor.ActorStats;
 import io.github.jvmmw.actor.EffectInstance;
 import io.github.jvmmw.actor.EffectInstances;
+import io.github.jvmmw.actor.PlayerIdentity;
 import io.github.jvmmw.actor.PlayerStats;
 import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.debug.DebugVars;
@@ -759,6 +760,25 @@ public final class NpcMannequin {
     }
 
     /**
+     * Player body from the chargen identity: the synthetic template's
+     * chosen race, sex, head, and hair replace the heuristic pick (the
+     * fallback template still supplies any unchosen field and the
+     * starting-clothes inventory the seed list derives from). Same
+     * seed-once behaviour as {@link #buildPlayerAvatar(EsmFile.LoadedCell)}.
+     */
+    public SceneNode buildPlayerAvatar(EsmFile.LoadedCell cell, PlayerIdentity identity) throws Exception {
+        if (playerAvatar != null) {
+            return playerAvatar.placed;
+        }
+        EsmNpc template = syntheticPlayerTemplate(identity, pickAvatarTemplate(cell.npcs.values()));
+        if (template == null) {
+            return null;
+        }
+        seedAvatarIds(template, cell);
+        return buildAvatar(cell, template, null);
+    }
+
+    /**
      * Re-dress the player body from the worn set, exactly as worn. Called
      * on equip/unequip; the old body's skinned meshes are disposed first.
      * The template's starting clothes enter only through the app seeding
@@ -781,6 +801,39 @@ public final class NpcMannequin {
         }
         disposePlayerAvatar();
         return buildAvatar(cell, template, avatarDressingIds(wornIds));
+    }
+
+    /**
+     * Re-dress the player body on the synthetic identity template: the
+     * chosen head and hair ride through {@code buildAvatar}'s template
+     * copy, and {@code build} re-runs auto-equip over the worn inventory
+     * against that body — the buildPlayer unequipAll + autoEquip
+     * analogue (mechanicsmanagerimp.cpp:241-246 @ f4bec41), so slot
+     * losses such as beast-race boots fall out on the new race.
+     * {@code avatarSeedIds} is only ever seeded once and never cleared,
+     * so the worn-seed starting clothes survive race-change rebuilds.
+     */
+    public SceneNode rebuildPlayerAvatar(EsmFile.LoadedCell cell, PlayerIdentity identity,
+                                         java.util.Collection<String> wornIds) throws Exception {
+        EsmNpc template = syntheticPlayerTemplate(identity, pickAvatarTemplate(cell.npcs.values()));
+        if (template == null) {
+            return playerAvatar != null ? playerAvatar.placed : null;
+        }
+        seedAvatarIds(template, cell);
+        disposePlayerAvatar();
+        return buildAvatar(cell, template, avatarDressingIds(wornIds));
+    }
+
+    /** Seeds the starting-clothes list once, from this template's auto-equip. */
+    private void seedAvatarIds(EsmNpc template, EsmFile.LoadedCell cell) {
+        if (avatarSeedIds == null) {
+            avatarSeedIds = new ArrayList<>();
+            for (EsmObject item : autoEquip(template, cell)) {
+                if (item != null && item.id != null && !item.id.isEmpty()) {
+                    avatarSeedIds.add(item.id.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
     }
 
     /** The exact inventory a re-dress builds from: worn ids, lowercased, once each. */
@@ -897,6 +950,48 @@ public final class NpcMannequin {
             }
         }
         return anyMale != null ? anyMale : any;
+    }
+
+    /** Synthetic player template from the identity alone; see the two-arg form. */
+    public static EsmNpc syntheticPlayerTemplate(PlayerIdentity identity) {
+        return syntheticPlayerTemplate(identity, null);
+    }
+
+    /**
+     * Class-less synthetic template carrying the identity's chosen race,
+     * sex, head, and hair (the fields setPlayerRace writes,
+     * mechanicsmanagerimp.cpp:426-447 @ f4bec41) for {@code buildAvatar}
+     * to copy onto the avatar body, so chosen head/hair ids win over
+     * template defaults. Fields the identity has not chosen yet fall
+     * back to the heuristic template, whose inventory also stands in as
+     * the starting-clothes source until a Player record binds; the
+     * fallback's model, class, and packages never carry over. A null
+     * identity returns the fallback unchanged.
+     */
+    public static EsmNpc syntheticPlayerTemplate(PlayerIdentity identity, EsmNpc fallback) {
+        if (identity == null) {
+            return fallback;
+        }
+        EsmNpc template = new EsmNpc();
+        template.id = "player";
+        template.name = identity.name != null && !identity.name.isEmpty() ? identity.name : "Player";
+        template.race = chosen(identity.raceId, fallback != null ? fallback.race : null);
+        template.head = chosen(identity.headId, fallback != null ? fallback.head : null);
+        template.hair = chosen(identity.hairId, fallback != null ? fallback.hair : null);
+        template.flags = identity.female ? EsmNpc.FLAG_FEMALE : 0;
+        template.classId = "";
+        if (fallback != null) {
+            template.inventory.addAll(fallback.inventory);
+            template.inventoryCounts.putAll(fallback.inventoryCounts);
+        }
+        return template;
+    }
+
+    private static String chosen(String chosenId, String fallbackId) {
+        if (chosenId != null && !chosenId.isEmpty()) {
+            return chosenId;
+        }
+        return fallbackId != null ? fallbackId : "";
     }
 
     private boolean playerAirborne;

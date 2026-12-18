@@ -299,6 +299,16 @@ public final class RaceDialogScreen extends UiScreen {
         return female;
     }
 
+    /** Selected head body-part id or null when none (the onDone headId). */
+    public String getHeadId() {
+        return currentFaceId();
+    }
+
+    /** Selected hair body-part id or null when none (the onDone hairId). */
+    public String getHairId() {
+        return currentHairId();
+    }
+
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
         window.setPosition(x, y);

@@ -97,6 +97,43 @@ class PlayerIdentityTest {
         assertEquals("", identity.classDisplayName(Map.of()));
     }
 
+    // Indices outside the 27-skill table match no pair slot
+    // (mechanicsmanagerimp.cpp:199-209 @ f4bec41 pairs name
+    // stored skill indices only).
+    @Test
+    void outOfRangeIndices() {
+        PlayerIdentity identity = new PlayerIdentity();
+        identity.clazz = stockClass();
+        assertFalse(identity.isMajor(-1));
+        assertFalse(identity.isMinor(-1));
+        assertFalse(identity.isMajor(27));
+        assertFalse(identity.isMinor(99));
+    }
+
+    // Empty chosen ids and empty record names fall back without
+    // a map: an untouched identity displays "" everywhere, and
+    // a record with an empty FNAM displays its own id.
+    @Test
+    void emptyDisplayNameFallbacks() {
+        PlayerIdentity identity = new PlayerIdentity();
+        assertEquals("", identity.raceDisplayName(Map.of()));
+        assertEquals("", identity.birthSignDisplayName(Map.of()));
+        assertEquals("", identity.classDisplayName(Map.of()));
+        assertEquals("", identity.raceDisplayName(null));
+
+        identity.raceId = "Nord";
+        assertEquals("Nord", identity.raceDisplayName(null));
+        EsmBirthSign sign = new EsmBirthSign();
+        sign.id = "The Lady";
+        identity.birthsignId = "The Lady";
+        assertEquals("The Lady", identity.birthSignDisplayName(Map.of("the lady", sign)));
+        EsmClass clazz = new EsmClass();
+        clazz.id = "Warrior";
+        identity.clazz = clazz;
+        assertEquals("Warrior", identity.classDisplayName(Map.of()));
+        assertEquals("Warrior", identity.classDisplayName(Map.of("warrior", clazz)));
+    }
+
     // Display names resolve case-insensitively (dialog ids keep
     // file case, maps key lowercase) and fall back to the id.
     @Test

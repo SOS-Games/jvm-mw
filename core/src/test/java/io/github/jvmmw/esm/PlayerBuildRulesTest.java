@@ -27,6 +27,26 @@ class PlayerBuildRulesTest {
         assertEquals(0.5f, PlayerBuildRules.F_EFFECT_COST_MULT, 0.0001f);
     }
 
+    // loadspel.hpp:35-37 @ f4bec41: F_Autocalc=1, F_PCStart=2,
+    // F_Always=4. S-1 puts PCSTART on EsmSpell; PlayerBuildRules
+    // keeps PC_START as an alias so existing callers read one value.
+    @Test
+    void pcStartFlag() {
+        assertEquals(0x2, EsmSpell.PCSTART);
+        assertEquals(EsmSpell.PCSTART, PlayerBuildRules.PC_START);
+        EsmSpell spell = new EsmSpell();
+        assertFalse(spell.pcStart());
+        assertFalse(spell.autocalc());
+        assertFalse(spell.always());
+        spell.flags = EsmSpell.PCSTART | EsmSpell.AUTOCALC;
+        assertTrue(spell.pcStart());
+        assertTrue(spell.autocalc());
+        assertFalse(spell.always());
+        spell.flags = EsmSpell.ALWAYS;
+        assertFalse(spell.pcStart());
+        assertTrue(spell.always());
+    }
+
     private static EsmRace testRace() {
         EsmRace race = new EsmRace();
         race.id = "TestRace";
@@ -182,6 +202,47 @@ class PlayerBuildRulesTest {
         assertEquals(List.of("test power", "sign power", "choice spell"), result.spellAdds);
     }
 
+    // Class pass without a race (:187-216 @ f4bec41): the NPDT
+    // seed stands (no 5+bonus rebuild), then favored +10, minor
+    // +10, major +25, specialization +5 land on it. Seed attrs
+    // 40, skills 3: Str/End 50; LongBlade 3+25+5=33, Axe
+    // 3+10+5=18, Enchant 3+25=28, Block 3+5=8, Armorer 3.
+    @Test
+    void classOnlyBuild() {
+        PlayerBuildRules.BuildInputs inputs = baseInputs();
+        for (int i = 0; i < 8; i++) {
+            inputs.npdtAttributes[i] = 40;
+        }
+        inputs.clazz = testClass();
+        PlayerBuildRules.BuildResult result = PlayerBuildRules.buildPlayer(inputs);
+        assertEquals(50, result.attributeBases[0]);
+        assertEquals(50, result.attributeBases[5]);
+        assertEquals(40, result.attributeBases[1]);
+        assertEquals(33, result.skillBases[5]);
+        assertEquals(18, result.skillBases[6]);
+        assertEquals(28, result.skillBases[9]);
+        assertEquals(8, result.skillBases[0]);
+        assertEquals(3, result.skillBases[1]);
+        assertEquals(50.0f, result.healthBase, 0.0001f);
+        assertEquals(40.0f, result.magickaBase, 0.0001f);
+        assertTrue(result.spellAdds.isEmpty());
+    }
+
+    // Birthsign pass alone (:174-185 @ f4bec41): sign powers are
+    // the only adds, and the NPDT seed is untouched otherwise.
+    @Test
+    void birthsignOnlyBuild() {
+        PlayerBuildRules.BuildInputs inputs = baseInputs();
+        EsmBirthSign sign = new EsmBirthSign();
+        sign.id = "TestSign";
+        sign.powers.add("sign power");
+        inputs.birthSign = sign;
+        PlayerBuildRules.BuildResult result = PlayerBuildRules.buildPlayer(inputs);
+        assertEquals(List.of("sign power"), result.spellAdds);
+        assertEquals(99, result.attributeBases[0]);
+        assertEquals(3, result.skillBases[5]);
+    }
+
     // Pre-race rebuild (:132-141): NPDT seeds stand. Attributes
     // seed from NPDT attributes (44), not NPDT skills (33) --
     // the R-2 deviation from the upstream :141 mSkills read.
@@ -317,6 +378,63 @@ class PlayerBuildRulesTest {
         assertEquals(15.0f, PlayerBuildRules.calcAutoCastChance(spell, skills, attrs, effects), 0.0001f);
     }
 
+    // Target range and NoDuration in calcWeakestSchool
+    // (autocalcspell.cpp:267-286 @ f4bec41). Both lines carry a
+    // zero skill term, so the lower s-x wins. Line A
+    // (Destruction, base 10, magn 1/1, area 0): x = 1.25
+    // before the range multiplier. Line B (Restoration, base
+    // 20, AppliedOnce, magn 1/1, duration 0): x = 1.5.
+    // A at target range reads 1.25*1.5 = 1.875 and wins; with
+    // NoDuration instead, A's stored duration 99 reads 0
+    // (then max(1,0) = 1), x stays 1.25, and B wins.
+    @Test
+    void weakestSchoolTargetRangeAndNoDuration() {
+        EsmMagicEffect[] effects = new EsmMagicEffect[2];
+        effects[0] = testEffects(10f)[0];
+        EsmMagicEffect restore = new EsmMagicEffect();
+        restore.index = 1;
+        restore.school = 5;
+        restore.baseCost = 20f;
+        restore.flags = PlayerBuildRules.APPLIED_ONCE;
+        effects[1] = restore;
+        int[] skills = new int[27];
+
+        EsmSpell targeted = storedSpell("s", 20, EsmSpell.PCSTART);
+        targeted.effects.add(line(0, 10, 0, PlayerBuildRules.RANGE_TARGET, 1, 1, 0, 0));
+        targeted.effects.add(line(1, 15, 0, 0, 1, 1, 0, 0));
+        assertEquals(2, PlayerBuildRules.calcWeakestSchool(targeted, skills, effects).school());
+
+        effects[0].flags = PlayerBuildRules.NO_DURATION;
+        EsmSpell lingering = storedSpell("s", 20, EsmSpell.PCSTART);
+        lingering.effects.add(line(0, 10, 0, 0, 1, 1, 99, 0));
+        lingering.effects.add(line(1, 15, 0, 0, 1, 1, 0, 0));
+        assertEquals(5, PlayerBuildRules.calcWeakestSchool(lingering, skills, effects).school());
+    }
+
+    // No line resolving to an effect row answers school -1
+    // with a 0 term (autocalcspell.cpp:253-298 @ f4bec41 leaves
+    // the empty school untouched), and the player-path chance
+    // then reads 0 - cost (autocalcspell.cpp:317-324 @ f4bec41).
+    // attrSkillCheck likewise skips the unresolved line (the
+    // documented Java seam in PlayerBuildRules).
+    @Test
+    void weakestSchoolNoResolvingLines() {
+        EsmMagicEffect[] effects = testEffects(4f);
+        EsmSpell empty = storedSpell("empty", 20, EsmSpell.PCSTART);
+        PlayerBuildRules.WeakestSchool weakest =
+            PlayerBuildRules.calcWeakestSchool(empty, new int[27], effects);
+        assertEquals(-1, weakest.school());
+        assertEquals(0.0f, weakest.skillTerm(), 0.0001f);
+        assertEquals(-20.0f,
+            PlayerBuildRules.calcAutoCastChance(empty, new int[27], new int[8], effects), 0.0001f);
+
+        EsmSpell unresolved = storedSpell("unresolved", 20, EsmSpell.PCSTART);
+        unresolved.effects.add(line(7, 10, 0, 0, 5, 5, 10, 0));
+        assertEquals(-1,
+            PlayerBuildRules.calcWeakestSchool(unresolved, new int[27], effects).school());
+        assertTrue(PlayerBuildRules.attrSkillCheck(unresolved, new int[27], new int[8], effects));
+    }
+
     // autocalcspell.cpp:218-247 @ f4bec41: at the 70 boundary the
     // gate passes; 69 refuses. Checked for both TargetSkill
     // (line skill 10) and TargetAttribute (line attribute 1).
@@ -380,6 +498,33 @@ class PlayerBuildRulesTest {
         racial.effects.add(line(0, 10, 0, 0, 5, 5, 10, 0));
         assertTrue(PlayerBuildRules.autoCalcPlayerSpells(
             autocalcAttrs(), skills, race, List.of(racial), effects).isEmpty());
+    }
+
+    // Gate boundaries (autocalcspell.cpp:169-175 @ f4bec41):
+    // refusals are strict, so baseMagicka == cost and chance
+    // == fAutoPCSpellChance both pass. Cost 15 with
+    // Destruction 25: chance = 50 - 15 + 10 + 5 = 50 exactly.
+    // Cost 20 with Destruction 30 (chance 55): Intelligence
+    // 20 gives baseMagicka 20 == cost; Intelligence 19 refuses.
+    @Test
+    void autocalcGateBoundaries() {
+        EsmMagicEffect[] effects = testEffects(4f);
+        EsmSpell cheap = storedSpell("cheap", 15, EsmSpell.PCSTART);
+        cheap.effects.add(line(0, 10, 0, 0, 5, 5, 10, 0));
+        int[] skills = new int[27];
+        skills[10] = 25;
+        assertEquals(List.of("cheap"),
+            PlayerBuildRules.autoCalcPlayerSpells(autocalcAttrs(), skills, null, List.of(cheap), effects));
+
+        EsmSpell pick = storedSpell("pick", 20, EsmSpell.PCSTART);
+        pick.effects.add(line(0, 10, 0, 0, 5, 5, 10, 0));
+        skills[10] = 30;
+        int[] exactInt = autocalcAttrs();
+        exactInt[1] = 20;
+        assertEquals(List.of("pick"),
+            PlayerBuildRules.autoCalcPlayerSpells(exactInt, skills, null, List.of(pick), effects));
+        exactInt[1] = 19;
+        assertTrue(PlayerBuildRules.autoCalcPlayerSpells(exactInt, skills, null, List.of(pick), effects).isEmpty());
     }
 
     // Cap and weakest swap (:182-212 @ f4bec41) at the vanilla

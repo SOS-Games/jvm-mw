@@ -11,6 +11,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** PlayerStats level-1 base, mercantile seed, clamping, and vanilla tables. */
 class PlayerStatsTest {
     @Test
+    void applyBasesSetsClampedArraysAndToleratesShortInput() {
+        PlayerStats stats = PlayerStats.person();
+        int[] attrs = new int[8];
+        java.util.Arrays.fill(attrs, 55);
+        attrs[0] = 250;
+        int[] skills = new int[27];
+        java.util.Arrays.fill(skills, 30);
+        stats.applyBases(attrs, skills);
+        assertEquals(100, stats.attribute(0));
+        assertEquals(55, stats.attribute(1));
+        assertEquals(30, stats.skills[26]);
+        stats.applyBases(null, new int[]{7});
+        assertEquals(7, stats.skills[0]);
+        assertEquals(100, stats.attribute(0));
+        stats.applyBases(new int[]{9}, null);
+        assertEquals(9, stats.attribute(0));
+    }
+
+    @Test
     void personDefaults() {
         float saved = DebugVars.mercantile;
         try {

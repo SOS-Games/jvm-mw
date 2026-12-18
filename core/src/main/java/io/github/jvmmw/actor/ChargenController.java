@@ -106,14 +106,14 @@ public final class ChargenController {
     private final BirthDialogScreen birthScreen;
     private final ReviewScreen reviewScreen;
     private final MainMenuScreen mainMenuScreen;
-    private final List<EsmRace> races;
-    private final List<EsmClass> classes;
-    private final List<EsmBodyPart> bodies;
-    private final List<EsmBirthSign> birthSigns;
-    private final Map<String, EsmSpell> spellsById;
-    private final List<EsmSpell> spells;
-    private final EsmSkill[] skillsByIndex;
-    private final List<ChargenRules.QuestionStep> questionSteps;
+    private List<EsmRace> races;
+    private List<EsmClass> classes;
+    private List<EsmBodyPart> bodies;
+    private List<EsmBirthSign> birthSigns;
+    private Map<String, EsmSpell> spellsById;
+    private List<EsmSpell> spells;
+    private EsmSkill[] skillsByIndex;
+    private List<ChargenRules.QuestionStep> questionSteps;
     private final ApplyCallback callback;
     private final Map<String, EsmRace> racesById = new LinkedHashMap<>();
     private final Map<String, EsmClass> classesById = new LinkedHashMap<>();
@@ -134,7 +134,8 @@ public final class ChargenController {
     /**
      * Seat every screen listener and snapshot the stores. Null
      * screens are tolerated (a missing dialog simply never
-     * shows); null store lists read as empty. The Player NPC
+     * shows); null store lists read as empty. Stores that load
+     * later are reseated through {@link #setStores}. The Player NPC
      * record for the NPDT seed arrives through
      * {@link #setPlayerRecord(EsmNpc)} once the integrator has
      * loaded it; until then the seed reads as zeros at level 1.
@@ -160,30 +161,8 @@ public final class ChargenController {
         this.birthScreen = birthScreen;
         this.reviewScreen = reviewScreen;
         this.mainMenuScreen = mainMenuScreen;
-        this.races = races == null ? List.of() : races;
-        this.classes = classes == null ? List.of() : classes;
-        this.bodies = bodies == null ? List.of() : bodies;
-        this.birthSigns = birthSigns == null ? List.of() : birthSigns;
-        this.spellsById = spellsById == null ? Map.of() : spellsById;
-        this.spells = spells == null ? List.of() : spells;
-        this.skillsByIndex = skillsByIndex;
-        this.questionSteps = questionSteps;
         this.callback = callback;
-        for (EsmRace race : this.races) {
-            if (race != null) {
-                racesById.put(lower(race.id), race);
-            }
-        }
-        for (EsmClass clazz : this.classes) {
-            if (clazz != null) {
-                classesById.put(lower(clazz.id), clazz);
-            }
-        }
-        for (EsmBirthSign sign : this.birthSigns) {
-            if (sign != null) {
-                birthSignsById.put(lower(sign.id), sign);
-            }
-        }
+        setStores(races, classes, bodies, birthSigns, spellsById, spells, skillsByIndex, questionSteps);
         // One small adapter per screen: several Listener
         // interfaces share the onDone(String) / onBack()
         // signatures, so this class cannot implement them all
@@ -219,6 +198,45 @@ public final class ChargenController {
         }
     }
 
+    /**
+     * Seat the store snapshots and rebuild the id maps. The
+     * integrator calls this after the first load pump (J-5)
+     * when the stores were not ready at construction; dialog
+     * {@code show*} calls happen only afterwards. Null lists
+     * read as empty, as in the constructor.
+     */
+    public void setStores(List<EsmRace> races, List<EsmClass> classes, List<EsmBodyPart> bodies,
+                          List<EsmBirthSign> birthSigns, Map<String, EsmSpell> spellsById,
+                          List<EsmSpell> spells, EsmSkill[] skillsByIndex,
+                          List<ChargenRules.QuestionStep> questionSteps) {
+        this.races = races == null ? List.of() : races;
+        this.classes = classes == null ? List.of() : classes;
+        this.bodies = bodies == null ? List.of() : bodies;
+        this.birthSigns = birthSigns == null ? List.of() : birthSigns;
+        this.spellsById = spellsById == null ? Map.of() : spellsById;
+        this.spells = spells == null ? List.of() : spells;
+        this.skillsByIndex = skillsByIndex;
+        this.questionSteps = questionSteps;
+        racesById.clear();
+        for (EsmRace race : this.races) {
+            if (race != null) {
+                racesById.put(lower(race.id), race);
+            }
+        }
+        classesById.clear();
+        for (EsmClass clazz : this.classes) {
+            if (clazz != null) {
+                classesById.put(lower(clazz.id), clazz);
+            }
+        }
+        birthSignsById.clear();
+        for (EsmBirthSign sign : this.birthSigns) {
+            if (sign != null) {
+                birthSignsById.put(lower(sign.id), sign);
+            }
+        }
+    }
+
     /** The Player NPC record seeding rebuilds (its NPDT arrays and level). */
     public void setPlayerRecord(EsmNpc playerRecord) {
         this.playerRecord = playerRecord;
@@ -249,6 +267,21 @@ public final class ChargenController {
         generatedClassId = null;
         quizResultShown = false;
         hasPreview = false;
+        previewRaceId = "";
+        previewFemale = false;
+        previewHeadId = "";
+        previewHairId = "";
+        lastBuild = null;
+        // Fresh identity for the new run (the Player record
+        // reset behind StateManager::newGame), on the same
+        // holder the integrator reads.
+        identity.name = "";
+        identity.raceId = "";
+        identity.female = false;
+        identity.headId = "";
+        identity.hairId = "";
+        identity.birthsignId = "";
+        identity.clazz = null;
         pushMode(ChargenRules.GuiMode.GM_NAME);
     }
 
@@ -295,6 +328,8 @@ public final class ChargenController {
             case GM_CLASS_PICK -> {
                 if (pickClassScreen != null) {
                     pickClassScreen.show(classes, attributeNames(), skillNames());
+                    // charactercreation.cpp:201 @ f4bec41 (setClassId)
+                    pickClassScreen.setClassId(identity.clazz != null ? identity.clazz.id : "");
                     uiStack.push(pickClassScreen);
                 }
             }
@@ -322,6 +357,8 @@ public final class ChargenController {
             case GM_BIRTH -> {
                 if (birthScreen != null) {
                     birthScreen.show(birthSigns, spellsById);
+                    // charactercreation.cpp:214 @ f4bec41 (setBirthId)
+                    birthScreen.setBirthId(identity.birthsignId);
                     uiStack.push(birthScreen);
                 }
             }
@@ -494,8 +531,8 @@ public final class ChargenController {
 
     // Race preview cycling only rebuilds the preview avatar
     // upstream; it applies nothing. The last previewed selection
-    // is cached for the back-also-selects path, whose screen
-    // getters carry no head/hair ids.
+    // is cached as a fallback for the back-also-selects path
+    // when the race screen itself is absent.
     private void handlePreview(String raceId, boolean female, String headId, String hairId) {
         previewRaceId = raceId == null ? "" : raceId;
         previewFemale = female;
@@ -519,8 +556,10 @@ public final class ChargenController {
         String raceId = raceScreen != null && raceScreen.getRaceId() != null
             ? raceScreen.getRaceId() : previewRaceId;
         boolean female = raceScreen != null ? raceScreen.isFemale() : previewFemale;
-        String headId = hasPreview ? previewHeadId : "";
-        String hairId = hasPreview ? previewHairId : "";
+        String headId = raceScreen != null ? raceScreen.getHeadId()
+            : (hasPreview ? previewHeadId : "");
+        String hairId = raceScreen != null ? raceScreen.getHairId()
+            : (hasPreview ? previewHairId : "");
         selectRace(raceId, female, headId, hairId);
         backTo(ChargenRules.GuiMode.GM_NAME);
     }
@@ -557,11 +596,17 @@ public final class ChargenController {
     }
 
     // CreateClassScreen picker sub-dialogs push as nested modals
-    // (class.cpp:850, :930, :1019 @ f4bec41); popping is handled
-    // by closeHiddenPicker below.
+    // (class.cpp:850, :930, :1019 @ f4bec41) and pop through
+    // handleHidePicker when the screen hides itself on pick/cancel.
     private void handleShowPicker(UiScreen picker) {
         if (uiStack != null && picker != null) {
             uiStack.push(picker);
+        }
+    }
+
+    private void handleHidePicker(UiScreen picker) {
+        if (uiStack != null && picker != null && uiStack.topScreen() == picker) {
+            uiStack.forcePop();
         }
     }
 
@@ -574,13 +619,18 @@ public final class ChargenController {
         handleDialogDone(ChargenRules.CreationStage.CSE_CLASS_CHOSEN, ChargenRules.GuiMode.GM_BIRTH);
     }
 
-    // charactercreation.cpp:509-516 @ f4bec41 (onCreateClassDialogBack)
-    // selects for consistency upstream, but CreateClassScreen
-    // exposes no getters for its specialization/favored/skill
-    // selections, so no class can be built from it here. Java
-    // seam: pop to the class choice without applying (integrator
-    // need: selection getters on the screen, or arrays on onBack).
+    // charactercreation.cpp:509-516 @ f4bec41 (onCreateClassDialogBack):
+    // selects for consistency upstream, then pops to the class
+    // choice. The record builds from the screen's current
+    // selections (-1 while unpicked; PlayerBuildRules guards the
+    // ranges), exactly as selectCreatedClass (:468-500) reads them.
     private void handleCreateBack() {
+        if (createClassScreen != null) {
+            EsmClass built = buildCreatedClass(createClassScreen.getName(), createClassScreen.getDescription(),
+                createClassScreen.getSpecialization(), createClassScreen.getFavoredAttributes(),
+                createClassScreen.getMajorSkills(), createClassScreen.getMinorSkills());
+            selectCreatedClass(built);
+        }
         backTo(ChargenRules.GuiMode.GM_CLASS);
     }
 
@@ -603,6 +653,9 @@ public final class ChargenController {
     // and advance). quizResultShown tells the two apart.
     private void handleGenerated(String classId) {
         if (quizResultShown) {
+            if (classId != null && !classId.isEmpty()) {
+                generatedClassId = classId;
+            }
             selectGeneratedClass();
             handleDialogDone(ChargenRules.CreationStage.CSE_CLASS_CHOSEN, ChargenRules.GuiMode.GM_BIRTH);
             return;
@@ -684,8 +737,11 @@ public final class ChargenController {
         if (uiStack == null) {
             return;
         }
-        UiScreen[] screens = {reviewScreen, birthScreen, questionScreen, createClassScreen,
-            pickClassScreen, classChoiceScreen, raceScreen, nameScreen};
+        List<UiScreen> screens = new ArrayList<>(Arrays.asList(reviewScreen, birthScreen, questionScreen,
+            createClassScreen, pickClassScreen, classChoiceScreen, raceScreen, nameScreen));
+        if (createClassScreen != null) {
+            screens.add(createClassScreen.picker());
+        }
         for (UiScreen screen : screens) {
             if (screen != null) {
                 uiStack.removeMode(screen.name());
@@ -758,12 +814,12 @@ public final class ChargenController {
     }
 
     /**
-     * Pop the create-class picker when its own listener has
-     * hidden it. CreateClassScreen hides the picker root on
-     * pick/cancel but cannot pop the UiStack itself, so the
-     * integrator calls this once per frame while creation is
-     * open (integrator need: a pick/cancel callback on the
-     * screen would retire this seam).
+     * Safety net: pop the create-class picker when its root is
+     * hidden without the onHidePicker callback (the screen now
+     * reports pick/cancel hides through its listener, which the
+     * controller pops immediately). The integrator may still
+     * call this once per frame while creation is open; it is a
+     * no-op when the picker is not the hidden top screen.
      */
     public void closeHiddenPicker() {
         if (uiStack == null || createClassScreen == null) {
@@ -909,6 +965,11 @@ public final class ChargenController {
         @Override
         public void onBack() {
             handleCreateBack();
+        }
+
+        @Override
+        public void onHidePicker(UiScreen picker) {
+            handleHidePicker(picker);
         }
     };
 

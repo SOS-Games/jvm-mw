@@ -3,7 +3,17 @@
 OpenMW pin: `f4bec41444214a7903bebd178389ca22ca13f646` (tag openmw-0.51.0).
 All OpenMW citations are `<file>:<start>-<end> @ f4bec41`.
 Java root: `jvm-mw/core/src/main/java/io/github/jvmmw` (paths below are
-relative to it unless stated). Prior batch context:
+relative to it unless stated).
+
+Implementation status (Dec 2026, spell-service pass): T1/T2 seated —
+all thirteen screens constructed in `JvmMwApp.buildUi`, dialogue
+services route Any-then-specific into buying/travel/spellmaking/
+enchanting/training/merchant-repair/companion-share, NPC+CREA
+transport parsed. T3/T4 seated — inventory use dispatches through
+`ServiceTriggers.classifyUse` (combat guards message via GMST keys),
+applies land on pooled ItemInstance state and GeneratedRecords.
+T5 restock and T6 station activation remain open (see
+`../missing-items.md`). Prior batch context:
 `mwgui_batch_plan.md` §7/§9 (spell chunk + integrator tasks spell-1..10)
 and `stage3_wiring_needs.md` §4 (13 landed spell screens, unwired).
 

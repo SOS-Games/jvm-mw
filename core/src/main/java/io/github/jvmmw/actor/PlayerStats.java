@@ -237,6 +237,28 @@ public final class PlayerStats {
         }
     }
 
+    /**
+     * Bulk base setter for character creation builds: applies attrs[i]
+     * to attribute i and skills[i] to skill i through the same clamping
+     * and pool writes as {@link #setAttribute} and {@link #setSkill}.
+     * Null or short arrays apply only the entries present; entries past
+     * the table lengths are ignored.
+     */
+    public void applyBases(int[] attrs, int[] skills) {
+        if (attrs != null) {
+            int n = Math.min(attrs.length, attributes.length);
+            for (int i = 0; i < n; i++) {
+                setAttribute(i, attrs[i]);
+            }
+        }
+        if (skills != null) {
+            int n = Math.min(skills.length, this.skills.length);
+            for (int i = 0; i < n; i++) {
+                setSkill(i, skills[i]);
+            }
+        }
+    }
+
     private static int clamp(int value) {
         return Math.max(0, Math.min(100, value));
     }

@@ -41,7 +41,7 @@ public final class PlayerBuildRules {
     public static final float F_EFFECT_COST_MULT = 0.5f;
 
     /** SPDT flag bit 1: selectable by the player autocalc (loadspel.hpp:36 @ f4bec41). */
-    public static final int PC_START = 0x2;
+    public static final int PC_START = EsmSpell.PCSTART;
     /** MEDT flag bit 0: the effect targets a skill (loadmgef.hpp:34 @ f4bec41). */
     public static final int TARGET_SKILL = 0x1;
     /** MEDT flag bit 1: the effect targets an attribute (loadmgef.hpp:35-36 @ f4bec41). */
@@ -265,7 +265,7 @@ public final class PlayerBuildRules {
             if (spell == null || spell.type != EsmSpell.TYPE_SPELL) {
                 continue;
             }
-            if ((spell.flags & PC_START) == 0) {
+            if (!spell.pcStart()) {
                 continue;
             }
             int spellCost = MagicRules.spellCost(spell, effectsByIndex);

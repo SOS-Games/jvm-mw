@@ -113,6 +113,24 @@ public final class PickClassScreen extends UiScreen {
         root().setVisible(true);
     }
 
+    /** Preselect a class by id; unknown or empty ids keep the current row. */
+    // OpenMW mwgui/charactercreation.cpp:201 @ f4bec41 (setClassId on spawn)
+    public void setClassId(String classId) {
+        if (classId == null || classId.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < classes.size(); i++) {
+            String id = classes.get(i).id;
+            if (id != null && id.equalsIgnoreCase(classId)) {
+                selectedIndex = i;
+                rebuild();
+                window.pack();
+                root().setVisible(true);
+                return;
+            }
+        }
+    }
+
     private void rebuild() {
         classRows.clear();
         for (int i = 0; i < classes.size(); i++) {

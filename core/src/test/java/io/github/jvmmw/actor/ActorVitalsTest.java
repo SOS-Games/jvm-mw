@@ -78,6 +78,57 @@ class ActorVitalsTest {
     }
 
     @Test
+    void derivedBasesHealthIsHalfStrengthPlusEnduranceFloored() {
+        ActorVitals vitals = ActorVitals.person();
+        // Odd sum: floor(0.5 * (50 + 41)) = floor(45.5) = 45.
+        vitals.applyDerivedBases(50f, 41f, 40f);
+        assertEquals(45f, vitals.baseHealth);
+    }
+
+    @Test
+    void derivedBasesMagickaIsPcMultTimesIntelligence() {
+        ActorVitals vitals = ActorVitals.person();
+        // Vanilla fPCbaseMagickaMult is 1.0, so magicka tracks Intelligence.
+        vitals.applyDerivedBases(40f, 40f, 33f);
+        assertEquals(33f, vitals.baseMagicka);
+    }
+
+    @Test
+    void derivedBasesKeepFatigueBaseAndRestoreCurrents() {
+        ActorVitals vitals = ActorVitals.fromNpc(npcWithStats(90, 10, 67));
+        vitals.damage(80f);
+        vitals.magicka = 2f;
+        vitals.applyDerivedBases(60f, 40f, 50f);
+        assertEquals(50f, vitals.baseHealth);
+        assertEquals(50f, vitals.baseMagicka);
+        // Fatigue base is not re-derived.
+        assertEquals(67f, vitals.baseFatigue);
+        // Currents restore to the new maxima (buildPlayer final loop).
+        assertEquals(vitals.baseHealth, vitals.health);
+        assertEquals(vitals.baseMagicka, vitals.magicka);
+        assertEquals(vitals.baseFatigue, vitals.fatigue);
+        assertFalse(vitals.dead());
+    }
+
+    @Test
+    void derivedBasesZeroAttributesGiveZeroPools() {
+        ActorVitals vitals = ActorVitals.person();
+        vitals.applyDerivedBases(0f, 0f, 0f);
+        assertEquals(0f, vitals.baseHealth);
+        assertEquals(0f, vitals.baseMagicka);
+        assertTrue(vitals.dead());
+    }
+
+    private static EsmNpc npcWithStats(int health, int magicka, int fatigue) {
+        EsmNpc npc = new EsmNpc();
+        npc.hasStats = true;
+        npc.health = health;
+        npc.magicka = magicka;
+        npc.fatigue = fatigue;
+        return npc;
+    }
+
+    @Test
     void restoreRefillsPools() {
         ActorVitals vitals = ActorVitals.person();
         vitals.health = 0f;

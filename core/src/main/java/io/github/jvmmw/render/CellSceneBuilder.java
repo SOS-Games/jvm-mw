@@ -1301,6 +1301,23 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Rebuild the player body from a chargen identity's race/head/hair. */
+    public void rebuildPlayerAvatar(io.github.jvmmw.actor.PlayerIdentity identity,
+                                    java.util.Collection<String> wornIds) {
+        if (mannequin == null || identity == null) {
+            return;
+        }
+        try {
+            SceneNode node = mannequin.rebuildPlayerAvatar(cell, identity, wornIds);
+            if (node != null && node.parent == null) {
+                buildingRoot.addChild(node);
+            }
+            avatarTried = true;
+        } catch (Exception e) {
+            log.append("player avatar identity rebuild fail ").append(e.getMessage()).append('\n');
+        }
+    }
+
     /** True once the player body has been built in this builder. */
     public boolean playerAvatarBuilt() {
         return mannequin != null && mannequin.playerAvatarBuilt();

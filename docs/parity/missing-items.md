@@ -15,7 +15,11 @@ disposition, aicombataction flee and range wiring, skillhandlers fall
 and armor training), topics 16-20 (weaponpriority and spellpriority
 ratings, best-action selection, canFight gates, attack cooldown), and
 topics 21-25 (item condition and wear, enchantment charge, awareness
-and sneak, water mediums, reaction cadence).
+and sneak, water mediums, reaction cadence), then the spell-service
+wiring pass (the thirteen spell screens seated behind dialogue
+services and inventory triggers; skill-gain sites and the per-unit
+player cut remain), then the chargen boot gate (menu-first new
+game; saves remain).
 
 ## Port order (full audit, Dec 2026)
 
@@ -65,6 +69,13 @@ physicssystem have no open rows.
     canMoveByZ feeds; swim locomotion remains)
 25. reaction cadence — done (DeviatingPeriodicTimer ticks, flat 0.25
     cooldown steps, strength sampling; wind-up hold remains)
+26. spell-service wiring — done (thirteen screens seated; dialogue
+    services Any-then-specific; inventory triggers via
+    ServiceTriggers; transport and enchant-points parsed; station
+    activation, skill-gain sites, and per-unit player identity remain)
+27. chargen boot gate — done (menu before census load; controller
+    over eight screens; build applies; Esc veto overlays the menu;
+    saves, chargen door script exit, and preview-by-actor remain)
 
 ## Whole-project coverage sweep
 
@@ -86,12 +97,27 @@ rolled up in this file). The shape of the remaining work:
   JournalWindowScreen. The dialogue switch then seated
   DialogueManager behind DialogueWindowScreen (first-match replies,
   goodbye disposition commit, persuasion rolls, service-refusal
-  speech; DialogueScreen retired). Still unwired behind named
-  blockers: spell-service triggers and screens, chargen/boot, save
-  persistence and cfg load (Pass 2), the per-unit player inventory
-  cut (world containers are per-unit; the player still carries a
-  count list), world drop spawn, and GMST parsing (deferred except
-  the parses Pass 1 consumed).
+  speech; DialogueScreen retired). The spell-service pass then
+  seated the thirteen spell screens: dialogue services route
+  Any-then-specific refusal into spell buying, travel (NPC/CREA
+  transport now parsed), spellmaking, enchanting, training,
+  merchant repair, and companion share; inventory use routes
+  through ServiceTriggers (apparatus opens alchemy, repair tools
+  open self-repair, filled soul gems open the prompt, combat and
+  empty-gem guards message). The chargen pass then seated the boot
+  gate: menu before the census load, the eight chargen screens
+  under ChargenController, build applies (bases, seeded spells,
+  derived vitals, synthetic avatar), skill-use major/minor flags
+  live, and the C sheet fed from StatsSheetModel with identity
+  lists. Bypass debug modes (shot/tp/cell/interior/previews) skip
+  the gate unchanged. Still unwired behind named blockers:
+  station activation (altars are script-driven upstream),
+  save persistence and cfg load (Pass 2), the per-unit player
+  inventory cut (world containers are per-unit; the player still
+  carries a count list, so item condition/charge/soul stay pooled
+  per record), skill-gain sites for crafting and service use,
+  world drop spawn, and GMST parsing (deferred except the parses
+  Pass 1 consumed).
 - Lua is absent from the game: the engine ships a generic Lua host, but
   the game core never calls it, so all 71 mwlua binding rows are missing
   (the mechanics those scripts implement were ported natively where
@@ -236,8 +262,8 @@ systems do not exist yet.
 | Skill-up sounds and messages | playerskillhandlers.lua:96-116 | Log lines only | UI message pass |
 | Armor-hit training per hit | combat/local.lua:178-188 | Done: landed melee and ranged hits counted per hit; blocked and fully absorbed hits still skip | Blocked-hit damage events |
 | Enchant UseMagicItem activation | spellcasting.cpp:338-342 | Missing for the player (NPC WhenUsed spends charge; CastOnStrike wired both ways) | Player WhenUsed item activation site |
-| Alchemy CreatePotion training | alchemy.cpp:336 | Missing | Alchemy crafting UI |
-| Security, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Missing (sneak avoid-notice training landed with awareness; Acrobatics fall training landed with fall damage) | Lockpick UI, dialogue services, repair, recharge, and enchanting UIs |
+| Alchemy CreatePotion training | alchemy.cpp:336 | Alchemy screen wired (spell-service pass); brews land potions, skill-gain site missing | Skill-gain counter on the stats use-skill path |
+| Security, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Dialogue services wired (training payment, repair, recharge, enchanting apply); skill-gain sites missing; lockpick UI still absent (sneak avoid-notice training landed with awareness; Acrobatics fall training landed with fall damage) | Skill-gain counter; lockpick/probe use flow already routes to equip |
 | Jail skill changes | playerskillhandlers.lua:119-152 | Missing | Jail system |
 | Health from attributes at creation | npcstats.cpp:246-252 | ESM pools | Character creation pass |
 | God-mode cast arm | spellcasting.cpp:392 | No god mode in Java | Add with a god-mode debug flag |
@@ -253,7 +279,7 @@ saves (XCHG). Timed recharge runs over the pooled instances.
 |---|---|---|---|
 | Enchantment charge spend and check | spellcasting.cpp:303-336 | Done pooled: NPC WhenUsed, melee strikes both ways, projectile bypass, timed recharge | Per-unit identity; player WhenUsed surface |
 | CastOnce item consumption | spellcasting.cpp:366-367 | Done for NPCs (one stack unit consumed); player item casts do not exist yet | Player item activation surface |
-| Soul-gem recharge | recharge.cpp:39-108 | Math not ported; creature soul now parsed | Recharge UI pass |
+| Soul-gem recharge | recharge.cpp:39-108 | Recharge screen wired (spell-service pass): pooled enchantCharge writes, gem spent on success (Azura excepted); creature soul parsed | Per-unit identity (Phase 3 player-store cut) |
 | Stacking and save persistence | containerstore.cpp:374-401; cellref.cpp XCHG | ContainerStore stacks by the upstream rules and world containers/corpse loot are per-unit (wiring Pass 1); player inventory still counts freely, nothing persisted | Player-store cut, then save persistence (Pass 2) |
 
 ## Missing effect kinds

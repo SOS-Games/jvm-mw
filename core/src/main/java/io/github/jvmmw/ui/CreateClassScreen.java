@@ -34,6 +34,10 @@ public final class CreateClassScreen extends UiScreen {
 
         /** Back pressed. */
         void onBack();
+
+        /** The picker hid itself (picked or cancelled); pop it off the stack. */
+        default void onHidePicker(UiScreen picker) {
+        }
     }
 
     /** Generic nested list picker (spec/attribute/skill sub-dialogs). */
@@ -138,11 +142,17 @@ public final class CreateClassScreen extends UiScreen {
             public void onPicked(int index) {
                 picker.hidePicker();
                 applyPick(index);
+                if (listener != null) {
+                    listener.onHidePicker(picker);
+                }
             }
 
             @Override
             public void onCancel() {
                 picker.hidePicker();
+                if (listener != null) {
+                    listener.onHidePicker(picker);
+                }
             }
         });
 
@@ -284,6 +294,25 @@ public final class CreateClassScreen extends UiScreen {
     // OpenMW mwgui/class.cpp:632 @ f4bec41 (getDescription)
     public String getDescription() {
         return descriptionField.getText() == null ? "" : descriptionField.getText().trim();
+    }
+
+    // charactercreation.cpp:475,479,484-485 @ f4bec41
+    // (getSpecializationId / getFavoriteAttributes / getMajorSkills /
+    // getMinorSkills): the current selections, -1 while unpicked.
+    public int getSpecialization() {
+        return specialization;
+    }
+
+    public int[] getFavoredAttributes() {
+        return favoredAttributes.clone();
+    }
+
+    public int[] getMajorSkills() {
+        return majorSkills.clone();
+    }
+
+    public int[] getMinorSkills() {
+        return minorSkills.clone();
     }
 
     /** Place the window's bottom-left corner (preview mode). */

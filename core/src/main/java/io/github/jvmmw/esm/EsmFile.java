@@ -669,6 +669,10 @@ public final class EsmFile {
                         obj.clothType = esm.getI32();
                         obj.weight = esm.getF32();
                         obj.value = esm.getU16();
+                        if (esm.leftSub() >= 2) {
+                            // CTDT mEnchant u16 (loadclot.hpp:42-48 @ f4bec41).
+                            obj.enchantPoints = esm.getU16();
+                        }
                     }
                     esm.skipRestOfSub();
                 }
@@ -690,7 +694,8 @@ public final class EsmFile {
                             obj.armorHealth = esm.getI32();
                         }
                         if (esm.leftSub() >= 4) {
-                            esm.skip(4);
+                            // AODT mEnchant i32 (loadarmo.hpp @ f4bec41).
+                            obj.enchantPoints = esm.getI32();
                         }
                         if (esm.leftSub() >= 4) {
                             obj.armorRating = esm.getI32();
@@ -722,7 +727,8 @@ public final class EsmFile {
                                 obj.weaponReach = esm.getF32();
                             }
                             if (esm.leftSub() >= 2) {
-                                esm.skip(2);
+                                // WPDT mEnchant u16 (loadweap.hpp @ f4bec41).
+                                obj.enchantPoints = esm.getU16();
                             }
                             if (esm.leftSub() >= 2) {
                                 obj.chopMin = esm.getU8();
@@ -744,9 +750,17 @@ public final class EsmFile {
                             // ALDT flags after weight and value (loadalch.hpp:33-38 @ f4bec41).
                             obj.potionFlags = esm.getI32();
                         }
-                        if ("BOOK".equals(rec) && esm.leftSub() >= 4) {
-                            // BKDT scroll flag after weight and value (loadbook.hpp:29 @ f4bec41).
-                            obj.isScroll = esm.getI32() != 0;
+                        if ("BOOK".equals(rec)) {
+                            // BKDT: scroll flag, skill id, enchant (loadbook.hpp:26-30 @ f4bec41).
+                            if (esm.leftSub() >= 4) {
+                                obj.isScroll = esm.getI32() != 0;
+                            }
+                            if (esm.leftSub() >= 4) {
+                                esm.skip(4);
+                            }
+                            if (esm.leftSub() >= 4) {
+                                obj.enchantPoints = esm.getI32();
+                            }
                         }
                         if ("MISC".equals(rec) && esm.leftSub() >= 4) {
                             // MCDT flags after weight and value (loadmisc.hpp:27-37 @ f4bec41).
@@ -813,7 +827,7 @@ public final class EsmFile {
                     } else if ("WEAP".equals(rec) || "ARMO".equals(rec)
                         || "CLOT".equals(rec) || "BOOK".equals(rec)) {
                         // Enchantment id as a string. The numeric enchantment
-                        // points in WPDT/AODT stay skipped, as before.
+                        // points parse with WPDT/AODT/CTDT/BKDT above.
                         obj.enchantId = esm.getHString();
                     } else {
                         esm.skipHSub();
@@ -982,12 +996,17 @@ public final class EsmFile {
                 case "AIDT" -> {
                     // hello (u16), fight, flee, alarm (u8 each), padding,
                     // services (i32 bitfield); same layout as NPC AIDT.
+                    // OpenMW components/esm3/loadcrea.cpp:77-79 @ f4bec41
                     esm.getSubHeader();
                     if (esm.leftSub() >= 5) {
                         esm.skip(2);
                         crea.aiFight = esm.getU8();
                         esm.skip(1);
                         crea.aiAlarm = esm.getU8();
+                    }
+                    if (esm.leftSub() >= 7) {
+                        esm.skip(3);
+                        crea.services = esm.getI32();
                     }
                     esm.skipRestOfSub();
                 }
@@ -1005,6 +1024,28 @@ public final class EsmFile {
                     String spellId = esm.getHString();
                     if (!spellId.isEmpty()) {
                         crea.spells.add(spellId.toLowerCase(Locale.ROOT));
+                    }
+                }
+                case "DODT" -> {
+                    // OpenMW components/esm3/transport.cpp:13-18 @ f4bec41
+                    EsmCreature.TransportDest dest = new EsmCreature.TransportDest();
+                    esm.getSubHeader();
+                    for (int i = 0; i < 3 && esm.leftSub() >= 4; i++) {
+                        dest.pos[i] = esm.getF32();
+                    }
+                    for (int i = 0; i < 3 && esm.leftSub() >= 4; i++) {
+                        dest.rot[i] = esm.getF32();
+                    }
+                    esm.skipRestOfSub();
+                    crea.transport.add(dest);
+                }
+                case "DNAM" -> {
+                    // OpenMW components/esm3/transport.cpp:19-26 @ f4bec41
+                    String cell = esm.getHString();
+                    if (crea.transport.isEmpty()) {
+                        System.err.println("JVM-MW DNAM with no DODT on " + crea.id);
+                    } else {
+                        crea.transport.get(crea.transport.size() - 1).cellName = cell;
                     }
                 }
                 case "CNDT" -> readPackageCell(esm, crea.id, crea.packages);
@@ -1391,6 +1432,28 @@ public final class EsmFile {
                     String spellId = esm.getHString();
                     if (!spellId.isEmpty()) {
                         npc.spells.add(spellId.toLowerCase(Locale.ROOT));
+                    }
+                }
+                case "DODT" -> {
+                    // OpenMW components/esm3/transport.cpp:13-18 @ f4bec41
+                    EsmNpc.TransportDest dest = new EsmNpc.TransportDest();
+                    esm.getSubHeader();
+                    for (int i = 0; i < 3 && esm.leftSub() >= 4; i++) {
+                        dest.pos[i] = esm.getF32();
+                    }
+                    for (int i = 0; i < 3 && esm.leftSub() >= 4; i++) {
+                        dest.rot[i] = esm.getF32();
+                    }
+                    esm.skipRestOfSub();
+                    npc.transport.add(dest);
+                }
+                case "DNAM" -> {
+                    // OpenMW components/esm3/transport.cpp:19-26 @ f4bec41
+                    String cell = esm.getHString();
+                    if (npc.transport.isEmpty()) {
+                        System.err.println("JVM-MW DNAM with no DODT on " + npc.id);
+                    } else {
+                        npc.transport.get(npc.transport.size() - 1).cellName = cell;
                     }
                 }
                 case "CNDT" -> readPackageCell(esm, npc.id, npc.packages);

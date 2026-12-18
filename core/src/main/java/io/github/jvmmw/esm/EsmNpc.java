@@ -65,6 +65,15 @@ public final class EsmNpc {
     public final List<String> inventory = new ArrayList<>();
     /** Known spell ids (lowercase) from NPCS subrecords, in file order. */
     public final List<String> spells = new ArrayList<>();
+    /** Travel destinations (DODT/DNAM pairs), in file order. Empty when this actor offers no travel. */
+    public final List<TransportDest> transport = new ArrayList<>();
+
+    /** One travel destination: landing position and rotation, plus the destination cell name. */
+    public static final class TransportDest {
+        public final float[] pos = new float[3];
+        public final float[] rot = new float[3];
+        public String cellName = "";
+    }
 
     public boolean female() {
         return (flags & FLAG_FEMALE) != 0;

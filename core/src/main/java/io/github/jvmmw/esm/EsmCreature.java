@@ -42,6 +42,8 @@ public final class EsmCreature {
     /** AIDT fight and alarm bytes; zero when the record carries none. */
     public int aiFight;
     public int aiAlarm;
+    /** AIDT services bitfield (ESM::NPC::Services). 0 when absent. */
+    public int services;
     /** NPDT attack damage: min and max pairs for attack types 0, 1, 2. */
     public final int[] attacks = new int[6];
     /** First AI_W distance, printed as wander=. The placed actor walks the front row instead. */
@@ -50,6 +52,15 @@ public final class EsmCreature {
     public final List<AiPackage> packages = new ArrayList<>();
     /** Known spell ids (lowercase) from NPCS subrecords, in file order. */
     public final List<String> spells = new ArrayList<>();
+    /** Travel destinations (DODT/DNAM pairs), in file order. Empty when this actor offers no travel. */
+    public final List<TransportDest> transport = new ArrayList<>();
+
+    /** One travel destination: landing position and rotation, plus the destination cell name. */
+    public static final class TransportDest {
+        public final float[] pos = new float[3];
+        public final float[] rot = new float[3];
+        public String cellName = "";
+    }
 
     public boolean bipedal() {
         return (flags & BIPEDAL) != 0;

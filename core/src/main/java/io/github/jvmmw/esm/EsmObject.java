@@ -71,6 +71,8 @@ public final class EsmObject {
     public final List<EsmEffect> effects = new ArrayList<>();
     /** Enchantment id from the string ENAM form (weapons, armor, clothes, books). Empty when none. */
     public String enchantId = "";
+    /** Enchant capacity from WPDT/AODT/CTDT/BKDT mEnchant (mwclass getEnchantmentPoints). */
+    public int enchantPoints;
     /** Ingredient effect ids from IRDT. -1 marks an empty slot. */
     public final int[] ingredientEffects = {-1, -1, -1, -1};
     /** Ingredient skill ids from IRDT. -1 marks an empty slot. */
@@ -136,6 +138,58 @@ public final class EsmObject {
 
     public static boolean isBook(EsmObject obj) {
         return "BOOK".equals(obj.rec);
+    }
+
+    /** Field copy under a new id (generated enchanted variants alike). */
+    public EsmObject copy(String newId) {
+        EsmObject o = new EsmObject();
+        o.id = newId;
+        o.name = name;
+        o.model = model;
+        o.rec = rec;
+        o.hasLight = hasLight;
+        o.lightRadius = lightRadius;
+        o.lightColor = lightColor;
+        o.lightFlags = lightFlags;
+        o.clothType = clothType;
+        o.armorType = armorType;
+        o.weaponType = weaponType;
+        o.weight = weight;
+        o.value = value;
+        o.weaponHealth = weaponHealth;
+        o.weaponSpeed = weaponSpeed;
+        o.weaponReach = weaponReach;
+        o.weaponFlags = weaponFlags;
+        o.chopMin = chopMin;
+        o.chopMax = chopMax;
+        o.slashMin = slashMin;
+        o.slashMax = slashMax;
+        o.thrustMin = thrustMin;
+        o.thrustMax = thrustMax;
+        o.armorHealth = armorHealth;
+        o.armorRating = armorRating;
+        o.potionFlags = potionFlags;
+        o.effects.addAll(effects);
+        o.enchantId = enchantId;
+        o.enchantPoints = enchantPoints;
+        System.arraycopy(ingredientEffects, 0, o.ingredientEffects, 0, ingredientEffects.length);
+        System.arraycopy(ingredientSkills, 0, o.ingredientSkills, 0, ingredientSkills.length);
+        System.arraycopy(ingredientAttributes, 0, o.ingredientAttributes, 0, ingredientAttributes.length);
+        o.bookText = bookText;
+        o.parts.addAll(parts);
+        o.contents.addAll(contents);
+        o.icon = icon;
+        o.scriptId = scriptId;
+        o.apparatusType = apparatusType;
+        o.apparatusQuality = apparatusQuality;
+        o.toolQuality = toolQuality;
+        o.toolUses = toolUses;
+        o.miscFlags = miscFlags;
+        o.isScroll = isScroll;
+        o.containerFlags = containerFlags;
+        o.containerMaxWeight = containerMaxWeight;
+        o.lightUsageTime = lightUsageTime;
+        return o;
     }
 
     public static final int LIGH_CARRY = 0x002;

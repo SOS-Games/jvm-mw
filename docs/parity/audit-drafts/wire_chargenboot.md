@@ -2,6 +2,16 @@
 
 OpenMW pin: `f4bec41444214a7903bebd178389ca22ca13f646` (tag openmw-0.51.0).
 Java root: `jvm-mw/core/src/main/java/io/github/jvmmw`.
+
+Implementation status (Dec 2026, chargen pass): S-1, V-1, P-1,
+M-1/M-2 landed; ChargenController audited and fixed (create-class
+Back getters, listener-driven picker pop, setStores late-feed,
+start reset); J-1..J-7 and C-1 seated in `JvmMwApp` (boot gate,
+ApplyCallback build apply, Esc veto overlay, loading overlay for
+the census load). Save/settings shells stay inert; the chargen
+door script exit and preview-by-actor remain open (see
+`../missing-items.md`).
+
 Prior rows read first: `mwgui_batch_plan.md` §§8-9 (char chunk, tasks
 [char-1]/[char-7]) and `stage3_wiring_needs.md` §5 (chargen sequence rows).
 Audit only: no Java edited. Strict bar: PORTED only when behaviour matches

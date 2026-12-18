@@ -65,6 +65,15 @@ public final class EnchantingScreen extends UiScreen {
     private final Table priceRow;
 
     private Listener listener;
+
+    /** Editor TargetSkill/TargetAttribute pick forwarding (app-owned picker). */
+    public interface EffectPickListener {
+        void onSkillPick(int effectId);
+
+        void onAttributePick(int effectId);
+    }
+
+    private EffectPickListener effectPickListener;
     private IntUnaryOperator barterOffer = base -> base;
     private EsmMagicEffect[] byIndex;
     private boolean npcMode;
@@ -105,12 +114,20 @@ public final class EnchantingScreen extends UiScreen {
 
             @Override
             public void onSkillPickRequested(int effectId) {
-                statusLabel.setText("Choose a skill for this effect");
+                if (effectPickListener != null) {
+                    effectPickListener.onSkillPick(effectId);
+                } else {
+                    statusLabel.setText("Choose a skill for this effect");
+                }
             }
 
             @Override
             public void onAttributePickRequested(int effectId) {
-                statusLabel.setText("Choose an attribute for this effect");
+                if (effectPickListener != null) {
+                    effectPickListener.onAttributePick(effectId);
+                } else {
+                    statusLabel.setText("Choose an attribute for this effect");
+                }
             }
 
             @Override
@@ -209,6 +226,10 @@ public final class EnchantingScreen extends UiScreen {
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    public void setEffectPickListener(EffectPickListener effectPickListener) {
+        this.effectPickListener = effectPickListener;
     }
 
     /** Injects the barter offer (BarterRules.buyPrice binding). */

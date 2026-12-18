@@ -1,4 +1,4 @@
-# Coverage: apps/openmw/mwgui
+﻿# Coverage: apps/openmw/mwgui
 
 
 
@@ -28,7 +28,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | OpenMW file | Job | Java counterpart | Status | Note |
 
-| alchemywindow.cpp | Alchemy station window: pick ingredients + apparatus, effect filters, brew potions | none | PARTIAL | No apparatus/createPotion UI (0 hits); only eat-ingredient/drink-potion paths in JvmMwApp. docs/alchemy-spellmaking.md: stations "do not exist" Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| alchemywindow.cpp | Alchemy station window: pick ingredients + apparatus, effect filters, brew potions | none | PARTIAL | No apparatus/createPotion UI (0 hits); only eat-ingredient/drink-potion paths in JvmMwApp. docs/alchemy-spellmaking.md: stations "do not exist" Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated; inventory APPA use opens it (combat-guarded), brews consume ingredients and insert generated potions; station activation still missing. |
 
 | backgroundimage.cpp | MyGUI BackgroundImage widget: aspect-fit background image child | libGDX Skin drawables (ui/FrameDrawable.java) | SKIPPED | MyGUI widget plumbing; scene2d window backgrounds replace it, no gameplay logic |
 
@@ -38,13 +38,13 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | bookwindow.cpp | Book window: page next/prev, close, take-book-from-container button | ui/BookWindowScreen.java | PARTIAL | Wired (wiring batch Pass 1): inventory reads push BookWindowScreen with BookFormatter over MwFontMeasurer; paging works; Take button present but hidden on inventory reads (takeShown=false), definesFixer identity |
 
-| charactercreation.cpp | Orchestrates new-game creation: name, race, class/birthsign, review; dice rolls | none | PARTIAL | ui/CharacterScreen.java is a read-only vitals sheet, not creation; 0 hits for CharacterCreation/rollDice/new game Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| charactercreation.cpp | Orchestrates new-game creation: name, race, class/birthsign, review; dice rolls | none | PARTIAL | ui/CharacterScreen.java is a read-only vitals sheet, not creation; 0 hits for CharacterCreation/rollDice/new game Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): boot gate seated; menu before census load, controller over eight screens, build applies bases/spells/vitals/avatar; door script exit and saving remain. |
 
 | class.cpp | Class dialogs: pick/generated/create class, specialization/attribute/skill pickers | none (data only: esm/EsmClass.java) | PARTIAL | EsmClass parses CLDT fields; no PickClass/CreateClass/GenerateClassResult dialogs exist Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
 | companionitemmodel.cpp | Follower inventory item model with minimumprofit script-var accounting | none | PARTIAL | "companion" has 0 hits in Java; no follower inventory at all Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| companionwindow.cpp | Companion trade window: transfer items player↔follower, encumbrance | none | PARTIAL | No companion window or follower trading in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| companionwindow.cpp | Companion trade window: transfer items player↔follower, encumbrance | none | PARTIAL | No companion window or follower trading in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind COMPANION_SHARE; instant take moves counted units; profit script local stays zero. |
 
 | confirmationdialog.cpp | Modal OK/Cancel confirmation message (askForConfirmation) | none | PARTIAL | No yes/no modal among Java ui screens (UiStack modals are the fixed screen set) Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
@@ -68,7 +68,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | draganddrop.cpp | Drag-and-drop controller moving item stacks between windows | none | PARTIAL | Interactions are button clicks (Take/Equip/Use); "drag" has a single comment hit in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. DragAndDrop wired as the shared singleton across both windows. ||
 
-| enchantingdialog.cpp | Enchanting dialog: item + soul gem + effect columns, buy/create enchantment | none | PARTIAL | Enchant charge/effect mechanics exist (MagicRules, EsmEnchantment) but no dialog; soulGem UI 0 hits Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| enchantingdialog.cpp | Enchanting dialog: item + soul gem + effect columns, buy/create enchantment | none | PARTIAL | Enchant charge/effect mechanics exist (MagicRules, EsmEnchantment) but no dialog; soulGem UI 0 hits Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated for NPC enchanting and self-enchanting from the soul-gem prompt; buys insert a generated enchantment on a cloned item record and spend the gem (Azura excepted); station activation still missing. |
 
 | exposedwindow.cpp | Exposes MyGUI skin widgets by name (getSkinWidget(sByName), 24 lines) | none | SKIPPED | MyGUI skin-lookup glue; Java screens build widgets directly in code |
 
@@ -90,7 +90,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | itemmodel.cpp | Base ItemModel + ProxyItemModel mapping | JvmMwApp lists/maps; esm/EquipRules, UseRules | PARTIAL | Counts/slots computed ad hoc; no model/proxy interface. Typed esm/ItemModel.ItemStack landed and used by both windows; per-unit identity still pooled (R2). ||
 
-| itemselection.cpp | Pick-one-item dialog (category/filter) | none found | PARTIAL | No item-picker dialog in Java tree or docs search. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| itemselection.cpp | Pick-one-item dialog (category/filter) | none found | PARTIAL | No item-picker dialog in Java tree or docs search. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated as the shared picker for ingredients, apparatus, enchant item/soul, repair tool, recharge gem, and editor skill/attribute picks. |
 
 | itemview.cpp | Scrollable item icon-grid view | ui/InventoryScreen, ui/LootScreen (text rows) | PARTIAL | Lists shown as text rows; no icon grid. ItemView icon grid wired inside both windows. ||
 
@@ -110,13 +110,13 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | levelupdialog.cpp | Level-up dialog (pick 3 attributes) | none found (progress in actor/PlayerStats) | PARTIAL | Only "level up ready" log in JvmMwApp; no dialog. Spec: docs/level-up.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| loadingscreen.cpp | Loading splash (wallpaper+progress) | JvmMwApp async load + overlay label | PARTIAL | Load gate/label exist (isLoading); no splash/progress screen; OSG copy-back not needed under libGDX. |
+| loadingscreen.cpp | Loading splash (wallpaper+progress) | JvmMwApp async load + overlay label | PARTIAL | Load gate/label exist (isLoading); no splash/progress screen; OSG copy-back not needed under libGDX.  Wiring Pass 2 (chargen, Dec 2026): mounted for the census-under-menu first load only; progress fraction stays 0 (no pump fraction source). |
 
-| mainmenu.cpp | Main menu (new/load/exit, bg image/video) | none found | PARTIAL | App boots into world load; no menu screen. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| mainmenu.cpp | Main menu (new/load/exit, bg image/video) | none found | PARTIAL | App boots into world load; no menu screen. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): seated as the boot gate; New runs chargen, Load/Options open inert shells, Credits is a no-op, Exit quits. |
 
 | mapwindow.cpp | Local/world map + custom markers/notes | none found | PARTIAL | Spec only (docs/map.md); no map screen in ui/. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| merchantrepair.cpp | Merchant paid-repair dialog | none found | PARTIAL | Condition model exists; no repair-service dialog. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| merchantrepair.cpp | Merchant paid-repair dialog | none found | PARTIAL | Condition model exists; no repair-service dialog. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind REPAIR service; pooled condition restored to max on payment. |
 
 | messagebox.cpp | MessageBox + manager/queue, interactive buttons | none found | PARTIAL | Status text only (BarterScreen/debug label); no modal boxes. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. MessageQueue + MessageBoxLayer wired (status lines); modal MessageDialog/TextInputDialog landed unwired. ||
 
@@ -128,7 +128,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | race.cpp | RaceDialog creation picker + 3D preview | none found (esm/EsmRace data) | PARTIAL | Race records/body parts loaded; no creation dialog. Spec: docs/character-creation.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| recharge.cpp | Recharge dialog (soul-gem item charging) | none found (passive tick in JvmMwApp) | PARTIAL | Timed recharge tick ported; no dialog or gem spending. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| recharge.cpp | Recharge dialog (soul-gem item charging) | none found (passive tick in JvmMwApp) | PARTIAL | Timed recharge tick ported; no dialog or gem spending. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated from filled soul gems and the gem prompt; pooled charge writes, gem spent on success. |
 
 | referenceinterface.cpp | Window world-reference validity guard | none found | SKIPPED | Lifetime plumbing; Java screens take snapshots and hold no world refs. |
 
@@ -138,7 +138,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | review.cpp | Creation review page (race/class/birth summary) | none found | PARTIAL | No creation flow; CharacterScreen is the in-game sheet, not a review step. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| savegamedialog.cpp | Save/load dialog (slots, screenshots) | none found | PARTIAL | No save-game persistence/UI found. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| savegamedialog.cpp | Save/load dialog (slots, screenshots) | none found | PARTIAL | No save-game persistence/UI found. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): shell seated behind menu Load; inert until the saves phase. |
 
 | screenfader.cpp | Full-screen fade queue/transitions | none found | PARTIAL | No fader; Fade hits are scrollbar fading only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
@@ -146,15 +146,15 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | settings.cpp | Window rect/visibility persistence | settings/SettingsStore.java | PARTIAL | SettingsStore (slice-1 catalog) constructed at boot (wiring Pass 1); guiFontSize live for the measurer. Window rect/visibility persistence and cfg file load still absent (Pass 2 saves/settings) |
 
-| settingswindow.cpp | Options window (video/audio/gameplay) | none found (debug/DebugVars only) | PARTIAL | Debug vars/F3 only; no settings UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| settingswindow.cpp | Options window (video/audio/gameplay) | none found (debug/DebugVars only) | PARTIAL | Debug vars/F3 only; no settings UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): shell seated behind menu Options; inert (no provider) until the saves/settings phase. |
 
 | sortfilteritemmodel.cpp | Sort/filter item model decorator | none found | PARTIAL | Carry order kept (first-seen); no sort, filter, or categories. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ItemSortFilter landed and drives both windows. ||
 
-| soulgemdialog.cpp | Soul-gem picker dialog (enchanting) | none found | PARTIAL | Soul gem appears only as a test loot string. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| soulgemdialog.cpp | Soul-gem picker dialog (enchanting) | none found | PARTIAL | Soul gem appears only as a test loot string. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind filled-gem inventory use; routes to recharge or self-enchanting. |
 
-| spellbuyingwindow.cpp | Buy spells from trainer dialog | none found (actor/Spells list only) | PARTIAL | Spell list model exists; no buying UI or prices. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| spellbuyingwindow.cpp | Buy spells from trainer dialog | none found (actor/Spells list only) | PARTIAL | Spell list model exists; no buying UI or prices. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind SPELLS service; buys teach the spell and move gold. |
 
-| spellcreationdialog.cpp | Spellmaking + effect editor dialogs | none found | PARTIAL | No spellmaking UI; spec docs/alchemy-spellmaking.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| spellcreationdialog.cpp | Spellmaking + effect editor dialogs | none found | PARTIAL | No spellmaking UI; spec docs/alchemy-spellmaking.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind SPELLMAKING service; buys insert a generated spell record and teach it; editor skill/attribute picks forward to a name picker. |
 
 | spellicons.cpp | Active-effect HUD icon strip | ui/HudScreen (selected-spell icon) | PARTIAL | One spell icon shown; no effect-icon strip or tooltips. |
 
@@ -162,7 +162,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | spellview.cpp | Grouped spell list widget | none found | PARTIAL | No spell list UI; H-key cycle substitutes selection only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| spellwindow.cpp | Spell window (select/cast/delete) | actor/Spells + JvmMwApp G/H keys; ui/HudScreen | PARTIAL | Cast plus HUD name/icon work; no window, no delete-spell UI. |
+| spellwindow.cpp | Spell window (select/cast/delete) | actor/Spells + JvmMwApp G/H keys; ui/HudScreen | PARTIAL | Cast plus HUD name/icon work; no window, no delete-spell UI.  Wiring Pass 2 (spell services, Dec 2026): SpellListScreen seated with a live provider (select/delete wired); no inventory entry button yet. |
 
 | statswatcher.cpp | Actor stats change watcher/notifier | none found (push in JvmMwApp) | PARTIAL | HUD pushed per frame, sheets rebuilt on open; no watcher class. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
@@ -178,9 +178,9 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | tradeitemmodel.cpp | Barter borrow/transfer model | ui/BarterScreen + JvmMwApp piles; esm/BarterRules | PARTIAL | Piles/stock maps cover transfers; no typed borrow model, no haggle input. |
 
-| trainingwindow.cpp | Trainer skill-training dialog | none found | PARTIAL | Skill-gain rules exist; no trainer/payment UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| trainingwindow.cpp | Trainer skill-training dialog | none found | PARTIAL | Skill-gain rules exist; no trainer/payment UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind TRAINING service; payment raises base skill by one and advances two hours instantly. |
 
-| travelwindow.cpp | Travel service dialog (pay+teleport) | none found | PARTIAL | Travel hits are debug travelMode only; spec docs/trading-services.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| travelwindow.cpp | Travel service dialog (pay+teleport) | none found | PARTIAL | Travel hits are debug travelMode only; spec docs/trading-services.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind TRAVEL service from parsed NPC transport destinations; payment teleports via door arrival. |
 
 | videowidget.cpp | Movie/Bink playback widget | none found | MISSING | No video playback found in Java tree. |
 
