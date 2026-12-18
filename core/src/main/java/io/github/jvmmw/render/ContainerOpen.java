@@ -147,15 +147,49 @@ public final class ContainerOpen {
 
     /** Move one contents entry out. Returns the item ids taken (one per unit). */
     public static List<String> take(Placed placed, int index) {
+        return take(placed, index, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Move up to {@code count} units out of one contents entry. The
+     * count is clamped to what the entry holds; a non-positive count
+     * takes nothing. Returns the item ids taken (one per unit).
+     */
+    public static List<String> take(Placed placed, int index, int count) {
         List<String> taken = new ArrayList<>();
-        if (placed == null || index < 0 || index >= placed.contents.size()) {
+        if (placed == null || count <= 0 || index < 0 || index >= placed.contents.size()) {
             return taken;
         }
-        io.github.jvmmw.esm.EsmObject.ContItem item = placed.contents.remove(index);
-        for (int i = 0; i < item.count; i++) {
+        io.github.jvmmw.esm.EsmObject.ContItem item = placed.contents.get(index);
+        int n = Math.min(count, item.count);
+        if (n >= item.count) {
+            placed.contents.remove(index);
+        } else {
+            placed.contents.set(index, new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count - n));
+        }
+        for (int i = 0; i < n; i++) {
             taken.add(item.item);
         }
         return taken;
+    }
+
+    /**
+     * Put units back into the container, merging into an existing entry
+     * for the same item id when present. A non-positive count or an
+     * empty id changes nothing.
+     */
+    public static void putBack(Placed placed, String itemId, int count) {
+        if (placed == null || itemId == null || itemId.isEmpty() || count <= 0) {
+            return;
+        }
+        for (int i = 0; i < placed.contents.size(); i++) {
+            io.github.jvmmw.esm.EsmObject.ContItem item = placed.contents.get(i);
+            if (item.item.equalsIgnoreCase(itemId)) {
+                placed.contents.set(i, new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count + count));
+                return;
+            }
+        }
+        placed.contents.add(new io.github.jvmmw.esm.EsmObject.ContItem(itemId, count));
     }
 
     /** Move every contents entry out. Returns the item ids taken (one per unit). */

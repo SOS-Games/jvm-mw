@@ -46,6 +46,8 @@ public final class EsmFile {
     /** {@code MGEF} INDX → effect row. Length is the effect count; out-of-range indexes never land. */
     public final EsmMagicEffect[] magicEffectsByIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
     public final Map<String, EsmRace> races = new LinkedHashMap<>();
+    /** {@code BSGN} id (lowercase) → birthsign record. */
+    public final Map<String, EsmBirthSign> birthSigns = new LinkedHashMap<>();
     /** {@code SKIL} id (lowercase) → skill record. */
     public final Map<String, EsmSkill> skills = new LinkedHashMap<>();
     /** {@code SKIL} INDX → skill record. Null until that record loads. */
@@ -100,6 +102,8 @@ public final class EsmFile {
                 file.readSkill(esm);
             } else if ("CLAS".equals(rec)) {
                 file.readClass(esm);
+            } else if ("BSGN".equals(rec)) {
+                file.readBirthSign(esm);
             } else if ("LEVC".equals(rec)) {
                 file.readLevc(esm);
             } else if ("LEVI".equals(rec)) {
@@ -145,6 +149,8 @@ public final class EsmFile {
                 file.readMagicEffect(esm);
             } else if ("RACE".equals(rec)) {
                 file.readRace(esm);
+            } else if ("BSGN".equals(rec)) {
+                file.readBirthSign(esm);
             } else if ("SKIL".equals(rec)) {
                 file.readSkill(esm);
             } else if ("CLAS".equals(rec)) {
@@ -194,6 +200,7 @@ public final class EsmFile {
         found.magicEffects = file.magicEffects;
         found.magicEffectsByIndex = file.magicEffectsByIndex;
         found.races = file.races;
+        found.birthSigns = file.birthSigns;
         found.skills = file.skills;
         found.skillsByIndex = file.skillsByIndex;
         found.classes = file.classes;
@@ -239,6 +246,8 @@ public final class EsmFile {
                 file.readMagicEffect(esm);
             } else if ("RACE".equals(rec)) {
                 file.readRace(esm);
+            } else if ("BSGN".equals(rec)) {
+                file.readBirthSign(esm);
             } else if ("SKIL".equals(rec)) {
                 file.readSkill(esm);
             } else if ("CLAS".equals(rec)) {
@@ -287,6 +296,7 @@ public final class EsmFile {
         center.magicEffects = file.magicEffects;
         center.magicEffectsByIndex = file.magicEffectsByIndex;
         center.races = file.races;
+        center.birthSigns = file.birthSigns;
         center.skills = file.skills;
         center.skillsByIndex = file.skillsByIndex;
         center.classes = file.classes;
@@ -610,6 +620,8 @@ public final class EsmFile {
                 case "NAME" -> obj.id = esm.getHString();
                 case "FNAM" -> obj.name = esm.getHString();
                 case "MODL" -> obj.model = esm.getHString();
+                case "ITEX" -> obj.icon = esm.getHString();
+                case "SCRI" -> obj.scriptId = esm.getHString();
                 case "NPCO" -> {
                     // Container inventory entry: count, then item id (same
                     // layout the NPC inventory parser reads).
@@ -622,12 +634,28 @@ public final class EsmFile {
                         obj.contents.add(new EsmObject.ContItem(item, Math.max(1, count)));
                     }
                 }
+                case "CNDT" -> {
+                    // Container data: max weight (f32), flags (i32)
+                    // (loadcont.hpp:55-56 @ f4bec41).
+                    esm.getSubHeader();
+                    if ("CONT".equals(rec)) {
+                        if (esm.leftSub() >= 4) {
+                            obj.containerMaxWeight = esm.getF32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            obj.containerFlags = esm.getI32();
+                        }
+                    }
+                    esm.skipRestOfSub();
+                }
                 case "LHDT" -> {
                     esm.getSubHeader();
                     if ("LIGH".equals(rec)) {
                         esm.getF32();
                         esm.getI32();
-                        esm.getI32();
+                        if (esm.leftSub() >= 4) {
+                            obj.lightUsageTime = esm.getI32();
+                        }
                         obj.lightRadius = esm.getI32();
                         obj.lightColor = esm.getI32();
                         obj.lightFlags = esm.getI32();
@@ -670,7 +698,7 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
-                case "WPDT", "BKDT", "MCDT", "ALDT", "LKDT", "PBDT" -> {
+                case "WPDT", "BKDT", "MCDT", "ALDT", "LKDT", "PBDT", "RIDT" -> {
                     // weight (f32), value (i32): same head in all six.
                     // WEAP WPDT then carries type (i16), health (u16), speed
                     // and reach (f32), enchant (u16), chop, slash and thrust
@@ -716,6 +744,30 @@ public final class EsmFile {
                             // ALDT flags after weight and value (loadalch.hpp:33-38 @ f4bec41).
                             obj.potionFlags = esm.getI32();
                         }
+                        if ("BOOK".equals(rec) && esm.leftSub() >= 4) {
+                            // BKDT scroll flag after weight and value (loadbook.hpp:29 @ f4bec41).
+                            obj.isScroll = esm.getI32() != 0;
+                        }
+                        if ("MISC".equals(rec) && esm.leftSub() >= 4) {
+                            // MCDT flags after weight and value (loadmisc.hpp:27-37 @ f4bec41).
+                            obj.miscFlags = esm.getI32();
+                        }
+                        if ("REPA".equals(rec)) {
+                            // RIDT: uses (i32), quality (f32) (loadrepa.hpp:22-28 @ f4bec41).
+                            if (esm.leftSub() >= 4) {
+                                obj.toolUses = esm.getI32();
+                            }
+                            if (esm.leftSub() >= 4) {
+                                obj.toolQuality = esm.getF32();
+                            }
+                        }
+                        if (("LOCK".equals(rec) || "PROB".equals(rec)) && esm.leftSub() >= 4) {
+                            // LKDT/PBDT: quality (f32), uses (i32) (loadlock.hpp:22-28 @ f4bec41).
+                            obj.toolQuality = esm.getF32();
+                            if (esm.leftSub() >= 4) {
+                                obj.toolUses = esm.getI32();
+                            }
+                        }
                     }
                     esm.skipRestOfSub();
                 }
@@ -742,7 +794,8 @@ public final class EsmFile {
                     // type (i32), quality (f32), weight (f32), value (i32).
                     esm.getSubHeader();
                     if (esm.leftSub() >= 16) {
-                        esm.skip(8);
+                        obj.apparatusType = esm.getI32();
+                        obj.apparatusQuality = esm.getF32();
                         obj.weight = esm.getF32();
                         obj.value = esm.getI32();
                     }
@@ -1533,9 +1586,20 @@ public final class EsmFile {
             String sub = esm.getSubName();
             switch (sub) {
                 case "NAME" -> race.id = esm.getHString();
+                case "FNAM" -> race.displayName = esm.getHString();
+                case "DESC" -> race.description = esm.getHString();
                 case "RADT" -> {
+                    // Seven skill bonuses (skill i32, bonus i32), sixteen
+                    // attribute values, heights, weights, flags
+                    // (loadrace.hpp:40-60 @ f4bec41).
                     esm.getSubHeader();
-                    esm.skip(7 * 8 + 16 * 4);
+                    for (int i = 0; i < race.skillBonuses.length && esm.leftSub() >= 8; i++) {
+                        race.skillBonuses[i][0] = esm.getI32();
+                        race.skillBonuses[i][1] = esm.getI32();
+                    }
+                    for (int i = 0; i < race.attributeValues.length && esm.leftSub() >= 4; i++) {
+                        race.attributeValues[i] = esm.getI32();
+                    }
                     race.maleHeight = esm.getF32();
                     race.femaleHeight = esm.getF32();
                     race.maleWeight = esm.getF32();
@@ -1554,6 +1618,29 @@ public final class EsmFile {
         }
         if (!race.id.isEmpty()) {
             races.put(race.id.toLowerCase(Locale.ROOT), race);
+        }
+    }
+
+    /** BSGN record (loadbsgn.cpp:17-51 @ f4bec41): NAME, FNAM, DESC, NPCS powers. */
+    private void readBirthSign(EsmReader esm) {
+        EsmBirthSign sign = new EsmBirthSign();
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> sign.id = esm.getHString();
+                case "FNAM" -> sign.name = esm.getHString();
+                case "DESC" -> sign.description = esm.getHString();
+                case "NPCS" -> {
+                    String spellId = esm.getHString();
+                    if (!spellId.isEmpty()) {
+                        sign.powers.add(spellId.toLowerCase(Locale.ROOT));
+                    }
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!sign.id.isEmpty()) {
+            birthSigns.put(sign.id.toLowerCase(Locale.ROOT), sign);
         }
     }
 
@@ -1602,6 +1689,8 @@ public final class EsmFile {
             String sub = esm.getSubName();
             switch (sub) {
                 case "NAME" -> cls.id = esm.getHString();
+                case "FNAM" -> cls.displayName = esm.getHString();
+                case "DESC" -> cls.description = esm.getHString();
                 case "CLDT" -> {
                     // 2 favored attributes, specialization, 5 [minor, major]
                     // skill pairs, playable, services: 15 i32s in all.
@@ -2062,6 +2151,7 @@ public final class EsmFile {
         public Map<String, EsmMagicEffect> magicEffects = Map.of();
         public EsmMagicEffect[] magicEffectsByIndex = new EsmMagicEffect[0];
         public Map<String, EsmRace> races = Map.of();
+        public Map<String, EsmBirthSign> birthSigns = Map.of();
         public Map<String, EsmSkill> skills = Map.of();
         public EsmSkill[] skillsByIndex = new EsmSkill[0];
         public Map<String, EsmClass> classes = Map.of();

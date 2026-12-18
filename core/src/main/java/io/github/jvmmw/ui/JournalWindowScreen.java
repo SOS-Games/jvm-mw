@@ -1,0 +1,777 @@
+package io.github.jvmmw.ui;
+
+import com.badlogic.gdx.Input;
+import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
+import com.badlogic.gdx.scenes.scene2d.InputListener;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
+import com.badlogic.gdx.scenes.scene2d.ui.Label;
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
+import com.badlogic.gdx.scenes.scene2d.ui.Skin;
+import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
+import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.utils.Align;
+
+import io.github.jvmmw.esm.BookTypeset;
+import io.github.jvmmw.esm.JournalBooks;
+import io.github.jvmmw.esm.JournalModel;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Journal window: a stack of typeset books shown two pages at a
+ * time, fast-forwarded to the last page on open, with an Options
+ * overlay (A-Z topic index, per-letter topic lists, and the quest
+ * list with Show All / Show Active). In-text topic links and index
+ * letters are clickable.
+ *
+ * <p>Port of JournalWindowImpl from OpenMW journalwindow.cpp
+ * @ f4bec41 (ctor :92-237, onOpen :239-267, onClose :269-280,
+ * setBookMode :284-295, setOptionsMode :297-329, pushBook :331-339,
+ * replaceBook :341-347, popBook :349-354, updateCloseJournalButton
+ * :356-361, updateShowingPages :363-413, notifyKeyPress :415-421,
+ * notifyTopicClicked :423-441, notifyTopicSelected :443-450,
+ * notifyQuestClicked :452-469, notifyOptions :471-492,
+ * notifyJournal :494-501, notifyIndexLinkClicked :518-544,
+ * notifyTopics :546-560, notifyQuests :589-625, notifyShowAll
+ * :627-631, notifyShowActive :633-637, notifyCancel :639-650,
+ * notifyClose :652-657, notifyMouseWheel :659-665, notifyNextPage
+ * :667-684, notifyPrevPage :686-702). Gamepad handlers (:503-516,
+ * :704-950) are not ported. Two Java-side seams: topic links carry
+ * JournalBooks' hash-code interactive ids, resolved back through
+ * {@link TopicResolver}; and the empty check plus model
+ * load/unload stay with the integrator, since JournalBooks exposes
+ * neither. The options overlay replaces the whole spread here
+ * instead of covering the right page (upstream's own TODO at
+ * journalwindow.cpp:318-319).
+ */
+public final class JournalWindowScreen extends UiScreen {
+    /** Maps JournalBooks interactive ids / topic names back to topic ids. */
+    public interface TopicResolver {
+        String topicIdFor(long interactiveId);
+
+        default String topicIdForName(String topicName) {
+            return null;
+        }
+    }
+
+    public interface Listener {
+        /** The Close button was clicked: pop this screen off the stack. */
+        void onCloseRequest();
+
+        /** An unresolved in-text topic link was clicked (interactive id). */
+        default void onTopicLink(long interactiveId) {
+        }
+    }
+
+    private static final class DisplayState {
+        int page;
+        BookTypeset.TypesetBook book;
+
+        DisplayState(BookTypeset.TypesetBook book) {
+            this.book = book;
+        }
+    }
+
+    private static final int BOOK_PAGE_WIDTH = 240;
+    private static final int BOOK_PAGE_HEIGHT = 320;
+    private static final int INDEX_PAGE_WIDTH = 92;
+    private static final int INDEX_PAGE_HEIGHT = 260;
+
+    private final Skin skin;
+    private final Table window;
+    private final Table bookPane;
+    private final Table optionsPane;
+    private final Group leftContainer;
+    private final Group rightContainer;
+    private final Group leftIndex;
+    private final Group centerIndex;
+    private final Group rightIndex;
+    private final Label pageOneNum;
+    private final Label pageTwoNum;
+    private final TextButton optionsButton;
+    private final TextButton bookTopicsButton;
+    private final TextButton closeButton;
+    private final TextButton journalButton;
+    private final TextButton prevButton;
+    private final TextButton nextButton;
+    private final TextButton showAllButton;
+    private final TextButton showActiveButton;
+    private final Table topicsRows;
+    private final Table questsRows;
+    private final Table topicsListPane;
+    private final Table questsListPane;
+    private final Table indexPane;
+    private final Table optionsButtons;
+    private final Label titleLabel;
+    private final Drawable windowBackground;
+    private final Drawable dividerDrawable;
+    private final TextButton questsButton;
+    private final BookWindowScreen.SoundHook sound;
+    private final boolean questList;
+
+    private final Deque<DisplayState> states = new ArrayDeque<>();
+    private JournalBooks books;
+    private JournalModel model;
+    private BookTypeset.TypesetBook topicIndexBook;
+    private boolean questMode;
+    private boolean optionsMode;
+    private boolean topicsMode;
+    private boolean allQuests;
+    private TopicResolver topicResolver;
+    private Listener listener;
+
+    /** Place the window's bottom-left corner (preview mode). */
+    public void placeWindow(float x, float y) {
+        window.setPosition(x, y);
+    }
+
+    /**
+     * @param questList false when Tribunal is absent (journalwindow
+     *                  :168-185): no Options/Quests/ShowAll/ShowActive,
+     *                  and the Topics button takes the Options slot
+     */
+    public JournalWindowScreen(Skin skin, Drawable background, Drawable divider,
+            BookWindowScreen.SoundHook sound, boolean questList) {
+        super("journal", new Group());
+        this.skin = skin;
+        this.sound = sound != null ? sound : BookWindowScreen.SoundHook.NO_OP;
+        this.questList = questList;
+        this.windowBackground = background;
+        this.dividerDrawable = divider;
+        window = new Table(skin);
+        window.setBackground(background);
+
+        leftContainer = pageContainer(BOOK_PAGE_WIDTH, BOOK_PAGE_HEIGHT);
+        rightContainer = pageContainer(BOOK_PAGE_WIDTH, BOOK_PAGE_HEIGHT);
+        leftIndex = pageContainer(INDEX_PAGE_WIDTH, INDEX_PAGE_HEIGHT);
+        centerIndex = pageContainer(INDEX_PAGE_WIDTH, INDEX_PAGE_HEIGHT);
+        rightIndex = pageContainer(INDEX_PAGE_WIDTH, INDEX_PAGE_HEIGHT);
+        pageOneNum = new Label("1", skin);
+        pageTwoNum = new Label("2", skin);
+
+        optionsButton = navButton("Options", this::notifyOptions);
+        bookTopicsButton = navButton("Topics", this::notifyOptions);
+        prevButton = navButton("Prev", this::notifyPrevPage);
+        nextButton = navButton("Next", this::notifyNextPage);
+        closeButton = navButton("Close", this::notifyClose);
+        journalButton = navButton("Journal", this::notifyJournal);
+
+        Table pages = new Table(skin);
+        pages.add(leftContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT).padRight(8f);
+        pages.add(rightContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT);
+        Table numbers = new Table(skin);
+        numbers.add(pageOneNum).width(BOOK_PAGE_WIDTH).align(Align.center);
+        numbers.add(pageTwoNum).width(BOOK_PAGE_WIDTH).align(Align.center).padLeft(8f);
+        Table bookButtons = new Table(skin);
+        bookButtons.add(optionsButton).padRight(6f);
+        bookButtons.add(bookTopicsButton).padRight(6f);
+        bookButtons.add(prevButton).padRight(6f);
+        bookButtons.add(closeButton).padRight(6f);
+        bookButtons.add(journalButton).padRight(6f);
+        bookButtons.add(nextButton);
+
+        bookPane = new Table(skin);
+        bookPane.add(pages).padBottom(4f).row();
+        bookPane.add(numbers).fillX().padBottom(6f).row();
+        bookPane.add(bookButtons).align(Align.center);
+
+        showAllButton = navButton("Show All", this::notifyShowAll);
+        showActiveButton = navButton("Show Active", this::notifyShowActive);
+        TextButton topicsButton = navButton("Topics", this::notifyTopics);
+        questsButton = navButton("Quests", this::notifyQuests);
+        if (!questList) {
+            questsButton.setVisible(false);
+        }
+        TextButton cancelButton = navButton("Cancel", this::notifyCancel);
+        optionsButtons = new Table(skin);
+        optionsButtons.add(topicsButton).padRight(6f);
+        optionsButtons.add(questsButton).padRight(6f);
+        optionsButtons.add(showAllButton).padRight(6f);
+        optionsButtons.add(showActiveButton).padRight(6f);
+        optionsButtons.add(cancelButton);
+
+        indexPane = new Table(skin);
+        indexPane.add(leftIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT).padRight(8f);
+        indexPane.add(centerIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT).padRight(8f);
+        indexPane.add(rightIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT);
+
+        topicsRows = new Table(skin);
+        questsRows = new Table(skin);
+        ScrollPane topicsScroll = new ScrollPane(topicsRows, skin);
+        topicsScroll.setFadeScrollBars(false);
+        topicsScroll.setScrollingDisabled(true, false);
+        hoverScrollFocus(topicsScroll);
+        ScrollPane questsScroll = new ScrollPane(questsRows, skin);
+        questsScroll.setFadeScrollBars(false);
+        questsScroll.setScrollingDisabled(true, false);
+        hoverScrollFocus(questsScroll);
+        topicsListPane = new Table(skin);
+        topicsListPane.add(topicsScroll).width(BOOK_PAGE_WIDTH * 2 + 8).height(BOOK_PAGE_HEIGHT);
+        questsListPane = new Table(skin);
+        questsListPane.add(questsScroll).width(BOOK_PAGE_WIDTH * 2 + 8).height(BOOK_PAGE_HEIGHT);
+
+        optionsPane = new Table(skin);
+        optionsPane.add(optionsButtons).align(Align.center).padBottom(6f).row();
+        optionsPane.add(indexPane).align(Align.center).row();
+        optionsPane.setVisible(false);
+
+        titleLabel = new Label("Journal", skin, "title");
+        window.add(titleLabel).align(Align.center).padBottom(2f).row();
+        if (divider != null) {
+            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+        }
+        window.add(bookPane);
+        window.pack();
+        ((Group) root()).addActor(window);
+        attachKeysAndWheel();
+        updateShowingPages();
+        updateCloseJournalButton();
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    public void setTopicResolver(TopicResolver topicResolver) {
+        this.topicResolver = topicResolver;
+    }
+
+    private Group pageContainer(int width, int height) {
+        Group container = new Group();
+        container.setSize(width, height);
+        // (libGDX Group has no clipping switch; page actors stay inside.)
+        return container;
+    }
+
+    private TextButton navButton(String text, Runnable action) {
+        TextButton button = new TextButton(text, skin);
+        button.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                action.run();
+            }
+        });
+        return button;
+    }
+
+    // OpenMW journalwindow.cpp:111-115, :132-136, :415-421, :659-665
+    // @ f4bec41 (key press and wheel on the book pages; libGDX
+    // wheel-down is positive amountY where MyGUI rel is negative).
+    private void attachKeysAndWheel() {
+        InputListener paging = new InputListener() {
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY) {
+                if (amountY > 0) {
+                    notifyNextPage();
+                } else if (amountY < 0) {
+                    notifyPrevPage();
+                }
+                return true;
+            }
+
+            @Override
+            public boolean keyDown(InputEvent event, int keycode) {
+                if (keycode == Input.Keys.UP) {
+                    notifyPrevPage();
+                    return true;
+                }
+                if (keycode == Input.Keys.DOWN) {
+                    notifyNextPage();
+                    return true;
+                }
+                return false;
+            }
+        };
+        window.addListener(paging);
+        leftContainer.addListener(paging);
+        rightContainer.addListener(paging);
+    }
+
+    /**
+     * Open the journal (journalwindow.cpp:239-267 @ f4bec41):
+     * empty or full journal book pushed, fast-forwarded to the
+     * last spread. The integrator calls JournalModel.load()
+     * before this and unload() after the screen pops.
+     */
+    public void open(JournalBooks newBooks, JournalModel newModel, boolean journalEmpty) {
+        books = newBooks;
+        model = newModel;
+        questMode = false;
+        allQuests = false;
+        optionsMode = false;
+        topicsMode = false;
+        topicIndexBook = null;
+        states.clear();
+        if (books != null) {
+            BookTypeset.TypesetBook journalBook = journalEmpty ? books.createEmptyJournalBook() : books.createJournalBook();
+            pushBook(journalBook);
+            DisplayState top = states.peek();
+            top.page = JournalModel.lastPageStart(top.book.pageCount());
+        }
+        setBookMode();
+        updateShowingPages();
+        recenter();
+    }
+
+    // OpenMW journalwindow.cpp:269-280 @ f4bec41 (onClose).
+    @Override
+    public void onExit() {
+        states.clear();
+        topicIndexBook = null;
+        leftContainer.clearChildren();
+        rightContainer.clearChildren();
+    }
+
+    // OpenMW journalwindow.cpp:284-295 @ f4bec41 (setBookMode).
+    private void setBookMode() {
+        optionsMode = false;
+        topicsMode = false;
+        showOptionsPane(false);
+        optionsButton.setVisible(questList);
+        bookTopicsButton.setVisible(!questList);
+        updateShowingPages();
+        updateCloseJournalButton();
+    }
+
+    // OpenMW journalwindow.cpp:297-329 @ f4bec41 (setOptionsMode).
+    // In Java the overlay takes the book pane's place in the
+    // window instead of covering the right page.
+    private void setOptionsMode() {
+        optionsMode = true;
+        topicsMode = false;
+        showOptionsPane(true);
+        showAllButton.setVisible(questMode && !allQuests);
+        showActiveButton.setVisible(questMode && allQuests);
+        if (questMode) {
+            notifyQuests();
+        } else {
+            notifyTopics();
+        }
+    }
+
+    // The window Table holds one pane row at a time; mode switches
+    // rebuild it (libGDX 1.14 Table cells have no visibility flag).
+    private void showOptionsPane(boolean options) {
+        window.reset();
+        window.setBackground(windowBackground);
+        window.add(titleLabel).align(Align.center).padBottom(2f).row();
+        if (dividerDrawable != null) {
+            window.add(new Image(dividerDrawable)).fillX().height(2f).padBottom(6f).row();
+        }
+        window.add(options ? optionsPane : bookPane);
+        optionsPane.setVisible(options);
+        bookPane.setVisible(!options);
+        window.pack();
+        recenter();
+    }
+
+    private static final int OPTIONS_INDEX = 0;
+    private static final int OPTIONS_TOPICS = 1;
+    private static final int OPTIONS_QUESTS = 2;
+
+    private void showOptionsBody(int kind) {
+        optionsPane.reset();
+        optionsPane.add(optionsButtons).align(Align.center).padBottom(6f).row();
+        Table body = kind == OPTIONS_TOPICS ? topicsListPane : kind == OPTIONS_QUESTS ? questsListPane : indexPane;
+        optionsPane.add(body).align(Align.center);
+    }
+
+    // OpenMW journalwindow.cpp:331-339 @ f4bec41 (pushBook).
+    public void pushBook(BookTypeset.TypesetBook book) {
+        states.push(new DisplayState(book));
+        updateShowingPages();
+        updateCloseJournalButton();
+    }
+
+    // OpenMW journalwindow.cpp:341-347 @ f4bec41 (replaceBook).
+    public void replaceBook(BookTypeset.TypesetBook book) {
+        if (states.isEmpty()) {
+            pushBook(book);
+            return;
+        }
+        DisplayState top = states.peek();
+        top.book = book;
+        top.page = 0;
+        updateShowingPages();
+    }
+
+    // OpenMW journalwindow.cpp:349-354 @ f4bec41 (popBook).
+    public void popBook() {
+        if (!states.isEmpty()) {
+            states.pop();
+        }
+        updateShowingPages();
+        updateCloseJournalButton();
+    }
+
+    public int bookStackDepth() {
+        return states.size();
+    }
+
+    // OpenMW journalwindow.cpp:356-361 @ f4bec41
+    // (updateCloseJournalButton).
+    private void updateCloseJournalButton() {
+        closeButton.setVisible(states.size() < 2);
+        journalButton.setVisible(states.size() >= 2);
+    }
+
+    private void showJournalButton() {
+        journalButton.setVisible(true);
+    }
+
+    // OpenMW journalwindow.cpp:363-413 @ f4bec41 (updateShowingPages,
+    // minus the key-focus swap at :390-393).
+    private void updateShowingPages() {
+        DisplayState top = states.peek();
+        int pageCount = top != null ? top.book.pageCount() : 0;
+        int page = top != null ? top.page : 0;
+        int relPages = pageCount - page;
+        nextButton.setVisible(JournalModel.nextPageVisible(relPages));
+        prevButton.setVisible(JournalModel.prevPageVisible(page));
+        pageOneNum.setVisible(relPages > 0);
+        pageTwoNum.setVisible(relPages > 1);
+        pageOneNum.setText(String.valueOf(page + 1));
+        pageTwoNum.setText(String.valueOf(page + 2));
+        showBodyPage(leftContainer, top, page);
+        showBodyPage(rightContainer, top, page + 1);
+    }
+
+    private void showBodyPage(Group container, DisplayState top, int pageIndex) {
+        container.clearChildren();
+        if (top != null && pageIndex < top.book.pageCount()) {
+            Group page = typesetPage(top.book, pageIndex, false);
+            page.setPosition(0, BOOK_PAGE_HEIGHT - page.getHeight());
+            container.addActor(page);
+            container.setVisible(true);
+        } else {
+            container.setVisible(false);
+        }
+    }
+
+    // OpenMW journalwindow.cpp:423-441 @ f4bec41 (notifyTopicClicked).
+    public void openTopic(String topicId) {
+        if (books == null || topicId == null) {
+            return;
+        }
+        BookTypeset.TypesetBook topicBook = books.createTopicBook(topicId);
+        if (states.size() > 1) {
+            replaceBook(topicBook);
+        } else {
+            pushBook(topicBook);
+        }
+        showOptionsPane(false);
+        optionsButton.setVisible(questList);
+        bookTopicsButton.setVisible(!questList);
+        showJournalButton();
+        optionsMode = false;
+        topicsMode = false;
+        sound.play("book page");
+    }
+
+    // OpenMW journalwindow.cpp:452-469 @ f4bec41 (notifyQuestClicked).
+    public void openQuest(String questName) {
+        if (books == null || questName == null) {
+            return;
+        }
+        BookTypeset.TypesetBook questBook = books.createQuestBook(questName);
+        if (states.size() > 1) {
+            replaceBook(questBook);
+        } else {
+            pushBook(questBook);
+        }
+        showOptionsPane(false);
+        optionsButton.setVisible(questList);
+        bookTopicsButton.setVisible(!questList);
+        showJournalButton();
+        optionsMode = false;
+        sound.play("book page");
+    }
+
+    // OpenMW journalwindow.cpp:443-450 @ f4bec41 (notifyTopicSelected).
+    private void notifyTopicSelected(String topicName) {
+        String topicId = topicResolver != null ? topicResolver.topicIdForName(topicName) : null;
+        openTopic(topicId != null ? topicId : topicName);
+    }
+
+    // OpenMW journalwindow.cpp:471-492 @ f4bec41 (notifyOptions).
+    private void notifyOptions() {
+        setOptionsMode();
+        if (topicIndexBook == null && books != null) {
+            topicIndexBook = books.createTopicIndexBook();
+            renderIndexPages();
+        }
+    }
+
+    private void renderIndexPages() {
+        int count = books != null ? books.indexPagesCount() : 2;
+        setIndexPage(leftIndex, 0);
+        if (count == 3) {
+            setIndexPage(centerIndex, 1);
+            setIndexPage(rightIndex, 2);
+            centerIndex.setVisible(true);
+        } else {
+            centerIndex.clearChildren();
+            centerIndex.setVisible(false);
+            setIndexPage(rightIndex, 1);
+        }
+    }
+
+    private void setIndexPage(Group container, int pageIndex) {
+        container.clearChildren();
+        if (topicIndexBook != null && pageIndex < topicIndexBook.pageCount()) {
+            Group page = typesetPage(topicIndexBook, pageIndex, true);
+            page.setPosition(0, INDEX_PAGE_HEIGHT - page.getHeight());
+            container.addActor(page);
+        }
+    }
+
+    // OpenMW journalwindow.cpp:494-501 @ f4bec41 (notifyJournal).
+    private void notifyJournal() {
+        if (states.size() > 1) {
+            popBook();
+            sound.play("book page");
+        }
+    }
+
+    // OpenMW journalwindow.cpp:518-544 @ f4bec41
+    // (notifyIndexLinkClicked).
+    private void notifyIndexLinkClicked(int character) {
+        leftIndex.setVisible(false);
+        centerIndex.setVisible(false);
+        rightIndex.setVisible(false);
+        showOptionsBody(OPTIONS_TOPICS);
+        topicsMode = true;
+        topicsRows.clear();
+        if (books != null) {
+            fillTopicNames(character);
+        }
+        sound.play("book page");
+        window.pack();
+        recenter();
+    }
+
+    private void fillTopicNames(int character) {
+        if (model != null) {
+            model.visitTopicNamesStartingWith(character, name ->
+                addListRow(topicsRows, name, () -> notifyTopicSelected(name), false));
+        }
+        topicsRows.row();
+    }
+
+    // OpenMW journalwindow.cpp:546-560 @ f4bec41 (notifyTopics).
+    private void notifyTopics() {
+        questMode = false;
+        topicsMode = false;
+        leftIndex.setVisible(true);
+        centerIndex.setVisible(books != null && books.indexPagesCount() == 3);
+        rightIndex.setVisible(true);
+        showOptionsBody(OPTIONS_INDEX);
+        showAllButton.setVisible(false);
+        showActiveButton.setVisible(false);
+        sound.play("book page");
+        window.pack();
+        recenter();
+    }
+
+    // OpenMW journalwindow.cpp:589-625 @ f4bec41 (notifyQuests).
+    // AddNamesToList (:562-571) fills unsorted, then list->sort()
+    // orders it; SetNamesInactive (:572-587) dims finished quests,
+    // here a grey label in place of the selected skin.
+    private void notifyQuests() {
+        questMode = true;
+        leftIndex.setVisible(false);
+        centerIndex.setVisible(false);
+        rightIndex.setVisible(false);
+        showOptionsBody(OPTIONS_QUESTS);
+        showAllButton.setVisible(!allQuests);
+        showActiveButton.setVisible(allQuests);
+        questsRows.clear();
+        if (model != null) {
+            List<String> names = new ArrayList<>();
+            model.visitQuestNames(!allQuests, (name, finished) -> names.add(name));
+            names.sort(String::compareTo);
+            Set<String> finishedNames = new HashSet<>();
+            if (allQuests) {
+                model.visitQuestNames(false, (name, finished) -> {
+                    if (finished) {
+                        finishedNames.add(name);
+                    }
+                });
+            }
+            for (String name : names) {
+                boolean finished = finishedNames.contains(name);
+                addListRow(questsRows, name, () -> openQuest(name), finished);
+            }
+        }
+        questsRows.row();
+        sound.play("book page");
+        window.pack();
+        recenter();
+    }
+
+    // OpenMW journalwindow.cpp:627-637 @ f4bec41
+    // (notifyShowAll / notifyShowActive).
+    private void notifyShowAll() {
+        allQuests = true;
+        notifyQuests();
+    }
+
+    private void notifyShowActive() {
+        allQuests = false;
+        notifyQuests();
+    }
+
+    // OpenMW journalwindow.cpp:639-650 @ f4bec41 (notifyCancel).
+    private void notifyCancel() {
+        if (topicsMode) {
+            notifyTopics();
+        } else {
+            setBookMode();
+            sound.play("book page");
+        }
+    }
+
+    // OpenMW journalwindow.cpp:652-657 @ f4bec41 (notifyClose).
+    private void notifyClose() {
+        sound.play("book close");
+        if (listener != null) {
+            listener.onCloseRequest();
+        }
+    }
+
+    // OpenMW journalwindow.cpp:667-684 @ f4bec41 (notifyNextPage),
+    // bounds via JournalModel.nextPage (journalwindow.cpp:676).
+    private void notifyNextPage() {
+        if (optionsMode || states.isEmpty()) {
+            return;
+        }
+        DisplayState top = states.peek();
+        int next = JournalModel.nextPage(top.page, top.book.pageCount());
+        if (next != top.page) {
+            sound.play("book page");
+            top.page = next;
+            updateShowingPages();
+        }
+    }
+
+    // OpenMW journalwindow.cpp:686-702 @ f4bec41 (notifyPrevPage).
+    private void notifyPrevPage() {
+        if (optionsMode || states.isEmpty()) {
+            return;
+        }
+        DisplayState top = states.peek();
+        int prev = JournalModel.prevPage(top.page);
+        if (prev != top.page) {
+            sound.play("book page");
+            top.page = prev;
+            updateShowingPages();
+        }
+    }
+
+    private void addListRow(Table rows, String name, Runnable action, boolean inactive) {
+        TextButton row = new TextButton(name, skin);
+        row.getLabel().setAlignment(Align.left);
+        if (inactive) {
+            row.getLabel().setColor(0.55f, 0.55f, 0.55f, 1f);
+        }
+        row.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                action.run();
+            }
+        });
+        rows.add(row).align(Align.left).expandX().padLeft(4f).row();
+    }
+
+    // One typeset page as positioned run labels; interactive runs
+    // (topic links in the body, index letters on the index pages)
+    // get hover colours and a click. X follows hitTest
+    // (bookpage.cpp:266-293) as in BookWindowScreen.
+    private Group typesetPage(BookTypeset.TypesetBook book, int pageIndex, boolean indexPage) {
+        BookTypeset.Page page = book.pages().get(pageIndex);
+        int width = Math.max(1, book.getSize()[0]);
+        int height = Math.max(1, page.second() - page.first());
+        Group group = new Group();
+        group.setSize(width, height);
+        book.visitRuns(page.first(), page.second(), (section, line, run) -> {
+            String text = run.text();
+            if (text.isEmpty()) {
+                return;
+            }
+            Label label = BookWindowScreen.runLabel(text, skin, run.style.fontName, run.style.normalColour);
+            int lineHeight = Math.max(1, line.rect.height());
+            label.setSize(Math.max(1, run.right - run.left), lineHeight);
+            label.setPosition(section.rect.left + line.rect.left + run.left,
+                height - (line.rect.top - page.first()) - lineHeight);
+            if (run.style.interactiveId != 0) {
+                wireLink(label, run.style, indexPage);
+            }
+            group.addActor(label);
+        });
+        return group;
+    }
+
+    private void wireLink(Label label, BookTypeset.Style style, boolean indexPage) {
+        long id = style.interactiveId;
+        label.addListener(new ClickListener() {
+            @Override
+            public void enter(InputEvent event, float x, float y, int pointer, com.badlogic.gdx.scenes.scene2d.Actor fromActor) {
+                if (pointer == -1 && style.hotColour != null) {
+                    label.setColor(style.hotColour.red(), style.hotColour.green(), style.hotColour.blue(), 1f);
+                }
+            }
+
+            @Override
+            public void exit(InputEvent event, float x, float y, int pointer, com.badlogic.gdx.scenes.scene2d.Actor toActor) {
+                if (pointer == -1 && style.normalColour != null) {
+                    label.setColor(style.normalColour.red(), style.normalColour.green(), style.normalColour.blue(), 1f);
+                }
+            }
+
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                if (indexPage) {
+                    notifyIndexLinkClicked((int) id);
+                } else {
+                    onBodyLinkClicked(id);
+                }
+            }
+        });
+    }
+
+    // Body topic links carry JournalBooks hash-code ids
+    // (JournalBooks.addSpan); the resolver maps them back to the
+    // topic id notifyTopicClicked needs, else the listener sees
+    // the raw interactive id.
+    private void onBodyLinkClicked(long interactiveId) {
+        String topicId = topicResolver != null ? topicResolver.topicIdFor(interactiveId) : null;
+        if (topicId != null) {
+            openTopic(topicId);
+        } else if (listener != null) {
+            listener.onTopicLink(interactiveId);
+        }
+    }
+
+    private void recenter() {
+        var stage = ((Group) root()).getStage();
+        if (stage != null) {
+            onResize(stage.getWidth(), stage.getHeight());
+        }
+    }
+
+    /** Center the pane for this stage size. */
+    public void onResize(float stageWidth, float stageHeight) {
+        window.pack();
+        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
+            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+    }
+}

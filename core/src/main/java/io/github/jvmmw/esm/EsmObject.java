@@ -82,6 +82,33 @@ public final class EsmObject {
     public final List<EsmPartRef> parts = new ArrayList<>();
     /** Container contents from NPCO entries. Empty for non-containers. */
     public final List<ContItem> contents = new ArrayList<>();
+    /** Icon texture path from ITEX (loadmisc.hpp:43 and siblings @ f4bec41). Empty when none. */
+    public String icon = "";
+    /** Script id from SCRI. Empty when the record carries none. */
+    public String scriptId = "";
+    /** APPA apparatus type from AADT (0 mortar/pestle, 1 alembic, 2 calcinator, 3 retort). */
+    public int apparatusType;
+    /** APPA apparatus quality from AADT. */
+    public float apparatusQuality;
+    /** REPA repair-tool quality from RIDT; LOCK/PROB quality from LKDT/PBDT (loadrepa.hpp:22-28 @ f4bec41). */
+    public float toolQuality;
+    /** REPA/LOCK/PROB use count from RIDT/LKDT/PBDT (loadrepa.hpp:22-28 @ f4bec41). */
+    public int toolUses;
+    /** MISC flags from MCDT; bit 0 is {@link #MISC_KEY} (loadmisc.hpp:27-37 @ f4bec41). */
+    public int miscFlags;
+    /** BOOK scroll flag from BKDT mIsScroll (loadbook.hpp:29 @ f4bec41). */
+    public boolean isScroll;
+    /** CONT flags from CNDT; bit 0 {@link #CONT_ORGANIC} (loadcont.hpp:46-56 @ f4bec41). */
+    public int containerFlags;
+    /** CONT maximum carried weight from CNDT mWeight (loadcont.hpp:55 @ f4bec41). */
+    public float containerMaxWeight;
+    /** LIGH LHDT time (burn duration) in seconds. */
+    public int lightUsageTime;
+
+    /** MISC flag: record was assigned as a key by its defining content file (loadmisc.hpp:36 @ f4bec41). */
+    public static final int MISC_KEY = 0x1;
+    /** CONT flag: organic container, objects cannot be placed in it (loadcont.hpp:46 @ f4bec41). */
+    public static final int CONT_ORGANIC = 0x1;
 
     /** One NPCO entry: an item id and how many. */
     public static final class ContItem {

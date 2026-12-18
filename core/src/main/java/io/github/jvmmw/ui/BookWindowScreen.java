@@ -1,0 +1,457 @@
+package io.github.jvmmw.ui;
+
+import com.badlogic.gdx.Input;
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
+import com.badlogic.gdx.scenes.scene2d.InputListener;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
+import com.badlogic.gdx.scenes.scene2d.ui.Label;
+import com.badlogic.gdx.scenes.scene2d.ui.Skin;
+import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
+import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.utils.Align;
+
+import io.github.jvmmw.esm.BookFormatter;
+import io.github.jvmmw.esm.BookTypeset;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Two-page book window: left and right page actors, page numbers,
+ * Prev/Next paging (buttons, wheel, ArrowUp/ArrowDown), Close, and
+ * Take (visible only when shown and inventory allows it). Pages
+ * come either as a typeset book ({@link BookTypeset.TypesetBook}
+ * runs, the journal path) or as BookFormatter blocks plus page
+ * ranges (the regular book markup path).
+ *
+ * <p>Port of BookWindow from OpenMW bookwindow.cpp @ f4bec41
+ * (ctor :22-74, onMouseWheel :76-82, clearPages :84-87, setPtr
+ * :89-117, setTakeButtonShow :119-123, onKeyButtonPressed
+ * :125-131, setInventoryAllowed :133-137, onCloseButtonClicked
+ * :139-142, onTakeButtonClicked :144-152, page buttons :154-162,
+ * updatePages :164-200, nextPage :202-212, prevPage :213-223).
+ * Gamepad buttons (:225-249) are not ported. Sounds arrive through
+ * the injected {@link SoundHook}; the Take action itself (adding
+ * the book to the inventory, "Item Book Up" bookkeeping) stays
+ * integrator-side behind {@link Listener#onTake()}.
+ */
+public final class BookWindowScreen extends UiScreen {
+    /** UI sounds ("book page", "book page2", "Item Book Up"). */
+    public interface SoundHook {
+        SoundHook NO_OP = soundId -> {
+        };
+
+        void play(String soundId);
+    }
+
+    /** Bookart/inline images for formatter blocks; null hides to a caption. */
+    public interface ImageProvider {
+        Drawable drawableFor(String src, int width, int height);
+    }
+
+    public interface Listener {
+        /** The Close button was clicked: pop this screen off the stack. */
+        void onCloseRequest();
+
+        /** The Take button was clicked: take the book, pop the screen. */
+        void onTake();
+    }
+
+    private static final int DEFAULT_PAGE_WIDTH = 240;
+    private static final int DEFAULT_PAGE_HEIGHT = 320;
+
+    private final Skin skin;
+    private final Table window;
+    private final Label title;
+    private final Group leftContainer;
+    private final Group rightContainer;
+    private final Label leftPageNumber;
+    private final Label rightPageNumber;
+    private final TextButton takeButton;
+    private final TextButton prevButton;
+    private final TextButton nextButton;
+    private final SoundHook sound;
+    private final BookFormatter formatter;
+    private final ImageProvider images;
+    private final int pageWidth;
+    private final int pageHeight;
+
+    private final List<Group> pageGroups = new ArrayList<>();
+    private int currentPage;
+    private boolean takeButtonShow = true;
+    private boolean takeButtonAllowed = true;
+    private Listener listener;
+
+    /** Place the window's bottom-left corner (preview mode). */
+    public void placeWindow(float x, float y) {
+        window.setPosition(x, y);
+    }
+
+    public BookWindowScreen(Skin skin, Drawable background, Drawable divider, SoundHook sound) {
+        this(skin, background, divider, sound, null, null, DEFAULT_PAGE_WIDTH, DEFAULT_PAGE_HEIGHT);
+    }
+
+    public BookWindowScreen(Skin skin, Drawable background, Drawable divider, SoundHook sound,
+            BookFormatter formatter, ImageProvider images, int pageWidth, int pageHeight) {
+        super("book", new Group());
+        this.skin = skin;
+        this.sound = sound != null ? sound : SoundHook.NO_OP;
+        this.formatter = formatter;
+        this.images = images;
+        this.pageWidth = pageWidth;
+        this.pageHeight = pageHeight;
+        window = new Table(skin);
+        window.setBackground(background);
+        title = new Label("Book", skin, "title");
+
+        leftContainer = pageContainer();
+        rightContainer = pageContainer();
+        leftPageNumber = new Label("1", skin);
+        rightPageNumber = new Label("2", skin);
+
+        prevButton = navButton("Prev", this::prevPage);
+        nextButton = navButton("Next", this::nextPage);
+        takeButton = new TextButton("Take", skin);
+        takeButton.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                onTakeButtonClicked();
+            }
+        });
+        TextButton close = new TextButton("Close", skin);
+        close.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                if (listener != null) {
+                    listener.onCloseRequest();
+                }
+            }
+        });
+
+        Table pages = new Table(skin);
+        pages.add(leftContainer).width(pageWidth).height(pageHeight).padRight(8f);
+        pages.add(rightContainer).width(pageWidth).height(pageHeight);
+
+        Table numbers = new Table(skin);
+        numbers.add(leftPageNumber).width(pageWidth).align(Align.center);
+        numbers.add(rightPageNumber).width(pageWidth).align(Align.center).padLeft(8f);
+
+        Table buttons = new Table(skin);
+        buttons.add(prevButton).padRight(6f);
+        buttons.add(takeButton).padRight(6f);
+        buttons.add(close).padRight(6f);
+        buttons.add(nextButton);
+
+        window.add(title).align(Align.center).padBottom(2f).row();
+        if (divider != null) {
+            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+        }
+        window.add(pages).padBottom(4f).row();
+        window.add(numbers).fillX().padBottom(6f).row();
+        window.add(buttons).align(Align.center);
+        window.pack();
+        ((Group) root()).addActor(window);
+        attachPageKeysAndWheel();
+        updatePages();
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    public int pageCount() {
+        return pageGroups.size();
+    }
+
+    public int currentPage() {
+        return currentPage;
+    }
+
+    private Group pageContainer() {
+        Group container = new Group();
+        container.setSize(pageWidth, pageHeight);
+        // (libGDX Group has no clipping switch; page actors stay inside.)
+        return container;
+    }
+
+    private TextButton navButton(String text, Runnable action) {
+        TextButton button = new TextButton(text, skin);
+        button.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                action.run();
+            }
+        });
+        return button;
+    }
+
+    // OpenMW bookwindow.cpp:51-59, :76-82, :125-131 @ f4bec41.
+    // libGDX reports wheel-down as a positive amountY where MyGUI
+    // reports it as a negative rel, hence the sign flip.
+    private void attachPageKeysAndWheel() {
+        InputListener paging = new InputListener() {
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY) {
+                if (amountY > 0) {
+                    nextPage();
+                } else if (amountY < 0) {
+                    prevPage();
+                }
+                return true;
+            }
+
+            @Override
+            public boolean keyDown(InputEvent event, int keycode) {
+                if (keycode == Input.Keys.UP) {
+                    prevPage();
+                    return true;
+                }
+                if (keycode == Input.Keys.DOWN) {
+                    nextPage();
+                    return true;
+                }
+                return false;
+            }
+        };
+        window.addListener(paging);
+        leftContainer.addListener(paging);
+        rightContainer.addListener(paging);
+    }
+
+    // OpenMW bookwindow.cpp:84-87 @ f4bec41 (clearPages).
+    public void clearPages() {
+        pageGroups.clear();
+        currentPage = 0;
+        updatePages();
+    }
+
+    /**
+     * Show a typeset book (journal-style runs). The caller owns
+     * record validation (REC_BOOK in OpenMW setPtr :89-92) and the
+     * take-button-by-ownership choice behind {@code takeShown}.
+     */
+    public void show(BookTypeset.TypesetBook book, String bookTitle, boolean takeShown) {
+        setTitle(bookTitle);
+        pageGroups.clear();
+        currentPage = 0;
+        if (book != null) {
+            int width = Math.max(1, book.getSize()[0]);
+            for (BookTypeset.Page page : book.pages()) {
+                pageGroups.add(typesetPage(book, page, width));
+            }
+        }
+        takeButtonShow = takeShown;
+        updatePages();
+    }
+
+    /**
+     * Show book markup through the injected formatter (the regular
+     * OpenMW path, setPtr :108-110; shrink is its REC_BOOK flag).
+     */
+    public void showMarkup(String bookTitle, String markup, boolean takeShown, boolean shrinkTextAtLastTag) {
+        if (formatter == null) {
+            throw new IllegalStateException("BookWindowScreen: no BookFormatter configured");
+        }
+        setTitle(bookTitle);
+        BookFormatter.Result result = formatter.markupToPages(markup, pageWidth, pageHeight, shrinkTextAtLastTag);
+        pageGroups.clear();
+        currentPage = 0;
+        for (BookFormatter.Page page : result.pages) {
+            pageGroups.add(formatterPage(result, page));
+        }
+        takeButtonShow = takeShown;
+        updatePages();
+    }
+
+    private void setTitle(String bookTitle) {
+        title.setText(bookTitle == null || bookTitle.isEmpty() ? "Book" : bookTitle);
+    }
+
+    // One typeset page as positioned run labels. Run x follows
+    // TypesetBook.hitTest (bookpage.cpp:266-293): section left +
+    // line left + run left; y flips the top-down typeset rects.
+    private Group typesetPage(BookTypeset.TypesetBook book, BookTypeset.Page page, int width) {
+        int height = Math.max(1, page.second() - page.first());
+        Group group = new Group();
+        group.setSize(width, height);
+        book.visitRuns(page.first(), page.second(), (section, line, run) -> {
+            String text = run.text();
+            if (text.isEmpty()) {
+                return;
+            }
+            Label label = runLabel(text, skin, run.style.fontName, run.style.normalColour);
+            int lineHeight = Math.max(1, line.rect.height());
+            label.setSize(Math.max(1, run.right - run.left), lineHeight);
+            label.setPosition(section.rect.left + line.rect.left + run.left,
+                height - (line.rect.top - page.first()) - lineHeight);
+            group.addActor(label);
+        });
+        return group;
+    }
+
+    // One formatter page: every block intersecting the page range
+    // is placed (a fresh copy per page), so a block split across
+    // pages shows its remainder on the next page, clipped by the
+    // page container. OpenMW splits the widget instead; the
+    // visible result is the same stack of fragments.
+    private Group formatterPage(BookFormatter.Result result, BookFormatter.Page page) {
+        int height = Math.max(1, page.stopTop() - page.startTop());
+        Group group = new Group();
+        group.setSize(pageWidth, height);
+        for (BookFormatter.Block block : result.blocks) {
+            int blockTop = block.top - page.startTop();
+            if (block instanceof BookFormatter.TextBlock textBlock) {
+                if (blockTop + textBlock.height <= 0 || blockTop >= height) {
+                    continue;
+                }
+                Label label = runLabel(textBlock.text, skin, textBlock.font, textBlock.colour);
+                label.setWrap(true);
+                label.setAlignment(alignOf(textBlock.align));
+                label.setWidth(pageWidth);
+                label.setHeight(Math.max(1, label.getPrefHeight()));
+                label.setPosition(0, height - blockTop - label.getHeight());
+                group.addActor(label);
+            } else if (block instanceof BookFormatter.ImageBlock imageBlock) {
+                if (blockTop + imageBlock.height <= 0 || blockTop >= height) {
+                    continue;
+                }
+                Drawable drawable = images != null ? images.drawableFor(imageBlock.src, imageBlock.width, imageBlock.height) : null;
+                if (drawable != null) {
+                    Image image = new Image(drawable);
+                    image.setSize(imageBlock.width, imageBlock.height);
+                    image.setPosition(imageBlock.left, height - blockTop - imageBlock.height);
+                    group.addActor(image);
+                } else {
+                    Label label = runLabel("[image: " + imageBlock.src + "]", skin, null, null);
+                    label.setSize(Math.max(1, imageBlock.width), Math.max(1, imageBlock.height));
+                    label.setPosition(imageBlock.left, height - blockTop - imageBlock.height);
+                    group.addActor(label);
+                }
+            }
+        }
+        return group;
+    }
+
+    private static int alignOf(BookFormatter.HAlign align) {
+        if (align == null) {
+            return Align.left;
+        }
+        switch (align) {
+            case CENTER:
+                return Align.center;
+            case RIGHT:
+                return Align.right;
+            default:
+                return Align.left;
+        }
+    }
+
+    /** Run label in the style's font when the skin carries it, else the default. */
+    static Label runLabel(String text, Skin skin, String fontName, BookTypeset.Colour colour) {
+        BitmapFont font = null;
+        if (fontName != null && skin.has(fontName, BitmapFont.class)) {
+            font = skin.getFont(fontName);
+        }
+        Label label;
+        if (font != null) {
+            Label.LabelStyle style = new Label.LabelStyle(font,
+                colour != null ? new Color(colour.red(), colour.green(), colour.blue(), 1f) : Color.WHITE);
+            label = new Label(text, style);
+        } else {
+            label = new Label(text, skin);
+            if (colour != null) {
+                label.setColor(colour.red(), colour.green(), colour.blue(), 1f);
+            }
+        }
+        return label;
+    }
+
+    // OpenMW bookwindow.cpp:119-123 @ f4bec41 (setTakeButtonShow).
+    public void setTakeButtonShow(boolean show) {
+        takeButtonShow = show;
+        updateTakeButton();
+    }
+
+    // OpenMW bookwindow.cpp:133-137 @ f4bec41 (setInventoryAllowed).
+    public void setInventoryAllowed(boolean allowed) {
+        takeButtonAllowed = allowed;
+        updateTakeButton();
+    }
+
+    private void updateTakeButton() {
+        takeButton.setVisible(takeButtonShow && takeButtonAllowed);
+    }
+
+    // OpenMW bookwindow.cpp:144-152 @ f4bec41 (onTakeButtonClicked).
+    // The sound plays here; taking the item and closing are the
+    // listener's job, as popping is in the other Java screens.
+    private void onTakeButtonClicked() {
+        sound.play("Item Book Up");
+        if (listener != null) {
+            listener.onTake();
+        }
+    }
+
+    // OpenMW bookwindow.cpp:164-200 @ f4bec41 (updatePages). The
+    // key-focus swap at :175-178 has no Java form: hidden buttons
+    // simply stop taking input.
+    private void updatePages() {
+        leftPageNumber.setText(String.valueOf(currentPage * 2 + 1));
+        rightPageNumber.setText(String.valueOf(currentPage * 2 + 2));
+        boolean nextVisible = (currentPage + 1) * 2 < pageGroups.size();
+        nextButton.setVisible(nextVisible);
+        boolean prevVisible = currentPage != 0;
+        prevButton.setVisible(prevVisible);
+        updateTakeButton();
+        if (pageGroups.isEmpty()) {
+            leftContainer.clearChildren();
+            rightContainer.clearChildren();
+            return;
+        }
+        showPage(leftContainer, currentPage * 2);
+        showPage(rightContainer, currentPage * 2 + 1);
+    }
+
+    private void showPage(Group container, int index) {
+        container.clearChildren();
+        if (index < pageGroups.size()) {
+            Group page = pageGroups.get(index);
+            page.setPosition(0, pageHeight - page.getHeight());
+            container.addActor(page);
+            container.setVisible(true);
+        } else {
+            container.setVisible(false);
+        }
+    }
+
+    // OpenMW bookwindow.cpp:202-212 @ f4bec41 (nextPage).
+    public void nextPage() {
+        if ((currentPage + 1) * 2 < pageGroups.size()) {
+            sound.play("book page2");
+            currentPage++;
+            updatePages();
+        }
+    }
+
+    // OpenMW bookwindow.cpp:154-162, :213-223 @ f4bec41
+    // (onPrevPageButtonClicked / prevPage).
+    public void prevPage() {
+        if (currentPage > 0) {
+            sound.play("book page");
+            currentPage--;
+            updatePages();
+        }
+    }
+
+    /** Center the pane for this stage size. */
+    public void onResize(float stageWidth, float stageHeight) {
+        window.pack();
+        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
+            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+    }
+}

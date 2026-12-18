@@ -76,9 +76,17 @@ sit beside the function totals above: 439 rows covering 821 `.cpp` files
 SKIPPED 66, DEEP 20 (deep files link back to the function ledgers
 rolled up in this file). The shape of the remaining work:
 
-- Interface windows are thin slices: 46 of 82 mwgui files have no Java
-  counterpart and none is fully ported; our screens cover the core
-  windows (inventory, character, dialogue, journal, HUD) only partly.
+- Interface windows (updated by the 2026-12 mwgui batch): 71 of 82 files
+  are PARTIAL and only 2 remain MISSING (pickpocket item model, video
+  widget). The batch landed 97 files (pure rules + screens) with 41 new
+  tests; the inventory and container windows plus the message stack are
+  wired in JvmMwApp. Still unwired behind named blockers: dialogue
+  (no DialogueManager provider), book/journal typesetting (no MwFont
+  measurer retained), spell services (no station/service triggers
+  routed), chargen/boot/menu/save/settings (no persistence or boot
+  gate), per-unit item identity (pooled ItemInstance; count-batched
+  inventory rebuild), world drop spawn, and GMST parsing (vanilla
+  constants corrected against Morrowind.esm, parser deferred).
 - Lua is absent from the game: the engine ships a generic Lua host, but
   the game core never calls it, so all 71 mwlua binding rows are missing
   (the mechanics those scripts implement were ported natively where

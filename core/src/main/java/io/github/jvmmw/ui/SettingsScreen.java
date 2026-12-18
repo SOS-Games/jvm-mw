@@ -1,0 +1,197 @@
+package io.github.jvmmw.ui;
+
+import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
+import com.badlogic.gdx.scenes.scene2d.ui.Label;
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
+import com.badlogic.gdx.scenes.scene2d.ui.Skin;
+import com.badlogic.gdx.scenes.scene2d.ui.Slider;
+import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
+import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.utils.Align;
+
+import java.util.List;
+
+/**
+ * Tabbed options (Video/Audio/Gameplay/Controls) against an
+ * in-file provider. The store and apply fan-out are
+ * integrator-owned; this screen only edits staged values and
+ * reports them through {@link Provider#apply}. First slice may
+ * bind only existing DebugVars knobs.
+ */
+// OpenMW mwgui/settingswindow.cpp @ f4bec41 (SettingsWindow widget half)
+public final class SettingsScreen extends UiScreen {
+    /** Options tab. */
+    public enum Tab { VIDEO, AUDIO, GAMEPLAY, CONTROLS }
+
+    /** One dial: slider (min..max) or toggle (min==max==1). */
+    public record SettingEntry(String id, String caption, float value, float min, float max, boolean toggle) {
+    }
+
+    /** Settings store the integrator supplies. */
+    public interface Provider {
+        List<SettingEntry> entries(Tab tab);
+
+        void apply(String settingId, float value);
+    }
+
+    public interface Listener {
+        /** OK pressed; staged values were applied. */
+        void onOk();
+
+        /** Cancel pressed; staged values discarded. */
+        void onCancel();
+    }
+
+    private final Skin skin;
+    private final Table window;
+    private final Table tabRows;
+    private final Table dialRows;
+    private Listener listener;
+    private Provider provider;
+    private Tab tab = Tab.VIDEO;
+
+    // OpenMW mwgui/settingswindow.cpp @ f4bec41 (SettingsWindow ctor)
+    public SettingsScreen(Skin skin, Drawable background, Drawable divider) {
+        super("settings", new Group());
+        this.skin = skin;
+        window = new Table(skin);
+        window.setBackground(background);
+        tabRows = new Table(skin);
+        dialRows = new Table(skin);
+
+        ScrollPane list = new ScrollPane(dialRows, skin);
+        list.setFadeScrollBars(false);
+        list.setScrollingDisabled(true, false);
+        hoverScrollFocus(list);
+
+        TextButton okButton = new TextButton("OK", skin);
+        okButton.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                if (listener != null) {
+                    listener.onOk();
+                }
+            }
+        });
+        TextButton cancelButton = new TextButton("Cancel", skin);
+        cancelButton.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                if (listener != null) {
+                    listener.onCancel();
+                }
+            }
+        });
+
+        Table buttons = new Table();
+        buttons.add(cancelButton).padRight(8f);
+        buttons.add(okButton);
+
+        window.add(new Label("Options", skin, "title")).align(Align.center).padBottom(2f).row();
+        if (divider != null) {
+            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+        }
+        window.add(tabRows).padBottom(6f).row();
+        window.add(list).width(380f).height(280f).padBottom(8f).row();
+        window.add(buttons).align(Align.center);
+        window.pack();
+        ((Group) root()).addActor(window);
+        root().setVisible(false);
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    public void setProvider(Provider provider) {
+        this.provider = provider;
+    }
+
+    /** Show the Video tab (SettingsWindow opens on video). */
+    public void show() {
+        tab = Tab.VIDEO;
+        rebuild();
+        window.pack();
+        root().setVisible(true);
+    }
+
+    private void rebuild() {
+        tabRows.clear();
+        for (Tab entry : Tab.values()) {
+            final Tab target = entry;
+            TextButton button = new TextButton(tabCaption(entry), skin);
+            button.setDisabled(entry == tab);
+            button.addListener(new ChangeListener() {
+                @Override
+                public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                    tab = target;
+                    rebuild();
+                }
+            });
+            tabRows.add(button).padRight(6f);
+        }
+        dialRows.clear();
+        List<SettingEntry> entries = provider == null ? List.of() : provider.entries(tab);
+        for (SettingEntry entry : entries) {
+            dialRows.add(new Label(entry.caption(), skin)).align(Align.left).expandX();
+            if (entry.toggle()) {
+                TextButton toggle = new TextButton(entry.value() > 0.5f ? "On" : "Off", skin);
+                toggle.addListener(new ChangeListener() {
+                    @Override
+                    public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                        apply(entry.id(), entry.value() > 0.5f ? 0f : 1f);
+                    }
+                });
+                dialRows.add(toggle).row();
+            } else {
+                Slider slider = new Slider(entry.min(), entry.max(), 0.01f, false, skin);
+                slider.setValue(entry.value());
+                slider.addListener(new ChangeListener() {
+                    @Override
+                    public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                        // No rebuild here: recreating the row mid-drag would drop the slider.
+                        if (provider != null) {
+                            provider.apply(entry.id(), slider.getValue());
+                        }
+                    }
+                });
+                dialRows.add(slider).width(160f).row();
+            }
+        }
+        if (entries.isEmpty()) {
+            dialRows.add(new Label("No settings", skin)).align(Align.left).row();
+        }
+    }
+
+    private void apply(String settingId, float value) {
+        if (provider != null) {
+            provider.apply(settingId, value);
+        }
+        rebuild();
+    }
+
+    /** Tab caption; pure helper for headless tests. */
+    public static String tabCaption(Tab tab) {
+        return switch (tab) {
+            case VIDEO -> "Video";
+            case AUDIO -> "Audio";
+            case GAMEPLAY -> "Gameplay";
+            case CONTROLS -> "Controls";
+        };
+    }
+
+    /** Place the window's bottom-left corner (preview mode). */
+    public void placeWindow(float x, float y) {
+        window.setPosition(x, y);
+    }
+
+    /** Center the pane for this stage size. */
+    public void onResize(float stageWidth, float stageHeight) {
+        window.pack();
+        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
+            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+    }
+}

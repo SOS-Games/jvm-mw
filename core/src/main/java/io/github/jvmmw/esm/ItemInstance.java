@@ -29,6 +29,12 @@ public final class ItemInstance {
     public float remainder;
     /** Enchantment charge (mEnchantmentCharge); -1 reads as full. */
     public float enchantCharge = -1f;
+    /**
+     * Soul creature id captured in a soul gem; empty when none. Per-unit
+     * truth needs the counted inventory rebuilt around units (see class
+     * note); pooled state holds the last-written soul per record.
+     */
+    public String soul = "";
 
     public ItemInstance(String recordId, EsmObject obj) {
         this.recordId = recordId;

@@ -46,4 +46,17 @@ public class UiScreen {
     /** Called when this screen is popped off the stack. */
     public void onExit() {
     }
+
+    /**
+     * Whether this screen can be popped right now. A screen that
+     * refuses (for example a conversation still running) vetoes both
+     * the close key and programmatic pops; force pops bypass it.
+     */
+    public boolean canExit() {
+        return true;
+    }
+
+    /** Per-frame tick while this screen is the top modal screen. */
+    public void onFrame(float dt) {
+    }
 }

@@ -11,6 +11,10 @@ package io.github.jvmmw.esm;
  */
 public final class EsmClass {
     public String id = "";
+    /** Display name from FNAM (loadclas @ f4bec41). */
+    public String displayName = "";
+    /** Description from DESC (loadclas @ f4bec41). */
+    public String description = "";
     /** Favored attribute indices from CLDT. */
     public final int[] favoredAttributes = new int[2];
     /** Specialization index from CLDT. */

@@ -1,0 +1,183 @@
+package io.github.jvmmw.ui;
+
+import io.github.jvmmw.esm.ItemModel.ItemStack;
+
+import com.badlogic.gdx.scenes.scene2d.Actor;
+import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
+import com.badlogic.gdx.scenes.scene2d.InputListener;
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
+import com.badlogic.gdx.scenes.scene2d.ui.Skin;
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Scrollable 42px icon grid with column flow, ported from OpenMW
+ * {@code ItemView} (itemview.cpp:22-169, itemview.hpp:20,38 @ f4bec41).
+ * The C++ scrolls horizontally (columns overflow right); libGDX gets
+ * the same canvas geometry with horizontal scrolling enabled and the
+ * vertical wheel folded onto the horizontal offset (:162-169). The
+ * controller-focus members (:83-90, :141-149 controller half, :192-299)
+ * are SKIPPED controller glue.
+ */
+public final class ItemView extends Group {
+    public interface Listener {
+        /** An item cell was clicked (eventItemClicked, itemview.cpp:151-155). */
+        void onItemClicked(int index);
+
+        /** Empty canvas was clicked (eventBackgroundClicked, :157-160). */
+        void onBackgroundClicked();
+    }
+
+    private final ScrollPane scrollView;
+    private final Group dragArea;
+    private final List<ItemStack> widgets = new ArrayList<>();
+    private List<ItemStack> model = List.of();
+    private int itemCount;
+    private int rows = 1;
+    private Listener listener;
+
+    // OpenMW itemview.cpp:22-26 @ f4bec41 (ItemView ctor); the ScrollView
+    // child of initialiseOverride (:35-44) is built here instead.
+    public ItemView(Skin skin) {
+        this.cellSkin = skin;
+        dragArea = new Group();
+        scrollView = new ScrollPane(dragArea, skin);
+        scrollView.setFadeScrollBars(false);
+        scrollView.setScrollingDisabled(false, true);
+        UiScreen.hoverScrollFocus(scrollView);
+        dragArea.addListener(new ClickListener() {
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                // Only empty canvas reaches this: cells consume their own clicks.
+                if (listener != null) {
+                    listener.onBackgroundClicked();
+                }
+                return true;
+            }
+        });
+        addActor(scrollView);
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    // Header-inline getModel (itemview.hpp:20 @ f4bec41).
+    public List<ItemStack> getModel() {
+        return model;
+    }
+
+    // Header-inline getItemCount (itemview.hpp:38 @ f4bec41).
+    public int getItemCount() {
+        return itemCount;
+    }
+
+    @Override
+    public void setSize(float width, float height) {
+        boolean changed = width != getWidth() || height != getHeight();
+        super.setSize(width, height);
+        scrollView.setSize(width, height);
+        if (changed) {
+            layoutWidgets();
+        }
+    }
+
+    // OpenMW itemview.cpp:28-33 @ f4bec41 (setModel takes ownership and updates).
+    public void setModel(List<ItemStack> stacks) {
+        model = stacks == null ? List.of() : List.copyOf(stacks);
+        update();
+    }
+
+    /** The model list as currently displayed (sorted/filtered copies). */
+    public List<ItemStack> displayed() {
+        return Collections.unmodifiableList(model);
+    }
+
+    // OpenMW itemview.cpp:102-139 @ f4bec41 (update rebuilds the widgets).
+    // Skin for new cells is re-read from the existing cells' stage skin:
+    // callers pass it once via setModelSkin-less ctor; widgets carry it.
+    public void update() {
+        dragArea.clearChildren();
+        widgets.clear();
+        if (model.isEmpty()) {
+            itemCount = 0;
+            layoutWidgets();
+            return;
+        }
+        Skin skin = cellSkin;
+        for (int i = 0; i < model.size(); i++) {
+            final int index = i;
+            ItemWidget itemWidget = new ItemWidget(skin);
+            itemWidget.setItem(model.get(i));
+            itemWidget.addListener(new ClickListener() {
+                @Override
+                public void clicked(InputEvent event, float x, float y) {
+                    // onSelectedItem (:151-155): report the model index.
+                    if (listener != null) {
+                        listener.onItemClicked(index);
+                    }
+                }
+            });
+            dragArea.addActor(itemWidget);
+            widgets.add(model.get(i));
+        }
+        layoutWidgets();
+    }
+
+    // OpenMW itemview.cpp:46-100 @ f4bec41 (layoutWidgets column flow).
+    public void layoutWidgets() {
+        if (widgets.isEmpty()) {
+            itemCount = 0;
+            dragArea.setSize(Math.max(scrollView.getWidth(), 0f), scrollView.getHeight());
+            return;
+        }
+        int x = 0;
+        int y = 0;
+        int maxHeight = (int) scrollView.getHeight();
+        itemCount = widgets.size();
+        rows = Math.max(maxHeight / 42, 1);
+        boolean showScrollbar = (int) Math.ceil(itemCount / (float) rows) > (int) (scrollView.getWidth() / 42);
+        if (showScrollbar) {
+            maxHeight -= 18;
+            rows = Math.max(maxHeight / 42, 1);
+        }
+        var children = dragArea.getChildren();
+        for (int i = 0; i < itemCount; i++) {
+            children.get(i).setPosition(x, y);
+            y += 42;
+            if (y > maxHeight - 42 && i < itemCount - 1) {
+                x += 42;
+                y = 0;
+            }
+        }
+        x += 42;
+        float canvasWidth = Math.max(scrollView.getWidth(), x);
+        dragArea.setSize(canvasWidth, scrollView.getHeight());
+        scrollView.invalidate();
+    }
+
+    // OpenMW itemview.cpp:141-149 @ f4bec41 (resetScrollBars; controller half SKIPPED).
+    public void resetScrollBars() {
+        scrollView.setScrollPercentX(0f);
+        scrollView.setScrollPercentY(0f);
+    }
+
+    // OpenMW itemview.cpp:162-169 @ f4bec41 (onMouseWheelMoved): the C++
+    // moves the horizontal view offset by rel * 0.3, clamped at 0. The
+    // wheel amount arrives in 3-notch units here, folded onto X.
+    public void onMouseWheelMoved(int rel) {
+        float percent = scrollView.getScrollPercentX() - rel * 0.03f;
+        scrollView.setScrollPercentX(Math.max(0f, Math.min(1f, percent)));
+    }
+
+    private Skin cellSkin;
+
+    /** Skin used for rebuilt cells; set once by the owning window. */
+    public void setCellSkin(Skin skin) {
+        this.cellSkin = skin;
+    }
+}

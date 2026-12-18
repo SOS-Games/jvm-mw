@@ -52,12 +52,16 @@ import io.github.jvmmw.ui.GameFonts;
 import io.github.jvmmw.render.ContainerOpen;
 import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
-import io.github.jvmmw.ui.InventoryScreen;
+import io.github.jvmmw.ui.InventoryWindow;
 import io.github.jvmmw.ui.BarterScreen;
 import io.github.jvmmw.ui.DialogueScreen;
 import io.github.jvmmw.ui.JournalScreen;
 import io.github.jvmmw.ui.BookScreen;
-import io.github.jvmmw.ui.LootScreen;
+import io.github.jvmmw.ui.ContainerWindow;
+import io.github.jvmmw.ui.DragAndDrop;
+import io.github.jvmmw.ui.MessageBoxLayer;
+import io.github.jvmmw.ui.MessageQueue;
+import io.github.jvmmw.esm.ItemModel;
 import io.github.jvmmw.ui.MenuTextures;
 import io.github.jvmmw.ui.UiScreen;
 import io.github.jvmmw.render.NpcMannequin;
@@ -145,8 +149,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     private Stage stage;
     private UiStack uiStack;
     private HudScreen hud;
-    private LootScreen loot;
-    private InventoryScreen inventory;
+    private ContainerWindow loot;
+    private InventoryWindow inventory;
+    private MessageQueue messageQueue;
+    private MessageBoxLayer messageBoxLayer;
+    private DragAndDrop dragAndDrop;
     private CharacterScreen character;
     private DialogueScreen dialogue;
     /** Lowercase NPC ids already talked to this session (TalkedToPc conditions). */
@@ -3063,26 +3070,118 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void openLootPane(ContainerOpen.Placed opened) {
         lootPlaced = opened;
         refreshLootPane();
-        if (!"loot".equals(uiStack.currentName())) {
+        if (!"container".equals(uiStack.currentName())) {
             uiStack.push(loot);
             loot.onResize(stage.getWidth(), stage.getHeight());
         }
     }
 
-    /** Rebuild the pane's rows from the open container's current contents. */
+    /** Rebuild the pane's stacks from the open container's current contents. */
     private void refreshLootPane() {
         if (loot == null || lootPlaced == null) {
             return;
         }
-        List<String> labels = new ArrayList<>(lootPlaced.contents.size());
+        List<ItemModel.ItemStack> stacks = new ArrayList<>();
         for (io.github.jvmmw.esm.EsmObject.ContItem item : lootPlaced.contents) {
-            String label = cellBuilder == null ? item.item : cellBuilder.itemName(item.item);
-            labels.add(item.count > 1 ? label + " x" + item.count : label);
+            EsmObject obj = barterObject(item.item);
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(obj, lootPlaced, item.count, false);
+            if (obj == null) {
+                stack.recordId = item.item.toLowerCase(java.util.Locale.ROOT);
+            }
+            stacks.add(stack);
         }
+        boolean corpse = lootPlaced.kf == null && lootPlaced.title != null && !lootPlaced.title.isEmpty();
         String heading = lootPlaced.title != null && !lootPlaced.title.isEmpty()
-            ? lootPlaced.title : "Container";
-        loot.show(heading, labels, skin);
+            ? lootPlaced.title
+            : (cellBuilder == null ? "Container" : cellBuilder.itemName(lootPlaced.refId));
+        loot.setPtr(heading, stacks, corpse, corpse, false);
         loot.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /** Show one status line through the shared message queue. */
+    private void queueMessage(String text) {
+        if (messageQueue == null || text == null || text.isEmpty()) {
+            return;
+        }
+        String shown = text.startsWith("#{") && text.endsWith("}")
+            ? text.substring(2, text.length() - 1) : text;
+        messageQueue.createMessageBox(shown);
+    }
+
+    private int containerIndexOf(String recordId) {
+        if (lootPlaced == null || recordId == null) {
+            return -1;
+        }
+        for (int i = 0; i < lootPlaced.contents.size(); i++) {
+            if (lootPlaced.contents.get(i).item.equalsIgnoreCase(recordId)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void takeFromContainer(ItemModel.ItemStack stack, int count) {
+        if (stack == null) {
+            return;
+        }
+        int index = containerIndexOf(stack.recordId);
+        if (index < 0) {
+            return;
+        }
+        playerLoot.addAll(ContainerOpen.take(lootPlaced, index, count));
+        refreshLootPane();
+        refreshInventoryPane();
+    }
+
+    private void removeLootUnits(String recordId, int count) {
+        int left = count;
+        java.util.Iterator<String> it = playerLoot.iterator();
+        while (it.hasNext() && left > 0) {
+            if (it.next().equalsIgnoreCase(recordId)) {
+                it.remove();
+                left--;
+            }
+        }
+    }
+
+    private void handleWindowDrop(ItemModel.ItemStack item, int count) {
+        if (item == null || count <= 0) {
+            return;
+        }
+        if (item.creator == lootPlaced && lootPlaced != null) {
+            takeFromContainer(item, count);
+        } else if (lootPlaced != null) {
+            ContainerOpen.putBack(lootPlaced, item.recordId, count);
+            removeLootUnits(item.recordId, count);
+            refreshLootPane();
+            refreshInventoryPane();
+        } else {
+            removeLootUnits(item.recordId, count);
+            refreshInventoryPane();
+        }
+    }
+
+    /** One click on an inventory stack: read, equip/unequip, or use. */
+    private void useEquipOne(String itemId) {
+        EsmObject obj = barterObject(itemId);
+        if (obj == null) {
+            return;
+        }
+        if (UseRules.isBook(obj)) {
+            readFromInventory(itemId);
+            return;
+        }
+        int slot = EquipRules.slotFor(obj);
+        if (slot >= 0) {
+            String wornId = wornBySlot.get(slot);
+            if (wornId != null && wornId.equalsIgnoreCase(itemId)) {
+                unequipFromInventory(itemId);
+            } else {
+                equipFromInventory(itemId);
+            }
+        } else {
+            useFromInventory(itemId);
+        }
     }
 
     /** Open the inventory pane (Tab). Contents are rebuilt on open and after each action. */
@@ -3090,40 +3189,62 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (inventory == null || uiStack == null) {
             return;
         }
-        inventory.show(inventoryRows(), skin);
+        refreshInventoryWindow();
         uiStack.push(inventory);
         inventory.onResize(stage.getWidth(), stage.getHeight());
     }
 
-    /** Grouped inventory rows with equip, use, and read actions from the rules. */
-    private List<InventoryScreen.Row> inventoryRows() {
+    private void refreshInventoryPane() {
+        refreshInventoryWindow();
+        if (inventory != null && uiStack != null && "inventory".equals(uiStack.currentName())) {
+            inventory.onResize(stage.getWidth(), stage.getHeight());
+        }
+    }
+
+    /** Rebuild the inventory window stacks from counted loot. */
+    private void refreshInventoryWindow() {
+        if (inventory == null) {
+            return;
+        }
         pruneWorn();
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (String id : playerLoot) {
             counts.merge(id.toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
         }
-        List<InventoryScreen.Row> rows = new ArrayList<>(counts.size());
+        List<ItemModel.ItemStack> stacks = new ArrayList<>();
+        float carried = 0f;
         for (Map.Entry<String, Integer> entry : counts.entrySet()) {
             String id = entry.getKey();
             int n = entry.getValue();
-            String name = barterItemName(id);
             EsmObject obj = barterObject(id);
-            int wornUnits = EquipRules.wornCount(wornBySlot, id);
-            boolean canEquip = obj != null && EquipRules.slotFor(obj) >= 0
-                && EquipRules.canEquip(wornBySlot, obj) && !playerItemBroken(obj);
-            boolean canUse = obj != null && (UseRules.isPotion(obj) || UseRules.isIngredient(obj));
-            boolean canRead = obj != null && UseRules.isBook(obj);
-            rows.add(new InventoryScreen.Row(id, n > 1 ? name + " x" + n : name, wornUnits,
-                canEquip, canUse, canRead));
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(obj, "player", n, false);
+            if (obj == null) {
+                stack.recordId = id;
+            }
+            stacks.add(stack);
+            if (obj != null) {
+                carried += obj.weight * n;
+            }
         }
-        return rows;
-    }
-
-    private void refreshInventoryPane() {
-        if (inventory != null && skin != null) {
-            inventory.show(inventoryRows(), skin);
-            inventory.onResize(stage.getWidth(), stage.getHeight());
+        List<InventoryWindow.WornSlot> worn = new ArrayList<>();
+        List<Integer> slots = new ArrayList<>(wornBySlot.keySet());
+        java.util.Collections.sort(slots);
+        Map<Integer, EsmObject> wornObjs = new LinkedHashMap<>();
+        for (Integer slot : slots) {
+            String wornId = wornBySlot.get(slot);
+            if (wornId == null) {
+                continue;
+            }
+            worn.add(new InventoryWindow.WornSlot(String.valueOf(slot), barterItemName(wornId)));
+            EsmObject wornObj = barterObject(wornId);
+            if (wornObj != null) {
+                wornObjs.put(slot, wornObj);
+            }
         }
+        int capacity = (int) MovementRules.capacity(
+            playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
+        int armor = (int) Math.round(CombatRules.armorRating(wornObjs));
+        inventory.updatePlayer(stacks, worn, (int) Math.ceil(carried), capacity, armor);
     }
 
     /** Drop worn marks for units no longer owned (sold, removed, or used). */
@@ -3474,12 +3595,15 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Combined preview (loot pane): also the black variant, which differs only in clear color. */
     private void setupUiNormalPreview() {
-        java.util.List<String> lootLabels = java.util.Arrays.asList(
-            "Iron Dagger x2", "Gold x12", "Flora Muckspur", "Lockpick x5", "Steel Longsword",
-            "Cheap Wine", "Bread", "Torch x3", "Soul Gem (Common)", "Moon Sugar",
-            "Iron Arrow x24", "Dwarven Shield", "Scroll of Lightning", "Bonemold Cuirass");
-        loot.show("Container", lootLabels, skin);
-        loot.placeWindow(16f, 180f);
+        java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
+        for (String id : java.util.Arrays.asList("iron_dagger", "gold_001", "ingred_flora_muckspawn_01",
+                "lockpick_01", "steel_longsword", "dwarven_shield")) {
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(null, "preview", 1, false);
+            stack.recordId = id;
+            stacks.add(stack);
+        }
+        loot.show("Container", stacks, ContainerWindow.Mode.Loot, false);
+        loot.onResize(stage.getWidth(), stage.getHeight());
         loot.root().setVisible(true);
         stage.getRoot().addActor(loot.root());
         Gdx.app.log("JVM-MW", "ui preview ready");
@@ -3661,13 +3785,17 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Inventory-only preview (ui inventory): sample rows with action buttons. */
     private void setupUiInventoryPreview() {
-        inventory.show(java.util.Arrays.asList(
-            new InventoryScreen.Row("iron_cuirass", "Iron Cuirass", 1, false, false, false),
-            new InventoryScreen.Row("iron_dagger", "Iron Dagger x2", 0, true, false, false),
-            new InventoryScreen.Row("p_restore_health_s", "Standard Restore Health Potion", 0, false, true, false),
-            new InventoryScreen.Row("ingred_corkbulb_root_01", "Corkbulb Root x3", 0, false, true, false),
-            new InventoryScreen.Row("book_skillmarksman1", "The Far Shores of Long Blade", 0, false, false, true),
-            new InventoryScreen.Row("gold_001", "Gold x12", 0, false, false, false)), skin);
+        java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
+        String[][] sample = {{"iron_cuirass", "1"}, {"iron_dagger", "2"}, {"p_restore_health_s", "1"},
+            {"ingred_corkbulb_root_01", "3"}, {"book_skillmarksman1", "1"}, {"gold_001", "12"}};
+        for (String[] row : sample) {
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(null, "preview",
+                Integer.parseInt(row[1]), false);
+            stack.recordId = row[0];
+            stacks.add(stack);
+        }
+        inventory.updatePlayer(stacks,
+            java.util.List.of(new InventoryWindow.WornSlot("1", "Iron Cuirass")), 140, 300, 42);
         inventory.placeWindow(170f, 140f);
         inventory.root().setVisible(true);
         stage.getRoot().addActor(inventory.root());
@@ -3685,7 +3813,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         updateLoader();
         if (!uiPreviewAll && !uiPreviewPieces && !uiPreviewDialogue && !uiPreviewJournal && !uiPreviewBarter
             && !uiPreviewBook && !uiPreviewInventory && !uiPreviewCharacter) {
-            loot.placeWindow(16f, 180f);
+            loot.onResize(stage.getWidth(), stage.getHeight());
         }
         stage.act(Gdx.graphics.getDeltaTime());
         stage.draw();
@@ -3856,23 +3984,58 @@ public final class JvmMwApp extends ApplicationAdapter {
         hud.onResize(stage.getWidth(), stage.getHeight());
         // The debug overlay is the stack's base layer; modal screens stack above it later.
         uiStack = new UiStack(stage.getRoot(), overlay);
-        loot = new LootScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
-        loot.setListener(new LootScreen.Listener() {
+        dragAndDrop = new DragAndDrop();
+        dragAndDrop.setListener(new DragAndDrop.Listener() {
             @Override
-            public void onTake(int index) {
-                playerLoot.addAll(ContainerOpen.take(lootPlaced, index));
-                refreshLootPane();
+            public void onBoundRefused(ItemModel.ItemStack item) {
+                queueMessage("#{sBarterDialog12}");
+            }
+
+            @Override
+            public void onDropped(Object targetModel, ItemModel.ItemStack item, int count) {
+                handleWindowDrop(item, count);
+            }
+
+            @Override
+            public void onFinished() {
+            }
+        });
+        // UI sounds have no player yet; the seam stays seated for the audio pass.
+        dragAndDrop.setSoundHook(new DragAndDrop.SoundHook() {
+            @Override
+            public void playUp(ItemModel.ItemStack item) {
+            }
+
+            @Override
+            public void playDown(ItemModel.ItemStack item) {
+            }
+        });
+        messageQueue = new MessageQueue();
+        messageBoxLayer = new MessageBoxLayer(messageQueue, skin);
+        uiStack.topLayer().addActor(messageBoxLayer);
+        messageBoxLayer.placeWindow(14f, 96f);
+        loot = new ContainerWindow(skin, panel, menuTextures == null ? null : menuTextures.divider(), dragAndDrop);
+        loot.setListener(new ContainerWindow.Listener() {
+            @Override
+            public void onTakeItem(ItemModel.ItemStack stack, int count) {
+                takeFromContainer(stack, count);
+            }
+
+            @Override
+            public void onDragItem(ItemModel.ItemStack stack, int count) {
+                takeFromContainer(stack, count);
             }
 
             @Override
             public void onTakeAll() {
                 playerLoot.addAll(ContainerOpen.takeAll(lootPlaced));
                 refreshLootPane();
+                refreshInventoryPane();
             }
 
             @Override
             public void onCloseRequest() {
-                if ("loot".equals(uiStack.currentName())) {
+                if ("container".equals(uiStack.currentName())) {
                     uiStack.pop();
                 }
             }
@@ -3884,7 +4047,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
                 lootPlaced = null;
             }
+
+            @Override
+            public void onDisposeCorpse() {
+                // Empties the corpse loot; removing the body from the
+                // world has no path yet.
+                if (lootPlaced != null) {
+                    lootPlaced.contents.clear();
+                }
+                refreshLootPane();
+            }
         });
+        loot.setMessageCallback(key -> queueMessage(key));
         character = new CharacterScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         character.setListener(new CharacterScreen.Listener() {
             @Override
@@ -3894,8 +4068,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
-        inventory = new InventoryScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
-        inventory.setListener(new InventoryScreen.Listener() {
+        inventory = new InventoryWindow(skin, panel, menuTextures == null ? null : menuTextures.divider(), dragAndDrop);
+        inventory.setListener(new InventoryWindow.Listener() {
             @Override
             public void onCloseRequest() {
                 if ("inventory".equals(uiStack.currentName())) {
@@ -3904,25 +4078,62 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
 
             @Override
-            public void onEquip(String itemId) {
-                equipFromInventory(itemId);
+            public void onUseEquip(ItemModel.ItemStack stack, int count) {
+                for (int i = 0; i < count; i++) {
+                    useEquipOne(stack.recordId);
+                }
+                refreshInventoryPane();
             }
 
             @Override
-            public void onUnequip(String itemId) {
-                unequipFromInventory(itemId);
+            public void onDropItem(ItemModel.ItemStack stack, int count) {
+                // No world-drop spawn path yet: units leave the inventory.
+                removeLootUnits(stack.recordId, count);
+                refreshInventoryPane();
             }
 
             @Override
-            public void onUse(String itemId) {
-                useFromInventory(itemId);
+            public void onTransferItem(ItemModel.ItemStack stack, int count) {
+                if (lootPlaced != null) {
+                    ContainerOpen.putBack(lootPlaced, stack.recordId, count);
+                    removeLootUnits(stack.recordId, count);
+                    refreshLootPane();
+                }
+                refreshInventoryPane();
             }
 
             @Override
-            public void onRead(String itemId) {
-                readFromInventory(itemId);
+            public void onSellItem(ItemModel.ItemStack stack, int count) {
+                // Barter runs on BarterScreen; selling from here is inert.
+                refreshInventoryPane();
+            }
+
+            @Override
+            public void onDragItem(ItemModel.ItemStack stack, int count) {
+                for (int i = 0; i < count; i++) {
+                    useEquipOne(stack.recordId);
+                }
+                refreshInventoryPane();
+            }
+
+            @Override
+            public void onSlotClicked(String slotLabel) {
+                int colon = slotLabel == null ? -1 : slotLabel.indexOf(':');
+                if (colon <= 0) {
+                    return;
+                }
+                try {
+                    String wornId = wornBySlot.get(Integer.parseInt(slotLabel.substring(0, colon).trim()));
+                    if (wornId != null) {
+                        unequipFromInventory(wornId);
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Slot label carries no number: nothing to unequip.
+                }
+                refreshInventoryPane();
             }
         });
+        inventory.setMessageCallback(key -> queueMessage(key));
         dialogue = new DialogueScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         dialogue.setListener(new DialogueScreen.Listener() {
             @Override
@@ -4362,7 +4573,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 : shortName + "  glError=" + lastGlError + extra + walkStatus() + fps + err
                 + (playerDeathLeft > 0f ? " You died" : ""));
         }
-        stage.act(Gdx.graphics.getDeltaTime());
+        float frameDt = Gdx.graphics.getDeltaTime();
+        if (uiStack != null) {
+            uiStack.onFrame(frameDt);
+        }
+        if (messageBoxLayer != null) {
+            messageBoxLayer.onFrame(frameDt);
+        }
+        stage.act(frameDt);
         stage.draw();
         profiler.end(FrameProfiler.HUD);
         profiler.endFrame();

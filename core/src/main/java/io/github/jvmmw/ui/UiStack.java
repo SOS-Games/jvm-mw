@@ -3,9 +3,13 @@ package io.github.jvmmw.ui;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.Map;
 
 /**
  * Screen stack over one container (the stage in the app). The base
@@ -17,6 +21,10 @@ public final class UiStack {
     private final Group container;
     private final Actor base;
     private final Deque<UiScreen> modal = new ArrayDeque<>();
+    /** Always-on-top layer for drag ghosts and tooltips (above every modal). */
+    private final Group topLayer = new Group();
+    /** Keyboard focus to restore when each screen leaves the stack. */
+    private final Map<UiScreen, Actor> savedFocus = new IdentityHashMap<>();
 
     public UiStack(Group container, Actor base) {
         this.container = container;
@@ -24,31 +32,128 @@ public final class UiStack {
         if (base != null && base.getParent() != container) {
             container.addActor(base);
         }
+        container.addActor(topLayer);
+    }
+
+    /** The always-on-top layer above all modal screens. */
+    public Group topLayer() {
+        return topLayer;
     }
 
     public void push(UiScreen screen) {
         if (screen == null || screen.root() == null) {
             return;
         }
+        saveFocus(screen);
         modal.push(screen);
         screen.root().setVisible(true);
         container.addActor(screen.root());
+        topLayer.toFront();
         screen.onEnter();
         releaseCursor();
     }
 
-    /** Pop the top modal screen. Returns its name, or null when none was open. */
+    /**
+     * Pop the top modal screen. Returns its name, or null when none was
+     * open or the top screen vetoed the exit ({@link UiScreen#canExit()}).
+     */
     public String pop() {
+        UiScreen top = modal.peek();
+        if (top == null || !top.canExit()) {
+            return null;
+        }
+        modal.poll();
+        detach(top);
+        return top.name();
+    }
+
+    /** Pop the top modal screen ignoring its exit veto. */
+    public String forcePop() {
         UiScreen top = modal.poll();
         if (top == null) {
             return null;
         }
-        top.root().remove();
-        top.onExit();
+        detach(top);
+        return top.name();
+    }
+
+    private void detach(UiScreen screen) {
+        screen.root().remove();
+        screen.onExit();
+        restoreFocus(screen);
         if (modal.isEmpty()) {
             catchCursor();
         }
-        return top.name();
+    }
+
+    /** Whether a modal screen with this name is anywhere in the stack. */
+    public boolean containsMode(String name) {
+        if (name == null) {
+            return false;
+        }
+        for (UiScreen screen : modal) {
+            if (name.equals(screen.name())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Remove the topmost screen with this name, wherever it sits.
+     * Returns its name, or null when no such screen is open.
+     */
+    public String removeMode(String name) {
+        if (name == null) {
+            return null;
+        }
+        Iterator<UiScreen> it = modal.iterator();
+        while (it.hasNext()) {
+            UiScreen screen = it.next();
+            if (name.equals(screen.name())) {
+                it.remove();
+                detach(screen);
+                return screen.name();
+            }
+        }
+        return null;
+    }
+
+    /** The top modal screen, or null when only the base overlay shows. */
+    public UiScreen topScreen() {
+        return modal.peek();
+    }
+
+    /** Forward one frame tick to the top modal screen, if any. */
+    public void onFrame(float dt) {
+        UiScreen top = modal.peek();
+        if (top != null) {
+            top.onFrame(dt);
+        }
+    }
+
+    /** True while a text field holds keyboard focus (typing owns the keys). */
+    public boolean textFieldFocused() {
+        var stage = container.getStage();
+        return stage != null && stage.getKeyboardFocus() instanceof TextField;
+    }
+
+    private void saveFocus(UiScreen screen) {
+        var stage = screen.root().getStage();
+        if (stage != null) {
+            savedFocus.put(screen, stage.getKeyboardFocus());
+        }
+    }
+
+    private void restoreFocus(UiScreen screen) {
+        Actor saved = savedFocus.remove(screen);
+        if (saved == null) {
+            return;
+        }
+        var stage = saved.getStage();
+        if (stage != null) {
+            stage.setKeyboardFocus(saved);
+        }
     }
 
     /** Esc closes the top screen first. True when a screen took the key. */
