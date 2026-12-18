@@ -54,7 +54,8 @@ import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.InventoryWindow;
 import io.github.jvmmw.ui.BarterScreen;
-import io.github.jvmmw.ui.DialogueScreen;
+import io.github.jvmmw.ui.DialogueWindowScreen;
+import io.github.jvmmw.ui.PersuasionScreen;
 import io.github.jvmmw.ui.JournalWindowScreen;
 import io.github.jvmmw.ui.BookWindowScreen;
 import io.github.jvmmw.ui.FontRegistry;
@@ -87,7 +88,11 @@ import io.github.jvmmw.esm.BarterRules;
 import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.UseRules;
 import io.github.jvmmw.esm.DialogueScripts;
-import io.github.jvmmw.esm.DialogueSelect;
+import io.github.jvmmw.esm.DialogueDefines;
+import io.github.jvmmw.esm.DialogueFilter;
+import io.github.jvmmw.esm.DialogueManager;
+import io.github.jvmmw.esm.FactionReactionStore;
+import io.github.jvmmw.esm.PersuasionRules;
 import io.github.jvmmw.esm.JournalEntry;
 import io.github.jvmmw.esm.EsmDial;
 import io.github.jvmmw.esm.EsmDialInfo;
@@ -137,7 +142,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The walk-in viewer window: load a cell, fly around, HUD buttons, E to
- * activate. Scene2D is only the overlay — the 3D pass is ForwardRenderer.
+ * activate. Scene2D is only the overlay Ã¢â‚¬â€ the 3D pass is ForwardRenderer.
  *
  * Town is Seyda Neen. Walking recenters nearby cells in the background.
  * F3 dumps a snapshot; F4 toggles the fps overlay; F5 toggles pathgrid;
@@ -167,21 +172,19 @@ public final class JvmMwApp extends ApplicationAdapter {
     private MessageBoxLayer messageBoxLayer;
     private DragAndDrop dragAndDrop;
     private CharacterScreen character;
-    private DialogueScreen dialogue;
+    private DialogueWindowScreen dialogue;
+    /** Conversation manager for the loaded cell's dials (rebuilt per cell). */
+    private DialogueManager dialogueManager;
+    private Map<String, EsmDial> dialogueDialsFor;
+    /** Topic-response journal records, kept apart from quest journal entries. */
+    private final List<JournalEntry> topicJournalEntries = new ArrayList<>();
     /** Lowercase NPC ids already talked to this session (TalkedToPc conditions). */
     private final Set<String> talkedActorIds = new HashSet<>();
     /** Actor id while the dialogue pane is open, else null (F3 readout). */
     private String talkActorId;
-    private List<EsmDial> talkTopics = List.of();
-    private DialogueSelect.Snapshot talkSnapshot;
-    /** Paused result script after a Choice line, waiting for the player's pick. */
-    private List<String> pendingScriptLines;
-    private List<DialogueScripts.Choice> pendingChoices;
     private EsmNpc talkNpc;
     /** AIDT services bits that mean "this merchant trades" (OpenMW AllItems). */
     private static final int BARTER_SERVICES = 0x27FF;
-    /** True when the current actor offers barter (services AllItems bits). */
-    private boolean barterOffered;
     private BarterScreen barter;
     /** Merchant stock/gold by NPC id (lowercase), seeded on first trade. */
     private final Map<String, Map<String, Integer>> merchantStock = new HashMap<>();
@@ -204,13 +207,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     private MwFontMeasurer fontMeasurer;
     /** Data text encoding (default win1252 until a settings file loads). */
     private TextEncoding dataEncoding = TextEncoding.WINDOWS_1252;
-    /** Quest id (lowercase) → highest journal stage recorded. */
+    /** Quest id (lowercase) Ã¢â€ â€™ highest journal stage recorded. */
     private final Map<String, Integer> journalStages = new LinkedHashMap<>();
     /** Append-only journal entries, oldest first. */
     private final List<JournalEntry> journalEntries = new ArrayList<>();
     /** Script-written globals (lowercase name), laid over ESM defaults. */
     private final Map<String, Float> scriptGlobals = new HashMap<>();
-    /** NPC id (lowercase) → current disposition, moved by result scripts. */
+    /** NPC id (lowercase) Ã¢â€ â€™ current disposition, moved by result scripts. */
     private final Map<String, Integer> actorDispositions = new HashMap<>();
     private ContainerOpen.Placed lootPlaced;
     /** Item ids the player has taken from containers, one entry per unit. */
@@ -285,7 +288,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private Table loader;
     private Image loaderImage;
     private Texture loaderTexture;
-    private String loaderCaption = "Loading…";
+    private String loaderCaption = "LoadingÃ¢â‚¬Â¦";
     private Table walkTiles;
     private Label walkTileCaption;
     private ProgressBar[][] walkBars;
@@ -1143,7 +1146,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!show) {
             return;
         }
-        String name = currentVfs.isEmpty() ? "…" : currentVfs.substring(currentVfs.lastIndexOf('/') + 1);
+        String name = currentVfs.isEmpty() ? "Ã¢â‚¬Â¦" : currentVfs.substring(currentVfs.lastIndexOf('/') + 1);
         int tick = (int) (System.currentTimeMillis() / 400 % 4);
         String dots = ".".repeat(tick);
         if (cellStepping && cellBuilder != null) {
@@ -2676,7 +2679,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 continue;
             }
             barterStockIds.add(e.getKey());
-            stockRows.add(barterItemName(e.getKey()) + " (" + avail + ") — "
+            stockRows.add(barterItemName(e.getKey()) + " (" + avail + ") Ã¢â‚¬â€ "
                 + barterBuyPrice(e.getKey()) + "g");
         }
         Map<String, Integer> yours = playerCounts();
@@ -2688,7 +2691,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 continue;
             }
             barterYourIds.add(e.getKey());
-            yourRows.add(barterItemName(e.getKey()) + " (" + avail + ") — "
+            yourRows.add(barterItemName(e.getKey()) + " (" + avail + ") Ã¢â‚¬â€ "
                 + barterSellPrice(e.getKey()) + "g");
         }
         barterBuyPileIds = new ArrayList<>(buyPile.keySet());
@@ -2697,7 +2700,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         for (Map.Entry<String, Integer> e : buyPile.entrySet()) {
             int total = barterBuyPrice(e.getKey()) * e.getValue();
             buyTotal += total;
-            buyRows.add(barterItemName(e.getKey()) + " x" + e.getValue() + " — " + total + "g");
+            buyRows.add(barterItemName(e.getKey()) + " x" + e.getValue() + " Ã¢â‚¬â€ " + total + "g");
         }
         barterSellPileIds = new ArrayList<>(sellPile.keySet());
         List<String> sellRows = new ArrayList<>();
@@ -2705,7 +2708,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         for (Map.Entry<String, Integer> e : sellPile.entrySet()) {
             int total = barterSellPrice(e.getKey()) * e.getValue();
             sellTotal += total;
-            sellRows.add(barterItemName(e.getKey()) + " x" + e.getValue() + " — " + total + "g");
+            sellRows.add(barterItemName(e.getKey()) + " x" + e.getValue() + " Ã¢â‚¬â€ " + total + "g");
         }
         int balance = sellTotal - buyTotal;
         String balanceText = balance > 0 ? "Merchant owes you " + balance + "g"
@@ -2801,8 +2804,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             playerStats.mercantile(), playerStats.luck(), playerStats.personality(),
             barterSellerMercantile(), barterSellerLuck(), barterSellerPersonality(),
             barterPlayerFatigueTerm(), barterSellerFatigueTerm(), combatRng.nextInt(100) + 1);
-        storeDisposition(dispositionNow + (accepted
-            ? BarterRules.BARTER_SUCCESS_DISPOSITION : BarterRules.BARTER_FAIL_DISPOSITION));
+        int barterDelta = accepted
+            ? BarterRules.BARTER_SUCCESS_DISPOSITION : BarterRules.BARTER_FAIL_DISPOSITION;
+        if (dialogueManager != null) {
+            dialogueManager.applyBarterDispositionChange(barterDelta);
+        } else {
+            storeDisposition(dispositionNow + barterDelta);
+        }
         if (!accepted) {
             barterStatus = "The merchant refuses your offer.";
             refreshBarter();
@@ -2839,7 +2847,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         buyPile.clear();
         sellPile.clear();
         barterStatus = "";
-        dialogue.setResponse("Pleasure doing business with you.");
+        dialogue.onTradeComplete();
         if ("barter".equals(uiStack.currentName())) {
             uiStack.pop();
         }
@@ -2910,41 +2918,36 @@ public final class JvmMwApp extends ApplicationAdapter {
         return new BookTypeset.Colour(colour.red(), colour.green(), colour.blue());
     }
 
-    /** Where result scripts write: journal, disposition, loot, globals. */
-    private final DialogueScripts.Sink talkSink = new DialogueScripts.Sink() {
-        @Override
-        public void journal(String questId, int stage) {
-            String key = questId.toLowerCase(java.util.Locale.ROOT);
-            int current = journalStages.getOrDefault(key, 0);
-            if (stage <= current) {
-                return;
-            }
-            journalStages.put(key, stage);
-            String text = "";
-            String display = questId;
-            if (loadedCell != null) {
-                EsmDial dial = loadedCell.dials.get(key);
-                if (dial != null) {
-                    display = dial.id;
-                    for (EsmDialInfo info : dial.infos) {
-                        if (info.disposition == stage) {
-                            text = info.response == null ? "" : info.response;
-                            break;
-                        }
+    /** Record one journal stage advance (result-script Journal writes). */
+    private void recordJournalStage(String questId, int stage) {
+        String key = questId.toLowerCase(java.util.Locale.ROOT);
+        int current = journalStages.getOrDefault(key, 0);
+        if (stage <= current) {
+            return;
+        }
+        journalStages.put(key, stage);
+        String text = "";
+        String display = questId;
+        if (loadedCell != null) {
+            EsmDial dial = loadedCell.dials.get(key);
+            if (dial != null) {
+                display = dial.id;
+                for (EsmDialInfo info : dial.infos) {
+                    if (info.disposition == stage) {
+                        text = info.response == null ? "" : info.response;
+                        break;
                     }
                 }
             }
-            journalEntries.add(new JournalEntry(display, stage, text));
         }
+        journalEntries.add(new JournalEntry(display, stage, text));
+    }
 
+    /** Result-script side effects for the dialogue manager. */
+    private final DialogueManager.ScriptEffects dialogueEffects = new DialogueManager.ScriptEffects() {
         @Override
-        public void modDisposition(int delta) {
-            storeDisposition(dispositionBase(talkNpc) + delta);
-        }
-
-        @Override
-        public void setDisposition(int value) {
-            storeDisposition(value);
+        public void setJournalStage(String questId, int stage) {
+            recordJournalStage(questId, stage);
         }
 
         @Override
@@ -2981,6 +2984,107 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     };
 
+    private boolean hasJournalRecord(List<JournalEntry> records, String topicId, String infoId) {
+        for (JournalEntry entry : records) {
+            if (entry.questId.equalsIgnoreCase(topicId)
+                && entry.infoId != null && entry.infoId.equalsIgnoreCase(infoId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Topic-response journal surface for the dialogue manager. */
+    private final DialogueManager.JournalSink dialogueJournal = new DialogueManager.JournalSink() {
+        @Override
+        public boolean hasJournalEntry(String topicId, String infoId) {
+            return hasJournalRecord(topicJournalEntries, topicId, infoId)
+                || hasJournalRecord(journalEntries, topicId, infoId);
+        }
+
+        @Override
+        public void addTopic(String topicId, String infoId) {
+            topicJournalEntries.add(new JournalEntry(topicId, 0, "", infoId, 0, 0, 0));
+        }
+
+        @Override
+        public void removeLastAddedTopicResponse(String topicId, String actorName) {
+            for (int i = topicJournalEntries.size() - 1; i >= 0; i--) {
+                if (topicJournalEntries.get(i).questId.equalsIgnoreCase(topicId)) {
+                    topicJournalEntries.remove(i);
+                    return;
+                }
+            }
+        }
+    };
+
+    /** Persuasion rolls over live player/NPC state for the dialogue manager. */
+    private final DialogueManager.PersuasionStats dialoguePersuasion = new DialogueManager.PersuasionStats() {
+        @Override
+        public PersuasionRules.Result persuade(PersuasionRules.Type type, int roll) {
+            EsmNpc npc = talkNpc;
+            return PersuasionRules.getPersuasionDispositionChange(type,
+                npcPersonalityOf(npc), npcLuckOf(npc), Math.max(0, npc == null ? 0 : npc.reputation),
+                npcFatigueTermOf(npc), npc == null ? 0 : npc.level,
+                0f, npcMercantileOf(npc), npc == null ? -1 : npc.aiFlee, npc == null ? -1 : npc.aiFight,
+                playerStats.personality(), playerStats.luck(), 0,
+                barterPlayerFatigueTerm(), playerStats.level(),
+                playerStats.skill(PlayerStats.SKILL_SPEECHCRAFT), playerStats.mercantile(),
+                dialogueManager == null ? dispositionBase(npc) : dialogueManager.getCurrentDisposition(),
+                roll);
+        }
+
+        @Override
+        public void setAiSettings(int flee, int fight) {
+            if (talkNpc != null) {
+                talkNpc.aiFlee = flee;
+                talkNpc.aiFight = fight;
+            }
+        }
+
+        @Override
+        public void skillUsageSucceeded(boolean success) {
+            playerSkillUsed(PlayerStats.SKILL_SPEECHCRAFT,
+                success ? SkillRules.USE_SPEECHCRAFT_SUCCESS : SkillRules.USE_SPEECHCRAFT_FAIL, 1f);
+        }
+
+        @Override
+        public void transferGold(int gold) {
+            int left = gold;
+            for (int i = 0; i < playerLoot.size() && left > 0;) {
+                if (playerLoot.get(i).equalsIgnoreCase("gold_001")) {
+                    playerLoot.remove(i);
+                    left--;
+                } else {
+                    i++;
+                }
+            }
+        }
+
+        @Override
+        public int playerGold() {
+            return playerGoldNow();
+        }
+    };
+
+    private static int npcPersonalityOf(EsmNpc npc) {
+        return npc != null && npc.personality >= 0 ? npc.personality : 40;
+    }
+
+    private static int npcLuckOf(EsmNpc npc) {
+        return npc != null && npc.luck >= 0 ? npc.luck : 40;
+    }
+
+    private static int npcMercantileOf(EsmNpc npc) {
+        return npc != null && npc.mercantile >= 0 ? npc.mercantile : 25;
+    }
+
+    private float npcFatigueTermOf(EsmNpc npc) {
+        return cellBuilder == null || npc == null || npc.id == null
+            ? (float) CombatRules.FATIGUE_BASE
+            : cellBuilder.npcFatigueTerm(npc.id.toLowerCase(java.util.Locale.ROOT));
+    }
+
     /**
      * OpenMW mechanicsmanagerimp.cpp:486-572 @ f4bec41
      * (getDerivedDisposition). Java supplies personality, disease
@@ -2989,19 +3093,16 @@ public final class JvmMwApp extends ApplicationAdapter {
      * Java state yet and read neutral.
      */
     private int derivedDisposition(EsmNpc npc) {
-        boolean diseased = false;
-        if (cellBuilder != null && loadedCell != null) {
-            for (io.github.jvmmw.actor.EffectInstance inst : cellBuilder.playerEffectsLive()) {
-                if (inst != null && inst.spellStore) {
-                    EsmSpell spell = loadedCell.spells.get(inst.sourceId);
-                    if (spell != null && (spell.type == EsmSpell.TYPE_DISEASE
-                        || spell.type == EsmSpell.TYPE_BLIGHT)) {
-                        diseased = true;
-                        break;
-                    }
-                }
-            }
-        }
+        return derivedDispositionCalc(npc, true, true);
+    }
+
+    /** Unclamped derived disposition minus charm (goodbye commit reading). */
+    private int derivedMinusCharm(EsmNpc npc) {
+        return derivedDispositionCalc(npc, false, false);
+    }
+
+    private int derivedDispositionCalc(EsmNpc npc, boolean includeCharm, boolean clamp) {
+        boolean diseased = playerCommonDisease() || playerBlightDisease();
         boolean weaponDrawn = false;
         if (loadedCell != null) {
             for (String itemId : wornBySlot.values()) {
@@ -3015,10 +3116,36 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         }
-        float charm = cellBuilder == null || npc == null || npc.id == null ? 0f
+        float charm = !includeCharm || cellBuilder == null || npc == null || npc.id == null ? 0f
             : cellBuilder.npcEffectAggregate(npc.id.toLowerCase(java.util.Locale.ROOT), MagicRules.EFFECT_CHARM);
-        return BarterRules.derivedDisposition(dispositionBase(npc), 0, false,
-            playerStats.personality(), 0f, 0, 0, diseased, weaponDrawn, charm);
+        return clamp
+            ? BarterRules.derivedDisposition(dispositionBase(npc), 0, false,
+                playerStats.personality(), 0f, 0, 0, diseased, weaponDrawn, charm)
+            : BarterRules.derivedDispositionUnclamped(dispositionBase(npc), 0, false,
+                playerStats.personality(), 0f, 0, 0, diseased, weaponDrawn, charm);
+    }
+
+    private boolean playerCommonDisease() {
+        return playerDiseaseType() == EsmSpell.TYPE_DISEASE;
+    }
+
+    private boolean playerBlightDisease() {
+        return playerDiseaseType() == EsmSpell.TYPE_BLIGHT;
+    }
+
+    private int playerDiseaseType() {
+        if (cellBuilder != null && loadedCell != null) {
+            for (io.github.jvmmw.actor.EffectInstance inst : cellBuilder.playerEffectsLive()) {
+                if (inst != null && inst.spellStore) {
+                    EsmSpell spell = loadedCell.spells.get(inst.sourceId);
+                    if (spell != null && (spell.type == EsmSpell.TYPE_DISEASE
+                        || spell.type == EsmSpell.TYPE_BLIGHT)) {
+                        return spell.type;
+                    }
+                }
+            }
+        }
+        return -1;
     }
 
     /** Stored disposition for an NPC, else its record byte, else 50. */
@@ -3041,103 +3168,336 @@ public final class JvmMwApp extends ApplicationAdapter {
             Math.max(0, Math.min(100, value)));
     }
 
-    /** Run one INFO result script (greeting or picked topic reply). */
-    private void runTalkScript(EsmDialInfo info) {
-        if (info == null || info.resultScript == null || info.resultScript.isBlank()) {
+    /** Build (or rebuild for a new cell) the conversation manager and seat it. */
+    private void ensureDialogueManager() {
+        if (loadedCell == null || dialogue == null) {
             return;
         }
-        handleTalkResult(DialogueScripts.run(info.resultScript, talkActorId, talkSink));
+        if (dialogueManager != null && dialogueDialsFor == loadedCell.dials) {
+            return;
+        }
+        dialogueManager = new DialogueManager(loadedCell.dials,
+            new FactionReactionStore(null), null, null, null, null, null,
+            dialogueEffects, dialogueJournal, dialoguePersuasion,
+            () -> combatRng.nextInt(100), () -> false, null);
+        dialogueDialsFor = loadedCell.dials;
+        dialogue.setProvider(dialogueManager);
     }
 
-    /** A paused script (Choice) shows its options; anything else clears the pause. */
-    private void handleTalkResult(DialogueScripts.Result result) {
-        if (result.pendingChoices != null && !result.pendingChoices.isEmpty()) {
-            pendingScriptLines = result.remainingLines;
-            pendingChoices = result.pendingChoices;
-            List<String> labels = new ArrayList<>(result.pendingChoices.size());
-            for (DialogueScripts.Choice choice : result.pendingChoices) {
-                labels.add(choice.text);
+    /** Live per-NPC manager state for one conversation. */
+    private DialogueManager.ActorState talkActorState(EsmNpc npc) {
+        return new DialogueManager.ActorState() {
+            @Override
+            public String actorId() {
+                return npc.id == null ? "" : npc.id;
             }
-            dialogue.showChoices(labels, skin);
-        } else {
-            pendingScriptLines = null;
-            pendingChoices = null;
+
+            @Override
+            public boolean hasTalkedToPlayer() {
+                return talkedActorIds.contains(actorId().toLowerCase(java.util.Locale.ROOT));
+            }
+
+            @Override
+            public void markTalkedToPlayer() {
+                talkedActorIds.add(actorId().toLowerCase(java.util.Locale.ROOT));
+            }
+
+            @Override
+            public int getBaseDisposition() {
+                return dispositionBase(npc);
+            }
+
+            @Override
+            public void setBaseDisposition(int value) {
+                if (npc.id != null) {
+                    actorDispositions.put(npc.id.toLowerCase(java.util.Locale.ROOT), value);
+                }
+            }
+
+            @Override
+            public String actorName() {
+                return npc.name == null || npc.name.isEmpty() ? actorId() : npc.name;
+            }
+
+            @Override
+            public DialogueFilter.Conditions conditions() {
+                return talkConditions(npc);
+            }
+
+            @Override
+            public DialogueDefines.Context definesContext() {
+                return talkDefinesContext(npc);
+            }
+
+            @Override
+            public int derivedMinusCharm() {
+                return JvmMwApp.this.derivedMinusCharm(npc);
+            }
+        };
+    }
+
+    /** Live filter conditions over current game state (no open-time snapshot). */
+    private DialogueFilter.Conditions talkConditions(EsmNpc npc) {
+        return new DialogueFilter.Conditions() {
+            @Override
+            public String actorId() {
+                return npc.id == null ? "" : npc.id;
+            }
+
+            @Override
+            public String actorRace() {
+                return npc.race == null ? "" : npc.race;
+            }
+
+            @Override
+            public String actorClass() {
+                return npc.classId == null ? "" : npc.classId;
+            }
+
+            @Override
+            public String actorFaction() {
+                return npc.factionId == null ? "" : npc.factionId;
+            }
+
+            @Override
+            public int actorGenderCode() {
+                return npc.female() ? 0 : 1;
+            }
+
+            @Override
+            public int actorLevel() {
+                return npc.level;
+            }
+
+            @Override
+            public int actorReputation() {
+                return Math.max(0, npc.reputation);
+            }
+
+            @Override
+            public int actorRank() {
+                return npc.rank;
+            }
+
+            @Override
+            public int aiSetting(int argument) {
+                return switch (argument) {
+                    case 0 -> npc.aiHello;
+                    case 1 -> npc.aiFight;
+                    case 2 -> npc.aiFlee;
+                    case 3 -> npc.aiAlarm;
+                    default -> 0;
+                };
+            }
+
+            @Override
+            public String actorCellName() {
+                return loadedCell == null ? "" : loadedCell.name;
+            }
+
+            @Override
+            public int playerLevel() {
+                return playerStats.level();
+            }
+
+            @Override
+            public boolean playerCommonDisease() {
+                return JvmMwApp.this.playerCommonDisease();
+            }
+
+            @Override
+            public boolean playerBlightDisease() {
+                return JvmMwApp.this.playerBlightDisease();
+            }
+
+            @Override
+            public float playerHealth() {
+                return playerVitals.health;
+            }
+
+            @Override
+            public float playerMagicka() {
+                return playerVitals.magicka;
+            }
+
+            @Override
+            public float playerFatigue() {
+                return playerVitals.fatigue;
+            }
+
+            @Override
+            public int playerHealthPercent() {
+                return playerVitals.baseHealth > 0f
+                    ? Math.round(100f * playerVitals.health / playerVitals.baseHealth) : 0;
+            }
+
+            @Override
+            public int journalIndex(String topicId) {
+                return journalStages.getOrDefault(topicId.toLowerCase(java.util.Locale.ROOT), 0);
+            }
+
+            @Override
+            public int inventoryCount(String itemId) {
+                int count = 0;
+                for (String item : playerLoot) {
+                    if (item.equalsIgnoreCase(itemId)) {
+                        count++;
+                    }
+                }
+                return count;
+            }
+
+            @Override
+            public char globalType(String name) {
+                String key = name.toLowerCase(java.util.Locale.ROOT);
+                return scriptGlobals.containsKey(key)
+                    || (loadedCell != null && loadedCell.globals.containsKey(key)) ? 'f' : ' ';
+            }
+
+            @Override
+            public float globalFloat(String name) {
+                String key = name.toLowerCase(java.util.Locale.ROOT);
+                Float value = scriptGlobals.get(key);
+                if (value == null && loadedCell != null) {
+                    value = loadedCell.globals.get(key);
+                }
+                return value == null ? 0f : value;
+            }
+
+            @Override
+            public boolean inExteriorOrQuasiExterior() {
+                return loadedCell != null && !loadedCell.interior;
+            }
+
+            @Override
+            public int derivedDisposition() {
+                return JvmMwApp.this.derivedDisposition(npc);
+            }
+
+            @Override
+            public int factionReaction(String faction1, String faction2) {
+                return dialogueManager == null ? 0
+                    : dialogueManager.getFactionReaction(faction1, faction2);
+            }
+
+            @Override
+            public EsmDial findDialogue(String id) {
+                return loadedCell == null ? null
+                    : loadedCell.dials.get(id.toLowerCase(java.util.Locale.ROOT));
+            }
+        };
+    }
+
+    /** Defines substitution context over the speaker; player identity arrives with chargen. */
+    private DialogueDefines.Context talkDefinesContext(EsmNpc npc) {
+        return new DialogueDefines.Context() {
+            @Override
+            public String getActorName() {
+                return npc.name == null ? "" : npc.name;
+            }
+
+            @Override
+            public String getNPCRace() {
+                return npc.race == null ? "" : npc.race;
+            }
+
+            @Override
+            public String getNPCClass() {
+                return npc.classId == null ? "" : npc.classId;
+            }
+
+            @Override
+            public String getNPCFaction() {
+                return npc.factionId == null ? "" : npc.factionId;
+            }
+
+            @Override
+            public String getCurrentCellName() {
+                return loadedCell == null ? "" : loadedCell.name;
+            }
+
+            @Override
+            public List<String> getGlobals() {
+                java.util.LinkedHashSet<String> names =
+                    new java.util.LinkedHashSet<>(scriptGlobals.keySet());
+                if (loadedCell != null) {
+                    names.addAll(loadedCell.globals.keySet());
+                }
+                return new ArrayList<>(names);
+            }
+
+            private float globalValue(String name) {
+                String key = name.toLowerCase(java.util.Locale.ROOT);
+                Float value = scriptGlobals.get(key);
+                if (value == null && loadedCell != null) {
+                    value = loadedCell.globals.get(key);
+                }
+                return value == null ? 0f : value;
+            }
+
+            @Override
+            public char getGlobalType(String name) {
+                String key = name.toLowerCase(java.util.Locale.ROOT);
+                return scriptGlobals.containsKey(key)
+                    || (loadedCell != null && loadedCell.globals.containsKey(key)) ? 'f' : ' ';
+            }
+
+            @Override
+            public int getGlobalShort(String name) {
+                return (int) globalValue(name);
+            }
+
+            @Override
+            public int getGlobalLong(String name) {
+                return (int) globalValue(name);
+            }
+
+            @Override
+            public float getGlobalFloat(String name) {
+                return globalValue(name);
+            }
+        };
+    }
+
+    /** Goodbye commit, then pop (every dialogue exit path goes here). */
+    private void popDialogue() {
+        if (dialogueManager != null) {
+            dialogueManager.goodbyeSelected();
         }
+        if ("dialogue".equals(uiStack.currentName())) {
+            uiStack.pop();
+        }
+    }
+
+    /** Pane services over the NPC record; travel/companion surfaces arrive later. */
+    private DialogueWindowScreen.ActorServices talkServices(EsmNpc npc) {
+        return new DialogueWindowScreen.ActorServices(npc.services, true, false, false);
     }
 
     /**
-     * Open talk with an NPC (E). Greeting and topic list resolve
-     * once, here; the snapshot is taken before this actor counts
-     * as talked to, so TalkedToPc reads previous conversations.
+     * Open talk with an NPC (E). The manager owns greeting search,
+     * topic learning, choices, and the disposition triple; the
+     * window only renders what the manager emits.
      */
     private void openDialogue(EsmNpc npc) {
         if (dialogue == null || uiStack == null || loadedCell == null || npc == null) {
             return;
         }
-        DialogueSelect.Snapshot snapshot = talkSnapshot(npc);
-        List<EsmDial> topics = DialogueSelect.offeredTopics(loadedCell.dials, snapshot);
-        EsmDialInfo greeting = DialogueSelect.greeting(loadedCell.dials, snapshot);
-        List<String> labels = new ArrayList<>(topics.size());
-        for (EsmDial dial : topics) {
-            labels.add(dial.id);
-        }
-        barterOffered = (npc.services & BARTER_SERVICES) != 0;
-        if (barterOffered) {
-            labels.add("Barter");
-        }
-        talkSnapshot = snapshot;
-        talkTopics = topics;
-        talkActorId = npc.id;
+        ensureDialogueManager();
         talkNpc = npc;
+        talkActorId = npc.id;
         String heading = npc.name == null || npc.name.isEmpty() ? npc.id : npc.name;
-        dialogue.show(heading, greeting == null ? "" : greeting.response, labels, skin);
-        dialogue.setDisposition(snapshot.actorDisposition);
-        runTalkScript(greeting);
-        talkedActorIds.add((npc.id == null ? "" : npc.id).toLowerCase(java.util.Locale.ROOT));
+        dialogue.openConversation(heading, talkServices(npc), "", "");
+        if (dialogueManager != null) {
+            dialogueManager.startDialogue(talkActorState(npc), dialogue::addResponse);
+            dialogue.updateTopics();
+        }
         if (!"dialogue".equals(uiStack.currentName())) {
             uiStack.push(dialogue);
             dialogue.onResize(stage.getWidth(), stage.getHeight());
         }
     }
 
-    /**
-     * Fresh condition snapshot for one talk. Numbers are today's
-     * honest game state: vitals and loot are real; level,
-     * reputation, race, gender, and stats have no system yet and
-     * keep their defaults (unevaluable conditions pass silently).
-     */
-    private DialogueSelect.Snapshot talkSnapshot(EsmNpc npc) {
-        DialogueSelect.Snapshot s = new DialogueSelect.Snapshot();
-        s.actorId = npc.id == null ? "" : npc.id;
-        s.actorRace = npc.race == null ? "" : npc.race;
-        s.actorClass = npc.classId == null ? "" : npc.classId;
-        s.actorFaction = npc.factionId == null ? "" : npc.factionId;
-        s.actorGender = npc.female() ? 1 : 0;
-        s.actorLevel = npc.level;
-        s.actorDisposition = dispositionBase(npc);
-        s.actorRank = npc.rank;
-        s.actorReputation = Math.max(0, npc.reputation);
-        s.aiHello = npc.aiHello;
-        s.aiFight = npc.aiFight;
-        s.aiFlee = npc.aiFlee;
-        s.aiAlarm = npc.aiAlarm;
-        s.cell = loadedCell == null ? "" : loadedCell.name;
-        s.playerHealth = (int) playerVitals.health;
-        s.playerHealthPercent = playerVitals.baseHealth > 0f
-            ? Math.round(100f * playerVitals.health / playerVitals.baseHealth) : -1;
-        s.playerMagicka = (int) playerVitals.magicka;
-        s.playerFatigue = (int) playerVitals.fatigue;
-        s.talkedToActor = talkedActorIds.contains(s.actorId.toLowerCase(java.util.Locale.ROOT));
-        if (loadedCell != null) {
-            s.globals.putAll(loadedCell.globals);
-        }
-        s.globals.putAll(scriptGlobals);
-        s.journal.putAll(journalStages);
-        for (String item : playerLoot) {
-            s.inventory.merge(item.toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
-        }
-        return s;
-    }
 
     /** Open the loot pane on a container (E activation). Pushes only once. */
     private void openLootPane(ContainerOpen.Placed opened) {
@@ -3512,7 +3872,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         for (int half = 0; half < 4; half++) {
             int a = half * 2;
             lines.add(PlayerStats.ATTRIBUTE_NAMES[a] + " " + playerStats.attribute(a)
-                + " · " + PlayerStats.ATTRIBUTE_NAMES[a + 1] + " " + playerStats.attribute(a + 1));
+                + " Ã‚Â· " + PlayerStats.ATTRIBUTE_NAMES[a + 1] + " " + playerStats.attribute(a + 1));
         }
         lines.add("Skills");
         for (int i = 0; i < PlayerStats.SKILL_NAMES.length; i += 3) {
@@ -3816,14 +4176,13 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Dialogue-only preview (ui dialogue): sample greeting and topics, centered. */
     private void setupUiDialoguePreview() {
-        dialogue.show("Sellus Gravius",
+        dialogue.openConversation("Sellus Gravius",
+            new DialogueWindowScreen.ActorServices(
+                DialogueWindowScreen.NPC_ALL_ITEMS, true, false, false),
+            "",
             "Ah, here's the insect I've been expecting. You have some papers for me, "
                 + "and it is my duty to deliver those papers to the Emperor. Never mind "
-                + "your past. I'm sure you will be of great use to the Empire.",
-            java.util.Arrays.asList(
-                "my papers", "Seyda Neen", "Census and Excise Office", "the Emperor",
-                "Cloudrest", "goodbye"),
-            skin);
+                + "your past. I'm sure you will be of great use to the Empire.");
         dialogue.setDisposition(66);
         dialogue.placeWindow(117f, 110f);
         dialogue.root().setVisible(true);
@@ -3849,10 +4208,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Barter-only preview (ui barter): sample stock, goods, and piles. */
     private void setupUiBarterPreview() {
         barter.show("Arrille",
-            java.util.Arrays.asList("Iron Dagger (2) — 45g", "Bread (5) — 3g", "Torch (4) — 2g"),
-            java.util.Arrays.asList("Rusty Spoon (1) — 1g", "Corkbulb (3) — 2g"),
-            java.util.Arrays.asList("Iron Dagger x1 — 45g"),
-            java.util.Arrays.asList("Corkbulb x1 — 2g"),
+            java.util.Arrays.asList("Iron Dagger (2) Ã¢â‚¬â€ 45g", "Bread (5) Ã¢â‚¬â€ 3g", "Torch (4) Ã¢â‚¬â€ 2g"),
+            java.util.Arrays.asList("Rusty Spoon (1) Ã¢â‚¬â€ 1g", "Corkbulb (3) Ã¢â‚¬â€ 2g"),
+            java.util.Arrays.asList("Iron Dagger x1 Ã¢â‚¬â€ 45g"),
+            java.util.Arrays.asList("Corkbulb x1 Ã¢â‚¬â€ 2g"),
             "Your gold: 120", "Arrille's gold: 300", "You owe 43g", "", skin);
         barter.placeWindow(80f, 90f);
         barter.root().setVisible(true);
@@ -4045,7 +4404,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         Window win = new Window("JVM-MW", skin);
         Table body = new Table();
         body.defaults().pad(6);
-        status = new Label("Loading…", skin);
+        status = new Label("LoadingÃ¢â‚¬Â¦", skin);
         status.setWrap(true);
         body.add(status).width(420).colspan(3).row();
         body.add(meshButton("Town", EXT_PREFIX + TestData.TOWN_GRID_X + "," + TestData.TOWN_GRID_Y));
@@ -4269,53 +4628,78 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         });
         inventory.setMessageCallback(key -> queueMessage(key));
-        dialogue = new DialogueScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
-        dialogue.setListener(new DialogueScreen.Listener() {
+        dialogue = new DialogueWindowScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(),
+            TextColours.loadColours(null), null, fontMeasurer, fontMeasurer,
+            fontRegistry.defaultFontName(), null);
+        dialogue.setColorTopicsEnabled(settingsStore.colorTopicEnabled());
+        dialogue.setSoundHook(BookWindowScreen.SoundHook.NO_OP);
+        dialogue.setListener(new DialogueWindowScreen.Listener() {
             @Override
-            public void onTopic(int index) {
-                if (index == talkTopics.size() && barterOffered) {
-                    openBarter();
-                    return;
+            public void onTopicActivated(String topicId) {
+                if (dialogueManager != null) {
+                    dialogueManager.keywordSelected(topicId, dialogue::addResponse);
+                    dialogue.updateTopics();
                 }
-                if (index < 0 || index >= talkTopics.size() || talkSnapshot == null) {
-                    return;
-                }
-                pendingScriptLines = null;
-                pendingChoices = null;
-                dialogue.clearChoices();
-                EsmDialInfo info = DialogueSelect.best(talkTopics.get(index), talkSnapshot);
-                dialogue.setResponse(info == null ? "" : info.response);
-                runTalkScript(info);
             }
 
             @Override
-            public void onChoice(int index) {
-                if (index < 0 || pendingChoices == null || index >= pendingChoices.size()
-                    || pendingScriptLines == null) {
-                    return;
+            public void onChoiceActivated(int choiceId) {
+                if (dialogueManager != null) {
+                    dialogueManager.questionAnswered(choiceId, dialogue::addResponse);
+                    dialogue.updateTopics();
                 }
-                int choiceId = pendingChoices.get(index).id;
-                List<String> lines = pendingScriptLines;
-                pendingScriptLines = null;
-                pendingChoices = null;
-                handleTalkResult(DialogueScripts.resume(lines, choiceId, talkActorId, talkSink));
+            }
+
+            @Override
+            public void onGoodbyeActivated() {
+                popDialogue();
             }
 
             @Override
             public void onCloseRequest() {
-                if ("dialogue".equals(uiStack.currentName())) {
-                    uiStack.pop();
+                popDialogue();
+            }
+
+            @Override
+            public void onServiceSelected(DialogueWindowScreen.Service service) {
+                DialogueManager.ServiceType type = switch (service) {
+                    case BARTER -> DialogueManager.ServiceType.BARTER;
+                    case SPELLS -> DialogueManager.ServiceType.SPELLS;
+                    case TRAVEL -> DialogueManager.ServiceType.TRAVEL;
+                    case SPELLMAKING -> DialogueManager.ServiceType.SPELLMAKING;
+                    case ENCHANTING -> DialogueManager.ServiceType.ENCHANTING;
+                    case TRAINING -> DialogueManager.ServiceType.TRAINING;
+                    case REPAIR -> DialogueManager.ServiceType.REPAIR;
+                    case COMPANION_SHARE -> null;
+                };
+                if (dialogueManager != null && type != null
+                    && dialogueManager.checkServiceRefused(dialogue::addResponse, type)) {
+                    return;
+                }
+                // Only barter has a wired screen this pass; the
+                // spell-service screens land with the spell phase.
+                if (service == DialogueWindowScreen.Service.BARTER) {
+                    openBarter();
+                }
+            }
+
+            @Override
+            public void onPersuasionAction(PersuasionScreen.Action action) {
+                if (dialogueManager != null) {
+                    dialogueManager.persuade(action, dialogue::addResponse);
+                    dialogue.updateTopics();
                 }
             }
 
             @Override
             public void onPaneClosed() {
+                if (dialogueManager != null) {
+                    dialogueManager.goodbyeSelected();
+                    dialogueManager.clear();
+                }
                 talkActorId = null;
-                talkTopics = List.of();
-                talkSnapshot = null;
                 talkNpc = null;
-                pendingScriptLines = null;
-                pendingChoices = null;
             }
         });
         journal = new JournalWindowScreen(skin, panel,
@@ -4390,8 +4774,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         });
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
         // before the frame timer starts, so the loading screen does not hitch.
-        AwtText.render("Loading …", 42);
-        setLoaderCaption("Loading …");
+        AwtText.render("Loading Ã¢â‚¬Â¦", 42);
+        setLoaderCaption("Loading Ã¢â‚¬Â¦");
         stage.draw();
     }
 

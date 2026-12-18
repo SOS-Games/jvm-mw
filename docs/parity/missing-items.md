@@ -83,8 +83,11 @@ rolled up in this file). The shape of the remaining work:
   (FontRegistry/MwFontMeasurer over retained bitmap fonts, per-unit
   ContainerStore for world containers, SettingsStore at boot) and
   swapped the book and journal screens onto BookWindowScreen /
-  JournalWindowScreen. Still unwired behind named blockers: dialogue
-  provider switch, spell-service triggers, chargen/boot, save
+  JournalWindowScreen. The dialogue switch then seated
+  DialogueManager behind DialogueWindowScreen (first-match replies,
+  goodbye disposition commit, persuasion rolls, service-refusal
+  speech; DialogueScreen retired). Still unwired behind named
+  blockers: spell-service triggers and screens, chargen/boot, save
   persistence and cfg load (Pass 2), the per-unit player inventory
   cut (world containers are per-unit; the player still carries a
   count list), world drop spawn, and GMST parsing (deferred except

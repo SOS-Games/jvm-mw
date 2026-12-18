@@ -13,6 +13,7 @@ dependencies {
   implementation "com.github.SOS-Games.jvm-engine:engine-3d:0.1.0"
   implementation "com.github.SOS-Games.jvm-engine:engine-physics:0.1.0"
   testImplementation "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-desktop"
+  testImplementation "com.badlogicgames.gdx:gdx-backend-headless:$gdxVersion"
   testImplementation "com.badlogicgames.gdx:gdx-bullet-platform:$gdxVersion:natives-desktop"
   testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
   testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"

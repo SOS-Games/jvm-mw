@@ -345,7 +345,7 @@ public final class DialogueWindowScreen extends UiScreen {
         window.add(body);
         window.pack();
         ((Group) root()).addActor(window);
-        ((Group) root()).addActor(persuasion.root());
+        ((Group) root()).addActor(this.persuasion.root());
     }
 
     private ProgressBar makeDispositionBar(Skin skin) {

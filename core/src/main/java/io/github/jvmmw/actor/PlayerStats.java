@@ -17,6 +17,8 @@ import java.util.Arrays;
 public final class PlayerStats {
     /** Mercantile skill index in stored order. */
     public static final int SKILL_MERCANTILE = 24;
+    /** Speechcraft skill index in stored order. */
+    public static final int SKILL_SPEECHCRAFT = 25;
     /** Enchant skill index in stored order. */
     public static final int SKILL_ENCHANT = 9;
     /** Alchemy skill index in stored order. */

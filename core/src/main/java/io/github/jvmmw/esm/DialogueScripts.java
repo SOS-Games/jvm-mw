@@ -44,6 +44,12 @@ public final class DialogueScripts {
         void removeItem(String itemId, int count);
         void setGlobal(String name, float value);
         boolean isGlobal(String name);
+        /** Result-script `Goodbye` command (plan T8a). */
+        default void goodbye() {
+        }
+        /** Result-script `AddTopic "topic"` command (plan T8a). */
+        default void addTopic(String topic) {
+        }
     }
 
     /** One {@code Choice} option: display text and its Choice id. */
@@ -279,6 +285,29 @@ public final class DialogueScripts {
                     } catch (NumberFormatException e) {
                         result.ignored++;
                     }
+                }
+                break;
+            case "goodbye":
+                if (sink != null) {
+                    sink.goodbye();
+                }
+                result.executed++;
+                break;
+            case "addtopic":
+                if (args.isEmpty()) {
+                    result.ignored++;
+                } else {
+                    // The topic name is the rest of the line joined
+                    // back (topics contain spaces; tokenize split them).
+                    StringBuilder topic = new StringBuilder(args.get(0));
+                    for (int i = 1; i < args.size(); i++) {
+                        topic.append(' ').append(args.get(i));
+                    }
+                    if (sink != null) {
+                        sink.addTopic(topic.toString()
+                            .replaceAll("^\"|\"$", ""));
+                    }
+                    result.executed++;
                 }
                 break;
             case "moddisposition":

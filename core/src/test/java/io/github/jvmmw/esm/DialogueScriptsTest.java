@@ -65,10 +65,24 @@ class DialogueScriptsTest {
             return knownGlobals.contains(name.toLowerCase(Locale.ROOT));
         }
 
+        final List<String> addedTopics = new ArrayList<>();
+        boolean goodbyeCalled;
+
+        @Override
+        public void goodbye() {
+            goodbyeCalled = true;
+        }
+
+        @Override
+        public void addTopic(String topic) {
+            addedTopics.add(topic);
+        }
+
         boolean untouched() {
             return journals.isEmpty() && modDispositions.isEmpty()
                 && setDispositions.isEmpty() && adds.isEmpty()
-                && removes.isEmpty() && setGlobals.isEmpty();
+                && removes.isEmpty() && setGlobals.isEmpty()
+                && addedTopics.isEmpty() && !goodbyeCalled;
         }
     }
 
@@ -81,6 +95,16 @@ class DialogueScriptsTest {
         assertEquals(0, result.ignored);
         assertEquals(0, result.skippedFlow);
         assertEquals(List.of("X:10", "X:5"), sink.journals);
+    }
+
+    @Test
+    void goodbyeAndAddTopicReachSink() {
+        RecordingSink sink = new RecordingSink();
+        DialogueScripts.Result result = DialogueScripts.run(
+            "AddTopic \"my papers\"\nGoodbye", "Sellus Gravius", sink);
+        assertEquals(2, result.executed);
+        assertEquals(List.of("my papers"), sink.addedTopics);
+        assertTrue(sink.goodbyeCalled);
     }
 
     @Test

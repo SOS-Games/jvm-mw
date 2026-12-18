@@ -298,4 +298,14 @@ class BarterRulesTest {
         assertEquals(100, BarterRules.derivedDisposition(95, 0, true, 100, 0f, 0, 0, false, false, 0f));
         assertEquals(0, BarterRules.derivedDisposition(5, 0, false, 50, 0f, 0, 0, true, false, 0f));
     }
+
+    @Test
+    void derivedDispositionUnclampedCases() {
+        // Same sums as derivedDispositionCases without the [0,100] clamp:
+        // base 0 with personality 30 gives 0.5*(30-50) = -10;
+        // base 100, same race (+5), personality 100 (+25) gives 130.
+        assertEquals(-10, BarterRules.derivedDispositionUnclamped(0, 0, false, 30, 0f, 0, 0, false, false, 0f));
+        assertEquals(130, BarterRules.derivedDispositionUnclamped(100, 0, true, 100, 0f, 0, 0, false, false, 0f));
+        assertEquals(50, BarterRules.derivedDispositionUnclamped(50, 0, false, 50, 0f, 0, 0, false, false, 0f));
+    }
 }

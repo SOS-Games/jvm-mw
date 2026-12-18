@@ -56,6 +56,32 @@ public final class BarterRules {
                                          float factionReaction, int factionRank,
                                          int bounty, boolean diseased,
                                          boolean weaponDrawn, float charmMagnitude) {
+        float x = derivedRaw(baseDisposition, crimeDispositionModifier, sameRace,
+            playerPersonality, factionReaction, factionRank, bounty, diseased,
+            weaponDrawn, charmMagnitude);
+        return Math.max(0, Math.min(100, (int) x));
+    }
+
+    /**
+     * The same sum without the 0..100 clamp, for goodbyeSelected's
+     * derived-minus-charm reading (dialoguemanagerimp.cpp:441-462
+     * @ f4bec41; plan T9a).
+     */
+    public static int derivedDispositionUnclamped(int baseDisposition, int crimeDispositionModifier,
+                                                  boolean sameRace, int playerPersonality,
+                                                  float factionReaction, int factionRank,
+                                                  int bounty, boolean diseased,
+                                                  boolean weaponDrawn, float charmMagnitude) {
+        return (int) derivedRaw(baseDisposition, crimeDispositionModifier, sameRace,
+            playerPersonality, factionReaction, factionRank, bounty, diseased,
+            weaponDrawn, charmMagnitude);
+    }
+
+    private static float derivedRaw(int baseDisposition, int crimeDispositionModifier,
+                                    boolean sameRace, int playerPersonality,
+                                    float factionReaction, int factionRank,
+                                    int bounty, boolean diseased,
+                                    boolean weaponDrawn, float charmMagnitude) {
         float x = baseDisposition + crimeDispositionModifier;
         if (sameRace) {
             x += DISP_RACE_MOD;
@@ -70,7 +96,7 @@ public final class BarterRules {
             x += DISP_WEAPON_DRAWN;
         }
         x += charmMagnitude;
-        return Math.max(0, Math.min(100, (int) x));
+        return x;
     }
 
     private BarterRules() {

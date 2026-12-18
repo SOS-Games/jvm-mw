@@ -36,7 +36,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | bookpage.cpp | BookPage widget: render one book page (page background, text, images) | ui/BookWindowScreen.java | PARTIAL | Paginated render from BookFormatter pages wired (wiring batch Pass 1); page art absent and no prod ImageProvider (formatter images fall back to captions); measure/render drift disclosed (in-game A/B pending) |
 
-| bookwindow.cpp | Book window: page next/prev, close, take-book-from-container button | ui/BookWindowScreen.java | PARTIAL | Wired (wiring batch Pass 1): inventory reads push BookWindowScreen with BookFormatter over MwFontMeasurer; paging works; Take button present but hidden on inventory reads (takeShown=false), definesFixer identity until dialogue lands |
+| bookwindow.cpp | Book window: page next/prev, close, take-book-from-container button | ui/BookWindowScreen.java | PARTIAL | Wired (wiring batch Pass 1): inventory reads push BookWindowScreen with BookFormatter over MwFontMeasurer; paging works; Take button present but hidden on inventory reads (takeShown=false), definesFixer identity |
 
 | charactercreation.cpp | Orchestrates new-game creation: name, race, class/birthsign, review; dice rolls | none | PARTIAL | ui/CharacterScreen.java is a read-only vitals sheet, not creation; 0 hits for CharacterCreation/rollDice/new game Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
@@ -64,7 +64,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | debugwindow.cpp | Debug window: scrolling log view + Lua/Bullet profiling panes | debug/FrameProfiler.java (+ F3/F4 overlay in JvmMwApp) | PARTIAL | Frame-section/GPU profiling counters exist headless/in-overlay; no log window and no Lua profile view |
 
-| dialogue.cpp | Dialogue window (history, topics, choices, disposition) + PersuasionDialog | ui/DialogueScreen.java | PARTIAL | History/topics/choices/Goodbye/disposition covered; PersuasionDialog absent (admire/coax/bargain/intimidate 0 hits) DialogueWindowScreen + PersuasionScreen landed but unwired (no DialogueManager provider yet); wired dialogue still DialogueScreen. ||
+| dialogue.cpp | Dialogue window (history, topics, choices, disposition) + PersuasionDialog | ui/DialogueWindowScreen.java + ui/PersuasionScreen.java | PARTIAL | Wired (Pass 2 dialogue switch): DialogueManager provider seated (first-match via DialogueFilter, goodbye commit on every exit, persuasion rolls/gold, service-refusal speech); barter routed, spell-service screens pending the spell phase; restock no-op (no world clock), translation identity, TextColours DEFAULT fallback; DialogueScreen retired |
 
 | draganddrop.cpp | Drag-and-drop controller moving item stacks between windows | none | PARTIAL | Interactions are button clicks (Take/Equip/Use); "drag" has a single comment hit in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. DragAndDrop wired as the shared singleton across both windows. ||
 
@@ -98,7 +98,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | jailscreen.cpp | Jail imprisonment screen (serve time) | none found | PARTIAL | No jail/arrest UI found; jail term absent from Java tree. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| journalbooks.cpp | Typeset journal into paged quest/topic books | esm/JournalBooks.java | PARTIAL | Wired behind JournalWindowScreen (Pass 1); topic books stay empty until dialogue topics (Pass 2); month names are vanilla GMST literals, TextColours DEFAULT fallback |
+| journalbooks.cpp | Typeset journal into paged quest/topic books | esm/JournalBooks.java | PARTIAL | Wired behind JournalWindowScreen (Pass 1); topic responses are recorded by DialogueManager since the dialogue switch but JournalModel topics stay empty (pane wiring pending); month names are vanilla GMST literals, TextColours DEFAULT fallback |
 
 | journalviewmodel.cpp | Journal model: topics, quests, keyword search | esm/JournalEntry + JvmMwApp journal map; ui/JournalScreen | PARTIAL | Quest/stage list kept; no topic model or keyword search. |
 
