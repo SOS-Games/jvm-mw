@@ -1,5 +1,6 @@
 package io.github.jvmmw.save;
 
+import io.github.jvmmw.esm.InventoryStateCodec;
 import io.github.jvmmw.esm.JournalEntry;
 
 import java.util.List;
@@ -15,14 +16,29 @@ import java.util.Objects;
  * worn map, spells, journal, globals, position, cell, quickkeys)
  * and these plain values.
  *
- * <p>Excluded in v1 (disclosed omissions): pooled per-record item
- * condition/charge, merchant stock/gold, talked-to set, effect
- * instances, active spells on actors, and world/cell object state
- * (placed-object changes reset on load because cells reload from
- * ESM). {@code attributes} holds 8 pools and {@code skills} 27 in
- * live use; the serializer is size-agnostic and round-trips any
- * count. Feet position is TES feet (integrator converts from eye:
- * {@code (eye.x, -eye.z, eye.y - 96)}).
+ * <p>{@code inventory} is the per-unit store body
+ * ({@link InventoryStateCodec#writeState} over the player
+ * {@code ContainerStore}: per-entry count, both charges, soul,
+ * owner/faction/rank, global variable, refnum, plus the selected
+ * enchant item index). {@code wornByInventoryIndex} links an
+ * equipment slot to the exact written entry (index into
+ * {@code inventory.items()}), because worn units are entries of
+ * that same store, not a second store; the legacy
+ * {@code lootIds}/{@code wornBySlot} id-only lists stay as the
+ * fallback surface for collectors that have no store body yet.
+ * When {@code inventory} is non-empty it supersedes them.
+ *
+ * <p>Excluded in v1 (disclosed omissions): merchant stock/gold,
+ * talked-to set, effect instances, active spells on actors, and
+ * world/cell object state (placed-object changes reset on load
+ * because cells reload from ESM). {@code attributes} holds 8 pools
+ * and {@code skills} 27 in live use; the serializer is
+ * size-agnostic and round-trips any count. Pool bases carry the
+ * {@code PlayerStats} base arrays and {@code header.playerLevel()}
+ * carries the level, so the five stat groups are: attribute pools,
+ * skill pools (with progress), level (header), level progress, and
+ * the two skill-increase counter lists. Feet position is TES feet
+ * (integrator converts from eye: {@code (eye.x, -eye.z, eye.y - 96)}).
  */
 public record SaveSnapshot(
         SaveFormat.Header header,
@@ -49,7 +65,9 @@ public record SaveSnapshot(
         boolean thirdPerson,
         float cameraDistance,
         CellDescriptor cell,
-        List<QuickKey> quickKeys) {
+        List<QuickKey> quickKeys,
+        InventoryStateCodec.InventoryData inventory,
+        Map<Integer, Integer> wornByInventoryIndex) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -115,6 +133,13 @@ public record SaveSnapshot(
         actorDispositions = actorDispositions == null ? Map.of() : Map.copyOf(actorDispositions);
         cell = cell == null ? CellDescriptor.exterior(0, 0) : cell;
         quickKeys = quickKeys == null ? List.of() : List.copyOf(quickKeys);
+        inventory = inventory == null
+                ? new InventoryStateCodec.InventoryData(List.of(), null)
+                : new InventoryStateCodec.InventoryData(
+                        inventory.items() == null ? List.of() : List.copyOf(inventory.items()),
+                        inventory.selectedEnchantItem());
+        wornByInventoryIndex = wornByInventoryIndex == null
+                ? Map.of() : Map.copyOf(wornByInventoryIndex);
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -153,6 +178,9 @@ public record SaveSnapshot(
         private float cameraDistance;
         private CellDescriptor cell = CellDescriptor.exterior(0, 0);
         private List<QuickKey> quickKeys = List.of();
+        private InventoryStateCodec.InventoryData inventory =
+                new InventoryStateCodec.InventoryData(List.of(), null);
+        private Map<Integer, Integer> wornByInventoryIndex = Map.of();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -186,13 +214,20 @@ public record SaveSnapshot(
         public Builder cameraDistance(float value) { cameraDistance = value; return this; }
         public Builder cell(CellDescriptor value) { cell = value; return this; }
         public Builder quickKeys(List<QuickKey> value) { quickKeys = value; return this; }
+        public Builder inventory(InventoryStateCodec.InventoryData value) {
+            inventory = value; return this;
+        }
+        public Builder wornByInventoryIndex(Map<Integer, Integer> value) {
+            wornByInventoryIndex = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
                     skillIncreasesForSpecialization, attributes, skills, vitals, lootIds,
                     wornBySlot, spells, selectedSpell, usedPowers, journalEntries,
                     journalStages, scriptGlobals, actorDispositions, feetX, feetY, feetZ,
-                    yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys);
+                    yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys,
+                    inventory, wornByInventoryIndex);
         }
     }
 

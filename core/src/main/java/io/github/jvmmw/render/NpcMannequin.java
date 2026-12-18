@@ -17,6 +17,7 @@ import io.github.jvmmw.esm.AiPackage;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.BarterRules;
 import io.github.jvmmw.esm.CombatRules;
+import io.github.jvmmw.esm.ContainerStore;
 import io.github.jvmmw.esm.DeviatingPeriodicTimer;
 import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.EsmBodyPart;
@@ -33,6 +34,8 @@ import io.github.jvmmw.esm.EsmPartRef;
 import io.github.jvmmw.esm.EsmRace;
 import io.github.jvmmw.esm.EsmSpell;
 import io.github.jvmmw.esm.ItemInstance;
+import io.github.jvmmw.esm.ItemStoreFill;
+import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.MovementRules;
@@ -565,7 +568,9 @@ public final class NpcMannequin {
             dst.hostile = src.hostile;
             dst.attackCooldownLeft = src.attackCooldownLeft;
             dst.ammoLeft = src.ammoLeft;
-            dst.lootCounts = src.lootCounts;
+            dst.store = src.store;
+            dst.storeSeeded = src.storeSeeded;
+            rebindWornUnits(dst);
             dst.spells = src.spells;
             dst.vitals.health = src.vitals.health;
             dst.vitals.fatigue = src.vitals.fatigue;
@@ -650,7 +655,10 @@ public final class NpcMannequin {
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromNpc(npc);
         actor.stats = ActorStats.fromNpc(npc);
         actor.npcRecord = npc;
-        actor.lootCounts = inv.counts;
+        // OpenMW containerstore.cpp:709-718 @ f4bec41 (fill): the
+        // rolled template inventory becomes this actor's store entries.
+        seedActorStore(actor.store, inv, npc, cell);
+        actor.storeSeeded = true;
         actor.spells = new Spells(npc.spells);
         cacheNpcGear(actor, cell, inv);
         if (actor.rangedWeaponObj != null && actor.rangedWeaponObj.model != null
@@ -1383,9 +1391,7 @@ public final class NpcMannequin {
             EffectInstances.tick(actor.effects, actor.vitals, actor.stats, dt, DebugVars.combat, combatRng,
                 spellTypeOf, sunDamageScale());
             updateAwarenessTimer(actor, dt);
-            for (ItemInstance inst : actor.itemInstances.values()) {
-                tickInstanceRecharge(inst, dt);
-            }
+            tickActorRecharge(actor, dt);
             if (actor.stats != null) {
                 actor.stats.tickKnockdown(dt);
             }
@@ -1480,7 +1486,11 @@ public final class NpcMannequin {
         }
     }
 
-    /** Pooled instance for one record on one actor; created untouched. */
+    /**
+     * Pooled fallback instance for one record on one actor; created
+     * untouched. Used only when {@link #unitFor} finds no store entry
+     * for the object (unseeded actors), so seeded actors never pool.
+     */
     private static ItemInstance instanceFor(NpcActor actor, EsmObject obj) {
         if (obj == null || obj.id == null) {
             return null;
@@ -1494,6 +1504,171 @@ public final class NpcMannequin {
             inst.obj = obj;
         }
         return inst;
+    }
+
+    /**
+     * The exact store entry backing one actor object: the worn entry
+     * for held or worn gear, else the first live entry for the record
+     * ({@code ContainerStore::search}, containerstore.cpp:952-1028
+     * @ f4bec41). Null when the store holds no such entry; callers
+     * fall back to {@link #instanceFor} then.
+     */
+    private static ItemUnit unitFor(NpcActor actor, EsmObject obj) {
+        if (actor == null || obj == null || obj.id == null) {
+            return null;
+        }
+        if (obj == actor.weaponObj && actor.weaponUnit != null) {
+            return actor.weaponUnit;
+        }
+        if (obj == actor.rangedWeaponObj && actor.rangedWeaponUnit != null) {
+            return actor.rangedWeaponUnit;
+        }
+        if (obj == actor.selectedWeaponObj && actor.selectedWeaponUnit != null) {
+            return actor.selectedWeaponUnit;
+        }
+        if (actor.armorBySlot != null) {
+            for (ItemUnit worn : actor.armorBySlot.values()) {
+                if (worn != null && worn.obj == obj) {
+                    return worn;
+                }
+            }
+        }
+        return actor.store == null ? null : actor.store.search(obj.id);
+    }
+
+    /** OpenMW class.cpp:86-92 @ f4bec41 (getItemHealth): -1 reads as maximum; a null unit reads full. */
+    private static int unitHealthCurrent(EsmObject obj, ItemUnit unit) {
+        int max = CombatRules.maxItemHealth(obj);
+        if (unit == null || unit.getCharge() == -1) {
+            return max;
+        }
+        return unit.getCharge();
+    }
+
+    /** OpenMW class.cpp:94-104 @ f4bec41 (getItemNormalizedHealth): a zero maximum reads 0. */
+    private static double unitHealthNormalized(EsmObject obj, ItemUnit unit) {
+        int max = CombatRules.maxItemHealth(obj);
+        if (max == 0) {
+            return 0.0;
+        }
+        return (double) unitHealthCurrent(obj, unit) / (double) max;
+    }
+
+    /**
+     * Actor half of OpenMW spellcasting.cpp:303-336 @ f4bec41 (the
+     * charge window of CastSpell::cast(item)) on one store entry:
+     * WhenUsed always pays, WhenStrikes pays only off projectiles,
+     * first use lazily fills -1 to the maximum, and an insufficient
+     * charge refuses without spending. Mirrors the player pooled form
+     * in MagicRules (spendEnchantmentCharge) because CombatRules and
+     * MagicRules carry no ItemUnit overload yet.
+     */
+    private static boolean spendUnitEnchantmentCharge(ItemUnit unit, EsmEnchantment enchantment,
+                                                      EsmMagicEffect[] byIndex, int castCost,
+                                                      boolean isProjectile) {
+        if (unit == null || enchantment == null) {
+            return false;
+        }
+        boolean pays = enchantment.type == EsmEnchantment.WHEN_USED
+            || (enchantment.type == EsmEnchantment.WHEN_STRIKES && !isProjectile);
+        if (!pays) {
+            return true;
+        }
+        if (unit.getEnchantmentCharge() == -1f) {
+            unit.setEnchantmentCharge(MagicRules.enchantmentCharge(enchantment, byIndex));
+        }
+        if (unit.getEnchantmentCharge() < castCost) {
+            return false;
+        }
+        unit.setEnchantmentCharge(unit.getEnchantmentCharge() - castCost);
+        return true;
+    }
+
+    /** Enchantment record on a store entry's object in this cell, or null. */
+    private static EsmEnchantment enchantmentOf(ItemUnit unit, EsmFile.LoadedCell cell) {
+        if (unit == null || unit.obj == null || cell == null
+            || unit.obj.enchantId == null || unit.obj.enchantId.isEmpty()) {
+            return null;
+        }
+        return cell.enchants.get(unit.obj.enchantId.toLowerCase(Locale.ROOT));
+    }
+
+    /** Maximum enchantment charge for stacking and recharge (0 when unenchanted). */
+    private static float enchantMaxCharge(ItemUnit unit, EsmFile.LoadedCell cell) {
+        EsmEnchantment en = enchantmentOf(unit, cell);
+        return en == null || cell == null ? 0f
+            : MagicRules.enchantmentCharge(en, cell.magicEffectsByIndex);
+    }
+
+    /** Every worn entry: armor slots plus both held weapons and the selected weapon. */
+    private static java.util.List<ItemUnit> wornUnitsOf(NpcActor actor) {
+        java.util.List<ItemUnit> worn = new ArrayList<>();
+        if (actor.armorBySlot != null) {
+            for (ItemUnit unit : actor.armorBySlot.values()) {
+                if (unit != null) {
+                    worn.add(unit);
+                }
+            }
+        }
+        if (actor.weaponUnit != null) {
+            worn.add(actor.weaponUnit);
+        }
+        if (actor.rangedWeaponUnit != null) {
+            worn.add(actor.rangedWeaponUnit);
+        }
+        if (actor.selectedWeaponUnit != null) {
+            worn.add(actor.selectedWeaponUnit);
+        }
+        return worn;
+    }
+
+    /** Sync the store's equipped set (inventorystore.cpp:547-565 @ f4bec41) after any worn change. */
+    private static void syncActorWornUnits(NpcActor actor) {
+        if (actor != null && actor.store != null) {
+            actor.store.setWornUnits(wornUnitsOf(actor));
+        }
+    }
+
+    /** Re-resolve worn unit refs against a transferred store (cell rebuild keeps). */
+    private static void rebindWornUnits(NpcActor actor) {
+        actor.weaponUnit = actor.weaponObj == null || actor.store == null
+            ? null : actor.store.search(actor.weaponObj.id);
+        actor.rangedWeaponUnit = actor.rangedWeaponObj == null || actor.store == null
+            ? null : actor.store.search(actor.rangedWeaponObj.id);
+        actor.selectedWeaponUnit = actor.selectedWeaponObj == null || actor.store == null
+            ? null : actor.store.search(actor.selectedWeaponObj.id);
+        Map<Integer, ItemUnit> armor = new HashMap<>();
+        if (actor.armorBySlot != null && actor.store != null) {
+            for (Map.Entry<Integer, ItemUnit> slot : actor.armorBySlot.entrySet()) {
+                EsmObject obj = slot.getValue() == null ? null : slot.getValue().obj;
+                if (obj != null) {
+                    for (ItemUnit entry : actor.store.liveEntries()) {
+                        if (entry.obj == obj) {
+                            armor.put(slot.getKey(), entry);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        actor.armorBySlot = armor;
+        syncActorWornUnits(actor);
+    }
+
+    /**
+     * OpenMW containerstore.cpp:606-622 @ f4bec41 (rechargeItems over
+     * the actor store, timed tick in recharge.cpp:23-37 @ f4bec41),
+     * then the pooled fallback entries that have no store entry.
+     */
+    private void tickActorRecharge(NpcActor actor, float dt) {
+        if (currentCell != null && actor.store != null) {
+            EsmFile.LoadedCell cell = currentCell;
+            actor.store.rechargeItems(dt, unit -> enchantmentOf(unit, cell),
+                unit -> enchantMaxCharge(unit, cell), MagicRules.MAGIC_ITEM_RECHARGE_PER_SECOND);
+        }
+        for (ItemInstance inst : actor.itemInstances.values()) {
+            tickInstanceRecharge(inst, dt);
+        }
     }
 
     /** Pooled instance for one player record; created untouched. */
@@ -1512,15 +1687,35 @@ public final class NpcMannequin {
         return inst;
     }
 
-    /** Normalized condition by lowercase record id for the armor rating. */
-    private static Map<String, Double> normalizedHealthMap(java.util.Map<String, ItemInstance> instances) {
+    /**
+     * Normalized condition by lowercase record id over the worn
+     * entries, for the record-keyed rating in CombatRules. Two worn
+     * pieces of one record collapse to the last entry read; a
+     * unit-keyed rating needs a CombatRules overload (not this file).
+     */
+    private static Map<String, Double> normalizedHealthOfWorn(NpcActor actor) {
         Map<String, Double> out = new HashMap<>();
-        for (ItemInstance inst : instances.values()) {
-            if (inst.obj != null) {
-                out.put(inst.recordId, CombatRules.itemHealthNormalized(inst.obj, inst));
+        if (actor.armorBySlot != null) {
+            for (ItemUnit worn : actor.armorBySlot.values()) {
+                if (worn != null && worn.obj != null) {
+                    out.put(worn.recordId, unitHealthNormalized(worn.obj, worn));
+                }
             }
         }
         return out;
+    }
+
+    /** Object view of the worn units plus their per-unit normalized health, for CombatRules.armorRating. */
+    private static double armorRatingFor(NpcActor actor) {
+        Map<Integer, EsmObject> objects = new HashMap<>();
+        if (actor.armorBySlot != null) {
+            for (Map.Entry<Integer, ItemUnit> slot : actor.armorBySlot.entrySet()) {
+                if (slot.getValue() != null && slot.getValue().obj != null) {
+                    objects.put(slot.getKey(), slot.getValue().obj);
+                }
+            }
+        }
+        return CombatRules.armorRating(objects, normalizedHealthOfWorn(actor));
     }
 
     private EsmObject playerWornObject(int slot) {
@@ -1547,7 +1742,8 @@ public final class NpcMannequin {
 
     private void unequipActorArmorSlot(NpcActor actor, int slot) {
         actor.armorBySlot.remove(slot);
-        actor.armorRating = CombatRules.armorRating(actor.armorBySlot, normalizedHealthMap(actor.itemInstances));
+        actor.armorRating = armorRatingFor(actor);
+        syncActorWornUnits(actor);
         if (slot == EquipRules.SLOT_CARRIED_LEFT) {
             actor.hasShield = false;
         }
@@ -1562,15 +1758,24 @@ public final class NpcMannequin {
         if (actor == null || weapon == null || !CombatRules.hasItemHealth(weapon)) {
             return false;
         }
-        ItemInstance inst = instanceFor(actor, weapon);
-        int current = CombatRules.itemHealthCurrent(weapon, inst);
-        int worn = CombatRules.reducedWeaponCondition(current, damageAfterAdjust, hit);
-        inst.charge = worn;
+        ItemUnit unit = unitFor(actor, weapon);
+        int worn;
+        if (unit != null) {
+            int current = unitHealthCurrent(weapon, unit);
+            worn = CombatRules.reducedWeaponCondition(current, damageAfterAdjust, hit);
+            unit.setCharge(worn);
+        } else {
+            ItemInstance inst = instanceFor(actor, weapon);
+            int current = CombatRules.itemHealthCurrent(weapon, inst);
+            worn = CombatRules.reducedWeaponCondition(current, damageAfterAdjust, hit);
+            inst.charge = worn;
+        }
         if (worn > 0) {
             return false;
         }
         if (weapon == actor.weaponObj) {
             actor.weaponObj = null;
+            actor.weaponUnit = null;
             if (actor.heldMeleeWrap != null) {
                 actor.heldMeleeWrap.visible = false;
                 actor.heldMeleeWrap.moved = true;
@@ -1578,6 +1783,7 @@ public final class NpcMannequin {
         }
         if (weapon == actor.rangedWeaponObj) {
             actor.rangedWeaponObj = null;
+            actor.rangedWeaponUnit = null;
             actor.ammoObj = null;
             actor.ammoLeft = 0;
             actor.ammoItemId = "";
@@ -1588,7 +1794,9 @@ public final class NpcMannequin {
         }
         if (weapon == actor.selectedWeaponObj) {
             actor.selectedWeaponObj = null;
+            actor.selectedWeaponUnit = null;
         }
+        syncActorWornUnits(actor);
         return true;
     }
 
@@ -1628,14 +1836,14 @@ public final class NpcMannequin {
 
     /** OpenMW combat.cpp:150-156 @ f4bec41: shield wear on a blocking actor. */
     private void wearActorShield(NpcActor blocker, double damage) {
-        EsmObject shield = blocker.armorBySlot.get(EquipRules.SLOT_CARRIED_LEFT);
-        if (shield == null || !blocker.hasShield) {
+        ItemUnit shieldUnit = blocker.armorBySlot == null
+            ? null : blocker.armorBySlot.get(EquipRules.SLOT_CARRIED_LEFT);
+        if (shieldUnit == null || shieldUnit.obj == null || !blocker.hasShield) {
             return;
         }
-        ItemInstance inst = instanceFor(blocker, shield);
-        int current = CombatRules.itemHealthCurrent(shield, inst);
+        int current = unitHealthCurrent(shieldUnit.obj, shieldUnit);
         int worn = CombatRules.shieldWornCondition(current, damage);
-        inst.charge = worn;
+        shieldUnit.setCharge(worn);
         if (worn == 0) {
             unequipActorArmorSlot(blocker, EquipRules.SLOT_CARRIED_LEFT);
         }
@@ -1682,19 +1890,18 @@ public final class NpcMannequin {
             return;
         }
         int slot = CombatRules.pickRandomArmorSlot(combatRng.nextInt(100), true, victim.hasShield);
-        EsmObject piece = victim.armorBySlot.get(slot);
-        if (piece == null || !"ARMO".equals(piece.rec)) {
+        ItemUnit pieceUnit = victim.armorBySlot == null ? null : victim.armorBySlot.get(slot);
+        if (pieceUnit == null || pieceUnit.obj == null || !"ARMO".equals(pieceUnit.obj.rec)) {
             return;
         }
-        ItemInstance inst = instanceFor(victim, piece);
-        int max = CombatRules.maxItemHealth(piece);
-        int current = CombatRules.itemHealthCurrent(piece, inst);
+        int max = CombatRules.maxItemHealth(pieceUnit.obj);
+        int current = unitHealthCurrent(pieceUnit.obj, pieceUnit);
         int worn = Math.max(0, Math.min(max, current + delta));
-        inst.charge = worn;
+        pieceUnit.setCharge(worn);
         if (worn == 0) {
             unequipActorArmorSlot(victim, slot);
         } else {
-            victim.armorRating = CombatRules.armorRating(victim.armorBySlot, normalizedHealthMap(victim.itemInstances));
+            victim.armorRating = armorRatingFor(victim);
         }
     }
 
@@ -1734,7 +1941,7 @@ public final class NpcMannequin {
         }
     }
 
-    /** OpenMW recharge.cpp:23-37 @ f4bec41: timed recharge over one pooled instance. */
+    /** OpenMW recharge.cpp:23-37 @ f4bec41: timed recharge over one pooled fallback instance. Store entries tick in tickActorRecharge. */
     private void tickInstanceRecharge(ItemInstance inst, float dt) {
         if (inst == null || inst.obj == null || currentCell == null
             || inst.obj.enchantId == null || inst.obj.enchantId.isEmpty()) {
@@ -2127,14 +2334,16 @@ public final class NpcMannequin {
     }
 
     private int itemCount(NpcActor actor, String itemIdLower) {
-        Map<String, Integer> counts = actor.lootCounts;
-        if (counts == null && actor.npcRecord != null) {
-            counts = actor.npcRecord.inventoryCounts;
+        // OpenMW containerstore.cpp:286-293 @ f4bec41 (count): absolute
+        // counts summed over the actor store. Unseeded actors fall
+        // back to the template counts.
+        if (actor.storeSeeded && actor.store != null) {
+            return Math.max(0, actor.store.count(itemIdLower));
         }
-        if (counts == null) {
+        if (actor.npcRecord == null) {
             return 0;
         }
-        Integer count = counts.get(itemIdLower);
+        Integer count = actor.npcRecord.inventoryCounts.get(itemIdLower);
         return count == null ? 0 : Math.max(0, count);
     }
 
@@ -2142,7 +2351,14 @@ public final class NpcMannequin {
         if (actor.weaponObj == item || actor.rangedWeaponObj == item) {
             return true;
         }
-        return actor.armorBySlot != null && actor.armorBySlot.containsValue(item);
+        if (actor.armorBySlot != null) {
+            for (ItemUnit worn : actor.armorBySlot.values()) {
+                if (worn != null && worn.obj == item) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private boolean hasOneHandedWeaponItem(NpcActor actor) {
@@ -2317,9 +2533,12 @@ public final class NpcMannequin {
                                                          EsmMagicEffect[] mgefs, MagicRules.RateState s) {
         CombatRules.WeaponRatingInput in = new CombatRules.WeaponRatingInput();
         in.weapon = item;
-        ItemInstance inst = instanceFor(actor, item);
-        in.itemHealth = CombatRules.itemHealthCurrent(item, inst);
-        in.normalizedHealth = CombatRules.itemHealthNormalized(item, inst);
+        ItemUnit unit = unitFor(actor, item);
+        ItemInstance inst = unit == null ? instanceFor(actor, item) : null;
+        in.itemHealth = unit != null ? unitHealthCurrent(item, unit)
+            : CombatRules.itemHealthCurrent(item, inst);
+        in.normalizedHealth = unit != null ? unitHealthNormalized(item, unit)
+            : CombatRules.itemHealthNormalized(item, inst);
         int usage = CombatRules.usageSkillFor(item.weaponType);
         in.equipmentSkill = actor.creature
             ? (actor.creaRecord != null ? actor.creaRecord.combat : 0)
@@ -2328,7 +2547,8 @@ public final class NpcMannequin {
             EsmEnchantment en = currentCell.enchants.get(item.enchantId.toLowerCase(Locale.ROOT));
             if (en != null && en.type == EsmEnchantment.WHEN_STRIKES) {
                 in.enchantWhenStrikes = true;
-                in.enchantCharge = (int) MagicRules.rawEnchantCharge(inst);
+                in.enchantCharge = (int) (unit != null
+                    ? unit.getEnchantmentCharge() : MagicRules.rawEnchantCharge(inst));
                 in.enchantCastCost = MagicRules.effectiveEnchantmentCastCost(en, mgefs,
                     enchantingSkill(actor));
                 in.enchantRating = MagicRules.rateEffects(en.effects, mgefs, s, false);
@@ -2345,11 +2565,12 @@ public final class NpcMannequin {
      * anti-flee rating. Creatures rate weapons only; Java creatures
      * never cast or drink. Potion wins drink at selection, as in
      * OpenMW; enchanted-item execution happens in the cast branch.
-     * Ratings read the pooled per-record condition and charge.
+     * Ratings read the exact store entry's condition and charge.
      */
     private void selectCombatAction(NpcActor actor, float boundsDist) {
         actor.selectedActionKind = CombatRules.ACTION_WEAPON;
         actor.selectedWeaponObj = null;
+        actor.selectedWeaponUnit = null;
         actor.selectedAmmoObj = null;
         actor.selectedSpellId = "";
         actor.selectedItemId = "";
@@ -2403,7 +2624,9 @@ public final class NpcMannequin {
                     if (en == null) {
                         continue;
                     }
-                    int charge = (int) MagicRules.rawEnchantCharge(instanceFor(actor, item));
+                    ItemUnit chargeUnit = unitFor(actor, item);
+                    int charge = (int) (chargeUnit != null ? chargeUnit.getEnchantmentCharge()
+                        : MagicRules.rawEnchantCharge(instanceFor(actor, item)));
                     int castCost = MagicRules.effectiveEnchantmentCastCost(en, mgefs,
                         enchantingSkill(actor));
                     float rating = MagicRules.rateMagicItem(en, mgefs, charge, castCost,
@@ -2427,6 +2650,7 @@ public final class NpcMannequin {
                 bestRating = rating;
                 actor.selectedActionKind = CombatRules.ACTION_WEAPON;
                 actor.selectedWeaponObj = in.weapon;
+                actor.selectedWeaponUnit = unitFor(actor, in.weapon);
                 actor.selectedItemId = in.weapon.id;
                 actor.selectedAmmoObj = CombatRules.ammoTypeFor(in.weapon.weaponType) == 12
                     ? arrowPick.weapon
@@ -2460,6 +2684,7 @@ public final class NpcMannequin {
                     actor.selectedAntiFleeRating = CombatRules.vanillaRateSpell(
                         hasTargetLine(spell), chance, playerSwimming);
                     actor.selectedWeaponObj = null;
+                    actor.selectedWeaponUnit = null;
                     actor.selectedAmmoObj = null;
                     actor.selectedItemId = "";
                 }
@@ -2505,16 +2730,21 @@ public final class NpcMannequin {
     /** Repoint the held gear fields at the selected weapon (thrown swings as melee; no thrown execution yet). */
     private void equipSelectedWeapon(NpcActor actor) {
         EsmObject weapon = actor.selectedWeaponObj;
+        ItemUnit weaponUnit = actor.selectedWeaponUnit;
         actor.weaponObj = null;
+        actor.weaponUnit = null;
         actor.rangedWeaponObj = null;
+        actor.rangedWeaponUnit = null;
         actor.ammoObj = null;
         actor.ammoLeft = 0;
         actor.ammoItemId = "";
         if (weapon == null) {
+            syncActorWornUnits(actor);
             return;
         }
         if (CombatRules.weaponClassFor(weapon.weaponType) == CombatRules.WEAPON_CLASS_RANGED) {
             actor.rangedWeaponObj = weapon;
+            actor.rangedWeaponUnit = weaponUnit;
             actor.ammoObj = actor.selectedAmmoObj;
             if (actor.selectedAmmoObj != null) {
                 actor.ammoItemId = actor.selectedAmmoObj.id.toLowerCase(Locale.ROOT);
@@ -2522,20 +2752,31 @@ public final class NpcMannequin {
             }
         } else {
             actor.weaponObj = weapon;
+            actor.weaponUnit = weaponUnit;
         }
+        syncActorWornUnits(actor);
     }
 
-    /** Spend one stack unit from an actor's counts (drinkPotion and CastOnce consumption). */
+    /**
+     * Spend one stack unit from an actor's store (drinkPotion and
+     * CastOnce consumption; containerstore.cpp:675-707 @ f4bec41
+     * remove by entry). Unseeded actors fall back to the template
+     * counts, as before.
+     */
     private static void consumeLootUnit(NpcActor actor, String itemId) {
         if (actor == null || itemId == null) {
             return;
         }
-        Map<String, Integer> counts = actor.lootCounts;
-        if (counts == null && actor.npcRecord != null) {
-            counts = actor.npcRecord.inventoryCounts;
-        }
         String key = itemId.toLowerCase(Locale.ROOT);
-        if (counts != null) {
+        if (actor.storeSeeded && actor.store != null) {
+            ItemUnit unit = actor.store.search(key);
+            if (unit != null) {
+                actor.store.remove(unit, 1);
+            }
+            return;
+        }
+        if (actor.npcRecord != null) {
+            Map<String, Integer> counts = actor.npcRecord.inventoryCounts;
             Integer count = counts.get(key);
             if (count != null) {
                 if (count <= 1) {
@@ -2589,8 +2830,12 @@ public final class NpcMannequin {
         EsmObject itemObj = itemId == null ? null
             : currentCell.objects.get(itemId.toLowerCase(Locale.ROOT));
         int castCost = MagicRules.effectiveEnchantmentCastCost(enchantment, mgefs, enchantingSkill(actor));
-        if (!MagicRules.spendEnchantmentCharge(instanceFor(actor, itemObj), enchantment, mgefs,
-            castCost, false, false)) {
+        ItemUnit chargeUnit = unitFor(actor, itemObj);
+        boolean paid = chargeUnit != null
+            ? spendUnitEnchantmentCharge(chargeUnit, enchantment, mgefs, castCost, false)
+            : MagicRules.spendEnchantmentCharge(instanceFor(actor, itemObj), enchantment, mgefs,
+                castCost, false, false);
+        if (!paid) {
             return;
         }
         if (enchantment.type == EsmEnchantment.CAST_ONCE) {
@@ -2981,9 +3226,11 @@ public final class NpcMannequin {
         setHeldStance(actor, true);
         actor.bowHeld = false;
         CombatRules.Fighter att = rangedAttackerFighter(actor, actor.sampledStrength);
+        ItemUnit rangedUnit = actor.rangedWeaponObj == null ? null : unitFor(actor, actor.rangedWeaponObj);
         double normalized = actor.rangedWeaponObj != null
-            ? CombatRules.itemHealthNormalized(actor.rangedWeaponObj,
-                instanceFor(actor, actor.rangedWeaponObj))
+            ? (rangedUnit != null ? unitHealthNormalized(actor.rangedWeaponObj, rangedUnit)
+                : CombatRules.itemHealthNormalized(actor.rangedWeaponObj,
+                    instanceFor(actor, actor.rangedWeaponObj)))
             : 1.0;
         double raw = CombatRules.rangedDamage(actor.rangedWeaponObj, actor.ammoObj,
             actor.sampledStrength, att.strength, normalized);
@@ -3021,20 +3268,7 @@ public final class NpcMannequin {
             ux * speed, uy * speed, uz * speed, raw, att);
         actor.ammoLeft = Math.max(0, actor.ammoLeft - 1);
         if (!actor.ammoItemId.isEmpty()) {
-            Map<String, Integer> counts = actor.lootCounts;
-            if (counts == null && actor.npcRecord != null) {
-                counts = actor.npcRecord.inventoryCounts;
-            }
-            if (counts != null) {
-                Integer count = counts.get(actor.ammoItemId);
-                if (count != null) {
-                    if (count <= 1) {
-                        counts.remove(actor.ammoItemId);
-                    } else {
-                        counts.put(actor.ammoItemId, count - 1);
-                    }
-                }
-            }
+            consumeLootUnit(actor, actor.ammoItemId);
         }
     }
 
@@ -3249,8 +3483,13 @@ public final class NpcMannequin {
         }
         int castCost = MagicRules.effectiveEnchantmentCastCost(enchant, currentCell.magicEffectsByIndex,
             enchantingSkill(attackerActor));
-        if (!MagicRules.spendEnchantmentCharge(instanceFor(attackerActor, source), enchant,
-            currentCell.magicEffectsByIndex, castCost, projectileFree, false)) {
+        ItemUnit chargeUnit = unitFor(attackerActor, source);
+        boolean paid = chargeUnit != null
+            ? spendUnitEnchantmentCharge(chargeUnit, enchant, currentCell.magicEffectsByIndex,
+                castCost, projectileFree)
+            : MagicRules.spendEnchantmentCharge(instanceFor(attackerActor, source), enchant,
+                currentCell.magicEffectsByIndex, castCost, projectileFree, false);
+        if (!paid) {
             return false;
         }
         MagicRules.Caster caster = new MagicRules.Caster(att.willpower, att.luck,
@@ -3283,8 +3522,10 @@ public final class NpcMannequin {
         if (actor.creature) {
             raw = CombatRules.creatureDamage(actor.creaRecord, attackType, draw, att.strength);
         } else if (actor.weaponObj != null) {
-            ItemInstance inst = instanceFor(actor, actor.weaponObj);
-            double normalized = CombatRules.itemHealthNormalized(actor.weaponObj, inst);
+            ItemUnit weaponUnit = unitFor(actor, actor.weaponObj);
+            double normalized = weaponUnit != null
+                ? unitHealthNormalized(actor.weaponObj, weaponUnit)
+                : CombatRules.itemHealthNormalized(actor.weaponObj, instanceFor(actor, actor.weaponObj));
             raw = CombatRules.weaponDamage(actor.weaponObj, attackType, draw, att.strength, normalized);
         } else {
             // OpenMW combat.cpp:482 @ f4bec41: health damage when the victim is paralyzed or knocked down.
@@ -3631,7 +3872,10 @@ public final class NpcMannequin {
                 // turn up in NPC victim inventories (never the player's).
                 if (!byPlayer && !appliedEnchantment && ammo != null
                     && CombatRules.projectileStoredInInventory(false, combatRng.nextFloat())) {
-                    actor.lootCounts.merge(ammo.id.toLowerCase(Locale.ROOT), 1, Integer::sum);
+                    // OpenMW containerstore.cpp:409-471 @ f4bec41 (add): the stuck arrow joins the victim store.
+                    String ammoId = ammo.id.toLowerCase(Locale.ROOT);
+                    actor.store.add(new ItemUnit(ammoId, ammo, 1), 1,
+                        unit -> enchantMaxCharge(unit, currentCell));
                 }
             }
             if (actor.vitals.dead()) {
@@ -4105,8 +4349,10 @@ public final class NpcMannequin {
     private Map<String, List<EsmEffect>> wornConstantEffects(NpcActor actor, EsmFile.LoadedCell cell) {
         wornScratch.clear();
         if (cell != null) {
-            for (EsmObject obj : actor.armorBySlot.values()) {
-                putConstant(wornScratch, obj, cell);
+            if (actor.armorBySlot != null) {
+                for (ItemUnit worn : actor.armorBySlot.values()) {
+                    putConstant(wornScratch, worn == null ? null : worn.obj, cell);
+                }
             }
             putConstant(wornScratch, actor.weaponObj, cell);
             putConstant(wornScratch, actor.rangedWeaponObj, cell);
@@ -4358,11 +4604,49 @@ public final class NpcMannequin {
         return new CorpsePick(best.corpse, bestDist);
     }
 
-    private static ContainerOpen.Placed buildCorpse(NpcActor actor, EsmFile.LoadedCell cell) {
+    /**
+     * Corpse contents projected from the actor store: one ContItem per
+     * live entry with a positive signed count, gold excluded (gold
+     * folds into the single gold_001 entry at fill, containerstore.cpp:
+     * 488-502 @ f4bec41). Unseeded actors project the template counts,
+     * as before. Per-unit condition and charge do not survive the
+     * ContItem projection; the corpse store fills from these templates
+     * on open.
+     */
+    /**
+     * Live per-actor inventory store for barter exact-entry trades:
+     * the same ContainerStore combat wear and recharge mutate, so a
+     * sold sword leaves the actor's hands (inventorystore.cpp:547-565
+     * @ f4bec41). Null when no seeded actor matches the NPC id.
+     */
+    public ContainerStore storeForNpc(String npcIdLower) {
+        if (npcIdLower == null || npcIdLower.isEmpty()) {
+            return null;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.storeSeeded && actor.store != null && actor.npcRecord != null
+                    && actor.npcRecord.id != null
+                    && npcIdLower.equals(actor.npcRecord.id.toLowerCase(Locale.ROOT))) {
+                return actor.store;
+            }
+        }
+        return null;
+    }
+
+    static List<EsmObject.ContItem> corpseContents(NpcActor actor) {
         List<EsmObject.ContItem> contents = new ArrayList<>();
+        if (actor.storeSeeded && actor.store != null) {
+            for (ItemUnit entry : actor.store.liveEntries()) {
+                int count = entry.getCount(false);
+                if (count <= 0 || ContainerStore.GOLD_ID.equals(entry.recordId)) {
+                    continue;
+                }
+                contents.add(new EsmObject.ContItem(entry.recordId, count));
+            }
+            return contents;
+        }
         EsmNpc npc = actor.npcRecord;
-        Map<String, Integer> counts = actor.lootCounts != null ? actor.lootCounts
-            : npc == null ? Map.of() : npc.inventoryCounts;
+        Map<String, Integer> counts = npc == null ? Map.of() : npc.inventoryCounts;
         for (Map.Entry<String, Integer> entry : counts.entrySet()) {
             String id = entry.getKey();
             int count = entry.getValue() == null ? 0 : entry.getValue();
@@ -4371,6 +4655,11 @@ public final class NpcMannequin {
             }
             contents.add(new EsmObject.ContItem(id, count));
         }
+        return contents;
+    }
+
+    private static ContainerOpen.Placed buildCorpse(NpcActor actor, EsmFile.LoadedCell cell) {
+        List<EsmObject.ContItem> contents = corpseContents(actor);
         String title = cell == null ? "" : displayName(actor, cell);
         if (title.isEmpty()) {
             title = actor.placed.name == null ? "" : actor.placed.name;
@@ -4650,8 +4939,49 @@ public final class NpcMannequin {
         return new ResolvedInventory(ids, counts);
     }
 
+    /**
+     * Seed one actor store from the rolled template inventory.
+     * OpenMW containerstore.cpp:720-730 @ f4bec41 (fillNonRandom:
+     * the null-roll arm): resolveInventory already rolled leveled
+     * entries once, so the rolled concrete ids fill without a second
+     * roll; scripted items split one by one and zero counts skip
+     * (containerstore.cpp:732-755 @ f4bec41). The fill owner is the
+     * template id (containerstore.cpp:782 @ f4bec41 setOwner).
+     */
+    static void seedActorStore(ContainerStore store, ResolvedInventory inv, EsmNpc npc,
+                               EsmFile.LoadedCell cell) {
+        if (store == null || inv == null || cell == null) {
+            return;
+        }
+        List<EsmObject.ContItem> items = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String itemId : inv.ids) {
+            if (itemId == null) {
+                continue;
+            }
+            String key = itemId.toLowerCase(Locale.ROOT);
+            if (seen.add(key)) {
+                Integer count = inv.counts.get(key);
+                items.add(new EsmObject.ContItem(key, count == null ? 0 : count));
+            }
+        }
+        ItemStoreFill.Resolver resolver = new ItemStoreFill.Resolver() {
+            @Override
+            public EsmObject resolve(String recordId) {
+                return cell.objects.get(recordId);
+            }
+
+            @Override
+            public EsmLevi levelledList(String recordId) {
+                return cell.levi.get(recordId);
+            }
+        };
+        ItemStoreFill.fillNonRandom(store, items, npc == null ? "" : npc.id, resolver,
+            unit -> enchantMaxCharge(unit, cell));
+    }
+
     private static void cacheNpcGear(NpcActor actor, EsmFile.LoadedCell cell, ResolvedInventory inv) {
-        Map<Integer, EsmObject> armor = new HashMap<>();
+        Map<Integer, ItemUnit> armor = new HashMap<>();
         // Itemized inventory for AI ratings (aicombataction.cpp:162-249
         // @ f4bec41): every distinct record, thrown weapons included.
         java.util.LinkedHashSet<String> seenItems = new java.util.LinkedHashSet<>();
@@ -4666,40 +4996,49 @@ public final class NpcMannequin {
             if (seenItems.add(itemId.toLowerCase(Locale.ROOT))) {
                 actor.inventoryItems.add(obj);
             }
+        }
+        // Gear picks walk the seeded store in fill order: the first
+        // melee weapon, the first bow or crossbow, and the first
+        // armor entry per slot become the worn objects and units.
+        for (ItemUnit entry : actor.store.liveEntries()) {
+            EsmObject obj = entry.obj;
+            if (obj == null) {
+                continue;
+            }
             int slot = EquipRules.slotFor(obj);
             if (slot == EquipRules.SLOT_CARRIED_RIGHT && actor.weaponObj == null
                 && "WEAP".equals(obj.rec) && obj.weaponType >= 0 && obj.weaponType <= 8) {
                 actor.weaponObj = obj;
+                actor.weaponUnit = entry;
             }
             if (slot == EquipRules.SLOT_CARRIED_RIGHT && actor.rangedWeaponObj == null
                 && "WEAP".equals(obj.rec) && CombatRules.isRangedWeaponType(obj.weaponType)) {
                 actor.rangedWeaponObj = obj;
+                actor.rangedWeaponUnit = entry;
             }
             if ("ARMO".equals(obj.rec) && slot >= 0 && !armor.containsKey(slot)) {
-                armor.put(slot, obj);
+                armor.put(slot, entry);
             }
         }
         if (actor.rangedWeaponObj != null) {
             int needType = CombatRules.ammoTypeFor(actor.rangedWeaponObj.weaponType);
-            for (String itemId : inv.ids) {
-                if (itemId == null) {
-                    continue;
-                }
-                EsmObject obj = cell.objects.get(itemId.toLowerCase(Locale.ROOT));
+            for (ItemUnit entry : actor.store.liveEntries()) {
+                EsmObject obj = entry.obj;
                 if (obj == null || !"WEAP".equals(obj.rec) || obj.weaponType != needType) {
                     continue;
                 }
-                actor.ammoItemId = itemId.toLowerCase(Locale.ROOT);
+                actor.ammoItemId = entry.recordId;
                 actor.ammoObj = obj;
-                Integer count = inv.counts.get(actor.ammoItemId);
-                actor.ammoLeft = count == null ? 0 : Math.max(0, count);
+                actor.ammoLeft = Math.max(0, actor.store.count(entry.recordId));
                 break;
             }
         }
         actor.armorBySlot = armor;
-        actor.armorRating = CombatRules.armorRating(armor, normalizedHealthMap(actor.itemInstances));
-        EsmObject shield = armor.get(EquipRules.SLOT_CARRIED_LEFT);
-        actor.hasShield = shield != null && shield.armorType == EsmObject.ARMO_SHIELD;
+        actor.armorRating = armorRatingFor(actor);
+        ItemUnit shield = armor.get(EquipRules.SLOT_CARRIED_LEFT);
+        actor.hasShield = shield != null && shield.obj != null
+            && shield.obj.armorType == EsmObject.ARMO_SHIELD;
+        syncActorWornUnits(actor);
     }
 
     /** New path query this frame, or false when the budget is spent. The actor tries again next frame. */
@@ -5712,13 +6051,10 @@ public final class NpcMannequin {
      */
     private float actorEncumbranceWeight(NpcActor actor) {
         float weight = 0f;
-        if (actor.lootCounts != null && currentCell != null) {
-            for (Map.Entry<String, Integer> entry : actor.lootCounts.entrySet()) {
-                EsmObject obj = currentCell.objects.get(entry.getKey().toLowerCase(Locale.ROOT));
-                if (obj != null) {
-                    weight += obj.weight * entry.getValue();
-                }
-            }
+        // OpenMW containerstore.cpp:860-883 @ f4bec41 (getWeight over the store).
+        // Seeded actors only, as the rolled counts were before.
+        if (actor.storeSeeded && actor.store != null) {
+            weight = actor.store.getWeight();
         }
         float feather = effectAggregate(actor.effects, MagicRules.EFFECT_FEATHER);
         float burden = effectAggregate(actor.effects, MagicRules.EFFECT_BURDEN);
@@ -6660,13 +6996,30 @@ public final class NpcMannequin {
         EsmObject weaponObj;
         /** First bow or crossbow from the inventory, or null. NPC records only; creatures never shoot. */
         EsmObject rangedWeaponObj;
+        /** Store entry behind {@link #weaponObj}: the exact unit wear writes. */
+        ItemUnit weaponUnit;
+        /** Store entry behind {@link #rangedWeaponObj}. */
+        ItemUnit rangedWeaponUnit;
+        /** Store entry behind the combat-selected weapon, moved to weaponUnit on equip. */
+        ItemUnit selectedWeaponUnit;
         /** Attach wraps for the held melee and ranged meshes; the stance toggles which shows. */
         SceneNode heldMeleeWrap;
         SceneNode heldRangedWrap;
         boolean heldRangedShown;
         /** Matching ammo id (lowercase) and record, with units left to fire. */
         String ammoItemId = "";
-        /** Pooled per-record item instances (condition and charge), keyed by lowercase record id. */
+        /**
+         * Per-actor inventory store (inventory-style: equipped entries
+         * never stack, inventorystore.cpp:547-565 @ f4bec41), seeded
+         * once from the template inventory at build.
+         */
+        ContainerStore store = new ContainerStore(true);
+        /**
+         * Legacy pooled per-record instances, keyed by lowercase record
+         * id. Fallback backing only: read or written when an object has
+         * no store entry (see unitFor); the store is the backing for
+         * every seeded actor.
+         */
         final java.util.Map<String, ItemInstance> itemInstances = new java.util.HashMap<>();
         /** Awareness cache (creaturestats.hpp:87-88 @ f4bec41): one roll per observer, 5s timer. */
         float awarenessTimer;
@@ -6679,13 +7032,14 @@ public final class NpcMannequin {
         float strengthTarget;
         /** Strength sampled at release (aicombat.cpp:686-695, character.cpp:1257 @ f4bec41). */
         float sampledStrength = 1f;
-        /** This actor's rolled inventory counts for corpse loot; null falls back to the template. */
-        Map<String, Integer> lootCounts;
+        /** Rolled inventory counts live on {@link #store}; unseeded actors fall back to the template counts. */
+        boolean storeSeeded;
         /** Known spells, abilities, and spent powers (spells.cpp @ f4bec41). */
         Spells spells;
         EsmObject ammoObj;
         int ammoLeft;
-        Map<Integer, EsmObject> armorBySlot = Map.of();
+        /** Worn armor and shield entries by equip slot; the unit is the worn object. */
+        Map<Integer, ItemUnit> armorBySlot = Map.of();
         double armorRating;
         boolean hasShield;
         PathgridGraph graph = PathgridGraph.NONE;

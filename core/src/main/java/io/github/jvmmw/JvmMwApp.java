@@ -91,7 +91,14 @@ import io.github.jvmmw.ui.BookWindowScreen;
 import io.github.jvmmw.ui.FontRegistry;
 import io.github.jvmmw.ui.MwFontMeasurer;
 import io.github.jvmmw.ui.TextColours;
+import io.github.jvmmw.esm.InventoryStateCodec;
+import io.github.jvmmw.esm.ItemStoreFill;
+import io.github.jvmmw.esm.MerchantStoreRules;
+import io.github.jvmmw.save.SaveFormat;
+import io.github.jvmmw.save.SaveSnapshot;
+import io.github.jvmmw.save.SaveStore;
 import io.github.jvmmw.settings.SettingsCatalog;
+import io.github.jvmmw.settings.SettingsScreenProvider;
 import io.github.jvmmw.settings.SettingsStore;
 import io.github.jvmmw.esm.BookFormatter;
 import io.github.jvmmw.esm.BookTypeset;
@@ -273,9 +280,26 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final java.util.Set<String> generatedObjectIds = new java.util.HashSet<>();
     private final java.util.Set<String> generatedSpellIds = new java.util.HashSet<>();
     private int generatedCounter;
-    /** Merchant stock/gold by NPC id (lowercase), seeded on first trade. */
-    private final Map<String, Map<String, Integer>> merchantStock = new HashMap<>();
-    private final Map<String, Integer> merchantGoldStore = new HashMap<>();
+    /**
+     * Fallback merchant stores by NPC id (lowercase), seeded from the
+     * template when no live actor store exists; the live per-actor
+     * ContainerStore is preferred so trades deplete the actor's own
+     * inventory (inventorystore.cpp:547-565 @ f4bec41).
+     */
+    private final Map<String, ContainerStore> merchantFallbackStores = new HashMap<>();
+    /** Last timed gold restock per merchant id, in game hours (dialogue.cpp:525-541 @ f4bec41). */
+    private final Map<String, Double> merchantLastRestock = new HashMap<>();
+    /** Store backing the open barter; gold rides as gold_001 entries. */
+    private ContainerStore barterMerchantStore;
+    /** Save/settings boot handles (Phase 9 slice 1). */
+    private SaveStore saveStore;
+    private java.nio.file.Path settingsFilePath;
+    private SettingsScreenProvider settingsProvider;
+    /** Deferred full-snapshot load result; slot id on the screen, snapshot after parse. */
+    private String pendingLoadSlotId;
+    private SaveSnapshot pendingApplySnapshot;
+    /** Seconds of world play since boot, for the save header clock. */
+    private double timePlayedSeconds;
     private String barterActorId;
     private EsmNpc barterNpc;
     private Map<String, Integer> barterStock;
@@ -887,6 +911,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (keycode == Input.Keys.F7) {
                     boolean on = BulletColliderDebug.toggleVisible();
                     Gdx.app.log("JVM-MW", on ? "colliders on" : "colliders off");
+                    return true;
+                }
+                if (keycode == Input.Keys.F9) {
+                    // Slice-1 quicksave binding; F5 stays pathgrid (owner choice pending, U-8).
+                    quickSaveNow();
                     return true;
                 }
                 if (keycode == Input.Keys.R) {
@@ -2798,7 +2827,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private int merchantGoldNow() {
-        return barterActorId == null ? 0 : merchantGoldStore.getOrDefault(barterActorId, 0);
+        return barterMerchantStore == null ? 0 : MerchantStoreRules.goldAmount(barterMerchantStore);
     }
 
     // ---- Spell services (dialogue services + inventory triggers) ----
@@ -2857,6 +2886,143 @@ public final class JvmMwApp extends ApplicationAdapter {
             barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
     }
 
+    // ---- Phase 9 slice 1: settings bound writes + save files ----
+
+    /** Write one DebugVars-bound setting through the engine console writers. */
+    private void applyBoundSetting(SettingsCatalog.Entry entry, float value) {
+        String key = entry.debugVarsKey();
+        if (key == null) {
+            return;
+        }
+        String raw;
+        switch (key) {
+            case "exteriorViewDistance" -> raw = Integer.toString((int) value);
+            case "hud" -> raw = value > 0.5f ? "1" : "0";
+            default -> raw = Float.toString(value);
+        }
+        io.github.sosgames.engine.core.DebugVars.shared().set(key, raw);
+    }
+
+    /** Current store value of a bound entry as the screen float. */
+    private float boundSettingValue(SettingsCatalog.Entry entry) {
+        return switch (entry.kind()) {
+            case BOOL -> settingsStore.getBool(entry.name(), entry.category()) ? 1f : 0f;
+            case INT -> settingsStore.getInt(entry.name(), entry.category());
+            case FLOAT -> settingsStore.getFloat(entry.name(), entry.category());
+            case STRING -> 0f;
+        };
+    }
+
+    /** Persist the user settings layer (upstream close saves, settingswindow.cpp:1069-1075 @ f4bec41). */
+    private void saveSettingsUser() {
+        if (settingsStore == null || settingsFilePath == null) {
+            return;
+        }
+        try {
+            settingsStore.saveUser(settingsFilePath);
+        } catch (Exception e) {
+            Gdx.app.log("JVM-MW", "settings.cfg save failed: " + e.getMessage());
+        }
+    }
+
+    // ---- Phase 8: per-merchant exact-entry stores + gold restock ----
+
+    /** Live actor store when present, else the seeded fallback store. */
+    private ContainerStore merchantStoreFor(EsmNpc npc) {
+        if (npc == null || npc.id == null || npc.id.isEmpty()) {
+            return null;
+        }
+        String key = npc.id.toLowerCase(java.util.Locale.ROOT);
+        if (cellBuilder != null) {
+            ContainerStore live = cellBuilder.merchantStoreForNpc(key);
+            if (live != null) {
+                return live;
+            }
+        }
+        return merchantFallbackStores.computeIfAbsent(key, k -> seedMerchantFallbackStore(npc));
+    }
+
+    /** Template-seeded merchant store (containerstore.cpp:720-730 @ f4bec41 fill arm). */
+    private ContainerStore seedMerchantFallbackStore(EsmNpc npc) {
+        ContainerStore store = new ContainerStore(true);
+        if (loadedCell == null || npc.inventoryCounts == null) {
+            return store;
+        }
+        java.util.List<EsmObject.ContItem> items = new java.util.ArrayList<>();
+        for (Map.Entry<String, Integer> e : npc.inventoryCounts.entrySet()) {
+            items.add(new EsmObject.ContItem(e.getKey(), e.getValue()));
+        }
+        ItemStoreFill.Resolver resolver = new ItemStoreFill.Resolver() {
+            @Override
+            public EsmObject resolve(String recordId) {
+                return loadedCell.objects.get(recordId);
+            }
+
+            @Override
+            public io.github.jvmmw.esm.EsmLevi levelledList(String recordId) {
+                return loadedCell.levi.get(recordId);
+            }
+        };
+        ItemStoreFill.fillNonRandom(store, items, npc.id, resolver, playerMaxCharge());
+        return store;
+    }
+
+    /** Timed gold reset at dialogue open (dialogue.cpp:525-541 @ f4bec41). */
+    private void restockMerchantGold(EsmNpc npc) {
+        if (npc == null || npc.id == null || npc.id.isEmpty()) {
+            return;
+        }
+        ContainerStore store = merchantStoreFor(npc);
+        if (store == null) {
+            return;
+        }
+        String key = npc.id.toLowerCase(java.util.Locale.ROOT);
+        int baseGold = DebugVars.merchantGold >= 0f
+            ? Math.round(DebugVars.merchantGold) : Math.max(0, npc.gold);
+        double now = renderer.cycle.hoursPassed;
+        double last = merchantLastRestock.getOrDefault(key, Double.NEGATIVE_INFINITY);
+        MerchantStoreRules.RestockDecision decision = MerchantStoreRules.restockGold(store,
+            baseGold, now, last, MerchantStoreRules.BARTER_GOLD_RESET_DELAY_HOURS);
+        if (decision.restocked()) {
+            merchantLastRestock.put(key, decision.lastRestockTimeHours());
+        }
+    }
+
+    /** Sellable counts from the merchant store: available minus worn picks, gold excluded. */
+    private Map<String, Integer> merchantStockCounts(EsmNpc npc, ContainerStore store) {
+        Map<String, Integer> counts = new HashMap<>();
+        if (store != null) {
+            for (ItemUnit entry : store.entries()) {
+                if (ContainerStore.GOLD_ID.equals(entry.recordId)) {
+                    continue;
+                }
+                int avail = MerchantStoreRules.availableCount(entry);
+                if (avail > 0) {
+                    counts.merge(entry.recordId, avail, Integer::sum);
+                }
+            }
+        } else if (npc != null) {
+            counts.putAll(BarterRules.sellableStock(npc.inventoryCounts, wornIds(npc)));
+        }
+        if (npc != null && loadedCell != null) {
+            for (EsmObject item : NpcMannequin.autoEquip(npc, loadedCell)) {
+                if (item == null || item.id == null) {
+                    continue;
+                }
+                String wornId = item.id.toLowerCase(java.util.Locale.ROOT);
+                Integer have = counts.get(wornId);
+                if (have != null) {
+                    if (have <= 1) {
+                        counts.remove(wornId);
+                    } else {
+                        counts.put(wornId, have - 1);
+                    }
+                }
+            }
+        }
+        return counts;
+    }
+
     /** Point barter terms at the talking actor; seed merchant gold once. */
     private void beginServiceMerchant() {
         if (talkNpc == null) {
@@ -2865,8 +3031,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         String key = talkNpc.id == null ? "" : talkNpc.id.toLowerCase(java.util.Locale.ROOT);
         barterActorId = key;
         barterNpc = talkNpc;
-        merchantGoldStore.putIfAbsent(key, DebugVars.merchantGold >= 0f
-            ? Math.round(DebugVars.merchantGold) : Math.max(0, talkNpc.gold));
+        barterMerchantStore = merchantStoreFor(talkNpc);
+        restockMerchantGold(talkNpc);
     }
 
     private String serviceMerchantKey() {
@@ -2881,9 +3047,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (amount <= 0) {
             return;
         }
-        String key = serviceMerchantKey();
-        if (!key.isEmpty()) {
-            merchantGoldStore.merge(key, amount, Integer::sum);
+        ContainerStore store = barterMerchantStore != null ? barterMerchantStore
+            : merchantStoreFor(barterNpc != null ? barterNpc : talkNpc);
+        if (store != null) {
+            store.add(ContainerStore.GOLD_ID, amount, playerMaxCharge());
         }
     }
 
@@ -2986,6 +3153,273 @@ public final class JvmMwApp extends ApplicationAdapter {
         };
     }
 
+    // ---- Phase 9 slice 1: snapshot collect/apply ----
+
+    /** Collect the full present-state snapshot for {@code description}. */
+    private SaveSnapshot collectSnapshot(String description) {
+        boolean interior = loadedCell != null && loadedCell.interior;
+        int days = (int) (renderer.cycle.hoursPassed / 24f);
+        SaveFormat.Header header = new SaveFormat.Header.Builder()
+            .description(description)
+            .playerName(playerIdentity.name)
+            .playerLevel(playerStats.level())
+            .playerClassId(playerIdentity.clazz == null ? "" : playerIdentity.clazz.id)
+            .playerClassName(playerIdentity.clazz == null ? "" : playerIdentity.clazz.displayName)
+            .playerCellName(interior && currentVfs != null ? currentVfs : "")
+            .gameHour(renderer.cycle.hour)
+            .epochDay(1)
+            .epochMonth(1)
+            .epochYear(1)
+            .timePlayedSeconds(timePlayedSeconds)
+            .currentDay(days + 1)
+            .currentHealth(playerVitals.health)
+            .maximumHealth(playerVitals.maxHealth())
+            .contentFiles(java.util.List.of())
+            .playerRaceId(playerIdentity.raceId)
+            .playerBirthsignId(playerIdentity.birthsignId)
+            .playerFemale(playerIdentity.female)
+            .playerHeadId(playerIdentity.headId)
+            .playerHairId(playerIdentity.hairId)
+            .build();
+        java.util.List<SaveSnapshot.AttributePool> attributes = new java.util.ArrayList<>();
+        for (io.github.jvmmw.actor.AttributeValue pool : playerStats.stats().attributes) {
+            attributes.add(new SaveSnapshot.AttributePool(
+                pool.getBase(), pool.getModifier(), pool.getDamage()));
+        }
+        java.util.List<SaveSnapshot.SkillPool> skills = new java.util.ArrayList<>();
+        for (io.github.jvmmw.actor.SkillValue pool : playerStats.stats().skills) {
+            skills.add(new SaveSnapshot.SkillPool(
+                pool.getBase(), pool.getModifier(), pool.getDamage(), pool.getProgress()));
+        }
+        java.util.List<Integer> attrIncreases = new java.util.ArrayList<>();
+        for (int i = 0; i < playerStats.attributes.length; i++) {
+            attrIncreases.add(playerStats.skillIncreasesForAttribute(i));
+        }
+        java.util.List<Integer> specIncreases = new java.util.ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            specIncreases.add(playerStats.skillIncreasesForSpecialization(i));
+        }
+        InventoryStateCodec.InventoryData inventory = InventoryStateCodec.writeState(playerStore);
+        // Written order skips count-0 entries (writeState); index worn by identity there.
+        java.util.Map<ItemUnit, Integer> writtenIndex = new java.util.IdentityHashMap<>();
+        int w = 0;
+        for (ItemUnit entry : playerStore.entries()) {
+            if (entry.getCount() == 0) {
+                continue;
+            }
+            writtenIndex.put(entry, w++);
+        }
+        java.util.Map<Integer, Integer> wornByIndex = new java.util.HashMap<>();
+        java.util.Map<Integer, String> wornBySlot = new java.util.HashMap<>();
+        for (Map.Entry<Integer, ItemUnit> e : wornUnits.entrySet()) {
+            Integer idx = writtenIndex.get(e.getValue());
+            if (idx != null) {
+                wornByIndex.put(e.getKey(), idx);
+            }
+            if (e.getValue().recordId != null) {
+                wornBySlot.put(e.getKey(), e.getValue().recordId);
+            }
+        }
+        java.util.List<String> lootIds = new java.util.ArrayList<>(playerCounts().keySet());
+        SaveSnapshot.CellDescriptor cell = interior
+            ? SaveSnapshot.CellDescriptor.interior(currentVfs)
+            : SaveSnapshot.CellDescriptor.exterior(
+                LandRecord.cellGrid(eye.x), LandRecord.cellGrid(-eye.z));
+        return SaveSnapshot.builder(header)
+            .levelProgress(playerStats.levelProgress())
+            .skillIncreasesForAttribute(attrIncreases)
+            .skillIncreasesForSpecialization(specIncreases)
+            .attributes(attributes)
+            .skills(skills)
+            .vitals(new SaveSnapshot.Vitals(playerVitals.health, playerVitals.magicka,
+                playerVitals.fatigue, playerVitals.baseHealth, playerVitals.baseMagicka,
+                playerVitals.baseFatigue, playerVitals.bonusHealth, playerVitals.bonusMagicka,
+                playerVitals.bonusFatigue))
+            .lootIds(lootIds)
+            .wornBySlot(wornBySlot)
+            .spells(knownSpells.getSpells())
+            .selectedSpell(knownSpells.getSelectedSpell() == null ? "" : knownSpells.getSelectedSpell())
+            .usedPowers(knownSpells.usedPowers())
+            .journalEntries(new java.util.ArrayList<>(journalEntries))
+            .journalStages(new java.util.LinkedHashMap<>(journalStages))
+            .scriptGlobals(new java.util.HashMap<>(scriptGlobals))
+            .actorDispositions(new java.util.HashMap<>(actorDispositions))
+            .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
+            .yaw(yaw)
+            .pitch(pitch)
+            .thirdPerson(thirdPerson)
+            .cameraDistance(camDist)
+            .cell(cell)
+            .inventory(inventory)
+            .wornByInventoryIndex(wornByIndex)
+            .build();
+    }
+
+    /** Defer a parsed snapshot: request its cell now, apply state once loaded. */
+    private void startSnapshotLoad(SaveSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        chargenActive = false;
+        pendingApplySnapshot = snapshot;
+        SaveSnapshot.CellDescriptor cell = snapshot.cell();
+        String key = cell.interior() ? CELL_PREFIX + cell.name()
+            : EXT_PREFIX + cell.gridX() + "," + cell.gridY();
+        requestLoad(key, false);
+    }
+
+    /** Whether the loaded cell is the pending snapshot's cell. */
+    private boolean descriptorMatches(SaveSnapshot.CellDescriptor cell) {
+        if (loadedCell == null || cell == null || currentVfs == null) {
+            return false;
+        }
+        if (cell.interior()) {
+            return loadedCell.interior && currentVfs.equals(cell.name());
+        }
+        return !loadedCell.interior
+            && currentVfs.equals(cell.gridX() + "," + cell.gridY());
+    }
+
+    /** Apply a snapshot onto live state (its cell has just loaded). */
+    private void applySnapshot(SaveSnapshot s) {
+        // Position first: cell load, then placeEye (spec order).
+        placeEye(new float[] {s.feetX(), s.feetY(), s.feetZ()}, 0f);
+        yaw = s.yaw();
+        pitch = s.pitch();
+        thirdPerson = s.thirdPerson();
+        if (s.cameraDistance() > 0f) {
+            camDist = s.cameraDistance();
+        }
+        renderer.cycle.hour = s.header().gameHour();
+        timePlayedSeconds = s.header().timePlayedSeconds();
+        // Identity (class record resolved against the loaded cell).
+        playerIdentity.name = s.header().playerName();
+        playerIdentity.raceId = s.header().playerRaceId();
+        playerIdentity.birthsignId = s.header().playerBirthsignId();
+        playerIdentity.female = s.header().playerFemale();
+        playerIdentity.headId = s.header().playerHeadId();
+        playerIdentity.hairId = s.header().playerHairId();
+        String classId = s.header().playerClassId();
+        playerIdentity.clazz = classId == null || classId.isEmpty() || loadedCell == null
+            ? null : loadedCell.classes.get(classId.toLowerCase(java.util.Locale.ROOT));
+        // Stats: level + pools + counters.
+        playerStats.setLevel(s.header().playerLevel());
+        playerStats.setLevelProgress(s.levelProgress());
+        playerStats.restoreSkillIncreases(s.skillIncreasesForAttribute(),
+            s.skillIncreasesForSpecialization());
+        java.util.List<SaveSnapshot.AttributePool> attrPools = s.attributes();
+        for (int i = 0; i < Math.min(attrPools.size(), playerStats.attributes.length); i++) {
+            SaveSnapshot.AttributePool pool = attrPools.get(i);
+            playerStats.setAttribute(i, Math.round(pool.base()));
+            io.github.jvmmw.actor.AttributeValue live = playerStats.stats().attributes[i];
+            live.setBase(pool.base(), true);
+            live.damage(pool.damage());
+            live.setModifier(pool.modifier());
+        }
+        java.util.List<SaveSnapshot.SkillPool> skillPools = s.skills();
+        for (int i = 0; i < Math.min(skillPools.size(), playerStats.skills.length); i++) {
+            SaveSnapshot.SkillPool pool = skillPools.get(i);
+            playerStats.setSkill(i, Math.round(pool.base()));
+            io.github.jvmmw.actor.SkillValue live = playerStats.stats().skills[i];
+            live.setBase(pool.base(), true);
+            live.damage(pool.damage());
+            live.setModifier(pool.modifier());
+            live.setProgress(pool.progress());
+        }
+        // Vitals.
+        SaveSnapshot.Vitals v = s.vitals();
+        playerVitals.health = v.health();
+        playerVitals.magicka = v.magicka();
+        playerVitals.fatigue = v.fatigue();
+        playerVitals.baseHealth = v.baseHealth();
+        playerVitals.baseMagicka = v.baseMagicka();
+        playerVitals.baseFatigue = v.baseFatigue();
+        playerVitals.bonusHealth = v.bonusHealth();
+        playerVitals.bonusMagicka = v.bonusMagicka();
+        playerVitals.bonusFatigue = v.bonusFatigue();
+        playerVitals.clampPools();
+        // Inventory per-unit body + worn links by written index.
+        playerStore.clear();
+        wornUnits.clear();
+        java.util.List<ItemUnit> loaded = InventoryStateCodec.readStateInto(s.inventory(),
+            id -> loadedCell == null ? null : loadedCell.objects.get(id),
+            id -> loadedCell != null && loadedCell.creatures.containsKey(id),
+            playerStore);
+        for (Map.Entry<Integer, Integer> e : s.wornByInventoryIndex().entrySet()) {
+            int idx = e.getValue();
+            if (idx >= 0 && idx < loaded.size() && loaded.get(idx) != null) {
+                wornUnits.put(e.getKey(), loaded.get(idx));
+            }
+        }
+        playerStore.setWornUnits(wornUnits.values());
+        // Spells, journal, globals, dispositions.
+        knownSpells.removeAllSpells();
+        for (String id : s.spells()) {
+            knownSpells.addSpell(id);
+        }
+        knownSpells.restoreUsedPowers(s.usedPowers());
+        knownSpells.setSelectedSpell(s.selectedSpell());
+        journalEntries.clear();
+        journalEntries.addAll(s.journalEntries());
+        journalStages.clear();
+        journalStages.putAll(s.journalStages());
+        scriptGlobals.clear();
+        scriptGlobals.putAll(s.scriptGlobals());
+        actorDispositions.clear();
+        actorDispositions.putAll(s.actorDispositions());
+        pruneWorn();
+        refreshInventoryWindow();
+    }
+
+    /** Screen row for one store slot (id is the file path). */
+    private SaveGameScreen.Slot saveScreenSlot(String characterName, SaveStore.Slot slot) {
+        SaveFormat.Header h = slot.header();
+        int healthPercent = h.maximumHealth() > 0f
+            ? Math.round(100f * h.currentHealth() / h.maximumHealth()) : 0;
+        String dateText = h.epochYear() + "-" + h.epochMonth() + "-" + h.epochDay();
+        long secs = Math.round(h.timePlayedSeconds());
+        String played = secs >= 3600
+            ? (secs / 3600) + "h " + ((secs % 3600) / 60) + "m"
+            : (secs / 60) + "m " + (secs % 60) + "s";
+        return new SaveGameScreen.Slot(slot.path().toString(), characterName,
+            h.description(), h.playerLevel(), h.epochDay(), h.epochMonth(),
+            healthPercent, dateText, played);
+    }
+
+    /** Find a store slot by its screen id (file path), or null. */
+    private SaveStore.Slot findSaveSlot(String slotId) {
+        if (saveStore == null || slotId == null) {
+            return null;
+        }
+        for (SaveStore.Character character : saveStore.characters()) {
+            for (SaveStore.Slot slot : character.slots()) {
+                if (slotId.equals(slot.path().toString())) {
+                    return slot;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** F9 quicksave (F5 stays the pathgrid toggle; see slice note). */
+    private void quickSaveNow() {
+        if (saveStore == null || chargenActive || loadedCell == null || isLoading()) {
+            return;
+        }
+        int maxSaves = 3;
+        try {
+            maxSaves = Math.max(1, settingsStore.getInt("max quicksaves", "Saves"));
+        } catch (RuntimeException ignored) {
+            // Catalog default stands.
+        }
+        try {
+            saveStore.quickSave("Quick Save", maxSaves, collectSnapshot("Quick Save"));
+            Gdx.app.log("JVM-MW", "quick saved");
+        } catch (Exception e) {
+            Gdx.app.log("JVM-MW", "quick save failed: " + e.getMessage());
+        }
+    }
+
     /** Open barter for the talking actor (dialogue stays open underneath). */
     private void openBarter() {
         if (barter == null || uiStack == null || talkNpc == null || loadedCell == null) {
@@ -2994,15 +3428,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         String key = talkNpc.id == null ? "" : talkNpc.id.toLowerCase(java.util.Locale.ROOT);
         barterActorId = key;
         barterNpc = talkNpc;
-        Map<String, Integer> stock = merchantStock.get(key);
-        if (stock == null) {
-            stock = BarterRules.sellableStock(talkNpc.inventoryCounts, wornIds(talkNpc));
-            merchantStock.put(key, stock);
-            int gold = DebugVars.merchantGold >= 0f
-                ? Math.round(DebugVars.merchantGold) : Math.max(0, talkNpc.gold);
-            merchantGoldStore.put(key, gold);
-        }
-        barterStock = stock;
+        // Phase 8: exact-entry merchant store (live actor store when
+        // present); timed gold restock fires at dialogue open
+        // (dialogue.cpp:522 @ f4bec41).
+        barterMerchantStore = merchantStoreFor(talkNpc);
+        restockMerchantGold(talkNpc);
+        barterStock = merchantStockCounts(talkNpc, barterMerchantStore);
         buyPile.clear();
         sellPile.clear();
         barterStatus = "";
@@ -3472,13 +3903,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         } else {
             talkNpc.inventoryCounts.put(key, have - moved);
         }
-        Map<String, Integer> stock = merchantStock.get(serviceMerchantKey());
-        if (stock != null && stock.containsKey(key)) {
-            int left = stock.get(key) - moved;
-            if (left <= 0) {
-                stock.remove(key);
-            } else {
-                stock.put(key, left);
+        // Phase 8: take the exact units out of the merchant store too.
+        ContainerStore store = merchantStoreFor(talkNpc);
+        if (store != null) {
+            int left = moved;
+            for (ItemUnit entry : store.entries()) {
+                if (left <= 0) {
+                    break;
+                }
+                if (key.equals(entry.recordId) && entry.getCount(false) > 0) {
+                    left -= store.remove(entry, Math.min(left, entry.getCount(false)));
+                }
             }
         }
         addLootUnits(key, moved);
@@ -3700,6 +4135,27 @@ public final class JvmMwApp extends ApplicationAdapter {
         refreshBarter();
     }
 
+    /** First merchant entry of an id a buyer can still take (restocking entries never deplete). */
+    private ItemUnit firstAvailableEntry(ContainerStore store, String itemId) {
+        for (ItemUnit entry : store.entries()) {
+            if (itemId.equals(entry.recordId) && MerchantStoreRules.availableCount(entry) > 0) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** First unworn player entry of an id (worn gear stays worn). */
+    private ItemUnit firstSellablePlayerEntry(String itemId) {
+        for (ItemUnit entry : playerStore.entries()) {
+            if (itemId.equals(entry.recordId) && entry.getCount(false) > 0
+                    && !EquipRules.isUnitWorn(wornUnits, entry)) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
     /** Execute the piles at the computed balance, or say why not. */
     private void offerBarter() {
         if (barterStock == null || barterActorId == null) {
@@ -3757,8 +4213,6 @@ public final class JvmMwApp extends ApplicationAdapter {
         playerSkillUsed(PlayerStats.SKILL_MERCANTILE, SkillRules.USE_MERCANTILE_SUCCESS,
             BarterRules.mercantileSkillGain(net, net));
         Map<String, Integer> yours = playerCounts();
-        Map<String, Integer> before = new HashMap<>(yours);
-        int goldBefore = playerGold[0];
         for (Map.Entry<String, Integer> e : new ArrayList<>(buyPile.entrySet())) {
             for (int i = 0; i < e.getValue(); i++) {
                 BarterRules.buy(barterStock, yours, merchantGold, playerGold,
@@ -3771,25 +4225,38 @@ public final class JvmMwApp extends ApplicationAdapter {
                     e.getKey(), barterSellPrice(e.getKey()));
             }
         }
-        merchantGoldStore.put(barterActorId, merchantGold[0]);
-        // Net count deltas onto the player store. Exact-entry
-        // transfer waits for per-merchant stores (Phase 8).
-        java.util.Set<String> ids = new java.util.HashSet<>();
-        ids.addAll(before.keySet());
-        ids.addAll(yours.keySet());
-        for (String id : ids) {
-            int delta = yours.getOrDefault(id, 0) - before.getOrDefault(id, 0);
-            if (delta > 0) {
-                addPlayerUnits(id, delta);
-            } else if (delta < 0) {
-                playerStore.remove(id, -delta);
+        // Phase 8 exact-entry commit (tradewindow.cpp:465-475 @ f4bec41:
+        // items move first, then the gold balance). The BarterRules
+        // loops above only maintain the pile count maps; the exact
+        // ItemUnits move here between the two stores so condition,
+        // charges, soul and refnum ride along (itemmodel.cpp:58-65).
+        if (barterMerchantStore != null) {
+            ContainerStore.EnchantChargeOf maxCharge = playerMaxCharge();
+            for (Map.Entry<String, Integer> e : buyPile.entrySet()) {
+                for (int i = 0; i < e.getValue(); i++) {
+                    ItemUnit entry = firstAvailableEntry(barterMerchantStore, e.getKey());
+                    if (entry != null) {
+                        MerchantStoreRules.buyFromMerchant(barterMerchantStore, playerStore,
+                            entry, 1, maxCharge);
+                    }
+                }
             }
-        }
-        int goldDelta = playerGold[0] - goldBefore;
-        if (goldDelta > 0) {
-            addPlayerUnits("gold_001", goldDelta);
-        } else if (goldDelta < 0) {
-            playerStore.remove("gold_001", -goldDelta);
+            for (Map.Entry<String, Integer> e : sellPile.entrySet()) {
+                for (int i = 0; i < e.getValue(); i++) {
+                    ItemUnit entry = firstSellablePlayerEntry(e.getKey());
+                    if (entry != null) {
+                        MerchantStoreRules.sellToMerchant(playerStore, barterMerchantStore,
+                            entry, 1, maxCharge);
+                    }
+                }
+            }
+            if (net > 0) {
+                MerchantStoreRules.transferGoldToPlayer(barterMerchantStore, playerStore,
+                    net, maxCharge);
+            } else if (net < 0) {
+                MerchantStoreRules.transferGoldToMerchant(playerStore, barterMerchantStore,
+                    -net, maxCharge);
+            }
         }
         pruneWorn();
         buyPile.clear();
@@ -4404,6 +4871,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         ensureDialogueManager();
         talkNpc = npc;
         talkActorId = npc.id;
+        // Timed merchant gold restock at dialogue open (dialogue.cpp:522 @ f4bec41).
+        restockMerchantGold(npc);
         String heading = npc.name == null || npc.name.isEmpty() ? npc.id : npc.name;
         dialogue.openConversation(heading, talkServices(npc), "", "");
         if (dialogueManager != null) {
@@ -5346,7 +5815,38 @@ public final class JvmMwApp extends ApplicationAdapter {
         // the retained font registry + measurer behind the book and
         // journal windows. Morrowind installs name the Fallback
         // stems magic_cards_regular / daedric_font.
-        settingsStore = new SettingsStore(SettingsCatalog.slice1());
+        // Phase 9 slice 1 boot: music volume keeps its tuned DebugVars
+        // default (0.24) instead of the cfg 0.5; the user file then wins.
+        java.util.Map<SettingsStore.SettingKey, String> settingsOverrides = new java.util.HashMap<>();
+        for (SettingsCatalog.Entry entry : SettingsCatalog.slice1().entries()) {
+            if ("musicVolume".equals(entry.debugVarsKey())) {
+                settingsOverrides.put(new SettingsStore.SettingKey(entry.category(), entry.name()),
+                    Float.toString(DebugVars.musicVolume));
+            }
+        }
+        settingsStore = new SettingsStore(SettingsCatalog.slice1(), settingsOverrides);
+        settingsFilePath = Gdx.files.local("settings.cfg").file().toPath();
+        try {
+            settingsStore.load(settingsFilePath);
+        } catch (Exception e) {
+            Gdx.app.log("JVM-MW", "settings.cfg load failed: " + e.getMessage());
+        }
+        settingsProvider = new SettingsScreenProvider(settingsStore,
+            (entry, value) -> applyBoundSetting(entry, value));
+        for (SettingsCatalog.Entry entry : settingsProvider.debugVarsBoundEntries()) {
+            applyBoundSetting(entry, boundSettingValue(entry));
+        }
+        try {
+            saveStore = new SaveStore(Gdx.files.local("saves").file().toPath(), "",
+                name -> {
+                    if (settingsStore != null) {
+                        settingsStore.setString("character", "Saves", name);
+                    }
+                });
+        } catch (Exception e) {
+            saveStore = null;
+            Gdx.app.log("JVM-MW", "saves open failed: " + e.getMessage());
+        }
         fontRegistry = FontRegistry.forDataEncoding(dataEncoding);
         try {
             fontRegistry.loadFonts(TestData::readBytes, "magic_cards_regular", "daedric_font");
@@ -5852,6 +6352,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 sellPile.clear();
                 barterActorId = null;
                 barterNpc = null;
+                barterMerchantStore = null;
                 barterStock = null;
             }
         });
@@ -6424,10 +6925,63 @@ public final class JvmMwApp extends ApplicationAdapter {
         // screens. Stores stay empty until the first load pumps (J-5).
         mainMenuScreen = new MainMenuScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         saveGameScreen = new SaveGameScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        saveGameScreen.setProvider(new SaveGameScreen.Provider() {
+            @Override
+            public java.util.List<SaveGameScreen.Slot> slots() {
+                java.util.List<SaveGameScreen.Slot> out = new java.util.ArrayList<>();
+                if (saveStore == null) {
+                    return out;
+                }
+                for (SaveStore.Character character : saveStore.characters()) {
+                    for (SaveStore.Slot slot : character.slotsNewestFirst()) {
+                        out.add(saveScreenSlot(character.directoryName(), slot));
+                    }
+                }
+                return out;
+            }
+
+            @Override
+            public void save(String slotId, String saveName) {
+                if (saveStore == null || chargenActive) {
+                    return;
+                }
+                String description = saveName == null || saveName.isBlank()
+                    ? "Save" : saveName.trim();
+                try {
+                    SaveSnapshot snapshot = collectSnapshot(description);
+                    SaveStore.Slot existing = slotId == null ? null : findSaveSlot(slotId);
+                    if (existing != null) {
+                        saveStore.updateSlot(existing, snapshot);
+                    } else {
+                        saveStore.save(snapshot);
+                    }
+                } catch (Exception e) {
+                    Gdx.app.log("JVM-MW", "save failed: " + e.getMessage());
+                }
+            }
+
+            @Override
+            public void delete(String slotId) {
+                if (saveStore == null || slotId == null) {
+                    return;
+                }
+                SaveStore.Slot slot = findSaveSlot(slotId);
+                if (slot == null) {
+                    return;
+                }
+                try {
+                    saveStore.deleteSlot(slot);
+                } catch (Exception e) {
+                    Gdx.app.log("JVM-MW", "delete save failed: " + e.getMessage());
+                }
+            }
+        });
         saveGameScreen.setListener(new SaveGameScreen.Listener() {
             @Override
             public void onLoad(SaveGameScreen.Slot slot) {
-                // No persistence yet (Pass 2 saves); shell stays inert.
+                // Defer: parsed and applied at the next frame top (slice 1).
+                pendingLoadSlotId = slot == null ? null : slot.id();
+                popService("savegame");
             }
 
             @Override
@@ -6436,14 +6990,18 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         });
         settingsScreen = new SettingsScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        settingsScreen.setProvider(settingsProvider);
         settingsScreen.setListener(new SettingsScreen.Listener() {
             @Override
             public void onOk() {
+                saveSettingsUser();
                 popService("settings");
             }
 
             @Override
             public void onCancel() {
+                // Screen already restored staged values; persist that state.
+                saveSettingsUser();
                 popService("settings");
             }
         });
@@ -6504,11 +7062,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                 @Override
                 public void onLoadGame() {
                     pushChargenScreen(saveGameScreen);
+                    saveGameScreen.show();
                 }
 
                 @Override
                 public void onOptions() {
                     pushChargenScreen(settingsScreen);
+                    settingsScreen.show();
                 }
 
                 @Override
@@ -6645,11 +7205,34 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         profiler.beginFrame();
+        // Deferred save load (slice 1): parse at the frame top, then
+        // request the snapshot cell; state applies once it has loaded.
+        if (pendingLoadSlotId != null) {
+            String slotId = pendingLoadSlotId;
+            pendingLoadSlotId = null;
+            SaveStore.Slot slot = findSaveSlot(slotId);
+            if (slot != null && saveStore != null) {
+                try {
+                    startSnapshotLoad(saveStore.load(slot));
+                } catch (Exception e) {
+                    Gdx.app.log("JVM-MW", "load failed: " + e.getMessage());
+                }
+            }
+        }
         pumpLoad();
         profiler.begin(FrameProfiler.WALK_STEP);
         pumpWalkLoad();
         profiler.end(FrameProfiler.WALK_STEP);
         feedChargenStoresOnce();
+        if (loadedCell != null && !isLoading() && !chargenActive) {
+            timePlayedSeconds += Gdx.graphics.getDeltaTime();
+        }
+        if (pendingApplySnapshot != null && !isLoading()
+                && descriptorMatches(pendingApplySnapshot.cell())) {
+            SaveSnapshot applying = pendingApplySnapshot;
+            pendingApplySnapshot = null;
+            applySnapshot(applying);
+        }
         tickChargenLoading();
         if (chargenController != null && chargenActive) {
             chargenController.closeHiddenPicker();

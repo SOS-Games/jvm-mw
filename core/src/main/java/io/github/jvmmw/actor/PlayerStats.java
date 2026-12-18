@@ -139,6 +139,30 @@ public final class PlayerStats {
         levelProgress = progress;
     }
 
+    /** Save-load restore: level rides the save header (statemanagerimp load path @ f4bec41). */
+    public void setLevel(int value) {
+        level = Math.max(1, value);
+    }
+
+    /** Save-load restore of both skill-increase counter lists (missing entries read as 0). */
+    public void restoreSkillIncreases(java.util.List<Integer> forAttribute,
+                                      java.util.List<Integer> forSpecialization) {
+        Arrays.fill(skillIncreasesForAttribute, 0);
+        if (forAttribute != null) {
+            for (int i = 0; i < Math.min(forAttribute.size(), skillIncreasesForAttribute.length); i++) {
+                Integer v = forAttribute.get(i);
+                skillIncreasesForAttribute[i] = v == null ? 0 : v;
+            }
+        }
+        Arrays.fill(skillIncreasesForSpecialization, 0);
+        if (forSpecialization != null) {
+            for (int i = 0; i < Math.min(forSpecialization.size(), skillIncreasesForSpecialization.length); i++) {
+                Integer v = forSpecialization.get(i);
+                skillIncreasesForSpecialization[i] = v == null ? 0 : v;
+            }
+        }
+    }
+
     /** Skill increases banked for one attribute this level, or 0 out of range. */
     public int skillIncreasesForAttribute(int attribute) {
         return attribute < 0 || attribute >= skillIncreasesForAttribute.length

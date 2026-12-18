@@ -12,7 +12,9 @@ import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 import com.badlogic.gdx.utils.Align;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Tabbed options (Video/Audio/Gameplay/Controls) against an
@@ -41,7 +43,7 @@ public final class SettingsScreen extends UiScreen {
         /** OK pressed; staged values were applied. */
         void onOk();
 
-        /** Cancel pressed; staged values discarded. */
+        /** Cancel pressed; the show-time snapshot was restored first. */
         void onCancel();
     }
 
@@ -52,6 +54,8 @@ public final class SettingsScreen extends UiScreen {
     private Listener listener;
     private Provider provider;
     private Tab tab = Tab.VIDEO;
+    // Provider values captured on show(); Cancel re-applies them.
+    private Map<String, Float> stagedSnapshot;
 
     // OpenMW mwgui/settingswindow.cpp @ f4bec41 (SettingsWindow ctor)
     public SettingsScreen(Skin skin, Drawable background, Drawable divider) {
@@ -80,6 +84,7 @@ public final class SettingsScreen extends UiScreen {
         cancelButton.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                restoreStaged();
                 if (listener != null) {
                     listener.onCancel();
                 }
@@ -113,9 +118,34 @@ public final class SettingsScreen extends UiScreen {
     /** Show the Video tab (SettingsWindow opens on video). */
     public void show() {
         tab = Tab.VIDEO;
+        snapshotStaged();
         rebuild();
         window.pack();
         root().setVisible(true);
+    }
+
+    private void snapshotStaged() {
+        if (provider == null) {
+            stagedSnapshot = null;
+            return;
+        }
+        Map<String, Float> snapshot = new LinkedHashMap<>();
+        for (Tab entryTab : Tab.values()) {
+            for (SettingEntry entry : provider.entries(entryTab)) {
+                snapshot.put(entry.id(), entry.value());
+            }
+        }
+        stagedSnapshot = snapshot;
+    }
+
+    private void restoreStaged() {
+        if (provider == null || stagedSnapshot == null) {
+            return;
+        }
+        for (Map.Entry<String, Float> staged : stagedSnapshot.entrySet()) {
+            provider.apply(staged.getKey(), staged.getValue());
+        }
+        rebuild();
     }
 
     private void rebuild() {

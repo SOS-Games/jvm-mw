@@ -80,6 +80,11 @@ physicssystem have no open rows.
 28. per-unit player cut — done (ContainerStore player inventory;
     worn exact units; timed recharge on the store; NPC stores and
     exact-entry barter remain for Phase 8, saves for Phase 9)
+29. NPC/merchant stores + saves slice 1 — done (actor stores with
+    per-unit wear/recharge/counts/corpse; exact-entry barter with
+    timed gold restock; settings.cfg boot load + bound writers;
+    save/load/quicksave wired in-game; autosave-on-wait and the
+    calendar surface remain)
 
 ## Whole-project coverage sweep
 
@@ -117,11 +122,17 @@ rolled up in this file). The shape of the remaining work:
   the gate unchanged. The per-unit player cut then landed: the
   player inventory is a ContainerStore of stacks with per-entry
   condition, enchantment charge, and soul; worn slots hold exact
-  units; barter moves net counts (exact-entry transfer waits for
-  per-merchant stores). Still unwired behind named blockers:
+  units. Phase 8 then landed: NPC actors carry their own stores
+  (wear, recharge, counts, corpse all per-unit), barter commits
+  exact entries against the live merchant store with timed gold
+  restock, and Phase 9 slice 1 wired saves (save/load/quicksave
+  in-game, settings.cfg boot load with bound DebugVars writers,
+  true-staging settings Cancel). Still unwired behind named
+  blockers:
   station activation (altars are script-driven upstream),
-  save persistence and cfg load (Pass 2), per-actor stores for
-  NPCs and merchants (Phase 8; NPC item state stays pooled),
+  autosave on rest/wait (no wait UI constructed in the app yet)
+  and the quickload key, pooled fallbacks and corpse per-unit
+  projection (Phase 4 deletions),
   skill-gain sites for crafting and service use,
   world drop spawn, and GMST parsing (deferred except the parses
   Pass 1 consumed).
@@ -136,8 +147,8 @@ rolled up in this file). The shape of the remaining work:
   OpenMW's scene-graph design.
 - World, cells, and containers are mostly partial (30 of 43 mwworld
   rows): the basics run; world containers are per-unit since wiring
-  Pass 1, with the player inventory cut, ownership, and save
-  persistence still open.
+  Pass 1, with the player inventory cut, ownership, save
+  persistence slice 1, and per-actor stores landed since.
 - Components are mostly partial at directory level: ESM3 loading,
   archives, navigation, and physics have counterparts; the script
   compiler and interpreter, localization, and ESM4 (a different game
@@ -221,19 +232,25 @@ the extents and eye points come from. See the combat.cpp ledger.
 
 ## Item condition landed (pooled instances)
 
-NPC owners still carry one pooled ItemInstance per record. The
-player migrated to true per-unit identity in the Phase 3 cut
-(ContainerStore stacks; worn slots hold exact units; wear writes
-the entry). OpenMW stacking (only full-health units stack, tiny
-floating-point tolerance) and save persistence (XCHG) wait on the
-saves phase; NPC per-actor stores wait on Phase 8.
+NPC owners carried one pooled ItemInstance per record until
+Phase 8: each actor now owns an inventory-style ContainerStore
+seeded from its leveled template, and wear, shield, armor,
+recharge, rating, enchant spend, counts, and corpse contents
+read-write exact units. The pooled ItemInstance remains only as
+the null-unit fallback for unseeded, creature, and test actors
+(deletions are Phase 4). The player migrated to true per-unit
+identity in the Phase 3 cut (ContainerStore stacks; worn slots
+hold exact units; wear writes the entry), and save persistence
+of the per-unit body landed in Phase 9 slice 1. OpenMW stacking
+(only full-health units stack, tiny floating-point tolerance)
+remains a stated divergence risk to measure.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| reduceWeaponCondition | combat.cpp:410-444 | Done: per-unit condition on the player, pooled on NPCs; wear writers both directions, break-unequip | NPC per-unit identity (Phase 8) |
-| Condition factor in adjustWeaponDamage | combat.cpp:446-470 | Done: real normalized health (per-unit player, pooled NPCs) in melee and ranged damage | NPC per-unit identity (Phase 8) |
-| Shield durability loss on block | combat.cpp:150-156 | Done: int of post-resistance damage, break unequips | NPC per-unit identity (Phase 8) |
-| Armor wear on hit | combat/local.lua:182-206 | Done: floor delta to the weighted picked slot, clamped, unequip at zero | NPC per-unit identity (Phase 8); skill-adjusted rating |
+| reduceWeaponCondition | combat.cpp:410-444 | Done: per-unit condition on the player and on seeded NPC actors; wear writers both directions, break-unequip | Pooled fallback deletion (Phase 4) |
+| Condition factor in adjustWeaponDamage | combat.cpp:446-470 | Done: real normalized health (per-unit player and NPC entries) in melee and ranged damage | Record-keyed rating collapse until CombatRules gains an ItemUnit overload |
+| Shield durability loss on block | combat.cpp:150-156 | Done: int of post-resistance damage, break unequips | Pooled fallback deletion (Phase 4) |
+| Armor wear on hit | combat/local.lua:182-206 | Done: floor delta to the weighted picked slot, clamped, unequip at zero | Skill-adjusted rating |
 | Disintegrate condition | spelleffects.cpp | Remainder field carried, no writer | Effect landing sites |
 
 ## Combat.cpp leftovers
@@ -253,7 +270,8 @@ saves phase; NPC per-actor stores wait on Phase 8.
 | Gold haggle input | tradewindow.cpp:48-116, 381-386 | List-price piles only; Mercantile gain wired but scale 0 | Add a gold offer input to the barter window, then the roll engages |
 | Stolen-item confiscation on sell-back | tradewindow.cpp:428-445 | No ownership tracking | Lands with item ownership |
 | Derived disposition formula | mechanicsmanagerimp.cpp:486-572 | Derivation ported and wired into barter prices and the haggle roll; same-race, faction reaction and rank, and bounty inputs read neutral | Player race, faction standing, and bounty state |
-| Item health in effective value | tradewindow.cpp:38-46 | Done: normalized health scales the price (per-unit player entries) | Exact-entry transfer (Phase 8) |
+| Item health in effective value | tradewindow.cpp:38-46 | Done: normalized health scales the price (per-unit player entries); exact-entry transfer landed in Phase 8 | — |
+| Exact-entry transfer and gold restock | tradeitemmodel.cpp:146-166; dialogue.cpp:525-541 | Done: items then gold between player and per-merchant stores; gold resets to base after fBarterGoldResetDelay at dialogue open; negative stacks restock as copies | Merchant gold held as gold_001 entries (upstream: CreatureStats pool) |
 
 ## Skill progression leftovers
 
@@ -278,16 +296,17 @@ systems do not exist yet.
 ## Blocked on true per-unit items
 
 The player inventory is per-unit since the Phase 3 cut (store
-stacks; condition, charge, and soul on the entry). NPC owners
-still pool per record (Phase 8). Save persistence (XCHG) waits on
-the saves phase.
+stacks; condition, charge, and soul on the entry), and NPC
+actors are per-unit since Phase 8. Save persistence of the
+player body landed in Phase 9 slice 1 (own .jvmsave v1 format,
+not upstream XCHG/omwsave).
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| Enchantment charge spend and check | spellcasting.cpp:303-336 | Done: NPC WhenUsed pooled; player entries per-unit (strikes and timed recharge on the store) | NPC per-unit identity (Phase 8); player WhenUsed surface |
+| Enchantment charge spend and check | spellcasting.cpp:303-336 | Done: NPC and player entries per-unit (strikes and timed recharge on the store) | Player WhenUsed surface |
 | CastOnce item consumption | spellcasting.cpp:366-367 | Done for NPCs (one stack unit consumed); player item casts do not exist yet | Player item activation surface |
 | Soul-gem recharge | recharge.cpp:39-108 | Recharge screen wired (spell-service pass); per-entry enchantment charge writes since the Phase 3 cut, gem spent on success (Azura excepted); creature soul parsed | — |
-| Stacking and save persistence | containerstore.cpp:374-401; cellref.cpp XCHG | ContainerStore stacks by the upstream rules; world and player inventories per-unit; nothing persisted yet | Save persistence (Pass 2) |
+| Stacking and save persistence | containerstore.cpp:374-401; cellref.cpp XCHG | ContainerStore stacks by the upstream rules; world, NPC, and player inventories per-unit; player body persists in .jvmsave v1 (damaged/soul/refnum entries round-trip) | Merchant stock, placed-object state, and effect instances stay out of slice 1 |
 
 ## Missing effect kinds
 

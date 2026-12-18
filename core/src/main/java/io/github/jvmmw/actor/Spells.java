@@ -185,4 +185,21 @@ public final class Spells {
     public void usePower(String spellId, double nowHours) {
         usedPowers.put(norm(spellId), nowHours);
     }
+
+    /** Save collect: copy of the once-per-day power use stamps. */
+    public Map<String, Double> usedPowers() {
+        return new HashMap<>(usedPowers);
+    }
+
+    /** Save-load restore: replaces the use stamps (keys normalized like usePower). */
+    public void restoreUsedPowers(Map<String, Double> stamps) {
+        usedPowers.clear();
+        if (stamps != null) {
+            for (Map.Entry<String, Double> e : stamps.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    usedPowers.put(norm(e.getKey()), e.getValue());
+                }
+            }
+        }
+    }
 }

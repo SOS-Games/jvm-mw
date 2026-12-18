@@ -1,5 +1,10 @@
 package io.github.jvmmw.save;
 
+import io.github.jvmmw.esm.ContainerStore;
+import io.github.jvmmw.esm.EsmObject;
+import io.github.jvmmw.esm.InventoryStateCodec;
+import io.github.jvmmw.esm.ItemRefNum;
+import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.esm.JournalEntry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,6 +20,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,6 +40,11 @@ class SaveFormatTest {
                 .playerName("Test Hero")
                 .playerLevel(level)
                 .playerClassName("Adventurer")
+                .playerRaceId("dark elf")
+                .playerBirthsignId("the steed")
+                .playerFemale(true)
+                .playerHeadId("b_head_1")
+                .playerHairId("b_hair_1")
                 .playerCellName("Balmora")
                 .currentDay(7)
                 .currentHealth(63.5f)
@@ -69,6 +80,13 @@ class SaveFormatTest {
                 .cameraDistance(180f)
                 .cell(SaveSnapshot.CellDescriptor.interior("Balmora"))
                 .quickKeys(List.of(new SaveSnapshot.QuickKey(1, "heal")))
+                .inventory(new InventoryStateCodec.InventoryData(List.of(
+                        new InventoryStateCodec.ItemRecord("iron_sword", 1, 17, 0f, -0.5f,
+                                12.5f, "", "npc1", "fighters", 2, "rentvar",
+                                new ItemRefNum(9, 2)),
+                        new InventoryStateCodec.ItemRecord("misc_soulgem", 1, -1, 0f, 0f,
+                                -1f, "scamp", "", "", -2, "", ItemRefNum.UNSET)), 0))
+                .wornByInventoryIndex(Map.of(5, 0))
                 .build();
     }
 
@@ -171,6 +189,14 @@ class SaveFormatTest {
         assertEquals(180f, restored.cameraDistance());
         assertEquals(SaveSnapshot.CellDescriptor.interior("Balmora"), restored.cell());
         assertEquals(List.of(new SaveSnapshot.QuickKey(1, "heal")), restored.quickKeys());
+        assertEquals(original.inventory(), restored.inventory());
+        assertEquals(Map.of(5, 0), restored.wornByInventoryIndex());
+        // PlayerIdentity header fields ride the header block.
+        assertEquals("dark elf", restored.header().playerRaceId());
+        assertEquals("the steed", restored.header().playerBirthsignId());
+        assertTrue(restored.header().playerFemale());
+        assertEquals("b_head_1", restored.header().playerHeadId());
+        assertEquals("b_hair_1", restored.header().playerHairId());
         // Header-only parse ignores the body entirely.
         assertEquals(original.header(), SaveFormat.parseHeader(SaveFormat.serialize(original)));
     }
@@ -182,6 +208,56 @@ class SaveFormatTest {
         SaveSnapshot original = SaveSnapshot.headerOnly(header("QuickSave", 3));
         assertEquals(original, SaveFormat.deserialize(SaveFormat.serialize(original)));
         assertTrue(SaveFormat.deserialize(SaveFormat.serialize(original)).quickKeys().isEmpty());
+    }
+
+    // Per-unit store body: a damaged worn entry (chargeInt 3, not
+    // the -1 full sentinel) and a filled soul gem survive the save
+    // bytes and reload through InventoryStateCodec.readState
+    // (containerstore.cpp:1065-1125 @ f4bec41) with the worn slot
+    // still naming the damaged unit, not its pristine stack-mate.
+    @Test
+    void perUnitInventoryBodyDamagedAndSoulSurvive() throws IOException {
+        InventoryStateCodec.InventoryData store = new InventoryStateCodec.InventoryData(
+                List.of(
+                        new InventoryStateCodec.ItemRecord("iron_sword", 1, 90, 0f, 0f,
+                                -1f, "", "", "", -2, "", ItemRefNum.UNSET),
+                        new InventoryStateCodec.ItemRecord("iron_sword", 1, 3, 0f, -0.25f,
+                                12.5f, "", "npc1", "fighters", 2, "rentvar",
+                                new ItemRefNum(9, 2)),
+                        new InventoryStateCodec.ItemRecord("misc_soulgem", 2, -1, 0f, 0f,
+                                -1f, "scamp", "", "", -2, "", ItemRefNum.UNSET)),
+                1);
+        SaveSnapshot original = SaveSnapshot.builder(header("PerUnit", 6))
+                .inventory(store)
+                .wornByInventoryIndex(Map.of(5, 1))
+                .build();
+        SaveSnapshot restored = SaveFormat.deserialize(SaveFormat.serialize(original));
+        assertEquals(store, restored.inventory());
+        assertEquals(Map.of(5, 1), restored.wornByInventoryIndex());
+
+        EsmObject swordObj = new EsmObject();
+        swordObj.id = "iron_sword";
+        swordObj.rec = "WEAP";
+        EsmObject gemObj = new EsmObject();
+        gemObj.id = "misc_soulgem";
+        gemObj.rec = "MISC";
+        Map<String, EsmObject> objects = Map.of(
+                "iron_sword", swordObj, "misc_soulgem", gemObj);
+        ContainerStore loaded = InventoryStateCodec.readState(
+                restored.inventory(), objects::get, soul -> soul.equals("scamp"));
+        assertEquals(3, loaded.entries().size());
+        ItemUnit wornSword = loaded.entries().get(restored.wornByInventoryIndex().get(5));
+        assertEquals(3, wornSword.chargeInt);
+        assertEquals(-0.25f, wornSword.chargeIntRemainder, 0.0001f);
+        assertEquals(12.5f, wornSword.enchantmentCharge, 0.0001f);
+        assertEquals("npc1", wornSword.getOwner());
+        assertEquals("fighters", wornSword.getFaction());
+        assertEquals(2, wornSword.factionRank);
+        assertEquals("rentvar", wornSword.globalVariable);
+        assertEquals(new ItemRefNum(9, 2), wornSword.refNum);
+        assertEquals("scamp", loaded.entries().get(2).getSoul());
+        assertEquals(2, loaded.entries().get(2).getCount(false));
+        assertSame(wornSword, loaded.getSelectedEnchantItem());
     }
 
     // Version gate mirrors statemanagerimp.cpp:462-466 @ f4bec41.
@@ -355,7 +431,7 @@ class SaveFormatTest {
             SaveSnapshot broken = new SaveSnapshot(null, 0, List.of(), List.of(), List.of(),
                     List.of(), null, List.of(), Map.of(), List.of(), "", Map.of(),
                     List.of(), Map.of(), Map.of(), Map.of(), 0f, 0f, 0f, 0f, 0f,
-                    false, 0f, null, List.of());
+                    false, 0f, null, List.of(), null, Map.of());
             store.updateSlot(slot, broken);
         });
         assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(slot.path())));

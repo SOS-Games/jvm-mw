@@ -150,6 +150,39 @@ public final class InventoryStateCodec {
         return store;
     }
 
+    /**
+     * Save-load fill of an existing store (containerstore.cpp:1065-1125
+     * @ f4bec41): appends each loaded record in order and restores the
+     * selected enchant item exactly as {@link #readState} does.
+     * Returns the loaded entry per input record, in input order, null
+     * where the record dropped (unknown id), so a caller restoring
+     * worn links by written index maps to the exact store entry.
+     */
+    public static List<ItemUnit> readStateInto(InventoryData data,
+                                               Function<String, EsmObject> resolve,
+                                               Predicate<String> creatureExists,
+                                               ContainerStore target) {
+        List<ItemUnit> loadedByInput = new ArrayList<>();
+        if (data == null || data.items() == null || target == null) {
+            return loadedByInput;
+        }
+        for (ItemRecord record : data.items()) {
+            ItemUnit unit = fromRecord(record, resolve, creatureExists);
+            if (unit != null) {
+                target.appendLoadedEntry(unit);
+            }
+            loadedByInput.add(unit);
+        }
+        Integer selected = data.selectedEnchantItem();
+        if (selected != null && selected >= 0 && selected < loadedByInput.size()) {
+            ItemUnit unit = loadedByInput.get(selected);
+            if (unit != null && isEquipable(unit)) {
+                target.setSelectedEnchantItem(unit);
+            }
+        }
+        return loadedByInput;
+    }
+
     private static ItemUnit fromRecord(ItemRecord record,
                                        Function<String, EsmObject> resolve,
                                        Predicate<String> creatureExists) {

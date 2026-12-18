@@ -1,5 +1,8 @@
 package io.github.jvmmw.save;
 
+import io.github.jvmmw.esm.InventoryStateCodec;
+import io.github.jvmmw.esm.ItemRefNum;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInput;
@@ -99,13 +102,21 @@ public final class SaveFormat {
      * {@code playerClassName}, mirroring the save branch at
      * {@code savedgame.cpp:51-54} @ f4bec41; the v1 wire layout
      * writes both strings (fixed layout) instead of branching.
+     * The trailing five fields carry the rest of the Java
+     * {@code PlayerIdentity} surface the OpenMW header has no
+     * subrecord for (race, birthsign, sex, head, hair); they ride
+     * at the end of the header block so the upstream-mirroring
+     * prefix keeps its byte order.
      */
     public record Header(String description, String playerName, int playerLevel,
                          String playerClassId, String playerClassName, String playerCellName,
                          float gameHour, int epochDay, int epochMonth, int epochYear,
                          double timePlayedSeconds, int currentDay,
                          float currentHealth, float maximumHealth,
-                         List<String> contentFiles) {
+                         List<String> contentFiles,
+                         String playerRaceId, String playerBirthsignId,
+                         boolean playerFemale, String playerHeadId,
+                         String playerHairId) {
         public Header {
             description = nullToEmpty(description);
             playerName = nullToEmpty(playerName);
@@ -113,6 +124,10 @@ public final class SaveFormat {
             playerClassName = nullToEmpty(playerClassName);
             playerCellName = nullToEmpty(playerCellName);
             contentFiles = contentFiles == null ? List.of() : List.copyOf(contentFiles);
+            playerRaceId = nullToEmpty(playerRaceId);
+            playerBirthsignId = nullToEmpty(playerBirthsignId);
+            playerHeadId = nullToEmpty(playerHeadId);
+            playerHairId = nullToEmpty(playerHairId);
         }
 
         /** Fluent construction with blank defaults (tests, empty saves). */
@@ -136,6 +151,11 @@ public final class SaveFormat {
             private float currentHealth;
             private float maximumHealth;
             private List<String> contentFiles = List.of();
+            private String playerRaceId = "";
+            private String playerBirthsignId = "";
+            private boolean playerFemale;
+            private String playerHeadId = "";
+            private String playerHairId = "";
 
             public Builder description(String value) { description = value; return this; }
             public Builder playerName(String value) { playerName = value; return this; }
@@ -155,12 +175,20 @@ public final class SaveFormat {
             public Builder currentHealth(float value) { currentHealth = value; return this; }
             public Builder maximumHealth(float value) { maximumHealth = value; return this; }
             public Builder contentFiles(List<String> value) { contentFiles = value; return this; }
+            public Builder playerRaceId(String value) { playerRaceId = value; return this; }
+            public Builder playerBirthsignId(String value) {
+                playerBirthsignId = value; return this;
+            }
+            public Builder playerFemale(boolean value) { playerFemale = value; return this; }
+            public Builder playerHeadId(String value) { playerHeadId = value; return this; }
+            public Builder playerHairId(String value) { playerHairId = value; return this; }
 
             public Header build() {
                 return new Header(description, playerName, playerLevel, playerClassId,
                         playerClassName, playerCellName, gameHour, epochDay, epochMonth,
                         epochYear, timePlayedSeconds, currentDay, currentHealth,
-                        maximumHealth, contentFiles);
+                        maximumHealth, contentFiles, playerRaceId, playerBirthsignId,
+                        playerFemale, playerHeadId, playerHairId);
             }
         }
     }
@@ -188,6 +216,11 @@ public final class SaveFormat {
         out.writeInt(header.currentDay());
         out.writeFloat(header.currentHealth());
         out.writeFloat(header.maximumHealth());
+        writeString(out, header.playerRaceId());
+        writeString(out, header.playerBirthsignId());
+        out.writeBoolean(header.playerFemale());
+        writeString(out, header.playerHeadId());
+        writeString(out, header.playerHairId());
     }
 
     // OpenMW components/esm3/savedgame.cpp:17-44 @ f4bec41 (load order;
@@ -212,10 +245,16 @@ public final class SaveFormat {
         int currentDay = in.readInt();
         float currentHealth = in.readFloat();
         float maximumHealth = in.readFloat();
+        String playerRaceId = readString(in);
+        String playerBirthsignId = readString(in);
+        boolean playerFemale = in.readBoolean();
+        String playerHeadId = readString(in);
+        String playerHairId = readString(in);
         return new Header(description, playerName, playerLevel, playerClassId,
                 playerClassName, playerCellName, gameHour, epochDay, epochMonth,
                 epochYear, timePlayedSeconds, currentDay, currentHealth,
-                maximumHealth, contentFiles);
+                maximumHealth, contentFiles, playerRaceId, playerBirthsignId,
+                playerFemale, playerHeadId, playerHairId);
     }
 
     /** Magic + format version ({@code CURRENT_FORMAT_VERSION}). */
@@ -299,8 +338,9 @@ public final class SaveFormat {
 
     // Body groups mirror the Java present-state surface (wire spec
     // section 4): stats pools, vitals, loot, worn, spells, journal,
-    // globals/dispositions, position, cell, quickkeys. Map entries
-    // are written sorted by key for deterministic bytes.
+    // globals/dispositions, position, cell, quickkeys, then the
+    // per-unit inventory store body and its worn-slot index links.
+    // Map entries are written sorted by key for deterministic bytes.
     private static void writeBody(DataOutput out, SaveSnapshot s) throws IOException {
         out.writeInt(s.levelProgress());
         writeIntList(out, s.skillIncreasesForAttribute());
@@ -384,6 +424,38 @@ public final class SaveFormat {
             out.writeInt(k.typeValue());
             writeString(out, k.id());
         }
+        // Per-unit inventory store body (InventoryStateCodec.ItemRecord
+        // fields, containerstore.cpp:1046-1063 @ f4bec41 writeState
+        // order) plus the selected enchant index and worn links.
+        InventoryStateCodec.InventoryData inv = s.inventory();
+        List<InventoryStateCodec.ItemRecord> items =
+                inv.items() == null ? List.of() : inv.items();
+        out.writeInt(items.size());
+        for (InventoryStateCodec.ItemRecord r : items) {
+            writeString(out, r.recordId());
+            out.writeInt(r.count());
+            out.writeInt(r.chargeInt());
+            out.writeFloat(r.chargeFloat());
+            out.writeFloat(r.chargeIntRemainder());
+            out.writeFloat(r.enchantmentCharge());
+            writeString(out, r.soul());
+            writeString(out, r.owner());
+            writeString(out, r.faction());
+            out.writeInt(r.factionRank());
+            writeString(out, r.globalVariable());
+            ItemRefNum refNum = r.refNum() == null ? ItemRefNum.UNSET : r.refNum();
+            out.writeInt(refNum.index);
+            out.writeInt(refNum.contentFile);
+        }
+        out.writeBoolean(inv.selectedEnchantItem() != null);
+        if (inv.selectedEnchantItem() != null) {
+            out.writeInt(inv.selectedEnchantItem());
+        }
+        out.writeInt(s.wornByInventoryIndex().size());
+        for (var e : sortedIntKeys(s.wornByInventoryIndex().entrySet())) {
+            out.writeInt(e.getKey());
+            out.writeInt(e.getValue());
+        }
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header) throws IOException {
@@ -461,12 +533,29 @@ public final class SaveFormat {
         if (!hasQuickKeys && !quickKeys.isEmpty()) {
             throw new CorruptSaveException("quickkeys present flag clear with entries");
         }
+        int invCount = readCount(in, "inventory entries");
+        List<InventoryStateCodec.ItemRecord> invItems = new ArrayList<>(invCount);
+        for (int i = 0; i < invCount; i++) {
+            invItems.add(new InventoryStateCodec.ItemRecord(
+                    readString(in), in.readInt(), in.readInt(), in.readFloat(),
+                    in.readFloat(), in.readFloat(), readString(in), readString(in),
+                    readString(in), in.readInt(), readString(in),
+                    new ItemRefNum(in.readInt(), in.readInt())));
+        }
+        Integer selectedEnchant = in.readBoolean() ? in.readInt() : null;
+        int wornLinkCount = readCount(in, "worn inventory links");
+        java.util.Map<Integer, Integer> wornLinks = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < wornLinkCount; i++) {
+            wornLinks.put(in.readInt(), in.readInt());
+        }
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
                 yaw, pitch, thirdPerson, cameraDistance,
                 new SaveSnapshot.CellDescriptor(interior, cellName, gridX, gridY),
-                hasQuickKeys ? quickKeys : List.of());
+                hasQuickKeys ? quickKeys : List.of(),
+                new InventoryStateCodec.InventoryData(invItems, selectedEnchant),
+                wornLinks);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

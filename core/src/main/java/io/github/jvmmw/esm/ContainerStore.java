@@ -224,7 +224,7 @@ public final class ContainerStore {
     }
 
     /** Appends an already-built entry (inventory load), assigning its unitId. */
-    void appendLoadedEntry(ItemUnit unit) {
+    public void appendLoadedEntry(ItemUnit unit) {
         unit.unitId = nextUnitId++;
         entriesList.add(unit);
     }

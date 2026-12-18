@@ -15,6 +15,20 @@ waits for Phase 8 merchant stores); NpcMannequin player wear
 reads units first with the pooled fallback retained. NPC actor
 stores and deletions (Phase 4) remain.
 
+Implementation status addendum (Dec 2026, Phase 8): actor side
+landed. NpcActor carries an inventory-style ContainerStore seeded
+from the leveled ResolvedInventory (gold folds to gold_001);
+wear/shield/armor/recharge/rating/enchant-spend/counts/corpse
+read-write exact ItemUnits with the pooled ItemInstance kept
+strictly as the null-unit fallback (unseeded/creature/test
+actors). Barter commits exact entries between the player store
+and the live per-merchant store (items then gold), negative
+template stacks restock as fresh copies, and merchant gold
+resets on the fBarterGoldResetDelay timer at dialogue open
+(MerchantStoreRules). Deletions (Phase 4) remain: pooled
+fallbacks, corpse ContItem projection losing per-unit state,
+and CombatRules rating keyed by record id.
+
 - OpenMW pin: `f4bec41444214a7903bebd178389ca22ca13f646` (tag
   `openmw-0.51.0`), verified with
   `git -c safe.directory=D:/coding/morrowind/openmw -C openmw rev-parse HEAD`.

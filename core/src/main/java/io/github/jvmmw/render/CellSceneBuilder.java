@@ -1155,6 +1155,11 @@ public final class CellSceneBuilder {
         return mannequin == null ? "-" : mannequin.allActorsSummary();
     }
 
+    /** Live merchant inventory store for exact-entry barter, or null. */
+    public io.github.jvmmw.esm.ContainerStore merchantStoreForNpc(String npcIdLower) {
+        return mannequin == null ? null : mannequin.storeForNpc(npcIdLower);
+    }
+
     /** TEMP wall hunt: nearest actors, for the F3 dump. */
     public String nearActorsSummary() {
         return mannequin == null ? "-" : mannequin.nearActorsSummary();

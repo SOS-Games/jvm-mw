@@ -15,6 +15,24 @@ runtime knobs. Strict tally over the 142 status rows in §2 (mechanically counte
 **PORTED 0 / PARTIAL 25 / MISSING 101 / SKIPPED 16**. PARTIAL means a shell or
 subset exists with behavior differences named in the reason column.
 
+Implementation status addendum (Dec 2026, Phase 9 slice 1): the
+pure layer is complete (SaveSnapshot/SaveFormat v1 with header
+identity fields and the per-unit inventory body, SaveStore
+character/slot storage, SettingsStore + SettingsCatalog) and
+JvmMwApp now wires it: settings.cfg loads at boot with the tuned
+music-volume default override and DebugVars-bound entries write
+through; the settings screen is seated with true-staging Cancel
+and persists on close; the save screen lists store slots
+newest-first and saves/updates/deletes through SaveStore; F9
+quicksaves (F5 stays the pathgrid toggle pending the U-8 owner
+choice); loads parse detached and apply after the snapshot cell
+loads (position, stats pools, vitals, inventory + worn links,
+spells, journal, globals, dispositions). Remaining: autosave on
+rest/wait (no wait UI is constructed in the app yet), quickload
+key, quickkeys snapshot (no QuickKeys instance in the app), and
+the calendar surface (epoch day/month/year are placeholders;
+currentDay counts elapsed days).
+
 Path correction to the dispatch text: there is no `apps/openmw/mwsave/` in
 0.51.0. The save format entry points are
 `apps/openmw/mwstate/{statemanagerimp,charactermanager,character,quicksavemanager}.cpp`,

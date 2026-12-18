@@ -1,12 +1,15 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.esm.CombatRules;
+import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
+import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.nif.KfFile;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 
@@ -152,6 +155,53 @@ class NpcMannequinCombatTest {
         actor.specialIdle = false;
         hit.loopStop = 101f;
         assertFalse(NpcMannequin.needsBaseClip(actor));
+    }
+
+    /** Seeded actor store: gold folds to gold_001, corpse projection drops
+     *  gold, and two sword entries wear independently (Phase 8 per-unit). */
+    @Test
+    void seededStoreFoldsGoldAndWearsPerUnit() {
+        EsmObject sword = new EsmObject();
+        sword.id = "iron sword";
+        sword.rec = "WEAP";
+        sword.weaponType = 1;
+        sword.weaponHealth = 100;
+        EsmObject gold = new EsmObject();
+        gold.id = "gold_005";
+        gold.rec = "MISC";
+        EsmFile.LoadedCell cell = new EsmFile.LoadedCell();
+        cell.objects = Map.of("iron sword", sword, "gold_005", gold);
+        cell.levi = Map.of();
+        cell.enchants = Map.of();
+        EsmNpc npc = new EsmNpc();
+        npc.id = "guard";
+        npc.inventory.add("iron sword");
+        npc.inventory.add("gold_005");
+        npc.inventoryCounts.put("iron sword", 2);
+        npc.inventoryCounts.put("gold_005", 3);
+        NpcMannequin.NpcActor actor = new NpcMannequin.NpcActor(
+            new SceneNode(), new SceneNode(), Map.of());
+        NpcMannequin.seedActorStore(actor.store,
+            NpcMannequin.resolveInventory(npc, cell, new Random(1)), npc, cell);
+        actor.storeSeeded = true;
+        assertEquals(2, actor.store.count("iron sword"));
+        assertEquals(3, actor.store.count("gold_001"));
+        assertEquals(0, actor.store.count("gold_005"));
+        List<EsmObject.ContItem> loot = NpcMannequin.corpseContents(actor);
+        assertEquals(1, loot.size());
+        assertEquals("iron sword", loot.get(0).item);
+        assertEquals(2, loot.get(0).count);
+        ItemUnit first = actor.store.search("iron sword");
+        first.setCharge(7);
+        actor.store.add(new ItemUnit("iron sword", sword, 1), 1, null);
+        assertEquals(7, first.getCharge());
+        int fresh = 0;
+        for (ItemUnit entry : actor.store.liveEntries()) {
+            if (entry.recordId.equals("iron sword") && entry.getCharge() == -1) {
+                fresh++;
+            }
+        }
+        assertEquals(1, fresh);
     }
 
     /** Re-dressing uses the worn set exactly: unequipping starter clothing
