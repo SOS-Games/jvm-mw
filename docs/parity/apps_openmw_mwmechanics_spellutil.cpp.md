@@ -9,11 +9,11 @@ from the installed Morrowind.esm for this pass.
 | getTotalCost (anonymous namespace) | 10-49 | MagicRules.totalCost | PORTED |
 | calcEffectCost | 51-84 | MagicRules.effectCost (GameSpell method) | PORTED |
 | calcSpellCost | 86-102 | MagicRules.spellCost | PORTED |
-| getEffectiveEnchantmentCastCost (float overload) | 104-118 | MagicRules.effectiveEnchantmentCastCost | DIFFERS: Enchanting skill adjustment ported, but the (0,1) floor edge is missing (OpenMW floors at 1 before the int cast). Audit flipped from PORTED |
+| getEffectiveEnchantmentCastCost (float overload) | 104-118 | MagicRules.effectiveEnchantmentCastCost | PORTED: sub-1 results floor to 1 before the int cast (covered in MagicRulesTest) |
 | getEffectiveEnchantmentCastCost (enchantment overload) | 120-137 | MagicRules.effectiveEnchantmentCastCost, MagicRules.enchantmentCharge | DIFFERS: cost and charge math ported this pass, but enchantment charge is never spent in Java (items are counts, no per-instance charge) |
 | getEnchantmentCharge | 139-166 | MagicRules.enchantmentCharge | DIFFERS: same blocker as above |
-| getPotionValue | 168-183 | MagicRules.potionValue | DIFFERS: math ported this pass; barter never asks for it because Java does not parse the potion autocalc flag, so stored record values are used |
-| rollIngredientEffect | 185-247 | MagicRules.rollIngredientEffect | DIFFERS: roll math ported this pass and wired into eating (JvmMwApp.useFromInventory); the duration and magnitude now come from OpenMW's formula, applied as a real effect line |
+| getPotionValue | 168-183 | MagicRules.potionValue; EsmObject.potionFlags (ALDT parse); JvmMwApp.barterBaseValue | PORTED: the ALDT Autocalc flag now parses, and barter prices flagged potions from their effects; stored values serve the rest |
+| rollIngredientEffect | 185-247 | MagicRules.rollIngredientEffect | PORTED: the formula is now literal (roll0to99 gate, y scaled by 0.25x, duration truncation, magnitude floor with the no-duration split; endurance plays no part, as in OpenMW), applied as a real effect line when eating. Java still reads skill and attribute from the ingredient record slots instead of index 0 in the caster's known-spells path, so which line rolls can differ; the formula itself matches (covered in MagicRulesTest) |
 | calcSpellBaseSuccessChance | 249-265 | MagicRules.baseCastChance with lineSchoolTerm | PORTED |
 | getSpellSuccessChance (float caster overload) | 267-303 | MagicRules.uncappedCastChance | PORTED: check order (power, silence, type, magicka, always) and the checkMagicka flag now match; Java has no god mode arm and powers never run out (see spells ledger) |
 | getSpellSuccessChance (spell overload) | 305-330 | MagicRules.castChance | PORTED |
@@ -37,4 +37,4 @@ from the installed Morrowind.esm for this pass.
 | fEnduranceMod | 0.1 | spellutil.cpp:213 | MagicRules.ENDURANCE_MOD |
 | fIntelligenceMod | 0.2 | spellutil.cpp:217 | MagicRules.INTELLIGENCE_MOD |
 
-Counts for this file (15 rows): PORTED 10, DIFFERS 5, SKIPPED 0, MISSING 0.
+Counts for this file (15 rows): PORTED 13, DIFFERS 2, SKIPPED 0, MISSING 0.

@@ -275,6 +275,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Remaining jump takeoff velocity in units per second; 0 when grounded. */
     private float jumpVertical;
     private boolean jumpKeyWasDown;
+    private boolean playerSneaking;
+    private boolean sneakKeyWasDown;
+    private float fallAccum;
+    private float prevFeetY = Float.NaN;
     /** Weapon skill of the last player shot, waiting for its result. */
     private int pendingRangedSkill = -1;
     /** Whole-second athletics accumulators. */
@@ -1887,7 +1891,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     /**
      * Player top speed in units per second (OpenMW npc.cpp:919-960
      * @ f4bec41, getMaxSpeed). Travel mode keeps the old debug scale.
-     * Sneaking is always false (no player sneak stance in Java).
+     * Sneaking rides the Ctrl stance toggle (character.cpp isSneaking).
      */
     private float playerMoveSpeed(boolean running) {
         float enc = playerNormalizedEncumbrance();
@@ -1907,7 +1911,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         return MovementRules.npcMaxSpeed(playerStats.attribute(CombatRules.ATTRIBUTE_SPEED),
             playerStats.skill(PlayerStats.SKILL_ATHLETICS), enc,
-            false, running, WaterMesh.eyeBelow(eye.y), levitate, swift,
+            playerSneaking, running, WaterMesh.eyeBelow(eye.y), levitate, swift,
             paralyzedPlayer(), false, playerVitals.dead());
     }
 
@@ -2010,7 +2014,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             eye.z + lookDir.z * 64f, io.github.jvmmw.render.ProjectilePool.spellElement(spell));
         MagicRules.Caster caster = new MagicRules.Caster(willpower, luck, fatigueTerm, uncapped);
         if (spellHasRange(spell, 0)) {
-            cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, true);
+            cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, true, false);
             cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
         }
         if (spellHasRange(spell, 1)) {
@@ -2444,7 +2448,15 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private int barterBaseValue(String itemId) {
         EsmObject obj = barterObject(itemId);
-        return obj == null ? 0 : obj.value;
+        if (obj == null) {
+            return 0;
+        }
+        // OpenMW spellutil.cpp:168-183 @ f4bec41 (getPotionValue): the
+        // Autocalc flag prices the potion from its effects instead.
+        if ("ALCH".equals(obj.rec) && (obj.potionFlags & 1) != 0 && loadedCell != null) {
+            return MagicRules.potionValue(obj.effects, loadedCell.magicEffectsByIndex);
+        }
+        return obj.value;
     }
 
     // OpenMW mechanicsmanagerimp.cpp:574-601 @ f4bec41 (getBarterOffer).
@@ -3094,8 +3106,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             // OpenMW spellcasting.cpp:385-390 @ f4bec41 (cast potion):
             // every line lands on the drinker as a real effect.
             if (cellBuilder != null && loadedCell != null) {
+                // OpenMW spellcasting.cpp:385 @ f4bec41: potions are Stackable.
                 cellBuilder.applyPlayerSpell(obj.effects, -1, loadedCell.magicEffectsByIndex,
-                    obj.id, playerCaster(), true);
+                    obj.id, playerCaster(), true, true);
                 cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
             }
         } else if (UseRules.isIngredient(obj)) {
@@ -3115,7 +3128,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (landed != null) {
                     EsmEffect line = new EsmEffect(landed.effectId, landed.skill, landed.attribute,
                         0, 0, landed.duration, landed.magnitude, landed.magnitude);
-                    cellBuilder.applyPlayerSpell(List.of(line), 0, mgefs, obj.id, playerCaster(), true);
+                    // OpenMW spellcasting.cpp:450 @ f4bec41: ingredients are Stackable.
+                    cellBuilder.applyPlayerSpell(List.of(line), 0, mgefs, obj.id, playerCaster(), true, true);
                     cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
                 }
                 // OpenMW actioneat.cpp:14 @ f4bec41: eating the ingredient trains Alchemy.
@@ -4046,6 +4060,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
                 WaterMesh.eyeBelow(eye.y) || DebugVars.travelMode);
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
+            cellBuilder.setPlayerAirborneState(!BulletWorld.onGround);
+            cellBuilder.setPlayerSneakingState(playerSneaking);
             float avatarYaw = (float) Math.atan2(lookDir.x, -lookDir.z);
             float avatarSpeed = (float) Math.hypot(BulletWorld.lastVx, BulletWorld.lastVz);
             cellBuilder.updatePlayerAvatar(Gdx.graphics.getDeltaTime(), eye.x, -eye.z,
@@ -4215,7 +4231,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue);
             snapshotBuf.append(" spell=").append(knownSpells.getSelectedSpell());
             snapshotBuf.append(" enc=").append(playerNormalizedEncumbrance())
-                .append(" spd=").append(playerMoveSpeed(false));
+                .append(" spd=").append(playerMoveSpeed(false))
+                .append(playerSneaking ? " sneak=1" : " sneak=0");
             snapshotBuf.append(" swing=").append(cellBuilder != null ? cellBuilder.lastSwing() : "-");
             int playerEffects = cellBuilder == null ? 0 : cellBuilder.playerEffectCount();
             if (playerEffects > 0) {
@@ -4518,9 +4535,20 @@ public final class JvmMwApp extends ApplicationAdapter {
             || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT))) {
             dy -= speed;
         }
+        // Sneak stance toggle (character.cpp:2950 isSneaking): Ctrl edges
+        // flip the stance outside free-vertical modes, where Ctrl descends.
+        boolean sneakKeyDown = !modal && (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
+            || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT));
+        if (sneakKeyDown && !sneakKeyWasDown && !verticalFree && !playerVitals.dead()) {
+            playerSneaking = !playerSneaking;
+        }
+        sneakKeyWasDown = sneakKeyDown;
+        if (playerVitals.dead()) {
+            playerSneaking = false;
+        }
         // OpenMW character.cpp:2133-2153 @ f4bec41: whole seconds moving train
-        // Athletics (swimming, or running without sneaking). Java has no sneak
-        // stance, and debug travel mode never trains.
+        // Athletics (swimming, or running without sneaking). Debug travel
+        // mode never trains.
         if (!modal && !DebugVars.travelMode && (forward || back || left || right)) {
             if (swimmingNow) {
                 secondsOfSwimming += dt;
@@ -4528,7 +4556,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     playerSkillUsed(PlayerStats.SKILL_ATHLETICS, SkillRules.USE_ATHLETICS_SWIM_ONE_SECOND, 1f);
                     secondsOfSwimming -= 1f;
                 }
-            } else if (shift) {
+            } else if (shift && !playerSneaking) {
                 secondsOfRunning += dt;
                 while (secondsOfRunning > 1f) {
                     playerSkillUsed(PlayerStats.SKILL_ATHLETICS, SkillRules.USE_ATHLETICS_RUN_ONE_SECOND, 1f);
@@ -4554,6 +4582,37 @@ public final class JvmMwApp extends ApplicationAdapter {
         } else {
             eye.add(dx, dy, dz);
         }
+        // Fall tracking (creaturestats.cpp:377-395 addToFallHeight/land):
+        // accumulate descent while airborne, land on ground contact.
+        float feetY = eye.y - EYE_HEIGHT;
+        if (!Float.isNaN(prevFeetY) && !BulletWorld.onGround && prevFeetY > feetY) {
+            fallAccum += prevFeetY - feetY;
+        }
+        prevFeetY = feetY;
+        if (BulletWorld.onGround && fallAccum > 0f) {
+            if (!swimmingNow && !levitating && !DebugVars.travelMode) {
+                applyFallDamage(fallAccum);
+            }
+            fallAccum = 0f;
+        }
+    }
+
+    /** Landing damage (character.cpp:2237-2273 @ f4bec41): fatigue-softened, Acrobatics use on a survived fall. */
+    private void applyFallDamage(float height) {
+        float jumpBonus = cellBuilder == null ? 0
+            : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_JUMP);
+        int acro = playerStats.skill(PlayerStats.SKILL_ACROBATICS);
+        float lost = MovementRules.fallDamage(height, acro, jumpBonus);
+        if (lost <= 0f) {
+            return;
+        }
+        double fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
+        playerVitals.damage((float) (lost * (1.0 - 0.25 * fatigueTerm)));
+        if (lost <= acro * fatigueTerm) {
+            playerSkillUsed(PlayerStats.SKILL_ACROBATICS, SkillRules.USE_ACROBATICS_FALL, 1f);
+        }
+        // OpenMW knocks the actor down on harder falls; Java has no
+        // knocked-down state yet (combat ledger).
     }
 
     @Override

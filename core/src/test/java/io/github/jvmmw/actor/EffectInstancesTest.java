@@ -679,4 +679,129 @@ class EffectInstancesTest {
         assertEquals(100f * multiplier * multiplier, fire.magnMaxF, 0.01f);
         assertEquals(100.0, fire.casterUncapped, 0.0001f);
     }
+
+    // spelleffects.cpp:448-453 @ f4bec41: cure kinds purge their kind.
+    @Test
+    void curePoisonAndParalyzationPurge() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(27, 0), mgef(45, 0),
+            mgef(72, MagicRules.FLAG_APPLIED_ONCE), mgef(73, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> poisoned = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        EffectInstances.applyLines(poisoned, List.of(line(27, 0, 0, 10, 5, 5)), byIndex,
+            "poison x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        EffectInstances.applyLines(poisoned, List.of(line(72, 0, 0, 0, 1, 1)), byIndex,
+            "cure x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        EffectInstances.tick(poisoned, vitals, null, 0f, true, null, id -> null, 0f);
+        assertTrue(poisoned.isEmpty());
+        List<EffectInstance> paralyzed = new ArrayList<>();
+        EffectInstances.applyLines(paralyzed, List.of(line(45, 0, 0, 10, 5, 5)), byIndex,
+            "paralyze x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        EffectInstances.applyLines(paralyzed, List.of(line(73, 0, 0, 0, 1, 1)), byIndex,
+            "cure x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        EffectInstances.tick(paralyzed, vitals, null, 0f, true, null, id -> null, 0f);
+        assertTrue(paralyzed.isEmpty());
+    }
+
+    // spelleffects.cpp:439-444 @ f4bec41: cure common disease purges
+    // spell-store groups of disease type; without a resolver it cannot.
+    @Test
+    void cureCommonPurgesSpellStoreByType() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0), mgef(69, MagicRules.FLAG_APPLIED_ONCE));
+        EsmSpell disease = new EsmSpell();
+        disease.id = "disease x";
+        disease.type = EsmSpell.TYPE_DISEASE;
+        disease.effects.add(line(14, 0, 0, 10, 5, 5));
+        Map<String, EsmSpell> known = Map.of("disease x", disease);
+        Map<String, Integer> types = Map.of("disease x", EsmSpell.TYPE_DISEASE);
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        EffectInstances.refreshSpellStore(list, null, "player", known, byIndex, null);
+        assertEquals(1, list.size());
+        EffectInstances.applyLines(list, List.of(line(69, 0, 0, 0, 1, 1)), byIndex,
+            "cure x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        EffectInstances.tick(list, vitals, null, 0f, true, null, types::get, 0f);
+        assertTrue(list.isEmpty());
+        List<EffectInstance> unresolved = new ArrayList<>();
+        EffectInstances.refreshSpellStore(unresolved, null, "player", known, byIndex, null);
+        EffectInstances.applyLines(unresolved, List.of(line(69, 0, 0, 0, 1, 1)), byIndex,
+            "cure x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        EffectInstances.tick(unresolved, vitals, null, 0f, true, null);
+        assertEquals(1, unresolved.size());
+        assertEquals("disease x", unresolved.get(0).sourceId);
+    }
+
+    // spelleffects.cpp:454-469 @ f4bec41: dispel rolls once per
+    // temporary plain-spell group against its magnitude.
+    @Test
+    void dispelRemovesGroupsOnSuccessRoll() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0), mgef(57, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
+            "spell x", caster(), selfTarget(), new int[]{0}, new float[]{0f},
+            new EffectInstances.Ctx("caster a", "", true));
+        EffectInstances.applyLines(list, List.of(line(57, 0, 0, 0, 50, 50)), byIndex,
+            "dispel x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        java.util.Random zeros = new java.util.Random() {
+            @Override
+            public int nextInt(int bound) {
+                return 0;
+            }
+        };
+        EffectInstances.tick(list, vitals, null, 0f, true, zeros, id -> EsmSpell.TYPE_SPELL, 0f);
+        assertTrue(list.isEmpty());
+        // A zero-magnitude dispel amounts to nothing and purges nothing.
+        List<EffectInstance> kept = new ArrayList<>();
+        EffectInstances.applyLinesEx(kept, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
+            "spell x", caster(), selfTarget(), new int[]{0}, new float[]{0f},
+            new EffectInstances.Ctx("caster a", "", true));
+        EffectInstances.applyLines(kept, List.of(line(57, 0, 0, 0, 0, 0)), byIndex,
+            "dispel x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        EffectInstances.tick(kept, vitals, null, 0f, true, zeros, id -> EsmSpell.TYPE_SPELL, 0f);
+        assertEquals(1, kept.size());
+        assertEquals("spell x", kept.get(0).sourceId);
+    }
+
+    // spelleffects.cpp:750-766 @ f4bec41: sun damage scales by the
+    // caller-provided daylight factor; zero scale is a no-op.
+    @Test
+    void sunDamageScales() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(135, 0));
+        EffectInstances.Ctx ctx = new EffectInstances.Ctx("caster a", "", true);
+        ctx.ignoreResistances = true;
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        EffectInstances.applyLinesEx(list, List.of(line(135, 0, 0, 10, 10, 10)), byIndex,
+            "sun x", caster(), selfTarget(), new int[]{0}, new float[]{0f}, ctx);
+        EffectInstances.tick(list, vitals, null, 1f, true, null, id -> null, 0.5f);
+        assertEquals(95f, vitals.health, 0.0001f);
+        List<EffectInstance> shaded = new ArrayList<>();
+        ActorVitals shadedVitals = ActorVitals.person();
+        EffectInstances.applyLinesEx(shaded, List.of(line(135, 0, 0, 10, 10, 10)), byIndex,
+            "sun x", caster(), selfTarget(), new int[]{0}, new float[]{0f}, ctx);
+        EffectInstances.tick(shaded, shadedVitals, null, 1f, true, null, id -> null, 0f);
+        assertEquals(100f, shadedVitals.health, 0.0001f);
+    }
+
+    // spelleffects.cpp:825-837 @ f4bec41: equipment and spell-store
+    // fortifies edit the base pool, and expiry subtracts from base.
+    @Test
+    void fortifyEquipmentEditsBase() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(79, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.Ctx ctx = new EffectInstances.Ctx("player", "boots x", false);
+        ctx.equipment = true;
+        EffectInstances.applyLinesEx(list, List.of(attrLine(79, 0, 100, 10)), byIndex,
+            "boots x", caster(), selfTarget(), new int[]{0}, new float[]{0f}, ctx);
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(50f, stats.attributes[0].getBase(), 0.0001f);
+        assertEquals(0f, stats.attributes[0].getModifier(), 0.0001f);
+        assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
+        EffectInstances.tick(list, vitals, stats, 100f, true, null);
+        assertTrue(list.isEmpty());
+        assertEquals(40f, stats.attributes[0].getBase(), 0.0001f);
+        assertEquals(40f, stats.modifiedAttribute(0), 0.0001f);
+    }
 }

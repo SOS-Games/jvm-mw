@@ -1347,6 +1347,20 @@ public final class CellSceneBuilder {
         mannequin.setPlayerContactState(verticalAngle, swimmingOrFlying);
     }
 
+    /** Airborne state for the avatar jump clip, handed in per frame. */
+    public void setPlayerAirborneState(boolean airborne) {
+        if (mannequin != null) {
+            mannequin.setPlayerAirborne(airborne);
+        }
+    }
+
+    /** Sneak stance for the avatar idle pose, handed in per frame. */
+    public void setPlayerSneakingState(boolean sneaking) {
+        if (mannequin != null) {
+            mannequin.setPlayerSneaking(sneaking);
+        }
+    }
+
     /** Tick the player's effect instances on the player's vitals and stat pools. */
     public void tickPlayerEffects(float dt, io.github.jvmmw.actor.ActorVitals vitals,
                                   io.github.jvmmw.actor.ActorStats stats) {
@@ -1394,9 +1408,9 @@ public final class CellSceneBuilder {
     /** Spell lines landing on the player list at one range filter. */
     public void applyPlayerSpell(java.util.List<EsmEffect> lines, int rangeFilter,
                                  EsmMagicEffect[] mgefs, String sourceId,
-                                 MagicRules.Caster caster, boolean selfCast) {
+                                 MagicRules.Caster caster, boolean selfCast, boolean stackable) {
         if (mannequin != null) {
-            mannequin.applyPlayerSpell(lines, rangeFilter, mgefs, sourceId, caster, selfCast);
+            mannequin.applyPlayerSpell(lines, rangeFilter, mgefs, sourceId, caster, selfCast, stackable);
         }
     }
 

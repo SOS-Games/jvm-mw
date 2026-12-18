@@ -6,7 +6,7 @@ folder. OpenMW pin for the current pass: `f4bec41444214a7903bebd178389ca22ca13f6
 status changes, and keep the counts honest.
 
 Current totals across the eighteen combat, barter, spell, movement, and
-skill ledgers (165 functions): PORTED 75, DIFFERS 58, SKIPPED 6, MISSING 26.
+skill ledgers (165 functions): PORTED 91, DIFFERS 53, SKIPPED 6, MISSING 15.
 Totals refreshed by the full audit of Dec 2026 (seven rows moved from
 PORTED to DIFFERS on re-verification; see the ledgers).
 
@@ -21,14 +21,11 @@ physicssystem have no open rows.
 3. magiceffects.cpp — done (EffectParam store with 1/1024 truncation)
 4. spells.cpp — done (per-actor spell list, purge layer, TYPE_POWER fix)
 5. activespells.cpp — done (purge/merge, caster identity, worn constant-effect scan)
-6. spellcasting.cpp — Temporary/Stackable flags, power tracking; explode,
-   bolt, and ingredient subsets ready now
-7. character.cpp — sneak stance, jump animation, fall damage
-8. aicombat.cpp — combat targeting first, then flee and combat-move state
-9. spelleffects.cpp — portable subsets first (cure purge, sun gate);
-   misc kinds wait on summon/AI systems
-10. spellutil.cpp — the charge model blocks two rows; ingredient and
-    floor fixes ready now
+6. spellcasting.cpp — done (flags, explode splash, bolt formula; item charge blocked)
+7. character.cpp — done (sneak stance, plain jump clip, player fall damage)
+8. aicombat.cpp — done (flee blind-run, combat-move subsets, LOS timer, turn epsilons)
+9. spelleffects.cpp — done (cure and dispel purges, sun gate, fortify base branch)
+10. spellutil.cpp — done (ingredient formula, cost floor, potion autocalc; charge spend blocked)
 11. combat.cpp — item condition model and knocked-down state block the rest
 12. tradewindow.cpp — condition and ownership models block full parity
 13. mechanicsmanagerimp.cpp — derived disposition inputs (crime, factions,
@@ -38,14 +35,15 @@ physicssystem have no open rows.
 
 ## Blocked on flee wiring (AIDT parsed)
 
-The ESM AIDT row (fight, flee, alarm, hello, sneak) is parsed into EsmNpc,
-but nothing consumes aiFlee or aiFight yet. See docs/combat-ai.md.
+The ESM AIDT row (fight, flee, alarm, hello, sneak) is parsed into EsmNpc.
+aiFlee now drives the flee trigger subset; aiFight is still unconsumed.
+See docs/combat-ai.md.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| updateFleeing, startFleeing, stopFleeing, isFleeing | aicombat.cpp:363-467, 706-724 | No flee at all | AIDT parsed into the NPC record; port the flee state machine and call the ported rating math |
-| vanillaRateFlee wiring | aicombataction.cpp:507-538 | Math ported in CombatRules, no caller | Needs the flee setting input from AIDT |
-| makeFleeDecision wiring | aicombataction.cpp:540-554 | Math ported, no caller | Follows flee |
+| updateFleeing, startFleeing, stopFleeing, isFleeing | aicombat.cpp:363-467, 706-724 | Blind-run subset ported (AIDT percent trigger, 1s re-aim, exit past fFleeDistance out of sight) | Pathgrid destination pick (FleeState_RunToDestination) and rating-driven entry |
+| vanillaRateFlee wiring | aicombataction.cpp:507-538 | Math ported in CombatRules, no caller | Wire into prepareNextAction when ratings land (topic 14) |
+| makeFleeDecision wiring | aicombataction.cpp:540-554 | Math ported, no caller | Follows the rating wiring |
 | Detection ranges in updateHostility | canFight (aicombataction.cpp:428-505) | Invented 1024 / 4096 ranges | Replace with AIDT fight distance plus awareness checks |
 
 ## Blocked on the rating ports
@@ -69,9 +67,9 @@ callee `combat.cpp` helpers.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| startCombatMove, updateCombatMove, stopCombatMove | aicombat.cpp:533-643 | Actors stand and swing | Needs combat-move flags in the movement pipeline |
+| startCombatMove, updateCombatMove, stopCombatMove | aicombat.cpp:533-643 | Strafe dodge and ranged backing-up wired as subsets | Obstacle and cliff raycasts; real target weapon range |
 | updateActorsMovement rotation | aicombat.cpp:469-483 | Yaw-only turning | Rotate the movement vector like OpenMW |
-| rotateActorOnAxis epsilon split | aicombat.cpp:485-494 | One turn rate | Port the 0.5 / 3 degree smooth-turn split |
+| rotateActorOnAxis epsilon split | aicombat.cpp:485-494 | Epsilons ported (0.5 ranged, 3 melee) | Gate movement and attacks on the not-turned result |
 
 ## Blocked on targeting and detection
 
@@ -91,7 +89,6 @@ callee `combat.cpp` helpers.
 | startAttackIfReady cooldown formula | aicombat.cpp:645-684 | Weapon-speed cooldown | GMST constants declared; switch after ratings land |
 | updateAttack wind-up strength | aicombat.cpp:686-695 | Instant full-strength resolve | Needs swing wind-up timing |
 | stopAttack flag resets | aicombat.cpp:697-704 | Resets on stand or death only | Align with movement-flag cleanup |
-| updateLOS timing | aicombat.cpp:350-361 | Checked every frame while standing | Add the 0.5 second timer |
 | Aim lead update cadence | aicombat.cpp:751-816 | Updates only when a shot fires | Update on the attack-cycle gate like OpenMW |
 
 ## Hit contact leftovers
@@ -152,8 +149,7 @@ systems do not exist yet.
 | Armor-hit training per hit | combat/local.lua:178-188 | Once per frame with drained damage | Per-hit damage events |
 | Enchant UseMagicItem activation | spellcasting.cpp:338-342 | Missing (CastOnStrike wired) | WhenUsed item activation site |
 | Alchemy CreatePotion training | alchemy.cpp:336 | Missing | Alchemy crafting UI |
-| Acrobatics fall training | character.cpp:2262-2273 | Missing | Fall damage system |
-| Security, Sneak, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; actors.cpp:1987; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Missing | Lockpick UI, sneak stance, dialogue services, repair, recharge, and enchanting UIs |
+| Security, Sneak, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; actors.cpp:1987; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Missing (sneak stance landed; Acrobatics fall training landed with fall damage) | Lockpick UI, detection-based sneak training, dialogue services, repair, recharge, and enchanting UIs |
 | Jail skill changes | playerskillhandlers.lua:119-152 | Missing | Jail system |
 | Health from attributes at creation | npcstats.cpp:246-252 | ESM pools | Character creation pass |
 | God-mode cast arm | spellcasting.cpp:392 | No god mode in Java | Add with a god-mode debug flag |
@@ -167,7 +163,6 @@ condition, or ownership.
 |---|---|---|---|
 | Enchantment charge spend and check | spellcasting.cpp:336-364 | Charge deferred | Needs per-instance charge |
 | CastOnce item consumption | spellcasting.cpp:366-367 | Not consumed | Needs per-instance items |
-| Potion autocalc value in barter | spellutil.cpp:168-183 | Stored record value | Parse the potion autocalc flag |
 
 ## Missing effect kinds
 
@@ -176,35 +171,29 @@ the list, but change nothing.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| Cure disease, poison, paralyzation, corprus | spelleffects.cpp switch | Inert | Purge matching test effects on application |
-| Dispel | spelleffects.cpp switch | Inert | Remove the caster's other effects |
 | Mark, Recall, Divine and Almsivi Intervention | spelleffects.cpp switch | Inert | Teleport system pass |
 | Charm, Command, Calm, Frenzy, Demoralize, Turn Undead | spelleffects.cpp switch | Inert | AI package pass |
 | Summons and bound items | spelleffects.cpp switch | Inert | Summon spawning pass |
 | Lock and Open | spelleffects.cpp switch | Inert | Door lock resolution at cast site |
 | Disintegrate weapon and armor | spelleffects.cpp switch | Inert | Item condition model |
 | Absorb lifesteal caster gain (health, magicka, fatigue, attribute, skill) | spelleffects.cpp:862-920 | Target side ported; caster gains nothing | Carry a caster stats reference on EffectInstance, or land a fortify line on the caster list at cast time |
-| Flag_AffectsBaseValues attribute branch | spelleffects.cpp switch | Ability base edits missing (equipment and spell-store sources land; they do not edit base values) | Add the setBase branch |
-| Flag_AffectsBaseValues skill branch | spelleffects.cpp switch | Ability base edits missing | Same flag for skills |
-| Sun Damage sunlight gate | spelleffects.cpp:750-766 | No-op (no SunDamage case in Java) | Add the case with the sunlight gate |
+| Flag_AffectsBaseValues fatigue branch (FortifyFatigue modDynamicStat) | spelleffects.cpp switch | Equipment and spell-store fortify fatigue aggregates through the bonus pool; base edits missing | Add the base branch for the three dynamic stats |
 
 ## Spell delivery leftovers
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| Area explosion for target spells | spellcasting.cpp:128-218 | Single-target only | Area pass around the hit point |
 | Reflect and absorb against NPC casters | spelleffects.cpp:332-380 | Player strikes only; caster identity is threaded but bolt hits do not carry the caster actor, and protections roll only at application | Carry the caster actor to bolt hits; per-tick protection rolls |
-| Ingredient effect formula | spellutil.cpp:195-210 | Wiring matches, duration and magnitude math differs | Rewrite rollIngredientEffect to the OpenMW formula |
-| Enchantment cast cost floor | spellutil.cpp (float overload) | (0,1) results not floored to 1 | Floor at 1 before the int cast |
+
 
 ## Movement leftovers
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
 | Werewolf encumbrance zero branch | npc.cpp:1068-1073 | No werewolves in Java | Add with werewolf form support |
-| Player sneak stance | character.cpp stance handling | Always standing | Sneak toggle with the 0.75 speed multiplier |
-| Fall damage | character.cpp updateFall region | None | Landing velocity check in the motor hand-off |
-| Jump animation on the avatar | character.cpp JumpState | Impulse only | Trigger the jump clip on takeoff |
+| Player sneak stance | character.cpp stance handling | Ctrl toggle, 0.75 speed, idlesneak pose when still | Directional sneak walk clips |
+| Fall damage | character.cpp updateFall region | Player damage ported (fatigue-softened, Acrobatics use) | Knockdown on hard falls; NPC falls |
+| Jump animation on the avatar | character.cpp JumpState | Plain jump clip while airborne | Weapon-group jump variants |
 
 ## How to use this file
 

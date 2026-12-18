@@ -45,6 +45,16 @@ public final class MovementRules {
     public static final float FATIGUE_JUMP_BASE = 5f;
     /** GMST fFatigueJumpMult. */
     public static final float FATIGUE_JUMP_MULT = 0f;
+    /** GMST fFallDamageDistanceMin. */
+    public static final float FALL_DAMAGE_DISTANCE_MIN = 400f;
+    /** GMST fFallAcroBase. */
+    public static final float FALL_ACRO_BASE = 0.25f;
+    /** GMST fFallAcroMult. */
+    public static final float FALL_ACRO_MULT = 0.01f;
+    /** GMST fFallDistanceBase. */
+    public static final float FALL_DISTANCE_BASE = 0f;
+    /** GMST fFallDistanceMult. */
+    public static final float FALL_DISTANCE_MULT = 0.07f;
     /** GMST fEncumbranceStrMult: capacity per Strength point. */
     public static final float ENC_STRENGTH_MULT = 5f;
     /** Gravity in meters per second squared (components/misc/constants.hpp @ f4bec41). */
@@ -206,6 +216,25 @@ public final class MovementRules {
         x *= (float) fatigueTerm;
         x -= -GRAVITY;
         x /= 3.0f;
+        return x;
+    }
+
+    /**
+     * Fall damage for a landing after {@code fallHeight} of descent
+     * (character.cpp:281-312 @ f4bec41, getFallDamage). Zero below
+     * the minimum distance; the acrobatics skill and any Jump spell
+     * magnitude shave the effective height.
+     */
+    public static float fallDamage(float fallHeight, int acrobatics, float jumpSpellBonus) {
+        if (fallHeight < FALL_DAMAGE_DISTANCE_MIN) {
+            return 0f;
+        }
+        float x = fallHeight - FALL_DAMAGE_DISTANCE_MIN;
+        x -= (1.5f * acrobatics) + jumpSpellBonus;
+        x = Math.max(0f, x);
+        float a = FALL_ACRO_BASE + FALL_ACRO_MULT * (100 - acrobatics);
+        x = FALL_DISTANCE_BASE + FALL_DISTANCE_MULT * x;
+        x *= a;
         return x;
     }
 

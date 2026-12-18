@@ -3,6 +3,7 @@ package io.github.jvmmw.esm;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** OpenMW movement formulas (npc.cpp, creature.cpp, class.cpp @ f4bec41) at vanilla GMSTs. */
 class MovementRulesTest {
@@ -100,6 +101,30 @@ class MovementRulesTest {
         assertEquals(235.71f, MovementRules.npcJump(5, 0, 1f, 1.25, false, false, false, false), 0.1);
         assertEquals(0f, MovementRules.npcJump(5, 0, 1.1f, 1.25, false, false, false, false), 1e-9);
         assertEquals(0f, MovementRules.npcJump(5, 0, 0f, 1.25, false, true, false, false), 1e-9);
+    }
+
+    // character.cpp:281-312 getFallDamage with vanilla GMSTs (min 400,
+    // base 0, mult 0.07, acro base 0.25, acro mult 0.01): fall 1000 at
+    // Acrobatics 40 gives x=1000-400-60=540, a=0.25+0.6=0.85, so
+    // 0.07*540*0.85=32.13. At Acrobatics 0: x=600, a=1.25, so 52.5.
+    // A Jump bonus of 100 shaves x to 440: 0.07*440*0.85=26.18.
+    @Test
+    void fallDamageMath() {
+        assertEquals(0f, MovementRules.fallDamage(399f, 40, 0f), 1e-9);
+        assertEquals(0f, MovementRules.fallDamage(400f, 100, 0f), 1e-9);
+        assertEquals(32.13f, MovementRules.fallDamage(1000f, 40, 0f), 0.001f);
+        assertEquals(52.5f, MovementRules.fallDamage(1000f, 0, 0f), 0.001f);
+        assertEquals(26.18f, MovementRules.fallDamage(1000f, 40, 100f), 0.001f);
+    }
+
+    // character.cpp:2246-2273: real loss scales by (1 - 0.25*fatigueTerm);
+    // at fatigueTerm 1.25 fall 1000 Acrobatics 40 loses 32.13*0.6875=22.09,
+    // and 32.13 <= 40*1.25=50 trains Acrobatics instead of knocking down.
+    @Test
+    void fallDamageFatigueScale() {
+        float lost = MovementRules.fallDamage(1000f, 40, 0f);
+        assertEquals(22.089f, lost * (1.0f - 0.25f * 1.25f), 0.001f);
+        assertTrue(lost <= 40 * 1.25f);
     }
 
     // physicssystem.cpp:80-83: base 5 + min(1, enc) * 0.

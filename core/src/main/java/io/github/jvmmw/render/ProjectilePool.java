@@ -388,6 +388,12 @@ public final class ProjectilePool {
                 slot.pz = z0 + segDz * fWorld;
                 slot.pathLength += segLen * fWorld;
                 if (slot.bolt) {
+                    boltCaster.willpower = slot.casterWillpower;
+                    boltCaster.luck = slot.casterLuck;
+                    boltCaster.fatigueTerm = slot.casterFatigueTerm;
+                    boltCaster.uncappedChance = slot.casterUncappedChance;
+                    mannequin.spellExplodeAt(slot.px, slot.py, slot.pz, slot.spell, slot.mgefs,
+                        boltCaster, slot.shooterPlaced == null, slot.shooterPlaced);
                     spawnFlash(slot.px, slot.py, slot.pz, slot.element);
                 }
                 despawn(slot);
@@ -416,10 +422,10 @@ public final class ProjectilePool {
             boltCaster.fatigueTerm = slot.casterFatigueTerm;
             boltCaster.uncappedChance = slot.casterUncappedChance;
             if (hitPlayer) {
-                mannequin.spellHitPlayer(slot.spell, slot.mgefs, boltCaster);
+                mannequin.spellHitPlayer(slot.spell, slot.mgefs, boltCaster, slot.shooterPlaced);
             } else if (hitPlaced != null) {
                 mannequin.spellStrike(hitPlaced, slot.spell, slot.mgefs, boltCaster,
-                    slot.shooterPlaced == null);
+                    slot.shooterPlaced == null, slot.shooterPlaced);
             }
             return;
         }

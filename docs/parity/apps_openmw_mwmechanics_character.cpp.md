@@ -11,8 +11,8 @@ passes.
 |---|---|---|---|
 | CharacterController::getMovementDirection | 1257-1279 | JvmMwApp movement block (yaw sin/cos input mapping) | PORTED: forward is yaw-rotated input, strafing adds the right vector, backward flips |
 | CharacterController::updateWaterLogging | 1281-1304 | JvmMwApp swim state via WaterMesh.eyeBelow | PORTED in effect: the swimming flag comes from the eye being under the water surface |
-| CharacterController jump state handling (JumpState in update) | update region | None | DIFFERS: the player jump impulse is wired, but the avatar never plays a jump animation |
-| Sneak stance movement (isSneaking branches) | stance regions | None | MISSING: Java has no player sneak stance, so the sneak speed multiplier and stance never apply |
-| Fall damage handling | updateFall region | None | MISSING: Java landings deal no fall damage |
+| CharacterController jump state handling (JumpState in update) | 496-540, 2205-2235 | NpcMannequin.updatePlayerAvatar (avatarJumpClip) | DIFFERS: the plain "jump" clip now owns the avatar pose while airborne and the jump impulse and air-control factor match; OpenMW also picks weapon-group jump variants (jump<group>), which Java does not select |
+| Sneak stance movement (isSneaking branches) | 255-256, 2950 | JvmMwApp Ctrl toggle + MovementRules.npcMaxSpeed; NpcMannequin idlesneak pose | DIFFERS: the stance toggle, the 0.75 speed multiplier, the Athletics run gate, and the stationary idlesneak pose are wired; directional sneak walk clips (sneakforward/back/left/right) wait on move-direction plumbing in the avatar update. Sneak detection timers live in actors.cpp, outside this ledger |
+| Fall damage handling | 281-312, 2237-2273 | MovementRules.fallDamage; JvmMwApp landing tracker | DIFFERS: player landings accumulate descent while airborne and take getFallDamage with vanilla GMSTs, fatigue softening, and the Acrobatics fall use. Hard falls knock down in OpenMW; Java has no knocked-down state yet. NPC landings are not damaged |
 
-Counts for this file (5 rows): PORTED 2, DIFFERS 1, SKIPPED 0, MISSING 2.
+Counts for this file (5 rows): PORTED 2, DIFFERS 3, SKIPPED 0, MISSING 0.

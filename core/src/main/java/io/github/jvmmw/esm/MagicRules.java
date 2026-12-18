@@ -153,6 +153,14 @@ public final class MagicRules {
     public static final int EFFECT_TURN_UNDEAD = 101;
     public static final int EFFECT_CORPRUS = 132;
     public static final int EFFECT_VAMPIRISM = 133;
+    public static final int EFFECT_DISPEL = 57;
+    public static final int EFFECT_CURE_COMMON_DISEASE = 69;
+    public static final int EFFECT_CURE_BLIGHT_DISEASE = 70;
+    public static final int EFFECT_CURE_CORPRUS_DISEASE = 71;
+    public static final int EFFECT_CURE_POISON = 72;
+    public static final int EFFECT_CURE_PARALYZATION = 73;
+    public static final int EFFECT_REMOVE_CURSE = 100;
+    public static final int EFFECT_SUN_DAMAGE = 135;
 
     /**
      * Stored-order skill index per school index (MEDT order:
@@ -468,7 +476,8 @@ public final class MagicRules {
      */
     public static int effectiveEnchantmentCastCost(float castCost, int enchantingSkill) {
         float result = castCost - (castCost / 100.0f) * (enchantingSkill - 10);
-        if (result <= 0) {
+        // spellutil.cpp:112 @ f4bec41: any sub-1 result floors to 1.
+        if (result < 1) {
             result = 1;
         }
         return (int) result;
@@ -499,12 +508,15 @@ public final class MagicRules {
         if (!enchantment.autocalc()) {
             return enchantment.charge;
         }
+        // spellutil.cpp:139-166 @ f4bec41: round the total cost first,
+        // then scale by type (CastOnce x1, Constant x10 included).
+        int charge = Math.round(totalCost(enchantment.effects, byIndex, COST_GAME_ENCHANTMENT));
         return switch (enchantment.type) {
-            case EsmEnchantment.CAST_ONCE -> CHARGE_ONCE;
-            case EsmEnchantment.WHEN_STRIKES -> (int) totalCost(enchantment.effects, byIndex, COST_GAME_ENCHANTMENT) * CHARGE_STRIKE;
-            case EsmEnchantment.WHEN_USED -> (int) totalCost(enchantment.effects, byIndex, COST_GAME_ENCHANTMENT) * CHARGE_USE;
-            case EsmEnchantment.CONSTANT_EFFECT -> CHARGE_CONST;
-            default -> 0;
+            case EsmEnchantment.CAST_ONCE -> charge * CHARGE_ONCE;
+            case EsmEnchantment.WHEN_STRIKES -> charge * CHARGE_STRIKE;
+            case EsmEnchantment.WHEN_USED -> charge * CHARGE_USE;
+            case EsmEnchantment.CONSTANT_EFFECT -> charge * CHARGE_CONST;
+            default -> charge;
         };
     }
 
@@ -539,22 +551,28 @@ public final class MagicRules {
         if (mgef == null) {
             return null;
         }
-        float x = (alchemySkill + INTELLIGENCE_MOD * intelligence + 0.1f * luck) * (float) fatigueTerm;
+        // spellutil.cpp:185-247 @ f4bec41, literal: endurance unused.
+        float x = (alchemySkill + 0.2f * intelligence + 0.1f * luck) * (float) fatigueTerm;
         if (roll0to99 > x) {
             return null;
         }
-        int y = 1 + (int) (x * 0.1f);
-        int duration = y;
-        if ((mgef.flags & FLAG_NO_DURATION) == 0) {
-            duration = Math.max(1, duration);
-            duration = (int) (duration * (1 + 0.01f * endurance) * ENDURANCE_MOD / mgef.baseCost);
-            if (duration < 1) {
-                duration = 1;
-            }
+        float y = roll0to99 / Math.min(x, 100f);
+        y *= 0.25f * x;
+        int duration;
+        if ((mgef.flags & FLAG_NO_DURATION) != 0) {
+            duration = 1;
+        } else {
+            duration = (int) y;
         }
         int magnitude = 1;
         if ((mgef.flags & FLAG_NO_MAGNITUDE) == 0) {
-            magnitude = y;
+            float scaled;
+            if ((mgef.flags & FLAG_NO_DURATION) != 0) {
+                scaled = y / (0.1f * mgef.baseCost);
+            } else {
+                scaled = (0.05f * y) / (0.1f * mgef.baseCost);
+            }
+            magnitude = Math.max(1, (int) Math.floor(scaled));
         }
         return new IngredientRoll(effectId, skill, attribute, duration, magnitude);
     }

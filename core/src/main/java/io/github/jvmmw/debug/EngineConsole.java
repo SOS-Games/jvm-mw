@@ -697,7 +697,11 @@ public final class EngineConsole {
                 .put("overCapacitySpeed", (double) MovementRules.npcMaxSpeed(40, 0,
                     MovementRules.normalizedEncumbrance(250, MovementRules.capacity(40)),
                     false, false, false, 0, 0, false, false, false))
-                .put("gravity", (double) MovementRules.GRAVITY);
+                .put("gravity", (double) MovementRules.GRAVITY)
+                .put("fallDamageMin", (double) MovementRules.FALL_DAMAGE_DISTANCE_MIN)
+                .put("fall1000Acro40", (double) MovementRules.fallDamage(1000f, 40, 0f))
+                .put("fall1000Acro0", (double) MovementRules.fallDamage(1000f, 0, 0f))
+                .put("fall399Acro40", (double) MovementRules.fallDamage(399f, 40, 0f));
             return CommandResult.ok(data);
         }
     }

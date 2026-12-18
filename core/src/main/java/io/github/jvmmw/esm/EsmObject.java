@@ -65,6 +65,8 @@ public final class EsmObject {
     public int armorHealth;
     /** Raw armor rating from AODT, before slot weighting. */
     public int armorRating;
+    /** Potion ALDT flags (loadalch.hpp:33-38 @ f4bec41): bit 0 autocalcs the value. */
+    public int potionFlags;
     /** Potion effects from ENAM subrecords. Empty for non-potions. */
     public final List<EsmEffect> effects = new ArrayList<>();
     /** Enchantment id from the string ENAM form (weapons, armor, clothes, books). Empty when none. */

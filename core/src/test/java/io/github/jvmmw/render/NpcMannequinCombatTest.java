@@ -30,6 +30,41 @@ class NpcMannequinCombatTest {
         assertEquals(90.0, NpcMannequin.attackAngleDeg(0, -1, -5, 0), 1e-9);
     }
 
+    // spellcasting.cpp:95-97 @ f4bec41: splash radius is area times
+    // ceil(units-per-foot)=23, so area 10 reaches 230 tes units:
+    // (230,0,0) is on the edge, (231,0,0) is out, (100,200,100) has
+    // squared length 60000 > 52900, (100,100,50) has 22500 < 52900.
+    @Test
+    void splashRangeBoundary() {
+        assertEquals(230f, NpcMannequin.splashRadius(10), 0.0001f);
+        assertTrue(NpcMannequin.inSplashRange(230f, 0f, 0f, 10));
+        assertFalse(NpcMannequin.inSplashRange(231f, 0f, 0f, 10));
+        assertFalse(NpcMannequin.inSplashRange(100f, 200f, 100f, 10));
+        assertTrue(NpcMannequin.inSplashRange(100f, 100f, 50f, 10));
+        assertTrue(NpcMannequin.inSplashRange(0f, 0f, 0f, 0));
+        assertFalse(NpcMannequin.inSplashRange(1f, 0f, 0f, 0));
+    }
+
+    // aicombat.cpp flee entry (subset): health percent at or under the
+    // AIDT flee percent, inside fFleeDistance 3000, flee enabled.
+    @Test
+    void fleeTriggerCases() {
+        assertTrue(NpcMannequin.fleeTrigger(30f, 40, 100f));
+        assertTrue(NpcMannequin.fleeTrigger(40f, 40, 3000f));
+        assertFalse(NpcMannequin.fleeTrigger(50f, 40, 100f));
+        assertFalse(NpcMannequin.fleeTrigger(30f, 40, 3001f));
+        assertFalse(NpcMannequin.fleeTrigger(30f, 0, 100f));
+        assertFalse(NpcMannequin.fleeTrigger(30f, -1, 100f));
+    }
+
+    // aicombat.cpp:491 rotateActorOnAxis epsilons: 0.5 degrees ranged,
+    // 3 degrees melee (the Java turnToward eps split).
+    @Test
+    void turnEpsilonSplit() {
+        assertEquals(Math.toRadians(0.5), NpcMannequin.TURN_EPS, 1e-6);
+        assertEquals(Math.toRadians(3.0), NpcMannequin.TURN_EPS_MELEE, 1e-6);
+    }
+
     @Test
     void frontLeftInsideBlockArcFrontRightOutside() {
         double left60 = NpcMannequin.attackAngleDeg(0, 1, -0.8660254, 0.5);

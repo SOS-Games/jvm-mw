@@ -314,10 +314,24 @@ public final class EffectInstances {
      */
     public static void tick(List<EffectInstance> list, ActorVitals vitals, ActorStats stats, float dt,
                             boolean harmfulOn, java.util.Random rng) {
+        tick(list, vitals, stats, dt, harmfulOn, rng, null, 0f);
+    }
+
+    /**
+     * Tick with spell-type lookup and sun scale for the cure, dispel,
+     * and sun-damage kinds (spelleffects.cpp:439-469 and 750-766
+     * @ f4bec41). A null {@code spellTypes} disables type-based purges;
+     * a zero {@code sunScale} makes sun damage a no-op.
+     */
+    public static void tick(List<EffectInstance> list, ActorVitals vitals, ActorStats stats, float dt,
+                            boolean harmfulOn, java.util.Random rng,
+                            java.util.function.Function<String, Integer> spellTypes, float sunScale) {
         if (list == null) {
             return;
         }
         recomputeBonuses(list, vitals);
+        List<EffectInstance> cureLanded = null;
+        List<Float> cureAmounts = null;
         for (int i = 0; i < list.size(); i++) {
             EffectInstance instance = list.get(i);
             if (instance == null) {
@@ -372,11 +386,28 @@ public final class EffectInstances {
             // effect is not applied again while it stays active.
             float amount = onceKind && !pending ? 0f
                 : MagicRules.tickAmount(rolled, dt, instance.timeLeft, pending);
-            if (vitals != null && amount != 0f) {
-                applyKind(instance, vitals, stats, amount, harmfulOn);
+            if (amount != 0f && isCureKind(instance.effectId)) {
+                // Cure and dispel purges run after the apply loop so list
+                // removals cannot shift the iteration (spelleffects.cpp:439-469).
+                if (cureLanded == null) {
+                    cureLanded = new ArrayList<>();
+                    cureAmounts = new ArrayList<>();
+                }
+                cureLanded.add(instance);
+                cureAmounts.add(amount);
+            } else if (vitals != null && amount != 0f) {
+                applyKind(instance, vitals, stats, amount, harmfulOn, sunScale);
             }
             if (pending) {
                 instance.appliedOnceDone = true;
+            }
+        }
+        if (cureLanded != null) {
+            for (int c = 0; c < cureLanded.size(); c++) {
+                EffectInstance cure = cureLanded.get(c);
+                if (containsIdentity(list, cure)) {
+                    purgeForCure(list, cure, stats, spellTypes, rng, cureAmounts.get(c));
+                }
             }
         }
         for (int i = list.size() - 1; i >= 0; i--) {
@@ -397,7 +428,7 @@ public final class EffectInstances {
     }
 
     private static void applyKind(EffectInstance instance, ActorVitals vitals, ActorStats stats, float amount,
-                                  boolean harmfulOn) {
+                                  boolean harmfulOn, float sunScale) {
         switch (instance.effectId) {
             case MagicRules.EFFECT_FIRE_DAMAGE, MagicRules.EFFECT_SHOCK_DAMAGE,
                  MagicRules.EFFECT_FROST_DAMAGE, MagicRules.EFFECT_DAMAGE_HEALTH,
@@ -414,6 +445,13 @@ public final class EffectInstances {
             case MagicRules.EFFECT_DAMAGE_FATIGUE -> {
                 if (harmfulOn) {
                     vitals.fatigue = Math.max(0f, vitals.fatigue - amount);
+                }
+            }
+            case MagicRules.EFFECT_SUN_DAMAGE -> {
+                // spelleffects.cpp:750-766 @ f4bec41: exterior daylight
+                // only; the caller folds visibility into sunScale.
+                if (harmfulOn && sunScale > 0f) {
+                    vitals.damage(amount * sunScale);
                 }
             }
             case MagicRules.EFFECT_RESTORE_HEALTH -> {
@@ -446,7 +484,16 @@ public final class EffectInstances {
             }
             case MagicRules.EFFECT_FORTIFY_ATTRIBUTE -> {
                 if (stats != null) {
-                    fortifyAttribute(instance, stats, amount);
+                    if (instance.spellStore || instance.equipment) {
+                        // spelleffects.cpp:825-837 @ f4bec41: abilities and
+                        // equipment edit base values (not for drain kinds).
+                        AttributeValue pool = attributePool(stats, instance.attribute);
+                        if (pool != null) {
+                            pool.setBase(pool.getBase() + amount);
+                        }
+                    } else {
+                        fortifyAttribute(instance, stats, amount);
+                    }
                 }
             }
             case MagicRules.EFFECT_RESTORE_ATTRIBUTE -> {
@@ -479,7 +526,15 @@ public final class EffectInstances {
             }
             case MagicRules.EFFECT_FORTIFY_SKILL -> {
                 if (stats != null && stats.npcKind) {
-                    fortifySkill(instance, stats, amount);
+                    if (instance.spellStore || instance.equipment) {
+                        // spelleffects.cpp:845-858 @ f4bec41: base-value branch.
+                        SkillValue pool = skillPool(stats, instance.skill);
+                        if (pool != null) {
+                            pool.setBase(pool.getBase() + amount);
+                        }
+                    } else {
+                        fortifySkill(instance, stats, amount);
+                    }
                 }
             }
             case MagicRules.EFFECT_RESTORE_SKILL -> {
@@ -498,6 +553,107 @@ public final class EffectInstances {
             default -> {
                 // Fortify pool kinds feed the bonus recompute; resist, weakness,
                 // shield, silence, and sound are passive aggregates.
+            }
+        }
+    }
+
+    private static boolean isCureKind(int effectId) {
+        return effectId == MagicRules.EFFECT_CURE_POISON
+            || effectId == MagicRules.EFFECT_CURE_PARALYZATION
+            || effectId == MagicRules.EFFECT_CURE_CORPRUS_DISEASE
+            || effectId == MagicRules.EFFECT_CURE_COMMON_DISEASE
+            || effectId == MagicRules.EFFECT_CURE_BLIGHT_DISEASE
+            || effectId == MagicRules.EFFECT_REMOVE_CURSE
+            || effectId == MagicRules.EFFECT_DISPEL;
+    }
+
+    private static boolean containsIdentity(List<EffectInstance> list, EffectInstance needle) {
+        for (EffectInstance instance : list) {
+            if (instance == needle) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** OpenMW spelleffects.cpp:439-469 @ f4bec41: cure and dispel purges for one landed cure instance. */
+    private static void purgeForCure(List<EffectInstance> list, EffectInstance cure, ActorStats stats,
+                                     java.util.function.Function<String, Integer> spellTypes,
+                                     java.util.Random rng, float amount) {
+        switch (cure.effectId) {
+            case MagicRules.EFFECT_CURE_POISON ->
+                purgeEffect(list, MagicRules.EFFECT_POISON, -1, -1, stats);
+            case MagicRules.EFFECT_CURE_PARALYZATION ->
+                purgeEffect(list, MagicRules.EFFECT_PARALYZE, -1, -1, stats);
+            case MagicRules.EFFECT_CURE_CORPRUS_DISEASE ->
+                purgeEffect(list, MagicRules.EFFECT_CORPRUS, -1, -1, stats);
+            case MagicRules.EFFECT_CURE_COMMON_DISEASE ->
+                purgeSpellStoreType(list, stats, spellTypes, EsmSpell.TYPE_DISEASE);
+            case MagicRules.EFFECT_CURE_BLIGHT_DISEASE ->
+                purgeSpellStoreType(list, stats, spellTypes, EsmSpell.TYPE_BLIGHT);
+            case MagicRules.EFFECT_REMOVE_CURSE ->
+                purgeSpellStoreType(list, stats, spellTypes, EsmSpell.TYPE_CURSE);
+            case MagicRules.EFFECT_DISPEL ->
+                purgeDispel(list, stats, spellTypes, rng, amount);
+            default -> {
+            }
+        }
+    }
+
+    /** Removes spell-store instances whose source spell has the given type (spelleffects.cpp:412-426 @ f4bec41). */
+    private static void purgeSpellStoreType(List<EffectInstance> list, ActorStats stats,
+                                            java.util.function.Function<String, Integer> spellTypes, int type) {
+        if (spellTypes == null) {
+            return;
+        }
+        for (int i = list.size() - 1; i >= 0; i--) {
+            EffectInstance instance = list.get(i);
+            if (instance != null && instance.spellStore) {
+                Integer spellType = spellTypes.apply(instance.sourceId);
+                if (spellType != null && spellType == type) {
+                    if (stats != null && instance.appliedOnceDone) {
+                        reverseKind(instance, stats);
+                    }
+                    list.remove(i);
+                }
+            }
+        }
+    }
+
+    /** Dispel: each temporary plain-spell group rolls once against the magnitude (spelleffects.cpp:454-469 @ f4bec41). */
+    private static void purgeDispel(List<EffectInstance> list, ActorStats stats,
+                                    java.util.function.Function<String, Integer> spellTypes,
+                                    java.util.Random rng, float magnitude) {
+        if (spellTypes == null || rng == null) {
+            return;
+        }
+        List<String> rolledGroups = new ArrayList<>();
+        for (int i = list.size() - 1; i >= 0; i--) {
+            EffectInstance instance = list.get(i);
+            if (instance == null || !instance.temporary || instance.spellStore || instance.equipment) {
+                continue;
+            }
+            Integer spellType = spellTypes.apply(instance.sourceId);
+            if (spellType == null || spellType != EsmSpell.TYPE_SPELL) {
+                continue;
+            }
+            String groupKey = instance.sourceId + "\0" + instance.casterRef + "\0" + instance.itemRef;
+            if (rolledGroups.contains(groupKey)) {
+                continue;
+            }
+            rolledGroups.add(groupKey);
+            if (rng.nextInt(100) < magnitude) {
+                for (int j = list.size() - 1; j >= 0; j--) {
+                    EffectInstance group = list.get(j);
+                    if (group != null && instance.sourceId.equals(group.sourceId)
+                        && instance.casterRef.equals(group.casterRef)
+                        && instance.itemRef.equals(group.itemRef)) {
+                        if (stats != null && group.appliedOnceDone) {
+                            reverseKind(group, stats);
+                        }
+                        list.remove(j);
+                    }
+                }
             }
         }
     }
@@ -727,7 +883,16 @@ public final class EffectInstances {
         switch (instance.effectId) {
             case MagicRules.EFFECT_DRAIN_ATTRIBUTE, MagicRules.EFFECT_ABSORB_ATTRIBUTE ->
                 restoreAttribute(instance, stats, roll);
-            case MagicRules.EFFECT_FORTIFY_ATTRIBUTE -> fortifyAttribute(instance, stats, -roll);
+            case MagicRules.EFFECT_FORTIFY_ATTRIBUTE -> {
+                if (instance.spellStore || instance.equipment) {
+                    AttributeValue pool = attributePool(stats, instance.attribute);
+                    if (pool != null) {
+                        pool.setBase(pool.getBase() - roll);
+                    }
+                } else {
+                    fortifyAttribute(instance, stats, -roll);
+                }
+            }
             case MagicRules.EFFECT_DRAIN_SKILL -> {
                 if (stats.npcKind) {
                     restoreSkill(instance, stats, roll);
@@ -740,7 +905,14 @@ public final class EffectInstances {
             }
             case MagicRules.EFFECT_FORTIFY_SKILL -> {
                 if (stats.npcKind) {
-                    fortifySkill(instance, stats, -roll);
+                    if (instance.spellStore || instance.equipment) {
+                        SkillValue pool = skillPool(stats, instance.skill);
+                        if (pool != null) {
+                            pool.setBase(pool.getBase() - roll);
+                        }
+                    } else {
+                        fortifySkill(instance, stats, -roll);
+                    }
                 }
             }
             default -> {

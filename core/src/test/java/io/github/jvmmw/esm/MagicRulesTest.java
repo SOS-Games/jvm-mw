@@ -237,7 +237,9 @@ class MagicRulesTest {
         assertEquals(90, MagicRules.potionValue(List.of(line(14, 2, 0, 10, 5, 15)), byIndex));
     }
 
-    // spellutil.cpp:104-118: cost - cost/100 * (skill - 10), floored at 1.
+    // spellutil.cpp:104-118: cost - cost/100 * (skill - 10); any result
+    // under 1 floors to 1 (cost 3 at skill 80 gives 0.9, which is 1 here,
+    // not the truncated 0).
     @Test
     void effectiveEnchantmentCastCostMath() {
         assertEquals(100, MagicRules.effectiveEnchantmentCastCost(100f, 10));
@@ -245,10 +247,13 @@ class MagicRulesTest {
         assertEquals(105, MagicRules.effectiveEnchantmentCastCost(100f, 5));
         assertEquals(1, MagicRules.effectiveEnchantmentCastCost(10f, 200));
         assertEquals(30, MagicRules.effectiveEnchantmentCastCost(37.5f, 30));
+        assertEquals(1, MagicRules.effectiveEnchantmentCastCost(3f, 80));
     }
 
-    // spellutil.cpp:139-166: stored charge when not autocalc; by type when
-    // autocalc. Strike charge is int(total) * 10: int(22.5) * 10 = 220.
+    // spellutil.cpp:139-166: stored charge when not autocalc; autocalc
+    // rounds the total cost first (22.5 rounds to 23), then scales by
+    // type: strikes x10 = 230, used x5 = 115, cast-once x1 = 23,
+    // constant x10 = 230, unknown types return the rounded charge.
     @Test
     void enchantmentChargeMath() {
         EsmMagicEffect[] byIndex = byIndex(mgef(14, 2, 3.0f, 0));
@@ -259,43 +264,51 @@ class MagicRulesTest {
         enchantment.flags = EsmEnchantment.AUTOCALC;
         enchantment.effects.add(line(14, 2, 0, 10, 5, 15));
         enchantment.type = EsmEnchantment.WHEN_STRIKES;
-        assertEquals(220, MagicRules.enchantmentCharge(enchantment, byIndex));
+        assertEquals(230, MagicRules.enchantmentCharge(enchantment, byIndex));
         enchantment.type = EsmEnchantment.WHEN_USED;
-        assertEquals(110, MagicRules.enchantmentCharge(enchantment, byIndex));
+        assertEquals(115, MagicRules.enchantmentCharge(enchantment, byIndex));
         enchantment.type = EsmEnchantment.CAST_ONCE;
-        assertEquals(1, MagicRules.enchantmentCharge(enchantment, byIndex));
+        assertEquals(23, MagicRules.enchantmentCharge(enchantment, byIndex));
         enchantment.type = EsmEnchantment.CONSTANT_EFFECT;
-        assertEquals(10, MagicRules.enchantmentCharge(enchantment, byIndex));
+        assertEquals(230, MagicRules.enchantmentCharge(enchantment, byIndex));
         enchantment.type = 9;
-        assertEquals(0, MagicRules.enchantmentCharge(enchantment, byIndex));
+        assertEquals(23, MagicRules.enchantmentCharge(enchantment, byIndex));
     }
 
-    // spellutil.cpp:185-247: x = (100 + 0.2*40 + 0.1*40) * 1.25 = 140;
-    // y = 1 + int(140 * 0.1) = 15; duration int(15 * 1.4 * 0.1 / 1) = 2.
+    // spellutil.cpp:185-247: x = (100 + 0.2*40 + 0.1*40) * 1.25 = 140.
+    // Roll 50: y = 50/min(140,100) * 0.25*140 = 17.5, so duration 17 and
+    // magnitude floor((0.05*17.5)/(0.1*2)) = floor(4.375) = 4. Roll 0
+    // gives y 0, duration 0, magnitude max(1, 0) = 1. A roll at the mark
+    // (140) succeeds; one over fails. Endurance plays no part.
     @Test
     void ingredientRollMath() {
-        EsmMagicEffect row = mgef(75, 5, 1.0f, 0);
+        EsmMagicEffect row = mgef(75, 5, 2.0f, 0);
         MagicRules.IngredientRoll roll = MagicRules.rollIngredientEffect(75, -1, -1, row,
+            100, 40, 40, 40, 1.25, 50);
+        assertEquals(17, roll.duration);
+        assertEquals(4, roll.magnitude);
+        MagicRules.IngredientRoll zero = MagicRules.rollIngredientEffect(75, -1, -1, row,
             100, 40, 40, 40, 1.25, 0);
-        assertEquals(15, roll.magnitude);
-        assertEquals(2, roll.duration);
-        // Roll at the mark still succeeds; one over fails.
-        assertEquals(15, MagicRules.rollIngredientEffect(75, -1, -1, row,
+        assertEquals(0, zero.duration);
+        assertEquals(1, zero.magnitude);
+        assertEquals(12, MagicRules.rollIngredientEffect(75, -1, -1, row,
             100, 40, 40, 40, 1.25, 140).magnitude);
         assertEquals(null, MagicRules.rollIngredientEffect(75, -1, -1, row,
             100, 40, 40, 40, 1.25, 141));
-        // Endurance 100 stretches duration: int(15 * 2 * 0.1) = 3.
-        assertEquals(3, MagicRules.rollIngredientEffect(75, -1, -1, row,
-            100, 40, 40, 100, 1.25, 0).duration);
-        // No-duration rows keep y; no-magnitude rows roll magnitude 1.
-        EsmMagicEffect noDuration = mgef(75, 5, 1.0f, MagicRules.FLAG_NO_DURATION);
-        assertEquals(15, MagicRules.rollIngredientEffect(75, -1, -1, noDuration,
-            100, 40, 40, 40, 1.25, 0).duration);
-        EsmMagicEffect noMagnitude = mgef(75, 5, 1.0f, MagicRules.FLAG_NO_MAGNITUDE);
+        assertEquals(17, MagicRules.rollIngredientEffect(75, -1, -1, row,
+            100, 40, 40, 100, 1.25, 50).duration);
+        // No-duration rows keep duration 1 and scale magnitude by the
+        // full y: floor(17.5 / 0.2) = 87. No-magnitude rows roll 1.
+        EsmMagicEffect noDuration = mgef(75, 5, 2.0f, MagicRules.FLAG_NO_DURATION);
+        MagicRules.IngredientRoll instant = MagicRules.rollIngredientEffect(75, -1, -1, noDuration,
+            100, 40, 40, 40, 1.25, 50);
+        assertEquals(1, instant.duration);
+        assertEquals(87, instant.magnitude);
+        EsmMagicEffect noMagnitude = mgef(75, 5, 2.0f, MagicRules.FLAG_NO_MAGNITUDE);
         assertEquals(1, MagicRules.rollIngredientEffect(75, -1, -1, noMagnitude,
-            100, 40, 40, 40, 1.25, 0).magnitude);
+            100, 40, 40, 40, 1.25, 50).magnitude);
         assertEquals(null, MagicRules.rollIngredientEffect(75, -1, -1, null,
-            100, 40, 40, 40, 1.25, 0));
+            100, 40, 40, 40, 1.25, 50));
     }
 
     // spellutil.cpp:362-370: only normal, non-always spells grow the school.

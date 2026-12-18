@@ -712,6 +712,10 @@ public final class EsmFile {
                                 obj.weaponFlags = esm.getI32();
                             }
                         }
+                        if ("ALCH".equals(rec) && esm.leftSub() >= 4) {
+                            // ALDT flags after weight and value (loadalch.hpp:33-38 @ f4bec41).
+                            obj.potionFlags = esm.getI32();
+                        }
                     }
                     esm.skipRestOfSub();
                 }

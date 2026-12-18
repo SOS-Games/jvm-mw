@@ -176,7 +176,11 @@ public final class NpcMannequin {
     /** Another actor this close already owns the dest. */
     private static final float WANDER_OCCUPY = 96f;
     private static final float ANIM_BLEND = 0.2f;
-    private static final float TURN_EPS = (float) Math.toRadians(0.5f);
+    static final float TURN_EPS = (float) Math.toRadians(0.5f);
+    /** Melee combat turn tolerance (aicombat.cpp:491 @ f4bec41): 3 degrees, against 0.5 ranged. */
+    static final float TURN_EPS_MELEE = (float) Math.toRadians(3f);
+    /** GMST fFleeDistance (vanilla 3000, aicombat.cpp:450-463 @ f4bec41). */
+    private static final float FLEE_DISTANCE = 3000f;
     /** Walk only when facing dest; 90° plus a slow turn circles forever. */
     private static final float WALK_ALIGN = (float) Math.toRadians(15f);
     /** Chance a pathgrid dest is anywhere on the connected graph, not nearby. */
@@ -864,6 +868,20 @@ public final class NpcMannequin {
         return anyMale != null ? anyMale : any;
     }
 
+    private boolean playerAirborne;
+    private boolean playerSneakingPose;
+    private boolean avatarJumpClip;
+
+    /** Airborne state for the avatar jump clip (character.cpp:496-540 @ f4bec41). */
+    public void setPlayerAirborne(boolean airborne) {
+        playerAirborne = airborne;
+    }
+
+    /** Sneak stance for the avatar idle pose (character.cpp:255-256 @ f4bec41). */
+    public void setPlayerSneaking(boolean sneaking) {
+        playerSneakingPose = sneaking;
+    }
+
     /** Drive the player body: feet in TES, facing yaw, walk or idle pose, one-shot swings. Hidden in first person. */
     public void updatePlayerAvatar(float dt, float feetX, float feetY, float feetZ,
                                    float yaw, float speed, boolean visible) {
@@ -880,6 +898,28 @@ public final class NpcMannequin {
         actor.moving = moving;
         actor.walking = moving;
         actor.moved = moving ? speed * dt : 0f;
+        // OpenMW character.cpp:496-540 @ f4bec41 (refreshJumpAnims): the
+        // jump group owns the pose while airborne; weapon-group variants
+        // (jump<group>) fall back to the plain group in Java.
+        if (playerAirborne) {
+            if (!avatarJumpClip && !actor.specialIdle && playGroup(actor, "jump")) {
+                avatarJumpClip = true;
+                actor.specialIdle = true;
+                actor.playingWalk = false;
+            }
+        } else if (avatarJumpClip) {
+            avatarJumpClip = false;
+            if (actor.specialIdle) {
+                actor.specialIdle = false;
+                playIdle(actor);
+            }
+        }
+        // Stationary sneak pose (idlesneak). Directional sneak walk clips
+        // need a move direction this call does not carry yet.
+        if (playerSneakingPose && !playerAirborne && !moving && !actor.specialIdle
+            && (actor.idle == null || !"idlesneak".equals(actor.idle.group))) {
+            playGroup(actor, "idlesneak");
+        }
         syncWalkAnim(actor);
         if (actor.specialIdle && idleFinished(actor)) {
             actor.specialIdle = false;
@@ -1133,7 +1173,8 @@ public final class NpcMannequin {
             }
             // Effect instances age beside regen, outside the Bullet gate,
             // so a poisoned actor waiting on collision still burns down.
-            EffectInstances.tick(actor.effects, actor.vitals, actor.stats, dt, DebugVars.combat, combatRng);
+            EffectInstances.tick(actor.effects, actor.vitals, actor.stats, dt, DebugVars.combat, combatRng,
+                spellTypeOf, sunDamageScale());
             EffectInstances.refreshEquipment(actor.effects, actor.stats, actorRef(actor),
                 wornConstantEffects(actor, cell), cell.magicEffectsByIndex, combatRng);
             EffectInstances.refreshSpellStore(actor.effects, actor.stats, actorRef(actor),
@@ -1283,17 +1324,100 @@ public final class NpcMannequin {
      * keeps closing to {@link #GOOD_SHOT_RANGE} before standing, so a
      * corner graze does not leave him sniping at a wall.
      */
+    /** OpenMW aicombat.cpp:350-361 @ f4bec41 updateLOS: sight refreshes on a 0.5s timer. */
+    private boolean losBlockedNow(NpcActor actor, float chestZ) {
+        if (actor.losTimer <= 0f) {
+            actor.losBlocked = BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
+                playerX, playerZ + 64f, -playerY) || !shotClear(actor, chestZ);
+            actor.losTimer = 0.5f;
+            if (actor.losBlocked) {
+                actor.losBlockedLeft = 2.5f;
+            }
+        }
+        return actor.losBlocked;
+    }
+
     private boolean standClear(NpcActor actor, float chestZ, float dist2, float strikeRange) {
         if (dist2 <= strikeRange * strikeRange || dist2 > LEASH_RANGE * LEASH_RANGE) {
             return false;
         }
-        boolean blocked = BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
-            playerX, playerZ + 64f, -playerY) || !shotClear(actor, chestZ);
-        if (blocked) {
-            actor.losBlockedLeft = 2.5f;
+        if (losBlockedNow(actor, chestZ)) {
             return false;
         }
         return actor.losBlockedLeft <= 0f || dist2 <= GOOD_SHOT_RANGE * GOOD_SHOT_RANGE;
+    }
+
+    /** Flee entry gate: hurt past the AIDT flee percent, inside flee distance, flee enabled. */
+    static boolean fleeTrigger(float healthPct, int aiFlee, float boundsDist) {
+        return aiFlee > 0 && healthPct <= aiFlee && boundsDist <= FLEE_DISTANCE;
+    }
+
+    /**
+     * OpenMW aicombat.cpp:363-467 @ f4bec41 updateFleeing, subset: the
+     * blind-run state only (Java pathing replaces the pathgrid
+     * destination pick). Fleeing starts at the AIDT flee health percent
+     * inside flee distance and ends past it out of sight, or healed.
+     * Returns true while the flee step owned this frame.
+     */
+    private boolean updateFleeing(NpcActor actor, float dt, float scale, float boundsDist) {
+        if (actor.creature || actor.npcRecord == null || actor.npcRecord.aiFlee <= 0) {
+            return false;
+        }
+        float healthPct = actor.vitals.maxHealth() > 0f
+            ? actor.vitals.health / actor.vitals.maxHealth() * 100f : 100f;
+        float dx = playerX - actor.tesPos[0];
+        float dy = playerY - actor.tesPos[1];
+        float dist = (float) Math.hypot(dx, dy);
+        if (!actor.fleeing) {
+            if (!fleeTrigger(healthPct, actor.npcRecord.aiFlee, boundsDist)) {
+                return false;
+            }
+            actor.fleeing = true;
+            actor.fleeTimer = 0f;
+        }
+        boolean blocked = losBlockedNow(actor, actor.tesPos[2] + 64f * actor.sz);
+        if ((dist > FLEE_DISTANCE && blocked) || healthPct > actor.npcRecord.aiFlee) {
+            actor.fleeing = false;
+            return false;
+        }
+        actor.fleeTimer += dt;
+        if (actor.fleeTimer >= 1.0f || !actor.walking) {
+            actor.fleeTimer = 0f;
+            float len = Math.max(1f, dist);
+            armWalkTo(actor, actor.tesPos[0] - dx / len * 384f, actor.tesPos[1] - dy / len * 384f,
+                actor.tesPos[2]);
+        }
+        if (actor.walking) {
+            stepPath(actor, dt, scale);
+        }
+        turnToward(actor, (float) Math.atan2(-dx, -dy), dt, TURN_EPS_MELEE);
+        return true;
+    }
+
+    /** OpenMW aicombat.cpp:581-590 @ f4bec41 backing-up gate. Java skips the obstacle and cliff raycasts, and the actor's own reach stands in for the target weapon range. */
+    private boolean shouldBackUp(NpcActor actor, float boundsDist) {
+        if (playerUsesRanged()) {
+            return false;
+        }
+        return boundsDist <= actorReach(actor) * 1.5f;
+    }
+
+    private boolean playerUsesRanged() {
+        EsmObject weapon = playerAvatar == null ? null : playerAvatar.weaponObj;
+        return weapon != null && (CombatRules.isRangedWeaponType(weapon.weaponType)
+            || CombatRules.isThrownWeaponType(weapon.weaponType));
+    }
+
+    private void backUpStep(NpcActor actor, float dt, float scale, float dx, float dy) {
+        float len = Math.max(1e-4f, (float) Math.hypot(dx, dy));
+        if (!actor.walking) {
+            armWalkTo(actor, actor.tesPos[0] - dx / len * 128f, actor.tesPos[1] - dy / len * 128f,
+                actor.tesPos[2]);
+        }
+        if (actor.walking) {
+            stepPath(actor, dt, scale);
+        }
+        turnToward(actor, (float) Math.atan2(dx, dy), dt);
     }
 
     /**
@@ -1302,10 +1426,11 @@ public final class NpcMannequin {
      * is untouched, so going passive resumes the front package.
      */
     // TODO(parity): OpenMW AiCombat::execute/attack (aicombat.cpp @ f4bec41)
-    // rates potions, enchanted items, weapons, and spells, checks canFight,
-    // combat-moves, and flees. Blocked on the AIDT parse and the
-    // weaponpriority/spellpriority rating ports. Ledgers:
-    // docs/parity/apps_openmw_mwmechanics_aicombat.cpp.md and
+    // rates potions, enchanted items, weapons, and spells and checks
+    // canFight. Blocked on the weaponpriority/spellpriority rating ports.
+    // Fleeing, combat-move, the LOS timer, and the turn-epsilon split
+    // landed as subsets (see updateFleeing and startCombatMove notes).
+    // Ledgers: docs/parity/apps_openmw_mwmechanics_aicombat.cpp.md and
     // docs/parity/apps_openmw_mwmechanics_aicombataction.cpp.md.
     private void combatStep(NpcActor actor, float dt, float scale) {
         actor.moving = false;
@@ -1315,6 +1440,15 @@ public final class NpcMannequin {
         }
         if (actor.losBlockedLeft > 0f) {
             actor.losBlockedLeft -= dt;
+        }
+        if (actor.losTimer > 0f) {
+            actor.losTimer -= dt;
+        }
+        if (actor.combatMoveTimer > 0f) {
+            actor.combatMoveTimer -= dt;
+            if (actor.combatMoveTimer <= 0f) {
+                actor.combatMoveStrafe = 0f;
+            }
         }
         float dx = playerX - actor.tesPos[0];
         float dy = playerY - actor.tesPos[1];
@@ -1326,11 +1460,43 @@ public final class NpcMannequin {
         float centerDist = (float) Math.sqrt(dx * dx + dy * dy + dzToPlayer * dzToPlayer);
         float boundsDist = CombatRules.distanceToBounds(centerDist, actor.halfY, playerHalfY);
         boolean inRange = CombatRules.isInMeleeReach(Math.abs(dzToPlayer), boundsDist, reach);
+        if (updateFleeing(actor, dt, scale, boundsDist)) {
+            return;
+        }
         if (inRange) {
+            // OpenMW aicombat.cpp:533-578 @ f4bec41 startCombatMove: melee
+            // dodge sidesteps (player flanking past 45 degrees, or a
+            // quarter-chance inside reach). Java has no player weapon
+            // reach here; the actor's reach stands in for the target's.
+            if (actor.combatMoveStrafe == 0f && actor.combatMoveTimer <= 0f && !actor.creature) {
+                float angleToPlayer = Math.abs(wrapPi((float) Math.atan2(dx, dy) - actor.yaw));
+                float moveDuration = 0f;
+                if (angleToPlayer > (float) (Math.PI / 4)) {
+                    moveDuration = 0.2f;
+                } else if (boundsDist <= reach && combatRng.nextFloat() < 0.25f) {
+                    moveDuration = 0.1f + 0.1f * combatRng.nextFloat();
+                }
+                if (moveDuration > 0f) {
+                    actor.combatMoveStrafe = combatRng.nextFloat() < 0.5f ? 1f : -1f;
+                    actor.combatMoveTimer = moveDuration;
+                }
+            }
+            if (actor.combatMoveStrafe != 0f) {
+                float sideX = (float) Math.cos(actor.yaw) * actor.combatMoveStrafe * 96f;
+                float sideY = -(float) Math.sin(actor.yaw) * actor.combatMoveStrafe * 96f;
+                if (!actor.walking) {
+                    armWalkTo(actor, actor.tesPos[0] + sideX, actor.tesPos[1] + sideY, actor.tesPos[2]);
+                }
+                if (actor.walking) {
+                    stepPath(actor, dt, scale);
+                }
+                turnToward(actor, (float) Math.atan2(dx, dy), dt, TURN_EPS_MELEE);
+                return;
+            }
             if (actor.walking) {
                 beginStand(actor);
             }
-            turnToward(actor, (float) Math.atan2(dx, dy), dt);
+            turnToward(actor, (float) Math.atan2(dx, dy), dt, TURN_EPS_MELEE);
             actor.attackCooldownLeft -= dt;
             if (actor.attackCooldownLeft <= 0f) {
                 if (hitPoseLocked(actor)) {
@@ -1351,6 +1517,10 @@ public final class NpcMannequin {
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
             boolean clear = standClear(actor, chestZ, dist2, strikeRange);
             if (clear) {
+                if (shouldBackUp(actor, boundsDist)) {
+                    backUpStep(actor, dt, scale, dx, dy);
+                    return;
+                }
                 EsmSpell spell = pickCastSpell(actor);
                 if (spell != null) {
                     if (actor.walking) {
@@ -1374,6 +1544,10 @@ public final class NpcMannequin {
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
             boolean clear = standClear(actor, chestZ, dist2, strikeRange);
             if (clear) {
+                if (shouldBackUp(actor, boundsDist)) {
+                    backUpStep(actor, dt, scale, dx, dy);
+                    return;
+                }
                 if (actor.walking) {
                     beginStand(actor);
                 }
@@ -1402,7 +1576,7 @@ public final class NpcMannequin {
         if (actor.walking) {
             stepPath(actor, dt, scale);
         }
-        turnToward(actor, (float) Math.atan2(dx, dy), dt);
+        turnToward(actor, (float) Math.atan2(dx, dy), dt, TURN_EPS_MELEE);
     }
 
     /**
@@ -1944,7 +2118,7 @@ public final class NpcMannequin {
     private void applyFiltered(List<EffectInstance> list, List<EsmEffect> lines, int rangeFilter,
                                EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster,
                                MagicRules.Target target) {
-        applyFiltered(list, lines, rangeFilter, mgefs, sourceId, caster, target, null, null, -1, false, "", "");
+        applyFiltered(list, lines, rangeFilter, mgefs, sourceId, caster, target, null, null, -1, false, "", "", false);
     }
 
     /**
@@ -1960,7 +2134,8 @@ public final class NpcMannequin {
                                EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster,
                                MagicRules.Target target, List<EffectInstance> casterList,
                                MagicRules.Target casterTarget, int absorbCost,
-                               boolean absorbRestorePending, String casterRef, String itemRef) {
+                               boolean absorbRestorePending, String casterRef, String itemRef,
+                               boolean stackable) {
         if (list == null || lines == null) {
             return;
         }
@@ -1985,10 +2160,11 @@ public final class NpcMannequin {
             resistRollScratch[i] = combatRng.nextFloat() * 100f;
         }
         boolean protections = casterList != null && target != null && !target.isCaster;
+        EffectInstances.Ctx ctx = new EffectInstances.Ctx(casterRef, itemRef, true);
+        ctx.stackable = stackable;
         if (!protections) {
             EffectInstances.applyLinesEx(list, lineScratch, mgefs, sourceId, caster, target,
-                magnitudeRollScratch, resistRollScratch,
-                new EffectInstances.Ctx(casterRef, itemRef, true));
+                magnitudeRollScratch, resistRollScratch, ctx);
             return;
         }
         String source = sourceId == null ? "" : sourceId.toLowerCase(java.util.Locale.ROOT);
@@ -2026,8 +2202,7 @@ public final class NpcMannequin {
             }
             if (!handled) {
                 EffectInstances.applyLinesEx(list, List.of(line), mgefs, sourceId, caster, target,
-                    new int[]{magnitudeRollScratch[i]}, new float[]{resistRollScratch[i]},
-                    new EffectInstances.Ctx(casterRef, itemRef, true));
+                    new int[]{magnitudeRollScratch[i]}, new float[]{resistRollScratch[i]}, ctx);
             }
         }
     }
@@ -2069,19 +2244,87 @@ public final class NpcMannequin {
         return new MagicRules.Target(playerWillpower, luck, fatigueTerm, 100.0, selfCast);
     }
 
+    /** OpenMW spellcasting.cpp:95 @ f4bec41: area radius in tes units (ceil of units-per-foot). */
+    static float splashRadius(int area) {
+        return area * 23f;
+    }
+
+    static boolean inSplashRange(float dx, float dy, float dz, int area) {
+        float radius = splashRadius(area);
+        return dx * dx + dy * dy + dz * dz <= radius * radius;
+    }
+
+    /**
+     * OpenMW explodeSpell actor splash (spellcasting.cpp:40-125 @ f4bec41):
+     * area lines land in full on every other actor inside the radius;
+     * the caster and the direct target never splash themselves.
+     * Center is in tes coordinates.
+     */
+    private void splashArea(List<EsmEffect> lines, String sourceId, EsmMagicEffect[] mgefs,
+                            MagicRules.Caster caster, boolean byPlayer, int absorbCost, int range,
+                            NpcActor ignore, NpcActor casterActor, boolean includePlayer,
+                            float cx, float cy, float cz) {
+        if (lines == null || mgefs == null) {
+            return;
+        }
+        for (EsmEffect line : lines) {
+            if (line == null || line.range != range || line.area <= 0) {
+                continue;
+            }
+            List<EsmEffect> one = List.of(line);
+            for (NpcActor other : actors) {
+                if (other == null || other.dead || other == ignore || other == casterActor) {
+                    continue;
+                }
+                float dx = other.tesPos[0] - cx;
+                float dy = other.tesPos[2] + 64f * other.sz - cy;
+                float dz = other.tesPos[1] - cz;
+                if (!inSplashRange(dx, dy, dz, line.area)) {
+                    continue;
+                }
+                if (byPlayer) {
+                    applyFiltered(other.effects, one, -1, mgefs, sourceId, caster, actorTarget(other),
+                        playerEffects, playerTarget(false), absorbCost, true, "player", "", false);
+                } else {
+                    applyFiltered(other.effects, one, -1, mgefs, sourceId, caster, actorTarget(other));
+                }
+                if (!other.creature) {
+                    other.hostile = true;
+                }
+            }
+            if (includePlayer) {
+                float dx = playerX - cx;
+                float dy = playerZ + 64f - cy;
+                float dz = -playerY - cz;
+                if (inSplashRange(dx, dy, dz, line.area)) {
+                    applyFiltered(playerEffects, one, -1, mgefs, sourceId, caster, playerTarget(false));
+                }
+            }
+        }
+    }
+
     /** Target lines of a landed bolt on one actor. No instant damage; the tick lands it. */
     public boolean spellStrike(SceneNode targetPlaced, EsmSpell spell, EsmMagicEffect[] mgefs,
                                MagicRules.Caster caster, boolean byPlayer) {
+        return spellStrike(targetPlaced, spell, mgefs, caster, byPlayer, null);
+    }
+
+    public boolean spellStrike(SceneNode targetPlaced, EsmSpell spell, EsmMagicEffect[] mgefs,
+                               MagicRules.Caster caster, boolean byPlayer, SceneNode casterPlaced) {
         NpcActor actor = byPlaced(targetPlaced);
         if (actor == null || actor.dead || spell == null) {
             return false;
         }
         if (byPlayer) {
             applyFiltered(actor.effects, spell.effects, 2, mgefs, spell.id, caster, actorTarget(actor),
-                playerEffects, playerTarget(false), MagicRules.spellCost(spell, mgefs), true, "player", "");
+                playerEffects, playerTarget(false), MagicRules.spellCost(spell, mgefs), true, "player", "", false);
         } else {
             applyFiltered(actor.effects, spell.effects, 2, mgefs, spell.id, caster, actorTarget(actor));
         }
+        NpcActor casterActor = casterPlaced == null ? null : byPlaced(casterPlaced);
+        splashArea(spell.effects, spell.id, mgefs, caster, byPlayer,
+            MagicRules.spellCost(spell, mgefs), 2, actor, casterActor, !byPlayer,
+            actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1]);
         if (!actor.creature) {
             actor.hostile = true;
         }
@@ -2094,13 +2337,31 @@ public final class NpcMannequin {
 
     /** Target lines of an NPC bolt arriving on the player. The player tick lands them. */
     public void spellHitPlayer(EsmSpell spell, EsmMagicEffect[] mgefs, MagicRules.Caster caster) {
+        spellHitPlayer(spell, mgefs, caster, null);
+    }
+
+    public void spellHitPlayer(EsmSpell spell, EsmMagicEffect[] mgefs, MagicRules.Caster caster,
+                               SceneNode casterPlaced) {
         if (spell == null) {
             return;
         }
-        // Absorb can block the bolt; reflect and the magicka restore need the
-        // NPC caster actor, which the bolt path does not carry (ledgered).
+        // Absorb can block the bolt; reflect against the NPC caster still
+        // needs the caster effect list at the hit site (ledgered).
         applyFiltered(playerEffects, spell.effects, 2, mgefs, spell.id, caster, playerTarget(false),
-            playerEffects, null, -1, false, "", "");
+            playerEffects, null, -1, false, "", "", false);
+        NpcActor casterActor = casterPlaced == null ? null : byPlaced(casterPlaced);
+        splashArea(spell.effects, spell.id, mgefs, caster, false,
+            MagicRules.spellCost(spell, mgefs), 2, null, casterActor, false,
+            playerX, playerZ + 64f, -playerY);
+    }
+
+    /** Terrain-impact explosion (spellcasting.cpp:40-125 @ f4bec41): no direct target. GL point. */
+    public void spellExplodeAt(float px, float py, float pz, EsmSpell spell, EsmMagicEffect[] mgefs,
+                               MagicRules.Caster caster, boolean byPlayer, SceneNode casterPlaced) {
+        NpcActor casterActor = casterPlaced == null ? null : byPlaced(casterPlaced);
+        splashArea(spell == null ? null : spell.effects, spell == null ? "" : spell.id, mgefs, caster,
+            byPlayer, spell == null ? -1 : MagicRules.spellCost(spell, mgefs), 2, null, casterActor,
+            !byPlayer, px, py, -pz);
     }
 
     /** Touch lines delivered into the melee reach arc. A passive NPC victim turns hostile. */
@@ -2118,7 +2379,9 @@ public final class NpcMannequin {
             }
         }
         applyFiltered(actor.effects, lines, 1, mgefs, sourceId, caster, actorTarget(actor),
-            playerEffects, playerTarget(false), absorbCost, true, "player", "");
+            playerEffects, playerTarget(false), absorbCost, true, "player", "", false);
+        splashArea(lines, sourceId, mgefs, caster, true, absorbCost, 1, actor, null, false,
+            actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1]);
         queueFlash(actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, -actor.tesPos[1],
             lines.isEmpty() ? 4 : ProjectilePool.elementIndex(lines.get(0).effectId));
         if (!actor.creature) {
@@ -2129,9 +2392,10 @@ public final class NpcMannequin {
 
     /** Lines landing on the player list: self delivery and NPC bolt impacts. */
     public void applyPlayerSpell(List<EsmEffect> lines, int rangeFilter, EsmMagicEffect[] mgefs,
-                                 String sourceId, MagicRules.Caster caster, boolean selfCast) {
+                                 String sourceId, MagicRules.Caster caster, boolean selfCast,
+                                 boolean stackable) {
         applyFiltered(playerEffects, lines, rangeFilter, mgefs, sourceId, caster, playerTarget(selfCast),
-            null, null, -1, false, selfCast ? "player" : "", "");
+            null, null, -1, false, selfCast ? "player" : "", "", stackable);
         if (selfCast && !lines.isEmpty()) {
             queueFlash(playerX, playerZ + 64f, -playerY,
                 ProjectilePool.elementIndex(lines.get(0).effectId));
@@ -2193,9 +2457,30 @@ public final class NpcMannequin {
             playerFighter != null ? playerFighter.fatigueTerm : 1.0, 100.0);
         EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
         applyFiltered(victim.effects, enchant.effects, 3, mgefs, enchant.id, caster, actorTarget(victim),
-            playerEffects, playerTarget(false), -1, false, "player", weapon.id);
+            playerEffects, playerTarget(false), -1, false, "player", weapon.id, false);
         applyFiltered(playerEffects, enchant.effects, 0, mgefs, enchant.id, caster, playerTarget(true),
-            null, null, -1, false, "player", weapon.id);
+            null, null, -1, false, "player", weapon.id, false);
+    }
+
+    /** Source spell type by lowercase id for cure and dispel purges (spelleffects.cpp:439-469 @ f4bec41). */
+    private final java.util.function.Function<String, Integer> spellTypeOf = id -> {
+        EsmSpell spell = currentCell == null ? null : currentCell.spells.get(id);
+        return spell == null ? null : spell.type;
+    };
+
+    /**
+     * Sun-damage scale (spelleffects.cpp:750-766 @ f4bec41): exterior
+     * cells only, daylight from the hour curve, vanilla blocked
+     * multiplier 0.5. Sun visibility reads 1 (clear sky): the
+     * mannequin carries no weather state yet.
+     */
+    private float sunDamageScale() {
+        if (currentCell == null || currentCell.interior) {
+            return 0f;
+        }
+        double angle = (hoursPassedNow - 6.0) / 12.0 * Math.PI;
+        float risen = (float) Math.max(0.0, Math.sin(angle));
+        return Math.min(1f, Math.max(risen, 0.5f * risen));
     }
 
     private final Map<String, List<EsmEffect>> wornScratch = new java.util.HashMap<>();
@@ -2241,7 +2526,8 @@ public final class NpcMannequin {
     /** Player instance tick from the app combat timers. Allocates nothing. */
     public void tickPlayerEffects(float dt, io.github.jvmmw.actor.ActorVitals vitals, ActorStats stats) {
         playerEffectStats = stats;
-        EffectInstances.tick(playerEffects, vitals, stats, dt, DebugVars.combat, combatRng);
+        EffectInstances.tick(playerEffects, vitals, stats, dt, DebugVars.combat, combatRng,
+            spellTypeOf, sunDamageScale());
     }
 
     /** Worn constant effects and spell-store grants for the player (activespells.cpp:245-349 @ f4bec41). */
@@ -3662,9 +3948,13 @@ public final class NpcMannequin {
 
     /** Remaining signed error after this frame's turn. */
     private static float turnToward(NpcActor actor, float want, float dt) {
+        return turnToward(actor, want, dt, TURN_EPS);
+    }
+
+    private static float turnToward(NpcActor actor, float want, float dt, float eps) {
         float diff = wrapPi(want - actor.yaw);
         float abs = Math.abs(diff);
-        if (abs <= TURN_EPS) {
+        if (abs <= eps) {
             actor.yaw = want;
             return 0f;
         }
@@ -4690,6 +4980,15 @@ public final class NpcMannequin {
         float castCooldownLeft;
         /** Seconds left of guaranteed closing after a blocked shot; ranged actors advance meanwhile. */
         float losBlockedLeft;
+        /** Flee subset state (aicombat.cpp:363-467 @ f4bec41). */
+        boolean fleeing;
+        float fleeTimer;
+        /** Combat-move strafe timer and sign (aicombat.cpp:533-643 @ f4bec41). */
+        float combatMoveTimer;
+        float combatMoveStrafe;
+        /** Cached LOS with the 0.5s update timer (aicombat.cpp:350-361 @ f4bec41). */
+        float losTimer;
+        boolean losBlocked;
         /** Live spell and enchantment instances on this actor, ticked in update. */
         final List<EffectInstance> effects = new ArrayList<>();
         float combatAimX;
