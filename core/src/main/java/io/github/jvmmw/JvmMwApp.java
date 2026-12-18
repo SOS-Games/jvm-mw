@@ -3997,6 +3997,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         skin.add("default", tbs);
         WindowStyle ws = new WindowStyle(font, new Color(0.85f, 0.70f, 0.40f, 1f), panel);
         skin.add("default", ws);
+        // CountDialog and the other text fields look this style up
+        // by the name "default"; without it the app dies at startup.
+        com.badlogic.gdx.scenes.scene2d.ui.TextField.TextFieldStyle tfs =
+            new com.badlogic.gdx.scenes.scene2d.ui.TextField.TextFieldStyle();
+        tfs.font = font;
+        tfs.fontColor = new Color(0.90f, 0.86f, 0.74f, 1f);
+        tfs.background = panel;
+        tfs.cursor = dim;
+        tfs.selection = dim;
+        skin.add("default", tfs);
         Pixmap barPm = new Pixmap(8, 6, Pixmap.Format.RGBA8888);
         barPm.setColor(0.18f, 0.22f, 0.28f, 1f);
         barPm.fill();
