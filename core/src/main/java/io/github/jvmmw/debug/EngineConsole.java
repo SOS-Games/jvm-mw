@@ -15,6 +15,7 @@ import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmSpell;
 import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.MovementRules;
+import io.github.jvmmw.esm.WaterRules;
 import io.github.jvmmw.render.FramePasses;
 import io.github.sosgames.engine.console.BuiltinConsoleModule;
 import io.github.sosgames.engine.console.Command;
@@ -151,7 +152,35 @@ public final class EngineConsole {
                 .put("fatigueTermZeroBase", CombatRules.fatigueTerm(50, 0))
                 .put("handToHandSample", CombatRules.handToHandDamage(50, 40, 1.0, false))
                 .put("handToHandHealthSample", CombatRules.handToHandDamage(50, 40, 1.0, true))
-                .put("shieldSample", CombatRules.elementalShieldDamage(20, 50, 50, 50, 100, 100, 0, 0));
+                .put("shieldSample", CombatRules.elementalShieldDamage(20, 50, 50, 50, 100, 100, 0, 0))
+                // Item condition, charge, water, awareness, and reaction
+                // samples (combat.cpp:410-470, spellcasting.cpp:303-336,
+                // worldimp.cpp:2095-2134, mechanicsmanagerimp.cpp:1612-1683,
+                // timer.hpp:24-34 @ f4bec41).
+                .put("wearFull100Hit10", CombatRules.reducedWeaponCondition(100, 10.0, true))
+                .put("wearMiss", CombatRules.reducedWeaponCondition(100, 999.0, false))
+                .put("normalizedHalf", CombatRules.itemHealthNormalized(conditionSword(),
+                    conditionInstance(50)))
+                .put("weaponDamageHalfCondition", CombatRules.weaponDamage(conditionSword(), 0, 1.0, 50, 0.5))
+                .put("shieldWearSample", CombatRules.shieldWornCondition(100, 10.9))
+                .put("armorWearDeltaSample", CombatRules.armorWearDelta(100.0, 75.2))
+                .put("chargeSpendLadderLeft", chargeLadderLeft())
+                .put("chargeRefusedLeft", chargeRefusedLeft())
+                .put("chargeNormalizedSample", (double) MagicRules.normalizedEnchantCharge(92f, 115f))
+                .put("rechargeSample", (double) MagicRules.rechargedCharge(10f, 115f, 2f))
+                .put("swimFeetMinus200", WaterRules.isSwimming(-200f, 64f, -1f, true))
+                .put("wadingFeetMinus40", WaterRules.isWading(-40f, 64f, -1f, true))
+                .put("swimmingFeetMinus40", WaterRules.isSwimming(-40f, 64f, -1f, true))
+                .put("awarenessFrontalRoll33", awarenessSample(33, 1f))
+                .put("awarenessFrontalRoll34", awarenessSample(34, 1f))
+                .put("awarenessBehindRoll61", awarenessSample(61, -1f))
+                .put("awarenessBehindRoll62", awarenessSample(62, -1f))
+                .put("aggressiveFight90Dist2000", CombatRules.isAggressive(90,
+                    CombatRules.fightDistanceBias(2000f), CombatRules.fightDispositionBias(50f), false, false))
+                .put("aggressiveFight90Dist2001", CombatRules.isAggressive(90,
+                    CombatRules.fightDistanceBias(2001f), CombatRules.fightDispositionBias(50f), false, false))
+                .put("reactionTicksToFireRoll0", reactionTicks(0.1f))
+                .put("reactionTicksToFireRoll99", reactionTicks(1.0f));
             return CommandResult.ok(data);
         }
     }
@@ -721,6 +750,72 @@ public final class EngineConsole {
         ctx.actorIsNpc = true;
         ctx.enemyMaxAttackDistance = 128f;
         return ctx;
+    }
+
+    private static io.github.jvmmw.esm.EsmObject conditionSword() {
+        io.github.jvmmw.esm.EsmObject sword = new io.github.jvmmw.esm.EsmObject();
+        sword.rec = "WEAP";
+        sword.weaponType = 1;
+        sword.chopMin = 10;
+        sword.chopMax = 10;
+        sword.weaponHealth = 100;
+        return sword;
+    }
+
+    private static io.github.jvmmw.esm.ItemInstance conditionInstance(int charge) {
+        io.github.jvmmw.esm.ItemInstance inst =
+            new io.github.jvmmw.esm.ItemInstance("sample sword", conditionSword());
+        inst.charge = charge;
+        return inst;
+    }
+
+    /** Charge ladder: 77 at cost 16 spends four times, leaving 13. */
+    private static float chargeLadderLeft() {
+        io.github.jvmmw.esm.EsmEnchantment enchantment = new io.github.jvmmw.esm.EsmEnchantment();
+        enchantment.cost = 20;
+        enchantment.charge = 77;
+        enchantment.type = io.github.jvmmw.esm.EsmEnchantment.WHEN_USED;
+        io.github.jvmmw.esm.ItemInstance inst = new io.github.jvmmw.esm.ItemInstance("sample", null);
+        inst.enchantCharge = 77f;
+        for (int i = 0; i < 4; i++) {
+            MagicRules.spendEnchantmentCharge(inst, enchantment, new io.github.jvmmw.esm.EsmMagicEffect[0],
+                16, false, false);
+        }
+        return inst.enchantCharge;
+    }
+
+    /** The fifth ladder cast at cost 16 from 13 refuses and keeps 13. */
+    private static float chargeRefusedLeft() {
+        io.github.jvmmw.esm.EsmEnchantment enchantment = new io.github.jvmmw.esm.EsmEnchantment();
+        enchantment.cost = 20;
+        enchantment.charge = 77;
+        enchantment.type = io.github.jvmmw.esm.EsmEnchantment.WHEN_USED;
+        io.github.jvmmw.esm.ItemInstance inst = new io.github.jvmmw.esm.ItemInstance("sample", null);
+        inst.enchantCharge = 13f;
+        MagicRules.spendEnchantmentCharge(inst, enchantment, new io.github.jvmmw.esm.EsmMagicEffect[0],
+            16, false, false);
+        return inst.enchantCharge;
+    }
+
+    /** Awareness at distance 10, vanilla GMSTs: frontal target 33.5, behind 61.0. */
+    private static boolean awarenessSample(int roll, float dirX) {
+        return CombatRules.awarenessCheck(false, true,
+            true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 1.25,
+            10f, 0f, 0f, 0f, 0f, 0f, true, dirX, 0f, 0f, roll);
+    }
+
+    /** Reaction ticks to fire: 0.25 decrements, then the fire tick (aicombat.cpp:679-682). */
+    private static int reactionTicks(float cooldownSeconds) {
+        float left = cooldownSeconds;
+        int ticks = 0;
+        while (true) {
+            ticks++;
+            if (left <= 0f) {
+                return ticks;
+            }
+            left -= CombatRules.AI_REACTION_TIME;
+        }
     }
 
     private static float rateWeaponSample() {

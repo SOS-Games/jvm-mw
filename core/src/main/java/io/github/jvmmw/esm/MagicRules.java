@@ -43,6 +43,8 @@ public final class MagicRules {
     public static final int CHARGE_USE = 5;
     /** GMST iMagicItemChargeConst (spellutil.cpp:166 @ f4bec41). */
     public static final int CHARGE_CONST = 10;
+    /** GMST fMagicItemRechargePerSecond (Morrowind.esm); see rechargedCharge. */
+    public static final float MAGIC_ITEM_RECHARGE_PER_SECOND = 0.05f;
     /** GMST fEnduranceMod (spellutil.cpp:213 @ f4bec41). */
     public static final float ENDURANCE_MOD = 0.1f;
     /** GMST fIntelligenceMod (spellutil.cpp:217 @ f4bec41). */
@@ -564,8 +566,7 @@ public final class MagicRules {
     /**
      * Charge to cast this enchantment (OpenMW spellutil.cpp:139-166
      * @ f4bec41, getEnchantmentCharge). Non-autocalc enchantments carry
-     * their stored charge; autocalc ones charge by type. Java never
-     * spends charge yet (items are counts, no per-instance charge).
+     * their stored charge; autocalc ones charge by type.
      */
     public static int enchantmentCharge(EsmEnchantment enchantment, EsmMagicEffect[] byIndex) {
         if (enchantment == null) {
@@ -584,6 +585,72 @@ public final class MagicRules {
             case EsmEnchantment.CONSTANT_EFFECT -> charge * CHARGE_CONST;
             default -> charge;
         };
+    }
+
+    /**
+     * Raw stored enchantment charge on an instance (cellref.cpp:
+     * 136-140 @ f4bec41): -1 while untouched. A null instance
+     * reads untouched.
+     */
+    public static float rawEnchantCharge(ItemInstance inst) {
+        return inst == null ? -1f : inst.enchantCharge;
+    }
+
+    /**
+     * OpenMW cellref.cpp:149-156 @ f4bec41 (normalized charge,
+     * max first): a zero maximum reads 0, the -1 sentinel reads
+     * full, else charge over maximum.
+     */
+    public static float normalizedEnchantCharge(float rawCharge, float maxCharge) {
+        if (maxCharge == 0f) {
+            return 0f;
+        }
+        if (rawCharge == -1f) {
+            return 1f;
+        }
+        return rawCharge / maxCharge;
+    }
+
+    /**
+     * OpenMW spellcasting.cpp:303-336 @ f4bec41 (the charge window
+     * of CastSpell::cast(item)): WhenUsed always pays, WhenStrikes
+     * pays only off projectiles, first use lazily fills -1 to the
+     * maximum, and an insufficient charge refuses without
+     * spending. CastOnce and Constant costs never pay here.
+     * Returns true when the cast may proceed.
+     */
+    public static boolean spendEnchantmentCharge(ItemInstance inst, EsmEnchantment enchantment,
+                                                 EsmMagicEffect[] byIndex, int castCost,
+                                                 boolean isProjectile, boolean godmode) {
+        if (inst == null || enchantment == null) {
+            return false;
+        }
+        boolean pays = enchantment.type == EsmEnchantment.WHEN_USED
+            || (enchantment.type == EsmEnchantment.WHEN_STRIKES && !isProjectile);
+        if (godmode || !pays) {
+            return true;
+        }
+        if (inst.enchantCharge == -1f) {
+            inst.enchantCharge = enchantmentCharge(enchantment, byIndex);
+        }
+        if (inst.enchantCharge < castCost) {
+            return false;
+        }
+        inst.enchantCharge -= castCost;
+        return true;
+    }
+
+    /**
+     * OpenMW recharge.cpp:23-37 @ f4bec41 (timed rechargeItem):
+     * untouched and full charges stay, else the charge climbs by
+     * fMagicItemRechargePerSecond times the duration, capped at
+     * the maximum. Returns the new raw charge.
+     */
+    public static float rechargedCharge(float rawCharge, float maxCharge, float durationSeconds) {
+        if (rawCharge == -1f || rawCharge == maxCharge) {
+            return rawCharge;
+        }
+        return Math.min(rawCharge + MAGIC_ITEM_RECHARGE_PER_SECOND * durationSeconds, maxCharge);
     }
 
     /** One rolled ingredient effect (OpenMW spellutil.cpp:185-247 @ f4bec41). */

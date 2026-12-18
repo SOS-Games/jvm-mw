@@ -20,7 +20,7 @@ and are named per row.
 | getRangeTypes | 117-130 | MagicRules.getRangeTypes | PORTED |
 | ratePotion | 132-139 | MagicRules.ratePotion | PORTED |
 | rateSpell | 141-167 | MagicRules.rateSpell | PORTED: success chance supplied by the caller with cap and magicka check, per getSpellSuccessChance defaults |
-| rateMagicItem | 169-208 | MagicRules.rateMagicItem | PORTED: the function is literal; callers pass the record charge unfired until per-instance charge lands |
+| rateMagicItem | 169-208 | MagicRules.rateMagicItem | PORTED: the function is literal; callers now pass the pooled raw charge with the -1 sentinel preserved |
 | rateEffect | 210-704 | MagicRules.rateEffect | PORTED: branch order and early returns literal. Neutral inputs: summoned-creature map reads absent, actor underwater reads false (no swim locomotion) |
 | rateEffects | 706-731 | MagicRules.rateEffects | PORTED |
 | vanillaRateSpell | 733-757 | CombatRules.vanillaRateSpell | PORTED (earlier pass) |

@@ -275,6 +275,68 @@ class MagicRulesTest {
         assertEquals(23, MagicRules.enchantmentCharge(enchantment, byIndex));
     }
 
+    // spellcasting.cpp:303-336 @ f4bec41 (charge window): lazy fill,
+    // spend ladder, refusal without spending, projectile bypass.
+    @Test
+    void enchantmentChargeSpendCases() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 2, 3.0f, 0));
+        EsmEnchantment enchantment = new EsmEnchantment();
+        enchantment.cost = 20;
+        enchantment.charge = 77;
+        enchantment.type = EsmEnchantment.WHEN_USED;
+        // Enchant 30: eff = 20 - 0.2*20 = 16. 77 -> 61 -> 45 -> 29 -> 13, then refused.
+        ItemInstance inst = new ItemInstance("test item", null);
+        inst.enchantCharge = 77f;
+        assertEquals(16, MagicRules.effectiveEnchantmentCastCost(enchantment, byIndex, 30));
+        assertTrue(MagicRules.spendEnchantmentCharge(inst, enchantment, byIndex, 16, false, false));
+        assertEquals(61f, inst.enchantCharge, 1e-6);
+        assertTrue(MagicRules.spendEnchantmentCharge(inst, enchantment, byIndex, 16, false, false));
+        assertTrue(MagicRules.spendEnchantmentCharge(inst, enchantment, byIndex, 16, false, false));
+        assertTrue(MagicRules.spendEnchantmentCharge(inst, enchantment, byIndex, 16, false, false));
+        assertEquals(13f, inst.enchantCharge, 1e-6);
+        assertFalse(MagicRules.spendEnchantmentCharge(inst, enchantment, byIndex, 16, false, false));
+        assertEquals(13f, inst.enchantCharge, 1e-6);
+        // Lazy init: untouched -1 fills to max 77 before spending 16.
+        ItemInstance fresh = new ItemInstance("test item", null);
+        assertTrue(MagicRules.spendEnchantmentCharge(fresh, enchantment, byIndex, 16, false, false));
+        assertEquals(61f, fresh.enchantCharge, 1e-6);
+        // Floor: cost 3 at Enchant 80 -> 3 - 0.03*70 = 0.9 -> 1.
+        enchantment.cost = 3;
+        assertEquals(1, MagicRules.effectiveEnchantmentCastCost(enchantment, byIndex, 80));
+        enchantment.cost = 20;
+        // WhenStrikes projectiles never pay and never initialize.
+        enchantment.type = EsmEnchantment.WHEN_STRIKES;
+        ItemInstance thrown = new ItemInstance("test item", null);
+        thrown.enchantCharge = 0f;
+        assertTrue(MagicRules.spendEnchantmentCharge(thrown, enchantment, byIndex, 16, true, false));
+        assertEquals(0f, thrown.enchantCharge, 1e-6);
+        // The same strikes enchantment off a projectile pays.
+        thrown.enchantCharge = 77f;
+        assertTrue(MagicRules.spendEnchantmentCharge(thrown, enchantment, byIndex, 16, false, false));
+        assertEquals(61f, thrown.enchantCharge, 1e-6);
+        // CastOnce never reads charge.
+        enchantment.type = EsmEnchantment.CAST_ONCE;
+        ItemInstance scroll = new ItemInstance("test item", null);
+        assertTrue(MagicRules.spendEnchantmentCharge(scroll, enchantment, byIndex, 16, false, false));
+        assertEquals(-1f, scroll.enchantCharge, 1e-6);
+    }
+
+    // cellref.cpp:149-156 @ f4bec41 (normalized, max checked first)
+    // and recharge.cpp:23-37 @ f4bec41 (timed recharge at 0.05/s).
+    @Test
+    void enchantmentChargeNormalizedAndRechargeCases() {
+        assertEquals(1f, MagicRules.normalizedEnchantCharge(-1f, 100f), 1e-6);
+        assertEquals(0.5f, MagicRules.normalizedEnchantCharge(50f, 100f), 1e-6);
+        assertEquals(0f, MagicRules.normalizedEnchantCharge(50f, 0f), 1e-6);
+        assertEquals(0f, MagicRules.normalizedEnchantCharge(-1f, 0f), 1e-6);
+        // 92/115 = 0.8 after the first 23-cost cast from full.
+        assertEquals(0.8f, MagicRules.normalizedEnchantCharge(92f, 115f), 1e-6);
+        assertEquals(-1f, MagicRules.rechargedCharge(-1f, 115f, 2f), 1e-6);
+        assertEquals(115f, MagicRules.rechargedCharge(115f, 115f, 2f), 1e-6);
+        assertEquals(10.1f, MagicRules.rechargedCharge(10f, 115f, 2f), 1e-6);
+        assertEquals(115f, MagicRules.rechargedCharge(114.99f, 115f, 10f), 1e-6);
+    }
+
     // spellutil.cpp:185-247: x = (100 + 0.2*40 + 0.1*40) * 1.25 = 140.
     // Roll 50: y = 50/min(140,100) * 0.25*140 = 17.5, so duration 17 and
     // magnitude floor((0.05*17.5)/(0.1*2)) = floor(4.375) = 4. Roll 0

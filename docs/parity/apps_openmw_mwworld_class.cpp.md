@@ -12,4 +12,6 @@ functions of this file.
 | Class::getWalkSpeed / getRunSpeed (base, return 0) | 556-565 | MovementRules npc and creature variants | PORTED in effect: Java never calls the base versions |
 | Class::getCapacity (base, throws) | 218 | MovementRules.capacity | SKIPPED: base class throws by design; the NPC override is the ported one |
 
-Counts for this file (3 rows): PORTED 2, DIFFERS 0, SKIPPED 1, MISSING 0.
+| Class::getItemHealth / getItemNormalizedHealth / getItemMaxHealth | 81-109 | CombatRules.itemHealthCurrent, itemHealthNormalized, maxItemHealth, hasItemHealth | PORTED: -1 reads maximum, zero maximum reads normalized 0; reads run over pooled per-record instances |
+
+Counts for this file (4 rows): PORTED 3, DIFFERS 0, SKIPPED 1, MISSING 0.

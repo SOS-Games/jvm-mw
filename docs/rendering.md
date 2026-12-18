@@ -348,7 +348,7 @@ The headless `debugCli` does not create a GL context. It cannot validate a shade
 
 ## Divergence
 
-Useful if a change is about to chase the C++ viewer. This renderer is one forward pass with CPU skinning, a half-window reflection, Clear-day hour only, no shadows, no mesh occlusion, no distant land, no interior water plane (water is attached only when `!cell.interior`). The water plane itself is tested with an occlusion query so a hidden surface does not redraw the mirror. Reflection always skips actor roots; that is not a setting. Exterior mesh fog is off. Depth is reversed-Z in a float target. Shaders do not write `gl_FragDepth`.
+Useful if a change is about to chase the C++ viewer. This renderer is one forward pass with CPU skinning, a half-window reflection, Clear-day hour only, no mesh occlusion, no interior water plane (water is attached only when `!cell.interior`). The water plane itself is tested with an occlusion query so a hidden surface does not redraw the mirror. Reflection always skips actor roots; that is not a setting. Exterior mesh fog is off. Depth is reversed-Z in a float target. Shaders do not write `gl_FragDepth`.
 
 ## Proposals
 

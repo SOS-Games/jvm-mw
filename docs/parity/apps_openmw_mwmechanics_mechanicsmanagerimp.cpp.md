@@ -39,4 +39,8 @@ pass.
 | fDispDiseaseMod | -10 | mechanicsmanagerimp.cpp:554 | BarterRules.DISP_DISEASE_MOD |
 | fDispWeaponDrawn | -5 | mechanicsmanagerimp.cpp:559 | BarterRules.DISP_WEAPON_DRAWN |
 
-Counts for this scoped ledger (2 rows): PORTED 1, DIFFERS 1, SKIPPED 0, MISSING 0.
+| MechanicsManager::awarenessCheck | 1612-1683 | CombatRules.awarenessCheck, wired via NpcMannequin.awarenessOfPlayer with the per-observer 5s cached roll (creaturestats.cpp:657-674) | PORTED: sneak, distance, facing, chameleon, invisibility, blind, and fatigue terms literal at vanilla GMSTs; the moving sneak animation stands in with the stance (no directional sneak clips) |
+| MechanicsManager::isSneaking | 383-394 | CombatRules.isSneaking | PORTED: stance plus animation evidence, airborne fallback included |
+| MechanicsManager::isAggressive (with getFightDispositionBias 47-55) | 1864-1909 | CombatRules.isAggressive and fightDispositionBias, wired in NpcMannequin.updateHostility over the 1s engage timer | PORTED: calm, already-in-combat, distance and disposition bias literal; werewolf terms skipped (no werewolf state) |
+
+Counts for this scoped ledger (5 rows): PORTED 4, DIFFERS 1, SKIPPED 0, MISSING 0.

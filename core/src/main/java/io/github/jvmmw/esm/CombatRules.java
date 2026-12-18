@@ -37,6 +37,7 @@ public final class CombatRules {
     public static final int SKILL_MARKSMAN = 23;
     public static final int SKILL_HAND_TO_HAND = 26;
     public static final int SKILL_SECURITY = 18;
+    public static final int SKILL_SNEAK = 19;
 
     /** Draw states (drawstate.hpp @ f4bec41). */
     public static final int DRAW_NONE = 0;
@@ -169,6 +170,27 @@ public final class CombatRules {
     public static final int FIGHT_DISTANCE_BASE = 20;
     public static final float FIGHT_DISTANCE_MULTIPLIER = 0.005f;
 
+    /** GMST fFightDispMult (Morrowind.esm); see fightDispositionBias. */
+    public static final float FIGHT_DISP_MULT = 0.2f;
+
+    /** GMST fWeaponDamageMult (Morrowind.esm); see reduceWeaponCondition. */
+    public static final float WEAPON_DAMAGE_MULT = 0.1f;
+
+    /** GMST fCombatCriticalStrikeMult (Morrowind.esm); see unaware melee hits. */
+    public static final float COMBAT_CRITICAL_STRIKE_MULT = 4.0f;
+
+    /** Sneak and awareness GMSTs (Morrowind.esm); see awarenessCheck. */
+    public static final float SNEAK_SKILL_MULT = 1.0f;
+    public static final float SNEAK_BOOT_MULT = -1.0f;
+    public static final float SNEAK_DISTANCE_BASE = 0.5f;
+    public static final float SNEAK_DISTANCE_MULTIPLIER = 0.002f;
+    public static final float SNEAK_VIEW_MULT = 1.5f;
+    public static final float SNEAK_NO_VIEW_MULT = 0.5f;
+    /** GMST fSneakUseDist (Morrowind.esm); see the sneak training scan. */
+    public static final float SNEAK_USE_DIST = 500.0f;
+    /** GMST fSneakUseDelay (Morrowind.esm); see the sneak training scan. */
+    public static final float SNEAK_USE_DELAY = 1.0f;
+
     /** GMST hit-contact angle tolerances (Morrowind.esm). Not degrees: the
      * code divides by 90 to get a sine tolerance (60 gives about 41.8 degrees). */
     public static final float COMBAT_ANGLE_XY = 60f;
@@ -239,6 +261,10 @@ public final class CombatRules {
         public boolean hasWeapon;
         /** Normalized encumbrance 0..1 for the fatigue cost terms; both multipliers are 0 in vanilla data. */
         public double encumbranceNormalized;
+        /** Sneak skill for awareness rolls (mechanicsmanagerimp.cpp:1627 @ f4bec41). */
+        public int sneakSkill;
+        /** Worn boots weight for the sneak term (mechanicsmanagerimp.cpp:1630-1638 @ f4bec41). */
+        public double bootWeight;
 
         public Fighter() {
         }
@@ -333,6 +359,17 @@ public final class CombatRules {
 
     /** Damage from a weapon record. Unknown attack types chop. */
     public static double weaponDamage(EsmObject obj, int attackType, double attackStrength, double strength) {
+        return weaponDamage(obj, attackType, attackStrength, strength, 1.0);
+    }
+
+    /**
+     * Damage from a weapon record at a given item condition.
+     * OpenMW combat.cpp:446-470 @ f4bec41 (adjustWeaponDamage):
+     * normalized health scales the interpolation before the
+     * Strength factor.
+     */
+    public static double weaponDamage(EsmObject obj, int attackType, double attackStrength, double strength,
+                                      double normalizedHealth) {
         if (obj == null) {
             return 0.0;
         }
@@ -352,7 +389,11 @@ public final class CombatRules {
                 max = obj.chopMax;
             }
         }
-        return meleeDamage(min, max, attackStrength, strength);
+        double base = min + (max - min) * clamp01(attackStrength);
+        if (weaponHasHealth(obj.weaponType)) {
+            base *= normalizedHealth;
+        }
+        return base * (DAMAGE_STRENGTH_BASE + strength * DAMAGE_STRENGTH_PER_POINT);
     }
 
     /**
@@ -363,12 +404,26 @@ public final class CombatRules {
      * ammo contributes nothing.
      */
     public static double rangedDamage(EsmObject weapon, EsmObject ammo, double draw, double strength) {
+        return rangedDamage(weapon, ammo, draw, strength, 1.0);
+    }
+
+    /**
+     * Ranged damage at the bow's item condition. OpenMW
+     * combat.cpp:252-262 @ f4bec41 (projectileHit): the weapon and
+     * projectile interpolations sum, then adjustWeaponDamage
+     * scales the sum by the bow condition and Strength.
+     */
+    public static double rangedDamage(EsmObject weapon, EsmObject ammo, double draw, double strength,
+                                      double normalizedHealth) {
         if (weapon == null) {
             return 0.0;
         }
         double base = chopInterp(weapon.chopMin, weapon.chopMax, draw);
         if (ammo != null) {
             base += chopInterp(ammo.chopMin, ammo.chopMax, draw);
+        }
+        if (weaponHasHealth(weapon.weaponType)) {
+            base *= normalizedHealth;
         }
         return base * (DAMAGE_STRENGTH_BASE + strength * DAMAGE_STRENGTH_PER_POINT);
     }
@@ -567,6 +622,20 @@ public final class CombatRules {
      * bracers count a twentieth. Empty slots add nothing.
      */
     public static double armorRating(Map<Integer, EsmObject> wornBySlot) {
+        return armorRating(wornBySlot, null);
+    }
+
+    /**
+     * Weighted worn armor at each piece's condition. combat/
+     * local.lua:83-90 @ f4bec41 (getEffectiveArmorRating): the
+     * piece rating scales by condition over record health. The
+     * skill-adjusted rating OpenMW multiplies first (local.lua:73-81)
+     * stays a separate gap; worn pieces read at record rating here.
+     * {@code normalizedByRecord} maps lowercase record ids to
+     * normalized health; missing entries read full.
+     */
+    public static double armorRating(Map<Integer, EsmObject> wornBySlot,
+                                     Map<String, Double> normalizedByRecord) {
         if (wornBySlot == null || wornBySlot.isEmpty()) {
             return 0.0;
         }
@@ -576,7 +645,14 @@ public final class CombatRules {
             if (obj == null || entry.getKey() == null) {
                 continue;
             }
-            rating += slotWeight(entry.getKey()) * obj.armorRating;
+            double piece = obj.armorRating;
+            if (normalizedByRecord != null && obj.id != null) {
+                Double normalized = normalizedByRecord.get(obj.id.toLowerCase(java.util.Locale.ROOT));
+                if (normalized != null) {
+                    piece *= normalized;
+                }
+            }
+            rating += slotWeight(entry.getKey()) * piece;
         }
         return rating;
     }
@@ -608,9 +684,20 @@ public final class CombatRules {
         if (damage <= 0) {
             return 0.0;
         }
+        return Math.max(adjustDamageForArmor(damage, rating), 1.0);
+    }
+
+    /**
+     * Damage left after the armor curve, without the minimum-one
+     * floor. combat/local.lua:126-130 @ f4bec41
+     * (adjustDamageForArmor): damage times the larger of its
+     * share against damage plus rating and fCombatArmorMinMult.
+     * Armor wear reads the gap between this and the incoming
+     * damage (local.lua:182).
+     */
+    public static double adjustDamageForArmor(double damage, double rating) {
         double armor = Math.max(0.0, rating);
-        double reduced = damage * Math.max(damage / (damage + armor), ARMOR_MIN_MULT);
-        return Math.max(reduced, 1.0);
+        return damage * Math.max(damage / (damage + armor), ARMOR_MIN_MULT);
     }
 
     /**
@@ -698,6 +785,121 @@ public final class CombatRules {
     /** Whether the type's statics carry HasHealth (weapontype.cpp @ f4bec41): record types 0-10 only. */
     public static boolean weaponHasHealth(int weaponType) {
         return weaponType >= 0 && weaponType <= 10;
+    }
+
+    /**
+     * Whether a record carries item condition (class.cpp:81-84
+     * @ f4bec41 base false; weapon and armor classes override):
+     * weapons of types 0-10 and all armor. Tool records
+     * (lockpick, probe, repair) carry health in OpenMW too but
+     * have no Java use sites yet.
+     */
+    public static boolean hasItemHealth(EsmObject obj) {
+        if (obj == null) {
+            return false;
+        }
+        if ("WEAP".equals(obj.rec)) {
+            return weaponHasHealth(obj.weaponType);
+        }
+        return "ARMO".equals(obj.rec);
+    }
+
+    /** Record maximum condition (getItemMaxHealth): weapon or armor health. */
+    public static int maxItemHealth(EsmObject obj) {
+        if (obj == null) {
+            return 0;
+        }
+        if ("WEAP".equals(obj.rec)) {
+            return obj.weaponHealth;
+        }
+        return "ARMO".equals(obj.rec) ? obj.armorHealth : 0;
+    }
+
+    /** OpenMW class.cpp:86-92 @ f4bec41 (getItemHealth): -1 reads as maximum. */
+    public static int itemHealthCurrent(EsmObject obj, ItemInstance inst) {
+        int max = maxItemHealth(obj);
+        if (inst == null || inst.charge == -1) {
+            return max;
+        }
+        return inst.charge;
+    }
+
+    /** OpenMW class.cpp:94-104 @ f4bec41 (getItemNormalizedHealth): a zero maximum reads 0. */
+    public static double itemHealthNormalized(EsmObject obj, ItemInstance inst) {
+        int max = maxItemHealth(obj);
+        if (max == 0) {
+            return 0.0;
+        }
+        return (double) itemHealthCurrent(obj, inst) / (double) max;
+    }
+
+    /**
+     * OpenMW combat.cpp:410-444 @ f4bec41 (reduceWeaponCondition),
+     * the wear arithmetic only: a miss zeroes the damage first,
+     * wear is at least 1 and fWeaponDamageMult of the post-adjust
+     * damage, truncated, capped at the current condition. Callers
+     * skip the write under godmode (Java has none) and unequip at 0.
+     */
+    public static int reducedWeaponCondition(int currentHealth, double damageAfterAdjust, boolean hit) {
+        double damage = hit ? damageAfterAdjust : 0.0;
+        float x = Math.max(1.0f, WEAPON_DAMAGE_MULT * (float) damage);
+        int wear = (int) x;
+        return currentHealth - Math.min(wear, currentHealth);
+    }
+
+    /**
+     * OpenMW combat.cpp:150-156 @ f4bec41 (inside
+     * blockMeleeAttack): a blocked shield loses int(damage)
+     * condition, capped at its current condition.
+     */
+    public static int shieldWornCondition(int currentHealth, double damage) {
+        return currentHealth - Math.min(currentHealth, (int) damage);
+    }
+
+    /**
+     * OpenMW combat/local.lua:182 @ f4bec41 (applyArmor): the
+     * condition delta sent for the picked armor piece is
+     * floor(adjusted - original), applied as charge plus delta.
+     */
+    public static int armorWearDelta(double damageBeforeArmor, double damageAfterArmor) {
+        return (int) Math.floor(damageAfterArmor - damageBeforeArmor);
+    }
+
+    /**
+     * OpenMW combat/local.lua:132-164 @ f4bec41 (pickRandomArmor):
+     * the weighted slot roll for armor wear. Returns an
+     * EquipRules slot, redistributing shield hits when no shield
+     * is worn and the setting asks for it.
+     */
+    public static int pickRandomArmorSlot(int roll0to99, boolean redistributeShieldHits, boolean hasShield) {
+        if (roll0to99 >= 90) {
+            if (redistributeShieldHits && !hasShield) {
+                return roll0to99 >= 95 ? EquipRules.SLOT_CUIRASS : EquipRules.SLOT_LEFT_PAULDRON;
+            }
+            return EquipRules.SLOT_CARRIED_LEFT;
+        }
+        if (roll0to99 >= 85) {
+            return EquipRules.SLOT_RIGHT_GAUNTLET;
+        }
+        if (roll0to99 >= 80) {
+            return EquipRules.SLOT_LEFT_GAUNTLET;
+        }
+        if (roll0to99 >= 70) {
+            return EquipRules.SLOT_RIGHT_PAULDRON;
+        }
+        if (roll0to99 >= 60) {
+            return EquipRules.SLOT_LEFT_PAULDRON;
+        }
+        if (roll0to99 >= 50) {
+            return EquipRules.SLOT_BOOTS;
+        }
+        if (roll0to99 >= 40) {
+            return EquipRules.SLOT_GREAVES;
+        }
+        if (roll0to99 >= 30) {
+            return EquipRules.SLOT_HELMET;
+        }
+        return EquipRules.SLOT_CUIRASS;
     }
 
     /**
@@ -812,6 +1014,102 @@ public final class CombatRules {
     // caller supplies the aggro distance (2D or 3D per canActorMoveByZAxis).
     public static float fightDistanceBias(float aggroDist) {
         return FIGHT_DISTANCE_BASE - FIGHT_DISTANCE_MULTIPLIER * aggroDist;
+    }
+
+    /** OpenMW mechanicsmanagerimp.cpp:47-55 @ f4bec41 (getFightDispositionBias). */
+    public static float fightDispositionBias(float disposition) {
+        return (50.0f - disposition) * FIGHT_DISP_MULT;
+    }
+
+    /**
+     * OpenMW mechanicsmanagerimp.cpp:1864-1909 @ f4bec41
+     * (isAggressive), werewolf terms aside (Java has no werewolf
+     * state): calm blocks, already-in-combat reads aggressive, and
+     * fight plus the truncated bias sum must reach 100.
+     */
+    public static boolean isAggressive(int fight, float fightDistanceBias, float fightDispositionBias,
+                                       boolean calm, boolean alreadyInCombat) {
+        if (alreadyInCombat) {
+            return true;
+        }
+        if (calm) {
+            return false;
+        }
+        int adjustedFight = fight + (int) (fightDistanceBias + fightDispositionBias);
+        return adjustedFight >= 100;
+    }
+
+    /**
+     * OpenMW mechanicsmanagerimp.cpp:383-394 @ f4bec41
+     * (isSneaking): the sneak stance holds when the sneak
+     * animation plays, or when the actor is airborne out of water
+     * and flight in spite of no animation evidence.
+     */
+    public static boolean isSneaking(boolean stance, boolean animSneaking,
+                                     boolean onGround, boolean swimming, boolean flying) {
+        if (!stance) {
+            return false;
+        }
+        if (animSneaking) {
+            return true;
+        }
+        return !onGround && !swimming && !flying;
+    }
+
+    /**
+     * OpenMW mechanicsmanagerimp.cpp:1612-1683 @ f4bec41
+     * (awarenessCheck) with the roll supplied: the target hides by
+     * its sneak term at distance and fatigue, the observer finds
+     * by its own term scaled by facing (front 1.5, back 0.5), and
+     * the roll must reach the gap. A zero-length sight vector
+     * takes the front branch, as the NaN angle compares false.
+     */
+    public static boolean awarenessCheck(boolean observerDead, boolean observerEnabled,
+                                         boolean targetSneaking, int targetSneakSkill,
+                                         int targetAgility, int targetLuck, double targetFatigueTerm,
+                                         double targetChameleon, double targetInvisibility,
+                                         boolean targetIsNpc, boolean targetOnGround, double bootWeight,
+                                         int observerSneakSkill, int observerAgility, int observerLuck,
+                                         double observerBlind, double observerFatigueTerm,
+                                         float targetX, float targetY, float targetZ,
+                                         float observerX, float observerY, float observerZ,
+                                         boolean hasObserverDir,
+                                         float observerDirX, float observerDirY, float observerDirZ,
+                                         int roll0to99) {
+        if (observerDead || !observerEnabled) {
+            return false;
+        }
+        double sneakTerm = 0.0;
+        if (targetSneaking) {
+            double boots = targetIsNpc && targetOnGround ? bootWeight * SNEAK_BOOT_MULT : 0.0;
+            sneakTerm = SNEAK_SKILL_MULT * targetSneakSkill + 0.2 * targetAgility
+                + 0.1 * targetLuck + boots;
+        }
+        double dx = targetX - observerX;
+        double dy = targetY - observerY;
+        double dz = targetZ - observerZ;
+        double distTerm = SNEAK_DISTANCE_BASE
+            + SNEAK_DISTANCE_MULTIPLIER * Math.sqrt(dx * dx + dy * dy + dz * dz);
+        double x = sneakTerm * distTerm * targetFatigueTerm + targetChameleon;
+        if (targetInvisibility > 0.0) {
+            x += 100.0;
+        }
+        double obsTerm = observerSneakSkill + 0.2 * observerAgility + 0.1 * observerLuck - observerBlind;
+        double y = 0.0;
+        if (hasObserverDir) {
+            double vecLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            double dirLen = Math.sqrt((double) observerDirX * observerDirX
+                + (double) observerDirY * observerDirY + (double) observerDirZ * observerDirZ);
+            double dot = observerDirX * dx + observerDirY * dy + observerDirZ * dz;
+            double angleRadians = Math.acos(dot / (dirLen * vecLen));
+            if (angleRadians > Math.PI / 2.0) {
+                y = obsTerm * observerFatigueTerm * SNEAK_NO_VIEW_MULT;
+            } else {
+                y = obsTerm * observerFatigueTerm * SNEAK_VIEW_MULT;
+            }
+        }
+        double target = x - y;
+        return roll0to99 >= target;
     }
 
     // OpenMW aicombataction.cpp:507-538 @ f4bec41

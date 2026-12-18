@@ -399,6 +399,9 @@ public final class ProjectilePool {
                     mannequin.spellExplodeAt(slot.px, slot.py, slot.pz, slot.spell, slot.mgefs,
                         boltCaster, slot.shooterPlaced == null, slot.shooterPlaced);
                     spawnFlash(slot.px, slot.py, slot.pz, slot.element);
+                } else {
+                    // OpenMW combat.cpp:265 @ f4bec41: no valid victim, bow still wears.
+                    mannequin.projectileWorldWear(slot.shooterPlaced == null, slot.shooterPlaced, slot.weapon);
                 }
                 despawn(slot);
             } else {
@@ -455,7 +458,8 @@ public final class ProjectilePool {
             CombatRules.Strike strike = mannequin.rangedStrike(hitPlaced, attacker, slot.rawDamage, rng,
                 slot.shooterPlaced == null, slot.ammo, slot.shooterPlaced, slot.weapon);
             if (strike != null && strike.hit && slot.shooterPlaced == null && slot.weapon != null) {
-                mannequin.applyWeaponEnchantByPlayer(hitPlaced, slot.weapon);
+                // OpenMW combat.cpp:292 @ f4bec41: projectile enchantments fire free.
+                mannequin.applyWeaponEnchantByPlayer(hitPlaced, slot.weapon, true);
             }
         }
     }

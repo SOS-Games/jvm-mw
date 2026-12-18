@@ -195,6 +195,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final PlayerStats playerStats = PlayerStats.person();
     /** Worn equipment by slot, one owned unit per slot. */
     private final Map<Integer, String> wornBySlot = new HashMap<>();
+    /** Pooled per-record item instances (condition and charge), keyed by lowercase record id. */
+    private final Map<String, io.github.jvmmw.esm.ItemInstance> playerItems = new HashMap<>();
     /** Starting template gear already issued into carry and worn slots. */
     private boolean avatarSeeded;
     /** Enemy bar: seconds shown after a damaging hit, and the fade at the end (vanilla GMST defaults). */
@@ -1775,7 +1777,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         // OpenMW combat.cpp:482 @ f4bec41: bare-hand hits on a paralyzed victim deal health damage.
         boolean healthdmg = target != null && cellBuilder.meleeTargetParalyzed(target);
         double raw = hasWeapon
-            ? CombatRules.weaponDamage(weapon, attackType, 1.0, fighter.strength)
+            ? CombatRules.weaponDamage(weapon, attackType, 1.0, fighter.strength,
+                playerNormalizedHealth(weapon))
             : CombatRules.handToHandDamage(fighter.skill, fighter.strength, 1.0, healthdmg);
         CombatRules.Strike strike = null;
         if (target != null) {
@@ -1785,21 +1788,18 @@ public final class JvmMwApp extends ApplicationAdapter {
             strike = new CombatRules.Strike(false, false, 0.0,
                 CombatRules.attackFatigueCost(fighter), 0.0);
         }
+        // OpenMW npc.cpp:635/655 @ f4bec41: weapon wear from the post-adjust damage, hit or miss.
+        if (hasWeapon && target != null) {
+            wearPlayerHeldWeapon(weapon, raw, strike.hit);
+        }
         playerVitals.fatigue = Math.max(0f, playerVitals.fatigue - (float) strike.fatigueCost);
         if (strike.hit && target != null) {
             // OpenMW npc.cpp:668-673 @ f4bec41: a passed hit roll trains the weapon skill.
             playerSkillUsed(skillIdx, SkillRules.USE_WEAPON_SUCCESSFUL_HIT, 1f);
         }
         if (strike.hit && target != null && weapon != null) {
-            cellBuilder.applyWeaponEnchantByPlayer(target, weapon);
-            // OpenMW spellcasting.cpp:350-351 @ f4bec41: a striking enchantment trains Enchant.
-            if (weapon.enchantId != null && !weapon.enchantId.isEmpty()
-                && loadedCell != null) {
-                EsmEnchantment ench = loadedCell.enchants.get(weapon.enchantId.toLowerCase(Locale.ROOT));
-                if (ench != null && ench.type == EsmEnchantment.WHEN_STRIKES) {
-                    playerSkillUsed(PlayerStats.SKILL_ENCHANT, SkillRules.USE_ENCHANT_CAST_ON_STRIKE, 1f);
-                }
-            }
+            // Charge-gated inside; the Enchant train banks through the drain.
+            cellBuilder.applyWeaponEnchantByPlayer(target, weapon, false);
         }
         String who = target != null && target.name != null ? target.name : "?";
         if (!strike.hit) {
@@ -2144,7 +2144,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (DebugVars.balancedCombat) {
             fighter.strength += Math.min(20, fighter.skill / 5);
         }
-        double raw = CombatRules.rangedDamage(weapon, ammo, draw, fighter.strength);
+        double raw = CombatRules.rangedDamage(weapon, ammo, draw, fighter.strength,
+            playerNormalizedHealth(weapon));
         double speed = CombatRules.projectileSpeed(draw, false);
         float vel = (float) speed;
         boolean spawned = cellBuilder.spawnPlayerShot(
@@ -2225,7 +2226,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         fighter.fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
         fighter.fatigueCurrent = playerVitals.fatigue;
         fighter.fatigueMax = playerVitals.baseFatigue;
-        fighter.armorRating = CombatRules.armorRating(wornObjects());
+        fighter.sneakSkill = playerStats.skill(CombatRules.SKILL_SNEAK);
+        EsmObject boots = wornObject(EquipRules.SLOT_BOOTS);
+        fighter.bootWeight = boots != null ? boots.weight : 0.0;
+        fighter.armorRating = CombatRules.armorRating(wornObjects(), playerNormalizedHealthMap());
         // OpenMW combat.cpp:320-341 @ f4bec41: effect magnitudes into hit chance.
         if (cellBuilder != null) {
             fighter.fortifyAttack = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FORTIFY_ATTACK);
@@ -2254,6 +2258,67 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         String id = wornBySlot.get(slot);
         return id == null ? null : loadedCell.objects.get(id.toLowerCase(Locale.ROOT));
+    }
+
+    /** Pooled instance for one player record; created untouched. */
+    private io.github.jvmmw.esm.ItemInstance playerInstanceFor(EsmObject obj) {
+        if (obj == null || obj.id == null) {
+            return null;
+        }
+        String key = obj.id.toLowerCase(Locale.ROOT);
+        io.github.jvmmw.esm.ItemInstance inst = playerItems.get(key);
+        if (inst == null) {
+            inst = new io.github.jvmmw.esm.ItemInstance(key, obj);
+            playerItems.put(key, inst);
+        } else {
+            inst.obj = obj;
+        }
+        return inst;
+    }
+
+    /** Normalized condition for one record, full when untouched. */
+    private double playerNormalizedHealth(EsmObject obj) {
+        if (obj == null) {
+            return 1.0;
+        }
+        io.github.jvmmw.esm.ItemInstance inst = obj.id == null ? null
+            : playerItems.get(obj.id.toLowerCase(Locale.ROOT));
+        return CombatRules.itemHealthNormalized(obj, inst);
+    }
+
+    /** Normalized condition by lowercase record id for the armor rating. */
+    private Map<String, Double> playerNormalizedHealthMap() {
+        Map<String, Double> out = new HashMap<>();
+        for (io.github.jvmmw.esm.ItemInstance inst : playerItems.values()) {
+            if (inst.obj != null) {
+                out.put(inst.recordId, CombatRules.itemHealthNormalized(inst.obj, inst));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * OpenMW combat.cpp:410-444 @ f4bec41 (reduceWeaponCondition)
+     * for the player's held weapon: wear from the post-adjust
+     * damage; a break at zero unequips the worn slot.
+     */
+    private void wearPlayerHeldWeapon(EsmObject weapon, double damageAfterAdjust, boolean hit) {
+        if (weapon == null || !CombatRules.hasItemHealth(weapon)) {
+            return;
+        }
+        io.github.jvmmw.esm.ItemInstance inst = playerInstanceFor(weapon);
+        int current = CombatRules.itemHealthCurrent(weapon, inst);
+        int worn = CombatRules.reducedWeaponCondition(current, damageAfterAdjust, hit);
+        inst.charge = worn;
+        if (worn == 0) {
+            String heldId = wornBySlot.get(EquipRules.SLOT_CARRIED_RIGHT);
+            if (heldId != null && heldId.equalsIgnoreCase(weapon.id)) {
+                EquipRules.unequipSlot(wornBySlot, EquipRules.SLOT_CARRIED_RIGHT);
+                if (cellBuilder != null) {
+                    cellBuilder.rebuildPlayerAvatar(new ArrayList<>(wornBySlot.values()));
+                }
+            }
+        }
     }
 
     /** Worn slot to record map for the armor rating. Unknown ids drop out. */
@@ -2371,6 +2436,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         for (int i = 0; i < armorHits; i++) {
             playerSkillUsed(randomWornArmorSkill(), SkillRules.USE_ARMOR_HIT_BY_OPPONENT, 1f);
         }
+        // OpenMW actors.cpp:1986-1987 @ f4bec41: sneaking unseen trains Sneak.
+        int sneakTrains = cellBuilder.drainSneakAvoidNotice();
+        for (int i = 0; i < sneakTrains; i++) {
+            playerSkillUsed(CombatRules.SKILL_SNEAK, SkillRules.USE_SNEAK_AVOID_NOTICE, 1f);
+        }
+        // OpenMW spellcasting.cpp:350-351 @ f4bec41: striking enchantments train Enchant.
+        int enchantTrains = cellBuilder.drainEnchantStrikes();
+        for (int i = 0; i < enchantTrains; i++) {
+            playerSkillUsed(PlayerStats.SKILL_ENCHANT, SkillRules.USE_ENCHANT_CAST_ON_STRIKE, 1f);
+        }
         float absorbed = cellBuilder.drainPlayerMagicka();
         if (absorbed > 0f) {
             playerVitals.magicka = Math.min(playerVitals.maxMagicka(), playerVitals.magicka + absorbed);
@@ -2456,10 +2531,18 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         // OpenMW spellutil.cpp:168-183 @ f4bec41 (getPotionValue): the
         // Autocalc flag prices the potion from its effects instead.
+        int value;
         if ("ALCH".equals(obj.rec) && (obj.potionFlags & 1) != 0 && loadedCell != null) {
-            return MagicRules.potionValue(obj.effects, loadedCell.magicEffectsByIndex);
+            value = MagicRules.potionValue(obj.effects, loadedCell.magicEffectsByIndex);
+        } else {
+            value = obj.value;
         }
-        return obj.value;
+        // OpenMW tradewindow.cpp:38-46 @ f4bec41 (getEffectiveValue):
+        // condition-carrying items price by normalized health.
+        if (CombatRules.hasItemHealth(obj)) {
+            value = (int) (value * playerNormalizedHealth(obj));
+        }
+        return value;
     }
 
     // OpenMW mechanicsmanagerimp.cpp:574-601 @ f4bec41 (getBarterOffer).
@@ -3027,7 +3110,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             EsmObject obj = barterObject(id);
             int wornUnits = EquipRules.wornCount(wornBySlot, id);
             boolean canEquip = obj != null && EquipRules.slotFor(obj) >= 0
-                && EquipRules.canEquip(wornBySlot, obj);
+                && EquipRules.canEquip(wornBySlot, obj) && !playerItemBroken(obj);
             boolean canUse = obj != null && (UseRules.isPotion(obj) || UseRules.isIngredient(obj));
             boolean canRead = obj != null && UseRules.isBook(obj);
             rows.add(new InventoryScreen.Row(id, n > 1 ? name + " x" + n : name, wornUnits,
@@ -3117,9 +3200,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         return false;
     }
 
+    /**
+     * Whether a record's pooled condition is spent. OpenMW
+     * mwclass/actionequip.cpp @ f4bec41 refuses broken gear.
+     */
+    private boolean playerItemBroken(EsmObject obj) {
+        if (obj == null || !CombatRules.hasItemHealth(obj)) {
+            return false;
+        }
+        io.github.jvmmw.esm.ItemInstance inst = obj.id == null ? null
+            : playerItems.get(obj.id.toLowerCase(Locale.ROOT));
+        return CombatRules.itemHealthCurrent(obj, inst) == 0;
+    }
+
     private void equipFromInventory(String itemId) {
         EsmObject obj = barterObject(itemId);
-        if (obj != null && EquipRules.equip(playerCounts(), wornBySlot, itemId, obj)) {
+        if (obj != null && !playerItemBroken(obj)
+            && EquipRules.equip(playerCounts(), wornBySlot, itemId, obj)) {
             refreshAvatarDressing();
             refreshInventoryPane();
         }
@@ -4100,9 +4197,45 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setShotRng(combatRng);
             cellBuilder.setPlayerFighter(buildPlayerFighter(), lookDir.x, -lookDir.z);
             cellBuilder.setPlayerWillpower(playerStats.attribute(2));
+            cellBuilder.setPlayerItemState(playerItems, wornBySlot);
+            // OpenMW worldimp.cpp:2100-2103 @ f4bec41: swimming tests the
+            // feet plus 1.8 half extents against the cell level. The eye
+            // test stays for fog and audio only.
+            float swimLevel = loadedCell != null ? loadedCell.waterLevel : -1f;
+            boolean swimHasWater = loadedCell != null && loadedCell.hasWater;
+            boolean properSwimming = io.github.jvmmw.esm.WaterRules.isSwimming(
+                eye.y - EYE_HEIGHT, BulletWorld.HEIGHT * 0.5f, swimLevel, swimHasWater);
             cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
-                WaterMesh.eyeBelow(eye.y) || DebugVars.travelMode);
-            cellBuilder.setPlayerSwimming(WaterMesh.eyeBelow(eye.y));
+                properSwimming || DebugVars.travelMode);
+            cellBuilder.setPlayerSwimming(properSwimming);
+            boolean playerDiseased = false;
+            if (loadedCell != null) {
+                for (io.github.jvmmw.actor.EffectInstance inst : cellBuilder.playerEffectsLive()) {
+                    if (inst != null && inst.spellStore) {
+                        EsmSpell diseaseSpell = loadedCell.spells.get(inst.sourceId);
+                        if (diseaseSpell != null && (diseaseSpell.type == EsmSpell.TYPE_DISEASE
+                            || diseaseSpell.type == EsmSpell.TYPE_BLIGHT)) {
+                            playerDiseased = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            boolean playerWeaponDrawn = false;
+            if (loadedCell != null) {
+                for (String wornId : wornBySlot.values()) {
+                    if (wornId == null) {
+                        continue;
+                    }
+                    EsmObject wornObj = loadedCell.objects.get(wornId.toLowerCase(Locale.ROOT));
+                    if (wornObj != null && wornObj.weaponType >= 0) {
+                        playerWeaponDrawn = true;
+                        break;
+                    }
+                }
+            }
+            cellBuilder.setPlayerDispositionInputs(playerStats.personality(),
+                playerDiseased, playerWeaponDrawn);
             if (loadedCell != null) {
                 float carriedWeight = 0f;
                 for (String carried : playerLoot) {
@@ -4144,6 +4277,29 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.updatePlayerAvatar(Gdx.graphics.getDeltaTime(), eye.x, -eye.z,
                 eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, thirdPerson);
             drainCombatResults();
+            if (cellBuilder.consumePlayerWornChanged()) {
+                pruneWorn();
+                cellBuilder.rebuildPlayerAvatar(new ArrayList<>(wornBySlot.values()));
+            }
+            // OpenMW recharge.cpp:23-37 @ f4bec41: timed recharge tick.
+            if (loadedCell != null && !playerItems.isEmpty()) {
+                float rechargeDt = Gdx.graphics.getDeltaTime();
+                for (io.github.jvmmw.esm.ItemInstance inst : playerItems.values()) {
+                    if (inst.obj == null || inst.obj.enchantId == null || inst.obj.enchantId.isEmpty()) {
+                        continue;
+                    }
+                    EsmEnchantment rechargeEnchant = loadedCell.enchants.get(
+                        inst.obj.enchantId.toLowerCase(Locale.ROOT));
+                    if (rechargeEnchant == null
+                        || (rechargeEnchant.type != EsmEnchantment.WHEN_USED
+                            && rechargeEnchant.type != EsmEnchantment.WHEN_STRIKES)) {
+                        continue;
+                    }
+                    float rechargeMax = MagicRules.enchantmentCharge(rechargeEnchant,
+                        loadedCell.magicEffectsByIndex);
+                    inst.enchantCharge = MagicRules.rechargedCharge(inst.enchantCharge, rechargeMax, rechargeDt);
+                }
+            }
             profiler.end(FrameProfiler.UPDATE);
             if (mood.exterior && WaterMesh.eyeBelow(eye.y)) {
                 mood.underwaterFogColor(underFog);

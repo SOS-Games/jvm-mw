@@ -14,20 +14,20 @@ ledgers).
 | OpenMW function | Lines | Java location | Status |
 |---|---|---|---|
 | signedAngleRadians (anonymous namespace) | 39-42 | NpcMannequin.attackAngleDeg (atan2 difference, normalized to -180..180) | PORTED |
-| applyOnStrikeEnchantment | 49-69 | NpcMannequin.applyWeaponEnchantLines (both directions: player path, NPC melee in actorStrike, NPC projectiles in rangedStrike) | DIFFERS: enchantments now fire for NPC weapons and projectiles; charge is never spent or checked (blocked on the per-instance charge model) |
-| blockMeleeAttack | 71-178 | CombatRules.blockChance, blockAngleOk, resolve block branch; applied in NpcMannequin.playerStrike and actorStrike with the ActorStats knockdown gate | DIFFERS: chance formula, block fatigue, Block skill usage on success, and the knocked-down blocker gate (both directions) ported this pass; shield durability loss, paralyzed and hit-recovery gates, and ready-to-block state still missing (blocked on the condition model and animation states) |
+| applyOnStrikeEnchantment | 49-69 | NpcMannequin.applyWeaponEnchantLines (both directions: player path, NPC melee in actorStrike, NPC projectiles in rangedStrike) | PORTED: melee pays charge through the cast window and refuses without spending; projectiles fire free; charges pool per record on the owner (counted inventory has no per-unit identity yet) |
+| blockMeleeAttack | 71-178 | CombatRules.blockChance, blockAngleOk, resolve block branch; applied in NpcMannequin.playerStrike and actorStrike with the ActorStats knockdown gate | DIFFERS: chance formula, block fatigue, Block skill usage on success, the knocked-down blocker gate, and shield durability loss (int of post-resistance damage, combat.cpp:150-156) all wired; paralyzed and hit-recovery gates and ready-to-block state still missing (animation states) |
 | isNormalWeapon | 180-191 | CombatRules.isNormalWeapon (weapon flags plus enchanted flag) | PORTED |
 | resistNormalWeapon | 193-207 | CombatRules.resistNormalWeaponDamage, wired in CombatRules.resolve before the knockout multiplier | DIFFERS: damage math ported; the "target resists weapons" message box for a fully resisting target is not shown |
 | applyWerewolfDamageMult | 209-222 | None | SKIPPED: no werewolf state in Java, so the silver multiplier can never apply |
-| projectileHit | 224-308 | CombatRules.resolveRanged via NpcMannequin.rangedStrike, rangedHitPlayer, and ProjectilePool impacts | DIFFERS: hit roll, bow-plus-ammo damage, knockout multiplier, shield burns, NPC projectile enchantments, and the 25 percent arrow-in-inventory chance for NPC victims (CombatRules.projectileStoredInInventory) ported this pass; ranged normal-weapon resistance still reads the launcher flags instead of the ammo nuance in OpenMW |
+| projectileHit | 224-308 | CombatRules.resolveRanged via NpcMannequin.rangedStrike, rangedHitPlayer, and ProjectilePool impacts | DIFFERS: hit roll, bow-plus-ammo damage with bow condition, knockout multiplier, shield burns, NPC projectile enchantments, the 25 percent arrow-in-inventory chance (CombatRules.projectileStoredInInventory), and bow wear on hits, misses, and world impacts all wired; ranged normal-weapon resistance still reads the launcher flags instead of the ammo nuance in OpenMW, and a shot expiring in flight wears nothing |
 | getHitChance | 310-344 | CombatRules.hitChance | PORTED: fatigue gate, evasion plus sanctuary, invisibility terms, and FortifyAttack minus Blind all ported this pass; OpenMW's awarenessCheck plus knocked-down and paralyzed split is folded into the single Java unaware flag |
 | applyElementalShields | 346-408 | CombatRules.elementalShieldDamage, wired via NpcMannequin.burnAttackerWithShields at playerStrike, actorStrike, rangedStrike, and rangedHitPlayer | DIFFERS: save roll math ported and shields now trigger on ranged hits in both directions; the final scaleDamage step is approximated with armor reduction only (element resistance attribute fold-in pending a MagicRules accessor), no god-mode guard (Java has no god mode) |
-| reduceWeaponCondition | 410-444 | None | MISSING: Java weapons carry no condition or health, so condition wear and break-unequip cannot run. Blocked on an item condition model |
-| adjustWeaponDamage | 446-470 | CombatRules.adjustWeaponDamage | PORTED: both factors ported (normalized health gates on HasHealth types, then the Strength factor); the melee damage path keeps its own inline Strength factor. Callers pass normalized health 1.0 until the per-instance condition model lands |
+| reduceWeaponCondition | 410-444 | CombatRules.reducedWeaponCondition; wired at player melee (JvmMwApp), NPC melee, and bow impacts (NpcMannequin.rangedStrike, ProjectilePool world hits) | PORTED: wear arithmetic, miss quirk, and break-unequip wired in both directions; condition pools per record on the owner until the inventory gains per-unit identity. God mode has no Java state, so the wear skip arm reads false |
+| adjustWeaponDamage | 446-470 | CombatRules.adjustWeaponDamage and weaponDamage/rangedDamage normalized overloads | PORTED: both factors ported (normalized health gates on HasHealth types, then the Strength factor); callers now pass the real pooled normalized health |
 | getHandToHandDamage | 472-524 | CombatRules.handToHandDamage (skill, strength, attackStrength, healthdmg) | DIFFERS: strength-over-40 scaling and the health-damage tenth ported, and healthdmg now reads the real knocked-down state alongside paralysis (ActorStats); werewolf branches skipped with applyWerewolfDamageMult |
 | applyFatigueLoss | 526-548 | CombatRules.attackFatigueCost, charged in resolve at every swing site | PORTED: encumbrance term kept literally (fFatigueAttackMult is 0 in vanilla data, so the term is zero today; Fighter.encumbranceNormalized is ready for a real encumbrance source) |
 | getFightDistanceBias | 550-569 | CombatRules.fightDistanceBias | PORTED (earlier aicombataction pass) |
-| getAggroDistance | 571-576 | CombatRules.aggroDistance | DIFFERS: helper ported this pass; its only consumer is getFightDistanceBias, which still has no gameplay caller (console samples only) |
+| getAggroDistance | 571-576 | CombatRules.aggroDistance; the 2D/3D choice feeds isAggressive in NpcMannequin.updateHostility | PORTED: inlined at the hostility scan over the same canMoveByZ test; console samples unchanged |
 | getDistanceToBounds | 578-588 | CombatRules.distanceToBounds, subtract in NpcMannequin.meleeTarget and the combatStep strike gate | DIFFERS: gates now subtract half extents as OpenMW does, but the extents come from skeleton AABBs in Java, not from collision shapes |
 | getMeleeWeaponReach | 590-600 | CombatRules.meleeReach | PORTED |
 | isInMeleeReach | 602-606 | CombatRules.isInMeleeReach, wired in meleeTarget and the strike gate | PORTED (the extents feeding it carry the getDistanceToBounds caveat above) |
@@ -52,7 +52,7 @@ and the current-to-max ratio is floored at zero but never capped above.
 | fHandToHandReach | 0.7460938 | combat.cpp:598 | CombatRules.HAND_TO_HAND_REACH (was 1, corrected from the Morrowind.esm scan this pass) |
 | fDamageStrengthBase | 0.5 | combat.cpp:457 | CombatRules.DAMAGE_STRENGTH_BASE |
 | fDamageStrengthMult | 0.1 | combat.cpp:462 | CombatRules.DAMAGE_STRENGTH_PER_POINT is Strength x 0.1 x 0.1 written as 0.01 per point, equal at the vanilla value |
-| fWeaponDamageMult | 0.1 | combat.cpp:429 | MISSING with reduceWeaponCondition |
+| fWeaponDamageMult | 0.1 | combat.cpp:429 | CombatRules.WEAPON_DAMAGE_MULT |
 | fFatigueAttackBase | 2 | combat.cpp:531 | CombatRules.ATTACK_FATIGUE_BASE |
 | fFatigueAttackMult | 0 | combat.cpp:532 | CombatRules.ATTACK_FATIGUE_ENC_MULT (zero in vanilla data) |
 | fFatigueBlockBase | 4 | combat.cpp:158 | CombatRules.BLOCK_FATIGUE_BASE |
@@ -76,4 +76,4 @@ and the current-to-max ratio is floored at zero but never capped above.
 | fFatigueBase | 1.25 | creaturestats.cpp getFatigueTerm | CombatRules.FATIGUE_BASE |
 | fFatigueMult | 0.5 | creaturestats.cpp getFatigueTerm | CombatRules.FATIGUE_MULT |
 
-Counts for this file (20 rows): PORTED 8, DIFFERS 10, SKIPPED 1, MISSING 1.
+Counts for this file (20 rows): PORTED 11, DIFFERS 8, SKIPPED 1, MISSING 0.

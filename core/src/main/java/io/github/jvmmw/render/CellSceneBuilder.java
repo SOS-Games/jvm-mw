@@ -1354,6 +1354,36 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Player pooled item instances and worn slots, owned by the app. */
+    public void setPlayerItemState(java.util.Map<String, io.github.jvmmw.esm.ItemInstance> items,
+                                   java.util.Map<Integer, String> wornSlots) {
+        if (mannequin != null) {
+            mannequin.setPlayerItemState(items, wornSlots);
+        }
+    }
+
+    /** Player disposition inputs for derived disposition, handed in per frame. */
+    public void setPlayerDispositionInputs(int personality, boolean diseased, boolean weaponDrawn) {
+        if (mannequin != null) {
+            mannequin.setPlayerDispositionInputs(personality, diseased, weaponDrawn);
+        }
+    }
+
+    /** True once when a worn-slot break changed the app's worn map. */
+    public boolean consumePlayerWornChanged() {
+        return mannequin != null && mannequin.consumePlayerWornChanged();
+    }
+
+    /** Player sneak avoid-notice trains since the last drain. */
+    public int drainSneakAvoidNotice() {
+        return mannequin == null ? 0 : mannequin.drainSneakAvoidNotice();
+    }
+
+    /** Player striking-enchantment trains since the last drain. */
+    public int drainEnchantStrikes() {
+        return mannequin == null ? 0 : mannequin.drainEnchantStrikes();
+    }
+
     /** Player skills, attributes, pools, and held state for enemy AI ratings, handed in per frame. */
     public void setPlayerRatingState(int[] skills, int[] attributes, float encumbrance, float capacity,
                                      float magickaCurrent, int drawState,
@@ -1443,10 +1473,8 @@ public final class CellSceneBuilder {
     }
 
     /** The player's landed when-strikes weapon enchantment on one victim. */
-    public void applyWeaponEnchantByPlayer(SceneNode victim, EsmObject weapon) {
-        if (mannequin != null) {
-            mannequin.applyWeaponEnchantByPlayer(victim, weapon);
-        }
+    public boolean applyWeaponEnchantByPlayer(SceneNode victim, EsmObject weapon, boolean projectileFree) {
+        return mannequin != null && mannequin.applyWeaponEnchantByPlayer(victim, weapon, projectileFree);
     }
 
     /** Take the last landed player bolt. False when none landed since the last drain. */

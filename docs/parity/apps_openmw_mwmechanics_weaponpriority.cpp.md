@@ -12,7 +12,7 @@ getWeaponType (377-420).
 
 | OpenMW function | Lines | Java location | Status |
 |---|---|---|---|
-| rateWeapon | 22-144 | CombatRules.rateWeapon | PORTED: literal port over a WeaponRatingContext and WeaponRatingInput; the two HasHealth gates are distinct (broken check at :28, normalized-health scale inside adjustWeaponDamage), thrown and ammunition types carry neither. Caller inputs not yet supplied: enemy werewolf reads false (no werewolf state), normalized health reads 1.0 (no per-instance condition), underwater reads a boolean instead of the 0.75 fraction |
+| rateWeapon | 22-144 | CombatRules.rateWeapon | PORTED: literal port over a WeaponRatingContext and WeaponRatingInput; the two HasHealth gates are distinct (broken check at :28, normalized-health scale inside adjustWeaponDamage), thrown and ammunition types carry neither. Caller inputs: werewolf reads false (no werewolf state), normalized health and charge now read the pooled instance, underwater still reads a boolean instead of the 0.75 fraction |
 | rateAmmo (best pick) | 146-165 | CombatRules.rateAmmoPick | PORTED: strict greater-than scan over the retained inventory, mirroring the aicombataction.cpp:204-212 caller |
 | rateAmmo (rating overload) | 167-171 | CombatRules.rateAmmo | PORTED |
 | vanillaRateWeaponAndAmmo | 173-209 | CombatRules.vanillaRateWeaponAndAmmo | PORTED (earlier pass; used for the anti-flee rating) |

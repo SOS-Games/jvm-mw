@@ -909,9 +909,10 @@ public final class EsmFile {
                         crea.health = esm.getI32();
                         crea.magicka = esm.getI32();
                         crea.fatigue = esm.getI32();
-                        esm.skip(4);
+                        crea.soul = esm.getI32();
                         crea.combat = esm.getI32();
-                        esm.skip(8);
+                        esm.skip(4);
+                        crea.stealth = esm.getI32();
                         for (int i = 0; i < crea.attacks.length; i++) {
                             crea.attacks[i] = esm.getI32();
                         }
@@ -922,6 +923,18 @@ public final class EsmFile {
                         crea.magicka = esm.getI32();
                         crea.fatigue = esm.getI32();
                         crea.hasStats = true;
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "AIDT" -> {
+                    // hello (u16), fight, flee, alarm (u8 each), padding,
+                    // services (i32 bitfield); same layout as NPC AIDT.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 5) {
+                        esm.skip(2);
+                        crea.aiFight = esm.getU8();
+                        esm.skip(1);
+                        crea.aiAlarm = esm.getU8();
                     }
                     esm.skipRestOfSub();
                 }
@@ -1660,6 +1673,8 @@ public final class EsmFile {
         cell.interior = interior;
         cell.gridX = head.gridX;
         cell.gridY = head.gridY;
+        cell.waterLevel = head.waterLevel;
+        cell.hasWater = !interior || (head.flags & CELL_HAS_WATER) != 0;
         if (interior) {
             colourFromRgb(head.ambiAmbient, cell.ambient);
             colourFromRgb(head.ambiSun, cell.sunlight);
@@ -1771,8 +1786,21 @@ public final class EsmFile {
                 head.ambiFog = esm.getI32();
                 head.fogDensity = esm.getF32();
                 esm.skipRestOfSub();
-            } else if (esm.isNextSub("INTV") || esm.isNextSub("WHGT") || esm.isNextSub("RGNN")
-                || esm.isNextSub("NAM5") || esm.isNextSub("NAM0")) {
+            } else if (esm.isNextSub("WHGT")) {
+                // Exterior water level (loadcell.cpp @ f4bec41).
+                esm.getSubHeader();
+                if (esm.leftSub() >= 4) {
+                    head.waterLevel = esm.getF32();
+                }
+                esm.skipRestOfSub();
+            } else if (esm.isNextSub("INTV")) {
+                // Interior water level (loadcell.cpp @ f4bec41).
+                esm.getSubHeader();
+                if (esm.leftSub() >= 4) {
+                    head.waterLevel = esm.getI32();
+                }
+                esm.skipRestOfSub();
+            } else if (esm.isNextSub("RGNN") || esm.isNextSub("NAM5") || esm.isNextSub("NAM0")) {
                 esm.skipHSub();
             } else {
                 cellHeaderDone = true;
@@ -1985,11 +2013,18 @@ public final class EsmFile {
         landTextures.putIfAbsent(lt.index, lt.texture);
     }
 
+    /** CELL DATA flag: the cell carries a water surface (loadcell.hpp:91 @ f4bec41). */
+    public static final int CELL_HAS_WATER = 0x02;
+
     public static final class LoadedCell {
         public String name = "";
         public boolean interior;
         public int gridX;
         public int gridY;
+        /** Cell water level in TES z (WHGT or INTV); -1 when the record carries none. */
+        public float waterLevel = -1f;
+        /** OpenMW loadcell.hpp:164 @ f4bec41: HasWater flag, or exterior. */
+        public boolean hasWater;
         public boolean hasSpawn;
         public LandRecord land;
         public final List<LandRecord> lands = new ArrayList<>();
@@ -2084,5 +2119,7 @@ public final class EsmFile {
         int ambiSun;
         int ambiFog;
         float fogDensity;
+        /** WHGT water level (exterior) or INTV water height (interior). */
+        float waterLevel = -1f;
     }
 }

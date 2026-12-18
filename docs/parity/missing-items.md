@@ -6,13 +6,16 @@ folder. OpenMW pin for the current pass: `f4bec41444214a7903bebd178389ca22ca13f6
 status changes, and keep the counts honest.
 
 Current totals across the twenty combat, barter, spell, movement, and
-skill ledgers (180 functions): PORTED 113, DIFFERS 53, SKIPPED 6, MISSING 8.
+skill ledgers plus the awareness and item-health rows added with topics
+21-25 (184 functions): PORTED 121, DIFFERS 50, SKIPPED 6, MISSING 7.
 Totals refreshed by the full audit of Dec 2026 (seven rows moved from
 PORTED to DIFFERS on re-verification; see the ledgers), then topics 11-15
 (combat knockdown and gates, tradewindow verification, derived
 disposition, aicombataction flee and range wiring, skillhandlers fall
-and armor training) and topics 16-20 (weaponpriority and spellpriority
-ratings, best-action selection, canFight gates, attack cooldown).
+and armor training), topics 16-20 (weaponpriority and spellpriority
+ratings, best-action selection, canFight gates, attack cooldown), and
+topics 21-25 (item condition and wear, enchantment charge, awareness
+and sneak, water mediums, reaction cadence).
 
 ## Port order (full audit, Dec 2026)
 
@@ -25,13 +28,13 @@ physicssystem have no open rows.
 3. magiceffects.cpp — done (EffectParam store with 1/1024 truncation)
 4. spells.cpp — done (per-actor spell list, purge layer, TYPE_POWER fix)
 5. activespells.cpp — done (purge/merge, caster identity, worn constant-effect scan)
-6. spellcasting.cpp — done (flags, explode splash, bolt formula; item charge blocked)
+6. spellcasting.cpp — done (flags, explode splash, bolt formula; item charge landed with topic 22)
 7. character.cpp — done (sneak stance, plain jump clip, player fall damage)
 8. aicombat.cpp — done (flee blind-run, combat-move subsets, LOS timer, turn epsilons)
 9. spelleffects.cpp — done (cure and dispel purges, sun gate, fortify base branch)
-10. spellutil.cpp — done (ingredient formula, cost floor, potion autocalc; charge spend blocked)
+10. spellutil.cpp — done (ingredient formula, cost floor, potion autocalc; charge spend landed with topic 22)
 11. combat.cpp — done (knockdown timer, block gates, NPC enchant burns,
-    projectile store; shield durability waits on the condition model)
+    projectile store; shield durability landed with topic 21)
 12. tradewindow.cpp — verified (haggle gate and 75 percent caps already
     wired; condition, ownership, and borrowed-stack models block the rest)
 13. mechanicsmanagerimp.cpp — done (derived disposition math ported and
@@ -49,14 +52,25 @@ physicssystem have no open rows.
 18. aicombataction.cpp finish — done (prepareNextAction selector wired;
     getBestActionRating not ported as a function, single target only)
 19. canFight — done (gates ported and wired with injected world answers;
-    awareness, swim locomotion, and water queries remain)
+    awareness and water queries landed with topics 23-24)
 20. aicombat leftovers — done (attack cooldown values wired; reaction
-    slicing, wind-up, and voice lines remain)
+    slicing landed with topic 25, wind-up and voice lines remain)
+21. item condition — done (pooled per-record condition, wear writers,
+    armor and shield wear, barter scaling)
+22. enchantment charge — done (charge window, spend sites, timed
+    recharge; player WhenUsed surface remains)
+23. awareness and sneak — done (awarenessCheck, cached rolls, engage
+    scan, sneak training; creature AIDT fight and stealth parsed)
+24. water mediums — done (cell water levels, WaterRules, canFight and
+    canMoveByZ feeds; swim locomotion remains)
+25. reaction cadence — done (DeviatingPeriodicTimer ticks, flat 0.25
+    cooldown steps, strength sampling; wind-up hold remains)
 
 ## Blocked on flee wiring (AIDT parsed)
 
-The ESM AIDT row (fight, flee, alarm, hello, sneak) is parsed into EsmNpc.
-aiFlee now feeds the vanilla flee rating; aiFight is still unconsumed.
+The ESM AIDT row (fight, flee, alarm, hello, sneak) is parsed into EsmNpc,
+and CREA records carry their AIDT fight and alarm plus NPDT stealth.
+aiFlee feeds the vanilla flee rating; aiFight feeds isAggressive.
 See docs/combat-ai.md.
 
 | Item | OpenMW source | Java now | Next step |
@@ -64,7 +78,7 @@ See docs/combat-ai.md.
 | updateFleeing, startFleeing, stopFleeing, isFleeing | aicombat.cpp:363-467, 706-724 | Blind-run subset ported with rating-driven entry (1s re-aim, exit past fFleeDistance out of sight or healed) | Pathgrid destination pick (FleeState_RunToDestination) |
 | vanillaRateFlee wiring | aicombataction.cpp:507-538 | Done: called from updateFleeing with health ratio, level, and fight distance bias over the aggro distance | — |
 | makeFleeDecision wiring | aicombataction.cpp:540-554 | Done: entry gate in updateFleeing against the anti-flee rating | Summons branch needs a summoned-creature map |
-| Detection ranges in updateHostility | canFight (aicombataction.cpp:428-505) | Invented 1024 / 4096 ranges | Replace with AIDT fight distance plus awareness checks |
+| Detection ranges in updateHostility | actors.cpp:614-777 (engageCombat) | Done: hidden skip, isAggressive over fight plus distance and disposition bias, LOS, cached awareness roll, 1s engage timer scan | Leash de-aggro stays as a Java divergence (OpenMW ends combat through canFight) |
 
 ## Rating port leftovers
 
@@ -75,12 +89,12 @@ rate functions are ported. What remains is input state, listed here.
 |---|---|---|---|
 | getBestActionRating | aicombataction.cpp:251-299 | Not ported as a function; single-target selector subsumes it | Multi-target selection only |
 | prepareNextAction divergences | aicombataction.cpp:162-249 | Selector wired; melee availability-driven, thrown swings as melee, creatures rate weapons only | Thrown execution; creature spells |
-| ActionEnchantedItem execution | aicombataction.cpp:70-85 | Selection and cast-branch execution; charge never spent | Per-instance charge model |
+| ActionEnchantedItem execution | aicombataction.cpp:70-85 | Selection and cast-branch execution with pooled charge spend | Player WhenUsed activation surface |
 | ActionSpell prepare and range | aicombataction.cpp:50-68 | Done: selected spell, draw state, range-typed stand-off | — |
 | ActionWeapon prepare | aicombataction.cpp:99-118 | Done: gear repoint on selection | Visual equip pass |
 | ActionWeapon ranged range | aicombataction.cpp:120-153 | Done: ranged stand-off uses getMaxAttackDistance | — |
 | maxAttackDistance spell branch | aicombataction.cpp:315-426 | Done: canFightNow caller with target-effect speed | — |
-| Per-instance item health and charge | weaponpriority.cpp:28,106-118 | Inputs read full and unfired | Condition and charge models |
+| Per-instance item health and charge | weaponpriority.cpp:28,106-118 | Done pooled per record: ratings read real condition and raw charge | True per-unit identity (stacking rule, save persistence) |
 
 ## Blocked on movement plumbing
 
@@ -96,7 +110,7 @@ rate functions are ported. What remains is input state, listed here.
 |---|---|---|---|
 | General combat target | aicombat.cpp:49-57 (constructors) | Actors only fight the player | Needs target selection beyond the player |
 | hitAttemptMatchesTarget | aicombat.cpp:40-44 | Hostile set on landed hits only | Track hit attempts when targeting exists |
-| canFight medium and awareness gates | aicombataction.cpp:428-505 | No gates beyond range and arc | Needs awareness checks and swim/fly mediums |
+| canFight medium and awareness gates | aicombataction.cpp:428-505 | Done: fresh awareness roll for hidden targets, WaterRules wading and swimming both sides, actor swim term in canMoveByZ | Water-walking physics test; swim locomotion |
 | execute custom destination | aicombat.cpp:108-170 | No custom destination | Follows general targeting |
 
 ## Blocked on other subsystems
@@ -105,10 +119,10 @@ rate functions are ported. What remains is input state, listed here.
 |---|---|---|---|
 | writeState | aicombat.cpp:496-505 | No save games | Lands with the save system |
 | Attack voice lines | startAttackIfReady (aicombat.cpp:645-684), iVoiceAttackOdds | No voice lines | Needs voice audio hooks |
-| startAttackIfReady cooldown formula | aicombat.cpp:645-684 | Weapon-speed cooldown | GMST constants declared; switch after ratings land |
-| updateAttack wind-up strength | aicombat.cpp:686-695 | Instant full-strength resolve | Needs swing wind-up timing |
+| startAttackIfReady cooldown formula | aicombat.cpp:645-684 | Done: fCombatDelay store with 0.25 flat steps on reaction ticks | Wind-up hold (updateAttack) |
+| updateAttack wind-up strength | aicombat.cpp:686-695 | Sampled strength at the fire tick stands in for the release crossing | Swing wind-up timing with hold and release |
 | stopAttack flag resets | aicombat.cpp:697-704 | Resets on stand or death only | Align with movement-flag cleanup |
-| Aim lead update cadence | aicombat.cpp:751-816 | Updates only when a shot fires | Update on the attack-cycle gate like OpenMW |
+| Aim lead update cadence | aicombat.cpp:751-816 | Done: last-target position refreshes on every reaction tick | Cast branch aim point still reads fire-time position |
 
 ## Hit contact leftovers
 
@@ -123,16 +137,22 @@ the extents and eye points come from. See the combat.cpp ledger.
 | Blood hit position use | combat.cpp:688-707 | Hit position computed and stored, unused | Blood effect at the hit point |
 | getAggroDistance caller | combat.cpp:550-576 | Done: aggro distance (2D or 3D by Z movement) feeds the fight distance bias in the flee rating | — |
 
-## Blocked on the item condition model
+## Item condition landed (pooled instances)
 
-Java weapons and shields carry no condition or health, so wear can neither
-reduce damage nor break items.
+Owners carry one pooled ItemInstance per record (condition charge,
+enchantment charge, remainder). Wear, normalized reads, shield and
+picked-armor wear, barter scaling, and break-unequip run on it. Two
+physical units of one record still share the pooled state, and the
+OpenMW stacking rule (only full-health units stack) and save
+persistence (XCHG) wait on true per-unit identity.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| reduceWeaponCondition | combat.cpp:410-444 | Missing | Add weapon condition to inventory items, then port |
-| Condition factor in adjustWeaponDamage | combat.cpp:446-470 | Ported with the Strength factor; normalized health reads 1.0 | Follows reduceWeaponCondition |
-| Shield durability loss on block | combat.cpp:150-156 | Missing | Follows the condition model |
+| reduceWeaponCondition | combat.cpp:410-444 | Done: pooled condition, wear writers both directions, break-unequip | Per-unit identity |
+| Condition factor in adjustWeaponDamage | combat.cpp:446-470 | Done: real pooled normalized health in melee and ranged damage | Per-unit identity |
+| Shield durability loss on block | combat.cpp:150-156 | Done: int of post-resistance damage, break unequips | Per-unit identity |
+| Armor wear on hit | combat/local.lua:182-206 | Done: floor delta to the weighted picked slot, clamped, unequip at zero | Per-unit identity; skill-adjusted rating |
+| Disintegrate condition | spelleffects.cpp | Remainder field carried, no writer | Effect landing sites |
 
 ## Combat.cpp leftovers
 
@@ -151,7 +171,7 @@ reduce damage nor break items.
 | Gold haggle input | tradewindow.cpp:48-116, 381-386 | List-price piles only; Mercantile gain wired but scale 0 | Add a gold offer input to the barter window, then the roll engages |
 | Stolen-item confiscation on sell-back | tradewindow.cpp:428-445 | No ownership tracking | Lands with item ownership |
 | Derived disposition formula | mechanicsmanagerimp.cpp:486-572 | Derivation ported and wired into barter prices and the haggle roll; same-race, faction reaction and rank, and bounty inputs read neutral | Player race, faction standing, and bounty state |
-| Item health in effective value | tradewindow.cpp:38-46 | Record value only | Follows the item condition model |
+| Item health in effective value | tradewindow.cpp:38-46 | Done: pooled normalized health scales the price | Per-unit identity |
 
 ## Skill progression leftovers
 
@@ -166,22 +186,26 @@ systems do not exist yet.
 | Level-up attribute gains | levelupdialog.cpp:117,205,254 | Multiplier ported, never applied | Rest and level-up dialog pass |
 | Skill-up sounds and messages | playerskillhandlers.lua:96-116 | Log lines only | UI message pass |
 | Armor-hit training per hit | combat/local.lua:178-188 | Done: landed melee and ranged hits counted per hit; blocked and fully absorbed hits still skip | Blocked-hit damage events |
-| Enchant UseMagicItem activation | spellcasting.cpp:338-342 | Missing (CastOnStrike wired) | WhenUsed item activation site |
+| Enchant UseMagicItem activation | spellcasting.cpp:338-342 | Missing for the player (NPC WhenUsed spends charge; CastOnStrike wired both ways) | Player WhenUsed item activation site |
 | Alchemy CreatePotion training | alchemy.cpp:336 | Missing | Alchemy crafting UI |
-| Security, Sneak, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; actors.cpp:1987; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Missing (sneak stance landed; Acrobatics fall training landed with fall damage) | Lockpick UI, detection-based sneak training, dialogue services, repair, recharge, and enchanting UIs |
+| Security, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Missing (sneak avoid-notice training landed with awareness; Acrobatics fall training landed with fall damage) | Lockpick UI, dialogue services, repair, recharge, and enchanting UIs |
 | Jail skill changes | playerskillhandlers.lua:119-152 | Missing | Jail system |
 | Health from attributes at creation | npcstats.cpp:246-252 | ESM pools | Character creation pass |
 | God-mode cast arm | spellcasting.cpp:392 | No god mode in Java | Add with a god-mode debug flag |
 
-## Blocked on per-instance items
+## Blocked on true per-unit items
 
-Java inventory stacks are counts by record id, with no per-instance charge,
-condition, or ownership.
+Java inventory stacks are counts by record id. Condition and charge
+pool per record on each owner (topics 21-22); OpenMW keeps them per
+physical unit, stacks only full-health units, and persists them in
+saves (XCHG). Timed recharge runs over the pooled instances.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| Enchantment charge spend and check | spellcasting.cpp:336-364 | Charge deferred | Needs per-instance charge |
-| CastOnce item consumption | spellcasting.cpp:366-367 | Not consumed | Needs per-instance items |
+| Enchantment charge spend and check | spellcasting.cpp:303-336 | Done pooled: NPC WhenUsed, melee strikes both ways, projectile bypass, timed recharge | Per-unit identity; player WhenUsed surface |
+| CastOnce item consumption | spellcasting.cpp:366-367 | Done for NPCs (one stack unit consumed); player item casts do not exist yet | Player item activation surface |
+| Soul-gem recharge | recharge.cpp:39-108 | Math not ported; creature soul now parsed | Recharge UI pass |
+| Stacking and save persistence | containerstore.cpp:374-401; cellref.cpp XCHG | Counts stack freely; nothing persisted | Inventory rebuilt around units |
 
 ## Missing effect kinds
 
@@ -194,7 +218,7 @@ the list, but change nothing.
 | Charm, Command, Calm, Frenzy, Demoralize, Turn Undead | spelleffects.cpp switch | Inert | AI package pass |
 | Summons and bound items | spelleffects.cpp switch | Inert | Summon spawning pass |
 | Lock and Open | spelleffects.cpp switch | Inert | Door lock resolution at cast site |
-| Disintegrate weapon and armor | spelleffects.cpp switch | Inert | Item condition model |
+| Disintegrate weapon and armor | spelleffects.cpp switch | Inert; remainder field carried for the writer | Effect landing sites |
 | Absorb lifesteal caster gain (health, magicka, fatigue, attribute, skill) | spelleffects.cpp:862-920 | Target side ported; caster gains nothing | Carry a caster stats reference on EffectInstance, or land a fortify line on the caster list at cast time |
 | Flag_AffectsBaseValues fatigue branch (FortifyFatigue modDynamicStat) | spelleffects.cpp switch | Equipment and spell-store fortify fatigue aggregates through the bonus pool; base edits missing | Add the base branch for the three dynamic stats |
 

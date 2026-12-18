@@ -24,8 +24,8 @@ Missing and differing items are rolled up in [missing-items.md](missing-items.md
 | startCombatMove | 533-624 | NpcMannequin.combatStep (strafe in the melee branch, shouldBackUp/backUpStep in the cast and ranged branches) | DIFFERS: dodge sidesteps (flank past 45 degrees for 0.2s, quarter-chance inside reach for 0.1-0.2s) and ranged backing-up are wired, but the obstacle and cliff raycasts are skipped and the actor's own reach stands in for the target weapon range |
 | updateCombatMove | 626-636 | NpcMannequin.combatStep timer decrement | PORTED: the combat-move timer counts down and stops the move at zero |
 | stopCombatMove | 638-643 | NpcMannequin.combatStep timer expiry | PORTED: expiry zeroes the strafe sign (OpenMW zeroes mPosition[0]) |
-| startAttackIfReady | 645-684 | NpcMannequin.actorCooldown and rangedCooldown | DIFFERS: the cooldown store is now fCombatDelay plus the 0.to99 roll (CombatRules.aiAttackCooldownSeconds), but Java decrements by frame time instead of the 0.25s reaction-timer slicing, so the effective cadence runs faster than OpenMW; no wind-up and no attack voice line |
-| updateAttack | 686-695 | NpcMannequin.actorStrike | DIFFERS: instant resolve at full strength; no wind-up strength tracking |
+| startAttackIfReady | 645-684 | NpcMannequin.combatStep reaction ticks with actorCooldown and rangedCooldown | DIFFERS: cooldown store (fCombatDelay plus the 0.to99 roll) and the 0.25s flat tick steps are wired, with attack decisions gated on DeviatingPeriodicTimer ticks; the wind-up hold (updateAttack) and attack voice lines remain, so strength samples at the fire tick |
+| updateAttack | 686-695 | NpcMannequin.actorStrike | DIFFERS: no wind-up hold yet; the sampled strength (mStrength roll at the fire tick, creature fallback) stands in for the release crossing |
 | stopAttack | 697-704 | NpcMannequin.stopAttack | DIFFERS: the strafe-only helper is wired at flee entry, canFight stops, leash loss, and kill; Java also zeroes cooldowns at leash loss and kill, which OpenMW stopAttack does not |
 | startFleeing | 706-710 | NpcActor.fleeing set in updateFleeing | PORTED: entry sets the flee state (the flee voice line has no Java counterpart) |
 | stopFleeing | 712-719 | NpcActor.fleeing cleared in updateFleeing | PORTED: exit clears the flee state |
@@ -41,6 +41,6 @@ Counts for this file (23 rows): PORTED 8, DIFFERS 10, SKIPPED 1, MISSING 4.
 | fCombatDistance | via callees in aicombataction.cpp | CombatRules.COMBAT_DISTANCE (128, Morrowind.esm value) |
 
 Notes: AimDir storage updates on every attack() call that passes the cooldown
-gate in OpenMW; Java updates the last-target position only when a shot or
-bolt actually fires, so the implied target velocity spans the cooldown.
-That cadence difference is deliberate for now and listed here, not hidden.
+gate in OpenMW; Java refreshed it only on firing shots, and now refreshes
+the last-target position on every reaction tick, which matches the gate
+cadence. The cast branch still reads the fire-time position.

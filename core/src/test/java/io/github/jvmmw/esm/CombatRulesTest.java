@@ -1321,4 +1321,232 @@ class CombatRulesTest {
         assertEquals(1.00, CombatRules.aiAttackCooldownSeconds(0.1f, 99), 0.001);
         assertEquals(1.20, CombatRules.aiAttackCooldownSeconds(0.3f, 99), 0.001);
     }
+
+    // combat.cpp:410-444 @ f4bec41 (reduceWeaponCondition): wear is
+    // max(1, int(0.1 * post-adjust damage)); a miss zeroes damage first.
+    @Test
+    void reduceWeaponConditionCases() {
+        // int(0.1 * 10) = 1
+        assertEquals(99, CombatRules.reducedWeaponCondition(100, 10.0, true));
+        // int(0.1 * 37.5) = int(3.75) = 3
+        assertEquals(97, CombatRules.reducedWeaponCondition(100, 37.5, true));
+        // int(0.1 * 5) = 0, floored to 1
+        assertEquals(99, CombatRules.reducedWeaponCondition(100, 5.0, true));
+        // Miss: damage forced to 0, wear exactly 1.
+        assertEquals(99, CombatRules.reducedWeaponCondition(100, 999.0, false));
+        // Capped at current condition.
+        assertEquals(0, CombatRules.reducedWeaponCondition(2, 1000.0, true));
+        assertEquals(0, CombatRules.reducedWeaponCondition(1, 10.0, true));
+    }
+
+    // class.cpp:86-104 @ f4bec41 (getItemHealth / getItemNormalizedHealth).
+    @Test
+    void itemHealthReadCases() {
+        EsmObject sword = new EsmObject();
+        sword.rec = "WEAP";
+        sword.weaponType = 1;
+        sword.weaponHealth = 100;
+        ItemInstance fresh = new ItemInstance("test sword", sword);
+        assertEquals(100, CombatRules.itemHealthCurrent(sword, fresh));
+        assertEquals(1.0, CombatRules.itemHealthNormalized(sword, fresh), 1e-9);
+        fresh.charge = 50;
+        assertEquals(50, CombatRules.itemHealthCurrent(sword, fresh));
+        assertEquals(0.5, CombatRules.itemHealthNormalized(sword, fresh), 1e-9);
+        // Zero maximum reads normalized 0 (class.cpp:96-98).
+        EsmObject dead = new EsmObject();
+        dead.rec = "WEAP";
+        dead.weaponType = 1;
+        dead.weaponHealth = 0;
+        assertEquals(0.0, CombatRules.itemHealthNormalized(dead, fresh), 1e-9);
+        // Health gates: weapon types 0-10 and armor carry condition.
+        assertTrue(CombatRules.hasItemHealth(sword));
+        sword.weaponType = 12;
+        assertFalse(CombatRules.hasItemHealth(sword));
+        EsmObject plate = new EsmObject();
+        plate.rec = "ARMO";
+        assertTrue(CombatRules.hasItemHealth(plate));
+        assertFalse(CombatRules.hasItemHealth(null));
+    }
+
+    // combat.cpp:446-470 @ f4bec41 (adjustWeaponDamage): normalized
+    // health scales before the Strength factor (Str 50 keeps damage).
+    @Test
+    void weaponDamageConditionCases() {
+        EsmObject sword = new EsmObject();
+        sword.rec = "WEAP";
+        sword.weaponType = 1;
+        sword.chopMin = 10;
+        sword.chopMax = 10;
+        assertEquals(10.0, CombatRules.weaponDamage(sword, 0, 1.0, 50, 1.0), 1e-9);
+        assertEquals(5.0, CombatRules.weaponDamage(sword, 0, 1.0, 50, 0.5), 1e-9);
+        assertEquals(0.0, CombatRules.weaponDamage(sword, 0, 1.0, 50, 0.0), 1e-9);
+        // combat.cpp:252-262 @ f4bec41 (projectileHit): bow + arrow sum, then bow condition.
+        EsmObject arrow = new EsmObject();
+        arrow.rec = "WEAP";
+        arrow.weaponType = 12;
+        arrow.chopMin = 5;
+        arrow.chopMax = 5;
+        assertEquals(7.5, CombatRules.rangedDamage(sword, arrow, 1.0, 50, 0.5), 1e-9);
+    }
+
+    // combat/local.lua:83-90 @ f4bec41: piece rating times condition over health.
+    @Test
+    void armorRatingConditionCase() {
+        EsmObject cuirass = armor(40);
+        cuirass.id = "cuirass";
+        java.util.Map<Integer, EsmObject> worn = java.util.Map.of(EquipRules.SLOT_CUIRASS, cuirass);
+        // 0.3 * 40 * 0.5 = 6.0
+        assertEquals(6.0, CombatRules.armorRating(worn, java.util.Map.of("cuirass", 0.5)), 1e-9);
+        assertEquals(12.0, CombatRules.armorRating(worn), 1e-9);
+    }
+
+    // combat.cpp:150-156 @ f4bec41 (shield wear int cast) and
+    // combat/local.lua:182 @ f4bec41 (floor of the armor gap).
+    @Test
+    void shieldAndArmorWearCases() {
+        assertEquals(90, CombatRules.shieldWornCondition(100, 10.9));
+        assertEquals(0, CombatRules.shieldWornCondition(5, 100.0));
+        // floor(75.2 - 100) = floor(-24.8) = -25
+        assertEquals(-25, CombatRules.armorWearDelta(100.0, 75.2));
+        assertEquals(0, CombatRules.armorWearDelta(100.0, 100.0));
+    }
+
+    // combat/local.lua:132-164 @ f4bec41 (pickRandomArmor slot bands).
+    @Test
+    void pickRandomArmorSlotCases() {
+        assertEquals(EquipRules.SLOT_CUIRASS, CombatRules.pickRandomArmorSlot(29, true, true));
+        assertEquals(EquipRules.SLOT_HELMET, CombatRules.pickRandomArmorSlot(30, true, true));
+        assertEquals(EquipRules.SLOT_RIGHT_GAUNTLET, CombatRules.pickRandomArmorSlot(85, true, true));
+        assertEquals(EquipRules.SLOT_CARRIED_LEFT, CombatRules.pickRandomArmorSlot(92, true, true));
+        // No shield worn: 90-94 redistributes to the left pauldron, 95+ to the cuirass.
+        assertEquals(EquipRules.SLOT_LEFT_PAULDRON, CombatRules.pickRandomArmorSlot(92, true, false));
+        assertEquals(EquipRules.SLOT_CUIRASS, CombatRules.pickRandomArmorSlot(96, true, false));
+        assertEquals(EquipRules.SLOT_CARRIED_LEFT, CombatRules.pickRandomArmorSlot(92, false, false));
+    }
+
+    // mechanicsmanagerimp.cpp:383-394 @ f4bec41 (isSneaking) truth table.
+    @Test
+    void isSneakingCases() {
+        assertFalse(CombatRules.isSneaking(false, true, false, false, false));
+        assertTrue(CombatRules.isSneaking(true, true, true, true, true));
+        assertFalse(CombatRules.isSneaking(true, false, true, false, false));
+        assertFalse(CombatRules.isSneaking(true, false, false, true, false));
+        assertFalse(CombatRules.isSneaking(true, false, false, false, true));
+        assertTrue(CombatRules.isSneaking(true, false, false, false, false));
+    }
+
+    // mechanicsmanagerimp.cpp:1612-1683 @ f4bec41 (awarenessCheck) at
+    // vanilla GMSTs; fatigue terms full 1.25 here unless stated.
+    @Test
+    void awarenessCheckCases() {
+        // T1 frontal at distance 10: sneakTerm = 100 + 0.2*50 + 0.1*50 = 115;
+        // distTerm = 0.5 + 0.002*10 = 0.52; x = 115*0.52*1.25 = 74.75.
+        // obsTerm = 10 + 0.2*40 + 0.1*40 = 22; y = 22*1.25*1.5 = 41.25; target 33.5.
+        assertFalse(awareness(33, true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        assertTrue(awareness(34, true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        // T2 behind (observer faces -x, target at +x; angle > 90): y = 22*1.25*0.5 = 13.75; target 61.0
+        // (float dust puts it just over 61, so 62 is the first detecting roll).
+        assertFalse(awareness(61, true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, -1f, 0f, 0f));
+        assertTrue(awareness(62, true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, -1f, 0f, 0f));
+        // T3 not sneaking: x = 0, target -41.25, always detected.
+        assertTrue(awareness(0, false, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        // T4 distance 1000: distTerm = 0.5 + 2 = 2.5; x = 359.375; never.
+        assertFalse(awareness(99, true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 1.25, 1000f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        // T5 invisibility adds 100: target 130.625, never.
+        assertFalse(awareness(99, true, 100, 50, 50, 1.25, 0, 1, true, true, 0,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        // T6 chameleon 30: x = 104.75; target 63.5.
+        assertFalse(awareness(63, true, 100, 50, 50, 1.25, 30, 0, true, true, 0,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        assertTrue(awareness(64, true, 100, 50, 50, 1.25, 30, 0, true, true, 0,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        // T7 boots weight 3 grounded: sneakTerm = 115 - 3 = 112; x = 112*0.52*1.25 = 72.8; target 31.55.
+        assertFalse(awareness(31, true, 100, 50, 50, 1.25, 0, 0, true, true, 3,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        assertTrue(awareness(32, true, 100, 50, 50, 1.25, 0, 0, true, true, 3,
+            10, 40, 40, 0, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        // T8 tired observer (0.75): y = 24.75; target just over 50.0 (float dust).
+        assertFalse(awareness(50, true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 0.75, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        assertTrue(awareness(51, true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 0.75, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        // T9 blind 50: obsTerm = -28; y = -52.5; target 124.375, never.
+        assertFalse(awareness(99, true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 50, 1.25, 10f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f));
+        // Dead observer never detects (mechanicsmanagerimp.cpp:1616 @ f4bec41).
+        assertFalse(CombatRules.awarenessCheck(true, true,
+            true, 100, 50, 50, 1.25, 0, 0, true, true, 0,
+            10, 40, 40, 0, 1.25,
+            10f, 0f, 0f, 0f, 0f, 0f, true, 1f, 0f, 0f, 99));
+    }
+
+    private static boolean awareness(int roll, boolean sneaking, int sneak, int agi, int luck,
+                                     double fatigue, double cham, double invis,
+                                     boolean isNpc, boolean onGround, double boots,
+                                     int obsSneak, int obsAgi, int obsLuck, double blind, double obsFatigue,
+                                     float tx, float ty, float tz, float ox, float oy, float oz,
+                                     float dirX, float dirY, float dirZ) {
+        return CombatRules.awarenessCheck(false, true,
+            sneaking, sneak, agi, luck, fatigue, cham, invis, isNpc, onGround, boots,
+            obsSneak, obsAgi, obsLuck, blind, obsFatigue,
+            tx, ty, tz, ox, oy, oz, true, dirX, dirY, dirZ, roll);
+    }
+
+    // mechanicsmanagerimp.cpp:1864-1909 @ f4bec41 (isAggressive):
+    // bias 20 - 0.005*d, disposition bias (50-disp)*0.2, sum truncates.
+    @Test
+    void isAggressiveCases() {
+        // fight 90 at d=2000: 90 + int(20 - 10 + 0) = 100.
+        assertTrue(CombatRules.isAggressive(90, CombatRules.fightDistanceBias(2000f),
+            CombatRules.fightDispositionBias(50f), false, false));
+        // d=2001: int(9.995) = 9, total 99.
+        assertFalse(CombatRules.isAggressive(90, CombatRules.fightDistanceBias(2001f),
+            CombatRules.fightDispositionBias(50f), false, false));
+        // fight 30 at d=0: 30 + 20 = 50, never.
+        assertFalse(CombatRules.isAggressive(30, CombatRules.fightDistanceBias(0f),
+            CombatRules.fightDispositionBias(50f), false, false));
+        // fight 100 at d=4000: 100 + 0 = 100.
+        assertTrue(CombatRules.isAggressive(100, CombatRules.fightDistanceBias(4000f),
+            CombatRules.fightDispositionBias(50f), false, false));
+        // Disposition 0 adds 10; disposition 100 subtracts 10.
+        assertTrue(CombatRules.isAggressive(85, CombatRules.fightDistanceBias(0f),
+            CombatRules.fightDispositionBias(0f), false, false));
+        assertFalse(CombatRules.isAggressive(85, CombatRules.fightDistanceBias(0f),
+            CombatRules.fightDispositionBias(100f), false, false));
+        // Calm blocks; already-in-combat always reads aggressive.
+        assertFalse(CombatRules.isAggressive(100, CombatRules.fightDistanceBias(0f), 0f, true, false));
+        assertTrue(CombatRules.isAggressive(0, -50f, -50f, true, true));
+    }
+
+    // timer.hpp:24-34 @ f4bec41: the crossing frame still waits; the
+    // next frame elapses and re-deviates, discarding the overshoot.
+    @Test
+    void deviatingPeriodicTimerCases() {
+        java.util.Random fixed = new java.util.Random() {
+            @Override
+            public float nextFloat() {
+                return 0.5f;
+            }
+        };
+        // deviate(0.25, 0.1) at 0.5 = 0.25 exactly.
+        assertEquals(0.25, DeviatingPeriodicTimer.deviate(0.25f, 0.1f, fixed), 1e-6);
+        DeviatingPeriodicTimer timer = new DeviatingPeriodicTimer(0.25f, 0.1f, 0.04f);
+        // 0.04 - 0.05 <= 0 but this frame still waits.
+        assertEquals(DeviatingPeriodicTimer.Status.WAITING, timer.update(0.05f, fixed));
+        // Next frame elapses and resets to the deviated period.
+        assertEquals(DeviatingPeriodicTimer.Status.ELAPSED, timer.update(0.05f, fixed));
+        assertEquals(0.25, timer.timeLeft(), 1e-6);
+        // 0.25 counts down over 4 frames of 0.0625 (exact in binary):
+        // frames 1-4 wait (the fourth brings it to 0), frame 5 elapses.
+        for (int i = 0; i < 4; i++) {
+            assertEquals(DeviatingPeriodicTimer.Status.WAITING, timer.update(0.0625f, fixed));
+        }
+        assertEquals(DeviatingPeriodicTimer.Status.ELAPSED, timer.update(0.0625f, fixed));
+    }
 }
