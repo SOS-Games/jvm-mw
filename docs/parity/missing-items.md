@@ -66,6 +66,41 @@ physicssystem have no open rows.
 25. reaction cadence — done (DeviatingPeriodicTimer ticks, flat 0.25
     cooldown steps, strength sampling; wind-up hold remains)
 
+## Whole-project coverage sweep
+
+The Dec 2026 sweep classified every OpenMW game source file against the
+Java tree, one row per file (components at directory level). Full tables
+and per-file notes: [coverage.md](coverage.md). These file-level counts
+sit beside the function totals above: 439 rows covering 821 `.cpp` files
+(plus header-only and Lua rows) — PORTED 9, PARTIAL 169, MISSING 175,
+SKIPPED 66, DEEP 20 (deep files link back to the function ledgers
+rolled up in this file). The shape of the remaining work:
+
+- Interface windows are thin slices: 46 of 82 mwgui files have no Java
+  counterpart and none is fully ported; our screens cover the core
+  windows (inventory, character, dialogue, journal, HUD) only partly.
+- Lua is absent from the game: the engine ships a generic Lua host, but
+  the game core never calls it, so all 71 mwlua binding rows are missing
+  (the mechanics those scripts implement were ported natively where
+  topics needed them).
+- The Morrowind script interpreter is absent: mwscript is mostly
+  missing (25 of 43 rows), which also blocks script-driven packages.
+- The renderer is a partial counterpart: 22 of 42 mwrender rows are
+  partial because our forward renderer deliberately differs from
+  OpenMW's scene-graph design.
+- World, cells, and containers are mostly partial (30 of 43 mwworld
+  rows): the basics run, with per-unit items, ownership, and save
+  persistence still open.
+- Components are mostly partial at directory level: ESM3 loading,
+  archives, navigation, and physics have counterparts; the script
+  compiler and interpreter, localization, and ESM4 (a different game
+  format, skipped by scope) do not.
+
+Sweep caveats: components rows are directory-level, so large mixed
+directories hide file-level splits inside PARTIAL; the mwlua script rows
+classify a build copy, leaving 39 pin-source scripts unclassified (see
+the provenance note in coverage_mwlua.md).
+
 ## Blocked on flee wiring (AIDT parsed)
 
 The ESM AIDT row (fight, flee, alarm, hello, sneak) is parsed into EsmNpc,
