@@ -1,0 +1,143 @@
+package io.github.jvmmw.settings;
+
+import io.github.jvmmw.ui.SettingsScreen;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * Slice-1 settings entry table (wire spec section 5.3): category,
+ * name, kind, default string from {@code files/settings-default.cfg}
+ * @ f4bec41, sanitizer bounds from the declaration headers (not the
+ * layout slider ranges), {@code SettingsScreen.Tab} bucket, and an
+ * optional DebugVars binding key for the integrator. Everything
+ * else in the 489-entry whole store stays uncatalogued in slice 1.
+ *
+ * <p>Slice sanitizers cover only the {@code Max} and {@code Clamp}
+ * kinds ({@code sanitizerimpl.cpp:19-79} @ f4bec41). Three upstream
+ * {@code MaxStrict} entries ({@code >0} via nextafter,
+ * {@code sanitizerimpl.cpp:32-45}) are encoded as non-strict
+ * {@code MAX(0)} floors pending strict support: Camera/viewing
+ * distance ({@code camera.hpp:25}), Video/gamma
+ * ({@code video.hpp:33}), Input/camera sensitivity
+ * ({@code input.hpp:22}). Game/difficulty uses the declaration
+ * clamp -500..500 ({@code game.hpp:27}), not the layout -100..100.
+ */
+public final class SettingsCatalog {
+    /** Typed value kinds carried by the store. */
+    public enum Kind { STRING, BOOL, INT, FLOAT }
+
+    /** Slice sanitizer kinds (Max/Clamp only). */
+    public enum SanitizerKind { NONE, MAX, CLAMP }
+
+    /**
+     * One catalog entry. For {@code MAX}, {@code sanitizerMin} is
+     * the floor bound ({@code std::max(value, bound)} upstream);
+     * for {@code CLAMP}, min/max are both bounds. {@code tab} null
+     * means internal/store-only (never shown as a dial).
+     * {@code debugVarsKey} names the bound DebugVars static when
+     * the integrator wires write-through; null means store-only.
+     */
+    public record Entry(String category, String name, Kind kind, String defaultValue,
+                        SanitizerKind sanitizerKind, double sanitizerMin, double sanitizerMax,
+                        SettingsScreen.Tab tab, String debugVarsKey) {
+        public Entry {
+            Objects.requireNonNull(category, "category");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(kind, "kind");
+            defaultValue = defaultValue == null ? "" : defaultValue;
+            Objects.requireNonNull(sanitizerKind, "sanitizerKind");
+        }
+
+        public SettingsStore.SettingKey key() {
+            return new SettingsStore.SettingKey(category, name);
+        }
+    }
+
+    private final List<Entry> entries;
+
+    public SettingsCatalog(List<Entry> entries) {
+        this.entries = List.copyOf(entries);
+    }
+
+    /** The slice-1 table in wire-spec section 5.3 order. */
+    public static SettingsCatalog slice1() {
+        List<Entry> table = new ArrayList<>();
+        // VIDEO (bound viewing distance uses the DebugVars writer
+        // clamp 4096..163840 downstream; divergence disclosed).
+        table.add(new Entry("Camera", "viewing distance", Kind.FLOAT, "7168.0",
+                SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.VIDEO, "exteriorViewDistance"));
+        table.add(new Entry("Video", "gamma", Kind.FLOAT, "1.0",
+                SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.VIDEO, null));
+        table.add(new Entry("GUI", "menu transparency", Kind.FLOAT, "0.84",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.VIDEO, null));
+        // Bound candidate: maps to the DebugVars.hud master toggle
+        // (no crosshair-only knob exists); integrator picks.
+        table.add(new Entry("HUD", "crosshair", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, "hud"));
+        // AUDIO. Music catalog default is the cfg 0.5; the store
+        // default stays the tuned DebugVars 0.24 via override.
+        table.add(new Entry("Sound", "music volume", Kind.FLOAT, "0.5",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.AUDIO, "musicVolume"));
+        table.add(new Entry("Sound", "master volume", Kind.FLOAT, "1.0",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.AUDIO, null));
+        table.add(new Entry("Sound", "sfx volume", Kind.FLOAT, "1.0",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.AUDIO, null));
+        table.add(new Entry("Sound", "voice volume", Kind.FLOAT, "0.8",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.AUDIO, null));
+        table.add(new Entry("Sound", "footsteps volume", Kind.FLOAT, "0.2",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.AUDIO, null));
+        // GAMEPLAY.
+        table.add(new Entry("Saves", "autosave", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.GAMEPLAY, null));
+        table.add(new Entry("Saves", "max quicksaves", Kind.INT, "1",
+                SanitizerKind.MAX, 1, 1, SettingsScreen.Tab.GAMEPLAY, null));
+        table.add(new Entry("Game", "difficulty", Kind.INT, "0",
+                SanitizerKind.CLAMP, -500, 500, SettingsScreen.Tab.GAMEPLAY, null));
+        table.add(new Entry("Game", "best attack", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.GAMEPLAY, null));
+        // GUI/font size, clamp 12..18 default 16 (gui.hpp:22 @
+        // f4bec41; settings-default.cfg "font size = 16").
+        table.add(new Entry("GUI", "font size", Kind.INT, "16",
+                SanitizerKind.CLAMP, 12, 18, SettingsScreen.Tab.GAMEPLAY, null));
+        // CONTROLS.
+        table.add(new Entry("Input", "camera sensitivity", Kind.FLOAT, "1.0",
+                SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.CONTROLS, null));
+        table.add(new Entry("Input", "invert x axis", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CONTROLS, null));
+        table.add(new Entry("Input", "invert y axis", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CONTROLS, null));
+        // No tab: internal / store-only round-trip entries.
+        table.add(new Entry("Saves", "character", Kind.STRING, "",
+                SanitizerKind.NONE, 0, 0, null, null));
+        table.add(new Entry("GUI", "controller menus", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, null, null));
+        table.add(new Entry("GUI", "color topic enable", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, null, null));
+        return new SettingsCatalog(table);
+    }
+
+    public List<Entry> entries() {
+        return entries;
+    }
+
+    public Entry find(String category, String name) {
+        for (Entry entry : entries) {
+            if (entry.category().equals(category) && entry.name().equals(name)) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    public List<Entry> entriesForTab(SettingsScreen.Tab tab) {
+        List<Entry> result = new ArrayList<>();
+        for (Entry entry : entries) {
+            if (entry.tab() == tab) {
+                result.add(entry);
+            }
+        }
+        return List.copyOf(result);
+    }
+}

@@ -1,0 +1,271 @@
+package io.github.jvmmw.ui;
+
+import io.github.jvmmw.esm.BookFormatter;
+import io.github.jvmmw.esm.BookTypeset;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.IntSupplier;
+import java.util.function.Predicate;
+
+/**
+ * The production measurer behind BookTypeset and BookFormatter,
+ * over the retained bitmap fonts of {@link FontRegistry}.
+ * Implements the BookTypeset.Measurer advance contract of
+ * mwgui/bookpage.cpp:17-30 and :601-613 @ f4bec41 (see
+ * {@link RetainedFont#advance}), the FontResolver existence
+ * check (FontManager::getByName at bookpage.cpp:368-370), the
+ * BlockMeasurer height/width queries of mwgui/formatting.cpp
+ * :475-526, FaceResolver's getFontForFace
+ * (components/fontloader/fontloader.cpp:730-736 @ f4bec41), and
+ * ImageResolver's bookart path correction
+ * (components/misc/resourcehelpers.cpp:81-178 @ f4bec41).
+ *
+ * <p>The GUI font size arrives through a live supplier and is
+ * clamped to 12-18 here (components/settings/categories/
+ * gui.hpp:22 @ f4bec41, makeClampSanitizerInt(12, 18)); the
+ * settings store that owns the value lands separately. Line
+ * pitch for the typesetter is the GUI font size for every font
+ * (bookpage.cpp:634 @ f4bec41), so fontHeight and lineHeight
+ * ignore the font.
+ */
+public final class MwFontMeasurer implements BookTypeset.Measurer, BookTypeset.FontResolver,
+        BookFormatter.BlockMeasurer, BookFormatter.FaceResolver, BookFormatter.ImageResolver {
+    // Unverified pitch candidate for BlockMeasurer.textHeight:
+    // upstream height is EditBox::getTextSize().height after
+    // word wrap (formatting.cpp:480-499 @ f4bec41), internal to
+    // MyGUI EditText. Candidates are guiFontSize (the verified
+    // pageSplit pitch at :505), guiFontSize + 2 (the HeightLine
+    // override at fontloader.cpp:702-728), and the font
+    // defaultHeight. Isolated here so an in-game A/B settles it
+    // in one place; 0 selects guiFontSize.
+    private static final int TEXT_HEIGHT_EXTRA = 0;
+
+    private final FontRegistry fonts;
+    private final IntSupplier guiFontSizeSupplier;
+    private final Predicate<String> vfsExists;
+
+    public MwFontMeasurer(FontRegistry fonts, IntSupplier guiFontSizeSupplier, Predicate<String> vfsExists) {
+        this.fonts = fonts;
+        this.guiFontSizeSupplier = guiFontSizeSupplier;
+        this.vfsExists = vfsExists;
+    }
+
+    // OpenMW components/settings/categories/gui.hpp:22 @ f4bec41.
+    public static int clampGuiFontSize(int fontSize) {
+        return Math.max(12, Math.min(18, fontSize));
+    }
+
+    private int guiFontSize() {
+        return clampGuiFontSize(guiFontSizeSupplier.getAsInt());
+    }
+
+    // OpenMW mwgui/bookpage.cpp:601-613 @ f4bec41 through
+    // RetainedFont.advance; an unknown font has no glyphs and
+    // contributes 0 like a missing glyph.
+    @Override
+    public int advance(String font, int codePoint) {
+        RetainedFont retained = fonts.get(font);
+        if (retained == null) {
+            return 0;
+        }
+        return retained.advance(codePoint, guiFontSize());
+    }
+
+    // OpenMW mwgui/bookpage.cpp:634 @ f4bec41: the line pitch is
+    // Settings::gui().mFontSize for every font.
+    @Override
+    public int fontHeight(String font) {
+        return guiFontSize();
+    }
+
+    // OpenMW mwgui/bookpage.cpp:368-370 @ f4bec41
+    // (FontManager::getByName existence), via FontRegistry.
+    // This one method also serves BookFormatter.ImageResolver
+    // .exists (formatting.cpp:359): Java gives both interfaces
+    // the signature exists(String), so a single class cannot
+    // implement them separately. Font names and corrected VFS
+    // paths are disjoint inputs, so the registry check runs
+    // first and the VFS predicate answers for paths.
+    @Override
+    public boolean exists(String name) {
+        if (fonts.exists(name)) {
+            return true;
+        }
+        return vfsExists.test(name);
+    }
+
+    // OpenMW components/fontloader/fontloader.cpp:730-736
+    // @ f4bec41 (getFontForFace): ciEqual "daedric" selects
+    // ScrollFont, everything else DefaultFont.
+    @Override
+    public String fontForFace(String face) {
+        if ("daedric".equalsIgnoreCase(face)) {
+            return "ScrollFont";
+        }
+        return "DefaultFont";
+    }
+
+    // OpenMW mwgui/formatting.cpp:505 @ f4bec41
+    // (TextElement::pageSplit): lineHeight is mFontSize.
+    @Override
+    public int lineHeight() {
+        return guiFontSize();
+    }
+
+    // OpenMW mwgui/formatting.cpp:480-499 @ f4bec41
+    // (TextElement): height is the wrapped text height of the
+    // EditBox. The wrap is replicated with the typesetter's
+    // per-glyph advance sums (bookpage.cpp:601-613); the pitch
+    // is TEXT_HEIGHT_EXTRA over guiFontSize, unverified against
+    // MyGUI EditText (see the constant's comment).
+    @Override
+    public int textHeight(String text, String font, int pageWidth) {
+        return lineWidths(text, font, pageWidth).length * (lineHeight() + TEXT_HEIGHT_EXTRA);
+    }
+
+    // OpenMW mwgui/formatting.cpp:514-524 @ f4bec41 (pageSplit
+    // reads EditText line widths; 0 marks an empty line).
+    // Greedy word wrap at pageWidth over advance() sums, words
+    // separated by single spaces; a word wider than the page
+    // stays whole on its own line, as in the typesetter
+    // (bookpage.cpp:645-650). MyGUI EditText's own wrap
+    // comparison is unverified.
+    @Override
+    public int[] lineWidths(String text, String font, int pageWidth) {
+        List<Integer> widths = new ArrayList<>();
+        int spaceAdvance = advance(font, ' ');
+        for (String paragraph : text.split("\n", -1)) {
+            if (paragraph.isEmpty()) {
+                widths.add(0);
+                continue;
+            }
+            int current = 0;
+            boolean onLine = false;
+            for (String word : paragraph.split(" ", -1)) {
+                int wordWidth = 0;
+                for (int i = 0; i < word.length();) {
+                    int codePoint = word.codePointAt(i);
+                    wordWidth += advance(font, codePoint);
+                    i += Character.charCount(codePoint);
+                }
+                if (!onLine) {
+                    current = wordWidth;
+                    onLine = true;
+                } else if (current + spaceAdvance + wordWidth <= pageWidth) {
+                    current += spaceAdvance + wordWidth;
+                } else {
+                    widths.add(current);
+                    current = wordWidth;
+                }
+            }
+            widths.add(current);
+        }
+        int[] result = new int[widths.size()];
+        for (int i = 0; i < widths.size(); i++) {
+            result[i] = widths.get(i);
+        }
+        return result;
+    }
+
+    // OpenMW components/misc/resourcehelpers.cpp:162-178
+    // @ f4bec41 (correctBookartPath size form): correct the
+    // path, and when it does not exist retry with the
+    // "_width_height" suffix before the extension. The input
+    // arrives VFS-normalized as at formatting.cpp:355-356.
+    @Override
+    public String correctBookartPath(String path, int width, int height) {
+        String normalized = path.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        String image = correctBookartPath(normalized);
+        if (!vfsExists.test(image)) {
+            int dot = image.lastIndexOf('.');
+            if (dot < 0) {
+                return image;
+            }
+            String sized = image.substring(0, dot) + "_" + width + "_" + height + image.substring(dot);
+            image = correctBookartPath(sized);
+        }
+        return image;
+    }
+
+    // OpenMW components/misc/resourcehelpers.cpp:156-160
+    // @ f4bec41 (correctBookartPath): top-level directories
+    // {bookart, textures} with extension dds.
+    private String correctBookartPath(String resPath) {
+        return correctResourcePath(new String[] {"bookart", "textures"}, resPath, "dds");
+    }
+
+    // OpenMW components/misc/resourcehelpers.cpp:81-131
+    // @ f4bec41 (correctResourcePath).
+    private String correctResourcePath(String[] topLevelDirectories, String resPath, String ext) {
+        String correctedPath = null;
+        boolean needsPrefix = true;
+        for (String potentialTopLevelDirectory : topLevelDirectories) {
+            int topLevelPos = findDirectory(resPath, potentialTopLevelDirectory);
+            if (topLevelPos >= 0) {
+                correctedPath = resPath.substring(topLevelPos);
+                needsPrefix = false;
+                break;
+            }
+        }
+        if (needsPrefix) {
+            correctedPath = topLevelDirectories[0] + "/" + resPath;
+        }
+        String origExt = correctedPath;
+        String ddsPath = correctedPath;
+        boolean isExtChanged = false;
+        if (!ext.isEmpty()) {
+            int dot = ddsPath.lastIndexOf('.');
+            int slash = ddsPath.lastIndexOf('/');
+            if (dot > slash) {
+                ddsPath = ddsPath.substring(0, dot + 1) + ext;
+                isExtChanged = true;
+            }
+        }
+        correctedPath = ddsPath;
+        if (vfsExists.test(correctedPath)) {
+            return correctedPath;
+        }
+        if (isExtChanged && vfsExists.test(origExt)) {
+            return origExt;
+        }
+        String fallback = topLevelDirectories[0] + "/" + filename(correctedPath);
+        if (vfsExists.test(fallback)) {
+            return fallback;
+        }
+        if (isExtChanged) {
+            String fallbackOrig = topLevelDirectories[0] + "/" + filename(origExt);
+            if (vfsExists.test(fallbackOrig)) {
+                return fallbackOrig;
+            }
+        }
+        return correctedPath;
+    }
+
+    // OpenMW components/misc/resourcehelpers.cpp:38-62
+    // @ f4bec41 (findDirectory): first whole-component match
+    // of the directory name, -1 when absent.
+    private static int findDirectory(String path, String directory) {
+        int directorySize = directory.length();
+        for (int offset = 0; offset < path.length();) {
+            int position = path.indexOf(directory, offset);
+            if (position < 0) {
+                return -1;
+            }
+            if (position + directorySize >= path.length()) {
+                return -1;
+            }
+            if ((position == 0 || path.charAt(position - 1) == '/')
+                    && path.charAt(position + directorySize) == '/') {
+                return position;
+            }
+            offset = position + directorySize;
+        }
+        return -1;
+    }
+
+    private static String filename(String path) {
+        int slash = path.lastIndexOf('/');
+        return slash >= 0 ? path.substring(slash + 1) : path;
+    }
+}

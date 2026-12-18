@@ -76,17 +76,19 @@ sit beside the function totals above: 439 rows covering 821 `.cpp` files
 SKIPPED 66, DEEP 20 (deep files link back to the function ledgers
 rolled up in this file). The shape of the remaining work:
 
-- Interface windows (updated by the 2026-12 mwgui batch): 71 of 82 files
-  are PARTIAL and only 2 remain MISSING (pickpocket item model, video
-  widget). The batch landed 97 files (pure rules + screens) with 41 new
-  tests; the inventory and container windows plus the message stack are
-  wired in JvmMwApp. Still unwired behind named blockers: dialogue
-  (no DialogueManager provider), book/journal typesetting (no MwFont
-  measurer retained), spell services (no station/service triggers
-  routed), chargen/boot/menu/save/settings (no persistence or boot
-  gate), per-unit item identity (pooled ItemInstance; count-batched
-  inventory rebuild), world drop spawn, and GMST parsing (vanilla
-  constants corrected against Morrowind.esm, parser deferred).
+- Interface windows (updated by the 2026-12 mwgui batch, then wiring
+  Pass 1): 71 of 82 files are PARTIAL and only 2 remain MISSING
+  (pickpocket item model, video widget). The mwgui batch landed 97
+  files (pure rules + screens); wiring Pass 1 seated the foundations
+  (FontRegistry/MwFontMeasurer over retained bitmap fonts, per-unit
+  ContainerStore for world containers, SettingsStore at boot) and
+  swapped the book and journal screens onto BookWindowScreen /
+  JournalWindowScreen. Still unwired behind named blockers: dialogue
+  provider switch, spell-service triggers, chargen/boot, save
+  persistence and cfg load (Pass 2), the per-unit player inventory
+  cut (world containers are per-unit; the player still carries a
+  count list), world drop spawn, and GMST parsing (deferred except
+  the parses Pass 1 consumed).
 - Lua is absent from the game: the engine ships a generic Lua host, but
   the game core never calls it, so all 71 mwlua binding rows are missing
   (the mechanics those scripts implement were ported natively where
@@ -97,7 +99,8 @@ rolled up in this file). The shape of the remaining work:
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.
 - World, cells, and containers are mostly partial (30 of 43 mwworld
-  rows): the basics run, with per-unit items, ownership, and save
+  rows): the basics run; world containers are per-unit since wiring
+  Pass 1, with the player inventory cut, ownership, and save
   persistence still open.
 - Components are mostly partial at directory level: ESM3 loading,
   archives, navigation, and physics have counterparts; the script
@@ -248,7 +251,7 @@ saves (XCHG). Timed recharge runs over the pooled instances.
 | Enchantment charge spend and check | spellcasting.cpp:303-336 | Done pooled: NPC WhenUsed, melee strikes both ways, projectile bypass, timed recharge | Per-unit identity; player WhenUsed surface |
 | CastOnce item consumption | spellcasting.cpp:366-367 | Done for NPCs (one stack unit consumed); player item casts do not exist yet | Player item activation surface |
 | Soul-gem recharge | recharge.cpp:39-108 | Math not ported; creature soul now parsed | Recharge UI pass |
-| Stacking and save persistence | containerstore.cpp:374-401; cellref.cpp XCHG | Counts stack freely; nothing persisted | Inventory rebuilt around units |
+| Stacking and save persistence | containerstore.cpp:374-401; cellref.cpp XCHG | ContainerStore stacks by the upstream rules and world containers/corpse loot are per-unit (wiring Pass 1); player inventory still counts freely, nothing persisted | Player-store cut, then save persistence (Pass 2) |
 
 ## Missing effect kinds
 

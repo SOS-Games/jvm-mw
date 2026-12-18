@@ -1,0 +1,365 @@
+package io.github.jvmmw.save;
+
+import io.github.jvmmw.esm.JournalEntry;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * SaveFormat + SaveStore headless tests with hand-computed values
+ * from the OpenMW code (arithmetic shown per case). Store scan,
+ * signature, collapse, and atomic-write cases live here because
+ * this chunk's listed save test file is SaveFormatTest.
+ */
+class SaveFormatTest {
+    @TempDir
+    Path tempDir;
+
+    private static SaveFormat.Header header(String description, int level) {
+        return SaveFormat.Header.builder()
+                .description(description)
+                .playerName("Test Hero")
+                .playerLevel(level)
+                .playerClassName("Adventurer")
+                .playerCellName("Balmora")
+                .currentDay(7)
+                .currentHealth(63.5f)
+                .maximumHealth(100f)
+                .timePlayedSeconds(3661.0)
+                .contentFiles(List.of("Morrowind.esm", "Tribunal.esm"))
+                .build();
+    }
+
+    private static SaveSnapshot fullSnapshot() {
+        return SaveSnapshot.builder(header("Trip to Balmora", 12))
+                .levelProgress(4)
+                .skillIncreasesForAttribute(List.of(1, 2, 0, 0, 0, 3, 0, 0))
+                .skillIncreasesForSpecialization(List.of(5, 0, 2))
+                .attributes(List.of(new SaveSnapshot.AttributePool(50f, 10f, 5f),
+                        new SaveSnapshot.AttributePool(40f, 0f, 0f)))
+                .skills(List.of(new SaveSnapshot.SkillPool(45f, 0f, 2f, 0.25f)))
+                .vitals(new SaveSnapshot.Vitals(63.5f, 44f, 120f, 100f, 50f, 150f, 0f, 5f, 0f))
+                .lootIds(List.of("iron_sword", "gold_001", "gold_001"))
+                .wornBySlot(Map.of(2, "iron_sword", 0, "shirt"))
+                .spells(List.of("flare", "heal"))
+                .selectedSpell("heal")
+                .usedPowers(Map.of("weekly_power", 123.5))
+                .journalEntries(List.of(new JournalEntry("main_quest", 30,
+                        "Text with émoji 🐍 and\nnewline", "info_1", 7, 2, 100)))
+                .journalStages(Map.of("main_quest", 30))
+                .scriptGlobals(Map.of("global_var", 2.5f))
+                .actorDispositions(Map.of("npc_a", 55))
+                .feet(100f, 200f, -50f)
+                .yaw(1.5f)
+                .pitch(-0.25f)
+                .thirdPerson(true)
+                .cameraDistance(180f)
+                .cell(SaveSnapshot.CellDescriptor.interior("Balmora"))
+                .quickKeys(List.of(new SaveSnapshot.QuickKey(1, "heal")))
+                .build();
+    }
+
+    // OpenMW character.cpp:71-79 @ f4bec41: keep [0-9A-Za-z], else
+    // '_' per code point.
+    // "Ab 1!é€": A->A, b->b, ' '->_, 1->1, !->_, é U+00E9->_, € U+20AC->_
+    // = "Ab_1___" (7 code points in, 7 chars out).
+    // "a🐍b": snake U+1F40D is ONE code point -> "a_b" (not a__b).
+    @Test
+    void sanitizeKeepsAlnumElseUnderscorePerCodePoint() {
+        assertEquals("Ab_1___", SaveFormat.sanitizeFileName("Ab 1!é€"));
+        assertEquals("a_b", SaveFormat.sanitizeFileName("a🐍b"));
+        assertEquals("", SaveFormat.sanitizeFileName(""));
+        assertEquals("", SaveFormat.sanitizeFileName(null));
+        assertEquals("ABCxyz09", SaveFormat.sanitizeFileName("ABCxyz09"));
+    }
+
+    // OpenMW character.cpp:84-90 @ f4bec41: base, then " - 1", " - 2".
+    @Test
+    void uniqueNameSuffixesUntilFree() {
+        assertEquals("Foo.jvmsave", SaveFormat.uniqueSlotFileName("Foo", name -> false));
+        Set<String> taken = Set.of("Foo.jvmsave", "Foo - 1.jvmsave");
+        assertEquals("Foo - 2.jvmsave", SaveFormat.uniqueSlotFileName("Foo", taken::contains));
+    }
+
+    // OpenMW character.cpp:32-40 @ f4bec41 (ciEndsWith .esm/.omwgame).
+    @Test
+    void firstGameFilePicksEsmOrOmwgame() {
+        assertEquals("Morrowind.ESM",
+                SaveFormat.getFirstGameFile(List.of("a.omwscripts", "Morrowind.ESM")));
+        assertEquals("x.omwgame", SaveFormat.getFirstGameFile(List.of("x.omwgame")));
+        assertEquals("", SaveFormat.getFirstGameFile(List.of("x.esp", "y.omwaddon")));
+        assertEquals("", SaveFormat.getFirstGameFile(List.of()));
+    }
+
+    // OpenMW savedgame.cpp:73-88 @ f4bec41 (ciEqual membership).
+    @Test
+    void missingContentFilesCaseInsensitive() {
+        List<String> missing = SaveFormat.getMissingContentFiles(
+                List.of("Morrowind.esm", "Foo.ESP", "bar.omwaddon"),
+                List.of("morrowind.ESM", "BAR.OMWADDON"));
+        assertEquals(List.of("Foo.ESP"), missing);
+        assertEquals(List.of(), SaveFormat.getMissingContentFiles(List.of(), List.of("x")));
+    }
+
+    // OpenMW savegamedialog.cpp:395-414 @ f4bec41 with en templates
+    // "{hours} h ", "{minutes} min ", "{seconds} s " (trailing space).
+    // 3661 s: 3661/3600 = 1 h; (3661/60)%60 = 61%60 = 1 min; 3661%60 = 1 s.
+    // 7322 s: 7322/3600 = 2 h; (7322/60)%60 = 122%60 = 2 min; 7322%60 = 2 s.
+    // 59 s: 0 h, (59/60)%60 = 0 min, 59 s. 60 s: 0 h, 1 min, 0 s.
+    @Test
+    void formatTimePlayedMatchesUpstreamArithmetic() {
+        assertEquals("0 s ", SaveFormat.formatTimePlayed(0));
+        assertEquals("0 s ", SaveFormat.formatTimePlayed(-5));
+        assertEquals("59 s ", SaveFormat.formatTimePlayed(59));
+        assertEquals("1 min ", SaveFormat.formatTimePlayed(60));
+        assertEquals("1 h ", SaveFormat.formatTimePlayed(3600));
+        assertEquals("1 h 1 min 1 s ", SaveFormat.formatTimePlayed(3661));
+        assertEquals("2 h 2 min 2 s ", SaveFormat.formatTimePlayed(7322));
+        // Cast truncates toward zero first: 59.9 -> 59 s.
+        assertEquals("59 s ", SaveFormat.formatTimePlayed(59.9));
+    }
+
+    // Round-trip: header equality is exact; body spot-checked field
+    // by field because JournalEntry (existing type) has no equals.
+    @Test
+    void snapshotRoundTripPreservesHeaderAndBody() throws IOException {
+        SaveSnapshot original = fullSnapshot();
+        SaveSnapshot restored = SaveFormat.deserialize(SaveFormat.serialize(original));
+        assertEquals(original.header(), restored.header());
+        assertEquals(4, restored.levelProgress());
+        assertEquals(List.of(1, 2, 0, 0, 0, 3, 0, 0), restored.skillIncreasesForAttribute());
+        assertEquals(List.of(5, 0, 2), restored.skillIncreasesForSpecialization());
+        assertEquals(original.attributes(), restored.attributes());
+        assertEquals(original.skills(), restored.skills());
+        assertEquals(original.vitals(), restored.vitals());
+        assertEquals(List.of("iron_sword", "gold_001", "gold_001"), restored.lootIds());
+        assertEquals(Map.of(2, "iron_sword", 0, "shirt"), restored.wornBySlot());
+        assertEquals(List.of("flare", "heal"), restored.spells());
+        assertEquals("heal", restored.selectedSpell());
+        assertEquals(Map.of("weekly_power", 123.5), restored.usedPowers());
+        assertEquals(1, restored.journalEntries().size());
+        JournalEntry entry = restored.journalEntries().get(0);
+        assertEquals("main_quest", entry.questId);
+        assertEquals(30, entry.stage);
+        assertEquals("Text with émoji 🐍 and\nnewline", entry.text);
+        assertEquals("info_1", entry.infoId);
+        assertEquals(7, entry.dayOfMonth);
+        assertEquals(2, entry.month);
+        assertEquals(100, entry.day);
+        assertEquals(Map.of("main_quest", 30), restored.journalStages());
+        assertEquals(Map.of("global_var", 2.5f), restored.scriptGlobals());
+        assertEquals(Map.of("npc_a", 55), restored.actorDispositions());
+        assertEquals(100f, restored.feetX());
+        assertEquals(200f, restored.feetY());
+        assertEquals(-50f, restored.feetZ());
+        assertEquals(1.5f, restored.yaw());
+        assertEquals(-0.25f, restored.pitch());
+        assertTrue(restored.thirdPerson());
+        assertEquals(180f, restored.cameraDistance());
+        assertEquals(SaveSnapshot.CellDescriptor.interior("Balmora"), restored.cell());
+        assertEquals(List.of(new SaveSnapshot.QuickKey(1, "heal")), restored.quickKeys());
+        // Header-only parse ignores the body entirely.
+        assertEquals(original.header(), SaveFormat.parseHeader(SaveFormat.serialize(original)));
+    }
+
+    // Empty-body snapshot round-trips with record equality (no
+    // JournalEntry elements to break equals).
+    @Test
+    void headerOnlySnapshotRoundTripsIdentical() throws IOException {
+        SaveSnapshot original = SaveSnapshot.headerOnly(header("QuickSave", 3));
+        assertEquals(original, SaveFormat.deserialize(SaveFormat.serialize(original)));
+        assertTrue(SaveFormat.deserialize(SaveFormat.serialize(original)).quickKeys().isEmpty());
+    }
+
+    // Version gate mirrors statemanagerimp.cpp:462-466 @ f4bec41.
+    @Test
+    void versionGateRejectsNewOldAndBadMagic() {
+        byte[] tooNew = preambleBytes(2);
+        SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
+                () -> SaveFormat.deserialize(tooNew));
+        assertEquals(2, newer.version);
+        assertTrue(newer.getMessage().contains("too new"));
+
+        SaveFormat.TooOldException older = assertThrows(SaveFormat.TooOldException.class,
+                () -> SaveFormat.deserialize(preambleBytes(0)));
+        assertEquals(0, older.version);
+        assertTrue(older.getMessage().contains("too old"));
+
+        byte[] badMagic = "XXXX........".getBytes(StandardCharsets.UTF_8);
+        assertThrows(SaveFormat.BadMagicException.class, () -> SaveFormat.deserialize(badMagic));
+        // Truncated file cannot even yield a header.
+        assertThrows(IOException.class, () -> SaveFormat.parseHeader(new byte[] {'J', 'V'}));
+    }
+
+    private static byte[] preambleBytes(int version) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try {
+            java.io.DataOutputStream dos = new java.io.DataOutputStream(out);
+            dos.write(SaveFormat.MAGIC);
+            dos.writeInt(version);
+            dos.flush();
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+        return out.toByteArray();
+    }
+
+    // Signature = max by (level, timestamp), character.cpp:192-204.
+    // Slots: A(level 2, t=100), B(level 5, t=50), C(level 5, t=200).
+    // Max level 5 ties B/C; timestamp 200 > 50 picks C.
+    @Test
+    void signaturePicksMaxLevelThenNewest() {
+        SaveStore.Slot a = new SaveStore.Slot(Path.of("a.jvmsave"), header("A", 2), 100L);
+        SaveStore.Slot b = new SaveStore.Slot(Path.of("b.jvmsave"), header("B", 5), 50L);
+        SaveStore.Slot c = new SaveStore.Slot(Path.of("c.jvmsave"), header("C", 5), 200L);
+        SaveStore.Character character = new SaveStore.Character("Hero", Path.of("Hero"),
+                List.of(a, b, c));
+        assertEquals("C", character.getSignature().description());
+        assertThrows(IllegalStateException.class,
+                () -> new SaveStore.Character("E", Path.of("E"), List.of()).getSignature());
+    }
+
+    // Character ordering, character.cpp:21-30: both empty by path;
+    // empty last; else newest compared reversed (newer first).
+    // Left newest t=300 (C), right newest t=100 (A): right < left
+    // asks 100 < 300 true, so compare(left,right) < 0 (left first).
+    @Test
+    void characterOrderingNewestFirstEmptyLast() {
+        SaveStore.Slot a = new SaveStore.Slot(Path.of("a.jvmsave"), header("A", 2), 100L);
+        SaveStore.Slot c = new SaveStore.Slot(Path.of("c.jvmsave"), header("C", 5), 200L);
+        SaveStore.Slot d = new SaveStore.Slot(Path.of("d.jvmsave"), header("D", 1), 300L);
+        SaveStore.Character left = new SaveStore.Character("Left", Path.of("Left"), List.of(c, d));
+        SaveStore.Character right = new SaveStore.Character("Right", Path.of("Right"), List.of(a));
+        SaveStore.Character empty = new SaveStore.Character("Empty", Path.of("Empty"), List.of());
+        assertTrue(SaveStore.compareCharacters(left, right) < 0);
+        assertTrue(SaveStore.compareCharacters(right, left) > 0);
+        assertTrue(SaveStore.compareCharacters(empty, right) > 0);
+        assertTrue(SaveStore.compareCharacters(right, empty) < 0);
+        SaveStore.Character emptyA = new SaveStore.Character("Aaa", Path.of("Aaa"), List.of());
+        SaveStore.Character emptyB = new SaveStore.Character("Bbb", Path.of("Bbb"), List.of());
+        assertTrue(SaveStore.compareCharacters(emptyA, emptyB) < 0);
+    }
+
+    // Scan skips corrupt files silently (character.cpp:109-117);
+    // valid header still lists; wrong-game header skipped too.
+    @Test
+    void scanSkipsCorruptAndWrongGameFiles() throws IOException {
+        Path root = tempDir.resolve("saves");
+        SaveStore store = new SaveStore(root, "Morrowind.esm", null);
+        SaveStore.Slot good = store.save(SaveSnapshot.headerOnly(header("Good", 4)));
+        Path charDir = good.path().getParent();
+        Files.writeString(charDir.resolve("junk.jvmsave"), "not a save at all");
+        // Wrong-game file: valid v1 bytes, other first game file.
+        SaveFormat.Header otherGame = SaveFormat.Header.builder()
+                .description("OtherGameSave").playerName("Test Hero").playerLevel(9)
+                .contentFiles(List.of("OtherGame.esm")).build();
+        Files.write(charDir.resolve("OtherGameSave.jvmsave"),
+                SaveFormat.serialize(SaveSnapshot.headerOnly(otherGame)));
+
+        store.rescan();
+        assertEquals(1, store.characters().size());
+        List<SaveStore.Slot> slots = store.characters().get(0).slots();
+        assertEquals(1, slots.size());
+        assertEquals("Good", slots.get(0).description());
+        // junk.jvmsave failed its header read -> one warning (the
+        // wrong-game file parses fine and is filtered silently).
+        assertEquals(1, store.scanWarnings().size());
+        assertTrue(store.scanWarnings().get(0).contains("junk.jvmsave"));
+    }
+
+    // Save -> rescan lists newest-first; load round-trips header;
+    // last-savegame stamped (statemanagerimp.cpp:342-343).
+    @Test
+    void saveRescanAndLoadRoundTrip() throws IOException {
+        List<String> hooks = new ArrayList<>();
+        SaveStore store = new SaveStore(tempDir.resolve("saves"), "", hooks::add);
+        SaveStore.Slot first = store.save(SaveSnapshot.headerOnly(header("First", 1)));
+        SaveStore.Slot second = store.save(SaveSnapshot.headerOnly(header("Second", 2)));
+        // Deterministic stamps: First at 1s, Second at 2s after epoch
+        // (same-millis writes would leave scan order unspecified).
+        Files.setLastModifiedTime(first.path(),
+                java.nio.file.attribute.FileTime.fromMillis(1_000L));
+        Files.setLastModifiedTime(second.path(),
+                java.nio.file.attribute.FileTime.fromMillis(2_000L));
+        assertEquals(second.path(), store.lastSavegame());
+        assertTrue(hooks.contains(first.path().getParent().getFileName().toString()));
+
+        store.rescan();
+        assertEquals(1, store.characters().size());
+        List<SaveStore.Slot> newestFirst = store.characters().get(0).slotsNewestFirst();
+        assertEquals(2, newestFirst.size());
+        assertEquals("Second", newestFirst.get(0).description());
+        assertEquals("First", newestFirst.get(1).description());
+
+        SaveSnapshot loaded = store.load(newestFirst.get(0));
+        assertEquals("Second", loaded.header().description());
+        assertEquals(2, loaded.header().playerLevel());
+        assertEquals(newestFirst.get(0).path(), store.lastSavegame());
+    }
+
+    // Duplicate description creates a suffixed file (character.cpp
+    // :84-90): "Dup.jvmsave" exists -> "Dup - 1.jvmsave".
+    @Test
+    void duplicateDescriptionGetsSuffixedFile() throws IOException {
+        SaveStore store = new SaveStore(tempDir.resolve("saves"), "", null);
+        SaveStore.Slot one = store.save(SaveSnapshot.headerOnly(header("Dup", 1)));
+        SaveStore.Slot two = store.save(SaveSnapshot.headerOnly(header("Dup", 1)));
+        assertEquals("Dup.jvmsave", one.path().getFileName().toString());
+        assertEquals("Dup - 1.jvmsave", two.path().getFileName().toString());
+    }
+
+    // Deleting the last slot collapses the character and removes
+    // the empty directory (charactermanager.cpp:46-54,
+    // character.cpp:124-137 cleanup).
+    @Test
+    void deleteLastSlotCollapsesCharacter() throws IOException {
+        List<String> hooks = new ArrayList<>();
+        SaveStore store = new SaveStore(tempDir.resolve("saves"), "", hooks::add);
+        SaveStore.Slot slot = store.save(SaveSnapshot.headerOnly(header("Only", 1)));
+        Path charDir = slot.path().getParent();
+        assertTrue(Files.isDirectory(charDir));
+
+        store.deleteSlot(slot);
+        assertTrue(store.characters().isEmpty());
+        assertFalse(Files.exists(charDir));
+        assertEquals(null, store.currentCharacter());
+        assertEquals("", hooks.get(hooks.size() - 1));
+        assertThrows(IllegalStateException.class, () -> store.deleteSlot(slot));
+    }
+
+    // Failed write leaves the old file intact: serialization runs
+    // before any file touch, so a null-header snapshot (rejected
+    // by the record) cannot clobber the existing save. No new
+    // slot entry appears either (statemanagerimp.cpp:362-367).
+    @Test
+    void failedSaveLeavesOldFileIntact() throws IOException {
+        SaveStore store = new SaveStore(tempDir.resolve("saves"), "", null);
+        SaveStore.Slot slot = store.save(SaveSnapshot.headerOnly(header("Keep", 7)));
+        byte[] before = Files.readAllBytes(slot.path());
+        int slotCount = store.characters().get(0).slots().size();
+
+        assertThrows(NullPointerException.class, () -> {
+            SaveSnapshot broken = new SaveSnapshot(null, 0, List.of(), List.of(), List.of(),
+                    List.of(), null, List.of(), Map.of(), List.of(), "", Map.of(),
+                    List.of(), Map.of(), Map.of(), Map.of(), 0f, 0f, 0f, 0f, 0f,
+                    false, 0f, null, List.of());
+            store.updateSlot(slot, broken);
+        });
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(slot.path())));
+        assertEquals(slotCount, store.characters().get(0).slots().size());
+        assertEquals("Keep", store.load(slot).header().description());
+    }
+}

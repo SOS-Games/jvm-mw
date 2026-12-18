@@ -25,6 +25,15 @@ public final class EsmReader {
     private boolean subCached;
     private String recName = "";
     private String subName = "";
+    /** String decoding for this reader; WINDOWS_1252 until the app threads the data encoding. */
+    private TextEncoding encoding = TextEncoding.WINDOWS_1252;
+
+    /** Set the text encoding used by string reads (null keeps the current one). */
+    public void setEncoding(TextEncoding encoding) {
+        if (encoding != null) {
+            this.encoding = encoding;
+        }
+    }
 
     public EsmReader(byte[] data) {
         buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
@@ -250,6 +259,6 @@ public final class EsmReader {
         while (end < raw.length && raw[end] != 0) {
             end++;
         }
-        return new String(raw, 0, end, StandardCharsets.ISO_8859_1);
+        return encoding.decode(raw, 0, end);
     }
 }

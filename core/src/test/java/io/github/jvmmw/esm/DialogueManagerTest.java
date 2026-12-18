@@ -1,0 +1,343 @@
+package io.github.jvmmw.esm;
+
+import io.github.jvmmw.ui.PersuasionScreen;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * DialogueManager conversation flow (dialoguemanagerimp.cpp
+ * @ f4bec41) against fake actor/journal/persuasion seams. Result
+ * scripts run through the real DialogueScripts subset.
+ */
+class DialogueManagerTest {
+    private static final class FakeConditions implements DialogueFilter.Conditions {
+        int derived = 50;
+        Map<String, EsmDial> dials = Map.of();
+        @Override public String actorId() { return "Aldred"; }
+        @Override public int derivedDisposition() { return derived; }
+        @Override public EsmDial findDialogue(String id) { return dials.get(id); }
+    }
+
+    private static final class FakeActor implements DialogueManager.ActorState {
+        int base = 50;
+        boolean dead;
+        boolean talked;
+        int derivedMinusCharm;
+        final FakeConditions conditions = new FakeConditions();
+        @Override public String actorId() { return "Aldred"; }
+        @Override public boolean isDead() { return dead; }
+        @Override public boolean hasTalkedToPlayer() { return talked; }
+        @Override public void markTalkedToPlayer() { talked = true; }
+        @Override public int getBaseDisposition() { return base; }
+        @Override public void setBaseDisposition(int value) { base = value; }
+        @Override public DialogueFilter.Conditions conditions() { return conditions; }
+        @Override public int derivedMinusCharm() { return derivedMinusCharm; }
+        @Override public DialogueDefines.Context definesContext() {
+            return new DialogueDefines.Context() {
+                @Override public String getActorName() { return "Aldred"; }
+            };
+        }
+    }
+
+    private static final class FakeJournal implements DialogueManager.JournalSink {
+        final Set<String> entries = new LinkedHashSet<>();
+        final List<String> added = new ArrayList<>();
+        @Override public boolean hasJournalEntry(String topicId, String infoId) {
+            return entries.contains(topicId + "|" + infoId);
+        }
+        @Override public void addTopic(String topicId, String infoId) {
+            entries.add(topicId + "|" + infoId);
+            added.add(topicId + "|" + infoId);
+        }
+        @Override public void removeLastAddedTopicResponse(String topicId, String actorName) { }
+    }
+
+    private static final class RecordingSink implements DialogueManager.ResponseSink {
+        final List<String> titles = new ArrayList<>();
+        final List<String> texts = new ArrayList<>();
+        @Override public void addResponse(String title, String text, boolean needMargin) {
+            titles.add(title);
+            texts.add(text);
+        }
+    }
+
+    private static final class FakePersuasion implements DialogueManager.PersuasionStats {
+        PersuasionRules.Result result = new PersuasionRules.Result(true, 7, 3, 55, 45);
+        final List<Integer> goldTransfers = new ArrayList<>();
+        int flee = -1;
+        int fight = -1;
+        Boolean skillSuccess;
+        @Override public PersuasionRules.Result persuade(PersuasionRules.Type type, int roll) { return result; }
+        @Override public void setAiSettings(int flee, int fight) { this.flee = flee; this.fight = fight; }
+        @Override public void skillUsageSucceeded(boolean success) { skillSuccess = success; }
+        @Override public void transferGold(int gold) { goldTransfers.add(gold); }
+        @Override public int playerGold() { return 500; }
+    }
+
+    private static EsmDialInfo info(String id, String response) {
+        EsmDialInfo info = new EsmDialInfo();
+        info.id = id;
+        info.response = response;
+        return info;
+    }
+
+    private static EsmDial dial(String id, int type, EsmDialInfo... infos) {
+        EsmDial dial = new EsmDial();
+        dial.id = id;
+        dial.type = type;
+        for (EsmDialInfo info : infos) {
+            dial.infos.add(info);
+        }
+        return dial;
+    }
+
+    private static Map<String, EsmDial> dialMap(EsmDial... dials) {
+        Map<String, EsmDial> map = new LinkedHashMap<>();
+        for (EsmDial dial : dials) {
+            map.put(dial.id.toLowerCase(java.util.Locale.ROOT), dial);
+        }
+        return map;
+    }
+
+    private static DialogueManager manager(Map<String, EsmDial> dials, FakeJournal journal,
+                                           FakePersuasion persuasion) {
+        Map<String, String> gmsts = Map.of(
+            "sServiceRefusal", "Service Refusal",
+            "sBribeSuccess", "Your bribe is appreciated");
+        return new DialogueManager(dials, new FactionReactionStore(Map.of()),
+            null, null, null, gmsts::get, null, null, journal, persuasion,
+            () -> 0, () -> true, null);
+    }
+
+    private static EsmDial greetingDial(String response) {
+        return dial("Greeting", EsmDial.TYPE_GREETING, info("greetingInfo", response));
+    }
+
+    @Test
+    void greetingResponseLearnsOnlyMentionedTopic() {
+        // addTopicsFromText (:117-126): topics named in the reply and
+        // known to this actor become player-known; others do not.
+        EsmDialInfo stuffInfo = info("stuffInfo", "Stuff answer");
+        stuffInfo.actor = "Aldred";
+        Map<String, EsmDial> dials = dialMap(
+            greetingDial("Tell me about stuff please"),
+            dial("stuff", EsmDial.TYPE_TOPIC, stuffInfo),
+            dial("other", EsmDial.TYPE_TOPIC, info("otherInfo", "Other answer")));
+        FakeActor actor = new FakeActor();
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        RecordingSink sink = new RecordingSink();
+        assertTrue(manager.startDialogue(actor, sink));
+        assertEquals("Tell me about stuff please", sink.texts.get(0));
+        assertTrue(manager.knowsTopic("stuff"));
+        assertFalse(manager.knowsTopic("other"));
+        assertEquals(List.of("stuff"), manager.availableTopics());
+        // Actor-specific answer and not yet journaled: Specific = 1.
+        assertEquals(1, manager.topicFlag("stuff"));
+        assertEquals(0, manager.topicFlag("other"));
+    }
+
+    @Test
+    void exhaustedClearsWhenAnswerLeadsToUnknownTopic() {
+        // Unexhaustion pass (:377-395).
+        FakeJournal journal = new FakeJournal();
+        journal.entries.add("stuff|stuffInfo");
+        Map<String, EsmDial> dials = dialMap(
+            greetingDial("Hello"),
+            dial("stuff", EsmDial.TYPE_TOPIC, info("stuffInfo", "Ask @other#")),
+            dial("other", EsmDial.TYPE_TOPIC, info("otherInfo", "Other answer")));
+        DialogueManager manager = manager(dials, journal, new FakePersuasion());
+        manager.addTopic("stuff");
+        assertTrue(manager.startDialogue(new FakeActor(), new RecordingSink()));
+        manager.availableTopics();
+        assertEquals(0, manager.topicFlag("stuff"));
+    }
+
+    @Test
+    void exhaustedStaysWhenLeadTopicAlreadyKnown() {
+        FakeJournal journal = new FakeJournal();
+        journal.entries.add("stuff|stuffInfo");
+        Map<String, EsmDial> dials = dialMap(
+            greetingDial("Hello"),
+            dial("stuff", EsmDial.TYPE_TOPIC, info("stuffInfo", "Ask @other#")),
+            dial("other", EsmDial.TYPE_TOPIC, info("otherInfo", "Other answer")));
+        DialogueManager manager = manager(dials, journal, new FakePersuasion());
+        manager.addTopic("stuff");
+        manager.addTopic("other");
+        assertTrue(manager.startDialogue(new FakeActor(), new RecordingSink()));
+        manager.availableTopics();
+        assertEquals(2, manager.topicFlag("stuff"));
+    }
+
+    @Test
+    void choiceFlowReSearchesSecondResponseAndRunsItsScript() {
+        // questionAnswered (:464-509): follow-up INFO text comes from
+        // a fresh Choice-filtered search, then its script runs.
+        EsmDialInfo followOne = info("followOne", "You picked one");
+        followOne.conditions.add(choiceCondition(1));
+        followOne.resultScript = "ModDisposition 5";
+        EsmDialInfo followTwo = info("followTwo", "You picked two");
+        followTwo.conditions.add(choiceCondition(2));
+        EsmDialInfo first = info("first", "Pick one");
+        first.resultScript = "Choice \"One\" 1 \"Two\" 2";
+        Map<String, EsmDial> dials = dialMap(
+            greetingDial("Hello"),
+            dial("topic1", EsmDial.TYPE_TOPIC, followOne, followTwo, first));
+        FakeActor actor = new FakeActor();
+        FakeJournal journal = new FakeJournal();
+        DialogueManager manager = manager(dials, journal, new FakePersuasion());
+        RecordingSink sink = new RecordingSink();
+        assertTrue(manager.startDialogue(actor, sink));
+
+        manager.keywordSelected("topic1", sink);
+        assertEquals("Pick one", sink.texts.get(1));
+        assertTrue(manager.inChoice());
+        assertEquals(2, manager.choices().size());
+        assertEquals("One", manager.choices().get(0).text());
+        assertEquals(2, manager.choices().get(1).id());
+
+        // Topics stay unclickable during a choice (:426).
+        manager.keywordSelected("topic1", sink);
+        assertEquals(2, sink.texts.size());
+
+        manager.questionAnswered(1, sink);
+        assertEquals("You picked one", sink.texts.get(2));
+        assertEquals(55, actor.base);
+        assertTrue(journal.added.contains("topic1|followOne"));
+        assertFalse(manager.inChoice());
+        assertTrue(manager.choices().isEmpty());
+    }
+
+    private static EsmDialCondition choiceCondition(int value) {
+        EsmDialCondition condition = new EsmDialCondition();
+        condition.function = 50;
+        condition.comparison = '0';
+        condition.value = value;
+        return condition;
+    }
+
+    @Test
+    void goodbyeCommitClampsToDerivedMinusCharmRange() {
+        // (:441-462): sync original = current = 50, barter +60
+        // permanent -> current 110. With zero = 20 the committed
+        // base clamps to min(50+60, 100-20) = 80.
+        Map<String, EsmDial> dials = dialMap(greetingDial("Hello"));
+        FakeActor actor = new FakeActor();
+        actor.derivedMinusCharm = 20;
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        assertTrue(manager.startDialogue(actor, new RecordingSink()));
+        manager.updateOriginalDisposition();
+        manager.applyBarterDispositionChange(60);
+        assertEquals(60, manager.getPermanentDispositionChange());
+        manager.goodbyeSelected();
+        assertEquals(80, actor.base);
+        assertEquals(0, manager.getCurrentDisposition());
+        assertEquals(0, manager.getPermanentDispositionChange());
+    }
+
+    @Test
+    void goodbyeCommitClampsNegativeEnd() {
+        // Sync at 10, barter -50 permanent -> original+perm = -40;
+        // zero = 30 clamps the low end to -30.
+        Map<String, EsmDial> dials = dialMap(greetingDial("Hello"));
+        FakeActor actor = new FakeActor();
+        actor.base = 10;
+        actor.derivedMinusCharm = 30;
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        assertTrue(manager.startDialogue(actor, new RecordingSink()));
+        manager.updateOriginalDisposition();
+        manager.applyBarterDispositionChange(-50);
+        manager.goodbyeSelected();
+        assertEquals(-30, actor.base);
+    }
+
+    @Test
+    void goodbyeWithoutChangesLeavesBaseAlone() {
+        Map<String, EsmDial> dials = dialMap(greetingDial("Hello"));
+        FakeActor actor = new FakeActor();
+        actor.base = 40;
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        assertTrue(manager.startDialogue(actor, new RecordingSink()));
+        manager.updateOriginalDisposition();
+        manager.goodbyeSelected();
+        assertEquals(40, actor.base);
+    }
+
+    @Test
+    void serviceRefusalUsesInvertedDisposition() {
+        // checkServiceRefused (:595-623): inverted filter over the
+        // "Service Refusal" dialogue, GMST title sServiceRefusal.
+        EsmDialInfo refusalInfo = info("refusalInfo", "No service for you");
+        refusalInfo.disposition = 80;
+        Map<String, EsmDial> dials = dialMap(
+            greetingDial("Hello"),
+            dial("Service Refusal", EsmDial.TYPE_TOPIC, refusalInfo));
+        FakeActor actor = new FakeActor();
+        actor.conditions.derived = 30;
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        RecordingSink sink = new RecordingSink();
+        assertTrue(manager.startDialogue(actor, sink));
+        assertTrue(manager.checkServiceRefused(sink, DialogueManager.ServiceType.BARTER));
+        assertEquals("Service Refusal", sink.titles.get(1));
+        assertEquals("No service for you", sink.texts.get(1));
+        actor.conditions.derived = 90;
+        assertFalse(manager.checkServiceRefused(sink, DialogueManager.ServiceType.BARTER));
+        assertEquals(2, sink.texts.size());
+    }
+
+    @Test
+    void deadActorRefusesDialogue() {
+        // startDialogue (:146-148).
+        Map<String, EsmDial> dials = dialMap(greetingDial("Hello"));
+        FakeActor actor = new FakeActor();
+        actor.dead = true;
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        RecordingSink sink = new RecordingSink();
+        assertFalse(manager.startDialogue(actor, sink));
+        assertTrue(sink.texts.isEmpty());
+    }
+
+    @Test
+    void greetingTextPassesThroughDefines() {
+        // fixDefinesDialog applied to the greeting (:185).
+        Map<String, EsmDial> dials = dialMap(greetingDial("%Name greets you"));
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        RecordingSink sink = new RecordingSink();
+        assertTrue(manager.startDialogue(new FakeActor(), sink));
+        assertEquals("Aldred greets you", sink.texts.get(0));
+    }
+
+    @Test
+    void persuadeAppliesTempPermAiAndBribeGold() {
+        // persuade (:533-581): temp 7 / perm 3 from the fake result,
+        // AI settings returned as data, bribe 10 moves on success,
+        // result topic executes with its GMST title.
+        Map<String, EsmDial> dials = dialMap(
+            greetingDial("Hello"),
+            dial("Bribe Success", EsmDial.TYPE_PERSUASION, info("bribeInfo", "Pleasure doing business")));
+        FakeActor actor = new FakeActor();
+        FakePersuasion persuasion = new FakePersuasion();
+        DialogueManager manager = manager(dials, new FakeJournal(), persuasion);
+        RecordingSink sink = new RecordingSink();
+        assertTrue(manager.startDialogue(actor, sink));
+        manager.updateOriginalDisposition();
+        manager.persuade(PersuasionScreen.Action.BRIBE_10, sink);
+        assertEquals(57, actor.base);
+        assertEquals(3, manager.getPermanentDispositionChange());
+        assertEquals(List.of(10), persuasion.goldTransfers);
+        assertEquals(55, persuasion.flee);
+        assertEquals(45, persuasion.fight);
+        assertEquals(Boolean.TRUE, persuasion.skillSuccess);
+        assertEquals("Your bribe is appreciated", sink.titles.get(1));
+        assertEquals("Pleasure doing business", sink.texts.get(1));
+    }
+}

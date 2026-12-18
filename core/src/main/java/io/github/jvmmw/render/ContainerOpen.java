@@ -13,6 +13,8 @@ import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.math.collision.Ray;
 
+import io.github.jvmmw.esm.ContainerStore;
+import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.nif.KfFile;
 import io.github.jvmmw.nif.NiKeyframeController;
 import io.github.jvmmw.nif.NiKeyframeData;
@@ -47,8 +49,11 @@ public final class ContainerOpen {
         public final SceneNode node;
         public final String refId;
         public final KfFile kf;
-        /** This placement's own copy of the record contents. Taking mutates it. */
-        public final List<io.github.jvmmw.esm.EsmObject.ContItem> contents = new ArrayList<>();
+        /** Template contents copied from the record; the store fills from these on first open. */
+        final List<io.github.jvmmw.esm.EsmObject.ContItem> template = new ArrayList<>();
+        /** Per-unit store behind this placement (filled lazily via {@link #ensureFilled}). */
+        public final ContainerStore store = new ContainerStore(false);
+        private boolean filled;
         /** Loot pane heading. Empty shows "Container"; corpses carry the actor name. */
         public String title = "";
         final Map<String, SceneNode> bones = new HashMap<>();
@@ -63,6 +68,24 @@ public final class ContainerOpen {
             this.refId = refId;
             this.kf = kf;
             index(node);
+        }
+
+        /**
+         * Fill the store from the template contents once, folding
+         * stackables and gold. Direct entry construction (not
+         * ItemStoreFill) so leveled ids keep today's contents exactly.
+         */
+        public void ensureFilled(java.util.function.Function<String, io.github.jvmmw.esm.EsmObject> resolver,
+                                 ContainerStore.EnchantChargeOf maxChargeOf) {
+            if (filled) {
+                return;
+            }
+            filled = true;
+            for (io.github.jvmmw.esm.EsmObject.ContItem item : template) {
+                String id = item.item.toLowerCase(Locale.ROOT);
+                ItemUnit proto = new ItemUnit(id, resolver == null ? null : resolver.apply(id), item.count);
+                store.add(proto, item.count, maxChargeOf);
+            }
         }
 
         boolean hasOpen() {
@@ -121,7 +144,7 @@ public final class ContainerOpen {
         Placed placed = new Placed(node, refId, kf);
         if (contents != null) {
             for (io.github.jvmmw.esm.EsmObject.ContItem item : contents) {
-                placed.contents.add(new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count));
+                placed.template.add(new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count));
             }
         }
         containers.add(placed);
@@ -139,71 +162,88 @@ public final class ContainerOpen {
         placed.title = title == null ? "" : title;
         if (contents != null) {
             for (io.github.jvmmw.esm.EsmObject.ContItem item : contents) {
-                placed.contents.add(new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count));
+                placed.template.add(new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count));
             }
         }
         return placed;
     }
 
-    /** Move one contents entry out. Returns the item ids taken (one per unit). */
-    public static List<String> take(Placed placed, int index) {
+    /** Move one live entry out whole. Returns the taken units. */
+    public static List<ItemUnit> take(Placed placed, int index) {
         return take(placed, index, Integer.MAX_VALUE);
     }
 
     /**
-     * Move up to {@code count} units out of one contents entry. The
-     * count is clamped to what the entry holds; a non-positive count
-     * takes nothing. Returns the item ids taken (one per unit).
+     * Move up to {@code count} units out of the live entry at
+     * {@code index} (live-entry order). The count is clamped to what
+     * the entry holds; a non-positive count takes nothing.
      */
-    public static List<String> take(Placed placed, int index, int count) {
-        List<String> taken = new ArrayList<>();
-        if (placed == null || count <= 0 || index < 0 || index >= placed.contents.size()) {
+    public static List<ItemUnit> take(Placed placed, int index, int count) {
+        List<ItemUnit> taken = new ArrayList<>();
+        if (placed == null || count <= 0) {
             return taken;
         }
-        io.github.jvmmw.esm.EsmObject.ContItem item = placed.contents.get(index);
-        int n = Math.min(count, item.count);
-        if (n >= item.count) {
-            placed.contents.remove(index);
-        } else {
-            placed.contents.set(index, new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count - n));
+        List<ItemUnit> live = placed.store.liveEntries();
+        if (index < 0 || index >= live.size()) {
+            return taken;
         }
-        for (int i = 0; i < n; i++) {
-            taken.add(item.item);
+        return take(placed, live.get(index), count);
+    }
+
+    /**
+     * Move up to {@code count} units out of one store entry. A full
+     * take hands over the entry itself; a partial take leaves the
+     * remainder and hands over a copy with the taken count.
+     */
+    public static List<ItemUnit> take(Placed placed, ItemUnit entry, int count) {
+        List<ItemUnit> taken = new ArrayList<>();
+        if (placed == null || entry == null || count <= 0) {
+            return taken;
+        }
+        int signed = entry.getCount(false);
+        int abs = Math.abs(signed);
+        int n = Math.min(count, abs);
+        if (n <= 0) {
+            return taken;
+        }
+        if (n >= abs) {
+            // Hand over a copy: the store entry itself stays behind at
+            // count zero (restoring its count would resurrect it live).
+            ItemUnit copy = entry.copy();
+            copy.setCount(signed);
+            placed.store.remove(entry, abs);
+            taken.add(copy);
+        } else {
+            placed.store.remove(entry, n);
+            ItemUnit copy = entry.copy();
+            copy.setCount(signed < 0 ? -n : n);
+            taken.add(copy);
         }
         return taken;
     }
 
     /**
-     * Put units back into the container, merging into an existing entry
-     * for the same item id when present. A non-positive count or an
-     * empty id changes nothing.
+     * Put units back into the container through the store add arm
+     * (stacking merge, gold folding). A non-positive count or an
+     * empty record id changes nothing.
      */
-    public static void putBack(Placed placed, String itemId, int count) {
-        if (placed == null || itemId == null || itemId.isEmpty() || count <= 0) {
+    public static void putBack(Placed placed, ItemUnit unit, int count,
+                               ContainerStore.EnchantChargeOf maxChargeOf) {
+        if (placed == null || unit == null || unit.recordId == null || unit.recordId.isEmpty() || count <= 0) {
             return;
         }
-        for (int i = 0; i < placed.contents.size(); i++) {
-            io.github.jvmmw.esm.EsmObject.ContItem item = placed.contents.get(i);
-            if (item.item.equalsIgnoreCase(itemId)) {
-                placed.contents.set(i, new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count + count));
-                return;
-            }
-        }
-        placed.contents.add(new io.github.jvmmw.esm.EsmObject.ContItem(itemId, count));
+        placed.store.add(unit, count, maxChargeOf);
     }
 
-    /** Move every contents entry out. Returns the item ids taken (one per unit). */
-    public static List<String> takeAll(Placed placed) {
-        List<String> taken = new ArrayList<>();
+    /** Move every live entry out whole. Returns the taken units. */
+    public static List<ItemUnit> takeAll(Placed placed) {
+        List<ItemUnit> taken = new ArrayList<>();
         if (placed == null) {
             return taken;
         }
-        for (io.github.jvmmw.esm.EsmObject.ContItem item : placed.contents) {
-            for (int i = 0; i < item.count; i++) {
-                taken.add(item.item);
-            }
+        for (ItemUnit entry : new ArrayList<>(placed.store.liveEntries())) {
+            taken.addAll(take(placed, entry, Integer.MAX_VALUE));
         }
-        placed.contents.clear();
         return taken;
     }
 

@@ -20,6 +20,17 @@ public final class CellRef {
     public final float[] rot = new float[3];
     public final float[] destPos = new float[3];
     public final float[] destRot = new float[3];
+    /** Per-unit state from ANAM/BNAM/XSOL/CNAM/INDX/XCHG/INTV/NAM9 (cellref.hpp:29-69 @ f4bec41). */
+    public int chargeInt = -1;
+    public float chargeFloat;
+    public float chargeIntRemainder;
+    public float enchantmentCharge = -1f;
+    public String soul = "";
+    public String owner = "";
+    public String faction = "";
+    public int factionRank = -2;
+    public String globalVariable = "";
+    public int count = 1;
 
     public String takeKey() {
         return frmr + ":" + refId + ":" + pos[0] + ":" + pos[1] + ":" + pos[2];

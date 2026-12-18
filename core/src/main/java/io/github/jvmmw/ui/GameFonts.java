@@ -46,6 +46,43 @@ public final class GameFonts {
         return bigger(new BitmapFont(), 15);
     }
 
+    /**
+     * The registry DefaultFont as a skin font, scaled to the GUI
+     * font size (guiFontSize / fileFontSize, so ink tracks the
+     * measurer scale). Null when the registry has no such font or
+     * its atlas cannot be read; callers fall back to
+     * {@link #loadDefault()}.
+     */
+    public static BitmapFont loadDefault(FontRegistry fonts, FontRegistry.ByteReader reader, int guiFontSize) {
+        return loadNamed(fonts, reader, fonts.defaultFontName(), guiFontSize);
+    }
+
+    /** One named registry font as a skin font; null when unavailable. */
+    public static BitmapFont loadNamed(FontRegistry fonts, FontRegistry.ByteReader reader,
+                                       String fontName, int guiFontSize) {
+        try {
+            RetainedFont retained = fonts.get(fontName);
+            if (retained == null) {
+                return null;
+            }
+            MwFont.Parsed parsed = retained.parsed();
+            String texPath = "fonts/" + parsed.texName.toLowerCase(java.util.Locale.ROOT) + ".tex";
+            byte[] tex = reader.read(texPath);
+            BitmapFont font = MwFont.build(parsed, tex, fonts.fontEncoding());
+            if (parsed.fontSize > 0) {
+                font.getData().setScale(guiFontSize / parsed.fontSize);
+            }
+            try {
+                Gdx.app.log("JVM-MW", "ui font from registry: " + fontName);
+            } catch (RuntimeException e) {
+                // No app yet (headless): stay quiet.
+            }
+            return font;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** Two points larger than the given native size. */
     private static BitmapFont bigger(BitmapFont font, int baseSize) {
         if (baseSize > 0) {

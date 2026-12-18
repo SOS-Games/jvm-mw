@@ -5,6 +5,8 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 
+import io.github.jvmmw.esm.TextEncoding;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -49,8 +51,15 @@ public final class MwFont {
         ByteBuffer buf = ByteBuffer.wrap(fntBytes).order(ByteOrder.LITTLE_ENDIAN);
         Parsed parsed = new Parsed();
         parsed.fontSize = buf.getFloat();
-        buf.getInt();
-        buf.getInt();
+        // OpenMW fontloader.cpp:417-430 @ f4bec41 reads two
+        // one-valued header ints; warn (do not throw) when they
+        // differ, so an odd-but-readable font still loads.
+        int headerOne = buf.getInt();
+        int headerTwo = buf.getInt();
+        if (headerOne != 1 || headerTwo != 1) {
+            System.err.println("MwFont: header ints are " + headerOne + ", " + headerTwo
+                + " (expected 1, 1); continuing");
+        }
         byte[] name = new byte[284];
         buf.get(name);
         int end = 0;
@@ -80,17 +89,47 @@ public final class MwFont {
         return parsed;
     }
 
-    /** Build a BitmapFont from .fnt and .tex bytes. Writes temp files for libGDX. */
+    /**
+     * Build a BitmapFont from .fnt and .tex bytes (CP437 font
+     * encoding, the WINDOWS_1252 data default). Writes temp files
+     * for libGDX.
+     */
     public static BitmapFont build(byte[] fntBytes, byte[] texBytes) throws IOException {
-        Parsed parsed = parse(fntBytes);
+        return build(parse(fntBytes), texBytes, TextEncoding.CP437);
+    }
+
+    /**
+     * Build a BitmapFont from a retained parse and .tex bytes.
+     * Char ids are Unicode code points through the font encoding
+     * (fontloader.cpp:631-679 @ f4bec41), with fallback codes and
+     * zero-size omitted codes emitted after the primaries, in
+     * upstream creation order. A short atlas warns and pads with
+     * transparent pixels instead of throwing.
+     */
+    public static BitmapFont build(Parsed parsed, byte[] texBytes, TextEncoding fontEncoding) throws IOException {
+        if (texBytes.length < 8) {
+            throw new IOException("Font atlas too short: " + texBytes.length + " bytes");
+        }
         ByteBuffer tex = ByteBuffer.wrap(texBytes).order(ByteOrder.LITTLE_ENDIAN);
         int width = tex.getInt();
         int height = tex.getInt();
-        if (width <= 0 || height <= 0 || texBytes.length < 8 + width * height * 4) {
+        if (width <= 0 || height <= 0) {
             throw new IOException("Bad font atlas size " + width + "x" + height);
         }
+        long neededLong = (long) width * height * 4;
+        if (neededLong > Integer.MAX_VALUE) {
+            throw new IOException("Font atlas too large: " + width + "x" + height);
+        }
+        int needed = (int) neededLong;
+        int available = Math.min(needed, texBytes.length - 8);
+        if (available < needed) {
+            System.err.println("MwFont: font atlas short (" + available + "/" + needed
+                + " bytes); padding with transparent pixels");
+        }
         Pixmap pixmap = new Pixmap(width, height, Pixmap.Format.RGBA8888);
-        pixmap.getPixels().put(texBytes, 8, width * height * 4);
+        pixmap.setColor(0f, 0f, 0f, 0f);
+        pixmap.fill();
+        pixmap.getPixels().put(texBytes, 8, available);
         Path dir = Files.createTempDirectory("jvmmw-mw-font-");
         try {
             String pageName = "mwfont.png";
@@ -108,36 +147,7 @@ public final class MwFont {
             .append(" scaleW=").append(width).append(" scaleH=").append(height)
             .append(" pages=1 packed=0 alphaChnl=1 redChnl=4 greenChnl=4 blueChnl=4\n");
         fnt.append("page id=0 file=\"mwfont.png\"\n");
-        List<String> charLines = new ArrayList<>(224);
-        for (GlyphRec g : parsed.glyphs) {
-            if (g.index < 32) {
-                continue;
-            }
-            int x = Math.round(g.tlx * width);
-            int y = Math.round(g.tly * height);
-            int w = Math.round(g.trx * width) - x;
-            int h = Math.round(g.bly * height) - y;
-            int advance = Math.round(g.width + g.kerningRight);
-            if (w <= 0 || h <= 0) {
-                if (g.index != 32) {
-                    continue;
-                }
-                // Space: no ink, advance only, parked on a transparent pixel.
-                x = 0;
-                y = 0;
-                w = 1;
-                h = 1;
-                advance = Math.max(1, advance);
-            }
-            if (advance == 0 && g.width != 0f) {
-                advance = 1;
-            }
-            int yoffset = Math.round(parsed.fontSize - g.ascent);
-            charLines.add("char id=" + g.index + " x=" + x + " y=" + y
-                + " width=" + w + " height=" + h
-                + " xoffset=" + Math.round(g.kerningLeft) + " yoffset=" + yoffset
-                + " xadvance=" + advance + " page=0 chnl=15");
-        }
+        List<String> charLines = charLines(parsed, width, height, fontEncoding);
         fnt.append("chars count=").append(charLines.size()).append('\n');
         for (String line : charLines) {
             fnt.append(line).append('\n');
@@ -145,5 +155,65 @@ public final class MwFont {
         Path fntPath = dir.resolve("mwfont.fnt");
         Files.writeString(fntPath, fnt.toString(), StandardCharsets.UTF_8);
         return new BitmapFont(new FileHandle(fntPath.toFile()));
+    }
+
+    /**
+     * The BMFont char lines for a parse (pure; headless-testable).
+     * Primary codes come first, then fallback codes (overwriting
+     * primaries on duplicates, as in the upstream Codes map),
+     * then zero-size omitted codes.
+     */
+    static List<String> charLines(Parsed parsed, int width, int height, TextEncoding fontEncoding) {
+        List<String> lines = new ArrayList<>(260);
+        GlyphRec[] byIndex = new GlyphRec[256];
+        for (GlyphRec g : parsed.glyphs) {
+            byIndex[g.index & 0xFF] = g;
+            if (g.index < 32) {
+                continue;
+            }
+            int id = RetainedFont.getUnicode(g.index, fontEncoding);
+            lines.add(charLine(id, g, parsed.fontSize, width, height));
+        }
+        for (int[] fallback : RetainedFont.fallbackCodes()) {
+            int codePoint = fallback[1];
+            if (codePoint < 0) {
+                // FontCodeType cursor/not-defined keys are not text.
+                continue;
+            }
+            GlyphRec g = byIndex[fallback[0] & 0xFF];
+            if (g != null) {
+                lines.add(charLine(codePoint, g, parsed.fontSize, width, height));
+            }
+        }
+        for (int codePoint : RetainedFont.omittedCodes()) {
+            lines.add("char id=" + codePoint + " x=0 y=0 width=0 height=0"
+                + " xoffset=0 yoffset=0 xadvance=0 page=0 chnl=15");
+        }
+        return lines;
+    }
+
+    private static String charLine(int id, GlyphRec g, float fontSize, int width, int height) {
+        int x = Math.round(g.tlx * width);
+        int y = Math.round(g.tly * height);
+        int w = Math.round(g.trx * width) - x;
+        int h = Math.round(g.bly * height) - y;
+        int advance = Math.round(g.width + g.kerningRight);
+        if (w <= 0 || h <= 0) {
+            // No ink (space-like): keep the file advance, parked on
+            // a transparent pixel (fontloader.cpp:668-679 @ f4bec41).
+            x = 0;
+            y = 0;
+            w = 1;
+            h = 1;
+        }
+        if (advance == 0 && g.width != 0f) {
+            // Upstream FLT_MIN advance rounds to one pixel here.
+            advance = 1;
+        }
+        int yoffset = Math.round(fontSize - g.ascent);
+        return "char id=" + id + " x=" + x + " y=" + y
+            + " width=" + w + " height=" + h
+            + " xoffset=" + Math.round(g.kerningLeft) + " yoffset=" + yoffset
+            + " xadvance=" + advance + " page=0 chnl=15";
     }
 }

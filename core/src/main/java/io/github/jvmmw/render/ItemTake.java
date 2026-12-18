@@ -12,6 +12,7 @@ import com.badlogic.gdx.math.collision.Ray;
 
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmObject;
+import io.github.jvmmw.esm.ItemUnit;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -39,14 +40,17 @@ public final class ItemTake {
         public final String rec;
         public final boolean book;
         public final String takeKey;
+        /** The placed item as one unit (charge, soul, owner), from its CellRef. */
+        public final ItemUnit unit;
         CellLight light;
 
-        Placed(SceneNode node, String refId, String rec, boolean book, String takeKey) {
+        Placed(SceneNode node, String refId, String rec, boolean book, String takeKey, ItemUnit unit) {
             this.node = node;
             this.refId = refId;
             this.rec = rec;
             this.book = book;
             this.takeKey = takeKey;
+            this.unit = unit;
         }
     }
 
@@ -60,7 +64,17 @@ public final class ItemTake {
     }
 
     public Placed add(SceneNode node, CellRef ref, EsmObject obj) {
-        Placed placed = new Placed(node, ref.refId, obj.rec, "BOOK".equals(obj.rec), ref.takeKey());
+        ItemUnit unit = new ItemUnit(ref.refId, obj, 1);
+        unit.chargeInt = ref.chargeInt;
+        unit.chargeFloat = ref.chargeFloat;
+        unit.chargeIntRemainder = ref.chargeIntRemainder;
+        unit.enchantmentCharge = ref.enchantmentCharge;
+        unit.soul = ref.soul;
+        unit.owner = ref.owner;
+        unit.faction = ref.faction;
+        unit.factionRank = ref.factionRank;
+        unit.globalVariable = ref.globalVariable;
+        Placed placed = new Placed(node, ref.refId, obj.rec, "BOOK".equals(obj.rec), ref.takeKey(), unit);
         items.add(placed);
         return placed;
     }

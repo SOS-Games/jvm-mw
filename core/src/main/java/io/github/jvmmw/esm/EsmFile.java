@@ -1941,8 +1941,40 @@ public final class EsmFile {
                     ref.deleted = true;
                 }
                 case "NAM0" -> esm.skipHSub();
-                case "UNAM", "ANAM", "BNAM", "XSOL", "CNAM", "INDX", "XCHG", "INTV", "NAM9", "FLTV",
-                     "KNAM", "TNAM" -> esm.skipHSub();
+                // Per-unit fields (cellref.cpp:88-111 @ f4bec41).
+                case "ANAM" -> ref.owner = esm.getHString().toLowerCase(Locale.ROOT);
+                case "BNAM" -> ref.globalVariable = esm.getHString();
+                case "XSOL" -> ref.soul = esm.getHString().toLowerCase(Locale.ROOT);
+                case "CNAM" -> ref.faction = esm.getHString().toLowerCase(Locale.ROOT);
+                case "INDX" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        ref.factionRank = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "XCHG" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        ref.enchantmentCharge = esm.getF32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "INTV" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        ref.chargeInt = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "NAM9" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        ref.count = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "UNAM", "FLTV", "KNAM", "TNAM" -> esm.skipHSub();
                 default -> {
                     esm.cacheSubName();
                     done = true;

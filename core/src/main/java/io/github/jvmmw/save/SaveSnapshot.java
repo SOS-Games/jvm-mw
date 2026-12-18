@@ -1,0 +1,202 @@
+package io.github.jvmmw.save;
+
+import io.github.jvmmw.esm.JournalEntry;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Detached present-state snapshot: the {@link SaveFormat.Header}
+ * plus the body groups the integrator collects from the live game
+ * and applies on load. No {@code JvmMwApp} types are referenced, so
+ * the format stays headless-testable; the integrator converts
+ * between live state ({@code PlayerStats} pools, vitals, loot,
+ * worn map, spells, journal, globals, position, cell, quickkeys)
+ * and these plain values.
+ *
+ * <p>Excluded in v1 (disclosed omissions): pooled per-record item
+ * condition/charge, merchant stock/gold, talked-to set, effect
+ * instances, active spells on actors, and world/cell object state
+ * (placed-object changes reset on load because cells reload from
+ * ESM). {@code attributes} holds 8 pools and {@code skills} 27 in
+ * live use; the serializer is size-agnostic and round-trips any
+ * count. Feet position is TES feet (integrator converts from eye:
+ * {@code (eye.x, -eye.z, eye.y - 96)}).
+ */
+public record SaveSnapshot(
+        SaveFormat.Header header,
+        int levelProgress,
+        List<Integer> skillIncreasesForAttribute,
+        List<Integer> skillIncreasesForSpecialization,
+        List<AttributePool> attributes,
+        List<SkillPool> skills,
+        Vitals vitals,
+        List<String> lootIds,
+        Map<Integer, String> wornBySlot,
+        List<String> spells,
+        String selectedSpell,
+        Map<String, Double> usedPowers,
+        List<JournalEntry> journalEntries,
+        Map<String, Integer> journalStages,
+        Map<String, Float> scriptGlobals,
+        Map<String, Integer> actorDispositions,
+        float feetX,
+        float feetY,
+        float feetZ,
+        float yaw,
+        float pitch,
+        boolean thirdPerson,
+        float cameraDistance,
+        CellDescriptor cell,
+        List<QuickKey> quickKeys) {
+
+    /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
+    public record AttributePool(float base, float modifier, float damage) {
+    }
+
+    /** One skill pool plus use progress (stat.cpp @ f4bec41). */
+    public record SkillPool(float base, float modifier, float damage, float progress) {
+    }
+
+    /** Current/base/bonus triples for health, magicka, fatigue. */
+    public record Vitals(float health, float magicka, float fatigue,
+                         float baseHealth, float baseMagicka, float baseFatigue,
+                         float bonusHealth, float bonusMagicka, float bonusFatigue) {
+        public static Vitals zero() {
+            return new Vitals(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
+        }
+    }
+
+    /**
+     * Current cell: interior flag + name (interior) or grid
+     * (exterior). Exterior reloads by grid, interior by name.
+     */
+    public record CellDescriptor(boolean interior, String name, int gridX, int gridY) {
+        public CellDescriptor {
+            name = name == null ? "" : name;
+        }
+
+        public static CellDescriptor exterior(int gridX, int gridY) {
+            return new CellDescriptor(false, "", gridX, gridY);
+        }
+
+        public static CellDescriptor interior(String name) {
+            return new CellDescriptor(true, name, 0, 0);
+        }
+    }
+
+    /**
+     * Saved-form quickkey slot: {@code QuickKeys.Type} saved value
+     * (quickkeys.hpp:16-23 @ f4bec41) plus recorded id. Empty list
+     * means the optional section is absent.
+     */
+    public record QuickKey(int typeValue, String id) {
+        public QuickKey {
+            id = id == null ? "" : id;
+        }
+    }
+
+    public SaveSnapshot {
+        Objects.requireNonNull(header, "header");
+        skillIncreasesForAttribute = copyInts(skillIncreasesForAttribute);
+        skillIncreasesForSpecialization = copyInts(skillIncreasesForSpecialization);
+        attributes = attributes == null ? List.of() : List.copyOf(attributes);
+        skills = skills == null ? List.of() : List.copyOf(skills);
+        vitals = vitals == null ? Vitals.zero() : vitals;
+        lootIds = lootIds == null ? List.of() : List.copyOf(lootIds);
+        wornBySlot = wornBySlot == null ? Map.of() : Map.copyOf(wornBySlot);
+        spells = spells == null ? List.of() : List.copyOf(spells);
+        selectedSpell = selectedSpell == null ? "" : selectedSpell;
+        usedPowers = usedPowers == null ? Map.of() : Map.copyOf(usedPowers);
+        journalEntries = journalEntries == null ? List.of() : List.copyOf(journalEntries);
+        journalStages = journalStages == null ? Map.of() : Map.copyOf(journalStages);
+        scriptGlobals = scriptGlobals == null ? Map.of() : Map.copyOf(scriptGlobals);
+        actorDispositions = actorDispositions == null ? Map.of() : Map.copyOf(actorDispositions);
+        cell = cell == null ? CellDescriptor.exterior(0, 0) : cell;
+        quickKeys = quickKeys == null ? List.of() : List.copyOf(quickKeys);
+    }
+
+    /** Snapshot with only a header (empty body); test/collect default. */
+    public static SaveSnapshot headerOnly(SaveFormat.Header header) {
+        return builder(header).build();
+    }
+
+    /** Fluent construction over a required header. */
+    public static Builder builder(SaveFormat.Header header) {
+        return new Builder(header);
+    }
+
+    public static final class Builder {
+        private final SaveFormat.Header header;
+        private int levelProgress;
+        private List<Integer> skillIncreasesForAttribute = List.of();
+        private List<Integer> skillIncreasesForSpecialization = List.of();
+        private List<AttributePool> attributes = List.of();
+        private List<SkillPool> skills = List.of();
+        private Vitals vitals = Vitals.zero();
+        private List<String> lootIds = List.of();
+        private Map<Integer, String> wornBySlot = Map.of();
+        private List<String> spells = List.of();
+        private String selectedSpell = "";
+        private Map<String, Double> usedPowers = Map.of();
+        private List<JournalEntry> journalEntries = List.of();
+        private Map<String, Integer> journalStages = Map.of();
+        private Map<String, Float> scriptGlobals = Map.of();
+        private Map<String, Integer> actorDispositions = Map.of();
+        private float feetX;
+        private float feetY;
+        private float feetZ;
+        private float yaw;
+        private float pitch;
+        private boolean thirdPerson;
+        private float cameraDistance;
+        private CellDescriptor cell = CellDescriptor.exterior(0, 0);
+        private List<QuickKey> quickKeys = List.of();
+
+        private Builder(SaveFormat.Header header) {
+            this.header = Objects.requireNonNull(header, "header");
+        }
+
+        public Builder levelProgress(int value) { levelProgress = value; return this; }
+        public Builder skillIncreasesForAttribute(List<Integer> value) {
+            skillIncreasesForAttribute = value; return this;
+        }
+        public Builder skillIncreasesForSpecialization(List<Integer> value) {
+            skillIncreasesForSpecialization = value; return this;
+        }
+        public Builder attributes(List<AttributePool> value) { attributes = value; return this; }
+        public Builder skills(List<SkillPool> value) { skills = value; return this; }
+        public Builder vitals(Vitals value) { vitals = value; return this; }
+        public Builder lootIds(List<String> value) { lootIds = value; return this; }
+        public Builder wornBySlot(Map<Integer, String> value) { wornBySlot = value; return this; }
+        public Builder spells(List<String> value) { spells = value; return this; }
+        public Builder selectedSpell(String value) { selectedSpell = value; return this; }
+        public Builder usedPowers(Map<String, Double> value) { usedPowers = value; return this; }
+        public Builder journalEntries(List<JournalEntry> value) { journalEntries = value; return this; }
+        public Builder journalStages(Map<String, Integer> value) { journalStages = value; return this; }
+        public Builder scriptGlobals(Map<String, Float> value) { scriptGlobals = value; return this; }
+        public Builder actorDispositions(Map<String, Integer> value) {
+            actorDispositions = value; return this;
+        }
+        public Builder feet(float x, float y, float z) { feetX = x; feetY = y; feetZ = z; return this; }
+        public Builder yaw(float value) { yaw = value; return this; }
+        public Builder pitch(float value) { pitch = value; return this; }
+        public Builder thirdPerson(boolean value) { thirdPerson = value; return this; }
+        public Builder cameraDistance(float value) { cameraDistance = value; return this; }
+        public Builder cell(CellDescriptor value) { cell = value; return this; }
+        public Builder quickKeys(List<QuickKey> value) { quickKeys = value; return this; }
+
+        public SaveSnapshot build() {
+            return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
+                    skillIncreasesForSpecialization, attributes, skills, vitals, lootIds,
+                    wornBySlot, spells, selectedSpell, usedPowers, journalEntries,
+                    journalStages, scriptGlobals, actorDispositions, feetX, feetY, feetZ,
+                    yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys);
+        }
+    }
+
+    private static List<Integer> copyInts(List<Integer> values) {
+        return values == null ? List.of() : List.copyOf(values);
+    }
+}

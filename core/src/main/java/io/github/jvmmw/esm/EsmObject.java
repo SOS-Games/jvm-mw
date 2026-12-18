@@ -110,6 +110,11 @@ public final class EsmObject {
     /** CONT flag: organic container, objects cannot be placed in it (loadcont.hpp:46 @ f4bec41). */
     public static final int CONT_ORGANIC = 0x1;
 
+    /** Gold pile ids (misc.cpp:37-42 @ f4bec41, via ContainerStore). */
+    public static boolean isGoldId(String recordId) {
+        return ContainerStore.isGoldId(recordId);
+    }
+
     /** One NPCO entry: an item id and how many. */
     public static final class ContItem {
         public final String item;

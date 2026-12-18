@@ -55,13 +55,25 @@ import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.InventoryWindow;
 import io.github.jvmmw.ui.BarterScreen;
 import io.github.jvmmw.ui.DialogueScreen;
-import io.github.jvmmw.ui.JournalScreen;
-import io.github.jvmmw.ui.BookScreen;
+import io.github.jvmmw.ui.JournalWindowScreen;
+import io.github.jvmmw.ui.BookWindowScreen;
+import io.github.jvmmw.ui.FontRegistry;
+import io.github.jvmmw.ui.MwFontMeasurer;
+import io.github.jvmmw.ui.TextColours;
+import io.github.jvmmw.settings.SettingsCatalog;
+import io.github.jvmmw.settings.SettingsStore;
+import io.github.jvmmw.esm.BookFormatter;
+import io.github.jvmmw.esm.BookTypeset;
+import io.github.jvmmw.esm.JournalBooks;
+import io.github.jvmmw.esm.JournalModel;
+import io.github.jvmmw.esm.TextEncoding;
 import io.github.jvmmw.ui.ContainerWindow;
 import io.github.jvmmw.ui.DragAndDrop;
 import io.github.jvmmw.ui.MessageBoxLayer;
 import io.github.jvmmw.ui.MessageQueue;
 import io.github.jvmmw.esm.ItemModel;
+import io.github.jvmmw.esm.ContainerStore;
+import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.ui.MenuTextures;
 import io.github.jvmmw.ui.UiScreen;
 import io.github.jvmmw.render.NpcMannequin;
@@ -184,8 +196,14 @@ public final class JvmMwApp extends ApplicationAdapter {
     private List<String> barterBuyPileIds = List.of();
     private List<String> barterSellPileIds = List.of();
     private String barterStatus = "";
-    private JournalScreen journal;
-    private BookScreen book;
+    private JournalWindowScreen journal;
+    private BookWindowScreen book;
+    /** Settings slice-1 store; owns the GUI font size for font consumers. */
+    private SettingsStore settingsStore;
+    private FontRegistry fontRegistry;
+    private MwFontMeasurer fontMeasurer;
+    /** Data text encoding (default win1252 until a settings file loads). */
+    private TextEncoding dataEncoding = TextEncoding.WINDOWS_1252;
     /** Quest id (lowercase) → highest journal stage recorded. */
     private final Map<String, Integer> journalStages = new LinkedHashMap<>();
     /** Append-only journal entries, oldest first. */
@@ -2832,9 +2850,64 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (journal == null || uiStack == null) {
             return;
         }
-        journal.show(journalEntries, skin);
+        presentJournal(journalEntries);
         uiStack.push(journal);
         journal.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /**
+     * Build the journal model/books over the given entries and open
+     * them in the journal window. guiFontSize is snapshotted at
+     * construction, as upstream (journalbooks.cpp:158-163).
+     */
+    private void presentJournal(List<JournalEntry> entries) {
+        JournalModel model = journalModelOf(entries);
+        JournalBooks books = new JournalBooks(model,
+            dataEncoding == TextEncoding.WINDOWS_1251,
+            settingsStore.guiFontSize(), fontMeasurer, fontMeasurer,
+            fontRegistry.defaultFontName(), journalLinkColours(),
+            month -> JOURNAL_MONTHS[Math.floorMod(month, JOURNAL_MONTHS.length)], "Day");
+        journal.open(books, model, entries.isEmpty());
+    }
+
+    // Vanilla GMST month names (sMonth_1..12); a modded ESM value
+    // would need the GMST store threaded here (deferred).
+    private static final String[] JOURNAL_MONTHS = {
+        "Morning Star", "Sun's Dawn", "First Seed", "Rain's Hand",
+        "Second Seed", "Mid Year", "Sun's Height", "Last Seed",
+        "Hearthfire", "Frostfall", "Sun's Dusk", "Evening Star"
+    };
+
+    /** Journal model over the app's entries; quests group by quest id. */
+    private JournalModel journalModelOf(List<JournalEntry> entries) {
+        List<JournalModel.StampedEntry> stamped = new ArrayList<>();
+        Map<String, Set<String>> infoIdsByQuest = new LinkedHashMap<>();
+        for (JournalEntry entry : entries) {
+            stamped.add(new JournalModel.StampedEntry(entry.questId, entry.infoId,
+                entry.day, entry.month, entry.dayOfMonth, entry.text));
+            Set<String> infoIds = infoIdsByQuest.computeIfAbsent(entry.questId, k -> new HashSet<>());
+            if (entry.infoId != null && !entry.infoId.isEmpty()) {
+                infoIds.add(entry.infoId);
+            }
+        }
+        List<JournalModel.QuestInfo> quests = new ArrayList<>();
+        for (Map.Entry<String, Set<String>> quest : infoIdsByQuest.entrySet()) {
+            quests.add(new JournalModel.QuestInfo(quest.getKey(), quest.getKey(), false, quest.getValue()));
+        }
+        return new JournalModel(stamped, quests, List.of(), List.of(), name -> name, form -> form);
+    }
+
+    /** TextColours journal colours (DEFAULT fallback until skin tags resolve). */
+    private JournalBooks.LinkColours journalLinkColours() {
+        TextColours colours = TextColours.loadColours(null);
+        return new JournalBooks.LinkColours(
+            textColour(colours.journalLink), textColour(colours.journalLinkOver),
+            textColour(colours.journalLinkPressed), textColour(colours.journalTopic),
+            textColour(colours.journalTopicOver), textColour(colours.journalTopicPressed));
+    }
+
+    private static BookTypeset.Colour textColour(TextColours.Colour colour) {
+        return new BookTypeset.Colour(colour.red(), colour.green(), colour.blue());
     }
 
     /** Where result scripts write: journal, disposition, loot, globals. */
@@ -3069,6 +3142,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Open the loot pane on a container (E activation). Pushes only once. */
     private void openLootPane(ContainerOpen.Placed opened) {
         lootPlaced = opened;
+        lootPlaced.ensureFilled(id -> barterObject(id), playerMaxCharge());
         refreshLootPane();
         if (!"container".equals(uiStack.currentName())) {
             uiStack.push(loot);
@@ -3082,12 +3156,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         List<ItemModel.ItemStack> stacks = new ArrayList<>();
-        for (io.github.jvmmw.esm.EsmObject.ContItem item : lootPlaced.contents) {
-            EsmObject obj = barterObject(item.item);
-            ItemModel.ItemStack stack = new ItemModel.ItemStack(obj, lootPlaced, item.count, false);
-            if (obj == null) {
-                stack.recordId = item.item.toLowerCase(java.util.Locale.ROOT);
+        for (ItemUnit entry : lootPlaced.store.liveEntries()) {
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(entry.obj, lootPlaced, entry.getCount(false), false);
+            if (entry.obj == null) {
+                stack.recordId = entry.recordId;
             }
+            stack.ref = entry;
             stacks.add(stack);
         }
         boolean corpse = lootPlaced.kf == null && lootPlaced.title != null && !lootPlaced.title.isEmpty();
@@ -3108,27 +3182,44 @@ public final class JvmMwApp extends ApplicationAdapter {
         messageQueue.createMessageBox(shown);
     }
 
-    private int containerIndexOf(String recordId) {
-        if (lootPlaced == null || recordId == null) {
-            return -1;
+    /** The store entry behind a pane stack (carried on stack.ref, else by record id). */
+    private ItemUnit containerEntryOf(ItemModel.ItemStack stack) {
+        if (lootPlaced == null || stack == null) {
+            return null;
         }
-        for (int i = 0; i < lootPlaced.contents.size(); i++) {
-            if (lootPlaced.contents.get(i).item.equalsIgnoreCase(recordId)) {
-                return i;
+        if (stack.ref instanceof ItemUnit) {
+            return (ItemUnit) stack.ref;
+        }
+        for (ItemUnit entry : lootPlaced.store.liveEntries()) {
+            if (entry.recordId != null && entry.recordId.equalsIgnoreCase(stack.recordId)) {
+                return entry;
             }
         }
-        return -1;
+        return null;
+    }
+
+    /** Enchantment max-charge view over the loaded cell's enchants. */
+    private ContainerStore.EnchantChargeOf playerMaxCharge() {
+        return unit -> {
+            if (loadedCell == null || unit == null) {
+                return 0f;
+            }
+            io.github.jvmmw.esm.EsmEnchantment ench = loadedCell.enchants.get(unit.recordId);
+            return ench == null ? 0f : ench.charge;
+        };
     }
 
     private void takeFromContainer(ItemModel.ItemStack stack, int count) {
         if (stack == null) {
             return;
         }
-        int index = containerIndexOf(stack.recordId);
-        if (index < 0) {
+        ItemUnit entry = containerEntryOf(stack);
+        if (entry == null) {
             return;
         }
-        playerLoot.addAll(ContainerOpen.take(lootPlaced, index, count));
+        for (ItemUnit unit : ContainerOpen.take(lootPlaced, entry, count)) {
+            playerLoot.add(unit.recordId);
+        }
         refreshLootPane();
         refreshInventoryPane();
     }
@@ -3151,7 +3242,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (item.creator == lootPlaced && lootPlaced != null) {
             takeFromContainer(item, count);
         } else if (lootPlaced != null) {
-            ContainerOpen.putBack(lootPlaced, item.recordId, count);
+            ItemUnit proto = new ItemUnit(item.recordId, item.obj, count);
+            ContainerOpen.putBack(lootPlaced, proto, count, playerMaxCharge());
             removeLootUnits(item.recordId, count);
             refreshLootPane();
             refreshInventoryPane();
@@ -3409,7 +3501,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (obj == null || book == null || uiStack == null) {
             return;
         }
-        book.show(barterItemName(itemId), obj.bookText, skin);
+        book.showMarkup(barterItemName(itemId), obj.bookText == null ? "" : obj.bookText, false, false);
         uiStack.push(book);
         book.onResize(stage.getWidth(), stage.getHeight());
     }
@@ -3741,14 +3833,13 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Journal-only preview (ui journal): two sample entries, centered. */
     private void setupUiJournalPreview() {
-        journal.show(java.util.Arrays.asList(
+        presentJournal(java.util.Arrays.asList(
             new JournalEntry("IL_TalosTreason", 50,
                 "I have been asked to investigate the Talos cult within the Imperial Legion. "
                     + "I should report to Darius Petilius at Moonmoth Legion Fort for details."),
             new JournalEntry("CensusAndExcisePass", 10,
                 "I have been given a package for the Emperor and deported to Morrowind. "
-                    + "I should deliver the papers to Caius Cosades in Balmora.")),
-            skin);
+                    + "I should deliver the papers to Caius Cosades in Balmora.")));
         journal.placeWindow(170f, 140f);
         journal.root().setVisible(true);
         stage.getRoot().addActor(journal.root());
@@ -3771,12 +3862,12 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Book-only preview (ui book): sample title and text, centered. */
     private void setupUiBookPreview() {
-        book.show("The Lusty Argonian Maid",
+        book.showMarkup("The Lusty Argonian Maid",
             "It was a bright cold day in December, and the winds of winter whispered through the "
                 + "trees of eastern Morrowind. Crassius Curio leaned back in his chair and "
                 + "sighed, the latest volume of his beloved series open before him.\n\n"
                 + "\"Oh, Polonius,\" she cried, \"you doway with my virtue!\"",
-            skin);
+            false, false);
         book.placeWindow(170f, 140f);
         book.root().setVisible(true);
         stage.getRoot().addActor(book.root());
@@ -3845,7 +3936,30 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void buildUi() {
-        BitmapFont font = GameFonts.loadDefault();
+        // Boot foundations: settings store (owns gui font size) and
+        // the retained font registry + measurer behind the book and
+        // journal windows. Morrowind installs name the Fallback
+        // stems magic_cards_regular / daedric_font.
+        settingsStore = new SettingsStore(SettingsCatalog.slice1());
+        fontRegistry = FontRegistry.forDataEncoding(dataEncoding);
+        try {
+            fontRegistry.loadFonts(TestData::readBytes, "magic_cards_regular", "daedric_font");
+        } catch (RuntimeException e) {
+            // A missing atlas keeps whatever loaded; skin falls back below.
+        }
+        fontMeasurer = new MwFontMeasurer(fontRegistry, () -> settingsStore.guiFontSize(),
+            path -> {
+                try {
+                    TestData.readBytes(path);
+                    return true;
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+        BitmapFont font = GameFonts.loadDefault(fontRegistry, TestData::readBytes, settingsStore.guiFontSize());
+        if (font == null) {
+            font = GameFonts.loadDefault();
+        }
         MenuTextures menuTextures = MenuTextures.load();
         Drawable panel = menuTextures != null ? menuTextures.panel()
             : borderedPanel(0.09f, 0.11f, 0.19f, 0.95f);
@@ -3859,6 +3973,14 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         skin = new Skin();
         skin.add("default", font);
+        skin.add("DefaultFont", font);
+        skin.add("Journalbook DefaultFont", font);
+        BitmapFont scrollFont = GameFonts.loadNamed(fontRegistry, TestData::readBytes,
+            "ScrollFont", settingsStore.guiFontSize());
+        if (scrollFont != null) {
+            skin.add("ScrollFont", scrollFont);
+            skin.add("Journalbook ScrollFont", scrollFont);
+        }
         LabelStyle ls = new LabelStyle(font, new Color(0.90f, 0.86f, 0.74f, 1f));
         skin.add("default", ls);
         LabelStyle titleStyle = new LabelStyle(font, new Color(0.85f, 0.70f, 0.40f, 1f));
@@ -4028,7 +4150,9 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onTakeAll() {
-                playerLoot.addAll(ContainerOpen.takeAll(lootPlaced));
+                for (ItemUnit unit : ContainerOpen.takeAll(lootPlaced)) {
+                    playerLoot.add(unit.recordId);
+                }
                 refreshLootPane();
                 refreshInventoryPane();
             }
@@ -4053,7 +4177,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // Empties the corpse loot; removing the body from the
                 // world has no path yet.
                 if (lootPlaced != null) {
-                    lootPlaced.contents.clear();
+                    lootPlaced.store.clear();
                 }
                 refreshLootPane();
             }
@@ -4095,7 +4219,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public void onTransferItem(ItemModel.ItemStack stack, int count) {
                 if (lootPlaced != null) {
-                    ContainerOpen.putBack(lootPlaced, stack.recordId, count);
+                    ItemUnit proto = new ItemUnit(stack.recordId, stack.obj, count);
+                    ContainerOpen.putBack(lootPlaced, proto, count, playerMaxCharge());
                     removeLootUnits(stack.recordId, count);
                     refreshLootPane();
                 }
@@ -4183,8 +4308,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                 pendingChoices = null;
             }
         });
-        journal = new JournalScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
-        journal.setListener(new JournalScreen.Listener() {
+        journal = new JournalWindowScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(),
+            BookWindowScreen.SoundHook.NO_OP, true);
+        journal.setListener(new JournalWindowScreen.Listener() {
             @Override
             public void onCloseRequest() {
                 if ("journal".equals(uiStack.currentName())) {
@@ -4192,10 +4319,20 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
-        book = new BookScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
-        book.setListener(new BookScreen.Listener() {
+        book = new BookWindowScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(),
+            BookWindowScreen.SoundHook.NO_OP,
+            new BookFormatter(fontMeasurer, fontMeasurer, fontMeasurer), null, 240, 320);
+        book.setListener(new BookWindowScreen.Listener() {
             @Override
             public void onCloseRequest() {
+                if ("book".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
+            }
+
+            @Override
+            public void onTake() {
                 if ("book".equals(uiStack.currentName())) {
                     uiStack.pop();
                 }

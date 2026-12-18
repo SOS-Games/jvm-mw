@@ -1,111 +1,225 @@
-# Coverage: apps/openmw/mwgui
-
-OpenMW pin: `f4bec41444214a7903bebd178389ca22ca13f646` (tag openmw-0.51.0).
-
-Status legend: PORTED = a Java counterpart covers the OpenMW job; PARTIAL = a counterpart exists with named gaps in the Note; MISSING = no counterpart found; SKIPPED = framework/OS plumbing with no gameplay job to port (reason in Note); DEEP = an existing function-level ledger in this folder covers the file (linked in the row, not re-audited here).
-
-Mechanical count (Get-ChildItem `openmw/apps/openmw/mwgui/*.cpp`): 82 total .cpp (24 with base name a-h, 58 with base name i-z). This file merges the two drafts (a-h and i-z); `tradewindow.cpp` appeared as a DEEP row in both drafts and is counted once here (DEEP, starts with t, belongs to the i-z set). Rows below: 82, one per .cpp.
-
-Counts: PORTED=0 PARTIAL=71 MISSING=2 SKIPPED=8 DEEP=1 total=82 (mechanical .cpp count: 82).
-
-mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget files) plus 41 tests; inventory + container windows and the message stack are wired in JvmMwApp; remaining screens are landed but unwired behind missing DialogueManager/save/settings/measurer surfaces (PARTIAL, not PORTED).
-
-| OpenMW file | Job | Java counterpart | Status | Note |
-|---|---|---|---|---|
-| OpenMW file | Job | Java counterpart | Status | Note |
-| alchemywindow.cpp | Alchemy station window: pick ingredients + apparatus, effect filters, brew potions | none | PARTIAL | No apparatus/createPotion UI (0 hits); only eat-ingredient/drink-potion paths in JvmMwApp. docs/alchemy-spellmaking.md: stations "do not exist" Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| backgroundimage.cpp | MyGUI BackgroundImage widget: aspect-fit background image child | libGDX Skin drawables (ui/FrameDrawable.java) | SKIPPED | MyGUI widget plumbing; scene2d window backgrounds replace it, no gameplay logic |
-| birth.cpp | Birthsign choice dialog in character creation (list, effects, OK/back) | none | PARTIAL | docs/character-creation.md: birthsigns not parsed, nothing chosen; player fixed at census spawn Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| bookpage.cpp | BookPage widget: render one book page (page background, text, images) | ui/BookScreen.java | PARTIAL | BookScreen shows raw text in one wrapping, scrolling label; no pages, page art, or embedded images |
-| bookwindow.cpp | Book window: page next/prev, close, take-book-from-container button | ui/BookScreen.java | PARTIAL | Open/read/close works (JvmMwApp pushes bookText); no paging and no Take button in the window BookWindowScreen landed but unwired (needs MwFont measurer); wired book still BookScreen. ||
-| charactercreation.cpp | Orchestrates new-game creation: name, race, class/birthsign, review; dice rolls | none | PARTIAL | ui/CharacterScreen.java is a read-only vitals sheet, not creation; 0 hits for CharacterCreation/rollDice/new game Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| class.cpp | Class dialogs: pick/generated/create class, specialization/attribute/skill pickers | none (data only: esm/EsmClass.java) | PARTIAL | EsmClass parses CLDT fields; no PickClass/CreateClass/GenerateClassResult dialogs exist Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| companionitemmodel.cpp | Follower inventory item model with minimumprofit script-var accounting | none | PARTIAL | "companion" has 0 hits in Java; no follower inventory at all Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| companionwindow.cpp | Companion trade window: transfer items player↔follower, encumbrance | none | PARTIAL | No companion window or follower trading in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| confirmationdialog.cpp | Modal OK/Cancel confirmation message (askForConfirmation) | none | PARTIAL | No yes/no modal among Java ui screens (UiStack modals are the fixed screen set) Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| console.cpp | In-game script console window + MWScript interpreter context, history/search/autocomplete | debug/EngineConsole.java + debug/DebugCli.java | PARTIAL | EngineConsole is a headless fixed debug-command registry ("No window"); no script interpreter, history, search, or selected-object context |
-| container.cpp | Container/corpse window: item transfer, take all, dispose corpse, drop | ui/LootScreen.java | PARTIAL | Take (per row or Take All) works via ContainerOpen; no put-back, drag, drop, or dispose-corpse ContainerWindow now wired (take/partial take/put-back/drag/dispose empties corpse); pickpocket mode and world-drop spawn still open. ||
-| containeritemmodel.cpp | Stack model behind container window: counts, take/drop moves, allowed-to-use check | render/ContainerOpen.java (contents + take/takeAll) | PARTIAL | Contents list with counts exists; no ownership/allowed-to-use check and no move-back/drop semantics |
-| controllerbuttonsoverlay.cpp | Gamepad button-hint overlay (SDL controller labels/icons per action) | none | SKIPPED | Platform input plumbing; JVM port has no gamepad layer ("gamepad" 0 hits), keyboard/mouse only |
-| controllers.cpp | MyGUI ControllerFollowMouse: widget follows mouse position (19 lines) | none | SKIPPED | MyGUI controller plumbing only; scene2d needs no equivalent |
-| countdialog.cpp | Modal count picker (slider + numeric edit) for stack split/move counts | none | PARTIAL | No Slider/TextField anywhere in ui/; InventoryScreen states "One unit acts at a time" Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. CountDialog wired inside inventory/container windows. ||
-| cursor.cpp | MyGUI pointer fix: custom cursor image sets, hotspot, rotation | libGDX default cursor (JvmMwApp/UiStack setCursorCatched) | SKIPPED | MyGUI PointerManager resource plumbing; no custom cursor art ported, only catch/release |
-| debugwindow.cpp | Debug window: scrolling log view + Lua/Bullet profiling panes | debug/FrameProfiler.java (+ F3/F4 overlay in JvmMwApp) | PARTIAL | Frame-section/GPU profiling counters exist headless/in-overlay; no log window and no Lua profile view |
-| dialogue.cpp | Dialogue window (history, topics, choices, disposition) + PersuasionDialog | ui/DialogueScreen.java | PARTIAL | History/topics/choices/Goodbye/disposition covered; PersuasionDialog absent (admire/coax/bargain/intimidate 0 hits) DialogueWindowScreen + PersuasionScreen landed but unwired (no DialogueManager provider yet); wired dialogue still DialogueScreen. ||
-| draganddrop.cpp | Drag-and-drop controller moving item stacks between windows | none | PARTIAL | Interactions are button clicks (Take/Equip/Use); "drag" has a single comment hit in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. DragAndDrop wired as the shared singleton across both windows. ||
-| enchantingdialog.cpp | Enchanting dialog: item + soul gem + effect columns, buy/create enchantment | none | PARTIAL | Enchant charge/effect mechanics exist (MagicRules, EsmEnchantment) but no dialog; soulGem UI 0 hits Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| exposedwindow.cpp | Exposes MyGUI skin widgets by name (getSkinWidget(sByName), 24 lines) | none | SKIPPED | MyGUI skin-lookup glue; Java screens build widgets directly in code |
-| formatting.cpp | Book markup parser: MW book HTML-like tags to widgets, pagination (BookTextParser) | none (BookScreen shows raw text) | PARTIAL | No parser/paginate/markup code (0 hits); AwtText.java is a loader-text rasterizer, not book formatting Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| hud.cpp | HUD: HMS bars, crosshair, weapon/spell boxes, minimap, enemy bar, cell name, status icons | ui/HudScreen.java | PARTIAL | HMS bars, crosshair, enemy bar, selected-spell and overencumbrance boxes exist; no minimap, weapon box, drowning bar, cell name, or clickable HUD icons (Touchable disabled) |
-| tradewindow.cpp | Barter window: buy/sell offer pile, haggle, merchant gold | ui/BarterScreen.java + esm/BarterRules.java | DEEP | Function-level ledger already exists: docs/parity/apps_openmw_mwgui_tradewindow.cpp.md — linked, not re-audited. Note: starts with t, outside the a–h mechanical set |
-| OpenMW file | Job | Java counterpart | Status | Note |
-| inventoryitemmodel.cpp | ItemModel over player inventory store (add/copy/move/remove) | JvmMwApp playerLoot/playerCounts; ui/InventoryScreen | PARTIAL | Ops done on raw lists/maps; no typed ItemModel. |
-| inventorytabsoverlay.cpp | Inventory category tabs overlay | none found | PARTIAL | InventoryScreen is one unfiltered list; no tabs. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| inventorywindow.cpp | Main inventory window: icons, equip/use/drop/read, preview | ui/InventoryScreen + JvmMwApp.openInventoryPane | PARTIAL | Equip/use/read buttons work; no icons, drag-drop, preview, or tabs. InventoryWindow now wired (icon grid, filters, encumbrance/armor labels, shared DragAndDrop); RTT preview replaced by worn-slot buttons, world drop has no spawn path yet. ||
-| itemchargeview.cpp | Enchantment-charge picker list (repair/recharge) | none found (charge state in esm/ItemInstance) | PARTIAL | Charge tracked per instance; no charge/repair picker view. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| itemmodel.cpp | Base ItemModel + ProxyItemModel mapping | JvmMwApp lists/maps; esm/EquipRules, UseRules | PARTIAL | Counts/slots computed ad hoc; no model/proxy interface. Typed esm/ItemModel.ItemStack landed and used by both windows; per-unit identity still pooled (R2). ||
-| itemselection.cpp | Pick-one-item dialog (category/filter) | none found | PARTIAL | No item-picker dialog in Java tree or docs search. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| itemview.cpp | Scrollable item icon-grid view | ui/InventoryScreen, ui/LootScreen (text rows) | PARTIAL | Lists shown as text rows; no icon grid. ItemView icon grid wired inside both windows. ||
-| itemwidget.cpp | Single item icon+count widget | none found | PARTIAL | No item-icon widget; HUD icons are spell/weight only (ui/HudScreen). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| jailscreen.cpp | Jail imprisonment screen (serve time) | none found | PARTIAL | No jail/arrest UI found; jail term absent from Java tree. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| journalbooks.cpp | Typeset journal into paged quest/topic books | ui/JournalScreen (flat entries) | PARTIAL | Entries listed flat; no book typesetting, paging, or index. |
-| journalviewmodel.cpp | Journal model: topics, quests, keyword search | esm/JournalEntry + JvmMwApp journal map; ui/JournalScreen | PARTIAL | Quest/stage list kept; no topic model or keyword search. |
-| journalwindow.cpp | Journal window (books + topics/quests panes) | ui/JournalScreen | PARTIAL | Basic entry pane only; no books or navigation panes. JournalWindowScreen/JournalBooks landed but unwired; wired journal still JournalScreen. ||
-| keyboardnavigation.cpp | Keyboard/controller focus navigation | none found (UiStack Esc only) | PARTIAL | No directional focus nav; mouse/Esc only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| layout.cpp | MyGUI layout loader/widget proxy | ui/* programmatic Scene2D tables | SKIPPED | MyGUI plumbing; Java builds layouts in code, no XML layouts needed. |
-| levelupdialog.cpp | Level-up dialog (pick 3 attributes) | none found (progress in actor/PlayerStats) | PARTIAL | Only "level up ready" log in JvmMwApp; no dialog. Spec: docs/level-up.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| loadingscreen.cpp | Loading splash (wallpaper+progress) | JvmMwApp async load + overlay label | PARTIAL | Load gate/label exist (isLoading); no splash/progress screen; OSG copy-back not needed under libGDX. |
-| mainmenu.cpp | Main menu (new/load/exit, bg image/video) | none found | PARTIAL | App boots into world load; no menu screen. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| mapwindow.cpp | Local/world map + custom markers/notes | none found | PARTIAL | Spec only (docs/map.md); no map screen in ui/. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| merchantrepair.cpp | Merchant paid-repair dialog | none found | PARTIAL | Condition model exists; no repair-service dialog. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| messagebox.cpp | MessageBox + manager/queue, interactive buttons | none found | PARTIAL | Status text only (BarterScreen/debug label); no modal boxes. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. MessageQueue + MessageBoxLayer wired (status lines); modal MessageDialog/TextInputDialog landed unwired. ||
-| pickpocketitemmodel.cpp | Pickpocket victim-inventory model | none found | MISSING | No pickpocket/steal UI or model. |
-| postprocessorhud.cpp | Post-process shader editor HUD (debug) | none found | SKIPPED | Debug-only tooling; Java has no post-process chain to edit. |
-| quickkeysmenu.cpp | Quick-keys menu + magic selection | none found (H-cycle in JvmMwApp) | PARTIAL | Spells cycled by key; no assignable quickkeys UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| race.cpp | RaceDialog creation picker + 3D preview | none found (esm/EsmRace data) | PARTIAL | Race records/body parts loaded; no creation dialog. Spec: docs/character-creation.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| recharge.cpp | Recharge dialog (soul-gem item charging) | none found (passive tick in JvmMwApp) | PARTIAL | Timed recharge tick ported; no dialog or gem spending. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| referenceinterface.cpp | Window world-reference validity guard | none found | SKIPPED | Lifetime plumbing; Java screens take snapshots and hold no world refs. |
-| repair.cpp | Repair dialog (tools + skill) | none found (condition in esm/ItemInstance) | PARTIAL | Item health tracked/damaged; no repair UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| resourceskin.cpp | Auto-sized MyGUI skin from menu textures | ui/MenuTextures + ui/FrameDrawable | PARTIAL | BSA frames loaded/drawn; no MyGUI skin/auto-size layer. |
-| review.cpp | Creation review page (race/class/birth summary) | none found | PARTIAL | No creation flow; CharacterScreen is the in-game sheet, not a review step. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| savegamedialog.cpp | Save/load dialog (slots, screenshots) | none found | PARTIAL | No save-game persistence/UI found. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| screenfader.cpp | Full-screen fade queue/transitions | none found | PARTIAL | No fader; Fade hits are scrollbar fading only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| scrollwindow.cpp | Scroll reading window (take scroll) | ui/BookScreen via JvmMwApp.readFromInventory | PARTIAL | Book text shown; no scroll-specific take/rules split. |
-| settings.cpp | Window rect/visibility persistence | none found | PARTIAL | Panes recentered each open; nothing persisted. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| settingswindow.cpp | Options window (video/audio/gameplay) | none found (debug/DebugVars only) | PARTIAL | Debug vars/F3 only; no settings UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| sortfilteritemmodel.cpp | Sort/filter item model decorator | none found | PARTIAL | Carry order kept (first-seen); no sort, filter, or categories. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ItemSortFilter landed and drives both windows. ||
-| soulgemdialog.cpp | Soul-gem picker dialog (enchanting) | none found | PARTIAL | Soul gem appears only as a test loot string. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| spellbuyingwindow.cpp | Buy spells from trainer dialog | none found (actor/Spells list only) | PARTIAL | Spell list model exists; no buying UI or prices. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| spellcreationdialog.cpp | Spellmaking + effect editor dialogs | none found | PARTIAL | No spellmaking UI; spec docs/alchemy-spellmaking.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| spellicons.cpp | Active-effect HUD icon strip | ui/HudScreen (selected-spell icon) | PARTIAL | One spell icon shown; no effect-icon strip or tooltips. |
-| spellmodel.cpp | Spell list model (spells/powers/items) | actor/Spells + JvmMwApp cycle | PARTIAL | Known-spell list/selection exist; no UI list model. |
-| spellview.cpp | Grouped spell list widget | none found | PARTIAL | No spell list UI; H-key cycle substitutes selection only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| spellwindow.cpp | Spell window (select/cast/delete) | actor/Spells + JvmMwApp G/H keys; ui/HudScreen | PARTIAL | Cast plus HUD name/icon work; no window, no delete-spell UI. |
-| statswatcher.cpp | Actor stats change watcher/notifier | none found (push in JvmMwApp) | PARTIAL | HUD pushed per frame, sheets rebuilt on open; no watcher class. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| statswindow.cpp | Stats window (attrs/skills/factions/effects) | ui/CharacterScreen + JvmMwApp.openCharacterPane | PARTIAL | Vitals/attrs/skills/worn lines; no factions, effects, or pin UI. StatsSheetModel landed; CharacterScreen routing deferred. ||
-| textcolours.cpp | Load GUI text colours from settings | ui screens hardcode colours | PARTIAL | Palette hardcoded in skin/screens; no data-driven colour load. |
-| textinput.cpp | Text entry dialog (label+OK) | none found | PARTIAL | No typed entry; amounts via pile clicks only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| timeadvancer.cpp | Wait/rest time animation driver | none found ([ ] stepHour debug) | PARTIAL | Hour stepping is debug keys; no wait/rest driver. Spec: docs/rest-waiting.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| tooltips.cpp | Hover tooltips (items/spells/skills) | none found | PARTIAL | Term absent from Java tree; no tooltip layer. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ItemTooltip actor landed unwired (no hover layer seated yet). ||
-| tradeitemmodel.cpp | Barter borrow/transfer model | ui/BarterScreen + JvmMwApp piles; esm/BarterRules | PARTIAL | Piles/stock maps cover transfers; no typed borrow model, no haggle input. |
-| trainingwindow.cpp | Trainer skill-training dialog | none found | PARTIAL | Skill-gain rules exist; no trainer/payment UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| travelwindow.cpp | Travel service dialog (pay+teleport) | none found | PARTIAL | Travel hits are debug travelMode only; spec docs/trading-services.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| videowidget.cpp | Movie/Bink playback widget | none found | MISSING | No video playback found in Java tree. |
-| waitdialog.cpp | Rest/wait picker + rest resolution | none found | PARTIAL | No wait/rest dialog; spec only (docs/rest-waiting.md). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-| widgets.cpp | MWAttribute/DynamicStat/EffectList widgets | ui/HudScreen bars; ui/CharacterScreen lines | PARTIAL | Bars/text lines substitute; no reusable stat/effect widgets. StatRow/DynamicStatBar/EffectLine actors landed unwired (HUD rebuild deferred). ||
-| windowbase.cpp | WindowBase/Modal/Book base chrome | ui/UiScreen + ui/UiStack | PARTIAL | Modal stack/Esc pop covered; no drag or close animation. |
-| windowmanagerimp.cpp | Window manager (owns all windows/modes) | JvmMwApp screen creation + ui/UiStack | PARTIAL | Eight screens stacked; most windows/modes absent (see own rows). UiStack gained top layer, contains/removeMode, focus save/restore, pop-veto, onFrame; app still constructs screens directly. ||
-| windowpinnablebase.cpp | Pinnable HUD window base | none found | PARTIAL | No pinning; UiStack is modal-only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
-
-## Judgment calls worth a second look
-
-- console.cpp PARTIAL (not MISSING): EngineConsole + DebugCli are a real Java console
-  executing commands, but headless and fixed-command only — no window, no MWScript
-  interpreter context, history, search, or autocomplete.
-- bookpage.cpp PARTIAL vs formatting.cpp MISSING: book text is displayed (degraded
-  counterpart), but the markup parser and pagination themselves have no Java counterpart.
-- SKIPPED set (backgroundimage, controllers, exposedwindow, cursor, controllerbuttonsoverlay)
-  are MyGUI/SDL framework glue with no gameplay logic; cursor and controller-overlay rows
-  note the user-visible art/hints that are consequently absent.
-- PORTED=0 for a–h: every Java UI counterpart is a minimal slice with named gaps above.
-- tradewindow.cpp was named DEEP for the a-h scope but starts with t; in this merged file it is the single DEEP row in the i-z range and is not duplicated.
+# Coverage: apps/openmw/mwgui
+
+
+
+OpenMW pin: `f4bec41444214a7903bebd178389ca22ca13f646` (tag openmw-0.51.0).
+
+
+
+Status legend: PORTED = a Java counterpart covers the OpenMW job; PARTIAL = a counterpart exists with named gaps in the Note; MISSING = no counterpart found; SKIPPED = framework/OS plumbing with no gameplay job to port (reason in Note); DEEP = an existing function-level ledger in this folder covers the file (linked in the row, not re-audited here).
+
+
+
+Mechanical count (Get-ChildItem `openmw/apps/openmw/mwgui/*.cpp`): 82 total .cpp (24 with base name a-h, 58 with base name i-z). This file merges the two drafts (a-h and i-z); `tradewindow.cpp` appeared as a DEEP row in both drafts and is counted once here (DEEP, starts with t, belongs to the i-z set). Rows below: 82, one per .cpp.
+
+
+
+Counts: PORTED=0 PARTIAL=71 MISSING=2 SKIPPED=8 DEEP=1 total=82 (mechanical .cpp count: 82).
+
+
+
+mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget files) plus 41 tests; inventory + container windows and the message stack are wired in JvmMwApp; remaining screens are landed but unwired behind missing DialogueManager/save/settings/measurer surfaces (PARTIAL, not PORTED).
+
+
+
+| OpenMW file | Job | Java counterpart | Status | Note |
+
+|---|---|---|---|---|
+
+| OpenMW file | Job | Java counterpart | Status | Note |
+
+| alchemywindow.cpp | Alchemy station window: pick ingredients + apparatus, effect filters, brew potions | none | PARTIAL | No apparatus/createPotion UI (0 hits); only eat-ingredient/drink-potion paths in JvmMwApp. docs/alchemy-spellmaking.md: stations "do not exist" Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| backgroundimage.cpp | MyGUI BackgroundImage widget: aspect-fit background image child | libGDX Skin drawables (ui/FrameDrawable.java) | SKIPPED | MyGUI widget plumbing; scene2d window backgrounds replace it, no gameplay logic |
+
+| birth.cpp | Birthsign choice dialog in character creation (list, effects, OK/back) | none | PARTIAL | docs/character-creation.md: birthsigns not parsed, nothing chosen; player fixed at census spawn Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| bookpage.cpp | BookPage widget: render one book page (page background, text, images) | ui/BookWindowScreen.java | PARTIAL | Paginated render from BookFormatter pages wired (wiring batch Pass 1); page art absent and no prod ImageProvider (formatter images fall back to captions); measure/render drift disclosed (in-game A/B pending) |
+
+| bookwindow.cpp | Book window: page next/prev, close, take-book-from-container button | ui/BookWindowScreen.java | PARTIAL | Wired (wiring batch Pass 1): inventory reads push BookWindowScreen with BookFormatter over MwFontMeasurer; paging works; Take button present but hidden on inventory reads (takeShown=false), definesFixer identity until dialogue lands |
+
+| charactercreation.cpp | Orchestrates new-game creation: name, race, class/birthsign, review; dice rolls | none | PARTIAL | ui/CharacterScreen.java is a read-only vitals sheet, not creation; 0 hits for CharacterCreation/rollDice/new game Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| class.cpp | Class dialogs: pick/generated/create class, specialization/attribute/skill pickers | none (data only: esm/EsmClass.java) | PARTIAL | EsmClass parses CLDT fields; no PickClass/CreateClass/GenerateClassResult dialogs exist Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| companionitemmodel.cpp | Follower inventory item model with minimumprofit script-var accounting | none | PARTIAL | "companion" has 0 hits in Java; no follower inventory at all Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| companionwindow.cpp | Companion trade window: transfer items player↔follower, encumbrance | none | PARTIAL | No companion window or follower trading in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| confirmationdialog.cpp | Modal OK/Cancel confirmation message (askForConfirmation) | none | PARTIAL | No yes/no modal among Java ui screens (UiStack modals are the fixed screen set) Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| console.cpp | In-game script console window + MWScript interpreter context, history/search/autocomplete | debug/EngineConsole.java + debug/DebugCli.java | PARTIAL | EngineConsole is a headless fixed debug-command registry ("No window"); no script interpreter, history, search, or selected-object context |
+
+| container.cpp | Container/corpse window: item transfer, take all, dispose corpse, drop | ui/LootScreen.java | PARTIAL | Take (per row or Take All) works via ContainerOpen; no put-back, drag, drop, or dispose-corpse ContainerWindow now wired (take/partial take/put-back/drag/dispose empties corpse); pickpocket mode and world-drop spawn still open. ||
+
+| containeritemmodel.cpp | Stack model behind container window: counts, take/drop moves, allowed-to-use check | render/ContainerOpen.java (contents + take/takeAll) | PARTIAL | Contents list with counts exists; no ownership/allowed-to-use check and no move-back/drop semantics |
+
+| controllerbuttonsoverlay.cpp | Gamepad button-hint overlay (SDL controller labels/icons per action) | none | SKIPPED | Platform input plumbing; JVM port has no gamepad layer ("gamepad" 0 hits), keyboard/mouse only |
+
+| controllers.cpp | MyGUI ControllerFollowMouse: widget follows mouse position (19 lines) | none | SKIPPED | MyGUI controller plumbing only; scene2d needs no equivalent |
+
+| countdialog.cpp | Modal count picker (slider + numeric edit) for stack split/move counts | none | PARTIAL | No Slider/TextField anywhere in ui/; InventoryScreen states "One unit acts at a time" Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. CountDialog wired inside inventory/container windows. ||
+
+| cursor.cpp | MyGUI pointer fix: custom cursor image sets, hotspot, rotation | libGDX default cursor (JvmMwApp/UiStack setCursorCatched) | SKIPPED | MyGUI PointerManager resource plumbing; no custom cursor art ported, only catch/release |
+
+| debugwindow.cpp | Debug window: scrolling log view + Lua/Bullet profiling panes | debug/FrameProfiler.java (+ F3/F4 overlay in JvmMwApp) | PARTIAL | Frame-section/GPU profiling counters exist headless/in-overlay; no log window and no Lua profile view |
+
+| dialogue.cpp | Dialogue window (history, topics, choices, disposition) + PersuasionDialog | ui/DialogueScreen.java | PARTIAL | History/topics/choices/Goodbye/disposition covered; PersuasionDialog absent (admire/coax/bargain/intimidate 0 hits) DialogueWindowScreen + PersuasionScreen landed but unwired (no DialogueManager provider yet); wired dialogue still DialogueScreen. ||
+
+| draganddrop.cpp | Drag-and-drop controller moving item stacks between windows | none | PARTIAL | Interactions are button clicks (Take/Equip/Use); "drag" has a single comment hit in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. DragAndDrop wired as the shared singleton across both windows. ||
+
+| enchantingdialog.cpp | Enchanting dialog: item + soul gem + effect columns, buy/create enchantment | none | PARTIAL | Enchant charge/effect mechanics exist (MagicRules, EsmEnchantment) but no dialog; soulGem UI 0 hits Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| exposedwindow.cpp | Exposes MyGUI skin widgets by name (getSkinWidget(sByName), 24 lines) | none | SKIPPED | MyGUI skin-lookup glue; Java screens build widgets directly in code |
+
+| formatting.cpp | Book markup parser: MW book HTML-like tags to widgets, pagination (BookTextParser) | esm/BookTextParser.java + esm/BookFormatter.java | PARTIAL | Counterpart landed in the mwgui batch and wired behind BookWindowScreen in wiring Pass 1 (MwFontMeasurer BlockMeasurer); textHeight pitch unverified against MyGUI EditText |
+
+| hud.cpp | HUD: HMS bars, crosshair, weapon/spell boxes, minimap, enemy bar, cell name, status icons | ui/HudScreen.java | PARTIAL | HMS bars, crosshair, enemy bar, selected-spell and overencumbrance boxes exist; no minimap, weapon box, drowning bar, cell name, or clickable HUD icons (Touchable disabled) |
+
+| tradewindow.cpp | Barter window: buy/sell offer pile, haggle, merchant gold | ui/BarterScreen.java + esm/BarterRules.java | DEEP | Function-level ledger already exists: docs/parity/apps_openmw_mwgui_tradewindow.cpp.md — linked, not re-audited. Note: starts with t, outside the a–h mechanical set |
+
+| OpenMW file | Job | Java counterpart | Status | Note |
+
+| inventoryitemmodel.cpp | ItemModel over player inventory store (add/copy/move/remove) | JvmMwApp playerLoot/playerCounts; ui/InventoryScreen | PARTIAL | Ops done on raw lists/maps; no typed ItemModel. |
+
+| inventorytabsoverlay.cpp | Inventory category tabs overlay | none found | PARTIAL | InventoryScreen is one unfiltered list; no tabs. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| inventorywindow.cpp | Main inventory window: icons, equip/use/drop/read, preview | ui/InventoryScreen + JvmMwApp.openInventoryPane | PARTIAL | Equip/use/read buttons work; no icons, drag-drop, preview, or tabs. InventoryWindow now wired (icon grid, filters, encumbrance/armor labels, shared DragAndDrop); RTT preview replaced by worn-slot buttons, world drop has no spawn path yet. ||
+
+| itemchargeview.cpp | Enchantment-charge picker list (repair/recharge) | none found (charge state in esm/ItemInstance) | PARTIAL | Charge tracked per instance; no charge/repair picker view. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| itemmodel.cpp | Base ItemModel + ProxyItemModel mapping | JvmMwApp lists/maps; esm/EquipRules, UseRules | PARTIAL | Counts/slots computed ad hoc; no model/proxy interface. Typed esm/ItemModel.ItemStack landed and used by both windows; per-unit identity still pooled (R2). ||
+
+| itemselection.cpp | Pick-one-item dialog (category/filter) | none found | PARTIAL | No item-picker dialog in Java tree or docs search. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| itemview.cpp | Scrollable item icon-grid view | ui/InventoryScreen, ui/LootScreen (text rows) | PARTIAL | Lists shown as text rows; no icon grid. ItemView icon grid wired inside both windows. ||
+
+| itemwidget.cpp | Single item icon+count widget | none found | PARTIAL | No item-icon widget; HUD icons are spell/weight only (ui/HudScreen). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| jailscreen.cpp | Jail imprisonment screen (serve time) | none found | PARTIAL | No jail/arrest UI found; jail term absent from Java tree. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| journalbooks.cpp | Typeset journal into paged quest/topic books | esm/JournalBooks.java | PARTIAL | Wired behind JournalWindowScreen (Pass 1); topic books stay empty until dialogue topics (Pass 2); month names are vanilla GMST literals, TextColours DEFAULT fallback |
+
+| journalviewmodel.cpp | Journal model: topics, quests, keyword search | esm/JournalEntry + JvmMwApp journal map; ui/JournalScreen | PARTIAL | Quest/stage list kept; no topic model or keyword search. |
+
+| journalwindow.cpp | Journal window (books + topics/quests panes) | ui/JournalWindowScreen.java | PARTIAL | Wired on J (wiring batch Pass 1): JournalBooks over a JournalModel built from journalEntries (quests grouped by id, name=id); topics pane empty until dialogue topics land (Pass 2) |
+
+| keyboardnavigation.cpp | Keyboard/controller focus navigation | none found (UiStack Esc only) | PARTIAL | No directional focus nav; mouse/Esc only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| layout.cpp | MyGUI layout loader/widget proxy | ui/* programmatic Scene2D tables | SKIPPED | MyGUI plumbing; Java builds layouts in code, no XML layouts needed. |
+
+| levelupdialog.cpp | Level-up dialog (pick 3 attributes) | none found (progress in actor/PlayerStats) | PARTIAL | Only "level up ready" log in JvmMwApp; no dialog. Spec: docs/level-up.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| loadingscreen.cpp | Loading splash (wallpaper+progress) | JvmMwApp async load + overlay label | PARTIAL | Load gate/label exist (isLoading); no splash/progress screen; OSG copy-back not needed under libGDX. |
+
+| mainmenu.cpp | Main menu (new/load/exit, bg image/video) | none found | PARTIAL | App boots into world load; no menu screen. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| mapwindow.cpp | Local/world map + custom markers/notes | none found | PARTIAL | Spec only (docs/map.md); no map screen in ui/. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| merchantrepair.cpp | Merchant paid-repair dialog | none found | PARTIAL | Condition model exists; no repair-service dialog. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| messagebox.cpp | MessageBox + manager/queue, interactive buttons | none found | PARTIAL | Status text only (BarterScreen/debug label); no modal boxes. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. MessageQueue + MessageBoxLayer wired (status lines); modal MessageDialog/TextInputDialog landed unwired. ||
+
+| pickpocketitemmodel.cpp | Pickpocket victim-inventory model | none found | MISSING | No pickpocket/steal UI or model. |
+
+| postprocessorhud.cpp | Post-process shader editor HUD (debug) | none found | SKIPPED | Debug-only tooling; Java has no post-process chain to edit. |
+
+| quickkeysmenu.cpp | Quick-keys menu + magic selection | none found (H-cycle in JvmMwApp) | PARTIAL | Spells cycled by key; no assignable quickkeys UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| race.cpp | RaceDialog creation picker + 3D preview | none found (esm/EsmRace data) | PARTIAL | Race records/body parts loaded; no creation dialog. Spec: docs/character-creation.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| recharge.cpp | Recharge dialog (soul-gem item charging) | none found (passive tick in JvmMwApp) | PARTIAL | Timed recharge tick ported; no dialog or gem spending. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| referenceinterface.cpp | Window world-reference validity guard | none found | SKIPPED | Lifetime plumbing; Java screens take snapshots and hold no world refs. |
+
+| repair.cpp | Repair dialog (tools + skill) | none found (condition in esm/ItemInstance) | PARTIAL | Item health tracked/damaged; no repair UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| resourceskin.cpp | Auto-sized MyGUI skin from menu textures | ui/MenuTextures + ui/FrameDrawable | PARTIAL | BSA frames loaded/drawn; no MyGUI skin/auto-size layer. |
+
+| review.cpp | Creation review page (race/class/birth summary) | none found | PARTIAL | No creation flow; CharacterScreen is the in-game sheet, not a review step. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| savegamedialog.cpp | Save/load dialog (slots, screenshots) | none found | PARTIAL | No save-game persistence/UI found. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| screenfader.cpp | Full-screen fade queue/transitions | none found | PARTIAL | No fader; Fade hits are scrollbar fading only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| scrollwindow.cpp | Scroll reading window (take scroll) | ui/BookScreen via JvmMwApp.readFromInventory | PARTIAL | Book text shown; no scroll-specific take/rules split. |
+
+| settings.cpp | Window rect/visibility persistence | settings/SettingsStore.java | PARTIAL | SettingsStore (slice-1 catalog) constructed at boot (wiring Pass 1); guiFontSize live for the measurer. Window rect/visibility persistence and cfg file load still absent (Pass 2 saves/settings) |
+
+| settingswindow.cpp | Options window (video/audio/gameplay) | none found (debug/DebugVars only) | PARTIAL | Debug vars/F3 only; no settings UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| sortfilteritemmodel.cpp | Sort/filter item model decorator | none found | PARTIAL | Carry order kept (first-seen); no sort, filter, or categories. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ItemSortFilter landed and drives both windows. ||
+
+| soulgemdialog.cpp | Soul-gem picker dialog (enchanting) | none found | PARTIAL | Soul gem appears only as a test loot string. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| spellbuyingwindow.cpp | Buy spells from trainer dialog | none found (actor/Spells list only) | PARTIAL | Spell list model exists; no buying UI or prices. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| spellcreationdialog.cpp | Spellmaking + effect editor dialogs | none found | PARTIAL | No spellmaking UI; spec docs/alchemy-spellmaking.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| spellicons.cpp | Active-effect HUD icon strip | ui/HudScreen (selected-spell icon) | PARTIAL | One spell icon shown; no effect-icon strip or tooltips. |
+
+| spellmodel.cpp | Spell list model (spells/powers/items) | actor/Spells + JvmMwApp cycle | PARTIAL | Known-spell list/selection exist; no UI list model. |
+
+| spellview.cpp | Grouped spell list widget | none found | PARTIAL | No spell list UI; H-key cycle substitutes selection only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| spellwindow.cpp | Spell window (select/cast/delete) | actor/Spells + JvmMwApp G/H keys; ui/HudScreen | PARTIAL | Cast plus HUD name/icon work; no window, no delete-spell UI. |
+
+| statswatcher.cpp | Actor stats change watcher/notifier | none found (push in JvmMwApp) | PARTIAL | HUD pushed per frame, sheets rebuilt on open; no watcher class. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| statswindow.cpp | Stats window (attrs/skills/factions/effects) | ui/CharacterScreen + JvmMwApp.openCharacterPane | PARTIAL | Vitals/attrs/skills/worn lines; no factions, effects, or pin UI. StatsSheetModel landed; CharacterScreen routing deferred. ||
+
+| textcolours.cpp | Load GUI text colours from settings | ui screens hardcode colours | PARTIAL | Palette hardcoded in skin/screens; no data-driven colour load. |
+
+| textinput.cpp | Text entry dialog (label+OK) | none found | PARTIAL | No typed entry; amounts via pile clicks only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| timeadvancer.cpp | Wait/rest time animation driver | none found ([ ] stepHour debug) | PARTIAL | Hour stepping is debug keys; no wait/rest driver. Spec: docs/rest-waiting.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| tooltips.cpp | Hover tooltips (items/spells/skills) | none found | PARTIAL | Term absent from Java tree; no tooltip layer. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ItemTooltip actor landed unwired (no hover layer seated yet). ||
+
+| tradeitemmodel.cpp | Barter borrow/transfer model | ui/BarterScreen + JvmMwApp piles; esm/BarterRules | PARTIAL | Piles/stock maps cover transfers; no typed borrow model, no haggle input. |
+
+| trainingwindow.cpp | Trainer skill-training dialog | none found | PARTIAL | Skill-gain rules exist; no trainer/payment UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| travelwindow.cpp | Travel service dialog (pay+teleport) | none found | PARTIAL | Travel hits are debug travelMode only; spec docs/trading-services.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| videowidget.cpp | Movie/Bink playback widget | none found | MISSING | No video playback found in Java tree. |
+
+| waitdialog.cpp | Rest/wait picker + rest resolution | none found | PARTIAL | No wait/rest dialog; spec only (docs/rest-waiting.md). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+| widgets.cpp | MWAttribute/DynamicStat/EffectList widgets | ui/HudScreen bars; ui/CharacterScreen lines | PARTIAL | Bars/text lines substitute; no reusable stat/effect widgets. StatRow/DynamicStatBar/EffectLine actors landed unwired (HUD rebuild deferred). ||
+
+| windowbase.cpp | WindowBase/Modal/Book base chrome | ui/UiScreen + ui/UiStack | PARTIAL | Modal stack/Esc pop covered; no drag or close animation. |
+
+| windowmanagerimp.cpp | Window manager (owns all windows/modes) | JvmMwApp screen creation + ui/UiStack | PARTIAL | Eight screens stacked; most windows/modes absent (see own rows). UiStack gained top layer, contains/removeMode, focus save/restore, pop-veto, onFrame; app still constructs screens directly. ||
+
+| windowpinnablebase.cpp | Pinnable HUD window base | none found | PARTIAL | No pinning; UiStack is modal-only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+
+
+
+## Judgment calls worth a second look
+
+
+
+- console.cpp PARTIAL (not MISSING): EngineConsole + DebugCli are a real Java console
+
+  executing commands, but headless and fixed-command only — no window, no MWScript
+
+  interpreter context, history, search, or autocomplete.
+
+- bookpage.cpp PARTIAL: book text is displayed through the real
+  markup parser and pagination (BookTextParser/BookFormatter behind
+  BookWindowScreen since wiring Pass 1); gaps are page art, a prod
+  ImageProvider, and unverified measure/render drift.
+
+
+
+- SKIPPED set (backgroundimage, controllers, exposedwindow, cursor, controllerbuttonsoverlay)
+
+  are MyGUI/SDL framework glue with no gameplay logic; cursor and controller-overlay rows
+
+  note the user-visible art/hints that are consequently absent.
+
+- PORTED=0 for a–h: every Java UI counterpart is a minimal slice with named gaps above.
+
+- tradewindow.cpp was named DEEP for the a-h scope but starts with t; in this merged file it is the single DEEP row in the i-z range and is not duplicated.
+
