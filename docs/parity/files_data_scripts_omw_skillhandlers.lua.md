@@ -27,19 +27,19 @@ state on `PlayerStats`, and the trigger points in `JvmMwApp` and
 | SKIL record data (SKDT use values) | loadskil.hpp:82-89; loadskil.cpp:47-81 | EsmSkill.useValue; EsmFile.readSkill | PORTED |
 | Weapon_SuccessfulHit trigger | npc.cpp:668-673; combat.cpp:274-275 | JvmMwApp melee swing and ranged shot result | PORTED: player only, no scale, fires on any passed hit roll including blocked ones |
 | Block_Success trigger | combat.cpp:172-173 | NpcMannequin pending block hits, drained in JvmMwApp | PORTED |
-| Armor_HitByOpponent trigger | combat/local.lua:178-188 | JvmMwApp damage drain; SkillRules.armorSkill | DIFFERS: Java drains damage once per frame, so several hits in one frame gain once instead of per hit; fully absorbed hits may not trigger |
+| Armor_HitByOpponent trigger | combat/local.lua:178-188 | JvmMwApp armor-hit drain; SkillRules.armorSkill | DIFFERS: hits are now counted per landed melee and ranged hit, so several hits in one frame each train; blocked hits and hits fully absorbed to zero damage still do not trigger, where OpenMW trains on any positive pre-armor health damage |
 | Spellcast_Success trigger | spellcasting.cpp:429-430 | JvmMwApp cast, after the success roll | PORTED: school skill only, only when the spell increases a skill |
 | Enchant triggers (UseMagicItem, CastOnStrike) | spellcasting.cpp:338-352 | CastOnStrike wired at the weapon-enchant hit site in JvmMwApp | DIFFERS: UseMagicItem has no site; Java never activates a WhenUsed enchantment by hand |
 | Acrobatics_Jump trigger | physicssystem.cpp:71 | JvmMwApp grounded jump | PORTED |
-| Acrobatics_Fall trigger | character.cpp:2262-2273 | None | MISSING: Java has no fall damage |
+| Acrobatics_Fall trigger | character.cpp:2262-2273 | JvmMwApp.applyFallDamage | PORTED: survived falls train Acrobatics; falls harder than the skill knock the player down |
 | Athletics run/swim triggers | character.cpp:2133-2153 | JvmMwApp second accumulators | PORTED: player only, whole seconds while moving, running requires the run key and not swimming |
 | Alchemy triggers (CreatePotion, UseIngredient) | alchemy.cpp:336; actioneat.cpp:14 | UseIngredient wired at the Java ingredient eat site | DIFFERS: CreatePotion has no site; Java has no alchemy crafting UI |
 | Mercantile_Success trigger | tradewindow.cpp:99-113 | JvmMwApp offerBarter acceptance | DIFFERS: wired with the haggle percent as scale, but Java offers at list prices, so the scale is 0 until a gold haggle input exists |
-| Security, Sneak, Speechcraft, Armorer, Recharge, CreateMagicItem triggers | security.cpp:68,119; actors.cpp:1987; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | None | MISSING: Java has no lockpick or trap UI, no sneak stance, no dialogue service actions, and no repair, recharge, or enchanting UI |
+| Security, Sneak, Speechcraft, Armorer, Recharge, CreateMagicItem triggers | security.cpp:68,119; actors.cpp:1987; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | None | MISSING: Java has a sneak stance but no sneak-avoid-notice training trigger, and no lockpick or trap UI, no dialogue service actions, and no repair, recharge, or enchanting UI |
 | jailTimeServed | playerskillhandlers.lua:119-152 | None | MISSING: no jail system in Java |
 | NPC skill progression | npcstats.hpp:27 | None | SKIPPED: OpenMW only advances the player; NPC skillUsageSucceeded events have no handlers |
 
-Counts for this file (24 rows): PORTED 12, DIFFERS 7, SKIPPED 1, MISSING 4.
+Counts for this file (24 rows): PORTED 13, DIFFERS 7, SKIPPED 1, MISSING 3.
 
 ## GMSTs and constants
 

@@ -739,10 +739,10 @@ class CombatRulesTest {
     @Test
     void fleeRatingsMatchOpenMw() {
         // Bias at distance 0 is iFightDistanceBase = 20.
-        // 20 - 0.002918186 * 4000 = 8.3273 (Morrowind.esm multiplier).
-        assertEquals(8.3273, CombatRules.fightDistanceBias(4000f), 0.001);
+        // 20 - 0.005 * 4000 = 0 (Morrowind.esm fFightDistanceMultiplier).
+        assertEquals(0.0, CombatRules.fightDistanceBias(4000f), 0.001);
         assertEquals(20.0, CombatRules.fightDistanceBias(0f), 0.001);
-        assertEquals(5.4091, CombatRules.fightDistanceBias(5000f), 0.001);
+        assertEquals(-5.0, CombatRules.fightDistanceBias(5000f), 0.001);
         // flee >= 100 shortcut returns the flee value itself, no bias.
         assertEquals(100.0, CombatRules.vanillaRateFlee(100, 0.5f, 5, true, true, false, 20f), 0.001);
         // Full health, flee 30: (1-1)*7 + 30*0.3 = 9, plus bias 20 = 29.
@@ -757,6 +757,37 @@ class CombatRulesTest {
         assertFalse(CombatRules.makeFleeDecision(100f, 100f, false));
         assertTrue(CombatRules.makeFleeDecision(0f, 0f, true));
         assertFalse(CombatRules.makeFleeDecision(0f, 0f, false));
+    }
+
+    // weaponpriority.cpp:173-209 @ f4bec41. Vanilla GMSTs: melee weapon
+    // mult 2, melee armor mult 1, ranged melee weapon mult 5.
+    // Melee at skill 50 (mult 0.5): chop 10*0.5*2 = 10, slash 8, thrust 6,
+    // armor 5*1 = 5, total 15. Ranged with ammo (chop 6, ammo chop 4):
+    // (6+4)*0.5*5 = 25 wins over slash 3 and thrust 2, plus armor 5 = 30.
+    // A swimming enemy or missing ammo zeroes the chop term.
+    @Test
+    void vanillaRateWeaponAndAmmoMatchesOpenMw() {
+        assertEquals(0.0, CombatRules.vanillaRateWeaponAndAmmo(
+            false, false, 10, 8, 6, false, 0, 50, 5.0, false), 0.001);
+        assertEquals(15.0, CombatRules.vanillaRateWeaponAndAmmo(
+            true, false, 10, 8, 6, false, 0, 50, 5.0, false), 0.001);
+        assertEquals(30.0, CombatRules.vanillaRateWeaponAndAmmo(
+            true, true, 6, 3, 2, true, 4, 50, 5.0, false), 0.001);
+        assertEquals(8.0, CombatRules.vanillaRateWeaponAndAmmo(
+            true, true, 6, 3, 2, true, 4, 50, 5.0, true), 0.001);
+        assertEquals(8.0, CombatRules.vanillaRateWeaponAndAmmo(
+            true, true, 6, 3, 2, false, 0, 50, 5.0, false), 0.001);
+    }
+
+    // spellpriority.cpp:733-757 @ f4bec41. Vanilla GMSTs: magic spell
+    // mult 3, ranged magic spell mult 5. No target effect rates at 3x;
+    // a target effect rates at 5x unless the enemy swims, then 0.
+    @Test
+    void vanillaRateSpellMatchesOpenMw() {
+        assertEquals(150.0, CombatRules.vanillaRateSpell(false, 50.0, false), 0.001);
+        assertEquals(250.0, CombatRules.vanillaRateSpell(true, 50.0, false), 0.001);
+        assertEquals(0.0, CombatRules.vanillaRateSpell(true, 50.0, true), 0.001);
+        assertEquals(0.0, CombatRules.vanillaRateSpell(false, 0.0, false), 0.001);
     }
 
     @Test
@@ -1059,5 +1090,31 @@ class CombatRulesTest {
         assertEquals(6, arrow.chopMax);
         assertEquals(3, arrow.slashMin);
         assertEquals(7, arrow.slashMax);
+    }
+
+    // combat.cpp:299-302 @ f4bec41: fProjectileThrownStoreChance is 25,
+    // so rolls under 0.25 store the arrow when no enchantment fired.
+    @Test
+    void projectileStoreChanceCases() {
+        assertEquals(25f, CombatRules.PROJECTILE_STORE_CHANCE, 0.0001f);
+        assertTrue(CombatRules.projectileStoredInInventory(false, 0f));
+        assertTrue(CombatRules.projectileStoredInInventory(false, 0.249f));
+        assertFalse(CombatRules.projectileStoredInInventory(false, 0.25f));
+        assertFalse(CombatRules.projectileStoredInInventory(true, 0f));
+    }
+
+    // creaturestats.cpp:419-448 @ f4bec41 knockdown state: set, tick down.
+    @Test
+    void knockdownTimerCases() {
+        io.github.jvmmw.actor.ActorStats stats = io.github.jvmmw.actor.ActorStats.empty(true);
+        assertFalse(stats.getKnockedDown());
+        stats.setKnockedDown(2.5f);
+        assertTrue(stats.getKnockedDown());
+        stats.tickKnockdown(1.0f);
+        assertTrue(stats.getKnockedDown());
+        stats.tickKnockdown(1.5f);
+        assertFalse(stats.getKnockedDown());
+        stats.setKnockedDown(-1f);
+        assertFalse(stats.getKnockedDown());
     }
 }

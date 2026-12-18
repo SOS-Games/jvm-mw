@@ -26,6 +26,52 @@ public final class BarterRules {
     public static final int BARTER_FAIL_DISPOSITION = -1;
     /** Offer cap share of base price (tradewindow.cpp:624, 635 @ f4bec41). */
     public static final float OFFER_CAP_FRACTION = 0.75f;
+    /** GMST fDispRaceMod (mechanicsmanagerimp.cpp:498 @ f4bec41). */
+    public static final float DISP_RACE_MOD = 5f;
+    /** GMST fDispPersonalityMult (mechanicsmanagerimp.cpp:502 @ f4bec41). */
+    public static final float DISP_PERSONALITY_MULT = 0.5f;
+    /** GMST fDispPersonalityBase (mechanicsmanagerimp.cpp:503 @ f4bec41). */
+    public static final float DISP_PERSONALITY_BASE = 50f;
+    /** GMST fDispFactionRankMult (mechanicsmanagerimp.cpp:548 @ f4bec41). */
+    public static final float DISP_FACTION_RANK_MULT = 0.5f;
+    /** GMST fDispFactionRankBase (mechanicsmanagerimp.cpp:549 @ f4bec41). */
+    public static final float DISP_FACTION_RANK_BASE = 1f;
+    /** GMST fDispFactionMod (mechanicsmanagerimp.cpp:550 @ f4bec41). */
+    public static final float DISP_FACTION_MOD = 3f;
+    /** GMST fDispCrimeMod (mechanicsmanagerimp.cpp:553 @ f4bec41); zero in vanilla data. */
+    public static final float DISP_CRIME_MOD = 0f;
+    /** GMST fDispDiseaseMod (mechanicsmanagerimp.cpp:554 @ f4bec41). */
+    public static final float DISP_DISEASE_MOD = -10f;
+    /** GMST fDispWeaponDrawn (mechanicsmanagerimp.cpp:559 @ f4bec41). */
+    public static final float DISP_WEAPON_DRAWN = -5f;
+
+    /**
+     * OpenMW mechanicsmanagerimp.cpp:486-572 @ f4bec41
+     * (getDerivedDisposition). Terms Java cannot supply yet (same
+     * race, faction reaction and rank, bounty) arrive as neutral
+     * inputs from the caller.
+     */
+    public static int derivedDisposition(int baseDisposition, int crimeDispositionModifier,
+                                         boolean sameRace, int playerPersonality,
+                                         float factionReaction, int factionRank,
+                                         int bounty, boolean diseased,
+                                         boolean weaponDrawn, float charmMagnitude) {
+        float x = baseDisposition + crimeDispositionModifier;
+        if (sameRace) {
+            x += DISP_RACE_MOD;
+        }
+        x += DISP_PERSONALITY_MULT * (playerPersonality - DISP_PERSONALITY_BASE);
+        x += (DISP_FACTION_RANK_MULT * factionRank + DISP_FACTION_RANK_BASE) * DISP_FACTION_MOD * factionReaction;
+        x -= DISP_CRIME_MOD * bounty;
+        if (diseased) {
+            x += DISP_DISEASE_MOD;
+        }
+        if (weaponDrawn) {
+            x += DISP_WEAPON_DRAWN;
+        }
+        x += charmMagnitude;
+        return Math.max(0, Math.min(100, (int) x));
+    }
 
     private BarterRules() {
     }

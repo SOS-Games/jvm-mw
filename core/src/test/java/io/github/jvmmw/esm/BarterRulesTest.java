@@ -276,4 +276,26 @@ class BarterRulesTest {
         assertArrayEquals(new int[] {117}, merchantGold);
         assertArrayEquals(new int[] {83}, playerGold);
     }
+
+    // mechanicsmanagerimp.cpp:486-572 @ f4bec41 (getDerivedDisposition).
+    // Vanilla GMSTs: race +5, personality 0.5*(p-50), faction term
+    // (0.5*rank+1)*3*reaction, disease -10, drawn weapon -5, crime mod 0.0
+    // so bounty never counts, charm added raw, then clamped [0,100] with
+    // truncation toward zero.
+    @Test
+    void derivedDispositionCases() {
+        assertEquals(50, BarterRules.derivedDisposition(50, 0, false, 50, 0f, 0, 0, false, false, 0f));
+        assertEquals(55, BarterRules.derivedDisposition(50, 0, true, 50, 0f, 0, 0, false, false, 0f));
+        assertEquals(60, BarterRules.derivedDisposition(50, 0, false, 70, 0f, 0, 0, false, false, 0f));
+        assertEquals(40, BarterRules.derivedDisposition(50, 0, false, 30, 0f, 0, 0, false, false, 0f));
+        assertEquals(30, BarterRules.derivedDisposition(50, -20, false, 50, 0f, 0, 0, false, false, 0f));
+        assertEquals(59, BarterRules.derivedDisposition(50, 0, false, 50, 1f, 4, 0, false, false, 0f));
+        assertEquals(41, BarterRules.derivedDisposition(50, 0, false, 50, -1f, 4, 0, false, false, 0f));
+        assertEquals(50, BarterRules.derivedDisposition(50, 0, false, 50, 0f, 0, 5000, false, false, 0f));
+        assertEquals(40, BarterRules.derivedDisposition(50, 0, false, 50, 0f, 0, 0, true, false, 0f));
+        assertEquals(45, BarterRules.derivedDisposition(50, 0, false, 50, 0f, 0, 0, false, true, 0f));
+        assertEquals(62, BarterRules.derivedDisposition(50, 0, false, 50, 0f, 0, 0, false, false, 12.5f));
+        assertEquals(100, BarterRules.derivedDisposition(95, 0, true, 100, 0f, 0, 0, false, false, 0f));
+        assertEquals(0, BarterRules.derivedDisposition(5, 0, false, 50, 0f, 0, 0, true, false, 0f));
+    }
 }

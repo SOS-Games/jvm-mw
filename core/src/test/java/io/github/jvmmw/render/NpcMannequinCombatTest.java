@@ -45,18 +45,6 @@ class NpcMannequinCombatTest {
         assertFalse(NpcMannequin.inSplashRange(1f, 0f, 0f, 0));
     }
 
-    // aicombat.cpp flee entry (subset): health percent at or under the
-    // AIDT flee percent, inside fFleeDistance 3000, flee enabled.
-    @Test
-    void fleeTriggerCases() {
-        assertTrue(NpcMannequin.fleeTrigger(30f, 40, 100f));
-        assertTrue(NpcMannequin.fleeTrigger(40f, 40, 3000f));
-        assertFalse(NpcMannequin.fleeTrigger(50f, 40, 100f));
-        assertFalse(NpcMannequin.fleeTrigger(30f, 40, 3001f));
-        assertFalse(NpcMannequin.fleeTrigger(30f, 0, 100f));
-        assertFalse(NpcMannequin.fleeTrigger(30f, -1, 100f));
-    }
-
     // aicombat.cpp:491 rotateActorOnAxis epsilons: 0.5 degrees ranged,
     // 3 degrees melee (the Java turnToward eps split).
     @Test

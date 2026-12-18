@@ -18,6 +18,15 @@ public final class ActorStats {
     public final SkillValue[] skills = new SkillValue[SKILL_COUNT];
     public final boolean npcKind;
 
+    /**
+     * Knockdown length stand-in (creaturestats.cpp:419-448 getKnockedDown
+     * @ f4bec41): OpenMW holds the state for the knockdown animation;
+     * Java has no knockdown pose wiring yet, so a fixed timer stands in.
+     */
+    public static final float KNOCKDOWN_SECONDS = 2.5f;
+
+    private float knockedDownLeft;
+
     private ActorStats(boolean npcKind) {
         this.npcKind = npcKind;
         for (int i = 0; i < attributes.length; i++) {
@@ -66,5 +75,22 @@ public final class ActorStats {
     /** Modified skill value, or 0 out of range. */
     public float modifiedSkill(int index) {
         return index < 0 || index >= skills.length ? 0f : skills[index].getModified();
+    }
+
+    /** Whether the actor is knocked down (creaturestats.cpp:426-429 @ f4bec41). */
+    public boolean getKnockedDown() {
+        return knockedDownLeft > 0f;
+    }
+
+    /** Starts or extends knockdown for {@code seconds} (creaturestats.cpp:419-425 @ f4bec41). */
+    public void setKnockedDown(float seconds) {
+        knockedDownLeft = Math.max(0f, seconds);
+    }
+
+    /** Advances the knockdown timer; called once per tick beside the effect tick. */
+    public void tickKnockdown(float dt) {
+        if (knockedDownLeft > 0f) {
+            knockedDownLeft = Math.max(0f, knockedDownLeft - dt);
+        }
     }
 }

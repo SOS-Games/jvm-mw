@@ -192,8 +192,6 @@ public final class NpcMannequin {
     /** Creatures turn hostile inside this horizontal range and give up past the leash. */
     private static final float AGGRO_RANGE = 1024f;
     private static final float LEASH_RANGE = 4096f;
-    /** After a blocked shot, ranged actors close to this range before standing to fire again. */
-    private static final float GOOD_SHOT_RANGE = 1200f;
     private static final float IDLE_CHANCE_MULT = 0.75f;
     private static final String[] IDLE_GROUPS = {
         "idle2", "idle3", "idle4", "idle5", "idle6", "idle7", "idle8", "idle9"
@@ -228,6 +226,8 @@ public final class NpcMannequin {
     private float pendingBlockFatigue;
     /** Player blocks since the last drain, for Block skill progress. */
     private int pendingBlockHits;
+    /** Player hits that reached worn armor since the last drain, for armor skill progress. */
+    private int pendingArmorHits;
     /** Last player-arrow impact waiting for the app log and enemy bar drain. */
     private boolean hasPendingShot;
     private SceneNode pendingShotTarget;
@@ -283,6 +283,8 @@ public final class NpcMannequin {
     private float playerVerticalAngle;
     /** Player swim, flight, or levitation for the Z-axis exemption, handed in per frame. */
     private boolean playerCanMoveByZ;
+    /** Player swimming (eye below water), handed in per frame for AI ratings. */
+    private boolean playerSwimming;
     /** Randomized hit point on the last melee target (TES coords), for hit effects. */
     public final Vector3 lastMeleeHitPos = new Vector3();
     /** Cell of the latest update; caster picks and enchant lookups read its spell tables. */
@@ -1018,6 +1020,11 @@ public final class NpcMannequin {
             || effectAggregate(playerEffects, MagicRules.EFFECT_LEVITATE) > 0;
     }
 
+    /** Player swimming state for the weapon and spell AI ratings, handed in per frame. */
+    public void setPlayerSwimming(boolean swimming) {
+        playerSwimming = swimming;
+    }
+
     /** Player health damage from actor strikes since the last drain. Clears on read. */
     public float drainPlayerDamage() {
         float drained = pendingPlayerDamage;
@@ -1043,6 +1050,13 @@ public final class NpcMannequin {
     public int drainBlockHits() {
         int drained = pendingBlockHits;
         pendingBlockHits = 0;
+        return drained;
+    }
+
+    /** Player armor hits since the last drain. Clears on read. */
+    public int drainArmorHits() {
+        int drained = pendingArmorHits;
+        pendingArmorHits = 0;
         return drained;
     }
 
@@ -1175,6 +1189,9 @@ public final class NpcMannequin {
             // so a poisoned actor waiting on collision still burns down.
             EffectInstances.tick(actor.effects, actor.vitals, actor.stats, dt, DebugVars.combat, combatRng,
                 spellTypeOf, sunDamageScale());
+            if (actor.stats != null) {
+                actor.stats.tickKnockdown(dt);
+            }
             EffectInstances.refreshEquipment(actor.effects, actor.stats, actorRef(actor),
                 wornConstantEffects(actor, cell), cell.magicEffectsByIndex, combatRng);
             EffectInstances.refreshSpellStore(actor.effects, actor.stats, actorRef(actor),
@@ -1321,7 +1338,7 @@ public final class NpcMannequin {
     /**
      * Effective stand-and-shoot clearance: sight segment and shot sweep
      * both reach the player, and after any recent blockage the actor
-     * keeps closing to {@link #GOOD_SHOT_RANGE} before standing, so a
+     * keeps closing to the action's stand-off range before standing, so a
      * corner graze does not leave him sniping at a wall.
      */
     /** OpenMW aicombat.cpp:350-361 @ f4bec41 updateLOS: sight refreshes on a 0.5s timer. */
@@ -1337,26 +1354,85 @@ public final class NpcMannequin {
         return actor.losBlocked;
     }
 
-    private boolean standClear(NpcActor actor, float chestZ, float dist2, float strikeRange) {
+    private boolean standClear(NpcActor actor, float chestZ, float dist2, float strikeRange, float standoff) {
         if (dist2 <= strikeRange * strikeRange || dist2 > LEASH_RANGE * LEASH_RANGE) {
             return false;
         }
         if (losBlockedNow(actor, chestZ)) {
             return false;
         }
-        return actor.losBlockedLeft <= 0f || dist2 <= GOOD_SHOT_RANGE * GOOD_SHOT_RANGE;
+        return actor.losBlockedLeft <= 0f || dist2 <= standoff * standoff;
     }
 
-    /** Flee entry gate: hurt past the AIDT flee percent, inside flee distance, flee enabled. */
-    static boolean fleeTrigger(float healthPct, int aiFlee, float boundsDist) {
-        return aiFlee > 0 && healthPct <= aiFlee && boundsDist <= FLEE_DISTANCE;
+    /**
+     * OpenMW aicombataction.cpp:162-249 @ f4bec41 prepareNextAction,
+     * flee subset: the best available action's vanilla rating stands
+     * against the flee rating. Actors never drink potions or use
+     * enchanted items here (their float-max anti-flee ratings), and
+     * no summoned-creature map exists yet, so those branches read
+     * absent. NPCs only; updateFleeing gates creatures out before
+     * calling.
+     */
+    private float antiFleeRating(NpcActor actor) {
+        float rating = 0f;
+        if (actor.weaponObj != null) {
+            rating = Math.max(rating, rateWeaponForFlee(actor, actor.weaponObj, null));
+        }
+        if (actor.rangedWeaponObj != null && actor.ammoLeft > 0) {
+            rating = Math.max(rating, rateWeaponForFlee(actor, actor.rangedWeaponObj, actor.ammoObj));
+        }
+        if (actor.spells != null && !actor.spells.isEmpty() && currentCell != null) {
+            EsmSpell spell = pickCastSpell(actor);
+            if (spell != null) {
+                rating = Math.max(rating, rateSpellForFlee(actor, spell));
+            }
+        }
+        return rating;
+    }
+
+    private float rateWeaponForFlee(NpcActor actor, EsmObject weapon, EsmObject ammo) {
+        boolean ranged = CombatRules.isRangedWeaponType(weapon.weaponType)
+            || CombatRules.isThrownWeaponType(weapon.weaponType);
+        boolean auto = actor.npcRecord == null || actor.npcRecord.autocalc;
+        int idx = CombatRules.SKILL_HAND_TO_HAND;
+        int weaponSkill = CombatRules.weaponSkillFor(weapon.weaponType);
+        if (weaponSkill >= 0) {
+            idx = weaponSkill;
+        }
+        int skill = auto ? (idx == CombatRules.SKILL_HAND_TO_HAND ? 10 : 20)
+            : (int) actor.stats.modifiedSkill(idx);
+        return CombatRules.vanillaRateWeaponAndAmmo(true, ranged,
+            weapon.chopMax, weapon.slashMax, weapon.thrustMax,
+            ammo != null, ammo != null ? ammo.chopMax : 0,
+            skill, actor.armorRating, playerSwimming);
+    }
+
+    private float rateSpellForFlee(NpcActor actor, EsmSpell spell) {
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        fillSchoolScratch(actor);
+        double willpower = npcWillpower(actor);
+        double luck = npcLuck(actor);
+        double fatigueTerm = CombatRules.fatigueTerm(actor.vitals.fatigue, actor.vitals.baseFatigue);
+        double sound = effectAggregate(actor.effects, MagicRules.EFFECT_SOUND);
+        double silence = effectAggregate(actor.effects, MagicRules.EFFECT_SILENCE);
+        boolean powerReady = spell.type != EsmSpell.TYPE_POWER || actor.spells == null
+            || actor.spells.canUsePower(spell.id, hoursPassedNow);
+        // OpenMW getSpellSuccessChance defaults (spellutil.hpp:56-57):
+        // capped at 100, magicka checked.
+        double uncapped = MagicRules.uncappedCastChance(spell, mgefs, schoolScratch, willpower, luck,
+            fatigueTerm, sound, silence, actor.vitals.magicka, true, powerReady);
+        double chance = Math.max(0.0, Math.min(100.0, uncapped));
+        return CombatRules.vanillaRateSpell(hasTargetLine(spell), chance, playerSwimming);
     }
 
     /**
      * OpenMW aicombat.cpp:363-467 @ f4bec41 updateFleeing, subset: the
      * blind-run state only (Java pathing replaces the pathgrid
-     * destination pick). Fleeing starts at the AIDT flee health percent
-     * inside flee distance and ends past it out of sight, or healed.
+     * destination pick). Entry runs the prepareNextAction flee
+     * decision (aicombataction.cpp:242 @ f4bec41) inside flee
+     * distance; the enemy is the player NPC, never a werewolf in
+     * Java state. Fleeing ends past flee distance out of sight, or
+     * healed past the AIDT flee percent.
      * Returns true while the flee step owned this frame.
      */
     private boolean updateFleeing(NpcActor actor, float dt, float scale, float boundsDist) {
@@ -1369,7 +1445,14 @@ public final class NpcMannequin {
         float dy = playerY - actor.tesPos[1];
         float dist = (float) Math.hypot(dx, dy);
         if (!actor.fleeing) {
-            if (!fleeTrigger(healthPct, actor.npcRecord.aiFlee, boundsDist)) {
+            float dzToPlayer = playerZ - actor.tesPos[2];
+            float aggroDist = actorCanMoveByZ(actor) ? dist
+                : (float) Math.sqrt(dx * dx + dy * dy + dzToPlayer * dzToPlayer);
+            float fleeRating = CombatRules.vanillaRateFlee(actor.npcRecord.aiFlee,
+                healthPct / 100f, actor.npcRecord.level, true, true, false,
+                CombatRules.fightDistanceBias(aggroDist));
+            if (boundsDist > FLEE_DISTANCE
+                || !CombatRules.makeFleeDecision(fleeRating, antiFleeRating(actor), false)) {
                 return false;
             }
             actor.fleeing = true;
@@ -1427,7 +1510,9 @@ public final class NpcMannequin {
      */
     // TODO(parity): OpenMW AiCombat::execute/attack (aicombat.cpp @ f4bec41)
     // rates potions, enchanted items, weapons, and spells and checks
-    // canFight. Blocked on the weaponpriority/spellpriority rating ports.
+    // canFight. The vanilla weapon and spell ratings are ported for
+    // the flee decision (antiFleeRating); full action selection stays
+    // the fixed melee, cast, ranged order below.
     // Fleeing, combat-move, the LOS timer, and the turn-epsilon split
     // landed as subsets (see updateFleeing and startCombatMove notes).
     // Ledgers: docs/parity/apps_openmw_mwmechanics_aicombat.cpp.md and
@@ -1515,7 +1600,10 @@ public final class NpcMannequin {
             && actor.spells != null && !actor.spells.isEmpty() && currentCell != null) {
             float dist2 = dx * dx + dy * dy;
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
-            boolean clear = standClear(actor, chestZ, dist2, strikeRange);
+            // OpenMW aicombataction.cpp:61-68 @ f4bec41 ActionSpell
+            // range: a target spell stops at suggestCombatRange.
+            boolean clear = standClear(actor, chestZ, dist2, strikeRange,
+                CombatRules.suggestCombatRange(false));
             if (clear) {
                 if (shouldBackUp(actor, boundsDist)) {
                     backUpStep(actor, dt, scale, dx, dy);
@@ -1542,7 +1630,12 @@ public final class NpcMannequin {
         if (!actor.creature && actor.rangedWeaponObj != null && actor.ammoLeft > 0) {
             float dist2 = dx * dx + dy * dy;
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
-            boolean clear = standClear(actor, chestZ, dist2, strikeRange);
+            // OpenMW aicombataction.cpp:315-426 @ f4bec41
+            // getMaxAttackDistance, ranged branch: fProjectileMaxSpeed
+            // times the ammunition speed.
+            float maxAttack = CombatRules.maxAttackDistance(actor.rangedWeaponObj.weaponReach, true,
+                actor.ammoObj != null ? actor.ammoObj.weaponSpeed : 1f, false, 0f, false, false);
+            boolean clear = standClear(actor, chestZ, dist2, strikeRange, maxAttack);
             if (clear) {
                 if (shouldBackUp(actor, boundsDist)) {
                     backUpStep(actor, dt, scale, dx, dy);
@@ -1812,6 +1905,50 @@ public final class NpcMannequin {
     }
 
     /** One actor swing at the player through the phase 79 rules. Results pend for the app drain. */
+    /** Elemental shields burn the attacker (combat.cpp:346-408 @ f4bec41). */
+    private void burnAttackerWithShields(NpcActor attackerActor, CombatRules.Fighter att,
+                                         List<EffectInstance> victimEffects) {
+        if (attackerActor == null || att == null || victimEffects == null) {
+            return;
+        }
+        for (int shieldId : SHIELD_EFFECTS) {
+            float magnitude = effectAggregate(victimEffects, shieldId);
+            if (magnitude <= 0) {
+                continue;
+            }
+            double burn = CombatRules.elementalShieldDamage(magnitude, att.destructionSkill,
+                att.willpower, att.luck, att.fatigueCurrent, att.fatigueMax, 0.0,
+                combatRng.nextInt(100));
+            attackerActor.vitals.damage((float) CombatRules.reduceByArmor(burn, att.armorRating));
+        }
+        if (attackerActor.vitals.dead()) {
+            kill(attackerActor);
+        }
+    }
+
+    /** When-strikes enchantment lines from an NPC weapon or projectile (combat.cpp:49-69 @ f4bec41). Charge deferred. */
+    private boolean applyWeaponEnchantLines(NpcActor attackerActor, List<EffectInstance> victimEffects,
+                                            MagicRules.Target victimTarget, EsmObject source,
+                                            CombatRules.Fighter att) {
+        if (attackerActor == null || source == null || currentCell == null
+            || source.enchantId == null || source.enchantId.isEmpty()) {
+            return false;
+        }
+        EsmEnchantment enchant = currentCell.enchants.get(source.enchantId.toLowerCase(Locale.ROOT));
+        if (enchant == null || enchant.type != EsmEnchantment.WHEN_STRIKES) {
+            return false;
+        }
+        MagicRules.Caster caster = new MagicRules.Caster(att.willpower, att.luck,
+            CombatRules.fatigueTerm(att.fatigueCurrent, att.fatigueMax), 100.0);
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        applyFiltered(victimEffects, enchant.effects, 3, mgefs, enchant.id, caster, victimTarget,
+            attackerActor.effects, actorTarget(attackerActor), -1, false,
+            actorRef(attackerActor), source.id, false);
+        applyFiltered(attackerActor.effects, enchant.effects, 0, mgefs, enchant.id, caster,
+            actorTarget(attackerActor), null, null, -1, false, actorRef(attackerActor), source.id, false);
+        return true;
+    }
+
     private void actorStrike(NpcActor actor) {
         if (playerFighter == null) {
             return;
@@ -1829,14 +1966,17 @@ public final class NpcMannequin {
         } else if (actor.weaponObj != null) {
             raw = CombatRules.weaponDamage(actor.weaponObj, attackType, 1.0, att.strength);
         } else {
-            // OpenMW combat.cpp:482 @ f4bec41: health damage when the victim is paralyzed.
-            boolean healthdmg = effectAggregate(playerEffects, MagicRules.EFFECT_PARALYZE) > 0;
+            // OpenMW combat.cpp:482 @ f4bec41: health damage when the victim is paralyzed or knocked down.
+            boolean healthdmg = effectAggregate(playerEffects, MagicRules.EFFECT_PARALYZE) > 0
+                || (playerEffectStats != null && playerEffectStats.getKnockedDown());
             raw = CombatRules.handToHandDamage(att.skill, att.strength, 1.0, healthdmg);
         }
         double angle = attackAngleDeg(playerFwdX, playerFwdY,
             actor.tesPos[0] - playerX, actor.tesPos[1] - playerY);
+        // OpenMW combat.cpp:79-81 @ f4bec41: a knocked-down blocker cannot block.
+        boolean playerKnockedDown = playerEffectStats != null && playerEffectStats.getKnockedDown();
         CombatRules.Strike strike = CombatRules.resolve(raw, att, playerFighter, false,
-            CombatRules.blockAngleOk(angle), false, false,
+            CombatRules.blockAngleOk(angle) && !playerKnockedDown, false, false,
             combatRng.nextInt(100), combatRng.nextInt(100), DebugVars.balancedCombat);
         actor.vitals.fatigue = Math.max(0f, actor.vitals.fatigue - (float) strike.fatigueCost);
         pendingPlayerDamage += (float) strike.damage;
@@ -1846,19 +1986,15 @@ public final class NpcMannequin {
             pendingBlockHits++;
         }
         if (strike.hit && !strike.blocked && strike.damage > 0) {
+            // OpenMW combat/local.lua:178-188 @ f4bec41: armor hit advances armor skill.
+            pendingArmorHits++;
+        }
+        if (strike.hit && !strike.blocked && strike.damage > 0) {
             // OpenMW combat.cpp:346-408 @ f4bec41: the player's elemental shields burn the attacker.
-            for (int shieldId : SHIELD_EFFECTS) {
-                float magnitude = playerEffectAggregate(shieldId);
-                if (magnitude <= 0) {
-                    continue;
-                }
-                double burn = CombatRules.elementalShieldDamage(magnitude, att.destructionSkill,
-                    att.willpower, att.luck, att.fatigueCurrent, att.fatigueMax, 0.0,
-                    combatRng.nextInt(100));
-                actor.vitals.damage((float) CombatRules.reduceByArmor(burn, att.armorRating));
-            }
-            if (actor.vitals.dead()) {
-                kill(actor);
+            burnAttackerWithShields(actor, att, playerEffects);
+            if (!actor.vitals.dead()) {
+                // OpenMW combat.cpp:49-69 @ f4bec41: on-strike enchantment fires.
+                applyWeaponEnchantLines(actor, playerEffects, playerTarget(false), actor.weaponObj, att);
             }
         }
     }
@@ -2013,8 +2149,10 @@ public final class NpcMannequin {
         CombatRules.Fighter defender = snapshot(actor);
         double angle = attackAngleDeg(Math.sin(actor.yaw), Math.cos(actor.yaw),
             playerX - actor.tesPos[0], playerY - actor.tesPos[1]);
+        // OpenMW combat.cpp:79-81 @ f4bec41: a knocked-down blocker cannot block.
         CombatRules.Strike strike = CombatRules.resolve(raw, attacker, defender, unaware,
-            CombatRules.blockAngleOk(angle), false, unaware,
+            CombatRules.blockAngleOk(angle) && !(actor.stats != null && actor.stats.getKnockedDown()),
+            false, unaware,
             rng.nextInt(100), rng.nextInt(100), DebugVars.balancedCombat);
         actor.vitals.fatigue = Math.max(0f, actor.vitals.fatigue - (float) strike.fatigueCost);
         if (strike.blockFatigueCost > 0) {
@@ -2070,6 +2208,12 @@ public final class NpcMannequin {
      */
     public CombatRules.Strike rangedStrike(SceneNode targetPlaced, CombatRules.Fighter attacker,
                                            double raw, Random rng, boolean byPlayer) {
+        return rangedStrike(targetPlaced, attacker, raw, rng, byPlayer, null, null, null);
+    }
+
+    public CombatRules.Strike rangedStrike(SceneNode targetPlaced, CombatRules.Fighter attacker,
+                                           double raw, Random rng, boolean byPlayer,
+                                           EsmObject ammo, SceneNode shooterPlaced, EsmObject projectile) {
         NpcActor actor = byPlaced(targetPlaced);
         if (actor == null || actor.dead) {
             if (byPlayer) {
@@ -2088,6 +2232,24 @@ public final class NpcMannequin {
             if (byPlayer && !actor.creature) {
                 actor.hostile = true;
             }
+            if (strike.damage > 0) {
+                NpcActor shooterActor = shooterPlaced == null ? null : byPlaced(shooterPlaced);
+                if (shooterActor != null && shooterActor != actor && !shooterActor.dead) {
+                    burnAttackerWithShields(shooterActor, attacker, actor.effects);
+                }
+                boolean appliedEnchantment = false;
+                if (!byPlayer && shooterActor != null && !shooterActor.dead) {
+                    // OpenMW combat.cpp:292 @ f4bec41: on-hit projectile enchantment.
+                    appliedEnchantment = applyWeaponEnchantLines(shooterActor, actor.effects,
+                        actorTarget(actor), projectile, attacker);
+                }
+                // OpenMW combat.cpp:294-303 @ f4bec41: non-enchanted arrows
+                // turn up in NPC victim inventories (never the player's).
+                if (!byPlayer && !appliedEnchantment && ammo != null
+                    && CombatRules.projectileStoredInInventory(false, combatRng.nextFloat())) {
+                    actor.lootCounts.merge(ammo.id.toLowerCase(Locale.ROOT), 1, Integer::sum);
+                }
+            }
             if (actor.vitals.dead()) {
                 kill(actor);
             } else if (strike.damage > 0) {
@@ -2102,12 +2264,27 @@ public final class NpcMannequin {
 
     /** NPC arrow arriving on the player. Damage rides the existing pending drain. */
     public CombatRules.Strike rangedHitPlayer(CombatRules.Fighter attacker, double raw, Random rng) {
+        return rangedHitPlayer(attacker, raw, rng, null);
+    }
+
+    public CombatRules.Strike rangedHitPlayer(CombatRules.Fighter attacker, double raw, Random rng,
+                                              SceneNode shooterPlaced) {
         if (playerFighter == null) {
             return null;
         }
         CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, playerFighter, false, false,
             rng.nextInt(100), DebugVars.balancedCombat);
         pendingPlayerDamage += (float) strike.damage;
+        if (strike.hit && strike.damage > 0) {
+            // OpenMW combat/local.lua:178-188 @ f4bec41: armor hit advances armor skill.
+            pendingArmorHits++;
+        }
+        if (strike.hit && strike.damage > 0 && shooterPlaced != null) {
+            NpcActor shooterActor = byPlaced(shooterPlaced);
+            if (shooterActor != null && !shooterActor.dead) {
+                burnAttackerWithShields(shooterActor, attacker, playerEffects);
+            }
+        }
         return strike;
     }
 
@@ -2224,6 +2401,19 @@ public final class NpcMannequin {
     /** Stable identity for one placed actor, standing in for OpenMW's caster RefNum. */
     private static String actorRef(NpcActor actor) {
         return actor.placed == null ? "" : "pl" + System.identityHashCode(actor.placed);
+    }
+
+    /** Aggregated magnitude of one effect kind on one NPC by record id (derived disposition charm term). */
+    public float npcEffectAggregate(String npcIdLower, int effectId) {
+        if (npcIdLower == null) {
+            return 0f;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.npcRecord != null && npcIdLower.equalsIgnoreCase(actor.npcRecord.id)) {
+                return effectAggregate(actor.effects, effectId);
+            }
+        }
+        return 0f;
     }
 
     private String refOfList(List<EffectInstance> effects) {
@@ -2526,6 +2716,9 @@ public final class NpcMannequin {
     /** Player instance tick from the app combat timers. Allocates nothing. */
     public void tickPlayerEffects(float dt, io.github.jvmmw.actor.ActorVitals vitals, ActorStats stats) {
         playerEffectStats = stats;
+        if (stats != null) {
+            stats.tickKnockdown(dt);
+        }
         EffectInstances.tick(playerEffects, vitals, stats, dt, DebugVars.combat, combatRng,
             spellTypeOf, sunDamageScale());
     }

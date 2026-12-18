@@ -73,6 +73,13 @@ public final class CombatRules {
      * OpenMW combat.cpp:281-284 @ f4bec41.
      */
     public static final double KO_DAMAGE_MULT = 1.5;
+    /** GMST fProjectileThrownStoreChance = 25 (combat.cpp:299-302 @ f4bec41). */
+    public static final float PROJECTILE_STORE_CHANCE = 25f;
+
+    /** Non-enchanted arrows turn up in the victim inventory at this chance (combat.cpp:294-303 @ f4bec41). */
+    public static boolean projectileStoredInInventory(boolean appliedEnchantment, float roll0to1) {
+        return !appliedEnchantment && roll0to1 < PROJECTILE_STORE_CHANCE / 100f;
+    }
 
     /** Chameleon and invisibility fold into hit chance at this rate (GMST fCombatInvisoMult). */
     public static final double COMBAT_INVISO_MULT = 0.2;
@@ -121,6 +128,13 @@ public final class CombatRules {
     public static final float AI_FLEE_HEALTH_MULT = 7.0f;
     public static final float AI_FLEE_FLEE_MULT = 0.3f;
 
+    /** GMST AI action rating weights (Morrowind.esm). */
+    public static final float AI_MELEE_WEAPON_MULT = 2.0f;
+    public static final float AI_MELEE_ARMOR_MULT = 1.0f;
+    public static final float AI_RANGE_MELEE_WEAPON_MULT = 5.0f;
+    public static final float AI_MAGIC_SPELL_MULT = 3.0f;
+    public static final float AI_RANGE_MAGIC_SPELL_MULT = 5.0f;
+
     /** Werewolf GMSTs (Tribunal.esm). */
     public static final int WEREWOLF_LEVEL_TO_ATTACK = 20;
     public static final int WEREWOLF_FLEE_MOD = 100;
@@ -128,7 +142,7 @@ public final class CombatRules {
 
     /** Fight distance bias GMSTs (Morrowind.esm); see fightDistanceBias. */
     public static final int FIGHT_DISTANCE_BASE = 20;
-    public static final float FIGHT_DISTANCE_MULTIPLIER = 0.002918186f;
+    public static final float FIGHT_DISTANCE_MULTIPLIER = 0.005f;
 
     /** GMST hit-contact angle tolerances (Morrowind.esm). Not degrees: the
      * code divides by 90 to get a sine tolerance (60 gives about 41.8 degrees). */
@@ -733,6 +747,55 @@ public final class CombatRules {
         }
         // Run away after summoning a creature if we have nothing to use but fists.
         return antiFleeRating == 0.0f && hasSummons;
+    }
+
+    /**
+     * OpenMW weaponpriority.cpp:173-209 @ f4bec41
+     * (vanillaRateWeaponAndAmmo). Damage maxima are the weapon
+     * record's chop, slash, and thrust highs; ammoChopMax is the
+     * ammunition's chop high. armorRating is the actor's merged
+     * armor rating.
+     */
+    public static float vanillaRateWeaponAndAmmo(boolean hasWeapon, boolean weaponRanged,
+                                                 int chopMax, int slashMax, int thrustMax,
+                                                 boolean hasAmmo, int ammoChopMax,
+                                                 int weaponSkill, double armorRating,
+                                                 boolean enemySwimming) {
+        if (!hasWeapon) {
+            return 0f;
+        }
+        float skillMult = weaponSkill * 0.01f;
+        float chopMult = AI_MELEE_WEAPON_MULT;
+        float bonusDamage = 0f;
+        if (weaponRanged) {
+            if (hasAmmo && !enemySwimming) {
+                bonusDamage = ammoChopMax;
+                chopMult = AI_RANGE_MELEE_WEAPON_MULT;
+            } else {
+                chopMult = 0f;
+            }
+        }
+        float chopRating = (chopMax + bonusDamage) * skillMult * chopMult;
+        float slashRating = slashMax * skillMult * AI_MELEE_WEAPON_MULT;
+        float thrustRating = thrustMax * skillMult * AI_MELEE_WEAPON_MULT;
+        return (float) armorRating * AI_MELEE_ARMOR_MULT
+            + Math.max(Math.max(chopRating, slashRating), thrustRating);
+    }
+
+    /**
+     * OpenMW spellpriority.cpp:733-757 @ f4bec41 (vanillaRateSpell).
+     * The first target-range effect picks the multiplier; a swimming
+     * enemy zeroes a target spell's rating. successChance is
+     * getSpellSuccessChance with its defaults (capped at 100,
+     * magicka checked), supplied by the caller.
+     */
+    public static float vanillaRateSpell(boolean hasTargetEffect, double successChance,
+                                         boolean enemySwimming) {
+        float mult = AI_MAGIC_SPELL_MULT;
+        if (hasTargetEffect) {
+            mult = enemySwimming ? 0f : AI_RANGE_MAGIC_SPELL_MULT;
+        }
+        return (float) successChance * mult;
     }
 
     /**

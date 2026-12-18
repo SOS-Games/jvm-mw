@@ -72,6 +72,8 @@ public final class ProjectilePool {
         SceneNode shooterPlaced;
         /** Firing weapon for an arrow (enchant on hit); null for bolts. */
         EsmObject weapon;
+        /** Arrow or bolt item in flight, for the inventory store chance. */
+        EsmObject ammo;
         /** True for a spell bolt: gravity-free flight carrying effect lines. */
         boolean bolt;
         /** True when the visual is a raw ammo mesh whose tip points along local +Y. */
@@ -224,6 +226,7 @@ public final class ProjectilePool {
         slot.blind = blind;
         slot.shooterPlaced = shooterPlaced;
         slot.weapon = weapon;
+        slot.ammo = ammo;
         slot.bolt = false;
         slot.visualYForward = ammo != null && ammo.model != null && !ammo.model.isEmpty();
         slot.spell = null;
@@ -285,6 +288,7 @@ public final class ProjectilePool {
         slot.blind = 0f;
         slot.shooterPlaced = shooterPlaced;
         slot.weapon = null;
+        slot.ammo = null;
         slot.bolt = true;
         slot.visualYForward = false;
         slot.spell = spell;
@@ -446,10 +450,10 @@ public final class ProjectilePool {
         attacker.weaponEnchanted = slot.weapon != null && slot.weapon.enchantId != null
             && !slot.weapon.enchantId.isEmpty();
         if (hitPlayer) {
-            mannequin.rangedHitPlayer(attacker, slot.rawDamage, rng);
+            mannequin.rangedHitPlayer(attacker, slot.rawDamage, rng, slot.shooterPlaced);
         } else if (hitPlaced != null) {
             CombatRules.Strike strike = mannequin.rangedStrike(hitPlaced, attacker, slot.rawDamage, rng,
-                slot.shooterPlaced == null);
+                slot.shooterPlaced == null, slot.ammo, slot.shooterPlaced, slot.weapon);
             if (strike != null && strike.hit && slot.shooterPlaced == null && slot.weapon != null) {
                 mannequin.applyWeaponEnchantByPlayer(hitPlaced, slot.weapon);
             }

@@ -1912,7 +1912,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         return MovementRules.npcMaxSpeed(playerStats.attribute(CombatRules.ATTRIBUTE_SPEED),
             playerStats.skill(PlayerStats.SKILL_ATHLETICS), enc,
             playerSneaking, running, WaterMesh.eyeBelow(eye.y), levitate, swift,
-            paralyzedPlayer(), false, playerVitals.dead());
+            paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead());
     }
 
     /** Player as a spell caster for potion and ingredient delivery (no spell record, so the uncapped chance reads 0). */
@@ -2364,8 +2364,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         float damage = cellBuilder.drainPlayerDamage();
         if (damage > 0f) {
             playerVitals.damage(damage);
-            // OpenMW combat/local.lua:178-188 @ f4bec41: a random worn piece
-            // (or Unarmored) trains when health damage lands.
+        }
+        // OpenMW combat/local.lua:178-188 @ f4bec41: each hit that lands
+        // trains a random worn piece (or Unarmored).
+        int armorHits = cellBuilder.drainArmorHits();
+        for (int i = 0; i < armorHits; i++) {
             playerSkillUsed(randomWornArmorSkill(), SkillRules.USE_ARMOR_HIT_BY_OPPONENT, 1f);
         }
         float absorbed = cellBuilder.drainPlayerMagicka();
@@ -2464,7 +2467,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private int barterBuyPrice(String itemId) {
         return BarterRules.buyPrice(barterBaseValue(itemId), playerStats.mercantile(),
             barterSellerMercantile(),
-            dispositionBase(barterNpc), playerStats.luck(), playerStats.personality(),
+            derivedDisposition(barterNpc), playerStats.luck(), playerStats.personality(),
             barterSellerLuck(), barterSellerPersonality(),
             barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
     }
@@ -2472,7 +2475,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private int barterSellPrice(String itemId) {
         return BarterRules.sellPrice(barterBaseValue(itemId), playerStats.mercantile(),
             barterSellerMercantile(),
-            dispositionBase(barterNpc), playerStats.luck(), playerStats.personality(),
+            derivedDisposition(barterNpc), playerStats.luck(), playerStats.personality(),
             barterSellerLuck(), barterSellerPersonality(),
             barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
     }
@@ -2686,7 +2689,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         // disposition delta. The Java window offers no gold haggle input, so
         // the player offer equals the merchant offer and the roll never engages.
         int dispositionNow = dispositionBase(barterNpc);
-        boolean accepted = BarterRules.haggle(net, net, true, dispositionNow,
+        boolean accepted = BarterRules.haggle(net, net, true, derivedDisposition(barterNpc),
             playerStats.mercantile(), playerStats.luck(), playerStats.personality(),
             barterSellerMercantile(), barterSellerLuck(), barterSellerPersonality(),
             barterPlayerFatigueTerm(), barterSellerFatigueTerm(), combatRng.nextInt(100) + 1);
@@ -2814,6 +2817,46 @@ public final class JvmMwApp extends ApplicationAdapter {
                 || (loadedCell != null && loadedCell.globals.containsKey(key));
         }
     };
+
+    /**
+     * OpenMW mechanicsmanagerimp.cpp:486-572 @ f4bec41
+     * (getDerivedDisposition). Java supplies personality, disease
+     * (spell-store instances), drawn weapon (a wielded weapon), and
+     * charm; race, faction reaction and rank, and bounty have no
+     * Java state yet and read neutral.
+     */
+    private int derivedDisposition(EsmNpc npc) {
+        boolean diseased = false;
+        if (cellBuilder != null && loadedCell != null) {
+            for (io.github.jvmmw.actor.EffectInstance inst : cellBuilder.playerEffectsLive()) {
+                if (inst != null && inst.spellStore) {
+                    EsmSpell spell = loadedCell.spells.get(inst.sourceId);
+                    if (spell != null && (spell.type == EsmSpell.TYPE_DISEASE
+                        || spell.type == EsmSpell.TYPE_BLIGHT)) {
+                        diseased = true;
+                        break;
+                    }
+                }
+            }
+        }
+        boolean weaponDrawn = false;
+        if (loadedCell != null) {
+            for (String itemId : wornBySlot.values()) {
+                if (itemId == null) {
+                    continue;
+                }
+                EsmObject obj = loadedCell.objects.get(itemId.toLowerCase(java.util.Locale.ROOT));
+                if (obj != null && obj.weaponType >= 0) {
+                    weaponDrawn = true;
+                    break;
+                }
+            }
+        }
+        float charm = cellBuilder == null || npc == null || npc.id == null ? 0f
+            : cellBuilder.npcEffectAggregate(npc.id.toLowerCase(java.util.Locale.ROOT), MagicRules.EFFECT_CHARM);
+        return BarterRules.derivedDisposition(dispositionBase(npc), 0, false,
+            playerStats.personality(), 0f, 0, 0, diseased, weaponDrawn, charm);
+    }
 
     /** Stored disposition for an NPC, else its record byte, else 50. */
     private int dispositionBase(EsmNpc npc) {
@@ -4059,6 +4102,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setPlayerWillpower(playerStats.attribute(2));
             cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
                 WaterMesh.eyeBelow(eye.y) || DebugVars.travelMode);
+            cellBuilder.setPlayerSwimming(WaterMesh.eyeBelow(eye.y));
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
             cellBuilder.setPlayerAirborneState(!BulletWorld.onGround);
             cellBuilder.setPlayerSneakingState(playerSneaking);
@@ -4512,7 +4556,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             jumpVertical = MovementRules.npcJump(
                 playerStats.skill(PlayerStats.SKILL_ACROBATICS), jumpMag, enc,
                 CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue),
-                shift, paralyzedPlayer(), false, playerVitals.dead());
+                shift, paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead());
             if (jumpVertical > 0f) {
                 playerVitals.fatigue = Math.max(0f,
                     playerVitals.fatigue - MovementRules.jumpFatigueLoss(enc));
@@ -4610,9 +4654,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         playerVitals.damage((float) (lost * (1.0 - 0.25 * fatigueTerm)));
         if (lost <= acro * fatigueTerm) {
             playerSkillUsed(PlayerStats.SKILL_ACROBATICS, SkillRules.USE_ACROBATICS_FALL, 1f);
+        } else {
+            // OpenMW character.cpp:2263-2267 @ f4bec41: harder falls knock down.
+            playerStats.stats().setKnockedDown(io.github.jvmmw.actor.ActorStats.KNOCKDOWN_SECONDS);
         }
-        // OpenMW knocks the actor down on harder falls; Java has no
-        // knocked-down state yet (combat ledger).
     }
 
     @Override

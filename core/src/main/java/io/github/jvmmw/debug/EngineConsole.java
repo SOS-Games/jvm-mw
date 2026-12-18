@@ -109,6 +109,23 @@ public final class EngineConsole {
                 .put("maxDistRangedAmmo12", (double) CombatRules.maxAttackDistance(1.0f, true, 1.2f, false, 0f, false, false))
                 .put("fleeFullHealth30", (double) CombatRules.vanillaRateFlee(30, 1.0f, 5, true, true, false, bias0))
                 .put("fleeHalfHealth30", (double) CombatRules.vanillaRateFlee(30, 0.5f, 5, true, true, false, bias0))
+                // Vanilla action ratings (weaponpriority.cpp:173-209,
+                // spellpriority.cpp:733-757 @ f4bec41): melee skill 50,
+                // armor 5 gives 15; ranged with ammo gives 30, 8 vs a
+                // swimming enemy; spell chance 50 rates 150 touch, 250
+                // target, 0 target vs a swimming enemy.
+                .put("rateMeleeSample", (double) CombatRules.vanillaRateWeaponAndAmmo(
+                    true, false, 10, 8, 6, false, 0, 50, 5.0, false))
+                .put("rateRangedSample", (double) CombatRules.vanillaRateWeaponAndAmmo(
+                    true, true, 6, 3, 2, true, 4, 50, 5.0, false))
+                .put("rateRangedSwimSample", (double) CombatRules.vanillaRateWeaponAndAmmo(
+                    true, true, 6, 3, 2, true, 4, 50, 5.0, true))
+                .put("rateSpellTouchSample", (double) CombatRules.vanillaRateSpell(false, 50.0, false))
+                .put("rateSpellTargetSample", (double) CombatRules.vanillaRateSpell(true, 50.0, false))
+                .put("rateSpellTargetSwimSample", (double) CombatRules.vanillaRateSpell(true, 50.0, true))
+                .put("fleeDecisionBeats50", CombatRules.makeFleeDecision(120f, 50f, false))
+                .put("fleeDecisionTie100", CombatRules.makeFleeDecision(100f, 100f, false))
+                .put("fleeDecisionSummons", CombatRules.makeFleeDecision(0f, 0f, true))
                 .put("aimLeadX", (double) aim[0])
                 .put("aimLeadZ", (double) aim[2])
                 // OpenMW combat.cpp melee values (vanilla GMSTs) @ f4bec41.
@@ -165,7 +182,18 @@ public final class EngineConsole {
                 // Haggle: demanding 110 against 100 with Mercantile 50 accepts through roll 64.
                 .put("haggleAccept64", BarterRules.haggle(110, 100, true, 50, 50, 0, 0, 0, 0, 0, 1f, 1f, 64))
                 .put("haggleReject65", BarterRules.haggle(110, 100, true, 50, 50, 0, 0, 0, 0, 0, 1f, 1f, 65))
-                .put("skillGain110vs100", (double) BarterRules.mercantileSkillGain(110, 100));
+                .put("skillGain110vs100", (double) BarterRules.mercantileSkillGain(110, 100))
+                // Derived disposition (mechanicsmanagerimp.cpp:486-572
+                // @ f4bec41): neutral 50, personality 70 gives 60,
+                // diseased and weapon drawn gives 35, charm 12.5 gives 62.
+                .put("derivedDispNeutral", (double) BarterRules.derivedDisposition(
+                    50, 0, false, 50, 0f, 0, 0, false, false, 0f))
+                .put("derivedDispPersonality70", (double) BarterRules.derivedDisposition(
+                    50, 0, false, 70, 0f, 0, 0, false, false, 0f))
+                .put("derivedDispDiseasedDrawn", (double) BarterRules.derivedDisposition(
+                    50, 0, false, 50, 0f, 0, 0, true, true, 0f))
+                .put("derivedDispCharm", (double) BarterRules.derivedDisposition(
+                    50, 0, false, 50, 0f, 0, 0, false, false, 12.5f));
             return CommandResult.ok(data);
         }
     }

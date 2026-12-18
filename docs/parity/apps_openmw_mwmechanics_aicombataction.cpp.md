@@ -11,21 +11,21 @@ from the installed Morrowind.esm / Tribunal.esm records.
 |---|---|---|---|
 | suggestCombatRange | 26-48 | CombatRules.suggestCombatRange | PORTED |
 | ActionSpell::prepare | 50-59 | NpcMannequin.fireCast | DIFFERS: no persistent selected spell or draw state; cast uses the picked spell directly |
-| ActionSpell::getCombatRange | 61-68 | — | DIFFERS: suggestCombatRange ported, but the cast branch stands on line-of-sight, not on this range |
+| ActionSpell::getCombatRange | 61-68 | NpcMannequin combatStep cast branch | DIFFERS: the cast stand-off now uses suggestCombatRange for a target spell (1024); Java only picks target-line spells, so touch-mixed spells do not take the touch branch (128) |
 | ActionEnchantedItem::prepare | 70-75 | — | MISSING: actors never use enchanted items |
 | ActionEnchantedItem::getCombatRange | 77-85 | — | MISSING: follows prepare |
 | ActionPotion::getCombatRange | 87-92 | — | MISSING: actors never drink potions (constant is 600) |
 | ActionPotion::prepare | 94-97 | — | MISSING: follows getCombatRange |
 | ActionWeapon::prepare | 99-118 | NpcMannequin build/autoEquip | DIFFERS: gear equipped at build time; no per-fight equip switch |
-| ActionWeapon::getCombatRange | 120-153 | NpcMannequin.actorReach | DIFFERS: melee formula matches (reach × fCombatDistance); ranged returns the reach stat instead of fProjectileMaxSpeed, and the ranged branch walks to GOOD_SHOT_RANGE (1200) instead |
+| ActionWeapon::getCombatRange | 120-153 | NpcMannequin.actorReach (melee) and the ranged stand-off in combatStep | DIFFERS: melee formula matches (reach × fCombatDistance); the ranged stand-off now uses getMaxAttackDistance (fProjectileMaxSpeed × ammunition speed) instead of the old fixed 1200 walk-to range, but OpenMW stops movement at fProjectileMaxSpeed itself while Java keeps its leash and walk behavior |
 | ActionWeapon::getWeapon | 155-160 | NpcActor.weaponObj | PORTED (equivalent) |
-| prepareNextAction | 162-249 | NpcMannequin.combatStep | DIFFERS: fixed melee, cast, then ranged order by availability; no potion/enchanted ratings, no flee decision |
-| getBestActionRating | 251-299 | — | MISSING: rating callees live in weaponpriority.cpp and spellpriority.cpp, not yet ported |
+| prepareNextAction | 162-249 | NpcMannequin.combatStep and updateFleeing | DIFFERS: action choice stays the fixed melee, cast, then ranged order by availability, and potions and enchanted items are never rated; the flee decision is now wired, with vanillaRateWeaponAndAmmo and vanillaRateSpell as the anti-flee rating (no summoned-creature map, so the summons branch reads absent) |
+| getBestActionRating | 251-299 | — | MISSING: the vanilla rating callees (vanillaRateWeaponAndAmmo, vanillaRateSpell) are now ported into CombatRules for the flee decision, but rateWeapon, rateSpell, ratePotion, rateMagicItem, and rateAmmo in weaponpriority.cpp and spellpriority.cpp are not, so best-action selection stays the fixed Java order |
 | getDistanceMinusHalfExtents | 301-313 | CombatRules.distanceMinusHalfExtents | PORTED |
-| getMaxAttackDistance | 315-426 | CombatRules.maxAttackDistance | PORTED (pure math; no caller wired yet) |
+| getMaxAttackDistance | 315-426 | CombatRules.maxAttackDistance, called from the combatStep ranged branch | PORTED: the ranged stand-off uses it; the melee branch already matched through actorReach, and the spell-draw branch has no Java caller because casting stands on line-of-sight instead |
 | canFight | 428-505 | — | MISSING: no awareness, LOS-plus-range, medium (water/fly), or levitate gates |
-| vanillaRateFlee | 507-538 | CombatRules.vanillaRateFlee | PORTED (pure math; flee setting itself is unparsed, see below) |
-| makeFleeDecision | 540-554 | CombatRules.makeFleeDecision | PORTED (pure math; no flee wiring yet) |
+| vanillaRateFlee | 507-538 | CombatRules.vanillaRateFlee, called from NpcMannequin.updateFleeing | PORTED: wired as the flee entry rating with the AIDT flee setting, health ratio, record level, and fight distance bias over the aggro distance (2D when the actor moves by Z, else 3D); the player is never a werewolf in Java state |
+| makeFleeDecision | 540-554 | CombatRules.makeFleeDecision, called from NpcMannequin.updateFleeing | PORTED: wired as the flee entry gate inside flee distance, against the anti-flee rating; the summons branch reads absent |
 
 ## GMST and constants
 
@@ -51,11 +51,20 @@ all in CombatRules unless noted.
 | fCombatDistanceWerewolfMod = 0.3 (Tribunal.esm) | getMaxAttackDistance:416 | CombatRules.COMBAT_DISTANCE_WEREWOLF_MOD |
 | iFightDistanceBase = 20 | getFightDistanceBias (combat.cpp:557) | CombatRules.FIGHT_DISTANCE_BASE |
 | fFightDistanceMultiplier = 0.005 | getFightDistanceBias (combat.cpp:562) | CombatRules.FIGHT_DISTANCE_MULTIPLIER |
+| fAIMeleeWeaponMult = 2 | weaponpriority.cpp:179 | CombatRules.AI_MELEE_WEAPON_MULT |
+| fAIMeleeArmorMult = 1 | weaponpriority.cpp:180 | CombatRules.AI_MELEE_ARMOR_MULT |
+| fAIRangeMeleeWeaponMult = 5 | weaponpriority.cpp:181 | CombatRules.AI_RANGE_MELEE_WEAPON_MULT |
+| fAIMagicSpellMult = 3 | spellpriority.cpp:738 | CombatRules.AI_MAGIC_SPELL_MULT |
+| fAIRangeMagicSpellMult = 5 | spellpriority.cpp:739 | CombatRules.AI_RANGE_MAGIC_SPELL_MULT |
 | iVoiceAttackOdds = 10 | startAttackIfReady (aicombat.cpp) | MISSING: no combat voice lines |
 
 ESM fields used by these files: Weapon data (reach, type, speed, slash /
 chop / thrust averages), spell and enchantment effect lists (range, effect
 id, magic-effect speed), creature health ratio and level, the flee AI
-setting, and the summoned-creature map. Of these, only the weapon fields
-and health are read by the Java combat code today; the flee AI setting is
-the AIDT row in docs/combat-ai.md and stays unparsed.
+setting, and the summoned-creature map. The weapon fields, health ratio,
+level, and the AIDT flee setting are read by the Java combat code; the
+summoned-creature map has no Java counterpart yet. This pass also
+corrected CombatRules.FIGHT_DISTANCE_MULTIPLIER, which held 0.002918186
+instead of the Morrowind.esm value 0.005.
+
+Counts for this ledger (17 rows): PORTED 6, DIFFERS 5, SKIPPED 0, MISSING 6.

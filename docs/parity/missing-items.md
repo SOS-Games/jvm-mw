@@ -6,9 +6,12 @@ folder. OpenMW pin for the current pass: `f4bec41444214a7903bebd178389ca22ca13f6
 status changes, and keep the counts honest.
 
 Current totals across the eighteen combat, barter, spell, movement, and
-skill ledgers (165 functions): PORTED 91, DIFFERS 53, SKIPPED 6, MISSING 15.
+skill ledgers (165 functions): PORTED 92, DIFFERS 53, SKIPPED 6, MISSING 14.
 Totals refreshed by the full audit of Dec 2026 (seven rows moved from
-PORTED to DIFFERS on re-verification; see the ledgers).
+PORTED to DIFFERS on re-verification; see the ledgers), then topics 11-15
+(combat knockdown and gates, tradewindow verification, derived
+disposition, aicombataction flee and range wiring, skillhandlers fall
+and armor training).
 
 ## Port order (full audit, Dec 2026)
 
@@ -26,42 +29,49 @@ physicssystem have no open rows.
 8. aicombat.cpp — done (flee blind-run, combat-move subsets, LOS timer, turn epsilons)
 9. spelleffects.cpp — done (cure and dispel purges, sun gate, fortify base branch)
 10. spellutil.cpp — done (ingredient formula, cost floor, potion autocalc; charge spend blocked)
-11. combat.cpp — item condition model and knocked-down state block the rest
-12. tradewindow.cpp — condition and ownership models block full parity
-13. mechanicsmanagerimp.cpp — derived disposition inputs (crime, factions,
-    disease)
-14. aicombataction.cpp — rating ports first, then action selection
-15. skillhandlers.lua — service UIs, jail, character creation
+11. combat.cpp — done (knockdown timer, block gates, NPC enchant burns,
+    projectile store; shield durability waits on the condition model)
+12. tradewindow.cpp — verified (haggle gate and 75 percent caps already
+    wired; condition, ownership, and borrowed-stack models block the rest)
+13. mechanicsmanagerimp.cpp — done (derived disposition math ported and
+    wired into prices and the haggle roll; race, faction, and bounty
+    inputs gated until that state exists)
+14. aicombataction.cpp — done (vanilla weapon and spell ratings ported,
+    flee decision and attack ranges wired; full best-action selection
+    waits on the rateWeapon and rateSpell ports)
+15. skillhandlers.lua — done (fall training, per-hit armor training;
+    service UIs, jail, and character creation remain)
 
 ## Blocked on flee wiring (AIDT parsed)
 
 The ESM AIDT row (fight, flee, alarm, hello, sneak) is parsed into EsmNpc.
-aiFlee now drives the flee trigger subset; aiFight is still unconsumed.
+aiFlee now feeds the vanilla flee rating; aiFight is still unconsumed.
 See docs/combat-ai.md.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| updateFleeing, startFleeing, stopFleeing, isFleeing | aicombat.cpp:363-467, 706-724 | Blind-run subset ported (AIDT percent trigger, 1s re-aim, exit past fFleeDistance out of sight) | Pathgrid destination pick (FleeState_RunToDestination) and rating-driven entry |
-| vanillaRateFlee wiring | aicombataction.cpp:507-538 | Math ported in CombatRules, no caller | Wire into prepareNextAction when ratings land (topic 14) |
-| makeFleeDecision wiring | aicombataction.cpp:540-554 | Math ported, no caller | Follows the rating wiring |
+| updateFleeing, startFleeing, stopFleeing, isFleeing | aicombat.cpp:363-467, 706-724 | Blind-run subset ported with rating-driven entry (1s re-aim, exit past fFleeDistance out of sight or healed) | Pathgrid destination pick (FleeState_RunToDestination) |
+| vanillaRateFlee wiring | aicombataction.cpp:507-538 | Done: called from updateFleeing with health ratio, level, and fight distance bias over the aggro distance | — |
+| makeFleeDecision wiring | aicombataction.cpp:540-554 | Done: entry gate in updateFleeing against the anti-flee rating | Summons branch needs a summoned-creature map |
 | Detection ranges in updateHostility | canFight (aicombataction.cpp:428-505) | Invented 1024 / 4096 ranges | Replace with AIDT fight distance plus awareness checks |
 
 ## Blocked on the rating ports
 
-The rating functions live in separate OpenMW files that have no parity
-ledger yet: `weaponpriority.cpp` and `spellpriority.cpp`, plus their
-callee `combat.cpp` helpers.
+The vanilla rating callees live in separate OpenMW files that have no
+parity ledger yet: `weaponpriority.cpp` and `spellpriority.cpp`, plus
+their callee `combat.cpp` helpers. The vanilla ratings themselves are
+ported; the full rateWeapon and rateSpell functions are not.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| getBestActionRating | aicombataction.cpp:251-299 | Missing | Parity-pass weaponpriority.cpp and spellpriority.cpp first |
-| prepareNextAction (full) | aicombataction.cpp:162-249 | Fixed melee, cast, ranged order | Follows getBestActionRating |
+| getBestActionRating | aicombataction.cpp:251-299 | Missing (vanilla callees ported for the flee decision) | Parity-pass weaponpriority.cpp and spellpriority.cpp rate functions |
+| prepareNextAction (full) | aicombataction.cpp:162-249 | Fixed melee, cast, ranged order; flee decision wired | Follows getBestActionRating |
 | ActionPotion prepare and range | aicombataction.cpp:87-97 | Actors never drink | Needs a drink action in the fight step |
 | ActionEnchantedItem prepare and range | aicombataction.cpp:70-85 | Actors never use enchanted items | Needs item-use actions |
-| ActionSpell prepare and range wiring | aicombataction.cpp:50-68 | Math ported (`suggestCombatRange`), cast stands on line of sight | Needs selected-spell and draw state |
+| ActionSpell prepare and range wiring | aicombataction.cpp:50-68 | Range wired: cast stand-off uses suggestCombatRange; no selected-spell or draw state | Selected-spell and draw state |
 | ActionWeapon prepare | aicombataction.cpp:99-118 | Equipped once at build | Needs mid-fight equip switching |
-| ActionWeapon ranged range | aicombataction.cpp:120-153 | Reach stat used; Java walks to 1200 | Use fProjectileMaxSpeed once ratings land |
-| maxAttackDistance wiring | aicombataction.cpp:315-426 | Math ported, no caller | Follows action selection |
+| ActionWeapon ranged range | aicombataction.cpp:120-153 | Done: ranged stand-off uses getMaxAttackDistance | — |
+| maxAttackDistance wiring | aicombataction.cpp:315-426 | Done: ranged stand-off caller in combatStep; melee matched through actorReach | Spell-draw branch caller |
 
 ## Blocked on movement plumbing
 
@@ -102,7 +112,7 @@ the extents and eye points come from. See the combat.cpp ledger.
 | Half extents source | combat.cpp:578-588 | Skeleton AABB per actor | Collision-box extents from NIF shapes |
 | getHitContact eye points and swimming | combat.cpp:608-681 | One eye height for vertical checks and LOS; no swim locomotion | Physics eye points (0.9 above center) and swim movement |
 | Blood hit position use | combat.cpp:688-707 | Hit position computed and stored, unused | Blood effect at the hit point |
-| getAggroDistance caller | combat.cpp:550-576 | Helper ported; fight bias sampled by the console only | Wire the bias into flee ratings |
+| getAggroDistance caller | combat.cpp:550-576 | Done: aggro distance (2D or 3D by Z movement) feeds the fight distance bias in the flee rating | — |
 
 ## Blocked on the item condition model
 
@@ -119,10 +129,10 @@ reduce damage nor break items.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| NPC on-strike enchantments | combat.cpp:49-69 | Player weapon enchantments only | Call applyWeaponEnchantByActor from actorStrike and NPC ranged hits |
-| Arrow stored in victim inventory (25 percent) | combat.cpp:296-303 | Missing | Add to rangedStrike hit path |
+| NPC on-strike enchantments | combat.cpp:49-69 | Done: NPC melee and ranged on-strike lines and shield burns wired | — |
+| Arrow stored in victim inventory (25 percent) | combat.cpp:296-303 | Done: ranged hits store the arrow projectile in the victim inventory at the vanilla chance | — |
 | Elemental shield scaleDamage fold-in | combat.cpp:398-399 | Armor reduction only at the melee sites | Use the MagicRules element resistance attribute for the attacker |
-| Blocker fatigue and ready gates | combat.cpp:79-84 | hasShield and angle only | Add knocked, paralyzed, and ready-to-block states |
+| Blocker fatigue and ready gates | combat.cpp:79-84 | Knockdown gates wired; paralyzed and ready-to-block states still missing | Add paralyzed and ready-to-block states |
 | friendlyHit complain line | combat.cpp:730-731 | Counter wired, line not spoken | Needs the combat say line hook |
 
 ## Barter leftovers
@@ -131,7 +141,7 @@ reduce damage nor break items.
 |---|---|---|---|
 | Gold haggle input | tradewindow.cpp:48-116, 381-386 | List-price piles only; Mercantile gain wired but scale 0 | Add a gold offer input to the barter window, then the roll engages |
 | Stolen-item confiscation on sell-back | tradewindow.cpp:428-445 | No ownership tracking | Lands with item ownership |
-| Derived disposition formula | mechanicsmanagerimp.cpp:486-572 | Stored or record disposition | Full derivation with the dialogue disposition pass |
+| Derived disposition formula | mechanicsmanagerimp.cpp:486-572 | Derivation ported and wired into barter prices and the haggle roll; same-race, faction reaction and rank, and bounty inputs read neutral | Player race, faction standing, and bounty state |
 | Item health in effective value | tradewindow.cpp:38-46 | Record value only | Follows the item condition model |
 
 ## Skill progression leftovers
@@ -146,7 +156,7 @@ systems do not exist yet.
 | Level-up application | npcstats.cpp:222-244 | Counters bank, levelUp() has no caller | Rest and level-up dialog pass |
 | Level-up attribute gains | levelupdialog.cpp:117,205,254 | Multiplier ported, never applied | Rest and level-up dialog pass |
 | Skill-up sounds and messages | playerskillhandlers.lua:96-116 | Log lines only | UI message pass |
-| Armor-hit training per hit | combat/local.lua:178-188 | Once per frame with drained damage | Per-hit damage events |
+| Armor-hit training per hit | combat/local.lua:178-188 | Done: landed melee and ranged hits counted per hit; blocked and fully absorbed hits still skip | Blocked-hit damage events |
 | Enchant UseMagicItem activation | spellcasting.cpp:338-342 | Missing (CastOnStrike wired) | WhenUsed item activation site |
 | Alchemy CreatePotion training | alchemy.cpp:336 | Missing | Alchemy crafting UI |
 | Security, Sneak, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; actors.cpp:1987; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Missing (sneak stance landed; Acrobatics fall training landed with fall damage) | Lockpick UI, detection-based sneak training, dialogue services, repair, recharge, and enchanting UIs |
@@ -192,7 +202,7 @@ the list, but change nothing.
 |---|---|---|---|
 | Werewolf encumbrance zero branch | npc.cpp:1068-1073 | No werewolves in Java | Add with werewolf form support |
 | Player sneak stance | character.cpp stance handling | Ctrl toggle, 0.75 speed, idlesneak pose when still | Directional sneak walk clips |
-| Fall damage | character.cpp updateFall region | Player damage ported (fatigue-softened, Acrobatics use) | Knockdown on hard falls; NPC falls |
+| Fall damage | character.cpp updateFall region | Player damage and knockdown ported (fatigue-softened, Acrobatics use) | NPC falls |
 | Jump animation on the avatar | character.cpp JumpState | Plain jump clip while airborne | Weapon-group jump variants |
 
 ## How to use this file

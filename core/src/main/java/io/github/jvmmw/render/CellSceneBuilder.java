@@ -1347,6 +1347,13 @@ public final class CellSceneBuilder {
         mannequin.setPlayerContactState(verticalAngle, swimmingOrFlying);
     }
 
+    /** Player swimming state for NPC action ratings, handed in per frame. */
+    public void setPlayerSwimming(boolean swimming) {
+        if (mannequin != null) {
+            mannequin.setPlayerSwimming(swimming);
+        }
+    }
+
     /** Airborne state for the avatar jump clip, handed in per frame. */
     public void setPlayerAirborneState(boolean airborne) {
         if (mannequin != null) {
@@ -1401,6 +1408,11 @@ public final class CellSceneBuilder {
     }
 
     /** Rolled sum over the player list for one effect kind (cast chance sound and silence). */
+    /** Aggregated magnitude of one effect kind on one NPC by record id. */
+    public float npcEffectAggregate(String npcIdLower, int effectId) {
+        return mannequin == null ? 0f : mannequin.npcEffectAggregate(npcIdLower, effectId);
+    }
+
     public float playerEffectAggregate(int effectId) {
         return mannequin == null ? 0f : mannequin.playerEffectAggregate(effectId);
     }
@@ -1455,6 +1467,11 @@ public final class CellSceneBuilder {
     /** Player blocks since the last drain. Clears on read. */
     public int drainBlockHits() {
         return mannequin.drainBlockHits();
+    }
+
+    /** Player armor hits since the last drain. Clears on read. */
+    public int drainArmorHits() {
+        return mannequin.drainArmorHits();
     }
 
     /** Every actor goes passive and cooldowns clear (player death respawn). */

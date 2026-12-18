@@ -12,7 +12,7 @@ Morrowind.esm for this pass.
 | OpenMW function | Lines | Java location | Status |
 |---|---|---|---|
 | MechanicsManager::getBarterOffer | 574-601 | BarterRules.buyPrice and sellPrice, wired in JvmMwApp.barterBuyPrice and barterSellPrice | PORTED: zero-price and creature-merchant early returns, capped terms, fatigue factors, and the one-gold floor now match; this pass added the fatigue terms, the creature early return, and the 75 percent offer caps from tradewindow.cpp updateOffer |
-| MechanicsManager::getDerivedDisposition (callee) | 486-572 | JvmMwApp.dispositionBase | DIFFERS: Java returns the stored or record disposition clamped to 0..100; OpenMW derives it from base disposition plus Personality and Luck terms, faction reaction and rank, bounty, disease, drawn weapon, and the Charm magnitude. The full derivation belongs to the dialogue disposition pass |
+| MechanicsManager::getDerivedDisposition (callee) | 486-572 | BarterRules.derivedDisposition, fed by JvmMwApp.derivedDisposition into barter prices and the haggle roll | DIFFERS: the derivation math is now ported literally (crime modifier, same-race bonus, personality term, faction term, bounty term, disease, drawn weapon, charm magnitude, truncation, 0..100 clamp), and Java supplies personality, disease from spell-store instances, drawn weapon from a wielded weapon, and charm from active effects; same-race, faction reaction and rank, and bounty read neutral because Java stores no player race, faction standing, or bounty yet. The barter disposition delta still applies to the stored base disposition |
 
 Out of scope here: getPersuasionRatings (lines 57-86) feeds dialogue
 persuasion results, not prices. It gets its own ledger with the persuasion
@@ -29,5 +29,14 @@ pass.
 | iBarterSuccessDisposition | 1 | tradewindow.cpp:452 | BarterRules.BARTER_SUCCESS_DISPOSITION |
 | iBarterFailDisposition | -1 | tradewindow.cpp:453 | BarterRules.BARTER_FAIL_DISPOSITION |
 | Offer cap fraction 0.75 | hardcoded | tradewindow.cpp:624, 635 | BarterRules.OFFER_CAP_FRACTION |
+| fDispRaceMod | 5 | mechanicsmanagerimp.cpp:498 | BarterRules.DISP_RACE_MOD |
+| fDispPersonalityMult | 0.5 | mechanicsmanagerimp.cpp:502 | BarterRules.DISP_PERSONALITY_MULT |
+| fDispPersonalityBase | 50 | mechanicsmanagerimp.cpp:503 | BarterRules.DISP_PERSONALITY_BASE |
+| fDispFactionRankMult | 0.5 | mechanicsmanagerimp.cpp:548 | BarterRules.DISP_FACTION_RANK_MULT |
+| fDispFactionRankBase | 1 | mechanicsmanagerimp.cpp:549 | BarterRules.DISP_FACTION_RANK_BASE |
+| fDispFactionMod | 3 | mechanicsmanagerimp.cpp:550 | BarterRules.DISP_FACTION_MOD |
+| fDispCrimeMod | 0 | mechanicsmanagerimp.cpp:553 | BarterRules.DISP_CRIME_MOD |
+| fDispDiseaseMod | -10 | mechanicsmanagerimp.cpp:554 | BarterRules.DISP_DISEASE_MOD |
+| fDispWeaponDrawn | -5 | mechanicsmanagerimp.cpp:559 | BarterRules.DISP_WEAPON_DRAWN |
 
 Counts for this scoped ledger (2 rows): PORTED 1, DIFFERS 1, SKIPPED 0, MISSING 0.
