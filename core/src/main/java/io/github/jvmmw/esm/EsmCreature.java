@@ -68,4 +68,24 @@ public final class EsmCreature {
     public boolean pureWater() {
         return swims() && !bipedal() && !flies() && !walks();
     }
+
+    /** OpenMW Creature::canWalk (creature.cpp:705-708 @ f4bec41): Walks or Bipedal bit. */
+    public boolean canWalkFlag() {
+        return walks() || bipedal();
+    }
+
+    /** OpenMW Creature::canSwim (creature.cpp:700-703 @ f4bec41): Swims or Bipedal bit. */
+    public boolean canSwimFlag() {
+        return swims() || bipedal();
+    }
+
+    /** OpenMW isPureFlyingCreature (class.cpp:435-438 @ f4bec41). */
+    public boolean pureFlying() {
+        return flies() && !bipedal() && !canSwimFlag() && !canWalkFlag();
+    }
+
+    /** OpenMW isPureLandCreature (class.cpp:440-443 @ f4bec41). */
+    public boolean pureLand() {
+        return canWalkFlag() && !bipedal() && !flies() && !canSwimFlag();
+    }
 }

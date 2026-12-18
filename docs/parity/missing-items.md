@@ -5,13 +5,14 @@ folder. OpenMW pin for the current pass: `f4bec41444214a7903bebd178389ca22ca13f6
 (tag openmw-0.51.0). Update this file in the same change whenever a ledger
 status changes, and keep the counts honest.
 
-Current totals across the eighteen combat, barter, spell, movement, and
-skill ledgers (165 functions): PORTED 92, DIFFERS 53, SKIPPED 6, MISSING 14.
+Current totals across the twenty combat, barter, spell, movement, and
+skill ledgers (180 functions): PORTED 113, DIFFERS 53, SKIPPED 6, MISSING 8.
 Totals refreshed by the full audit of Dec 2026 (seven rows moved from
 PORTED to DIFFERS on re-verification; see the ledgers), then topics 11-15
 (combat knockdown and gates, tradewindow verification, derived
 disposition, aicombataction flee and range wiring, skillhandlers fall
-and armor training).
+and armor training) and topics 16-20 (weaponpriority and spellpriority
+ratings, best-action selection, canFight gates, attack cooldown).
 
 ## Port order (full audit, Dec 2026)
 
@@ -41,6 +42,16 @@ physicssystem have no open rows.
     waits on the rateWeapon and rateSpell ports)
 15. skillhandlers.lua — done (fall training, per-hit armor training;
     service UIs, jail, and character creation remain)
+16. weaponpriority.cpp — done (rateWeapon and rateAmmo ported; werewolf,
+    per-instance health, and underwater fraction inputs gated)
+17. spellpriority.cpp — done (rateEffect, rateEffects, rateSpell,
+    ratePotion, rateMagicItem ported; summoned map and swim inputs gated)
+18. aicombataction.cpp finish — done (prepareNextAction selector wired;
+    getBestActionRating not ported as a function, single target only)
+19. canFight — done (gates ported and wired with injected world answers;
+    awareness, swim locomotion, and water queries remain)
+20. aicombat leftovers — done (attack cooldown values wired; reaction
+    slicing, wind-up, and voice lines remain)
 
 ## Blocked on flee wiring (AIDT parsed)
 
@@ -55,23 +66,21 @@ See docs/combat-ai.md.
 | makeFleeDecision wiring | aicombataction.cpp:540-554 | Done: entry gate in updateFleeing against the anti-flee rating | Summons branch needs a summoned-creature map |
 | Detection ranges in updateHostility | canFight (aicombataction.cpp:428-505) | Invented 1024 / 4096 ranges | Replace with AIDT fight distance plus awareness checks |
 
-## Blocked on the rating ports
+## Rating port leftovers
 
-The vanilla rating callees live in separate OpenMW files that have no
-parity ledger yet: `weaponpriority.cpp` and `spellpriority.cpp`, plus
-their callee `combat.cpp` helpers. The vanilla ratings themselves are
-ported; the full rateWeapon and rateSpell functions are not.
+`weaponpriority.cpp` and `spellpriority.cpp` now have ledgers and their
+rate functions are ported. What remains is input state, listed here.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| getBestActionRating | aicombataction.cpp:251-299 | Missing (vanilla callees ported for the flee decision) | Parity-pass weaponpriority.cpp and spellpriority.cpp rate functions |
-| prepareNextAction (full) | aicombataction.cpp:162-249 | Fixed melee, cast, ranged order; flee decision wired | Follows getBestActionRating |
-| ActionPotion prepare and range | aicombataction.cpp:87-97 | Actors never drink | Needs a drink action in the fight step |
-| ActionEnchantedItem prepare and range | aicombataction.cpp:70-85 | Actors never use enchanted items | Needs item-use actions |
-| ActionSpell prepare and range wiring | aicombataction.cpp:50-68 | Range wired: cast stand-off uses suggestCombatRange; no selected-spell or draw state | Selected-spell and draw state |
-| ActionWeapon prepare | aicombataction.cpp:99-118 | Equipped once at build | Needs mid-fight equip switching |
+| getBestActionRating | aicombataction.cpp:251-299 | Not ported as a function; single-target selector subsumes it | Multi-target selection only |
+| prepareNextAction divergences | aicombataction.cpp:162-249 | Selector wired; melee availability-driven, thrown swings as melee, creatures rate weapons only | Thrown execution; creature spells |
+| ActionEnchantedItem execution | aicombataction.cpp:70-85 | Selection and cast-branch execution; charge never spent | Per-instance charge model |
+| ActionSpell prepare and range | aicombataction.cpp:50-68 | Done: selected spell, draw state, range-typed stand-off | — |
+| ActionWeapon prepare | aicombataction.cpp:99-118 | Done: gear repoint on selection | Visual equip pass |
 | ActionWeapon ranged range | aicombataction.cpp:120-153 | Done: ranged stand-off uses getMaxAttackDistance | — |
-| maxAttackDistance wiring | aicombataction.cpp:315-426 | Done: ranged stand-off caller in combatStep; melee matched through actorReach | Spell-draw branch caller |
+| maxAttackDistance spell branch | aicombataction.cpp:315-426 | Done: canFightNow caller with target-effect speed | — |
+| Per-instance item health and charge | weaponpriority.cpp:28,106-118 | Inputs read full and unfired | Condition and charge models |
 
 ## Blocked on movement plumbing
 
@@ -122,7 +131,7 @@ reduce damage nor break items.
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
 | reduceWeaponCondition | combat.cpp:410-444 | Missing | Add weapon condition to inventory items, then port |
-| Condition factor in adjustWeaponDamage | combat.cpp:446-470 | Strength factor only | Follows reduceWeaponCondition |
+| Condition factor in adjustWeaponDamage | combat.cpp:446-470 | Ported with the Strength factor; normalized health reads 1.0 | Follows reduceWeaponCondition |
 | Shield durability loss on block | combat.cpp:150-156 | Missing | Follows the condition model |
 
 ## Combat.cpp leftovers

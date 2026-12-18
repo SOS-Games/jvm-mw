@@ -126,6 +126,19 @@ public final class EngineConsole {
                 .put("fleeDecisionBeats50", CombatRules.makeFleeDecision(120f, 50f, false))
                 .put("fleeDecisionTie100", CombatRules.makeFleeDecision(100f, 100f, false))
                 .put("fleeDecisionSummons", CombatRules.makeFleeDecision(0f, 0f, true))
+                // Full ratings (weaponpriority.cpp:22-171 @ f4bec41):
+                // melee LongBlade skill 80 rates 20.8333; bow skill 60
+                // with arrows rates 97.5, without arrows 0.
+                .put("rateWeaponMelee", (double) rateWeaponSample())
+                .put("rateWeaponBowArrows", (double) rateBowSample(true))
+                .put("rateWeaponBowNoArrows", (double) rateBowSample(false))
+                .put("canFightInReach", CombatRules.canFight(false, false, false, false,
+                    192f, 180f, 0f, true, false, false, false, false, true, false,
+                    0f, 0f, true, 0f, true, false, false, false, 50f))
+                .put("canFightLevitatingHigh", CombatRules.canFight(false, false, false, false,
+                    192f, 430f, 500f, false, false, false, false, false, true, true,
+                    0f, 500f, true, 100f, true, false, false, false, 50f))
+                .put("aiCooldownRoll50", (double) CombatRules.aiAttackCooldownSeconds(0.1f, 50))
                 .put("aimLeadX", (double) aim[0])
                 .put("aimLeadZ", (double) aim[2])
                 // OpenMW combat.cpp melee values (vanilla GMSTs) @ f4bec41.
@@ -686,6 +699,66 @@ public final class EngineConsole {
                 .put("h2hCreatureReach", CombatRules.meleeReach(false, 0, false));
             return CommandResult.ok(data);
         }
+    }
+
+    private static CombatRules.Fighter sampleFighter(int skill, int agility, int luck) {
+        CombatRules.Fighter f = new CombatRules.Fighter();
+        f.skill = skill;
+        f.agility = agility;
+        f.luck = luck;
+        f.fatigueTerm = 1.25;
+        f.fatigueCurrent = 100f;
+        f.fatigueMax = 100f;
+        return f;
+    }
+
+    private static CombatRules.WeaponRatingContext sampleRateCtx(CombatRules.Fighter att,
+                                                                 CombatRules.Fighter def) {
+        CombatRules.WeaponRatingContext ctx = new CombatRules.WeaponRatingContext();
+        ctx.attacker = att;
+        ctx.defender = def;
+        ctx.strength = 50;
+        ctx.actorIsNpc = true;
+        ctx.enemyMaxAttackDistance = 128f;
+        return ctx;
+    }
+
+    private static float rateWeaponSample() {
+        io.github.jvmmw.esm.EsmObject blade = new io.github.jvmmw.esm.EsmObject();
+        blade.rec = "WEAP";
+        blade.weaponType = 1;
+        blade.chopMin = 5;
+        blade.chopMax = 15;
+        blade.slashMin = 5;
+        blade.slashMax = 20;
+        blade.thrustMin = 5;
+        blade.thrustMax = 10;
+        blade.weaponSpeed = 1.0f;
+        blade.weaponHealth = 100;
+        CombatRules.WeaponRatingInput in = new CombatRules.WeaponRatingInput();
+        in.weapon = blade;
+        in.itemHealth = 100;
+        in.equipmentSkill = 80;
+        return CombatRules.rateWeapon(
+            sampleRateCtx(sampleFighter(80, 50, 40), sampleFighter(50, 40, 40)), in, -1, 0f, 0f);
+    }
+
+    private static float rateBowSample(boolean withArrows) {
+        io.github.jvmmw.esm.EsmObject bow = new io.github.jvmmw.esm.EsmObject();
+        bow.rec = "WEAP";
+        bow.weaponType = 9;
+        bow.chopMin = 8;
+        bow.chopMax = 12;
+        bow.weaponSpeed = 1.0f;
+        bow.weaponHealth = 100;
+        CombatRules.WeaponRatingInput in = new CombatRules.WeaponRatingInput();
+        in.weapon = bow;
+        in.itemHealth = 100;
+        in.equipmentSkill = 60;
+        CombatRules.WeaponRatingContext ctx =
+            sampleRateCtx(sampleFighter(60, 50, 40), sampleFighter(50, 40, 40));
+        ctx.distMinusHalfExtents = 5000f;
+        return CombatRules.rateWeapon(ctx, in, -1, withArrows ? 15f : 0f, 0f);
     }
 
     /**

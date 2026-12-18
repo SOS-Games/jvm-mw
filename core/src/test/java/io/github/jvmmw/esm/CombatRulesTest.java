@@ -1117,4 +1117,208 @@ class CombatRulesTest {
         stats.setKnockedDown(-1f);
         assertFalse(stats.getKnockedDown());
     }
+
+    private static EsmObject weaponForRate(int type, int chopMin, int chopMax, int slashMin, int slashMax,
+                                           int thrustMin, int thrustMax, float speed) {
+        EsmObject obj = new EsmObject();
+        obj.rec = "WEAP";
+        obj.weaponType = type;
+        obj.chopMin = chopMin;
+        obj.chopMax = chopMax;
+        obj.slashMin = slashMin;
+        obj.slashMax = slashMax;
+        obj.thrustMin = thrustMin;
+        obj.thrustMax = thrustMax;
+        obj.weaponSpeed = speed;
+        obj.weaponHealth = 100;
+        return obj;
+    }
+
+    private static CombatRules.WeaponRatingContext rateCtx(CombatRules.Fighter att,
+                                                           CombatRules.Fighter def) {
+        CombatRules.WeaponRatingContext ctx = new CombatRules.WeaponRatingContext();
+        ctx.attacker = att;
+        ctx.defender = def;
+        ctx.strength = 50;
+        ctx.actorIsNpc = true;
+        ctx.distMinusHalfExtents = 0f;
+        ctx.enemyMaxAttackDistance = 128f;
+        return ctx;
+    }
+
+    private static CombatRules.WeaponRatingInput rateIn(EsmObject weapon, int equipmentSkill) {
+        CombatRules.WeaponRatingInput in = new CombatRules.WeaponRatingInput();
+        in.weapon = weapon;
+        in.itemHealth = weapon.weaponHealth;
+        in.equipmentSkill = equipmentSkill;
+        return in;
+    }
+
+    // weapontype.cpp:21-342,377-420 @ f4bec41: class, health flag,
+    // and usage skill tables.
+    @Test
+    void weaponStaticsTables() {
+        assertEquals(CombatRules.WEAPON_CLASS_MELEE, CombatRules.weaponClassFor(0));
+        assertEquals(CombatRules.WEAPON_CLASS_MELEE, CombatRules.weaponClassFor(8));
+        assertEquals(CombatRules.WEAPON_CLASS_MELEE, CombatRules.weaponClassFor(-1));
+        assertEquals(CombatRules.WEAPON_CLASS_MELEE, CombatRules.weaponClassFor(-4));
+        assertEquals(CombatRules.WEAPON_CLASS_MELEE, CombatRules.weaponClassFor(99));
+        assertEquals(CombatRules.WEAPON_CLASS_RANGED, CombatRules.weaponClassFor(9));
+        assertEquals(CombatRules.WEAPON_CLASS_RANGED, CombatRules.weaponClassFor(10));
+        assertEquals(CombatRules.WEAPON_CLASS_THROWN, CombatRules.weaponClassFor(11));
+        assertEquals(CombatRules.WEAPON_CLASS_AMMO, CombatRules.weaponClassFor(12));
+        assertEquals(CombatRules.WEAPON_CLASS_AMMO, CombatRules.weaponClassFor(13));
+        assertTrue(CombatRules.weaponHasHealth(0));
+        assertTrue(CombatRules.weaponHasHealth(10));
+        assertFalse(CombatRules.weaponHasHealth(11));
+        assertFalse(CombatRules.weaponHasHealth(12));
+        assertFalse(CombatRules.weaponHasHealth(-1));
+        assertEquals(CombatRules.SKILL_SECURITY, CombatRules.usageSkillFor(-4));
+        assertEquals(CombatRules.SKILL_HAND_TO_HAND, CombatRules.usageSkillFor(-3));
+        assertEquals(CombatRules.SKILL_HAND_TO_HAND, CombatRules.usageSkillFor(-1));
+        assertEquals(CombatRules.SKILL_SHORT_BLADE, CombatRules.usageSkillFor(0));
+        assertEquals(CombatRules.SKILL_SHORT_BLADE, CombatRules.usageSkillFor(99));
+        assertEquals(CombatRules.SKILL_MARKSMAN, CombatRules.usageSkillFor(12));
+        assertEquals(CombatRules.SKILL_MARKSMAN, CombatRules.usageSkillFor(13));
+    }
+
+    // combat.cpp:446-470 @ f4bec41: normalized health gates on
+    // HasHealth types; Strength 50 scales by 0.5 + 50*0.01 = 1.
+    @Test
+    void adjustWeaponDamageCases() {
+        assertEquals(5.0, CombatRules.adjustWeaponDamage(10f, true, 0.5, 50), 0.001);
+        assertEquals(10.0, CombatRules.adjustWeaponDamage(10f, false, 0.5, 50), 0.001);
+        assertEquals(5.0, CombatRules.adjustWeaponDamage(10f, true, 1.0, 0), 0.001);
+        assertEquals(15.0, CombatRules.applyWerewolfSilverMult(10f,
+            CombatRules.WEAPON_FLAG_SILVER, true), 0.001);
+        assertEquals(0.0, CombatRules.applyWerewolfSilverMult(0f,
+            CombatRules.WEAPON_FLAG_SILVER, true), 0.001);
+        assertEquals(10.0, CombatRules.applyWerewolfSilverMult(10f,
+            CombatRules.WEAPON_FLAG_SILVER, false), 0.001);
+    }
+
+    // weaponpriority.cpp:22-144 @ f4bec41. Strength 50 scales by 1;
+    // attack (80+10+4)*1.25 = 117.5, defense (8+4)*1.25 = 15, hit
+    // round(102.5) = 103 clamps to 1. Melee base
+    // (12.5^2 + 7.5^2 + 10^2)/30 = 10.4167, times mult 2 = 20.8333.
+    @Test
+    void rateWeaponMeleeCases() {
+        EsmObject blade = weaponForRate(1, 5, 15, 5, 20, 5, 10, 1.0f);
+        CombatRules.Fighter att = fighter(80, 50, 40, 0, 1.25);
+        CombatRules.Fighter def = fighter(50, 40, 40, 0, 1.25);
+        CombatRules.WeaponRatingContext ctx = rateCtx(att, def);
+        assertEquals(20.8333, CombatRules.rateWeapon(ctx, rateIn(blade, 80), -1, 0f, 0f), 0.01);
+        // Skill gate: zero equipment skill rates nothing.
+        assertEquals(0.0, CombatRules.rateWeapon(ctx, rateIn(blade, 0), -1, 0f, 0f), 0.001);
+        // Broken weapon rates nothing (HasHealth type).
+        CombatRules.WeaponRatingInput broken = rateIn(blade, 80);
+        broken.itemHealth = 0;
+        assertEquals(0.0, CombatRules.rateWeapon(ctx, broken, -1, 0f, 0f), 0.001);
+        // Type filter mismatch rates nothing.
+        assertEquals(0.0, CombatRules.rateWeapon(ctx, rateIn(blade, 80), 9, 0f, 0f), 0.001);
+        // Ammunition class is rejected with no type filter.
+        EsmObject arrow = weaponForRate(12, 1, 5, 0, 0, 0, 0, 1.0f);
+        assertEquals(0.0, CombatRules.rateWeapon(ctx, rateIn(arrow, 80), -1, 15f, 0f), 0.001);
+    }
+
+    // Thrown: chop avg 8 doubled, no health gate even at zero
+    // health, speed 1.2, mult 2: 16 * 1.2 * 2 = 38.4.
+    // Bow at Marksman 60: hit round(74*1.25 - 15) = 78 -> 0.78;
+    // chop avg 10 + arrow 15 = 25, out of enemy reach mult 5:
+    // 25 * 0.78 * 5 = 97.5. No arrows zeroes the rating.
+    @Test
+    void rateWeaponThrownAndRangedCases() {
+        CombatRules.Fighter att = fighter(80, 50, 40, 0, 1.25);
+        CombatRules.Fighter def = fighter(50, 40, 40, 0, 1.25);
+        CombatRules.WeaponRatingContext ctx = rateCtx(att, def);
+        EsmObject thrown = weaponForRate(11, 4, 12, 0, 0, 0, 0, 1.2f);
+        CombatRules.WeaponRatingInput thrownIn = rateIn(thrown, 80);
+        thrownIn.itemHealth = 0;
+        assertEquals(38.4, CombatRules.rateWeapon(ctx, thrownIn, -1, 0f, 0f), 0.01);
+
+        CombatRules.Fighter bowman = fighter(60, 50, 40, 0, 1.25);
+        CombatRules.WeaponRatingContext bowCtx = rateCtx(bowman, def);
+        bowCtx.distMinusHalfExtents = 5000f;
+        EsmObject bow = weaponForRate(9, 8, 12, 0, 0, 0, 0, 1.0f);
+        assertEquals(97.5, CombatRules.rateWeapon(bowCtx, rateIn(bow, 60), -1, 15f, 0f), 0.01);
+        assertEquals(0.0, CombatRules.rateWeapon(bowCtx, rateIn(bow, 60), -1, 0f, 0f), 0.001);
+        // Crossbow with bolts only: arrow rating does not help it.
+        EsmObject crossbow = weaponForRate(10, 8, 12, 0, 0, 0, 0, 1.0f);
+        assertEquals(0.0, CombatRules.rateWeapon(bowCtx, rateIn(crossbow, 60), -1, 15f, 0f), 0.001);
+        assertEquals(97.5, CombatRules.rateWeapon(bowCtx, rateIn(crossbow, 60), -1, 0f, 15f), 0.01);
+    }
+
+    // weaponpriority.cpp:146-171 @ f4bec41: strictly best wins.
+    // Arrows rate chop avg times melee mult 2 (ammo class, no
+    // speed term): avg 3 -> 6, avg 7 -> 14.
+    @Test
+    void rateAmmoPicksBest() {
+        CombatRules.Fighter att = fighter(100, 50, 40, 0, 1.25);
+        CombatRules.Fighter def = fighter(50, 40, 40, 0, 1.25);
+        CombatRules.WeaponRatingContext ctx = rateCtx(att, def);
+        EsmObject weak = weaponForRate(12, 1, 5, 0, 0, 0, 0, 1.0f);
+        EsmObject strong = weaponForRate(12, 5, 9, 0, 0, 0, 0, 1.0f);
+        EsmObject bolt = weaponForRate(13, 5, 9, 0, 0, 0, 0, 1.0f);
+        java.util.List<CombatRules.WeaponRatingInput> items = java.util.List.of(
+            rateIn(weak, 100), rateIn(strong, 100), rateIn(bolt, 100));
+        CombatRules.AmmoPick pick = CombatRules.rateAmmoPick(items, 12, ctx);
+        assertEquals(14.0, pick.rating, 0.01);
+        assertTrue(pick.weapon == strong);
+        assertEquals(14.0, CombatRules.rateAmmo(items, 13, ctx), 0.01);
+        assertEquals(0.0, CombatRules.rateAmmo(items, 9, ctx), 0.001);
+    }
+
+    // aicombataction.cpp:428-505 @ f4bec41 branch verdicts with
+    // injected world answers. Melee reach 1.5 gives max attack 192.
+    @Test
+    void canFightBranches() {
+        // B3: in reach with clear sight.
+        assertTrue(CombatRules.canFight(false, false, false, false,
+            192f, 180f, 0f, true, false, false, false, false, true, false,
+            0f, 0f, true, 0f, true, false, false, false, 50f));
+        // B3 fails without sight; vertical overlap gate decides.
+        assertFalse(CombatRules.canFight(false, false, false, false,
+            192f, 180f, 0f, false, false, false, false, false, true, false,
+            0f, 0f, true, 0f, true, false, false, false, -70f));
+        // B1: hidden without awareness.
+        assertFalse(CombatRules.canFight(true, false, false, false,
+            192f, 180f, 0f, true, false, false, false, false, true, false,
+            0f, 0f, true, 0f, true, false, false, false, 50f));
+        // B2: pure water creature, enemy not wading.
+        assertFalse(CombatRules.canFight(false, false, true, false,
+            192f, 180f, 0f, true, false, false, false, false, true, false,
+            0f, 0f, true, 0f, true, false, false, false, 50f));
+        // B6: levitating enemy too high above exterior terrain.
+        assertFalse(CombatRules.canFight(false, false, false, false,
+            192f, 430f, 500f, false, false, false, false, false, true, true,
+            0f, 500f, true, 100f, true, false, false, false, 50f));
+        // B6 interior: height check skipped, falls through to true.
+        assertTrue(CombatRules.canFight(false, false, false, false,
+            192f, 430f, 500f, false, false, false, false, false, true, true,
+            0f, 500f, false, 100f, true, false, false, false, 50f));
+        // B8c: purely vertical overlap.
+        assertFalse(CombatRules.canFight(false, false, false, false,
+            192f, 430f, 500f, false, false, false, false, false, true, false,
+            0f, 500f, true, 100f, true, false, false, false, -70f));
+        // B7: cannot walk and not bipedal always fights.
+        assertTrue(CombatRules.canFight(false, false, false, false,
+            192f, 430f, 500f, false, false, false, false, false, true, false,
+            0f, 500f, true, 100f, false, false, false, false, -70f));
+        // B8a: levitating actor always fights.
+        assertTrue(CombatRules.canFight(false, false, false, false,
+            192f, 430f, 500f, false, false, false, false, false, true, false,
+            0f, 500f, true, 100f, true, false, true, false, -70f));
+    }
+
+    // aicombat.cpp:679 @ f4bec41: base + 0.01 * roll, cap base + 0.9.
+    @Test
+    void aiAttackCooldownCases() {
+        assertEquals(0.10, CombatRules.aiAttackCooldownSeconds(0.1f, 0), 0.001);
+        assertEquals(0.25, CombatRules.aiAttackCooldownSeconds(0.1f, 15), 0.001);
+        assertEquals(0.60, CombatRules.aiAttackCooldownSeconds(0.1f, 50), 0.001);
+        assertEquals(0.99, CombatRules.aiAttackCooldownSeconds(0.1f, 89), 0.001);
+        assertEquals(1.00, CombatRules.aiAttackCooldownSeconds(0.1f, 90), 0.001);
+        assertEquals(1.00, CombatRules.aiAttackCooldownSeconds(0.1f, 99), 0.001);
+        assertEquals(1.20, CombatRules.aiAttackCooldownSeconds(0.3f, 99), 0.001);
+    }
 }

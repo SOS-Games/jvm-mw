@@ -1,5 +1,6 @@
 package io.github.jvmmw.esm;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -35,6 +36,30 @@ public final class CombatRules {
     public static final int SKILL_SHORT_BLADE = 22;
     public static final int SKILL_MARKSMAN = 23;
     public static final int SKILL_HAND_TO_HAND = 26;
+    public static final int SKILL_SECURITY = 18;
+
+    /** Draw states (drawstate.hpp @ f4bec41). */
+    public static final int DRAW_NONE = 0;
+    public static final int DRAW_WEAPON = 1;
+    public static final int DRAW_SPELL = 2;
+
+    /** Combat action kinds (aicombataction.hpp @ f4bec41). */
+    public static final int ACTION_WEAPON = 0;
+    public static final int ACTION_SPELL = 1;
+    public static final int ACTION_ENCHANTED_ITEM = 2;
+    public static final int ACTION_POTION = 3;
+    public static final int ACTION_FLEE = 4;
+
+    /** Weapon classes (weapontype.hpp @ f4bec41). */
+    public static final int WEAPON_CLASS_MELEE = 0;
+    public static final int WEAPON_CLASS_RANGED = 1;
+    public static final int WEAPON_CLASS_THROWN = 2;
+    public static final int WEAPON_CLASS_AMMO = 3;
+
+    /** GMST fWereWolfSilverWeaponDamageMult (Tribunal.esm). */
+    public static final float WEREWOLF_SILVER_MULT = 1.5f;
+    /** GMST iVoiceAttackOdds (Morrowind.esm). */
+    public static final int VOICE_ATTACK_ODDS = 10;
 
     /** Attack types: chop, slash, thrust. Anything else counts as chop. */
     public static final int ATTACK_CHOP = 0;
@@ -459,6 +484,36 @@ public final class CombatRules {
     }
 
     /**
+     * OpenMW combat.cpp:446-470 @ f4bec41 (adjustWeaponDamage).
+     * Item health scales the rating only for types that carry
+     * health; Strength scales by fDamageStrengthBase (0.5) plus
+     * Strength times fDamageStrengthMult (0.1) times 0.1.
+     */
+    public static float adjustWeaponDamage(float damage, boolean hasHealth, double normalizedHealth,
+                                           int strength) {
+        if (hasHealth) {
+            damage *= (float) normalizedHealth;
+        }
+        return damage * (float) (DAMAGE_STRENGTH_BASE + strength * DAMAGE_STRENGTH_PER_POINT);
+    }
+
+    /**
+     * OpenMW combat.cpp:209-222 @ f4bec41 (applyWerewolfDamageMult):
+     * silver weapons bite werewolves harder. enemyIsNpcWerewolf
+     * folds the isNpc and isWerewolf checks; Java has no werewolf
+     * state yet, so callers pass false.
+     */
+    public static float applyWerewolfSilverMult(float damage, int weaponFlags, boolean enemyIsNpcWerewolf) {
+        if (damage == 0f) {
+            return damage;
+        }
+        if ((weaponFlags & WEAPON_FLAG_SILVER) != 0 && enemyIsNpcWerewolf) {
+            return damage * WEREWOLF_SILVER_MULT;
+        }
+        return damage;
+    }
+
+    /**
      * Damage one elemental shield deals to the attacker who just
      * landed a hit. OpenMW combat.cpp:346-399 @ f4bec41
      * (applyElementalShields, before its final scaleDamage step).
@@ -621,6 +676,46 @@ public final class CombatRules {
     /** Whether a weapon type is thrown as its own projectile. */
     public static boolean isThrownWeaponType(int weaponType) {
         return weaponType == 11;
+    }
+
+    /**
+     * Weapon class for a record type, mirroring the weapontype.cpp
+     * statics (weapontype.cpp:21-342 @ f4bec41). Types 0-8, the
+     * pseudo types None (-1), Spell (-2), HandToHand (-3), and
+     * PickProbe (-4), and unknown types (the ShortBlade fallback
+     * at weapontype.cpp:419) are melee; 9-10 ranged; 11 thrown;
+     * 12-13 ammunition.
+     */
+    public static int weaponClassFor(int weaponType) {
+        return switch (weaponType) {
+            case 9, 10 -> WEAPON_CLASS_RANGED;
+            case 11 -> WEAPON_CLASS_THROWN;
+            case 12, 13 -> WEAPON_CLASS_AMMO;
+            default -> WEAPON_CLASS_MELEE;
+        };
+    }
+
+    /** Whether the type's statics carry HasHealth (weapontype.cpp @ f4bec41): record types 0-10 only. */
+    public static boolean weaponHasHealth(int weaponType) {
+        return weaponType >= 0 && weaponType <= 10;
+    }
+
+    /**
+     * Usage skill index for a record type from the weapontype.cpp
+     * statics (@ f4bec41), including the pseudo types and the
+     * ShortBlade fallback for unknown types.
+     */
+    public static int usageSkillFor(int weaponType) {
+        return switch (weaponType) {
+            case -4 -> SKILL_SECURITY;
+            case -3, -2, -1 -> SKILL_HAND_TO_HAND;
+            case 1, 2 -> SKILL_LONG_BLADE;
+            case 3, 4, 5 -> SKILL_BLUNT_WEAPON;
+            case 6 -> SKILL_SPEAR;
+            case 7, 8 -> SKILL_AXE;
+            case 9, 10, 11, 12, 13 -> SKILL_MARKSMAN;
+            default -> SKILL_SHORT_BLADE;
+        };
     }
 
     /**
@@ -796,6 +891,220 @@ public final class CombatRules {
             mult = enemySwimming ? 0f : AI_RANGE_MAGIC_SPELL_MULT;
         }
         return (float) successChance * mult;
+    }
+
+    /**
+     * OpenMW aicombat.cpp:663-679 @ f4bec41 (startAttackIfReady):
+     * the attack cooldown is the base delay plus a 0.to99 roll at
+     * one hundredth per point, capped at base plus 0.9.
+     */
+    public static float aiAttackCooldownSeconds(float baseDelay, int roll0to99) {
+        return Math.min(baseDelay + 0.01f * roll0to99, baseDelay + 0.9f);
+    }
+
+    /** Actor and enemy state for rateWeapon, assembled by the caller. */
+    public static final class WeaponRatingContext {
+        public Fighter attacker;
+        public Fighter defender;
+        public boolean defenderUnaware;
+        public int strength;
+        public boolean actorIsNpc;
+        public int creatureCombat;
+        public boolean actorUnderwater;
+        public boolean enemyUnderwater;
+        public float distMinusHalfExtents;
+        public float enemyMaxAttackDistance;
+        /** Enemy is an NPC werewolf; always false until werewolf state exists. */
+        public boolean enemyWerewolf;
+        public double enemyResistNormalPercent;
+        public double enemyWeakNormalPercent;
+    }
+
+    /** One inventory weapon plus its per-instance rating inputs. */
+    public static final class WeaponRatingInput {
+        public EsmObject weapon;
+        public int itemHealth;
+        public double normalizedHealth = 1.0;
+        /** Enchantment charge; -1 mirrors the unlimited sentinel. */
+        public int enchantCharge = -1;
+        public int enchantCastCost;
+        /** rateEffects result for a WhenStrikes enchantment, else 0. */
+        public float enchantRating;
+        public boolean enchantWhenStrikes;
+        /** Modified usage skill value; creatures pass their combat stat. */
+        public int equipmentSkill;
+    }
+
+    /**
+     * OpenMW weaponpriority.cpp:22-144 @ f4bec41 (rateWeapon).
+     * typeFilter below 0 accepts every type except ammunition
+     * class. A null defender mirrors the empty enemy early out.
+     */
+    public static float rateWeapon(WeaponRatingContext ctx, WeaponRatingInput in, int typeFilter,
+                                   float arrowRating, float boltRating) {
+        if (ctx == null || ctx.defender == null || in == null || in.weapon == null) {
+            return 0f;
+        }
+        EsmObject weapon = in.weapon;
+        boolean hasHealth = weaponHasHealth(weapon.weaponType);
+        if (hasHealth && in.itemHealth == 0) {
+            return 0f;
+        }
+        if (typeFilter != -1 && weapon.weaponType != typeFilter) {
+            return 0f;
+        }
+        int weapclass = weaponClassFor(weapon.weaponType);
+        if (typeFilter == -1 && weapclass == WEAPON_CLASS_AMMO) {
+            return 0f;
+        }
+        float ratingMult = AI_MELEE_WEAPON_MULT;
+        if (weapclass != WEAPON_CLASS_MELEE) {
+            if (ctx.actorUnderwater || ctx.enemyUnderwater) {
+                return 0f;
+            }
+            if (ctx.distMinusHalfExtents >= ctx.enemyMaxAttackDistance) {
+                ratingMult = AI_RANGE_MELEE_WEAPON_MULT;
+            }
+        }
+        float chop = (weapon.chopMin + weapon.chopMax) / 2f;
+        float rating;
+        if (weapclass == WEAPON_CLASS_THROWN) {
+            rating = chop * 2f;
+        } else if (weapclass != WEAPON_CLASS_MELEE) {
+            rating = chop;
+        } else {
+            float slash = (weapon.slashMin + weapon.slashMax) / 2f;
+            float thrust = (weapon.thrustMin + weapon.thrustMax) / 2f;
+            rating = (slash * slash + thrust * thrust + chop * chop) / (slash + thrust + chop);
+        }
+        rating = adjustWeaponDamage(rating, hasHealth, in.normalizedHealth, ctx.strength);
+        if (weapclass != WEAPON_CLASS_RANGED) {
+            boolean enchanted = weapon.enchantId != null && !weapon.enchantId.isEmpty();
+            rating = (float) resistNormalWeaponDamage(rating,
+                isNormalWeapon(true, weapon.weaponFlags, enchanted),
+                ctx.enemyResistNormalPercent, ctx.enemyWeakNormalPercent);
+            rating = applyWerewolfSilverMult(rating, weapon.weaponFlags, ctx.enemyWerewolf);
+        } else {
+            int ammotype = ammoTypeFor(weapon.weaponType);
+            if (ammotype == 12) {
+                if (arrowRating <= 0f) {
+                    rating = 0f;
+                } else {
+                    rating += arrowRating;
+                }
+            } else if (ammotype == 13) {
+                if (boltRating <= 0f) {
+                    rating = 0f;
+                } else {
+                    rating += boltRating;
+                }
+            }
+        }
+        if (in.enchantWhenStrikes) {
+            if (in.enchantCharge == -1 || in.enchantCharge >= in.enchantCastCost
+                || weapclass == WEAPON_CLASS_THROWN || weapclass == WEAPON_CLASS_AMMO) {
+                rating += in.enchantRating;
+            }
+        }
+        int value = in.equipmentSkill;
+        if (value <= 0) {
+            return 0f;
+        }
+        if (!ctx.actorIsNpc) {
+            value = ctx.creatureCombat;
+        }
+        rating *= Math.max(0.01f, Math.min(1f, hitChance(ctx.attacker, ctx.defender, ctx.defenderUnaware) / 100f));
+        if (weapclass != WEAPON_CLASS_AMMO) {
+            rating *= weapon.weaponSpeed;
+        }
+        return rating * ratingMult;
+    }
+
+    /** Best ammunition pick from rateAmmo (weaponpriority.cpp:146-165 @ f4bec41). */
+    public static final class AmmoPick {
+        public float rating;
+        public EsmObject weapon;
+    }
+
+    /**
+     * OpenMW weaponpriority.cpp:146-171 @ f4bec41 (rateAmmo): the
+     * strictly best rated item of the ammunition type wins.
+     */
+    public static AmmoPick rateAmmoPick(List<WeaponRatingInput> items, int ammoType,
+                                        WeaponRatingContext ctx) {
+        AmmoPick pick = new AmmoPick();
+        if (items != null) {
+            for (WeaponRatingInput in : items) {
+                float rating = rateWeapon(ctx, in, ammoType, 0f, 0f);
+                if (rating > pick.rating) {
+                    pick.rating = rating;
+                    pick.weapon = in.weapon;
+                }
+            }
+        }
+        return pick;
+    }
+
+    /** Rating-only overload (weaponpriority.cpp:167-171 @ f4bec41). */
+    public static float rateAmmo(List<WeaponRatingInput> items, int ammoType, WeaponRatingContext ctx) {
+        return rateAmmoPick(items, ammoType, ctx).rating;
+    }
+
+    /**
+     * OpenMW aicombataction.cpp:428-505 @ f4bec41 (canFight), pure
+     * form with the world queries injected as booleans: hidden and
+     * awareness, the water mediums, line of sight, and the terrain
+     * height under a levitating enemy.
+     */
+    public static boolean canFight(boolean enemyHidden, boolean awarenessPassed,
+                                   boolean actorPureWater, boolean enemyWading,
+                                   float maxAttackDistance, float distMinusHalfExtents, float absDz,
+                                   boolean losClear,
+                                   boolean actorPureLand, boolean enemyWaterWalking,
+                                   boolean actorPureFlying, boolean enemySwimming,
+                                   boolean actorBipedalOrCannotFly, boolean enemyLevitating,
+                                   float actorZ, float enemyZ, boolean enemyExterior,
+                                   float terrainHeightAtEnemy,
+                                   boolean actorCanWalk, boolean actorBipedal,
+                                   boolean actorLevitate, boolean actorSwimming,
+                                   float distMinusHalfExtentsZ) {
+        if (enemyHidden && !awarenessPassed) {
+            return false;
+        }
+        if (actorPureWater && !enemyWading) {
+            return false;
+        }
+        if (maxAttackDistance > distMinusHalfExtents && maxAttackDistance > absDz) {
+            if (losClear) {
+                return true;
+            }
+        }
+        if (actorPureLand && enemyWaterWalking) {
+            return false;
+        }
+        if ((actorPureFlying || actorPureLand) && enemySwimming) {
+            return false;
+        }
+        if (actorBipedalOrCannotFly && enemyLevitating) {
+            if (maxAttackDistance + actorZ < enemyZ) {
+                if (enemyExterior && maxAttackDistance < enemyZ - terrainHeightAtEnemy) {
+                    return false;
+                }
+            }
+        }
+        if (!actorCanWalk && !actorBipedal) {
+            return true;
+        }
+        if (actorLevitate) {
+            return true;
+        }
+        if (actorSwimming) {
+            return true;
+        }
+        if (distMinusHalfExtentsZ <= 0f) {
+            return false;
+        }
+        return true;
     }
 
     /**

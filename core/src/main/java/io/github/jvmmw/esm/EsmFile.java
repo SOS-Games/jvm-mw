@@ -1530,6 +1530,12 @@ public final class EsmFile {
                     race.flags = esm.getI32();
                     esm.skipRestOfSub();
                 }
+                case "NPCS" -> {
+                    String spellId = esm.getHString();
+                    if (!spellId.isEmpty()) {
+                        race.powers.add(spellId.toLowerCase(Locale.ROOT));
+                    }
+                }
                 default -> esm.skipHSub();
             }
         }

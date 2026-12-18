@@ -5,6 +5,9 @@
  */
 package io.github.jvmmw.esm;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * A race: male/female height and weight, beast flag. NPC scale comes from
  * here.
@@ -18,6 +21,8 @@ public final class EsmRace {
     public float maleWeight = 1f;
     public float femaleWeight = 1f;
     public int flags;
+    /** Racial power spell ids (lowercase), from NPCS subrecords. */
+    public final List<String> powers = new ArrayList<>();
 
     public boolean beast() {
         return (flags & FLAG_BEAST) != 0;

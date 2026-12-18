@@ -24,9 +24,9 @@ Missing and differing items are rolled up in [missing-items.md](missing-items.md
 | startCombatMove | 533-624 | NpcMannequin.combatStep (strafe in the melee branch, shouldBackUp/backUpStep in the cast and ranged branches) | DIFFERS: dodge sidesteps (flank past 45 degrees for 0.2s, quarter-chance inside reach for 0.1-0.2s) and ranged backing-up are wired, but the obstacle and cliff raycasts are skipped and the actor's own reach stands in for the target weapon range |
 | updateCombatMove | 626-636 | NpcMannequin.combatStep timer decrement | PORTED: the combat-move timer counts down and stops the move at zero |
 | stopCombatMove | 638-643 | NpcMannequin.combatStep timer expiry | PORTED: expiry zeroes the strafe sign (OpenMW zeroes mPosition[0]) |
-| startAttackIfReady | 645-684 | NpcMannequin.actorCooldown | DIFFERS: cooldown from weapon speed instead of fCombatDelay + roll; no AI_REACTION_TIME slicing; no attack voice line |
+| startAttackIfReady | 645-684 | NpcMannequin.actorCooldown and rangedCooldown | DIFFERS: the cooldown store is now fCombatDelay plus the 0.to99 roll (CombatRules.aiAttackCooldownSeconds), but Java decrements by frame time instead of the 0.25s reaction-timer slicing, so the effective cadence runs faster than OpenMW; no wind-up and no attack voice line |
 | updateAttack | 686-695 | NpcMannequin.actorStrike | DIFFERS: instant resolve at full strength; no wind-up strength tracking |
-| stopAttack | 697-704 | NpcMannequin.beginStand/kill | DIFFERS: partial (movement flags reset on stand/death only) |
+| stopAttack | 697-704 | NpcMannequin.stopAttack | DIFFERS: the strafe-only helper is wired at flee entry, canFight stops, leash loss, and kill; Java also zeroes cooldowns at leash loss and kill, which OpenMW stopAttack does not |
 | startFleeing | 706-710 | NpcActor.fleeing set in updateFleeing | PORTED: entry sets the flee state (the flee voice line has no Java counterpart) |
 | stopFleeing | 712-719 | NpcActor.fleeing cleared in updateFleeing | PORTED: exit clears the flee state |
 | isFleeing | 721-724 | NpcActor.fleeing | PORTED: state check |

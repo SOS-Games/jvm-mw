@@ -4103,6 +4103,39 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
                 WaterMesh.eyeBelow(eye.y) || DebugVars.travelMode);
             cellBuilder.setPlayerSwimming(WaterMesh.eyeBelow(eye.y));
+            if (loadedCell != null) {
+                float carriedWeight = 0f;
+                for (String carried : playerLoot) {
+                    EsmObject carriedObj = loadedCell.objects.get(carried.toLowerCase(java.util.Locale.ROOT));
+                    if (carriedObj != null) {
+                        carriedWeight += carriedObj.weight;
+                    }
+                }
+                float playerEnc = MovementRules.encumbrance(carriedWeight,
+                    cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FEATHER),
+                    cellBuilder.playerEffectAggregate(MagicRules.EFFECT_BURDEN));
+                float playerCap = MovementRules.capacity(
+                    playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
+                boolean wornArmor = false;
+                boolean wornWeapon = false;
+                for (String wornId : wornBySlot.values()) {
+                    if (wornId == null) {
+                        continue;
+                    }
+                    EsmObject wornObj = loadedCell.objects.get(wornId.toLowerCase(java.util.Locale.ROOT));
+                    if (wornObj != null) {
+                        if ("ARMO".equals(wornObj.rec)) {
+                            wornArmor = true;
+                        }
+                        if ("WEAP".equals(wornObj.rec)) {
+                            wornWeapon = true;
+                        }
+                    }
+                }
+                cellBuilder.setPlayerRatingState(playerStats.modifiedSkills(),
+                    playerStats.modifiedAttributes(), playerEnc, playerCap, playerVitals.magicka,
+                    wornWeapon ? CombatRules.DRAW_WEAPON : CombatRules.DRAW_NONE, wornArmor, wornWeapon);
+            }
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
             cellBuilder.setPlayerAirborneState(!BulletWorld.onGround);
             cellBuilder.setPlayerSneakingState(playerSneaking);

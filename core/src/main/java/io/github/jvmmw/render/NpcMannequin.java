@@ -33,6 +33,7 @@ import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.MovementRules;
 import io.github.jvmmw.esm.PathgridGraph;
+import io.github.jvmmw.esm.UseRules;
 import io.github.jvmmw.nif.KfFile;
 import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.nif.NiKeyframeController;
@@ -285,6 +286,15 @@ public final class NpcMannequin {
     private boolean playerCanMoveByZ;
     /** Player swimming (eye below water), handed in per frame for AI ratings. */
     private boolean playerSwimming;
+    /** Player modified skills and attributes for enemy AI ratings, handed in per frame. */
+    private int[] playerSkills;
+    private int[] playerAttributes;
+    private float playerEncumbrance;
+    private float playerCapacity;
+    private float playerMagickaCurrent;
+    private int playerDrawState;
+    private boolean playerHasArmor;
+    private boolean playerHasWeapon;
     /** Randomized hit point on the last melee target (TES coords), for hit effects. */
     public final Vector3 lastMeleeHitPos = new Vector3();
     /** Cell of the latest update; caster picks and enchant lookups read its spell tables. */
@@ -1025,6 +1035,20 @@ public final class NpcMannequin {
         playerSwimming = swimming;
     }
 
+    /** Player modified skills, attributes, pools, and held state for enemy AI ratings, handed in per frame. */
+    public void setPlayerRatingState(int[] skills, int[] attributes, float encumbrance, float capacity,
+                                     float magickaCurrent, int drawState,
+                                     boolean hasArmor, boolean hasWeapon) {
+        playerSkills = skills;
+        playerAttributes = attributes;
+        playerEncumbrance = encumbrance;
+        playerCapacity = capacity;
+        playerMagickaCurrent = magickaCurrent;
+        playerDrawState = drawState;
+        playerHasArmor = hasArmor;
+        playerHasWeapon = hasWeapon;
+    }
+
     /** Player health damage from actor strikes since the last drain. Clears on read. */
     public float drainPlayerDamage() {
         float drained = pendingPlayerDamage;
@@ -1300,6 +1324,7 @@ public final class NpcMannequin {
             }
         } else if (d2 > LEASH_RANGE * LEASH_RANGE) {
             actor.hostile = false;
+            stopAttack(actor);
             actor.attackCooldownLeft = 0f;
             if (actor.walking) {
                 beginStand(actor);
@@ -1374,6 +1399,9 @@ public final class NpcMannequin {
      * calling.
      */
     private float antiFleeRating(NpcActor actor) {
+        if (actor.selectedActionKind >= 0) {
+            return actor.selectedAntiFleeRating;
+        }
         float rating = 0f;
         if (actor.weaponObj != null) {
             rating = Math.max(rating, rateWeaponForFlee(actor, actor.weaponObj, null));
@@ -1455,6 +1483,7 @@ public final class NpcMannequin {
                 || !CombatRules.makeFleeDecision(fleeRating, antiFleeRating(actor), false)) {
                 return false;
             }
+            stopAttack(actor);
             actor.fleeing = true;
             actor.fleeTimer = 0f;
         }
@@ -1503,16 +1532,610 @@ public final class NpcMannequin {
         turnToward(actor, (float) Math.atan2(dx, dy), dt);
     }
 
+    /** OpenMW aicombat.cpp:697-704 @ f4bec41 (stopAttack): only the combat-move strafe clears. */
+    private static void stopAttack(NpcActor actor) {
+        actor.combatMoveStrafe = 0f;
+    }
+
+    private int itemCount(NpcActor actor, String itemIdLower) {
+        Map<String, Integer> counts = actor.lootCounts;
+        if (counts == null && actor.npcRecord != null) {
+            counts = actor.npcRecord.inventoryCounts;
+        }
+        if (counts == null) {
+            return 0;
+        }
+        Integer count = counts.get(itemIdLower);
+        return count == null ? 0 : Math.max(0, count);
+    }
+
+    private boolean isEquippedItem(NpcActor actor, EsmObject item) {
+        if (actor.weaponObj == item || actor.rangedWeaponObj == item) {
+            return true;
+        }
+        return actor.armorBySlot != null && actor.armorBySlot.containsValue(item);
+    }
+
+    private boolean hasOneHandedWeaponItem(NpcActor actor) {
+        for (EsmObject item : actor.inventoryItems) {
+            if ("WEAP".equals(item.rec)
+                && (item.weaponType == 0 || item.weaponType == 1 || item.weaponType == 3
+                    || item.weaponType == 7)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int enchantingSkill(NpcActor actor) {
+        return actor.creature ? 0 : (int) actor.stats.modifiedSkill(io.github.jvmmw.actor.PlayerStats.SKILL_ENCHANT);
+    }
+
+    private java.util.function.Function<String, Integer> spellTypeFn() {
+        return id -> {
+            if (id == null || currentCell == null) {
+                return null;
+            }
+            EsmSpell spell = currentCell.spells.get(id.toLowerCase(Locale.ROOT));
+            if (spell == null) {
+                spell = currentCell.spells.get(id);
+            }
+            return spell == null ? null : spell.type;
+        };
+    }
+
+    private java.util.List<EsmSpell> knownSpellsOf(NpcActor actor) {
+        java.util.List<EsmSpell> known = new ArrayList<>();
+        if (currentCell == null) {
+            return known;
+        }
+        java.util.List<String> ids = null;
+        if (actor.creature) {
+            if (actor.creaRecord != null) {
+                ids = actor.creaRecord.spells;
+            }
+        } else if (actor.spells != null) {
+            ids = actor.spells.getSpells();
+        }
+        if (ids != null) {
+            for (String id : ids) {
+                EsmSpell spell = currentCell.spells.get(id.toLowerCase(Locale.ROOT));
+                if (spell != null) {
+                    known.add(spell);
+                }
+            }
+        }
+        return known;
+    }
+
+    private int[] skillArrayOf(NpcActor actor) {
+        int[] skills = new int[27];
+        for (int i = 0; i < skills.length; i++) {
+            skills[i] = (int) actor.stats.modifiedSkill(i);
+        }
+        return skills;
+    }
+
+    private boolean isRacePower(NpcActor actor, String spellId) {
+        if (actor.creature || actor.npcRecord == null || currentCell == null || spellId == null) {
+            return false;
+        }
+        EsmRace race = currentCell.races.get(actor.npcRecord.race.toLowerCase(Locale.ROOT));
+        return race != null && race.powers.contains(spellId.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Rating state for one actor against the player (or with no
+     * enemy for potions), per spellpriority.cpp @ f4bec41 inputs.
+     * Awareness, swim locomotion, and summoned tracking have no
+     * Java state yet and read neutral.
+     */
+    private MagicRules.RateState rateStateFor(NpcActor actor, boolean enemyPresent,
+                                              float boundLongbowAmmoRating) {
+        MagicRules.RateState s = new MagicRules.RateState();
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        s.actorIsNpc = !actor.creature;
+        s.actorHasInventory = true;
+        if (!actor.creature && actor.npcRecord != null) {
+            EsmRace race = currentCell.races.get(actor.npcRecord.race.toLowerCase(Locale.ROOT));
+            s.actorRaceBeast = race != null && race.beast();
+        }
+        s.actorHasOneHandedWeapon = hasOneHandedWeaponItem(actor);
+        s.actorEncumbrance = actorEncumbranceWeight(actor);
+        s.actorCapacity = MovementRules.capacity((int) actor.stats.modifiedAttribute(0));
+        s.healthCurrent = actor.vitals.health;
+        s.healthModified = actor.vitals.maxHealth();
+        s.magickaCurrent = actor.vitals.magicka;
+        s.magickaModified = actor.vitals.maxMagicka();
+        s.fatigueCurrent = actor.vitals.fatigue;
+        s.fatigueModified = actor.vitals.maxFatigue();
+        s.restoreMagickaPriority = MagicRules.getRestoreMagickaPriority(knownSpellsOf(actor), mgefs,
+            s.magickaCurrent, s.magickaModified);
+        s.actorHasSummoned = false;
+        s.actorUnderwater = false;
+        s.actorSkills = skillArrayOf(actor);
+        s.actorEffects = actor.effects;
+        s.actorRef = actorRef(actor);
+        s.enemyPresent = enemyPresent;
+        s.enemyIsNpc = true;
+        s.enemyHasInventory = true;
+        s.enemyParalyzed = effectAggregate(playerEffects, MagicRules.EFFECT_PARALYZE) > 0;
+        s.enemyKnockedDown = playerEffectStats != null && playerEffectStats.getKnockedDown();
+        s.enemyDrawState = playerDrawState;
+        s.enemySilenceMagnitude = effectAggregate(playerEffects, MagicRules.EFFECT_SILENCE);
+        s.enemyMagickaCurrent = playerMagickaCurrent;
+        s.enemyEncumbrance = playerEncumbrance;
+        s.enemyCapacity = playerCapacity;
+        s.enemyUnderwater = playerSwimming;
+        s.enemyHasArmor = playerHasArmor;
+        s.enemyHasWeapon = playerHasWeapon;
+        s.enemySkills = playerSkills;
+        s.enemyAttributes = playerAttributes;
+        s.enemyEffects = playerEffects;
+        java.util.function.Function<String, Integer> typeFn = spellTypeFn();
+        s.selfDispelPositive = MagicRules.numEffectsToDispel(actor.effects, mgefs, typeFn, -1, false);
+        s.selfDispelNegative = MagicRules.numEffectsToDispel(actor.effects, mgefs, typeFn, -1, true);
+        s.enemyDispelPositive = MagicRules.numEffectsToDispel(playerEffects, mgefs, typeFn, -1, false);
+        s.enemyDispelNegative = MagicRules.numEffectsToDispel(playerEffects, mgefs, typeFn, -1, true);
+        s.selfParalyzeCount = MagicRules.numEffectsToDispel(actor.effects, mgefs, typeFn,
+            MagicRules.EFFECT_PARALYZE, false);
+        s.selfPoisonCount = MagicRules.numEffectsToDispel(actor.effects, mgefs, typeFn,
+            MagicRules.EFFECT_POISON, false);
+        s.boundLongbowAmmoRating = boundLongbowAmmoRating;
+        return s;
+    }
+
+    private float playerMaxAttackDistance() {
+        EsmObject weapon = null;
+        boolean ranged = false;
+        float ammoSpeed = 1f;
+        if (playerAvatar != null) {
+            if (playerAvatar.rangedWeaponObj != null) {
+                weapon = playerAvatar.rangedWeaponObj;
+                ranged = true;
+                if (playerAvatar.ammoObj != null) {
+                    ammoSpeed = playerAvatar.ammoObj.weaponSpeed;
+                }
+            } else {
+                weapon = playerAvatar.weaponObj;
+            }
+        }
+        float reach = weapon != null ? weapon.weaponReach : -1f;
+        return CombatRules.maxAttackDistance(reach, ranged, ammoSpeed, false, 0f, false, false);
+    }
+
+    private CombatRules.WeaponRatingContext weaponCtxFor(NpcActor actor, float boundsDist) {
+        CombatRules.WeaponRatingContext ctx = new CombatRules.WeaponRatingContext();
+        ctx.attacker = attackerFighter(actor);
+        ctx.defender = playerFighter;
+        ctx.defenderUnaware = false;
+        ctx.strength = ctx.attacker.strength;
+        ctx.actorIsNpc = !actor.creature;
+        ctx.creatureCombat = actor.creaRecord != null ? actor.creaRecord.combat : 0;
+        ctx.actorUnderwater = false;
+        ctx.enemyUnderwater = playerSwimming;
+        ctx.distMinusHalfExtents = boundsDist;
+        ctx.enemyMaxAttackDistance = playerMaxAttackDistance();
+        ctx.enemyWerewolf = false;
+        ctx.enemyResistNormalPercent = effectAggregate(playerEffects,
+            MagicRules.EFFECT_RESIST_NORMAL_WEAPONS);
+        ctx.enemyWeakNormalPercent = effectAggregate(playerEffects,
+            MagicRules.EFFECT_WEAKNESS_TO_NORMAL_WEAPONS);
+        return ctx;
+    }
+
+    private CombatRules.WeaponRatingInput ratingInputFor(NpcActor actor, EsmObject item,
+                                                         EsmMagicEffect[] mgefs, MagicRules.RateState s) {
+        CombatRules.WeaponRatingInput in = new CombatRules.WeaponRatingInput();
+        in.weapon = item;
+        in.itemHealth = item.weaponHealth;
+        in.normalizedHealth = 1.0;
+        int usage = CombatRules.usageSkillFor(item.weaponType);
+        in.equipmentSkill = actor.creature
+            ? (actor.creaRecord != null ? actor.creaRecord.combat : 0)
+            : (int) actor.stats.modifiedSkill(usage);
+        if (item.enchantId != null && !item.enchantId.isEmpty() && currentCell != null) {
+            EsmEnchantment en = currentCell.enchants.get(item.enchantId.toLowerCase(Locale.ROOT));
+            if (en != null && en.type == EsmEnchantment.WHEN_STRIKES) {
+                in.enchantWhenStrikes = true;
+                in.enchantCharge = MagicRules.enchantmentCharge(en, mgefs);
+                in.enchantCastCost = MagicRules.effectiveEnchantmentCastCost(en, mgefs,
+                    enchantingSkill(actor));
+                in.enchantRating = MagicRules.rateEffects(en.effects, mgefs, s, false);
+            }
+        }
+        return in;
+    }
+
+    /**
+     * OpenMW aicombataction.cpp:162-249 @ f4bec41 (prepareNextAction):
+     * potions and enchanted items first, then weapons, then spells,
+     * each strictly beating the running best rating. The flee
+     * decision itself stays in updateFleeing against this choice's
+     * anti-flee rating. Creatures rate weapons only; Java creatures
+     * never cast or drink. Potion wins drink at selection, as in
+     * OpenMW; enchanted-item execution happens in the cast branch.
+     * Per-instance item health reads full and charge is unfired
+     * until the condition and charge models land.
+     */
+    private void selectCombatAction(NpcActor actor, float boundsDist) {
+        actor.selectedActionKind = CombatRules.ACTION_WEAPON;
+        actor.selectedWeaponObj = null;
+        actor.selectedAmmoObj = null;
+        actor.selectedSpellId = "";
+        actor.selectedItemId = "";
+        actor.selectedAntiFleeRating = 0f;
+        actor.actionCooldownLeft = 0f;
+        if (currentCell == null || playerFighter == null) {
+            return;
+        }
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        CombatRules.WeaponRatingContext wctx = weaponCtxFor(actor, boundsDist);
+        java.util.List<CombatRules.WeaponRatingInput> weaponInputs = new ArrayList<>();
+        MagicRules.RateState scratchState = rateStateFor(actor, true, 0f);
+        for (EsmObject item : actor.inventoryItems) {
+            if ("WEAP".equals(item.rec) && itemCount(actor, item.id.toLowerCase(Locale.ROOT)) > 0) {
+                weaponInputs.add(ratingInputFor(actor, item, mgefs, scratchState));
+            }
+        }
+        for (CombatRules.WeaponRatingInput in : weaponInputs) {
+            if (CombatRules.weaponClassFor(in.weapon.weaponType) == CombatRules.WEAPON_CLASS_AMMO) {
+                wctx.attacker = ratingAttacker(actor, in);
+                break;
+            }
+        }
+        CombatRules.AmmoPick arrowPick = CombatRules.rateAmmoPick(weaponInputs, 12, wctx);
+        CombatRules.AmmoPick boltPick = CombatRules.rateAmmoPick(weaponInputs, 13, wctx);
+        MagicRules.RateState s = rateStateFor(actor, true, arrowPick.rating);
+        // Rebuild weapon enchant terms against the final rating state.
+        weaponInputs.clear();
+        for (EsmObject item : actor.inventoryItems) {
+            if ("WEAP".equals(item.rec) && itemCount(actor, item.id.toLowerCase(Locale.ROOT)) > 0) {
+                weaponInputs.add(ratingInputFor(actor, item, mgefs, s));
+            }
+        }
+        float bestRating = 0f;
+        if (!actor.creature) {
+            MagicRules.RateState potionState = rateStateFor(actor, false, arrowPick.rating);
+            for (EsmObject item : actor.inventoryItems) {
+                if (itemCount(actor, item.id.toLowerCase(Locale.ROOT)) <= 0) {
+                    continue;
+                }
+                if (UseRules.isPotion(item)) {
+                    float rating = MagicRules.ratePotion(item.effects, mgefs, potionState);
+                    if (rating > bestRating) {
+                        bestRating = rating;
+                        actor.selectedActionKind = CombatRules.ACTION_POTION;
+                        actor.selectedItemId = item.id;
+                        actor.selectedAntiFleeRating = Float.MAX_VALUE;
+                    }
+                } else if (item.enchantId != null && !item.enchantId.isEmpty()) {
+                    EsmEnchantment en = currentCell.enchants.get(item.enchantId.toLowerCase(Locale.ROOT));
+                    if (en == null) {
+                        continue;
+                    }
+                    int charge = MagicRules.enchantmentCharge(en, mgefs);
+                    int castCost = MagicRules.effectiveEnchantmentCastCost(en, mgefs,
+                        enchantingSkill(actor));
+                    float rating = MagicRules.rateMagicItem(en, mgefs, charge, castCost,
+                        isEquippedItem(actor, item), s, item.id);
+                    if (rating > bestRating) {
+                        bestRating = rating;
+                        actor.selectedActionKind = CombatRules.ACTION_ENCHANTED_ITEM;
+                        actor.selectedItemId = item.id;
+                        actor.selectedAntiFleeRating = Float.MAX_VALUE;
+                    }
+                }
+            }
+        }
+        for (CombatRules.WeaponRatingInput in : weaponInputs) {
+            if (CombatRules.weaponClassFor(in.weapon.weaponType) == CombatRules.WEAPON_CLASS_AMMO) {
+                continue;
+            }
+            wctx.attacker = ratingAttacker(actor, in);
+            float rating = CombatRules.rateWeapon(wctx, in, -1, arrowPick.rating, boltPick.rating);
+            if (rating > bestRating) {
+                bestRating = rating;
+                actor.selectedActionKind = CombatRules.ACTION_WEAPON;
+                actor.selectedWeaponObj = in.weapon;
+                actor.selectedItemId = in.weapon.id;
+                actor.selectedAmmoObj = CombatRules.ammoTypeFor(in.weapon.weaponType) == 12
+                    ? arrowPick.weapon
+                    : CombatRules.ammoTypeFor(in.weapon.weaponType) == 13 ? boltPick.weapon : null;
+                actor.selectedAntiFleeRating = rateWeaponForFlee(actor, in.weapon, actor.selectedAmmoObj);
+                actor.selectedSpellId = "";
+            }
+        }
+        if (!actor.creature && actor.spells != null && !actor.spells.isEmpty()) {
+            fillSchoolScratch(actor);
+            double willpower = npcWillpower(actor);
+            double luck = npcLuck(actor);
+            double fatigueTerm = CombatRules.fatigueTerm(actor.vitals.fatigue, actor.vitals.baseFatigue);
+            double sound = effectAggregate(actor.effects, MagicRules.EFFECT_SOUND);
+            double silence = effectAggregate(actor.effects, MagicRules.EFFECT_SILENCE);
+            for (String spellId : actor.spells.getSpells()) {
+                EsmSpell spell = currentCell.spells.get(spellId.toLowerCase(Locale.ROOT));
+                if (spell == null) {
+                    continue;
+                }
+                boolean powerReady = spell.type != EsmSpell.TYPE_POWER
+                    || actor.spells.canUsePower(spell.id, hoursPassedNow);
+                double uncapped = MagicRules.uncappedCastChance(spell, mgefs, schoolScratch, willpower,
+                    luck, fatigueTerm, sound, silence, actor.vitals.magicka, true, powerReady);
+                double chance = Math.max(0.0, Math.min(100.0, uncapped));
+                float rating = MagicRules.rateSpell(spell, mgefs, chance, s, isRacePower(actor, spell.id));
+                if (rating > bestRating) {
+                    bestRating = rating;
+                    actor.selectedActionKind = CombatRules.ACTION_SPELL;
+                    actor.selectedSpellId = spell.id;
+                    actor.selectedAntiFleeRating = CombatRules.vanillaRateSpell(
+                        hasTargetLine(spell), chance, playerSwimming);
+                    actor.selectedWeaponObj = null;
+                    actor.selectedAmmoObj = null;
+                    actor.selectedItemId = "";
+                }
+            }
+        }
+        if (actor.selectedActionKind == CombatRules.ACTION_POTION
+            || actor.selectedActionKind == CombatRules.ACTION_ENCHANTED_ITEM) {
+            actor.actionCooldownLeft = 0.75f;
+        }
+        if (actor.selectedActionKind == CombatRules.ACTION_WEAPON) {
+            actor.drawState = actor.selectedWeaponObj != null
+                ? CombatRules.DRAW_WEAPON : CombatRules.DRAW_NONE;
+            equipSelectedWeapon(actor);
+        } else if (actor.selectedActionKind == CombatRules.ACTION_SPELL
+            || actor.selectedActionKind == CombatRules.ACTION_ENCHANTED_ITEM) {
+            actor.drawState = CombatRules.DRAW_SPELL;
+        }
+        if (actor.selectedActionKind == CombatRules.ACTION_SPELL && actor.spells != null) {
+            actor.spells.setSelectedSpell(actor.selectedSpellId);
+        }
+        if (actor.selectedActionKind == CombatRules.ACTION_POTION) {
+            EsmObject potion = currentCell.objects.get(actor.selectedItemId.toLowerCase(Locale.ROOT));
+            if (potion != null) {
+                drinkPotion(actor, potion);
+            }
+        }
+    }
+
+    /** Attacker snapshot with the candidate weapon's skill, weight, and flags for hit chance. */
+    private CombatRules.Fighter ratingAttacker(NpcActor actor, CombatRules.WeaponRatingInput in) {
+        CombatRules.Fighter att = attackerFighter(actor);
+        att.skill = actor.creature
+            ? (actor.creaRecord != null ? actor.creaRecord.combat : 0)
+            : in.equipmentSkill;
+        att.weaponWeight = in.weapon != null ? in.weapon.weight : 0;
+        att.weaponFlags = in.weapon != null ? in.weapon.weaponFlags : 0;
+        att.weaponEnchanted = in.weapon != null && in.weapon.enchantId != null
+            && !in.weapon.enchantId.isEmpty();
+        att.hasWeapon = in.weapon != null;
+        return att;
+    }
+
+    /** Repoint the held gear fields at the selected weapon (thrown swings as melee; no thrown execution yet). */
+    private void equipSelectedWeapon(NpcActor actor) {
+        EsmObject weapon = actor.selectedWeaponObj;
+        actor.weaponObj = null;
+        actor.rangedWeaponObj = null;
+        actor.ammoObj = null;
+        actor.ammoLeft = 0;
+        actor.ammoItemId = "";
+        if (weapon == null) {
+            return;
+        }
+        if (CombatRules.weaponClassFor(weapon.weaponType) == CombatRules.WEAPON_CLASS_RANGED) {
+            actor.rangedWeaponObj = weapon;
+            actor.ammoObj = actor.selectedAmmoObj;
+            if (actor.selectedAmmoObj != null) {
+                actor.ammoItemId = actor.selectedAmmoObj.id.toLowerCase(Locale.ROOT);
+                actor.ammoLeft = itemCount(actor, actor.ammoItemId);
+            }
+        } else {
+            actor.weaponObj = weapon;
+        }
+    }
+
+    /** Drink one potion: spend the stack unit and land its effects on the actor. */
+    private void drinkPotion(NpcActor actor, EsmObject potion) {
+        Map<String, Integer> counts = actor.lootCounts;
+        if (counts == null && actor.npcRecord != null) {
+            counts = actor.npcRecord.inventoryCounts;
+        }
+        String key = potion.id.toLowerCase(Locale.ROOT);
+        if (counts != null) {
+            Integer count = counts.get(key);
+            if (count != null) {
+                if (count <= 1) {
+                    counts.remove(key);
+                } else {
+                    counts.put(key, count - 1);
+                }
+            }
+        }
+        CombatRules.Fighter att = snapshot(actor);
+        MagicRules.Caster caster = new MagicRules.Caster(att.willpower, att.luck,
+            CombatRules.fatigueTerm(att.fatigueCurrent, att.fatigueMax), 100.0);
+        applyFiltered(actor.effects, potion.effects, -1, currentCell.magicEffectsByIndex, potion.id,
+            caster, actorTarget(actor), null, null, -1, false, actorRef(actor), potion.id, true);
+    }
+
+    /** First target-range effect speed for maxAttackDistance, or 0 (aicombataction.cpp:356-392 @ f4bec41). */
+    private float targetEffectSpeedOf(java.util.List<EsmEffect> lines) {
+        if (lines != null && currentCell != null) {
+            for (EsmEffect line : lines) {
+                if (line.range == MagicRules.EFFECT_RANGE_TARGET && line.effectId >= 0
+                    && line.effectId < currentCell.magicEffectsByIndex.length) {
+                    EsmMagicEffect mgef = currentCell.magicEffectsByIndex[line.effectId];
+                    if (mgef != null) {
+                        return mgef.speed;
+                    }
+                }
+            }
+        }
+        return 0f;
+    }
+
+    /**
+     * Enchanted item cast (aicombataction.cpp:38-59 @ f4bec41 draw
+     * path): self lines land on the actor, the rest fly as a bolt.
+     * No magicka is paid and charge is not spent yet.
+     */
+    private void fireEnchantCast(NpcActor actor, EsmEnchantment enchantment, String itemId) {
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        fillSchoolScratch(actor);
+        double willpower = npcWillpower(actor);
+        double luck = npcLuck(actor);
+        double fatigueTerm = CombatRules.fatigueTerm(actor.vitals.fatigue, actor.vitals.baseFatigue);
+        double sound = effectAggregate(actor.effects, MagicRules.EFFECT_SOUND);
+        double silence = effectAggregate(actor.effects, MagicRules.EFFECT_SILENCE);
+        EsmSpell spell = new EsmSpell();
+        spell.id = itemId;
+        spell.type = EsmSpell.TYPE_SPELL;
+        spell.effects.addAll(enchantment.effects);
+        double chance = MagicRules.castChance(spell, mgefs, schoolScratch, willpower, luck,
+            fatigueTerm, sound, silence, actor.vitals.magicka, true);
+        playCastAnim(actor, firstRangeName(spell));
+        float castFx = (float) Math.sin(actor.yaw);
+        float castFz = -(float) Math.cos(actor.yaw);
+        float fx = actor.tesPos[0] + castFx * 48f;
+        float fy = actor.tesPos[2] + 64f * actor.sz;
+        float fz = -actor.tesPos[1] + castFz * 48f;
+        if (combatRng.nextInt(100) >= chance) {
+            queueFizzle(fx, fy, fz);
+            return;
+        }
+        queueFlash(fx, fy, fz, ProjectilePool.spellElement(spell));
+        MagicRules.Caster caster = new MagicRules.Caster(willpower, luck, fatigueTerm, 100.0);
+        applyFiltered(actor.effects, enchantment.effects, 0, mgefs, itemId, caster,
+            actorTarget(actor), null, null, -1, false, actorRef(actor), itemId, false);
+        int types = MagicRules.getRangeTypes(enchantment.effects);
+        if ((types & (MagicRules.RANGE_TOUCH | MagicRules.RANGE_TARGET)) == 0) {
+            return;
+        }
+        float sx = actor.tesPos[0];
+        float sy = actor.tesPos[2] + 64f * actor.sz;
+        float sz = -actor.tesPos[1];
+        float dx = playerX - sx;
+        float dy = playerZ + 64f - sy;
+        float dz = -playerY - sz;
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-6f) {
+            return;
+        }
+        float speed = (float) MagicRules.boltSpeed(MagicRules.TARGET_SPELL_MAX_SPEED,
+            MagicRules.averageMgefSpeed(spell.effects, mgefs));
+        CombatRules.aimDirToMovingTarget(dx, dy, dz,
+            actor.lastAimX, actor.lastAimY, actor.lastAimZ,
+            playerX, playerZ + 64f, -playerY,
+            CombatRules.AI_REACTION_TIME, (float) MagicRules.TARGET_SPELL_MAX_SPEED, aimOut);
+        actor.lastAimX = playerX;
+        actor.lastAimY = playerZ + 64f;
+        actor.lastAimZ = -playerY;
+        float alen = (float) Math.sqrt(aimOut[0] * aimOut[0] + aimOut[1] * aimOut[1] + aimOut[2] * aimOut[2]);
+        if (alen < 1e-6f) {
+            return;
+        }
+        float ux = aimOut[0] / alen;
+        float uy = aimOut[1] / alen;
+        float uz = aimOut[2] / alen;
+        queueBoltShot(actor, sx + ux * 48f, sy + uy * 48f, sz + uz * 48f,
+            ux * speed, uy * speed, uz * speed, spell, mgefs,
+            (float) willpower, (float) luck, (float) fatigueTerm, 0f);
+    }
+
+    /**
+     * OpenMW aicombataction.cpp:428-505 @ f4bec41 (canFight) with
+     * injected world answers. Awareness rolls, swim locomotion,
+     * and the physics water queries have no Java state yet:
+     * awareness reads pass, wading reads the player swim flag,
+     * water walking reads the effect aggregate, swim reads false,
+     * and terrain height comes from the Bullet floor ray.
+     */
+    private boolean canFightNow(NpcActor actor, float boundsDist, float centerDist, float absDz) {
+        float maxAtk;
+        boolean spellDraw = false;
+        float targetSpeed = 0f;
+        EsmObject weapon = null;
+        boolean ranged = false;
+        float ammoSpeed = 1f;
+        boolean hasSpellAndEnchant = false;
+        if (currentCell != null && actor.selectedActionKind == CombatRules.ACTION_SPELL) {
+            EsmSpell spell = currentCell.spells.get(actor.selectedSpellId.toLowerCase(Locale.ROOT));
+            if (spell != null) {
+                spellDraw = true;
+                targetSpeed = targetEffectSpeedOf(spell.effects);
+            }
+            for (EsmObject item : actor.inventoryItems) {
+                if (item.enchantId != null && !item.enchantId.isEmpty()
+                    && itemCount(actor, item.id.toLowerCase(Locale.ROOT)) > 0) {
+                    hasSpellAndEnchant = true;
+                    break;
+                }
+            }
+        } else if (currentCell != null
+            && actor.selectedActionKind == CombatRules.ACTION_ENCHANTED_ITEM) {
+            EsmObject item = currentCell.objects.get(actor.selectedItemId.toLowerCase(Locale.ROOT));
+            EsmEnchantment en = item != null && item.enchantId != null && !item.enchantId.isEmpty()
+                ? currentCell.enchants.get(item.enchantId.toLowerCase(Locale.ROOT)) : null;
+            if (en != null) {
+                spellDraw = true;
+                targetSpeed = targetEffectSpeedOf(en.effects);
+            }
+        } else if (actor.selectedActionKind == CombatRules.ACTION_WEAPON) {
+            weapon = actor.selectedWeaponObj;
+            if (weapon != null
+                && CombatRules.weaponClassFor(weapon.weaponType) == CombatRules.WEAPON_CLASS_RANGED) {
+                ranged = true;
+                if (actor.selectedAmmoObj != null) {
+                    ammoSpeed = actor.selectedAmmoObj.weaponSpeed;
+                }
+            }
+        }
+        float reach = weapon != null ? weapon.weaponReach : -1f;
+        maxAtk = CombatRules.maxAttackDistance(reach, ranged, ammoSpeed, spellDraw, targetSpeed,
+            hasSpellAndEnchant, false);
+        float chestZ = actor.tesPos[2] + 64f * actor.sz;
+        boolean losClear = !losBlockedNow(actor, chestZ);
+        boolean hidden = effectAggregate(playerEffects, MagicRules.EFFECT_INVISIBILITY) > 0
+            || effectAggregate(playerEffects, MagicRules.EFFECT_CHAMELEON) >= 75;
+        boolean pureWater = actor.creature && actor.creaRecord != null && actor.creaRecord.pureWater();
+        boolean pureLand = actor.creature && actor.creaRecord != null && actor.creaRecord.pureLand();
+        boolean pureFly = actor.creature && actor.creaRecord != null && actor.creaRecord.pureFlying();
+        boolean bipedal = actor.creature
+            ? (actor.creaRecord != null && actor.creaRecord.bipedal()) : true;
+        boolean canWalk = actor.creature
+            ? (actor.creaRecord != null && actor.creaRecord.canWalkFlag()) : true;
+        boolean canFly = actor.creature && actor.creaRecord != null && actor.creaRecord.flies();
+        float terrain = BulletWorld.floorY(playerX, playerZ, -playerY);
+        if (Float.isNaN(terrain)) {
+            terrain = 0f;
+        }
+        float distMinusZ = CombatRules.distanceMinusHalfExtents(centerDist, absDz,
+            actor.halfY, playerHalfY, true);
+        return CombatRules.canFight(hidden, true,
+            pureWater, playerSwimming,
+            maxAtk, boundsDist, absDz, losClear,
+            pureLand, effectAggregate(playerEffects, MagicRules.EFFECT_WATER_WALKING) > 0,
+            pureFly, playerSwimming,
+            bipedal || !canFly, effectAggregate(playerEffects, MagicRules.EFFECT_LEVITATE) > 0,
+            actor.tesPos[2], playerZ, currentCell != null && !currentCell.interior, terrain,
+            canWalk, bipedal,
+            effectAggregate(actor.effects, MagicRules.EFFECT_LEVITATE) > 0, false,
+            distMinusZ);
+    }
+
     /**
      * Hostile step in place of the package walk, copied from {@link #follow}:
      * chase the player feet, stand and strike inside reach. The package stack
      * is untouched, so going passive resumes the front package.
      */
-    // TODO(parity): OpenMW AiCombat::execute/attack (aicombat.cpp @ f4bec41)
-    // rates potions, enchanted items, weapons, and spells and checks
-    // canFight. The vanilla weapon and spell ratings are ported for
-    // the flee decision (antiFleeRating); full action selection stays
-    // the fixed melee, cast, ranged order below.
+    // OpenMW AiCombat::execute/attack (aicombat.cpp @ f4bec41):
+    // prepareNextAction rates potions, enchanted items, weapons, and
+    // spells (selectCombatAction) and canFight gates every attack
+    // (canFightNow). The flee decision reads the selection's
+    // anti-flee rating. Melee stays availability-driven inside
+    // reach; cast and ranged branches follow the selection.
     // Fleeing, combat-move, the LOS timer, and the turn-epsilon split
     // landed as subsets (see updateFleeing and startCombatMove notes).
     // Ledgers: docs/parity/apps_openmw_mwmechanics_aicombat.cpp.md and
@@ -1545,10 +2168,21 @@ public final class NpcMannequin {
         float centerDist = (float) Math.sqrt(dx * dx + dy * dy + dzToPlayer * dzToPlayer);
         float boundsDist = CombatRules.distanceToBounds(centerDist, actor.halfY, playerHalfY);
         boolean inRange = CombatRules.isInMeleeReach(Math.abs(dzToPlayer), boundsDist, reach);
+        if (actor.actionCooldownLeft > 0f) {
+            actor.actionCooldownLeft -= dt;
+        }
+        if (actor.actionCooldownLeft <= 0f && actor.attackCooldownLeft <= 0f
+            && actor.castCooldownLeft <= 0f && !hitPoseLocked(actor)) {
+            selectCombatAction(actor, boundsDist);
+        }
         if (updateFleeing(actor, dt, scale, boundsDist)) {
             return;
         }
-        if (inRange) {
+        boolean mayFight = canFightNow(actor, boundsDist, centerDist, Math.abs(dzToPlayer));
+        if (!mayFight) {
+            stopAttack(actor);
+        }
+        if (inRange && mayFight) {
             // OpenMW aicombat.cpp:533-578 @ f4bec41 startCombatMove: melee
             // dodge sidesteps (player flanking past 45 degrees, or a
             // quarter-chance inside reach). Java has no player weapon
@@ -1596,21 +2230,41 @@ public final class NpcMannequin {
             }
             return;
         }
-        if (!actor.creature && actor.castCooldownLeft <= 0f && actor.npcRecord != null
-            && actor.spells != null && !actor.spells.isEmpty() && currentCell != null) {
+        if (!actor.creature && mayFight && actor.castCooldownLeft <= 0f && actor.npcRecord != null
+            && currentCell != null
+            && (actor.selectedActionKind == CombatRules.ACTION_SPELL
+                || actor.selectedActionKind == CombatRules.ACTION_ENCHANTED_ITEM)) {
             float dist2 = dx * dx + dy * dy;
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
-            // OpenMW aicombataction.cpp:61-68 @ f4bec41 ActionSpell
-            // range: a target spell stops at suggestCombatRange.
-            boolean clear = standClear(actor, chestZ, dist2, strikeRange,
-                CombatRules.suggestCombatRange(false));
-            if (clear) {
-                if (shouldBackUp(actor, boundsDist)) {
-                    backUpStep(actor, dt, scale, dx, dy);
-                    return;
+            boolean viaSpell = actor.selectedActionKind == CombatRules.ACTION_SPELL;
+            EsmSpell spell = viaSpell
+                ? currentCell.spells.get(actor.selectedSpellId.toLowerCase(Locale.ROOT)) : null;
+            EsmEnchantment enchant = null;
+            java.util.List<EsmEffect> castLines = null;
+            if (viaSpell && spell != null) {
+                castLines = spell.effects;
+            } else if (!viaSpell) {
+                EsmObject item = currentCell.objects.get(actor.selectedItemId.toLowerCase(Locale.ROOT));
+                if (item != null && item.enchantId != null && !item.enchantId.isEmpty()) {
+                    enchant = currentCell.enchants.get(item.enchantId.toLowerCase(Locale.ROOT));
                 }
-                EsmSpell spell = pickCastSpell(actor);
-                if (spell != null) {
+                if (enchant != null) {
+                    castLines = enchant.effects;
+                }
+            }
+            if (castLines != null) {
+                int types = MagicRules.getRangeTypes(castLines);
+                // OpenMW aicombataction.cpp:61-68 @ f4bec41 ActionSpell
+                // range: touch stops at 128, other ranges at 1024.
+                float standoff = CombatRules.suggestCombatRange((types & MagicRules.RANGE_TOUCH) != 0);
+                boolean clear = standClear(actor, chestZ, dist2, strikeRange, standoff);
+                boolean selfNear = inRange
+                    && (types & (MagicRules.RANGE_SELF | MagicRules.RANGE_TOUCH)) != 0;
+                if (clear || selfNear) {
+                    if (!selfNear && shouldBackUp(actor, boundsDist)) {
+                        backUpStep(actor, dt, scale, dx, dy);
+                        return;
+                    }
                     if (actor.walking) {
                         beginStand(actor);
                     }
@@ -1618,7 +2272,11 @@ public final class NpcMannequin {
                     if (hitPoseLocked(actor)) {
                         actor.castCooldownLeft = 0.1f;
                     } else if (CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
-                        fireCast(actor, spell);
+                        if (viaSpell) {
+                            fireCast(actor, spell);
+                        } else {
+                            fireEnchantCast(actor, enchant, actor.selectedItemId);
+                        }
                         actor.castCooldownLeft = CAST_COOLDOWN_SECONDS;
                     } else {
                         actor.castCooldownLeft = 0.1f;
@@ -1627,7 +2285,8 @@ public final class NpcMannequin {
                 }
             }
         }
-        if (!actor.creature && actor.rangedWeaponObj != null && actor.ammoLeft > 0) {
+        if (!actor.creature && mayFight && actor.selectedActionKind == CombatRules.ACTION_WEAPON
+            && actor.rangedWeaponObj != null && actor.ammoLeft > 0) {
             float dist2 = dx * dx + dy * dy;
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
             // OpenMW aicombataction.cpp:315-426 @ f4bec41
@@ -1680,6 +2339,7 @@ public final class NpcMannequin {
      * corpse loot cannot resurrect it.
      */
     private void fireRanged(NpcActor actor) {
+        actor.drawState = CombatRules.DRAW_WEAPON;
         setHeldStance(actor, true);
         actor.bowHeld = false;
         CombatRules.Fighter att = rangedAttackerFighter(actor, 1.0);
@@ -1771,6 +2431,7 @@ public final class NpcMannequin {
      * combat does not guarantee the roll (phase 84 ruling).
      */
     private void fireCast(NpcActor actor, EsmSpell spell) {
+        actor.drawState = CombatRules.DRAW_SPELL;
         EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
         fillSchoolScratch(actor);
         double willpower = npcWillpower(actor);
@@ -1952,6 +2613,9 @@ public final class NpcMannequin {
     private void actorStrike(NpcActor actor) {
         if (playerFighter == null) {
             return;
+        }
+        if (actor.weaponObj != null) {
+            actor.drawState = CombatRules.DRAW_WEAPON;
         }
         CombatRules.Fighter att = attackerFighter(actor);
         // OpenMW aicombat.cpp:730-749 @ f4bec41: NPC weapon swings weight
@@ -2828,6 +3492,7 @@ public final class NpcMannequin {
     private void kill(NpcActor actor) {
         actor.dead = true;
         actor.hostile = false;
+        stopAttack(actor);
         actor.attackCooldownLeft = 0f;
         actor.castCooldownLeft = 0f;
         actor.walking = false;
@@ -3150,14 +3815,18 @@ public final class NpcMannequin {
         return CombatRules.verticalAngleOk(verticalAngle, feetZ, headZ);
     }
 
-    private static double actorCooldown(NpcActor actor) {
-        double speed = !actor.creature && actor.weaponObj != null ? actor.weaponObj.weaponSpeed : 1.0;
-        return CombatRules.attackCooldownSeconds(speed);
+    // OpenMW aicombat.cpp:663-679 @ f4bec41 (startAttackIfReady)
+    // cooldown store: base delay plus the 0.to99 roll. The 0.25s
+    // reaction-timer slicing and wind-up land in a later pass, so
+    // the effective cadence runs faster than OpenMW for now.
+    private double actorCooldown(NpcActor actor) {
+        float base = actor.creature ? CombatRules.COMBAT_DELAY_CREATURE : CombatRules.COMBAT_DELAY_NPC;
+        return CombatRules.aiAttackCooldownSeconds(base, combatRng.nextInt(100));
     }
 
-    private static double rangedCooldown(NpcActor actor) {
-        double speed = actor.rangedWeaponObj != null ? actor.rangedWeaponObj.weaponSpeed : 1.0;
-        return CombatRules.attackCooldownSeconds(speed);
+    private double rangedCooldown(NpcActor actor) {
+        float base = actor.creature ? CombatRules.COMBAT_DELAY_CREATURE : CombatRules.COMBAT_DELAY_NPC;
+        return CombatRules.aiAttackCooldownSeconds(base, combatRng.nextInt(100));
     }
 
     /**
@@ -3208,6 +3877,9 @@ public final class NpcMannequin {
 
     private static void cacheNpcGear(NpcActor actor, EsmFile.LoadedCell cell, ResolvedInventory inv) {
         Map<Integer, EsmObject> armor = new HashMap<>();
+        // Itemized inventory for AI ratings (aicombataction.cpp:162-249
+        // @ f4bec41): every distinct record, thrown weapons included.
+        java.util.LinkedHashSet<String> seenItems = new java.util.LinkedHashSet<>();
         for (String itemId : inv.ids) {
             if (itemId == null) {
                 continue;
@@ -3215,6 +3887,9 @@ public final class NpcMannequin {
             EsmObject obj = cell.objects.get(itemId.toLowerCase(Locale.ROOT));
             if (obj == null) {
                 continue;
+            }
+            if (seenItems.add(itemId.toLowerCase(Locale.ROOT))) {
+                actor.inventoryItems.add(obj);
             }
             int slot = EquipRules.slotFor(obj);
             if (slot == EquipRules.SLOT_CARRIED_RIGHT && actor.weaponObj == null
@@ -5171,6 +5846,18 @@ public final class NpcMannequin {
         int friendlyHits;
         float attackCooldownLeft;
         float castCooldownLeft;
+        /** Itemized inventory records for AI ratings (distinct spawn items). */
+        final List<EsmObject> inventoryItems = new ArrayList<>();
+        /** Draw state: CombatRules DRAW_NONE, DRAW_WEAPON, or DRAW_SPELL. */
+        int drawState;
+        /** Last prepareNextAction outcome (CombatRules ACTION kinds); -1 none yet. */
+        int selectedActionKind = -1;
+        EsmObject selectedWeaponObj;
+        EsmObject selectedAmmoObj;
+        String selectedSpellId = "";
+        String selectedItemId = "";
+        float selectedAntiFleeRating;
+        float actionCooldownLeft;
         /** Seconds left of guaranteed closing after a blocked shot; ranged actors advance meanwhile. */
         float losBlockedLeft;
         /** Flee subset state (aicombat.cpp:363-467 @ f4bec41). */

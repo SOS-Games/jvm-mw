@@ -23,7 +23,7 @@ ledgers).
 | getHitChance | 310-344 | CombatRules.hitChance | PORTED: fatigue gate, evasion plus sanctuary, invisibility terms, and FortifyAttack minus Blind all ported this pass; OpenMW's awarenessCheck plus knocked-down and paralyzed split is folded into the single Java unaware flag |
 | applyElementalShields | 346-408 | CombatRules.elementalShieldDamage, wired via NpcMannequin.burnAttackerWithShields at playerStrike, actorStrike, rangedStrike, and rangedHitPlayer | DIFFERS: save roll math ported and shields now trigger on ranged hits in both directions; the final scaleDamage step is approximated with armor reduction only (element resistance attribute fold-in pending a MagicRules accessor), no god-mode guard (Java has no god mode) |
 | reduceWeaponCondition | 410-444 | None | MISSING: Java weapons carry no condition or health, so condition wear and break-unequip cannot run. Blocked on an item condition model |
-| adjustWeaponDamage | 446-470 | CombatRules.meleeDamage and rangedDamage (Strength factor only) | DIFFERS: the Strength factor matches OpenMW exactly (0.5 + Strength x 0.01); the condition factor is missing with reduceWeaponCondition |
+| adjustWeaponDamage | 446-470 | CombatRules.adjustWeaponDamage | PORTED: both factors ported (normalized health gates on HasHealth types, then the Strength factor); the melee damage path keeps its own inline Strength factor. Callers pass normalized health 1.0 until the per-instance condition model lands |
 | getHandToHandDamage | 472-524 | CombatRules.handToHandDamage (skill, strength, attackStrength, healthdmg) | DIFFERS: strength-over-40 scaling and the health-damage tenth ported, and healthdmg now reads the real knocked-down state alongside paralysis (ActorStats); werewolf branches skipped with applyWerewolfDamageMult |
 | applyFatigueLoss | 526-548 | CombatRules.attackFatigueCost, charged in resolve at every swing site | PORTED: encumbrance term kept literally (fFatigueAttackMult is 0 in vanilla data, so the term is zero today; Fighter.encumbranceNormalized is ready for a real encumbrance source) |
 | getFightDistanceBias | 550-569 | CombatRules.fightDistanceBias | PORTED (earlier aicombataction pass) |
@@ -76,4 +76,4 @@ and the current-to-max ratio is floored at zero but never capped above.
 | fFatigueBase | 1.25 | creaturestats.cpp getFatigueTerm | CombatRules.FATIGUE_BASE |
 | fFatigueMult | 0.5 | creaturestats.cpp getFatigueTerm | CombatRules.FATIGUE_MULT |
 
-Counts for this file (20 rows): PORTED 7, DIFFERS 11, SKIPPED 1, MISSING 1.
+Counts for this file (20 rows): PORTED 8, DIFFERS 10, SKIPPED 1, MISSING 1.

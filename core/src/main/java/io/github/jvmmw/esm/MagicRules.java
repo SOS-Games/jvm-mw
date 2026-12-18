@@ -161,6 +161,69 @@ public final class MagicRules {
     public static final int EFFECT_CURE_PARALYZATION = 73;
     public static final int EFFECT_REMOVE_CURSE = 100;
     public static final int EFFECT_SUN_DAMAGE = 135;
+    public static final int EFFECT_WATER_BREATHING = 0;
+    public static final int EFFECT_SHIELD = 3;
+    public static final int EFFECT_SLOW_FALL = 11;
+    public static final int EFFECT_LOCK = 12;
+    public static final int EFFECT_OPEN = 13;
+    public static final int EFFECT_LIGHT = 41;
+    public static final int EFFECT_NIGHT_EYE = 43;
+    public static final int EFFECT_SOULTRAP = 58;
+    public static final int EFFECT_TELEKINESIS = 59;
+    public static final int EFFECT_MARK = 60;
+    public static final int EFFECT_RECALL = 61;
+    public static final int EFFECT_DIVINE_INTERVENTION = 62;
+    public static final int EFFECT_ALMSIVI_INTERVENTION = 63;
+    public static final int EFFECT_DETECT_ANIMAL = 64;
+    public static final int EFFECT_DETECT_ENCHANTMENT = 65;
+    public static final int EFFECT_DETECT_KEY = 66;
+    public static final int EFFECT_FORTIFY_MAXIMUM_MAGICKA = 84;
+    public static final int EFFECT_COMMAND_CREATURE = 118;
+    public static final int EFFECT_COMMAND_HUMANOID = 119;
+    public static final int EFFECT_BOUND_DAGGER = 120;
+    public static final int EFFECT_BOUND_LONGSWORD = 121;
+    public static final int EFFECT_BOUND_MACE = 122;
+    public static final int EFFECT_BOUND_BATTLE_AXE = 123;
+    public static final int EFFECT_BOUND_SPEAR = 124;
+    public static final int EFFECT_BOUND_LONGBOW = 125;
+    public static final int EFFECT_EXTRA_SPELL = 126;
+    public static final int EFFECT_BOUND_CUIRASS = 127;
+    public static final int EFFECT_BOUND_HELM = 128;
+    public static final int EFFECT_BOUND_BOOTS = 129;
+    public static final int EFFECT_BOUND_SHIELD = 130;
+    public static final int EFFECT_BOUND_GLOVES = 131;
+    public static final int EFFECT_STUNTED_MAGICKA = 136;
+    public static final int EFFECT_SUMMON_SCAMP = 102;
+    public static final int EFFECT_SUMMON_CLANNFEAR = 103;
+    public static final int EFFECT_SUMMON_DAEDROTH = 104;
+    public static final int EFFECT_SUMMON_DREMORA = 105;
+    public static final int EFFECT_SUMMON_ANCESTRAL_GHOST = 106;
+    public static final int EFFECT_SUMMON_SKELETAL_MINION = 107;
+    public static final int EFFECT_SUMMON_BONEWALKER = 108;
+    public static final int EFFECT_SUMMON_GREATER_BONEWALKER = 109;
+    public static final int EFFECT_SUMMON_BONELORD = 110;
+    public static final int EFFECT_SUMMON_WINGED_TWILIGHT = 111;
+    public static final int EFFECT_SUMMON_HUNGER = 112;
+    public static final int EFFECT_SUMMON_GOLDEN_SAINT = 113;
+    public static final int EFFECT_SUMMON_FLAME_ATRONACH = 114;
+    public static final int EFFECT_SUMMON_FROST_ATRONACH = 115;
+    public static final int EFFECT_SUMMON_STORM_ATRONACH = 116;
+    public static final int EFFECT_SUMMON_CENTURION_SPHERE = 134;
+    public static final int EFFECT_SUMMON_FABRICANT = 137;
+    public static final int EFFECT_SUMMON_WOLF = 138;
+    public static final int EFFECT_SUMMON_BEAR = 139;
+    public static final int EFFECT_SUMMON_BONEWOLF = 140;
+    public static final int EFFECT_SUMMON_CREATURE04 = 141;
+    public static final int EFFECT_SUMMON_CREATURE05 = 142;
+
+    /** Range type bitflags (spellpriority.hpp:19-24 @ f4bec41). */
+    public static final int RANGE_SELF = 0x1;
+    public static final int RANGE_TOUCH = 0x10;
+    public static final int RANGE_TARGET = 0x100;
+    /** EsmEffect.range values: self, touch, target. */
+    public static final int EFFECT_RANGE_SELF = 0;
+    public static final int EFFECT_RANGE_TOUCH = 1;
+    public static final int EFFECT_RANGE_TARGET = 2;
 
     /**
      * Stored-order skill index per school index (MEDT order:
@@ -421,8 +484,11 @@ public final class MagicRules {
             return 0f;
         }
         boolean noMagnitude = (mgef.flags & FLAG_NO_MAGNITUDE) != 0;
-        float minMagn = noMagnitude ? 1 : Math.max(1, line.magnMin);
-        float maxMagn = noMagnitude ? 1 : Math.max(1, line.magnMax);
+        // OpenMW spellutil.cpp:51-57 @ f4bec41: magnitudes floor at 1
+        // only under the player and game spell cost methods.
+        boolean floorMagn = method == COST_GAME_SPELL || method == COST_PLAYER_SPELL;
+        float minMagn = noMagnitude ? 1 : (floorMagn ? Math.max(1, line.magnMin) : line.magnMin);
+        float maxMagn = noMagnitude ? 1 : (floorMagn ? Math.max(1, line.magnMax) : line.magnMax);
         int duration;
         if ((mgef.flags & FLAG_NO_DURATION) != 0) {
             duration = 1;
@@ -808,6 +874,233 @@ public final class MagicRules {
         return sum;
     }
 
+    // OpenMW spellpriority.cpp:117-130 @ f4bec41 (getRangeTypes).
+    public static int getRangeTypes(List<EsmEffect> lines) {
+        int types = 0;
+        if (lines != null) {
+            for (EsmEffect line : lines) {
+                if (line.range == EFFECT_RANGE_SELF) {
+                    types |= RANGE_SELF;
+                } else if (line.range == EFFECT_RANGE_TOUCH) {
+                    types |= RANGE_TOUCH;
+                } else if (line.range == EFFECT_RANGE_TARGET) {
+                    types |= RANGE_TARGET;
+                }
+            }
+        }
+        return types;
+    }
+
+    /** OpenMW summoning.cpp:26-55 @ f4bec41 (isSummoningEffect). */
+    public static boolean isSummoningEffect(int effectId) {
+        return switch (effectId) {
+            case EFFECT_SUMMON_SCAMP, EFFECT_SUMMON_CLANNFEAR, EFFECT_SUMMON_DAEDROTH,
+                EFFECT_SUMMON_DREMORA, EFFECT_SUMMON_ANCESTRAL_GHOST, EFFECT_SUMMON_SKELETAL_MINION,
+                EFFECT_SUMMON_BONEWALKER, EFFECT_SUMMON_GREATER_BONEWALKER, EFFECT_SUMMON_BONELORD,
+                EFFECT_SUMMON_WINGED_TWILIGHT, EFFECT_SUMMON_HUNGER, EFFECT_SUMMON_GOLDEN_SAINT,
+                EFFECT_SUMMON_FLAME_ATRONACH, EFFECT_SUMMON_FROST_ATRONACH, EFFECT_SUMMON_STORM_ATRONACH,
+                EFFECT_SUMMON_CENTURION_SPHERE, EFFECT_SUMMON_FABRICANT, EFFECT_SUMMON_WOLF,
+                EFFECT_SUMMON_BEAR, EFFECT_SUMMON_BONEWOLF, EFFECT_SUMMON_CREATURE04,
+                EFFECT_SUMMON_CREATURE05 -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * OpenMW spellpriority.cpp:33-69 @ f4bec41 (numEffectsToDispel).
+     * effectFilter below 0 means no filter, in which case only
+     * plain spell sources count. spellTypeBySourceId maps a source
+     * spell id to its EsmSpell type, or null when unknown.
+     */
+    public static int numEffectsToDispel(List<EffectInstance> effects, EsmMagicEffect[] byIndex,
+                                         java.util.function.Function<String, Integer> spellTypeBySourceId,
+                                         int effectFilter, boolean negative) {
+        int toCure = 0;
+        if (effects == null) {
+            return 0;
+        }
+        for (EffectInstance inst : effects) {
+            if (effectFilter < 0) {
+                Integer type = spellTypeBySourceId == null ? null
+                    : spellTypeBySourceId.apply(inst.sourceId);
+                if (type == null || type != EsmSpell.TYPE_SPELL) {
+                    continue;
+                }
+            }
+            if (effectFilter >= 0 && inst.effectId != effectFilter) {
+                continue;
+            }
+            if (inst.timeLeft <= 3f) {
+                continue;
+            }
+            if (effectFilter >= 0) {
+                // Filtered counts ignore the harmful flag (spellpriority.cpp:33-69).
+                toCure++;
+                continue;
+            }
+            EsmMagicEffect mgef = inst.effectId >= 0 && byIndex != null && inst.effectId < byIndex.length
+                ? byIndex[inst.effectId] : null;
+            if (mgef == null) {
+                continue;
+            }
+            boolean harmful = (mgef.flags & FLAG_HARMFUL) != 0;
+            if (negative && harmful) {
+                toCure++;
+            }
+            if (!negative && !harmful) {
+                toCure++;
+            }
+        }
+        return toCure;
+    }
+
+    /**
+     * OpenMW spellpriority.cpp:71-88 @ f4bec41 (getSpellDuration).
+     * Enchantment sources match through the item ref as well,
+     * mirroring how ActiveSpells keys item effects by item id.
+     */
+    public static float getSpellDuration(List<EffectInstance> effects, String sourceId) {
+        float duration = 0f;
+        if (effects != null && sourceId != null) {
+            for (EffectInstance inst : effects) {
+                if (!sourceId.equals(inst.sourceId) && !sourceId.equals(inst.itemRef)) {
+                    continue;
+                }
+                if (inst.timeLeft > duration) {
+                    duration = inst.timeLeft;
+                }
+            }
+        }
+        return duration;
+    }
+
+    /** OpenMW spellpriority.cpp:90-97 @ f4bec41 (isSpellActive, caster form). */
+    public static boolean isSpellActive(List<EffectInstance> targetEffects, String casterRef, String sourceId) {
+        if (targetEffects != null && sourceId != null) {
+            for (EffectInstance inst : targetEffects) {
+                if (sourceId.equals(inst.sourceId)
+                    && java.util.Objects.equals(casterRef, inst.casterRef)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** OpenMW activespells.cpp:531-537 @ f4bec41 (isSpellActive by source only). */
+    public static boolean isSpellActiveAny(List<EffectInstance> targetEffects, String sourceId) {
+        if (targetEffects != null && sourceId != null) {
+            for (EffectInstance inst : targetEffects) {
+                if (sourceId.equals(inst.sourceId) || sourceId.equals(inst.itemRef)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * OpenMW spellpriority.cpp:99-112 @ f4bec41
+     * (getRestoreMagickaPriority): 2 when some known spell costs
+     * more than current magicka but less than the modified pool.
+     */
+    public static float getRestoreMagickaPriority(List<EsmSpell> knownSpells, EsmMagicEffect[] byIndex,
+                                                  float magickaCurrent, float magickaModified) {
+        if (knownSpells != null) {
+            for (EsmSpell spell : knownSpells) {
+                if (spell.type != EsmSpell.TYPE_SPELL) {
+                    continue;
+                }
+                int cost = spellCost(spell, byIndex);
+                if (cost > magickaCurrent && cost < magickaModified) {
+                    return 2f;
+                }
+            }
+        }
+        return 0f;
+    }
+
+    /**
+     * Actor and enemy state snapshot for the AI spell ratings
+     * (spellpriority.cpp @ f4bec41), assembled by the caller.
+     * enemyPresent false mirrors OpenMW's empty enemy pointer.
+     * Skill and attribute arrays use the CombatRules skill indices
+     * and the ESM attribute order (Strength 0 to Luck 7); null
+     * arrays read as zero.
+     */
+    public static final class RateState {
+        public boolean actorIsNpc;
+        public boolean actorHasInventory;
+        public boolean actorRaceBeast;
+        public boolean actorHasOneHandedWeapon;
+        public float actorEncumbrance;
+        public float actorCapacity;
+        public float healthCurrent;
+        public float healthModified;
+        public float magickaCurrent;
+        public float magickaModified;
+        public float fatigueCurrent;
+        public float fatigueModified;
+        public float restoreMagickaPriority;
+        public boolean actorHasSummoned;
+        public boolean actorUnderwater;
+        public int[] actorSkills;
+        public List<EffectInstance> actorEffects;
+        public String actorRef = "";
+        public boolean enemyPresent;
+        public boolean enemyIsNpc;
+        public boolean enemyHasInventory;
+        public boolean enemyParalyzed;
+        public boolean enemyKnockedDown;
+        /** CombatRules DRAW_NONE, DRAW_WEAPON, or DRAW_SPELL. */
+        public int enemyDrawState;
+        public float enemySilenceMagnitude;
+        public float enemyMagickaCurrent;
+        public float enemyEncumbrance;
+        public float enemyCapacity;
+        public boolean enemyUnderwater;
+        public boolean enemyHasArmor;
+        public boolean enemyHasWeapon;
+        public int[] enemySkills;
+        public int[] enemyAttributes;
+        public List<EffectInstance> enemyEffects;
+        public int selfDispelPositive;
+        public int selfDispelNegative;
+        public int enemyDispelPositive;
+        public int enemyDispelNegative;
+        public int selfParalyzeCount;
+        public int selfPoisonCount;
+        /** rateAmmo result for the bow ammunition type (bound bow gate). */
+        public float boundLongbowAmmoRating;
+    }
+
+    private static int skillOf(int[] skills, int index) {
+        return skills != null && index >= 0 && index < skills.length ? skills[index] : 0;
+    }
+
+    /** Effects OpenMW never rates above zero (spellpriority.cpp:215-248 @ f4bec41). */
+    private static boolean alwaysZeroRated(int effectId) {
+        return switch (effectId) {
+            case EFFECT_SOULTRAP, EFFECT_ALMSIVI_INTERVENTION, EFFECT_DIVINE_INTERVENTION,
+                EFFECT_CALM_HUMANOID, EFFECT_CALM_CREATURE, EFFECT_FRENZY_HUMANOID,
+                EFFECT_FRENZY_CREATURE, EFFECT_DEMORALIZE_HUMANOID, EFFECT_DEMORALIZE_CREATURE,
+                EFFECT_RALLY_HUMANOID, EFFECT_RALLY_CREATURE, EFFECT_CHARM,
+                EFFECT_DETECT_ANIMAL, EFFECT_DETECT_ENCHANTMENT, EFFECT_DETECT_KEY,
+                EFFECT_TELEKINESIS, EFFECT_MARK, EFFECT_RECALL, EFFECT_JUMP,
+                EFFECT_WATER_BREATHING, EFFECT_SWIFT_SWIM, EFFECT_WATER_WALKING,
+                EFFECT_SLOW_FALL, EFFECT_LIGHT, EFFECT_LOCK, EFFECT_OPEN,
+                EFFECT_TURN_UNDEAD, EFFECT_WEAKNESS_TO_COMMON_DISEASE,
+                EFFECT_WEAKNESS_TO_BLIGHT_DISEASE, EFFECT_WEAKNESS_TO_CORPRUS_DISEASE,
+                EFFECT_CURE_COMMON_DISEASE, EFFECT_CURE_BLIGHT_DISEASE,
+                EFFECT_CURE_CORPRUS_DISEASE, EFFECT_RESIST_BLIGHT_DISEASE,
+                EFFECT_RESIST_COMMON_DISEASE, EFFECT_RESIST_CORPRUS_DISEASE,
+                EFFECT_INVISIBILITY, EFFECT_CHAMELEON, EFFECT_NIGHT_EYE, EFFECT_VAMPIRISM,
+                EFFECT_STUNTED_MAGICKA, EFFECT_EXTRA_SPELL, EFFECT_REMOVE_CURSE,
+                EFFECT_COMMAND_CREATURE, EFFECT_COMMAND_HUMANOID -> true;
+            default -> false;
+        };
+    }
+
     /**
      * Resistance percent for one landing effect. {@code rollClosed}
      * runs 0..100. The applied multiplier is {@code 1 - percent / 100}.
@@ -859,6 +1152,402 @@ public final class MagicRules {
             return rolled;
         }
         return Math.max(0f, rolled * Math.min(dt, timeLeft));
+    }
+
+    /**
+     * OpenMW spellpriority.cpp:210-704 @ f4bec41 (rateEffect).
+     * Branch order and early returns match the C++ chain; the
+     * summon and bound overlays and the harmful tail run after it,
+     * as separate steps there too.
+     */
+    public static float rateEffect(EsmEffect line, EsmMagicEffect mgef, RateState s) {
+        int id = line.effectId;
+        float rating = 1f;
+        if (alwaysZeroRated(id)) {
+            return 0f;
+        } else if (id == EFFECT_BLIND) {
+            if (!s.enemyPresent) {
+                return 0f;
+            }
+            if (s.enemyParalyzed || s.enemyKnockedDown) {
+                return 0f;
+            }
+            if (s.enemyDrawState != CombatRules.DRAW_WEAPON) {
+                return 0f;
+            }
+        } else if (id == EFFECT_SOUND) {
+            if (!s.enemyPresent) {
+                return 0f;
+            }
+            if (s.enemySilenceMagnitude > 0f) {
+                return 0f;
+            }
+            if (s.enemyParalyzed || s.enemyKnockedDown) {
+                return 0f;
+            }
+            if (s.enemyDrawState != CombatRules.DRAW_SPELL) {
+                return 0f;
+            }
+        } else if (id == EFFECT_SILENCE) {
+            if (!s.enemyPresent) {
+                return 0f;
+            }
+            if (s.enemyParalyzed || s.enemyKnockedDown) {
+                return 0f;
+            }
+            if (s.enemyDrawState != CombatRules.DRAW_SPELL) {
+                return 0f;
+            }
+        } else if (id == EFFECT_RESTORE_ATTRIBUTE || id == EFFECT_RESTORE_SKILL) {
+            return 0f;
+        } else if (id == EFFECT_RESIST_FIRE || id == EFFECT_RESIST_FROST
+            || id == EFFECT_RESIST_MAGICKA || id == EFFECT_RESIST_NORMAL_WEAPONS
+            || id == EFFECT_RESIST_PARALYSIS || id == EFFECT_RESIST_POISON
+            || id == EFFECT_RESIST_SHOCK || id == EFFECT_SPELL_ABSORPTION
+            || id == EFFECT_REFLECT) {
+            return 0f;
+        } else if (id == EFFECT_FORTIFY_ATTRIBUTE || id == EFFECT_FORTIFY_HEALTH
+            || id == EFFECT_FORTIFY_MAGICKA || id == EFFECT_FORTIFY_FATIGUE
+            || id == EFFECT_FORTIFY_SKILL || id == EFFECT_FORTIFY_MAXIMUM_MAGICKA
+            || id == EFFECT_FORTIFY_ATTACK) {
+            return 0f;
+        } else if (id == EFFECT_BURDEN) {
+            if (!s.enemyPresent) {
+                return 0f;
+            }
+            if (!s.enemyHasInventory) {
+                return 0f;
+            }
+            float burden = s.enemyEncumbrance - s.enemyCapacity;
+            if (burden > 0f) {
+                return 0f;
+            }
+            if ((line.magnMin + line.magnMax) / 2f > -burden) {
+                rating *= 3f;
+            } else {
+                return 0f;
+            }
+        } else if (id == EFFECT_FEATHER) {
+            if (!s.actorHasInventory) {
+                return 0f;
+            }
+            float burden = s.actorEncumbrance - s.actorCapacity;
+            if (burden <= 0f) {
+                return 0f;
+            }
+            if ((line.magnMin + line.magnMax) / 2f >= burden) {
+                rating *= 3f;
+            } else {
+                return 0f;
+            }
+        } else if (id == EFFECT_LEVITATE) {
+            return 0f;
+        } else if (id == EFFECT_BOUND_BOOTS || id == EFFECT_BOUND_HELM) {
+            if (s.actorIsNpc) {
+                if (s.actorRaceBeast) {
+                    return 0f;
+                }
+            } else {
+                return 0f;
+            }
+        } else if (id == EFFECT_BOUND_SHIELD) {
+            if (!s.actorHasInventory) {
+                return 0f;
+            } else if (!s.actorIsNpc && !s.actorHasOneHandedWeapon) {
+                return 0f;
+            }
+        } else if (id == EFFECT_BOUND_CUIRASS || id == EFFECT_BOUND_GLOVES) {
+            if (!s.actorIsNpc) {
+                return 0f;
+            }
+        } else if (id == EFFECT_ABSORB_MAGICKA) {
+            if (s.enemyPresent && s.enemyMagickaCurrent <= 0f) {
+                rating = 0.5f;
+                rating *= s.restoreMagickaPriority;
+            }
+        } else if (id == EFFECT_RESTORE_HEALTH || id == EFFECT_RESTORE_MAGICKA
+            || id == EFFECT_RESTORE_FATIGUE) {
+            if (line.range == EFFECT_RANGE_SELF) {
+                float current;
+                float modified;
+                float priority;
+                if (id == EFFECT_RESTORE_HEALTH) {
+                    current = s.healthCurrent;
+                    modified = s.healthModified;
+                    priority = 4f;
+                } else if (id == EFFECT_RESTORE_MAGICKA) {
+                    current = s.magickaCurrent;
+                    modified = s.magickaModified;
+                    priority = s.restoreMagickaPriority;
+                } else {
+                    current = s.fatigueCurrent;
+                    modified = s.fatigueModified;
+                    priority = 2f;
+                }
+                float magnitude = (line.magnMin + line.magnMax) / 2f;
+                float toHeal = magnitude * Math.max(1, line.duration);
+                float damage = Math.max(modified - current, 0f);
+                float overheal = 0f;
+                float heal = toHeal;
+                if (damage < toHeal && current > modified * 0.5f) {
+                    overheal = toHeal - damage;
+                    heal = damage;
+                }
+                priority = (priority - 1f) / 2f * (float) Math.pow(damage / modified + 0.6f, priority * 2f)
+                    + priority * (heal - 2f * overheal) / modified - 0.5f;
+                rating = priority;
+            }
+        } else if (id == EFFECT_DISPEL) {
+            int diff;
+            if (line.range == EFFECT_RANGE_SELF) {
+                diff = s.selfDispelNegative - s.selfDispelPositive;
+            } else {
+                if (!s.enemyPresent) {
+                    return 0f;
+                }
+                diff = s.enemyDispelPositive - s.enemyDispelNegative;
+                rating *= -1f;
+            }
+            if (diff <= 0) {
+                return 0f;
+            }
+            rating *= diff / 5f;
+        } else if (id == EFFECT_CURE_PARALYZATION) {
+            return 1001f * s.selfParalyzeCount;
+        } else if (id == EFFECT_CURE_POISON) {
+            return 1001f * s.selfPoisonCount;
+        } else if (id == EFFECT_DISINTEGRATE_ARMOR) {
+            if (!s.enemyPresent) {
+                return 0f;
+            }
+            if (!s.enemyHasInventory) {
+                return 0f;
+            }
+            if (!s.enemyHasArmor) {
+                return 0f;
+            }
+        } else if (id == EFFECT_DISINTEGRATE_WEAPON) {
+            if (!s.enemyPresent) {
+                return 0f;
+            }
+            if (!s.enemyHasInventory) {
+                return 0f;
+            }
+            if (!s.enemyHasWeapon) {
+                return 0f;
+            }
+        } else if (id == EFFECT_ABSORB_ATTRIBUTE || id == EFFECT_DAMAGE_ATTRIBUTE
+            || id == EFFECT_DRAIN_ATTRIBUTE) {
+            if (s.enemyPresent && s.enemyAttributes != null
+                && line.attribute >= 0 && line.attribute < s.enemyAttributes.length
+                && s.enemyAttributes[line.attribute] <= 0) {
+                return 0f;
+            }
+            if (line.attribute >= 0 && line.attribute < ATTRIBUTE_PRIORITIES.length) {
+                rating *= ATTRIBUTE_PRIORITIES[line.attribute];
+            }
+        } else if (id == EFFECT_ABSORB_SKILL || id == EFFECT_DAMAGE_SKILL
+            || id == EFFECT_DRAIN_SKILL) {
+            if (!s.enemyPresent || !s.enemyIsNpc) {
+                return 0f;
+            }
+            if (skillOf(s.enemySkills, line.skill) <= 0) {
+                return 0f;
+            }
+        }
+        if (isSummoningEffect(id)) {
+            if (s.actorHasSummoned) {
+                return 0f;
+            }
+            rating = 3f;
+        }
+        rating = rateBoundOverlay(line, rating, s);
+        if (rating == 0f && (isBoundWeaponEffect(id) || isBoundArmorEffect(id))) {
+            return 0f;
+        }
+        if (line.range == EFFECT_RANGE_TARGET) {
+            if (s.actorUnderwater) {
+                return 0f;
+            }
+            if (!s.enemyPresent) {
+                return 0f;
+            }
+            if (s.enemyUnderwater) {
+                return 0f;
+            }
+        }
+        boolean harmful = mgef != null && (mgef.flags & FLAG_HARMFUL) != 0;
+        if (harmful) {
+            rating *= -1f;
+            if (!s.enemyPresent) {
+                return 0f;
+            }
+            float resistance = (float) resistanceAttr(s.enemyEffects, id);
+            rating *= 1f - Math.min(resistance, 100f) / 100f;
+        }
+        if (mgef != null && (mgef.flags & FLAG_NO_MAGNITUDE) != 0) {
+            if (harmful) {
+                if (io.github.jvmmw.actor.MagicEffects.magnitudeOf(s.enemyEffects, id) > 0f) {
+                    return 0f;
+                }
+            } else {
+                if (io.github.jvmmw.actor.MagicEffects.magnitudeOf(s.actorEffects, id) > 0f) {
+                    return 0f;
+                }
+            }
+        }
+        rating *= effectCost(line, mgef);
+        if (line.range != EFFECT_RANGE_SELF) {
+            rating *= -1f;
+        }
+        return rating;
+    }
+
+    /** Attribute priorities (spellpriority.cpp:548-557 @ f4bec41). */
+    private static final float[] ATTRIBUTE_PRIORITIES = {1.0f, 0.5f, 0.6f, 0.7f, 0.5f, 0.8f, 0.7f, 0.3f};
+
+    private static boolean isBoundWeaponEffect(int effectId) {
+        return effectId == EFFECT_BOUND_DAGGER || effectId == EFFECT_BOUND_LONGSWORD
+            || effectId == EFFECT_BOUND_MACE || effectId == EFFECT_BOUND_BATTLE_AXE
+            || effectId == EFFECT_BOUND_SPEAR || effectId == EFFECT_BOUND_LONGBOW;
+    }
+
+    private static boolean isBoundArmorEffect(int effectId) {
+        return effectId == EFFECT_EXTRA_SPELL || effectId == EFFECT_BOUND_CUIRASS
+            || effectId == EFFECT_BOUND_HELM || effectId == EFFECT_BOUND_BOOTS
+            || effectId == EFFECT_BOUND_SHIELD || effectId == EFFECT_BOUND_GLOVES;
+    }
+
+    /**
+     * Bound item overlay (spellpriority.cpp:582-644 @ f4bec41).
+     * Zeroes the rating when a matching bound item is already
+     * active; bound weapons scale by the matching skill.
+     */
+    private static float rateBoundOverlay(EsmEffect line, float rating, RateState s) {
+        int id = line.effectId;
+        if (!isBoundWeaponEffect(id) && !isBoundArmorEffect(id)) {
+            return rating;
+        }
+        rating = 2f;
+        if (isBoundWeaponEffect(id)) {
+            int[] weapons = {EFFECT_BOUND_DAGGER, EFFECT_BOUND_LONGSWORD, EFFECT_BOUND_MACE,
+                EFFECT_BOUND_BATTLE_AXE, EFFECT_BOUND_SPEAR, EFFECT_BOUND_LONGBOW};
+            for (int e : weapons) {
+                if (io.github.jvmmw.actor.MagicEffects.magnitudeOf(s.actorEffects, e) > 0f
+                    && (e != EFFECT_BOUND_LONGBOW || id == e || s.boundLongbowAmmoRating <= 0f)) {
+                    return 0f;
+                }
+            }
+            int skill;
+            if (id == EFFECT_BOUND_LONGSWORD) {
+                skill = CombatRules.SKILL_LONG_BLADE;
+            } else if (id == EFFECT_BOUND_MACE) {
+                skill = CombatRules.SKILL_BLUNT_WEAPON;
+            } else if (id == EFFECT_BOUND_BATTLE_AXE) {
+                skill = CombatRules.SKILL_AXE;
+            } else if (id == EFFECT_BOUND_SPEAR) {
+                skill = CombatRules.SKILL_SPEAR;
+            } else if (id == EFFECT_BOUND_LONGBOW) {
+                if (s.boundLongbowAmmoRating <= 0f) {
+                    return 0f;
+                }
+                skill = CombatRules.SKILL_MARKSMAN;
+            } else {
+                skill = CombatRules.SKILL_SHORT_BLADE;
+            }
+            rating *= (50f + skillOf(s.actorSkills, skill)) / 100f;
+        } else if (io.github.jvmmw.actor.MagicEffects.magnitudeOf(s.actorEffects, id) > 0f) {
+            return 0f;
+        }
+        return rating;
+    }
+
+    /**
+     * OpenMW spellpriority.cpp:706-731 @ f4bec41 (rateEffects).
+     * Enemy may be absent (enemyPresent false in the state).
+     */
+    public static float rateEffects(List<EsmEffect> lines, EsmMagicEffect[] byIndex, RateState s,
+                                    boolean useSpellMult) {
+        float rating = 0f;
+        if (lines != null) {
+            for (EsmEffect line : lines) {
+                EsmMagicEffect mgef = line.effectId >= 0 && byIndex != null && line.effectId < byIndex.length
+                    ? byIndex[line.effectId] : null;
+                float effectRating = rateEffect(line, mgef, s);
+                if (useSpellMult) {
+                    if (line.range == EFFECT_RANGE_TARGET) {
+                        effectRating *= CombatRules.AI_RANGE_MAGIC_SPELL_MULT;
+                    } else {
+                        effectRating *= CombatRules.AI_MAGIC_SPELL_MULT;
+                    }
+                }
+                rating += effectRating;
+            }
+        }
+        return rating;
+    }
+
+    /**
+     * OpenMW spellpriority.cpp:141-167 @ f4bec41 (rateSpell).
+     * successChance is getSpellSuccessChance with cap and the
+     * caller's magicka check, supplied by the caller.
+     */
+    public static float rateSpell(EsmSpell spell, EsmMagicEffect[] byIndex, double successChance,
+                                  RateState s, boolean isRacePower) {
+        if (successChance == 0.0) {
+            return 0f;
+        }
+        if (spell.type != EsmSpell.TYPE_SPELL) {
+            return 0f;
+        }
+        if (s.actorIsNpc && isRacePower) {
+            return 0f;
+        }
+        int types = getRangeTypes(spell.effects);
+        if ((types & RANGE_SELF) != 0 && isSpellActive(s.actorEffects, s.actorRef, spell.id)) {
+            return 0f;
+        }
+        if (((types & RANGE_TOUCH) != 0 || (types & RANGE_TARGET) != 0) && s.enemyPresent
+            && isSpellActive(s.enemyEffects, s.actorRef, spell.id)) {
+            return 0f;
+        }
+        return rateEffects(spell.effects, byIndex, s, true) * (float) (successChance / 100.0);
+    }
+
+    /** OpenMW spellpriority.cpp:132-139 @ f4bec41 (ratePotion). */
+    public static float ratePotion(List<EsmEffect> lines, EsmMagicEffect[] byIndex, RateState s) {
+        return rateEffects(lines, byIndex, s, true);
+    }
+
+    /**
+     * OpenMW spellpriority.cpp:169-208 @ f4bec41 (rateMagicItem).
+     * charge below 0 mirrors the unlimited -1 sentinel.
+     */
+    public static float rateMagicItem(EsmEnchantment enchantment, EsmMagicEffect[] byIndex, int charge,
+                                      int effectiveCastCost, boolean equipped, RateState s, String itemRef) {
+        if (enchantment == null) {
+            return 0f;
+        }
+        int types = getRangeTypes(enchantment.effects);
+        if ((types & RANGE_SELF) != 0 && isSpellActiveAny(s.actorEffects, itemRef)) {
+            return 0f;
+        }
+        if ((types & (RANGE_TOUCH | RANGE_TARGET)) != 0
+            && getSpellDuration(s.enemyEffects, itemRef) > 3f) {
+            return 0f;
+        }
+        if (enchantment.type == EsmEnchantment.CAST_ONCE) {
+            return rateEffects(enchantment.effects, byIndex, s, true);
+        } else if (enchantment.type == EsmEnchantment.WHEN_USED) {
+            if (s.actorIsNpc && !equipped) {
+                return 0f;
+            }
+            if (charge != -1 && charge < effectiveCastCost) {
+                return 0f;
+            }
+            return rateEffects(enchantment.effects, byIndex, s, true) * 1.25f;
+        }
+        return 0f;
     }
 
     /** Mean MEDT speed over the lines that resolve, or 1 when none do. */

@@ -1354,6 +1354,16 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Player skills, attributes, pools, and held state for enemy AI ratings, handed in per frame. */
+    public void setPlayerRatingState(int[] skills, int[] attributes, float encumbrance, float capacity,
+                                     float magickaCurrent, int drawState,
+                                     boolean hasArmor, boolean hasWeapon) {
+        if (mannequin != null) {
+            mannequin.setPlayerRatingState(skills, attributes, encumbrance, capacity,
+                magickaCurrent, drawState, hasArmor, hasWeapon);
+        }
+    }
+
     /** Airborne state for the avatar jump clip, handed in per frame. */
     public void setPlayerAirborneState(boolean airborne) {
         if (mannequin != null) {

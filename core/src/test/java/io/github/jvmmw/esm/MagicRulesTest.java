@@ -351,4 +351,200 @@ class MagicRulesTest {
         // callers guard null before rolling.
         assertEquals(100.0, MagicRules.uncappedCastChance(null, byIndex, schools, 40, 40, 1.0, 0, 0, 100, true, true), 1e-9);
     }
+
+    private static EffectInstance inst(int effectId, float timeLeft, String sourceId) {
+        EffectInstance inst = new EffectInstance();
+        inst.effectId = effectId;
+        inst.timeLeft = timeLeft;
+        inst.durationTotal = timeLeft;
+        inst.sourceId = sourceId;
+        inst.casterRef = "caster";
+        inst.lastRolled = 10;
+        return inst;
+    }
+
+    private static MagicRules.RateState rateState() {
+        MagicRules.RateState s = new MagicRules.RateState();
+        s.actorIsNpc = true;
+        s.actorHasInventory = true;
+        s.enemyPresent = true;
+        s.enemyIsNpc = true;
+        s.enemyHasInventory = true;
+        s.actorEffects = new ArrayList<>();
+        s.enemyEffects = new ArrayList<>();
+        s.actorSkills = new int[27];
+        s.enemySkills = new int[27];
+        s.enemyAttributes = new int[8];
+        s.actorRef = "caster";
+        return s;
+    }
+
+    // spellpriority.cpp:117-130 @ f4bec41 (getRangeTypes bitflags).
+    @Test
+    void rangeTypesCases() {
+        assertEquals(0, MagicRules.getRangeTypes(List.of()));
+        assertEquals(0x1, MagicRules.getRangeTypes(List.of(line(14, 0, 0, 1, 5, 5))));
+        assertEquals(0x10, MagicRules.getRangeTypes(List.of(line(14, 1, 0, 1, 5, 5))));
+        assertEquals(0x100, MagicRules.getRangeTypes(List.of(line(14, 2, 0, 1, 5, 5))));
+        assertEquals(0x101, MagicRules.getRangeTypes(List.of(
+            line(14, 0, 0, 1, 5, 5), line(75, 2, 0, 1, 5, 5))));
+        assertTrue(MagicRules.isSummoningEffect(MagicRules.EFFECT_SUMMON_SCAMP));
+        assertTrue(MagicRules.isSummoningEffect(MagicRules.EFFECT_SUMMON_CREATURE05));
+        assertFalse(MagicRules.isSummoningEffect(MagicRules.EFFECT_FIRE_DAMAGE));
+    }
+
+    // spellpriority.cpp:33-69 @ f4bec41: only spell sources count
+    // unfiltered, only effects over 3 seconds remain.
+    @Test
+    void numEffectsToDispelCases() {
+        EsmMagicEffect fire = mgef(14, 2, 3f, MagicRules.FLAG_HARMFUL);
+        EsmMagicEffect heal = mgef(75, 6, 3f, 0);
+        EsmMagicEffect[] table = byIndex(fire, heal);
+        List<EffectInstance> effects = List.of(
+            inst(14, 10f, "s1"), inst(14, 3f, "s1"), inst(14, 10f, "item1"),
+            inst(75, 10f, "s1"), inst(75, 2f, "s1"));
+        java.util.function.Function<String, Integer> types = id -> "s1".equals(id) ? EsmSpell.TYPE_SPELL : null;
+        assertEquals(1, MagicRules.numEffectsToDispel(effects, table, types, -1, true));
+        assertEquals(1, MagicRules.numEffectsToDispel(effects, table, types, -1, false));
+        assertEquals(2, MagicRules.numEffectsToDispel(effects, table, types, 14, true));
+        // Filtered counts ignore the harmful flag (spellpriority.cpp:33-69).
+        assertEquals(2, MagicRules.numEffectsToDispel(effects, table, types, 14, false));
+    }
+
+    // spellpriority.cpp:99-112 @ f4bec41: strict between current
+    // and modified magicka.
+    @Test
+    void restoreMagickaPriorityCases() {
+        EsmMagicEffect[] table = byIndex(mgef(14, 2, 1f, 0));
+        EsmSpell cost40 = spell(EsmSpell.TYPE_SPELL, 40, 0, line(14, 0, 0, 1, 5, 5));
+        EsmSpell cost50 = spell(EsmSpell.TYPE_SPELL, 50, 0, line(14, 0, 0, 1, 5, 5));
+        EsmSpell cost100 = spell(EsmSpell.TYPE_SPELL, 100, 0, line(14, 0, 0, 1, 5, 5));
+        assertEquals(0f, MagicRules.getRestoreMagickaPriority(List.of(cost40), table, 40f, 100f), 0.001f);
+        assertEquals(2f, MagicRules.getRestoreMagickaPriority(List.of(cost50), table, 40f, 100f), 0.001f);
+        assertEquals(0f, MagicRules.getRestoreMagickaPriority(List.of(cost100), table, 40f, 100f), 0.001f);
+    }
+
+    // spellpriority.cpp:404-441 @ f4bec41 RestoreHealth: max 100,
+    // current 40, magnitude 10-20 over 2s. toHeal 30, damage 60,
+    // no overheal (damage >= toHeal): priority
+    // 1.5 * 1.2^8 + 4*30/100 - 0.5 = 7.1497. Cost: 0.5*30 *0.1*2
+    // *2s *0.5 mult = 3.0. Self range: 7.1497 * 3 = 21.4492.
+    // rateEffects multiplies self effects by 3: 64.3476.
+    @Test
+    void rateRestoreAndCureCases() {
+        EsmMagicEffect restore = mgef(MagicRules.EFFECT_RESTORE_HEALTH, 6, 2f, 0);
+        EsmMagicEffect[] table = byIndex(restore);
+        MagicRules.RateState s = rateState();
+        s.healthModified = 100f;
+        s.healthCurrent = 40f;
+        EsmEffect heal = line(MagicRules.EFFECT_RESTORE_HEALTH, 0, 0, 2, 10, 20);
+        assertEquals(21.4492f, MagicRules.rateEffect(heal, restore, s), 0.02f);
+        assertEquals(64.3476f, MagicRules.rateEffects(List.of(heal), table, s, true), 0.06f);
+        s.selfParalyzeCount = 2;
+        assertEquals(2002f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_CURE_PARALYZATION, 0, 0, 1, 1, 1), restore, s), 0.001f);
+        // FortifyAttack always rates zero (fortify set).
+        assertEquals(0f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_FORTIFY_ATTACK, 0, 0, 1, 5, 5), restore, s), 0.001f);
+    }
+
+    // spellpriority.cpp:442-473 @ f4bec41 Dispel self: two harmful
+    // minus one positive leaves diff 1: rating 0.2 times cost
+    // (line 1-1 magnitude 1, base cost 2: 0.5*2*0.2*1*0.5 = 0.1).
+    @Test
+    void rateDispelCases() {
+        EsmMagicEffect dispel = mgef(MagicRules.EFFECT_DISPEL, 12, 2f, 0);
+        MagicRules.RateState s = rateState();
+        s.selfDispelNegative = 2;
+        s.selfDispelPositive = 1;
+        assertEquals(0.02f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_DISPEL, 0, 0, 1, 1, 1), dispel, s), 0.001f);
+        s.selfDispelPositive = 2;
+        assertEquals(0f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_DISPEL, 0, 0, 1, 1, 1), dispel, s), 0.001f);
+    }
+
+    // Harmful tail (spellpriority.cpp:661-704 @ f4bec41): fire
+    // damage versus no resistance: -1 (harmful) * 1 (no resist)
+    // * 0.75 cost, flipped by target range: +0.75. Cost:
+    // 0.5*(5+5) *0.1*3 *1s *0.5 = 0.75.
+    @Test
+    void rateHarmfulTailCases() {
+        EsmMagicEffect fire = mgef(14, 2, 3f, MagicRules.FLAG_HARMFUL);
+        MagicRules.RateState s = rateState();
+        assertEquals(0.75f, MagicRules.rateEffect(line(14, 2, 0, 1, 5, 5), fire, s), 0.001f);
+        // Target range with no enemy present rates zero.
+        s.enemyPresent = false;
+        assertEquals(0f, MagicRules.rateEffect(line(14, 2, 0, 1, 5, 5), fire, s), 0.001f);
+    }
+
+    // Burden needs mean magnitude over the spare capacity;
+    // Feather passes at equality (spellpriority.cpp:319-353 @ f4bec41).
+    // Cost for the 5-5 base cost 2 line: 0.5*10*0.2*1*0.5 = 0.5.
+    // Burden target: 3 * 0.5 flipped by target range = -1.5.
+    @Test
+    void rateBurdenFeatherCases() {
+        EsmMagicEffect burden = mgef(MagicRules.EFFECT_BURDEN, 1, 2f, 0);
+        EsmMagicEffect feather = mgef(MagicRules.EFFECT_FEATHER, 1, 2f, 0);
+        MagicRules.RateState s = rateState();
+        s.enemyEncumbrance = 100f;
+        s.enemyCapacity = 100f;
+        assertEquals(-1.5f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_BURDEN, 2, 0, 1, 5, 5), burden, s), 0.001f);
+        s.enemyCapacity = 110f;
+        assertEquals(0f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_BURDEN, 2, 0, 1, 5, 5), burden, s), 0.001f);
+        s.actorCapacity = 100f;
+        // Feather at equality: burden 5, mean magnitude 5 passes:
+        // 3 * 0.5 cost, self range, no flip.
+        s.actorEncumbrance = 105f;
+        assertEquals(1.5f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_FEATHER, 0, 0, 1, 5, 5), feather, s), 0.001f);
+        // Burden over the mean magnitude rates zero, as does no burden.
+        s.actorEncumbrance = 106f;
+        assertEquals(0f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_FEATHER, 0, 0, 1, 5, 5), feather, s), 0.001f);
+        s.actorEncumbrance = 100f;
+        assertEquals(0f, MagicRules.rateEffect(
+            line(MagicRules.EFFECT_FEATHER, 0, 0, 1, 5, 5), feather, s), 0.001f);
+    }
+
+    // DamageAttribute Luck takes the 0.3 priority
+    // (spellpriority.cpp:548-557 @ f4bec41): 0.3 * 0.5 cost,
+    // flipped by target range = -0.15.
+    @Test
+    void rateAttributePriorityCases() {
+        EsmMagicEffect drain = mgef(MagicRules.EFFECT_DAMAGE_ATTRIBUTE, 1, 2f, 0);
+        MagicRules.RateState s = rateState();
+        s.enemyAttributes[7] = 30;
+        EsmEffect luckDrain = new EsmEffect(MagicRules.EFFECT_DAMAGE_ATTRIBUTE, -1, 7, 2, 0, 1, 5, 5);
+        assertEquals(-0.15f, MagicRules.rateEffect(luckDrain, drain, s), 0.001f);
+        s.enemyAttributes[7] = 0;
+        assertEquals(0f, MagicRules.rateEffect(luckDrain, drain, s), 0.001f);
+    }
+
+    // spellpriority.cpp:141-167 @ f4bec41 (rateSpell gates).
+    @Test
+    void rateSpellGateCases() {
+        EsmMagicEffect heal = mgef(MagicRules.EFFECT_RESTORE_HEALTH, 6, 2f, 0);
+        EsmMagicEffect[] table = byIndex(heal);
+        MagicRules.RateState s = rateState();
+        s.healthModified = 100f;
+        s.healthCurrent = 40f;
+        EsmSpell cure = spell(EsmSpell.TYPE_SPELL, 0, 0,
+            line(MagicRules.EFFECT_RESTORE_HEALTH, 0, 0, 2, 10, 20));
+        cure.id = "cure test";
+        // Zero success chance rates nothing.
+        assertEquals(0f, MagicRules.rateSpell(cure, table, 0.0, s, false), 0.001f);
+        // Race powers never rate for NPCs.
+        assertEquals(0f, MagicRules.rateSpell(cure, table, 50.0, s, true), 0.001f);
+        // Already-active self spell rates nothing.
+        EffectInstance active = inst(MagicRules.EFFECT_RESTORE_HEALTH, 5f, "cure test");
+        s.actorEffects = new ArrayList<>(List.of(active));
+        assertEquals(0f, MagicRules.rateSpell(cure, table, 50.0, s, false), 0.001f);
+        // Powers never rate.
+        EsmSpell power = spell(EsmSpell.TYPE_POWER, 0, 0,
+            line(MagicRules.EFFECT_RESTORE_HEALTH, 0, 0, 2, 10, 20));
+        assertEquals(0f, MagicRules.rateSpell(power, table, 50.0, rateState(), false), 0.001f);
+    }
 }
