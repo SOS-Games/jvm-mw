@@ -424,6 +424,13 @@ public final class DebugCli {
                     + " modl=" + obj.model
                     + (ref.teleport ? " dest=" + ref.destCell + " dodt=" + xyz(ref.destPos) : " swing"));
             }
+            if (obj.model != null && obj.model.toLowerCase(java.util.Locale.ROOT).contains("in_c_plain")) {
+                System.out.println("stat " + ref.refId + " rec=" + obj.rec
+                    + " tes=" + xyz(ref.pos)
+                    + " rot=" + xyz(ref.rot)
+                    + " scl=" + ref.scale
+                    + " " + obj.model);
+            }
             if (KitSeams.isKitModel(obj.model)) {
                 kit++;
                 if (kit <= 40) {

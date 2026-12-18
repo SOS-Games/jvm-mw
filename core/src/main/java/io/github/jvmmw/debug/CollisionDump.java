@@ -282,9 +282,31 @@ public final class CollisionDump {
     }
 
     private static Query parse(String spec) {
-        String[] parts = spec == null ? new String[0] : spec.trim().split("[,\\s]+");
+        // Whitespace tokens only: interior names keep their commas
+        // ("Seyda Neen, Census and Excise Office"), which the old
+        // comma-splitting destroyed before the exact CELL match.
+        String[] parts = spec == null ? new String[0] : spec.trim().split("\\s+");
         if (parts.length == 1 && parts[0].isEmpty()) {
             parts = new String[0];
+        }
+        // Exterior shorthand "-2,-9 x y z [radius]".
+        if (parts.length >= 4) {
+            String[] grid = parts[0].split(",", -1);
+            if (grid.length == 2 && isInt(grid[0]) && isInt(grid[1]) && allNumbers(parts, 1)
+                    && (parts.length == 4 || parts.length == 5)) {
+                Query q = new Query();
+                q.exterior = true;
+                q.gridX = Integer.parseInt(grid[0]);
+                q.gridY = Integer.parseInt(grid[1]);
+                q.x = Float.parseFloat(parts[1]);
+                q.y = Float.parseFloat(parts[2]);
+                q.z = Float.parseFloat(parts[3]);
+                q.radius = parts.length == 5 ? Float.parseFloat(parts[4]) : DEFAULT_RADIUS;
+                if (q.radius < 0f) {
+                    throw new IllegalArgumentException("radius must be >= 0");
+                }
+                return q;
+            }
         }
         if (parts.length >= 5 && isInt(parts[0]) && isInt(parts[1]) && allNumbers(parts, 2)
             && (parts.length == 5 || parts.length == 6)) {

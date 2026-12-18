@@ -59,6 +59,15 @@ public final class EsmFile {
     public final List<String> interiorNames = new ArrayList<>();
     public final Set<String> interiorNameSet = new HashSet<>();
     public final Map<String, CellRef> inboundSpawns = new LinkedHashMap<>();
+    /** All teleport doors into a cell (lowercase destCell), in file order. */
+    private final Map<String, List<CellRef>> inboundCandidates = new HashMap<>();
+    /**
+     * Moved refs leased into a target cell (OpenMW store.cpp:515-530
+     * @ f4bec41): target key ("i:name" / "x:gx,gy") → origin+FRMR →
+     * ref, in first-lease order with later leases replacing earlier
+     * ones for the same origin ref.
+     */
+    private final Map<String, LinkedHashMap<String, CellRef>> leasedByTarget = new HashMap<>();
     /** {@code LTEX} INTV index → DATA path. First index wins (OpenMW {@code emplace}). */
     public final Map<Integer, String> landTextures = new HashMap<>();
     /** {@code DIAL} string id (lowercase) → dialogue record with its INFO lines. */
@@ -208,6 +217,7 @@ public final class EsmFile {
         found.actorIds = file.actorIds;
         found.dials = file.dials;
         found.globals = file.globals;
+        file.appendLeasedRefs(found);
         file.bindPathgrids();
         found.pathgrid = file.pathgridForInterior(found.name);
         file.applySpawn(found);
@@ -285,6 +295,12 @@ public final class EsmFile {
         LoadedCell center = cells.get(gridKey(gridX, gridY));
         if (center == null) {
             throw new IllegalStateException("No exterior CELL at (" + gridX + ", " + gridY + ")");
+        }
+        for (LoadedCell part : cells.values()) {
+            file.appendLeasedRefs(part);
+        }
+        for (LoadedCell part : farCells.values()) {
+            file.appendLeasedRefs(part);
         }
         center.objects = file.objects;
         center.npcs = file.npcs;
@@ -554,13 +570,18 @@ public final class EsmFile {
     }
 
     private void applySpawn(LoadedCell cell) {
-        CellRef inbound = inboundSpawns.get(cell.name.toLowerCase(Locale.ROOT));
+        String key = cell.name.toLowerCase(Locale.ROOT);
+        CellRef inbound = inboundSpawns.get(key);
         if (inbound == null) {
             return;
         }
         System.arraycopy(inbound.destPos, 0, cell.spawnPos, 0, 3);
         System.arraycopy(inbound.destRot, 0, cell.spawnRot, 0, 3);
         cell.hasSpawn = true;
+        List<CellRef> candidates = inboundCandidates.get(key);
+        if (candidates != null) {
+            cell.spawnCandidates.addAll(candidates);
+        }
     }
 
     private void applySpawn(InteriorSummary cell) {
@@ -1817,7 +1838,7 @@ public final class EsmFile {
                 || (farRadius > radius && Math.abs(head.gridX - gridX) <= farRadius
                     && Math.abs(head.gridY - gridY) <= farRadius));
         if (!takeInterior && !takeExterior) {
-            harvestRefs(esm, head.name, interior);
+            harvestRefs(esm, head.name, interior, originKey(interior, head.name, head.gridX, head.gridY));
             return null;
         }
         LoadedCell cell = new LoadedCell();
@@ -1835,13 +1856,8 @@ public final class EsmFile {
         }
         while (esm.hasMoreSubs()) {
             while (esm.isNextSub("MVRF")) {
-                esm.skipHSub();
-                if (esm.isNextSub("CNDT")) {
-                    esm.skipHSub();
-                }
-                if (esm.peekNextSub("FRMR")) {
-                    noteRef(head.name, interior, readRef(esm));
-                }
+                readMovedRef(esm, head.name, interior,
+                    originKey(interior, head.name, head.gridX, head.gridY));
             }
             if (!esm.peekNextSub("FRMR")) {
                 if (esm.hasMoreSubs()) {
@@ -1862,7 +1878,7 @@ public final class EsmFile {
         CellHead head = readCellHead(esm);
         boolean interior = (head.flags & CELL_INTERIOR) != 0;
         if (!interior || head.name.isEmpty()) {
-            harvestRefs(esm, head.name, interior);
+            harvestRefs(esm, head.name, interior, originKey(interior, head.name, head.gridX, head.gridY));
             return null;
         }
         InteriorSummary summary = new InteriorSummary();
@@ -1877,13 +1893,7 @@ public final class EsmFile {
         float maxZ = Float.NEGATIVE_INFINITY;
         while (esm.hasMoreSubs()) {
             while (esm.isNextSub("MVRF")) {
-                esm.skipHSub();
-                if (esm.isNextSub("CNDT")) {
-                    esm.skipHSub();
-                }
-                if (esm.peekNextSub("FRMR")) {
-                    noteRef(head.name, true, readRef(esm));
-                }
+                readMovedRef(esm, head.name, true, originKey(true, head.name, 0, 0));
             }
             if (!esm.peekNextSub("FRMR")) {
                 if (esm.hasMoreSubs()) {
@@ -2047,16 +2057,10 @@ public final class EsmFile {
         return ref;
     }
 
-    private void harvestRefs(EsmReader esm, String cellName, boolean interior) {
+    private void harvestRefs(EsmReader esm, String cellName, boolean interior, String originKey) {
         while (esm.hasMoreSubs()) {
             while (esm.isNextSub("MVRF")) {
-                esm.skipHSub();
-                if (esm.isNextSub("CNDT")) {
-                    esm.skipHSub();
-                }
-                if (esm.peekNextSub("FRMR")) {
-                    noteRef(cellName, interior, readRef(esm));
-                }
+                readMovedRef(esm, cellName, interior, originKey);
             }
             if (!esm.peekNextSub("FRMR")) {
                 if (esm.hasMoreSubs()) {
@@ -2067,6 +2071,52 @@ public final class EsmFile {
                 break;
             }
             noteRef(cellName, interior, readRef(esm));
+        }
+    }
+
+    private static String originKey(boolean interior, String name, int gridX, int gridY) {
+        return interior ? "i:" + (name == null ? "" : name.toLowerCase(Locale.ROOT))
+            : "x:" + gridX + "," + gridY;
+    }
+
+    /**
+     * One MVRF pair (OpenMW components/esm3/loadcell.cpp:259-271 and
+     * apps/openmw/mwworld/store.cpp:515-530 @ f4bec41): the following
+     * FRMR describes a ref moved into the CNDT target cell. The origin
+     * cell never lists it; the target cell leases it (its DATA is in
+     * target-cell coordinates). Skipping the lease dropped whole
+     * floors: the Census and Excise Office west column is leased in.
+     */
+    private void readMovedRef(EsmReader esm, String originName, boolean originInterior, String originKey) {
+        esm.skipHSub();
+        String targetKey = null;
+        if (esm.isNextSub("CNDT")) {
+            esm.getSubHeader();
+            if (esm.leftSub() == 8) {
+                int gx = esm.getI32();
+                int gy = esm.getI32();
+                targetKey = "x:" + gx + "," + gy;
+            } else {
+                targetKey = "i:" + esm.takeString(esm.leftSub()).toLowerCase(Locale.ROOT);
+            }
+            esm.skipRestOfSub();
+        }
+        if (esm.peekNextSub("FRMR")) {
+            CellRef moved = readRef(esm);
+            noteRef(originName, originInterior, moved);
+            if (targetKey != null) {
+                leasedByTarget.computeIfAbsent(targetKey, k -> new LinkedHashMap<>())
+                    .put(originKey + "#" + moved.frmr, moved);
+            }
+        }
+    }
+
+    /** Append this cell's leased moved refs (store.cpp:522-532 @ f4bec41). */
+    private void appendLeasedRefs(LoadedCell cell) {
+        LinkedHashMap<String, CellRef> leased = leasedByTarget.get(
+            originKey(cell.interior, cell.name, cell.gridX, cell.gridY));
+        if (leased != null) {
+            cell.refs.addAll(leased.values());
         }
     }
 
@@ -2083,7 +2133,16 @@ public final class EsmFile {
         if (!ref.teleport || ref.destCell.isEmpty()) {
             return;
         }
-        inboundSpawns.putIfAbsent(ref.destCell.toLowerCase(Locale.ROOT), ref);
+        String key = ref.destCell.toLowerCase(Locale.ROOT);
+        inboundSpawns.putIfAbsent(key, ref);
+        // Every arrival door, in file order: the first candidate can
+        // hang over a void in the data (Census and Excise Office:
+        // PrisonMarker dest has no floor under it), so the viewer
+        // walks this list to the first spawn with ground below.
+        List<CellRef> candidates = inboundCandidates.computeIfAbsent(key, k -> new ArrayList<>());
+        if (!candidates.contains(ref)) {
+            candidates.add(ref);
+        }
     }
 
     private void applyCensusExitSpawn(LoadedCell cell) {
@@ -2210,6 +2269,8 @@ public final class EsmFile {
         /** OpenMW loadcell.hpp:164 @ f4bec41: HasWater flag, or exterior. */
         public boolean hasWater;
         public boolean hasSpawn;
+        /** Every arrival door into this cell, in file order (first is spawnPos). */
+        public final List<CellRef> spawnCandidates = new ArrayList<>();
         public LandRecord land;
         public final List<LandRecord> lands = new ArrayList<>();
         public final List<GridTile> tiles = new ArrayList<>();

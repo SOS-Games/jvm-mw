@@ -1825,10 +1825,26 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         if (loadedCell.hasSpawn) {
-            placeEye(loadedCell.spawnPos, loadedCell.spawnRot[2]);
+            // First arrival door with ground under it wins: the first
+            // candidate can hang over a void (Census and Excise Office
+            // PrisonMarker dest), which otherwise drops the player
+            // through the world at chargen spawn.
+            CellRef chosen = null;
+            for (CellRef candidate : loadedCell.spawnCandidates) {
+                placeEye(candidate.destPos, candidate.destRot[2]);
+                if (BulletWorld.probeFloorAt(eye, loadedCell.interior)) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+            if (chosen == null) {
+                placeEye(loadedCell.spawnPos, loadedCell.spawnRot[2]);
+                chosen = loadedCell.spawnCandidates.isEmpty() ? null : loadedCell.spawnCandidates.get(0);
+            }
             snapWalk();
-            Gdx.app.log("JVM-MW", "spawn inbound tes=(" + loadedCell.spawnPos[0] + ','
-                + loadedCell.spawnPos[1] + ',' + loadedCell.spawnPos[2] + ')');
+            Gdx.app.log("JVM-MW", "spawn inbound tes=(" + eye.x + ','
+                + (-eye.z) + ',' + (eye.y - EYE_HEIGHT) + ")"
+                + (chosen == null ? "" : " via " + chosen.refId));
         } else {
             CellRef door = findTeleportDoor(loadedCell);
             if (door != null) {

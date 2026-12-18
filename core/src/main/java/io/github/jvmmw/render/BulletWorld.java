@@ -545,6 +545,25 @@ public final class BulletWorld {
         }
     }
 
+    /**
+     * Down-sweep probe mirroring {@link #snapSpawn}: true when a
+     * walkable floor lies within the snap reach below the eye's feet.
+     * Used to skip arrival spawns that hang over a void in the data.
+     */
+    public static boolean probeFloorAt(Vector3 eye, boolean interior) {
+        if (!hasPhysics()) {
+            return false;
+        }
+        float origin = eye.y - EYE_HEIGHT;
+        SweepHit best = motor.hit();
+        if (interior) {
+            motor.sweepDown(eye.x, origin + 8f, eye.z, STEP_DOWN + 96f);
+            return best.ok && best.walkable && best.y <= origin + 8f;
+        }
+        motor.sweepDown(eye.x, origin + 256f, eye.z, 512f);
+        return best.ok && best.walkable;
+    }
+
     public static void snapSpawn(Vector3 eye, boolean interior) {
         if (!hasPhysics()) {
             return;
