@@ -15,6 +15,18 @@ class MovementRulesTest {
         assertEquals(200f, MovementRules.capacity(40), 1e-9);
     }
 
+    // actor.cpp:50-58: inventory minus Feather plus Burden, floored at 0.
+    // 100 - 30 + 10 = 80; 100 - 150 + 0 floors to 0; burden alone adds.
+    @Test
+    void encumbranceCases() {
+        assertEquals(80f, MovementRules.encumbrance(100, 30, 10), 1e-9);
+        assertEquals(0f, MovementRules.encumbrance(100, 150, 0), 1e-9);
+        assertEquals(25f, MovementRules.encumbrance(0, 0, 25), 1e-9);
+        // Over capacity (250 over Strength 40 capacity 200) stops an NPC.
+        float enc = MovementRules.normalizedEncumbrance(250, MovementRules.capacity(40));
+        assertEquals(0f, MovementRules.npcMaxSpeed(40, 0, enc, false, false, false, 0, 0, false, false, false), 1e-9);
+    }
+
     // npc.cpp:1431-1437: 100 + 0.01*40*100 = 140, encumbrance cuts 0.3 per point.
     @Test
     void npcWalkSpeedMath() {

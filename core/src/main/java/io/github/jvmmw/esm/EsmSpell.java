@@ -18,10 +18,14 @@ public final class EsmSpell {
     public static final int AUTOCALC = 0x1;
     /** SPDT flag bit 2: casting always succeeds. */
     public static final int ALWAYS = 0x4;
-    /** SPDT type for a normal spell. Powers and other types never roll. */
+    /** SPDT spell types (loadspel.hpp:23-31 @ f4bec41). */
     public static final int TYPE_SPELL = 0;
+    public static final int TYPE_ABILITY = 1;
+    public static final int TYPE_BLIGHT = 2;
+    public static final int TYPE_DISEASE = 3;
+    public static final int TYPE_CURSE = 4;
     /** SPDT type for a once-per-day power. */
-    public static final int TYPE_POWER = 1;
+    public static final int TYPE_POWER = 5;
 
     public String id = "";
     public String name = "";

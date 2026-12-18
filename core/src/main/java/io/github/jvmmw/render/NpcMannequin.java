@@ -9,6 +9,7 @@ import io.github.jvmmw.actor.ActorStats;
 import io.github.jvmmw.actor.EffectInstance;
 import io.github.jvmmw.actor.EffectInstances;
 import io.github.jvmmw.actor.PlayerStats;
+import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.AiPackage;
@@ -282,10 +283,12 @@ public final class NpcMannequin {
     public final Vector3 lastMeleeHitPos = new Vector3();
     /** Cell of the latest update; caster picks and enchant lookups read its spell tables. */
     private EsmFile.LoadedCell currentCell;
+    /** Latest accumulated game hours from update, for power cooldowns. */
+    private float hoursPassedNow;
     /** Reused delivery scratch: filtered lines and their magnitude and resist rolls. */
     private final List<EsmEffect> lineScratch = new ArrayList<>();
     private int[] magnitudeRollScratch = new int[8];
-    private int[] resistRollScratch = new int[8];
+    private float[] resistRollScratch = new float[8];
     /** Reused NPC school-skill scratch, filled per cast pick so no array is made per frame. */
     private final int[] schoolScratch = new int[6];
     private final float[] hourUnused = new float[1];
@@ -524,6 +527,7 @@ public final class NpcMannequin {
             dst.attackCooldownLeft = src.attackCooldownLeft;
             dst.ammoLeft = src.ammoLeft;
             dst.lootCounts = src.lootCounts;
+            dst.spells = src.spells;
             dst.vitals.health = src.vitals.health;
             dst.vitals.fatigue = src.vitals.fatigue;
             dst.corpse = src.corpse;
@@ -608,6 +612,7 @@ public final class NpcMannequin {
         actor.stats = ActorStats.fromNpc(npc);
         actor.npcRecord = npc;
         actor.lootCounts = inv.counts;
+        actor.spells = new Spells(npc.spells);
         cacheNpcGear(actor, cell, inv);
         if (actor.rangedWeaponObj != null && actor.rangedWeaponObj.model != null
             && !actor.rangedWeaponObj.model.isEmpty()) {
@@ -672,6 +677,7 @@ public final class NpcMannequin {
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromCreature(crea);
         actor.stats = ActorStats.fromCreature(crea);
         actor.creaRecord = crea;
+        actor.spells = new Spells(crea.spells);
         collectSkins(placed, actor.skins);
         if (crea.bipedal()) {
             addAnimSource(actor, XBASE);
@@ -1098,6 +1104,7 @@ public final class NpcMannequin {
 
     public void update(float dt, float hoursPassed, EsmFile.LoadedCell cell, PerspectiveCamera cam) {
         currentCell = cell;
+        hoursPassedNow = hoursPassed;
         navBudget = 4;
         frameIndex++;
         int index = 0;
@@ -1127,6 +1134,10 @@ public final class NpcMannequin {
             // Effect instances age beside regen, outside the Bullet gate,
             // so a poisoned actor waiting on collision still burns down.
             EffectInstances.tick(actor.effects, actor.vitals, actor.stats, dt, DebugVars.combat, combatRng);
+            EffectInstances.refreshEquipment(actor.effects, actor.stats, actorRef(actor),
+                wornConstantEffects(actor, cell), cell.magicEffectsByIndex, combatRng);
+            EffectInstances.refreshSpellStore(actor.effects, actor.stats, actorRef(actor),
+                actorSpellStore(actor, cell), cell.magicEffectsByIndex, combatRng);
             if (actor.vitals.dead()) {
                 kill(actor);
                 placeActorBound(actor);
@@ -1335,7 +1346,7 @@ public final class NpcMannequin {
             return;
         }
         if (!actor.creature && actor.castCooldownLeft <= 0f && actor.npcRecord != null
-            && !actor.npcRecord.spells.isEmpty() && currentCell != null) {
+            && actor.spells != null && !actor.spells.isEmpty() && currentCell != null) {
             float dist2 = dx * dx + dy * dy;
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
             boolean clear = standClear(actor, chestZ, dist2, strikeRange);
@@ -1466,9 +1477,12 @@ public final class NpcMannequin {
         double fatigueTerm = CombatRules.fatigueTerm(actor.vitals.fatigue, actor.vitals.baseFatigue);
         double sound = effectAggregate(actor.effects, MagicRules.EFFECT_SOUND);
         double silence = effectAggregate(actor.effects, MagicRules.EFFECT_SILENCE);
-        for (String id : actor.npcRecord.spells) {
+        for (String id : actor.spells.getSpells()) {
             EsmSpell spell = currentCell.spells.get(id);
             if (spell == null || !hasTargetLine(spell)) {
+                continue;
+            }
+            if (spell.type == EsmSpell.TYPE_POWER && !actor.spells.canUsePower(id, hoursPassedNow)) {
                 continue;
             }
             if (MagicRules.spellCost(spell, mgefs) > actor.vitals.magicka) {
@@ -1499,10 +1513,12 @@ public final class NpcMannequin {
         double silence = effectAggregate(actor.effects, MagicRules.EFFECT_SILENCE);
         double magicka = actor.vitals.magicka;
         int cost = MagicRules.spellCost(spell, mgefs);
+        boolean powerReady = spell.type != EsmSpell.TYPE_POWER || actor.spells == null
+            || actor.spells.canUsePower(spell.id, hoursPassedNow);
         double uncapped = MagicRules.uncappedCastChance(spell, mgefs, schoolScratch, willpower, luck,
-            fatigueTerm, sound, silence, magicka, false, true);
+            fatigueTerm, sound, silence, magicka, false, powerReady);
         double chance = MagicRules.castChance(spell, mgefs, schoolScratch, willpower, luck,
-            fatigueTerm, sound, silence, magicka);
+            fatigueTerm, sound, silence, magicka, powerReady);
         actor.vitals.magicka = Math.max(0f, actor.vitals.magicka - cost);
         // OpenMW worldimp.cpp:2854-2863 @ f4bec41: cast fatigue loss (0 in vanilla data).
         float castFatigueLoss = cost * (MagicRules.FATIGUE_SPELL_BASE + 0f * MagicRules.FATIGUE_SPELL_MULT);
@@ -1516,6 +1532,10 @@ public final class NpcMannequin {
         if (combatRng.nextInt(100) >= chance) {
             queueFizzle(fx, fy, fz);
             return;
+        }
+        // OpenMW spellcasting.cpp:424-426 @ f4bec41: stamp spent powers.
+        if (spell.type == EsmSpell.TYPE_POWER && actor.spells != null) {
+            actor.spells.usePower(spell.id, hoursPassedNow);
         }
         queueFlash(fx, fy, fz, ProjectilePool.spellElement(spell));
         float sx = actor.tesPos[0];
@@ -1924,7 +1944,7 @@ public final class NpcMannequin {
     private void applyFiltered(List<EffectInstance> list, List<EsmEffect> lines, int rangeFilter,
                                EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster,
                                MagicRules.Target target) {
-        applyFiltered(list, lines, rangeFilter, mgefs, sourceId, caster, target, null, null, -1, false);
+        applyFiltered(list, lines, rangeFilter, mgefs, sourceId, caster, target, null, null, -1, false, "", "");
     }
 
     /**
@@ -1940,7 +1960,7 @@ public final class NpcMannequin {
                                EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster,
                                MagicRules.Target target, List<EffectInstance> casterList,
                                MagicRules.Target casterTarget, int absorbCost,
-                               boolean absorbRestorePending) {
+                               boolean absorbRestorePending, String casterRef, String itemRef) {
         if (list == null || lines == null) {
             return;
         }
@@ -1955,18 +1975,20 @@ public final class NpcMannequin {
         }
         if (magnitudeRollScratch.length < lineScratch.size()) {
             magnitudeRollScratch = new int[lineScratch.size()];
-            resistRollScratch = new int[lineScratch.size()];
+            resistRollScratch = new float[lineScratch.size()];
         }
         for (int i = 0; i < lineScratch.size(); i++) {
             EsmEffect line = lineScratch.get(i);
             int span = Math.max(0, line.magnMax - line.magnMin);
             magnitudeRollScratch[i] = combatRng.nextInt(span + 1);
-            resistRollScratch[i] = combatRng.nextInt(101);
+            // spellresistance.cpp:57 @ f4bec41: closed float roll in [0,100].
+            resistRollScratch[i] = combatRng.nextFloat() * 100f;
         }
         boolean protections = casterList != null && target != null && !target.isCaster;
         if (!protections) {
-            EffectInstances.applyLines(list, lineScratch, mgefs, sourceId, caster, target,
-                magnitudeRollScratch, resistRollScratch);
+            EffectInstances.applyLinesEx(list, lineScratch, mgefs, sourceId, caster, target,
+                magnitudeRollScratch, resistRollScratch,
+                new EffectInstances.Ctx(casterRef, itemRef, true));
             return;
         }
         String source = sourceId == null ? "" : sourceId.toLowerCase(java.util.Locale.ROOT);
@@ -1979,19 +2001,21 @@ public final class NpcMannequin {
                 }
                 if (inst.effectId == MagicRules.EFFECT_REFLECT && !inst.ignoreReflect && casterList != list
                     && MagicRules.protectionSucceeds(combatRng.nextInt(100), inst.lastRolled)) {
-                    EffectInstances.applyLines(casterList, List.of(line), mgefs, sourceId, caster,
-                        casterTarget, new int[]{magnitudeRollScratch[i]}, new int[]{resistRollScratch[i]});
+                    EffectInstances.applyLinesEx(casterList, List.of(line), mgefs, sourceId, caster,
+                        casterTarget, new int[]{magnitudeRollScratch[i]}, new float[]{resistRollScratch[i]},
+                        new EffectInstances.Ctx(refOfList(list), "", true));
                     for (EffectInstance created : casterList) {
                         if (created != null && created.effectId == line.effectId
                             && created.skill == line.skill && created.attribute == line.attribute
                             && source.equals(created.sourceId)) {
                             created.ignoreReflect = true;
+                            created.ignoreAbsorb = true;
                         }
                     }
                     handled = true;
                     break;
                 }
-                if (inst.effectId == MagicRules.EFFECT_SPELL_ABSORPTION
+                if (inst.effectId == MagicRules.EFFECT_SPELL_ABSORPTION && !inst.ignoreAbsorb
                     && MagicRules.protectionSucceeds(combatRng.nextInt(100), inst.lastRolled)) {
                     if (absorbCost >= 0 && absorbRestorePending) {
                         pendingPlayerMagicka += Math.min(absorbCost, inst.lastRolled);
@@ -2001,8 +2025,9 @@ public final class NpcMannequin {
                 }
             }
             if (!handled) {
-                EffectInstances.applyLines(list, List.of(line), mgefs, sourceId, caster, target,
-                    new int[]{magnitudeRollScratch[i]}, new int[]{resistRollScratch[i]});
+                EffectInstances.applyLinesEx(list, List.of(line), mgefs, sourceId, caster, target,
+                    new int[]{magnitudeRollScratch[i]}, new float[]{resistRollScratch[i]},
+                    new EffectInstances.Ctx(casterRef, itemRef, true));
             }
         }
     }
@@ -2021,6 +2046,23 @@ public final class NpcMannequin {
         return new MagicRules.Target(willpower, luck, fatigueTerm, 100.0, false);
     }
 
+    /** Stable identity for one placed actor, standing in for OpenMW's caster RefNum. */
+    private static String actorRef(NpcActor actor) {
+        return actor.placed == null ? "" : "pl" + System.identityHashCode(actor.placed);
+    }
+
+    private String refOfList(List<EffectInstance> effects) {
+        if (effects == playerEffects) {
+            return "player";
+        }
+        for (NpcActor actor : actors) {
+            if (actor.effects == effects) {
+                return actorRef(actor);
+            }
+        }
+        return "";
+    }
+
     private MagicRules.Target playerTarget(boolean selfCast) {
         double luck = playerFighter != null ? playerFighter.luck : 40;
         double fatigueTerm = playerFighter != null ? playerFighter.fatigueTerm : 1.0;
@@ -2036,7 +2078,7 @@ public final class NpcMannequin {
         }
         if (byPlayer) {
             applyFiltered(actor.effects, spell.effects, 2, mgefs, spell.id, caster, actorTarget(actor),
-                playerEffects, playerTarget(false), MagicRules.spellCost(spell, mgefs), true);
+                playerEffects, playerTarget(false), MagicRules.spellCost(spell, mgefs), true, "player", "");
         } else {
             applyFiltered(actor.effects, spell.effects, 2, mgefs, spell.id, caster, actorTarget(actor));
         }
@@ -2058,7 +2100,7 @@ public final class NpcMannequin {
         // Absorb can block the bolt; reflect and the magicka restore need the
         // NPC caster actor, which the bolt path does not carry (ledgered).
         applyFiltered(playerEffects, spell.effects, 2, mgefs, spell.id, caster, playerTarget(false),
-            playerEffects, null, -1, false);
+            playerEffects, null, -1, false, "", "");
     }
 
     /** Touch lines delivered into the melee reach arc. A passive NPC victim turns hostile. */
@@ -2076,7 +2118,7 @@ public final class NpcMannequin {
             }
         }
         applyFiltered(actor.effects, lines, 1, mgefs, sourceId, caster, actorTarget(actor),
-            playerEffects, playerTarget(false), absorbCost, true);
+            playerEffects, playerTarget(false), absorbCost, true, "player", "");
         queueFlash(actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, -actor.tesPos[1],
             lines.isEmpty() ? 4 : ProjectilePool.elementIndex(lines.get(0).effectId));
         if (!actor.creature) {
@@ -2088,7 +2130,8 @@ public final class NpcMannequin {
     /** Lines landing on the player list: self delivery and NPC bolt impacts. */
     public void applyPlayerSpell(List<EsmEffect> lines, int rangeFilter, EsmMagicEffect[] mgefs,
                                  String sourceId, MagicRules.Caster caster, boolean selfCast) {
-        applyFiltered(playerEffects, lines, rangeFilter, mgefs, sourceId, caster, playerTarget(selfCast));
+        applyFiltered(playerEffects, lines, rangeFilter, mgefs, sourceId, caster, playerTarget(selfCast),
+            null, null, -1, false, selfCast ? "player" : "", "");
         if (selfCast && !lines.isEmpty()) {
             queueFlash(playerX, playerZ + 64f, -playerY,
                 ProjectilePool.elementIndex(lines.get(0).effectId));
@@ -2150,14 +2193,67 @@ public final class NpcMannequin {
             playerFighter != null ? playerFighter.fatigueTerm : 1.0, 100.0);
         EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
         applyFiltered(victim.effects, enchant.effects, 3, mgefs, enchant.id, caster, actorTarget(victim),
-            playerEffects, playerTarget(false), -1, false);
-        applyFiltered(playerEffects, enchant.effects, 0, mgefs, enchant.id, caster, playerTarget(true));
+            playerEffects, playerTarget(false), -1, false, "player", weapon.id);
+        applyFiltered(playerEffects, enchant.effects, 0, mgefs, enchant.id, caster, playerTarget(true),
+            null, null, -1, false, "player", weapon.id);
+    }
+
+    private final Map<String, List<EsmEffect>> wornScratch = new java.util.HashMap<>();
+    private final Map<String, EsmSpell> spellStoreScratch = new java.util.HashMap<>();
+
+    /** Constant-effect lines of everything the actor wears or holds, keyed by lowercase item id. */
+    private Map<String, List<EsmEffect>> wornConstantEffects(NpcActor actor, EsmFile.LoadedCell cell) {
+        wornScratch.clear();
+        if (cell != null) {
+            for (EsmObject obj : actor.armorBySlot.values()) {
+                putConstant(wornScratch, obj, cell);
+            }
+            putConstant(wornScratch, actor.weaponObj, cell);
+            putConstant(wornScratch, actor.rangedWeaponObj, cell);
+        }
+        return wornScratch;
+    }
+
+    private static void putConstant(Map<String, List<EsmEffect>> out, EsmObject obj, EsmFile.LoadedCell cell) {
+        if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
+            return;
+        }
+        EsmEnchantment ench = cell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
+        if (ench != null && ench.type == EsmEnchantment.CONSTANT_EFFECT) {
+            out.put(obj.id.toLowerCase(java.util.Locale.ROOT), ench.effects);
+        }
+    }
+
+    /** The actor's spell-store records present in this cell, keyed by lowercase spell id. */
+    private Map<String, EsmSpell> actorSpellStore(NpcActor actor, EsmFile.LoadedCell cell) {
+        spellStoreScratch.clear();
+        if (cell != null && actor.spells != null) {
+            for (String id : actor.spells.getSpells()) {
+                EsmSpell spell = cell.spells.get(id.toLowerCase(java.util.Locale.ROOT));
+                if (spell != null) {
+                    spellStoreScratch.put(spell.id.toLowerCase(java.util.Locale.ROOT), spell);
+                }
+            }
+        }
+        return spellStoreScratch;
     }
 
     /** Player instance tick from the app combat timers. Allocates nothing. */
     public void tickPlayerEffects(float dt, io.github.jvmmw.actor.ActorVitals vitals, ActorStats stats) {
         playerEffectStats = stats;
         EffectInstances.tick(playerEffects, vitals, stats, dt, DebugVars.combat, combatRng);
+    }
+
+    /** Worn constant effects and spell-store grants for the player (activespells.cpp:245-349 @ f4bec41). */
+    public void refreshPlayerConstantEffects(Map<String, List<EsmEffect>> worn,
+                                             Map<String, EsmSpell> known, EsmMagicEffect[] mgefs) {
+        EffectInstances.refreshEquipment(playerEffects, playerEffectStats, "player", worn, mgefs, combatRng);
+        EffectInstances.refreshSpellStore(playerEffects, playerEffectStats, "player", known, mgefs, combatRng);
+    }
+
+    /** Live player instances for read-only diagnostics. */
+    public List<EffectInstance> playerEffectsLive() {
+        return playerEffects;
     }
 
     /** Live instances on the player (F3 readout). */
@@ -2181,13 +2277,8 @@ public final class NpcMannequin {
     }
 
     private static float effectAggregate(List<EffectInstance> list, int effectId) {
-        float sum = 0f;
-        for (EffectInstance instance : list) {
-            if (instance != null && instance.effectId == effectId) {
-                sum += instance.lastRolled;
-            }
-        }
-        return sum;
+        // Aggregated pools with per-add truncation (magiceffects.cpp @ f4bec41).
+        return io.github.jvmmw.actor.MagicEffects.magnitudeOf(list, effectId);
     }
 
     /** NPC Willpower for cast and target rolls. Autocalc records take the snapshot fallback. */
@@ -3646,10 +3737,11 @@ public final class NpcMannequin {
      * Ground-speed scale for package movement: the OpenMW top speed
      * (MovementRules, npc.cpp:919-960 and creature.cpp:526-560
      * @ f4bec41) over the walk clip speed, times the debug wander
-     * knob relative to its default 3.0. Encumbrance and swimming read
-     * 0 for Java actors (no inventory weight, no swim locomotion).
+     * knob relative to its default 3.0. NPC encumbrance reads the
+     * actor's inventory weight (actor.cpp:50-58 @ f4bec41); swimming
+     * still reads false (no swim locomotion).
      */
-    private static float actorSpeedScale(NpcActor actor, boolean running) {
+    private float actorSpeedScale(NpcActor actor, boolean running) {
         float raw = actor.creature ? DebugVars.creaWanderSpeed : DebugVars.wanderSpeed;
         float knob = (raw > 0.01f ? raw : 0.01f) / 3.0f;
         float clip = walkClip(actor);
@@ -3671,17 +3763,40 @@ public final class NpcMannequin {
             boolean auto = npc == null || npc.autocalc;
             int speedAttr = auto ? 40 : (int) actor.stats.modifiedAttribute(4);
             int athletics = auto ? 0 : (int) actor.stats.modifiedSkill(PlayerStats.SKILL_ATHLETICS);
-            speedU = MovementRules.npcMaxSpeed(speedAttr, athletics, 0f, false, running, false,
+            float enc = MovementRules.normalizedEncumbrance(actorEncumbranceWeight(actor),
+                MovementRules.capacity((int) actor.stats.modifiedAttribute(CombatRules.ATTRIBUTE_STRENGTH)));
+            speedU = MovementRules.npcMaxSpeed(speedAttr, athletics, enc, false, running, false,
                 levitate, swift, paralyzed, false, actor.vitals.dead());
         }
         return speedU / clip * knob;
     }
 
-    private static float wanderScale(NpcActor actor) {
+    /**
+     * Carried weight for the speed roll (actor.cpp:50-58 @ f4bec41):
+     * inventory contents summed by record weight, minus Feather plus
+     * Burden magnitudes, floored at zero. The werewolf zero branch
+     * (npc.cpp:1068-1073) has no Java counterpart yet.
+     */
+    private float actorEncumbranceWeight(NpcActor actor) {
+        float weight = 0f;
+        if (actor.lootCounts != null && currentCell != null) {
+            for (Map.Entry<String, Integer> entry : actor.lootCounts.entrySet()) {
+                EsmObject obj = currentCell.objects.get(entry.getKey().toLowerCase(Locale.ROOT));
+                if (obj != null) {
+                    weight += obj.weight * entry.getValue();
+                }
+            }
+        }
+        float feather = effectAggregate(actor.effects, MagicRules.EFFECT_FEATHER);
+        float burden = effectAggregate(actor.effects, MagicRules.EFFECT_BURDEN);
+        return MovementRules.encumbrance(weight, feather, burden);
+    }
+
+    private float wanderScale(NpcActor actor) {
         return actorSpeedScale(actor, false);
     }
 
-    private static float runScale(NpcActor actor) {
+    private float runScale(NpcActor actor) {
         return actorSpeedScale(actor, true);
     }
 
@@ -4599,6 +4714,8 @@ public final class NpcMannequin {
         String ammoItemId = "";
         /** This actor's rolled inventory counts for corpse loot; null falls back to the template. */
         Map<String, Integer> lootCounts;
+        /** Known spells, abilities, and spent powers (spells.cpp @ f4bec41). */
+        Spells spells;
         EsmObject ammoObj;
         int ammoLeft;
         Map<Integer, EsmObject> armorBySlot = Map.of();

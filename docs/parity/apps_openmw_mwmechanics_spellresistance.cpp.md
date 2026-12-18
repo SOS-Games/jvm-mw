@@ -5,8 +5,8 @@ Tracker: [missing-items.md](missing-items.md).
 
 | OpenMW function | Lines | Java location | Status |
 |---|---|---|---|
-| getEffectMultiplier | 10-19 | Computed inline in EffectInstances.applyLines (1 - percent/100) | PORTED |
-| getEffectResistance | 21-45 | MagicRules.resistancePercent | PORTED: formula matches exactly (fatigue-scaled save, 50/cast-chance scaling, no-magnitude handling). One granularity note: OpenMW rolls a float in [0,100], Java rolls an int in [0,100] |
-| getEffectResistanceAttribute | 47-72 | MagicRules.resistanceAttr | PORTED: resist minus weakness plus shield, summed over the target's live effects |
+| getEffectMultiplier | 10-19 | Computed inline in EffectInstances.applyLines (1 - percent/100) | PORTED: self-casts roll resistance too (spelleffects.cpp:369-375); the OpenMW skip is Flag_Ignore_Resistances on spell-store effects, which lands with the activespells pass |
+| getEffectResistance | 21-45 | MagicRules.resistancePercent | PORTED: formula, full 47-entry resist map (loadmgef.cpp:288-347), float roll in [0,100] (spellresistance.cpp:57), and the null-spell castChance 100 default (spellresistance.cpp:50-52) all match |
+| getEffectResistanceAttribute | 47-72 | MagicRules.resistanceAttr | PORTED: resist minus weakness plus shield over the full 44-entry weakness map (loadmgef.cpp:365-420). Sums live instances until the aggregated pool store lands (magiceffects ledger) |
 
 Counts for this file (3 rows): PORTED 3, DIFFERS 0, SKIPPED 0, MISSING 0.

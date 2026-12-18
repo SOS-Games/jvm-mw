@@ -1355,6 +1355,20 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Worn constant effects and spell-store grants for the player. */
+    public void refreshPlayerConstantEffects(java.util.Map<String, java.util.List<EsmEffect>> worn,
+                                             java.util.Map<String, EsmSpell> known,
+                                             EsmMagicEffect[] mgefs) {
+        if (mannequin != null) {
+            mannequin.refreshPlayerConstantEffects(worn, known, mgefs);
+        }
+    }
+
+    /** Live player instances for read-only diagnostics. */
+    public java.util.List<io.github.jvmmw.actor.EffectInstance> playerEffectsLive() {
+        return mannequin == null ? java.util.List.of() : mannequin.playerEffectsLive();
+    }
+
     /** Live instances on the player (F3 readout). */
     public int playerEffectCount() {
         return mannequin == null ? 0 : mannequin.playerEffectCount();

@@ -75,10 +75,15 @@ public final class MagicRules {
     public static final int EFFECT_FIRE_SHIELD = 4;
     public static final int EFFECT_LIGHTNING_SHIELD = 5;
     public static final int EFFECT_FROST_SHIELD = 6;
+    public static final int EFFECT_BURDEN = 7;
+    public static final int EFFECT_FEATHER = 8;
     public static final int EFFECT_FIRE_DAMAGE = 14;
     public static final int EFFECT_SHOCK_DAMAGE = 15;
     public static final int EFFECT_FROST_DAMAGE = 16;
     public static final int EFFECT_DRAIN_ATTRIBUTE = 17;
+    public static final int EFFECT_DRAIN_HEALTH = 18;
+    public static final int EFFECT_DRAIN_MAGICKA = 19;
+    public static final int EFFECT_DRAIN_FATIGUE = 20;
     public static final int EFFECT_DRAIN_SKILL = 21;
     public static final int EFFECT_DAMAGE_ATTRIBUTE = 22;
     public static final int EFFECT_DAMAGE_HEALTH = 23;
@@ -90,15 +95,29 @@ public final class MagicRules {
     public static final int EFFECT_WEAKNESS_TO_FROST = 29;
     public static final int EFFECT_WEAKNESS_TO_SHOCK = 30;
     public static final int EFFECT_WEAKNESS_TO_MAGICKA = 31;
+    public static final int EFFECT_WEAKNESS_TO_COMMON_DISEASE = 32;
+    public static final int EFFECT_WEAKNESS_TO_BLIGHT_DISEASE = 33;
+    public static final int EFFECT_WEAKNESS_TO_CORPRUS_DISEASE = 34;
     public static final int EFFECT_WEAKNESS_TO_POISON = 35;
     public static final int EFFECT_WEAKNESS_TO_NORMAL_WEAPONS = 36;
+    public static final int EFFECT_DISINTEGRATE_WEAPON = 37;
+    public static final int EFFECT_DISINTEGRATE_ARMOR = 38;
     public static final int EFFECT_INVISIBILITY = 39;
     public static final int EFFECT_CHAMELEON = 40;
     public static final int EFFECT_SANCTUARY = 42;
+    public static final int EFFECT_CHARM = 44;
     public static final int EFFECT_PARALYZE = 45;
     public static final int EFFECT_SILENCE = 46;
     public static final int EFFECT_BLIND = 47;
     public static final int EFFECT_SOUND = 48;
+    public static final int EFFECT_CALM_HUMANOID = 49;
+    public static final int EFFECT_CALM_CREATURE = 50;
+    public static final int EFFECT_FRENZY_HUMANOID = 51;
+    public static final int EFFECT_FRENZY_CREATURE = 52;
+    public static final int EFFECT_DEMORALIZE_HUMANOID = 53;
+    public static final int EFFECT_DEMORALIZE_CREATURE = 54;
+    public static final int EFFECT_RALLY_HUMANOID = 55;
+    public static final int EFFECT_RALLY_CREATURE = 56;
     public static final int EFFECT_RESTORE_ATTRIBUTE = 74;
     public static final int EFFECT_RESTORE_HEALTH = 75;
     public static final int EFFECT_RESTORE_MAGICKA = 76;
@@ -110,13 +129,20 @@ public final class MagicRules {
     public static final int EFFECT_FORTIFY_FATIGUE = 82;
     public static final int EFFECT_FORTIFY_SKILL = 83;
     public static final int EFFECT_ABSORB_ATTRIBUTE = 85;
+    public static final int EFFECT_ABSORB_HEALTH = 86;
+    public static final int EFFECT_ABSORB_MAGICKA = 87;
+    public static final int EFFECT_ABSORB_FATIGUE = 88;
     public static final int EFFECT_ABSORB_SKILL = 89;
     public static final int EFFECT_RESIST_FIRE = 90;
     public static final int EFFECT_RESIST_FROST = 91;
     public static final int EFFECT_RESIST_SHOCK = 92;
     public static final int EFFECT_RESIST_MAGICKA = 93;
+    public static final int EFFECT_RESIST_COMMON_DISEASE = 94;
+    public static final int EFFECT_RESIST_BLIGHT_DISEASE = 95;
+    public static final int EFFECT_RESIST_CORPRUS_DISEASE = 96;
     public static final int EFFECT_RESIST_POISON = 97;
     public static final int EFFECT_RESIST_NORMAL_WEAPONS = 98;
+    public static final int EFFECT_RESIST_PARALYSIS = 99;
     public static final int EFFECT_SPELL_ABSORPTION = 67;
     public static final int EFFECT_REFLECT = 68;
     public static final int EFFECT_SWIFT_SWIM = 1;
@@ -124,6 +150,9 @@ public final class MagicRules {
     public static final int EFFECT_JUMP = 9;
     public static final int EFFECT_LEVITATE = 10;
     public static final int EFFECT_FORTIFY_ATTACK = 117;
+    public static final int EFFECT_TURN_UNDEAD = 101;
+    public static final int EFFECT_CORPRUS = 132;
+    public static final int EFFECT_VAMPIRISM = 133;
 
     /**
      * Stored-order skill index per school index (MEDT order:
@@ -205,34 +234,101 @@ public final class MagicRules {
         java.util.Arrays.fill(RESIST_FOR, -1);
         java.util.Arrays.fill(WEAKNESS_FOR, -1);
         java.util.Arrays.fill(SHIELD_FOR, -1);
+        // Full map: loadmgef.cpp:288-347 @ f4bec41 (makeResistancesMap).
         RESIST_FOR[EFFECT_FIRE_DAMAGE] = EFFECT_RESIST_FIRE;
         RESIST_FOR[EFFECT_FROST_DAMAGE] = EFFECT_RESIST_FROST;
         RESIST_FOR[EFFECT_SHOCK_DAMAGE] = EFFECT_RESIST_SHOCK;
         RESIST_FOR[EFFECT_POISON] = EFFECT_RESIST_POISON;
+        RESIST_FOR[EFFECT_PARALYZE] = EFFECT_RESIST_PARALYSIS;
+        RESIST_FOR[EFFECT_VAMPIRISM] = EFFECT_RESIST_COMMON_DISEASE;
+        RESIST_FOR[EFFECT_CORPRUS] = EFFECT_RESIST_CORPRUS_DISEASE;
+        RESIST_FOR[EFFECT_DISINTEGRATE_WEAPON] = EFFECT_SANCTUARY;
+        RESIST_FOR[EFFECT_DISINTEGRATE_ARMOR] = EFFECT_SANCTUARY;
+        RESIST_FOR[EFFECT_DRAIN_ATTRIBUTE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DRAIN_HEALTH] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DRAIN_MAGICKA] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DRAIN_FATIGUE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DRAIN_SKILL] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DAMAGE_ATTRIBUTE] = EFFECT_RESIST_MAGICKA;
         RESIST_FOR[EFFECT_DAMAGE_HEALTH] = EFFECT_RESIST_MAGICKA;
         RESIST_FOR[EFFECT_DAMAGE_MAGICKA] = EFFECT_RESIST_MAGICKA;
         RESIST_FOR[EFFECT_DAMAGE_FATIGUE] = EFFECT_RESIST_MAGICKA;
-        // loadmgef.cpp:294-309 @ f4bec41: drain, damage, and absorb attribute and skill resist as magicka.
-        RESIST_FOR[EFFECT_DRAIN_ATTRIBUTE] = EFFECT_RESIST_MAGICKA;
-        RESIST_FOR[EFFECT_DRAIN_SKILL] = EFFECT_RESIST_MAGICKA;
-        RESIST_FOR[EFFECT_DAMAGE_ATTRIBUTE] = EFFECT_RESIST_MAGICKA;
         RESIST_FOR[EFFECT_DAMAGE_SKILL] = EFFECT_RESIST_MAGICKA;
         RESIST_FOR[EFFECT_ABSORB_ATTRIBUTE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_ABSORB_HEALTH] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_ABSORB_MAGICKA] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_ABSORB_FATIGUE] = EFFECT_RESIST_MAGICKA;
         RESIST_FOR[EFFECT_ABSORB_SKILL] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_FIRE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_FROST] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_SHOCK] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_MAGICKA] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_COMMON_DISEASE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_BLIGHT_DISEASE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_CORPRUS_DISEASE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_POISON] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_WEAKNESS_TO_NORMAL_WEAPONS] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_BURDEN] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_CHARM] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_SILENCE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_BLIND] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_SOUND] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_CALM_HUMANOID] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_CALM_CREATURE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_FRENZY_HUMANOID] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_FRENZY_CREATURE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DEMORALIZE_HUMANOID] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_DEMORALIZE_CREATURE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_RALLY_HUMANOID] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_RALLY_CREATURE] = EFFECT_RESIST_MAGICKA;
+        RESIST_FOR[EFFECT_TURN_UNDEAD] = EFFECT_RESIST_MAGICKA;
+        // Full map: loadmgef.cpp:365-420 @ f4bec41 (makeWeaknessesMap).
+        // Paralyze has no weakness entry there, and neither do the
+        // disintegrate kinds.
         WEAKNESS_FOR[EFFECT_FIRE_DAMAGE] = EFFECT_WEAKNESS_TO_FIRE;
         WEAKNESS_FOR[EFFECT_FROST_DAMAGE] = EFFECT_WEAKNESS_TO_FROST;
         WEAKNESS_FOR[EFFECT_SHOCK_DAMAGE] = EFFECT_WEAKNESS_TO_SHOCK;
         WEAKNESS_FOR[EFFECT_POISON] = EFFECT_WEAKNESS_TO_POISON;
+        WEAKNESS_FOR[EFFECT_VAMPIRISM] = EFFECT_WEAKNESS_TO_COMMON_DISEASE;
+        WEAKNESS_FOR[EFFECT_CORPRUS] = EFFECT_WEAKNESS_TO_CORPRUS_DISEASE;
+        WEAKNESS_FOR[EFFECT_DRAIN_ATTRIBUTE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DRAIN_HEALTH] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DRAIN_MAGICKA] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DRAIN_FATIGUE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DRAIN_SKILL] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DAMAGE_ATTRIBUTE] = EFFECT_WEAKNESS_TO_MAGICKA;
         WEAKNESS_FOR[EFFECT_DAMAGE_HEALTH] = EFFECT_WEAKNESS_TO_MAGICKA;
         WEAKNESS_FOR[EFFECT_DAMAGE_MAGICKA] = EFFECT_WEAKNESS_TO_MAGICKA;
         WEAKNESS_FOR[EFFECT_DAMAGE_FATIGUE] = EFFECT_WEAKNESS_TO_MAGICKA;
-        // loadmgef.cpp:368-383 @ f4bec41: same six kinds weaken as magicka.
-        WEAKNESS_FOR[EFFECT_DRAIN_ATTRIBUTE] = EFFECT_WEAKNESS_TO_MAGICKA;
-        WEAKNESS_FOR[EFFECT_DRAIN_SKILL] = EFFECT_WEAKNESS_TO_MAGICKA;
-        WEAKNESS_FOR[EFFECT_DAMAGE_ATTRIBUTE] = EFFECT_WEAKNESS_TO_MAGICKA;
         WEAKNESS_FOR[EFFECT_DAMAGE_SKILL] = EFFECT_WEAKNESS_TO_MAGICKA;
         WEAKNESS_FOR[EFFECT_ABSORB_ATTRIBUTE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_ABSORB_HEALTH] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_ABSORB_MAGICKA] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_ABSORB_FATIGUE] = EFFECT_WEAKNESS_TO_MAGICKA;
         WEAKNESS_FOR[EFFECT_ABSORB_SKILL] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_FIRE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_FROST] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_SHOCK] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_MAGICKA] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_COMMON_DISEASE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_BLIGHT_DISEASE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_CORPRUS_DISEASE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_POISON] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_WEAKNESS_TO_NORMAL_WEAPONS] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_BURDEN] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_CHARM] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_SILENCE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_BLIND] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_SOUND] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_CALM_HUMANOID] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_CALM_CREATURE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_FRENZY_HUMANOID] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_FRENZY_CREATURE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DEMORALIZE_HUMANOID] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_DEMORALIZE_CREATURE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_RALLY_HUMANOID] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_RALLY_CREATURE] = EFFECT_WEAKNESS_TO_MAGICKA;
+        WEAKNESS_FOR[EFFECT_TURN_UNDEAD] = EFFECT_WEAKNESS_TO_MAGICKA;
         SHIELD_FOR[EFFECT_FIRE_DAMAGE] = EFFECT_FIRE_SHIELD;
         SHIELD_FOR[EFFECT_SHOCK_DAMAGE] = EFFECT_LIGHTNING_SHIELD;
         SHIELD_FOR[EFFECT_FROST_DAMAGE] = EFFECT_FROST_SHIELD;
@@ -257,7 +353,8 @@ public final class MagicRules {
         }
     }
 
-    /** The receiving side. {@code isCaster} marks self-casts, which skip resistance. */
+    /** The receiving side. {@code isCaster} marks self-casts for the
+     * reflect/absorb protection gate; resistance rolls for self-casts too. */
     public static final class Target extends Caster {
         public boolean isCaster;
 
@@ -595,8 +692,12 @@ public final class MagicRules {
                                             double willpower, double luck, double fatigueTerm,
                                             double soundMagnitude, double silenceMagnitude, double magicka,
                                             boolean checkMagicka, boolean powerReady) {
+        // OpenMW spellresistance.cpp:50-52 @ f4bec41: with no spell the
+        // resistance roll keeps castChance 100. Java cast callers guard
+        // null spells themselves; this default only feeds resistance
+        // scaling.
         if (spell == null) {
-            return 0.0;
+            return 100.0;
         }
         if (spell.type == EsmSpell.TYPE_POWER) {
             return powerReady ? 100.0 : 0.0;
@@ -628,8 +729,17 @@ public final class MagicRules {
     public static double castChance(EsmSpell spell, EsmMagicEffect[] byIndex, int[] schoolSkills,
                                     double willpower, double luck, double fatigueTerm,
                                     double soundMagnitude, double silenceMagnitude, double magicka) {
+        return castChance(spell, byIndex, schoolSkills, willpower, luck, fatigueTerm,
+            soundMagnitude, silenceMagnitude, magicka, true);
+    }
+
+    /** Cast chance with the once-per-day power gate (spells.cpp:192-197 @ f4bec41). */
+    public static double castChance(EsmSpell spell, EsmMagicEffect[] byIndex, int[] schoolSkills,
+                                    double willpower, double luck, double fatigueTerm,
+                                    double soundMagnitude, double silenceMagnitude, double magicka,
+                                    boolean powerReady) {
         double chance = uncappedCastChance(spell, byIndex, schoolSkills, willpower, luck, fatigueTerm,
-            soundMagnitude, silenceMagnitude, magicka, false, true);
+            soundMagnitude, silenceMagnitude, magicka, false, powerReady);
         return Math.max(0.0, Math.min(100.0, chance));
     }
 
@@ -662,21 +772,20 @@ public final class MagicRules {
         if (list == null) {
             return 0.0;
         }
+        // Aggregated pools (magiceffects.cpp @ f4bec41): resist minus
+        // weakness plus the elemental shield kind.
         double sum = 0.0;
         int resist = resistEffectFor(effectId);
         int weakness = weaknessEffectFor(effectId);
         int shield = shieldEffectFor(effectId);
-        for (EffectInstance instance : list) {
-            if (instance == null) {
-                continue;
-            }
-            if (instance.effectId == resist) {
-                sum += instance.lastRolled;
-            } else if (instance.effectId == weakness) {
-                sum -= instance.lastRolled;
-            } else if (instance.effectId == shield) {
-                sum += instance.lastRolled;
-            }
+        if (resist >= 0) {
+            sum += io.github.jvmmw.actor.MagicEffects.magnitudeOf(list, resist);
+        }
+        if (weakness >= 0) {
+            sum -= io.github.jvmmw.actor.MagicEffects.magnitudeOf(list, weakness);
+        }
+        if (shield >= 0) {
+            sum += io.github.jvmmw.actor.MagicEffects.magnitudeOf(list, shield);
         }
         return sum;
     }

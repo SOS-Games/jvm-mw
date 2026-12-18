@@ -1,12 +1,15 @@
 package io.github.jvmmw.actor;
 
+import io.github.jvmmw.esm.CombatRules;
 import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmSpell;
 import io.github.jvmmw.esm.MagicRules;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Live-effect storage operations: landing effect lines on one
@@ -22,8 +25,11 @@ public final class EffectInstances {
     /**
      * Lands effect lines on {@code list}. Magnitude rolls once per
      * application, then scales by the resistance multiplier unless
-     * the target is the caster or the kind has no resistance entry;
-     * a zero multiplier creates nothing. An entry with the same
+     * the kind has no resistance entry; self-casts roll resistance
+     * too (spelleffects.cpp:369-375 @ f4bec41). OpenMW skips
+     * resistance only via Flag_Ignore_Resistances on spell-store
+     * effects, which lands with the activespells pass. A zero
+     * multiplier creates nothing. An entry with the same
      * effect, skill, attribute, and source refreshes in place; a
      * different source coexists. {@code magnitudeRolls} and
      * {@code resistRolls} run parallel to {@code lines}; missing
@@ -32,66 +38,233 @@ public final class EffectInstances {
     public static void applyLines(List<EffectInstance> list, List<EsmEffect> lines,
                                   EsmMagicEffect[] mgefs, String sourceId,
                                   MagicRules.Caster caster, MagicRules.Target target,
-                                  int[] magnitudeRolls, int[] resistRolls) {
+                                  int[] magnitudeRolls, float[] resistRolls) {
         if (list == null || lines == null) {
             return;
         }
         String source = sourceId == null ? "" : sourceId.toLowerCase(Locale.ROOT);
         double casterUncapped = caster == null ? 100.0 : caster.uncappedChance;
-        boolean targetIsCaster = target != null && target.isCaster;
         double targetWillpower = target == null ? 0.0 : target.willpower;
         double targetLuck = target == null ? 0.0 : target.luck;
         double targetFatigueTerm = target == null ? 1.0 : target.fatigueTerm;
+        Ctx ctx = new Ctx();
         for (int i = 0; i < lines.size(); i++) {
             EsmEffect line = lines.get(i);
             EsmMagicEffect mgef = MagicRules.mgefAt(mgefs, line.effectId);
             if (mgef == null) {
                 continue;
             }
-            float durationTotal = (mgef.flags & MagicRules.FLAG_NO_DURATION) != 0
-                ? 1f : line.duration;
             int magnitudeRoll = magnitudeRolls != null && i < magnitudeRolls.length ? magnitudeRolls[i] : 0;
-            float rolled = MagicRules.magnitudeFor(line, mgef, magnitudeRoll);
-            float resistMultiplier = 1f;
-            if (!targetIsCaster && MagicRules.hasResistEntry(line.effectId)) {
-                int resistRoll = resistRolls != null && i < resistRolls.length ? resistRolls[i] : 0;
-                boolean noMagnitude = (mgef.flags & MagicRules.FLAG_NO_MAGNITUDE) != 0;
-                double percent = MagicRules.resistancePercent(line.effectId,
-                    MagicRules.resistanceAttr(list, line.effectId), noMagnitude,
-                    targetWillpower, targetLuck, targetFatigueTerm, casterUncapped, resistRoll);
-                double multiplier = 1.0 - percent / 100.0;
-                if (multiplier == 0.0) {
-                    continue;
-                }
-                resistMultiplier = (float) multiplier;
-                rolled = (float) (rolled * multiplier);
+            float resistRoll = resistRolls != null && i < resistRolls.length ? resistRolls[i] : 0;
+            Rolled rolled = rollLine(list, line, mgef, magnitudeRoll, resistRoll, false,
+                casterUncapped, targetWillpower, targetLuck, targetFatigueTerm);
+            if (rolled.skip) {
+                continue;
             }
             EffectInstance existing = find(list, line.effectId, line.skill, line.attribute, source);
-            EffectInstance instance = existing != null ? existing : new EffectInstance();
             // OpenMW spelleffects.cpp:1251-1255 @ f4bec41: a landed applied-once effect
             // ignores later applications, so a refresh keeps its roll and only
             // restarts the clock. Re-rolling here would double-apply the pools.
             boolean keepLanded = existing != null && existing.appliedOnceDone
                 && (mgef.flags & MagicRules.FLAG_APPLIED_ONCE) != 0;
-            instance.effectId = line.effectId;
-            instance.skill = line.skill;
-            instance.attribute = line.attribute;
-            instance.magnMin = line.magnMin;
-            instance.magnMax = line.magnMax;
-            if (!keepLanded) {
-                instance.lastRolled = rolled;
-                instance.resistMultiplier = resistMultiplier;
-                instance.appliedOnceDone = false;
-            }
-            instance.flags = mgef.flags;
-            instance.harmful = (mgef.flags & MagicRules.FLAG_HARMFUL) != 0;
-            instance.sourceId = source;
-            instance.durationTotal = durationTotal;
-            instance.timeLeft = durationTotal;
             if (existing == null) {
-                list.add(instance);
+                list.add(newInstance(line, mgef, source, ctx, rolled, casterUncapped));
+            } else {
+                fillInstance(existing, line, mgef, source, ctx, rolled, casterUncapped, keepLanded);
             }
         }
+    }
+
+    /**
+     * OpenMW ActiveSpellParams identity (activespells.cpp:487-512 @ f4bec41):
+     * who cast it, from what item, and the temporary, stackable,
+     * equipment, and spell-store flags. Defaults match a landed spell.
+     */
+    public static final class Ctx {
+        public String casterRef = "";
+        public String itemRef = "";
+        public boolean temporary = true;
+        public boolean stackable;
+        public boolean equipment;
+        public boolean spellStore;
+        public boolean ignoreResistances;
+
+        public Ctx() {
+        }
+
+        public Ctx(String casterRef, String itemRef, boolean temporary) {
+            this.casterRef = casterRef == null ? "" : casterRef.toLowerCase(Locale.ROOT);
+            this.itemRef = itemRef == null ? "" : itemRef.toLowerCase(Locale.ROOT);
+            this.temporary = temporary;
+        }
+    }
+
+    /**
+     * Lands lines with OpenMW addToSpells merge semantics
+     * (activespells.cpp:487-512 @ f4bec41). A live group with the
+     * same source, caster, and item absorbs a non-temporary
+     * re-application untouched; a temporary one merges only the
+     * line indexes it does not already carry, and on any clash the
+     * old group expires this tick with reversal while the new
+     * lines land fresh. Stackable applications always add a new
+     * group. Line identity here is effect, skill, and attribute,
+     * standing in for OpenMW's per-line effect index.
+     */
+    public static void applyLinesEx(List<EffectInstance> list, List<EsmEffect> lines,
+                                    EsmMagicEffect[] mgefs, String sourceId,
+                                    MagicRules.Caster caster, MagicRules.Target target,
+                                    int[] magnitudeRolls, float[] resistRolls, Ctx ctx) {
+        if (list == null || lines == null) {
+            return;
+        }
+        if (ctx == null) {
+            ctx = new Ctx();
+        }
+        String source = sourceId == null ? "" : sourceId.toLowerCase(Locale.ROOT);
+        String casterRef = ctx.casterRef == null ? "" : ctx.casterRef.toLowerCase(Locale.ROOT);
+        String itemRef = ctx.itemRef == null ? "" : ctx.itemRef.toLowerCase(Locale.ROOT);
+        Ctx normalized = new Ctx(casterRef, itemRef, ctx.temporary);
+        normalized.stackable = ctx.stackable;
+        normalized.equipment = ctx.equipment;
+        normalized.spellStore = ctx.spellStore;
+        normalized.ignoreResistances = ctx.ignoreResistances;
+        double casterUncapped = caster == null ? 100.0 : caster.uncappedChance;
+        double targetWillpower = target == null ? 0.0 : target.willpower;
+        double targetLuck = target == null ? 0.0 : target.luck;
+        double targetFatigueTerm = target == null ? 1.0 : target.fatigueTerm;
+        List<EffectInstance> candidates = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            EsmEffect line = lines.get(i);
+            EsmMagicEffect mgef = MagicRules.mgefAt(mgefs, line.effectId);
+            if (mgef == null) {
+                continue;
+            }
+            int magnitudeRoll = magnitudeRolls != null && i < magnitudeRolls.length ? magnitudeRolls[i] : 0;
+            float resistRoll = resistRolls != null && i < resistRolls.length ? resistRolls[i] : 0;
+            Rolled rolled = rollLine(list, line, mgef, magnitudeRoll, resistRoll,
+                normalized.ignoreResistances,
+                casterUncapped, targetWillpower, targetLuck, targetFatigueTerm);
+            if (rolled.skip) {
+                continue;
+            }
+            candidates.add(newInstance(line, mgef, source, normalized, rolled, casterUncapped));
+        }
+        if (candidates.isEmpty()) {
+            return;
+        }
+        List<EffectInstance> group = new ArrayList<>();
+        for (EffectInstance instance : list) {
+            if (instance != null && source.equals(instance.sourceId)
+                && casterRef.equals(instance.casterRef) && itemRef.equals(instance.itemRef)) {
+                group.add(instance);
+            }
+        }
+        if (!group.isEmpty() && !normalized.stackable) {
+            if (!normalized.temporary) {
+                return;
+            }
+            boolean clash = false;
+            for (EffectInstance candidate : candidates) {
+                for (EffectInstance instance : group) {
+                    if (sameIndex(candidate, instance)) {
+                        clash = true;
+                        break;
+                    }
+                }
+                if (clash) {
+                    break;
+                }
+            }
+            if (!clash) {
+                for (EffectInstance candidate : candidates) {
+                    boolean present = false;
+                    for (EffectInstance instance : group) {
+                        if (sameIndex(candidate, instance)) {
+                            present = true;
+                            break;
+                        }
+                    }
+                    if (!present) {
+                        list.add(candidate);
+                    }
+                }
+                return;
+            }
+            for (EffectInstance instance : group) {
+                instance.timeLeft = 0f;
+            }
+        }
+        list.addAll(candidates);
+    }
+
+    private static boolean sameIndex(EffectInstance a, EffectInstance b) {
+        return a.effectId == b.effectId && a.skill == b.skill && a.attribute == b.attribute;
+    }
+
+    private static final class Rolled {
+        float magnitude;
+        float multiplier = 1f;
+        boolean skip;
+    }
+
+    /** One application-frame roll: magnitude, then resistance scaling (spelleffects.cpp:369-389 @ f4bec41). */
+    private static Rolled rollLine(List<EffectInstance> list, EsmEffect line, EsmMagicEffect mgef,
+                                   int magnitudeRoll, float resistRoll, boolean ignoreResistances,
+                                   double casterUncapped, double targetWillpower, double targetLuck,
+                                   double targetFatigueTerm) {
+        Rolled rolled = new Rolled();
+        rolled.magnitude = MagicRules.magnitudeFor(line, mgef, magnitudeRoll);
+        if (!ignoreResistances && MagicRules.hasResistEntry(line.effectId)) {
+            boolean noMagnitude = (mgef.flags & MagicRules.FLAG_NO_MAGNITUDE) != 0;
+            double percent = MagicRules.resistancePercent(line.effectId,
+                MagicRules.resistanceAttr(list, line.effectId), noMagnitude,
+                targetWillpower, targetLuck, targetFatigueTerm, casterUncapped, resistRoll);
+            double multiplier = 1.0 - percent / 100.0;
+            if (multiplier == 0.0) {
+                rolled.skip = true;
+                return rolled;
+            }
+            rolled.multiplier = (float) multiplier;
+            rolled.magnitude = (float) (rolled.magnitude * multiplier);
+        }
+        return rolled;
+    }
+
+    private static EffectInstance newInstance(EsmEffect line, EsmMagicEffect mgef, String source,
+                                              Ctx ctx, Rolled rolled, double casterUncapped) {
+        EffectInstance instance = new EffectInstance();
+        fillInstance(instance, line, mgef, source, ctx, rolled, casterUncapped, false);
+        return instance;
+    }
+
+    private static void fillInstance(EffectInstance instance, EsmEffect line, EsmMagicEffect mgef,
+                                     String source, Ctx ctx, Rolled rolled, double casterUncapped,
+                                     boolean keepLanded) {
+        instance.effectId = line.effectId;
+        instance.skill = line.skill;
+        instance.attribute = line.attribute;
+        instance.magnMin = line.magnMin;
+        instance.magnMax = line.magnMax;
+        instance.magnMinF = line.magnMin;
+        instance.magnMaxF = line.magnMax;
+        if (!keepLanded) {
+            instance.lastRolled = rolled.magnitude;
+            instance.resistMultiplier = rolled.multiplier;
+            instance.appliedOnceDone = false;
+        }
+        instance.flags = mgef.flags;
+        instance.harmful = (mgef.flags & MagicRules.FLAG_HARMFUL) != 0;
+        instance.sourceId = source;
+        instance.durationTotal = (mgef.flags & MagicRules.FLAG_NO_DURATION) != 0 ? 1f : line.duration;
+        instance.timeLeft = instance.durationTotal;
+        instance.casterRef = ctx.casterRef;
+        instance.itemRef = ctx.itemRef;
+        instance.temporary = ctx.temporary;
+        instance.stackable = ctx.stackable;
+        instance.equipment = ctx.equipment;
+        instance.spellStore = ctx.spellStore;
+        instance.ignoreResistances = ctx.ignoreResistances;
+        instance.casterUncapped = (float) casterUncapped;
     }
 
     private static EffectInstance find(List<EffectInstance> list, int effectId, int skill,
@@ -157,10 +330,43 @@ public final class EffectInstances {
             boolean pending = onceKind && !instance.appliedOnceDone;
             float rolled = instance.lastRolled;
             if (rng != null && !appliedOnce) {
-                int span = Math.max(0, instance.magnMax - instance.magnMin);
-                float fresh = instance.magnMin + (span == 0 ? 0 : rng.nextInt(span + 1));
-                rolled = fresh * instance.resistMultiplier;
-                instance.lastRolled = rolled;
+                boolean recomputed = false;
+                // OpenMW spelleffects.cpp:370-389 @ f4bec41: protections run
+                // every tick and scale the stored magnitude range by this
+                // tick's resistance multiplier, against live totals.
+                if (stats != null && vitals != null && !instance.ignoreResistances
+                    && MagicRules.hasResistEntry(instance.effectId)
+                    && (instance.flags & MagicRules.FLAG_NO_MAGNITUDE) == 0) {
+                    if (instance.magnMaxF == 0f && instance.magnMax != 0) {
+                        instance.magnMinF = instance.magnMin;
+                        instance.magnMaxF = instance.magnMax;
+                    }
+                    double willpower = stats.modifiedAttribute(2);
+                    double luck = stats.modifiedAttribute(7);
+                    double fatigueTerm = CombatRules.fatigueTerm(vitals.fatigue, vitals.baseFatigue);
+                    double percent = MagicRules.resistancePercent(instance.effectId,
+                        MagicRules.resistanceAttr(list, instance.effectId), false,
+                        willpower, luck, fatigueTerm, instance.casterUncapped, rng.nextInt(100));
+                    double multiplier = 1.0 - percent / 100.0;
+                    recomputed = true;
+                    if (multiplier == 0.0) {
+                        instance.timeLeft = 0f;
+                        rolled = 0f;
+                        instance.lastRolled = 0f;
+                    } else {
+                        instance.magnMinF *= (float) multiplier;
+                        instance.magnMaxF *= (float) multiplier;
+                        int spanF = Math.max(0, Math.round(instance.magnMaxF - instance.magnMinF));
+                        rolled = instance.magnMinF + (spanF == 0 ? 0 : rng.nextInt(spanF + 1));
+                        instance.lastRolled = rolled;
+                    }
+                }
+                if (!recomputed) {
+                    int span = Math.max(0, instance.magnMax - instance.magnMin);
+                    float fresh = instance.magnMin + (span == 0 ? 0 : rng.nextInt(span + 1));
+                    rolled = fresh * instance.resistMultiplier;
+                    instance.lastRolled = rolled;
+                }
             }
             // OpenMW spelleffects.cpp:1251-1255 @ f4bec41: a landed applied-once
             // effect is not applied again while it stays active.
@@ -294,6 +500,201 @@ public final class EffectInstances {
                 // shield, silence, and sound are passive aggregates.
             }
         }
+    }
+
+    /**
+     * OpenMW activespells.cpp:667-670 @ f4bec41: removes every group
+     * cast by one actor, reversing landed writes. Returns the count.
+     */
+    public static int purgeByCaster(List<EffectInstance> list, String casterRef, ActorStats stats) {
+        if (list == null) {
+            return 0;
+        }
+        String caster = casterRef == null ? "" : casterRef.toLowerCase(Locale.ROOT);
+        int removed = 0;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            EffectInstance instance = list.get(i);
+            if (instance != null && caster.equals(instance.casterRef)) {
+                if (stats != null && instance.appliedOnceDone) {
+                    reverseKind(instance, stats);
+                }
+                list.remove(i);
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * OpenMW activespells.cpp:644-647 @ f4bec41: removes every group
+     * from one source spell, reversing landed writes. Returns the count.
+     */
+    public static int removeEffectsBySourceSpellId(List<EffectInstance> list, String sourceId, ActorStats stats) {
+        if (list == null) {
+            return 0;
+        }
+        String source = sourceId == null ? "" : sourceId.toLowerCase(Locale.ROOT);
+        int removed = 0;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            EffectInstance instance = list.get(i);
+            if (instance != null && source.equals(instance.sourceId)) {
+                if (stats != null && instance.appliedOnceDone) {
+                    reverseKind(instance, stats);
+                }
+                list.remove(i);
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * OpenMW activespells.cpp:654-665 @ f4bec41: removes landed
+     * instances of one effect kind, optionally narrowed to one
+     * skill or attribute (-1 matches either). Unlanded applied-once
+     * instances stay, mirroring the Flag_Applied predicate. Returns
+     * the count.
+     */
+    public static int purgeEffect(List<EffectInstance> list, int effectId, int skill, int attribute,
+                                  ActorStats stats) {
+        if (list == null) {
+            return 0;
+        }
+        int removed = 0;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            EffectInstance instance = list.get(i);
+            if (instance == null || instance.effectId != effectId) {
+                continue;
+            }
+            if ((instance.flags & MagicRules.FLAG_APPLIED_ONCE) != 0 && !instance.appliedOnceDone) {
+                continue;
+            }
+            if (skill >= 0 && instance.skill != skill) {
+                continue;
+            }
+            if (attribute >= 0 && instance.attribute != attribute) {
+                continue;
+            }
+            if (stats != null && instance.appliedOnceDone) {
+                reverseKind(instance, stats);
+            }
+            list.remove(i);
+            removed++;
+        }
+        return removed;
+    }
+
+    /**
+     * OpenMW activespells.cpp:312-349 @ f4bec41: constant effects of
+     * worn items. Groups whose item is no longer worn are removed
+     * with reversal; worn items not yet represented land their
+     * self-range lines. {@code wornConstantByItem} keys are
+     * lowercase item ids.
+     */
+    public static void refreshEquipment(List<EffectInstance> list, ActorStats stats, String selfRef,
+                                        Map<String, List<EsmEffect>> wornConstantByItem,
+                                        EsmMagicEffect[] mgefs, java.util.Random rng) {
+        if (list == null || wornConstantByItem == null) {
+            return;
+        }
+        for (int i = list.size() - 1; i >= 0; i--) {
+            EffectInstance instance = list.get(i);
+            if (instance != null && instance.equipment
+                && !wornConstantByItem.containsKey(instance.itemRef)) {
+                if (stats != null && instance.appliedOnceDone) {
+                    reverseKind(instance, stats);
+                }
+                list.remove(i);
+            }
+        }
+        for (Map.Entry<String, List<EsmEffect>> entry : wornConstantByItem.entrySet()) {
+            String itemId = entry.getKey() == null ? "" : entry.getKey().toLowerCase(Locale.ROOT);
+            boolean active = false;
+            for (EffectInstance instance : list) {
+                if (instance != null && instance.equipment && itemId.equals(instance.itemRef)) {
+                    active = true;
+                    break;
+                }
+            }
+            if (!active) {
+                Ctx ctx = new Ctx(selfRef, itemId, false);
+                ctx.equipment = true;
+                applySelfLines(list, entry.getValue(), mgefs, itemId, ctx, rng);
+            }
+        }
+    }
+
+    /**
+     * OpenMW activespells.cpp:245-262 and 298-310 @ f4bec41: grants
+     * from the spell store. Live groups whose spell became a plain
+     * spell or power are removed with reversal; known ability,
+     * blight, disease, and curse spells not yet active land their
+     * self-range lines ignoring resistances.
+     */
+    public static void refreshSpellStore(List<EffectInstance> list, ActorStats stats, String selfRef,
+                                         Map<String, EsmSpell> knownSpells,
+                                         EsmMagicEffect[] mgefs, java.util.Random rng) {
+        if (list == null || knownSpells == null) {
+            return;
+        }
+        for (int i = list.size() - 1; i >= 0; i--) {
+            EffectInstance instance = list.get(i);
+            if (instance != null && instance.spellStore) {
+                EsmSpell spell = knownSpells.get(instance.sourceId);
+                if (spell != null && (spell.type == EsmSpell.TYPE_SPELL || spell.type == EsmSpell.TYPE_POWER)) {
+                    if (stats != null && instance.appliedOnceDone) {
+                        reverseKind(instance, stats);
+                    }
+                    list.remove(i);
+                }
+            }
+        }
+        for (EsmSpell spell : knownSpells.values()) {
+            if (spell == null || spell.type == EsmSpell.TYPE_SPELL || spell.type == EsmSpell.TYPE_POWER) {
+                continue;
+            }
+            String spellId = spell.id == null ? "" : spell.id.toLowerCase(Locale.ROOT);
+            boolean active = false;
+            for (EffectInstance instance : list) {
+                if (instance != null && spellId.equals(instance.sourceId)) {
+                    active = true;
+                    break;
+                }
+            }
+            if (!active) {
+                Ctx ctx = new Ctx(selfRef, "", false);
+                ctx.spellStore = true;
+                ctx.ignoreResistances = true;
+                applySelfLines(list, spell.effects, mgefs, spellId, ctx, rng);
+            }
+        }
+    }
+
+    /** Lands the self-range lines of a constant grant, rolling magnitudes from {@code rng} when present. */
+    private static void applySelfLines(List<EffectInstance> list, List<EsmEffect> lines,
+                                       EsmMagicEffect[] mgefs, String sourceId, Ctx ctx,
+                                       java.util.Random rng) {
+        if (lines == null) {
+            return;
+        }
+        List<EsmEffect> self = new ArrayList<>();
+        for (EsmEffect line : lines) {
+            if (line != null && line.range == 0) {
+                self.add(line);
+            }
+        }
+        if (self.isEmpty()) {
+            return;
+        }
+        int[] magnitudeRolls = new int[self.size()];
+        float[] resistRolls = new float[self.size()];
+        for (int i = 0; i < self.size(); i++) {
+            EsmEffect line = self.get(i);
+            int span = Math.max(0, line.magnMax - line.magnMin);
+            magnitudeRolls[i] = rng == null || span == 0 ? 0 : rng.nextInt(span + 1);
+            resistRolls[i] = rng == null ? 0f : rng.nextFloat() * 100f;
+        }
+        applyLinesEx(list, self, mgefs, sourceId, null, null, magnitudeRolls, resistRolls, ctx);
     }
 
     /**

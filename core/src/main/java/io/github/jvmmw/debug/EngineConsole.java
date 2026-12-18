@@ -28,6 +28,7 @@ import io.github.sosgames.engine.threed.RenderProbe;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Engine console wired into the headless debug CLI. Commands are help,
@@ -64,6 +65,9 @@ public final class EngineConsole {
         registry.register(new BarterPricesCommand());
         registry.register(new MagicSpellCommand());
         registry.register(new MagicAttributesCommand());
+        registry.register(new MagicResistanceCommand());
+        registry.register(new MagicSpellsCommand());
+        registry.register(new MagicActiveCommand());
         registry.register(new SkillProgressionCommand());
         registry.register(new CombatContactCommand());
         registry.register(new MovementSpeedsCommand());
@@ -277,13 +281,14 @@ public final class EngineConsole {
             MagicRules.Caster caster = new MagicRules.Caster(40, 40, 1.0, 100);
             MagicRules.Target self = new MagicRules.Target(40, 40, 1.0, 100, true);
             int[] noRolls = {0};
+            float[] noResistRolls = {0f};
             EffectInstances.applyLines(list, List.of(
                 new EsmEffect(MagicRules.EFFECT_FORTIFY_ATTRIBUTE, -1, 0, 0, 0, 5, 10, 10),
                 new EsmEffect(MagicRules.EFFECT_DRAIN_ATTRIBUTE, -1, 1, 0, 0, 5, 15, 15),
                 new EsmEffect(MagicRules.EFFECT_DAMAGE_ATTRIBUTE, -1, 2, 0, 0, 0, 55, 55),
                 new EsmEffect(MagicRules.EFFECT_FORTIFY_SKILL, 10, -1, 0, 0, 5, 15, 15),
                 new EsmEffect(MagicRules.EFFECT_DAMAGE_SKILL, 10, -1, 0, 0, 0, 20, 20)),
-                mgefs, "script1", caster, self, new int[]{0, 0, 0, 0, 0}, new int[]{0, 0, 0, 0, 0});
+                mgefs, "script1", caster, self, new int[]{0, 0, 0, 0, 0}, new float[]{0f, 0f, 0f, 0f, 0f});
             EffectInstances.tick(list, vitals, stats, 0f, true, null);
             double strDuring = stats.modifiedAttribute(0);
             double intDuring = stats.modifiedAttribute(1);
@@ -291,7 +296,7 @@ public final class EngineConsole {
             double destrDuring = stats.modifiedSkill(10);
             EffectInstances.applyLines(list, List.of(
                 new EsmEffect(MagicRules.EFFECT_RESTORE_ATTRIBUTE, -1, 2, 0, 0, 0, 10, 10)),
-                mgefs, "script1", caster, self, noRolls, noRolls);
+                mgefs, "script1", caster, self, noRolls, noResistRolls);
             EffectInstances.tick(list, vitals, stats, 0f, true, null);
             double wilAfterRestore = stats.modifiedAttribute(2);
             for (int i = 0; i < 5; i++) {
@@ -302,10 +307,10 @@ public final class EngineConsole {
             double destrAfterFortifyExpiry = stats.modifiedSkill(10);
             EffectInstances.applyLines(list, List.of(
                 new EsmEffect(MagicRules.EFFECT_FORTIFY_ATTRIBUTE, -1, 3, 0, 0, 3, 30, 30)),
-                mgefs, "script-g", caster, self, noRolls, noRolls);
+                mgefs, "script-g", caster, self, noRolls, noResistRolls);
             EffectInstances.applyLines(list, List.of(
                 new EsmEffect(MagicRules.EFFECT_FORTIFY_ATTRIBUTE, -1, 3, 0, 0, 10, 20, 20)),
-                mgefs, "script-h", caster, self, noRolls, noRolls);
+                mgefs, "script-h", caster, self, noRolls, noResistRolls);
             EffectInstances.tick(list, vitals, stats, 0f, true, null);
             double agiDuring = stats.modifiedAttribute(3);
             for (int i = 0; i < 3; i++) {
@@ -318,11 +323,25 @@ public final class EngineConsole {
             double agiAfter = stats.modifiedAttribute(3);
             EffectInstances.applyLines(list, List.of(
                 new EsmEffect(MagicRules.EFFECT_RESTORE_SKILL, 10, -1, 0, 0, 0, 4, 4)),
-                mgefs, "script1", caster, self, noRolls, noRolls);
+                mgefs, "script1", caster, self, noRolls, noResistRolls);
             EffectInstances.tick(list, vitals, stats, 0f, true, null);
             double destrAfterRestore = stats.modifiedSkill(10);
             stats.attributes[4].setModifier(5);
             stats.attributes[4].setModifier(stats.attributes[4].getModifier() - 12);
+            // Aggregated pool sample (magiceffects.cpp @ f4bec41): two
+            // 0.1 rolls merge-truncate to 204/1024.
+            EffectInstance aggA = new EffectInstance();
+            aggA.effectId = MagicRules.EFFECT_FIRE_DAMAGE;
+            aggA.skill = -1;
+            aggA.attribute = -1;
+            aggA.lastRolled = 0.1f;
+            EffectInstance aggB = new EffectInstance();
+            aggB.effectId = MagicRules.EFFECT_FIRE_DAMAGE;
+            aggB.skill = -1;
+            aggB.attribute = -1;
+            aggB.lastRolled = 0.1f;
+            double aggPair = io.github.jvmmw.actor.MagicEffects.magnitudeOf(
+                List.of(aggA, aggB), MagicRules.EFFECT_FIRE_DAMAGE);
             Json.Obj data = Json.obj()
                 .put("strDuring", strDuring)
                 .put("strAfter", strAfter)
@@ -337,7 +356,197 @@ public final class EngineConsole {
                 .put("destrAfterFortifyExpiry", destrAfterFortifyExpiry)
                 .put("destrAfterRestore", destrAfterRestore)
                 .put("convDamage", (double) stats.attributes[4].getDamage())
-                .put("convModified", (double) stats.modifiedAttribute(4));
+                .put("convModified", (double) stats.modifiedAttribute(4))
+                .put("aggPair", aggPair);
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW spell resistance ports
+     * (spellresistance.cpp, loadmgef.cpp:288-347/365-420 @ f4bec41):
+     * full table entry counts, spot mappings, a fractional-roll percent
+     * at Willpower 40 Luck 40 (x 44 scaled by 50/100 = 22, roll 10.5),
+     * and the null-spell uncapped default.
+     */
+    private static final class MagicResistanceCommand implements Command {
+        @Override
+        public String name() {
+            return "magic.resistance";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW spell resistance samples (table coverage, float roll, null-spell default)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            int resistEntries = 0;
+            int weaknessEntries = 0;
+            for (int i = 0; i < MagicRules.EFFECT_COUNT; i++) {
+                if (MagicRules.resistEffectFor(i) >= 0) {
+                    resistEntries++;
+                }
+                if (MagicRules.weaknessEffectFor(i) >= 0) {
+                    weaknessEntries++;
+                }
+            }
+            Json.Obj data = Json.obj()
+                .put("resistEntries", resistEntries)
+                .put("weaknessEntries", weaknessEntries)
+                .put("burdenResist", MagicRules.resistEffectFor(MagicRules.EFFECT_BURDEN))
+                .put("paralyzeResist", MagicRules.resistEffectFor(MagicRules.EFFECT_PARALYZE))
+                .put("paralyzeWeakness", MagicRules.weaknessEffectFor(MagicRules.EFFECT_PARALYZE))
+                .put("disintegrateResist", MagicRules.resistEffectFor(MagicRules.EFFECT_DISINTEGRATE_WEAPON))
+                .put("vampirismResist", MagicRules.resistEffectFor(MagicRules.EFFECT_VAMPIRISM))
+                .put("corprusWeakness", MagicRules.weaknessEffectFor(MagicRules.EFFECT_CORPRUS))
+                .put("floatRollPercent", MagicRules.resistancePercent(
+                    MagicRules.EFFECT_FIRE_DAMAGE, 0, false, 40, 40, 1.0, 100, 10.5))
+                .put("nullSpellUncapped", MagicRules.uncappedCastChance(
+                    null, null, null, 0, 0, 1.0, 0, 0, 0, false, true));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW per-actor spell list
+     * (spells.cpp @ f4bec41): synthetic purge counts by spell type and
+     * the 24-hour power boundary at use time 100 (blocked at 123.9,
+     * ready at 124).
+     */
+    private static final class MagicSpellsCommand implements Command {
+        private static EsmSpell sampleSpell(String id, int type, int... effectIds) {
+            EsmSpell spell = new EsmSpell();
+            spell.id = id;
+            spell.type = type;
+            for (int effectId : effectIds) {
+                spell.effects.add(new EsmEffect(effectId, -1, -1, 0, 0, 0, 1, 1));
+            }
+            return spell;
+        }
+
+        @Override
+        public String name() {
+            return "magic.spells";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW per-actor spell list samples (purge counts, power cooldown)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            Map<String, EsmSpell> byId = Map.of(
+                "common", sampleSpell("common", EsmSpell.TYPE_DISEASE),
+                "blight", sampleSpell("blight", EsmSpell.TYPE_BLIGHT),
+                "blightcorp", sampleSpell("blightcorp", EsmSpell.TYPE_BLIGHT, MagicRules.EFFECT_CORPRUS),
+                "curse", sampleSpell("curse", EsmSpell.TYPE_CURSE),
+                "fireball", sampleSpell("fireball", EsmSpell.TYPE_SPELL),
+                "power", sampleSpell("power", EsmSpell.TYPE_POWER));
+            io.github.jvmmw.actor.Spells spells = new io.github.jvmmw.actor.Spells();
+            spells.addSpell("Fireball");
+            boolean dedup = !spells.addSpell("fireball");
+            spells.addSpell("common");
+            spells.addSpell("blight");
+            spells.addSpell("blightcorp");
+            spells.addSpell("curse");
+            spells.setSelectedSpell("fireball");
+            int purgedCommon = spells.purgeCommonDisease(byId);
+            int purgedBlight = spells.purgeBlightDisease(byId);
+            int purgedCorprus = spells.purgeCorprusDisease(byId);
+            int purgedCurses = spells.purgeCurses(byId);
+            boolean selectedKept = "fireball".equals(spells.getSelectedSpell());
+            spells.usePower("power", 100);
+            Json.Obj data = Json.obj()
+                .put("dedup", dedup)
+                .put("purgedCommon", purgedCommon)
+                .put("purgedBlight", purgedBlight)
+                .put("purgedCorprus", purgedCorprus)
+                .put("purgedCurses", purgedCurses)
+                .put("selectedKept", selectedKept)
+                .put("remaining", spells.getSpells().toString())
+                .put("powerReady1239", spells.canUsePower("power", 123.9))
+                .put("powerReady124", spells.canUsePower("power", 124));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Parity dump for the OpenMW active-spell store
+     * (activespells.cpp @ f4bec41): merge appends the missing line,
+     * purge by caster removes the group, and worn constant effects
+     * plus spell-store grants land one instance each.
+     */
+    private static final class MagicActiveCommand implements Command {
+        private static EsmMagicEffect mgef(int index, int flags) {
+            EsmMagicEffect mgef = new EsmMagicEffect();
+            mgef.index = index;
+            mgef.id = "E" + index;
+            mgef.flags = flags;
+            return mgef;
+        }
+
+        private static EsmEffect line(int effectId, int range, int duration, int magnMin, int magnMax) {
+            return new EsmEffect(effectId, -1, -1, range, 0, duration, magnMin, magnMax);
+        }
+
+        @Override
+        public String name() {
+            return "magic.active";
+        }
+
+        @Override
+        public String description() {
+            return "OpenMW active-spell samples (merge, purge by caster, equipment and spell-store grants)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            EsmMagicEffect[] byIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+            byIndex[14] = mgef(14, 0);
+            byIndex[15] = mgef(15, 0);
+            byIndex[16] = mgef(16, 0);
+            byIndex[80] = mgef(80, 0);
+            MagicRules.Caster caster = new MagicRules.Caster(40, 40, 1.0, 100);
+            MagicRules.Target self = new MagicRules.Target(40, 40, 1.0, 100, true);
+            List<EffectInstance> list = new ArrayList<>();
+            EffectInstances.Ctx ctx = new EffectInstances.Ctx("caster a", "", true);
+            EffectInstances.applyLinesEx(list,
+                List.of(line(14, 0, 10, 5, 5), line(15, 0, 10, 5, 5)), byIndex,
+                "spell x", caster, self, new int[]{0, 0}, new float[]{0f, 0f}, ctx);
+            int afterFirst = list.size();
+            EffectInstances.applyLinesEx(list,
+                List.of(line(16, 0, 10, 5, 5)), byIndex,
+                "spell x", caster, self, new int[]{0}, new float[]{0f}, ctx);
+            int afterMerge = list.size();
+            int purged = EffectInstances.purgeByCaster(list, "caster a", null);
+            EffectInstances.refreshEquipment(list, null, "player",
+                Map.of("boots x", List.of(line(80, 0, 0, 10, 10))), byIndex, null);
+            EsmSpell ability = new EsmSpell();
+            ability.id = "test ability";
+            ability.type = EsmSpell.TYPE_ABILITY;
+            ability.effects.add(line(14, 0, 10, 5, 5));
+            EffectInstances.refreshSpellStore(list, null, "player",
+                Map.of("test ability", ability), byIndex, null);
+            int equipment = 0;
+            int spellStore = 0;
+            for (EffectInstance instance : list) {
+                if (instance.equipment) {
+                    equipment++;
+                }
+                if (instance.spellStore) {
+                    spellStore++;
+                }
+            }
+            Json.Obj data = Json.obj()
+                .put("afterFirst", afterFirst)
+                .put("afterMerge", afterMerge)
+                .put("purgedByCaster", purged)
+                .put("equipmentCount", equipment)
+                .put("spellStoreCount", spellStore)
+                .put("total", list.size());
             return CommandResult.ok(data);
         }
     }
@@ -483,6 +692,11 @@ public final class EngineConsole {
                 .put("jumpFatigueLoss", (double) MovementRules.jumpFatigueLoss(0f))
                 .put("capacityStrength40", (double) MovementRules.capacity(40))
                 .put("normalizedEnc100of200", (double) MovementRules.normalizedEncumbrance(100, 200))
+                .put("encFeatherBurden", (double) MovementRules.encumbrance(100, 30, 10))
+                .put("encFloorZero", (double) MovementRules.encumbrance(100, 150, 0))
+                .put("overCapacitySpeed", (double) MovementRules.npcMaxSpeed(40, 0,
+                    MovementRules.normalizedEncumbrance(250, MovementRules.capacity(40)),
+                    false, false, false, 0, 0, false, false, false))
                 .put("gravity", (double) MovementRules.GRAVITY);
             return CommandResult.ok(data);
         }

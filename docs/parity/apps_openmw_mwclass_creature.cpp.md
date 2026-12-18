@@ -11,6 +11,6 @@ file. Java homes are MovementRules plus NpcMannequin wander/combat scales.
 | Creature::getMaxSpeed | 526-560 | MovementRules.creatureMaxSpeed, wired through NpcMannequin scales | PORTED: fly (record flag or levitate), swim, and walk branches match; normalized encumbrance reads 0 for Java creatures so the overencumbered zero never fires |
 | Creature::getWalkSpeed | 899-907 | MovementRules.creatureWalkSpeed | PORTED |
 | Creature::getRunSpeed | 909-912 | MovementRules.creatureWalkSpeed (run equals walk) | PORTED |
-| Creature::getSwimSpeed | 914-920 | MovementRules.npcSwimSpeed over the creature walk speed | PORTED |
+| Creature::getSwimSpeed | 914-920 | MovementRules.swimSpeed over the creature walk speed | PORTED |
 
 Counts for this file (4 rows): PORTED 4, DIFFERS 0, SKIPPED 0, MISSING 0.

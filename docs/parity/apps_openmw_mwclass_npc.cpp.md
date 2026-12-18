@@ -13,10 +13,15 @@ NPC wiring in JvmMwApp and NpcMannequin.
 | Npc::getMaxSpeed | 919-960 | MovementRules.npcMaxSpeed, wired for the player in JvmMwApp and for actors through NpcMannequin wander/combat scales | PORTED: paralyzed/knocked/dead and overencumbered zeroes, levitate, swim, run, and walk branches match; the werewolf run multiplier is skipped (no werewolves in Java) and sneaking is always false (no player sneak stance) |
 | Npc::getWalkSpeed | 1424-1435 | MovementRules.npcWalkSpeed | PORTED |
 | Npc::getRunSpeed | 1437-1446 | MovementRules.npcRunSpeed | PORTED |
-| Npc::getSwimSpeed | 1448-1455 | MovementRules.npcSwimSpeed | PORTED |
-| Actor::getSwimSpeedImpl | actor.hpp:28-34 | MovementRules.npcSwimSpeed (shared tail) | PORTED |
+| Npc::getSwimSpeed | 1448-1455 | MovementRules.swimSpeed | PORTED |
+| Actor::getSwimSpeedImpl | actor.hpp:28-34 | MovementRules.swimSpeed (shared tail) | PORTED |
 | Npc::getJump | 962-998 | MovementRules.npcJump, wired for the player in JvmMwApp | PORTED: formula and gates match; Java actors never jump |
 | Npc::getCapacity | 1057-1065 | MovementRules.capacity (Strength x fEncumbranceStrMult) | PORTED for the player |
-| Npc::getEncumbrance (inventory weight) | (inventory store) | JvmMwApp carried weight sum over the loot list | DIFFERS: the player's carried weight is summed live; NPC encumbrance reads 0, so overencumbered NPCs still move |
+| Npc::getEncumbrance (inventory weight) | npc.cpp:1068-1073, actor.cpp:50-58 | MovementRules.encumbrance wired in NpcMannequin.actorEncumbranceWeight (inventory sum minus Feather plus Burden, floored at 0); player sum in JvmMwApp | PORTED: NPCs now read their rolled inventory weight, so overencumbered NPCs stop. The werewolf zero branch (npc.cpp:1072) has no Java counterpart yet |
 
-Counts for this file (8 rows): PORTED 7, DIFFERS 1, SKIPPED 0, MISSING 0.
+Counts for this file (8 rows): PORTED 8, DIFFERS 0, SKIPPED 0, MISSING 0.
+
+Deviation note: the player wiring clamps encumbrance above 1 back to 1 in
+JvmMwApp.playerMoveSpeed, so the player trudge-walks at full load instead
+of stopping. Deliberate user-requested deviation from getMaxSpeed's zero;
+NPCs keep the hard stop. The formula row above stays PORTED.

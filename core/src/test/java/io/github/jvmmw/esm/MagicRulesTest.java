@@ -129,6 +129,49 @@ class MagicRulesTest {
         assertEquals(10.0 / 44.0, MagicRules.resistancePercent(14, 0, false, 40, 40, 1.0, 0, 10), 1e-9);
         assertEquals(100.0, MagicRules.resistancePercent(14, 30, true, 40, 40, 1.0, 100, 50), 1e-9);
         assertEquals(0.0, MagicRules.resistancePercent(75, 0, false, 40, 40, 1.0, 100, 10), 1e-9);
+        // Fractional closed roll (spellresistance.cpp:57 @ f4bec41): x
+        // 44 scaled by 50/100 is 22, roll 10.5 under it, percent 10.5/22.
+        assertEquals(10.5 / 22.0, MagicRules.resistancePercent(14, 0, false, 40, 40, 1.0, 100, 10.5), 1e-9);
+    }
+
+    @Test
+    void resistTablesCoverFullLoadmgefMaps() {
+        // loadmgef.cpp:288-347 has 47 resist entries, 365-420 has 44
+        // weakness entries (no Paralyze, no disintegrate) @ f4bec41.
+        int resist = 0;
+        int weakness = 0;
+        for (int i = 0; i < MagicRules.EFFECT_COUNT; i++) {
+            if (MagicRules.resistEffectFor(i) >= 0) {
+                resist++;
+            }
+            if (MagicRules.weaknessEffectFor(i) >= 0) {
+                weakness++;
+            }
+        }
+        assertEquals(47, resist);
+        assertEquals(44, weakness);
+        assertEquals(MagicRules.EFFECT_RESIST_MAGICKA,
+            MagicRules.resistEffectFor(MagicRules.EFFECT_BURDEN));
+        assertEquals(MagicRules.EFFECT_RESIST_MAGICKA,
+            MagicRules.resistEffectFor(MagicRules.EFFECT_TURN_UNDEAD));
+        assertEquals(MagicRules.EFFECT_RESIST_MAGICKA,
+            MagicRules.resistEffectFor(MagicRules.EFFECT_DRAIN_HEALTH));
+        assertEquals(MagicRules.EFFECT_RESIST_PARALYSIS,
+            MagicRules.resistEffectFor(MagicRules.EFFECT_PARALYZE));
+        assertEquals(-1, MagicRules.weaknessEffectFor(MagicRules.EFFECT_PARALYZE));
+        assertEquals(MagicRules.EFFECT_SANCTUARY,
+            MagicRules.resistEffectFor(MagicRules.EFFECT_DISINTEGRATE_WEAPON));
+        assertEquals(MagicRules.EFFECT_RESIST_COMMON_DISEASE,
+            MagicRules.resistEffectFor(MagicRules.EFFECT_VAMPIRISM));
+        assertEquals(MagicRules.EFFECT_WEAKNESS_TO_CORPRUS_DISEASE,
+            MagicRules.weaknessEffectFor(MagicRules.EFFECT_CORPRUS));
+    }
+
+    @Test
+    void nullSpellUncappedReads100() {
+        // spellresistance.cpp:50-52 @ f4bec41: no spell keeps castChance 100.
+        assertEquals(100.0,
+            MagicRules.uncappedCastChance(null, null, null, 0, 0, 1.0, 0, 0, 0, false, true), 1e-9);
     }
 
     private static EffectInstance live(int effectId, float lastRolled) {
@@ -291,6 +334,8 @@ class MagicRulesTest {
         assertEquals(0.0, MagicRules.uncappedCastChance(power, byIndex, schools, 40, 40, 1.0, 0, 0, 100, false, false), 1e-9);
         EsmSpell other = spell(2, 0, 0, line(14, 0, 0, 10, 5, 15));
         assertEquals(100.0, MagicRules.uncappedCastChance(other, byIndex, schools, 40, 40, 1.0, 0, 0, 0, true, true), 1e-9);
-        assertEquals(0.0, MagicRules.uncappedCastChance(null, byIndex, schools, 40, 40, 1.0, 0, 0, 100, true, true), 1e-9);
+        // No spell reads 100 (spellresistance.cpp:50-52 @ f4bec41); cast
+        // callers guard null before rolling.
+        assertEquals(100.0, MagicRules.uncappedCastChance(null, byIndex, schools, 40, 40, 1.0, 0, 0, 100, true, true), 1e-9);
     }
 }

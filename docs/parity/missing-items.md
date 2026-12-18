@@ -6,16 +6,44 @@ folder. OpenMW pin for the current pass: `f4bec41444214a7903bebd178389ca22ca13f6
 status changes, and keep the counts honest.
 
 Current totals across the eighteen combat, barter, spell, movement, and
-skill ledgers (165 functions): PORTED 70, DIFFERS 60, SKIPPED 6, MISSING 29.
+skill ledgers (165 functions): PORTED 75, DIFFERS 58, SKIPPED 6, MISSING 26.
+Totals refreshed by the full audit of Dec 2026 (seven rows moved from
+PORTED to DIFFERS on re-verification; see the ledgers).
 
-## Blocked on the AIDT parse
+## Port order (full audit, Dec 2026)
 
-The ESM AIDT row (fight, flee, alarm, hello, sneak) is not read yet. See
-docs/combat-ai.md.
+Ranked by blocker: portable now first, then needs-subsystem in dependency
+order, then blocked. Three ledgers need no work: creature, class, and
+physicssystem have no open rows.
+
+1. spellresistance.cpp — done (full tables, gate dropped, float roll)
+2. npc.cpp — done (actor inventory weight summed for speed)
+3. magiceffects.cpp — done (EffectParam store with 1/1024 truncation)
+4. spells.cpp — done (per-actor spell list, purge layer, TYPE_POWER fix)
+5. activespells.cpp — done (purge/merge, caster identity, worn constant-effect scan)
+6. spellcasting.cpp — Temporary/Stackable flags, power tracking; explode,
+   bolt, and ingredient subsets ready now
+7. character.cpp — sneak stance, jump animation, fall damage
+8. aicombat.cpp — combat targeting first, then flee and combat-move state
+9. spelleffects.cpp — portable subsets first (cure purge, sun gate);
+   misc kinds wait on summon/AI systems
+10. spellutil.cpp — the charge model blocks two rows; ingredient and
+    floor fixes ready now
+11. combat.cpp — item condition model and knocked-down state block the rest
+12. tradewindow.cpp — condition and ownership models block full parity
+13. mechanicsmanagerimp.cpp — derived disposition inputs (crime, factions,
+    disease)
+14. aicombataction.cpp — rating ports first, then action selection
+15. skillhandlers.lua — service UIs, jail, character creation
+
+## Blocked on flee wiring (AIDT parsed)
+
+The ESM AIDT row (fight, flee, alarm, hello, sneak) is parsed into EsmNpc,
+but nothing consumes aiFlee or aiFight yet. See docs/combat-ai.md.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| updateFleeing, startFleeing, stopFleeing, isFleeing | aicombat.cpp:363-467, 706-724 | No flee at all | Parse AIDT, then port the flee state machine; rating math already ported |
+| updateFleeing, startFleeing, stopFleeing, isFleeing | aicombat.cpp:363-467, 706-724 | No flee at all | AIDT parsed into the NPC record; port the flee state machine and call the ported rating math |
 | vanillaRateFlee wiring | aicombataction.cpp:507-538 | Math ported in CombatRules, no caller | Needs the flee setting input from AIDT |
 | makeFleeDecision wiring | aicombataction.cpp:540-554 | Math ported, no caller | Follows flee |
 | Detection ranges in updateHostility | canFight (aicombataction.cpp:428-505) | Invented 1024 / 4096 ranges | Replace with AIDT fight distance plus awareness checks |
@@ -128,7 +156,7 @@ systems do not exist yet.
 | Security, Sneak, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; actors.cpp:1987; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Missing | Lockpick UI, sneak stance, dialogue services, repair, recharge, and enchanting UIs |
 | Jail skill changes | playerskillhandlers.lua:119-152 | Missing | Jail system |
 | Health from attributes at creation | npcstats.cpp:246-252 | ESM pools | Character creation pass |
-| Powers daily use and god-mode cast arm | spellcasting.cpp:392,424-426 | Powers never run out, no god-mode | Power-use tracking pass |
+| God-mode cast arm | spellcasting.cpp:392 | No god mode in Java | Add with a god-mode debug flag |
 
 ## Blocked on per-instance items
 
@@ -156,22 +184,24 @@ the list, but change nothing.
 | Lock and Open | spelleffects.cpp switch | Inert | Door lock resolution at cast site |
 | Disintegrate weapon and armor | spelleffects.cpp switch | Inert | Item condition model |
 | Absorb lifesteal caster gain (health, magicka, fatigue, attribute, skill) | spelleffects.cpp:862-920 | Target side ported; caster gains nothing | Carry a caster stats reference on EffectInstance, or land a fortify line on the caster list at cast time |
-| Sun Damage sunlight gate | spelleffects.cpp switch | Applies like fire damage | Needs a sunlight test at the tick site |
+| Flag_AffectsBaseValues attribute branch | spelleffects.cpp switch | Ability base edits missing (equipment and spell-store sources land; they do not edit base values) | Add the setBase branch |
+| Flag_AffectsBaseValues skill branch | spelleffects.cpp switch | Ability base edits missing | Same flag for skills |
+| Sun Damage sunlight gate | spelleffects.cpp:750-766 | No-op (no SunDamage case in Java) | Add the case with the sunlight gate |
 
 ## Spell delivery leftovers
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
 | Area explosion for target spells | spellcasting.cpp:128-218 | Single-target only | Area pass around the hit point |
-| Reflect and absorb against NPC casters | spelleffects.cpp:332-380 | Player strikes only | Carry the caster actor to bolt hits |
-| Powers once per day | spells.cpp:245-255 | Always ready | Power-use tracking in spells list |
-| Constant-effect equipment enchantments | activespells.cpp:522-620 | Never applied | Re-apply worn enchantments each tick |
+| Reflect and absorb against NPC casters | spelleffects.cpp:332-380 | Player strikes only; caster identity is threaded but bolt hits do not carry the caster actor, and protections roll only at application | Carry the caster actor to bolt hits; per-tick protection rolls |
+| Ingredient effect formula | spellutil.cpp:195-210 | Wiring matches, duration and magnitude math differs | Rewrite rollIngredientEffect to the OpenMW formula |
+| Enchantment cast cost floor | spellutil.cpp (float overload) | (0,1) results not floored to 1 | Floor at 1 before the int cast |
 
 ## Movement leftovers
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| NPC encumbrance input | npc.cpp getEncumbrance | Reads 0 for actors | Sum actor inventory weight at snapshot time |
+| Werewolf encumbrance zero branch | npc.cpp:1068-1073 | No werewolves in Java | Add with werewolf form support |
 | Player sneak stance | character.cpp stance handling | Always standing | Sneak toggle with the 0.75 speed multiplier |
 | Fall damage | character.cpp updateFall region | None | Landing velocity check in the motor hand-off |
 | Jump animation on the avatar | character.cpp JumpState | Impulse only | Trigger the jump clip on takeoff |

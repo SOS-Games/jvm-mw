@@ -1,5 +1,6 @@
 package io.github.jvmmw.actor;
 
+import io.github.jvmmw.esm.CombatRules;
 import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmSpell;
@@ -7,7 +8,9 @@ import io.github.jvmmw.esm.MagicRules;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,7 +64,7 @@ class EffectInstancesTest {
         List<EffectInstance> list = new ArrayList<>();
         ActorVitals vitals = ActorVitals.person();
         EffectInstances.applyLines(list, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
-            "test spell", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "test spell", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         assertEquals(1, list.size());
         assertEquals(5f, list.get(0).lastRolled, 0.0001f);
         EffectInstances.tick(list, vitals, 1f, true);
@@ -81,7 +84,7 @@ class EffectInstancesTest {
         List<EffectInstance> list = new ArrayList<>();
         ActorVitals vitals = ActorVitals.person();
         EffectInstances.applyLines(list, List.of(line(23, 0, 0, 0, 7, 7)), byIndex,
-            "test spell", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "test spell", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, 0f, true);
         assertEquals(93f, vitals.health, 0.0001f);
         assertTrue(list.isEmpty());
@@ -98,7 +101,7 @@ class EffectInstancesTest {
         List<EffectInstance> list = new ArrayList<>();
         ActorVitals vitals = ActorVitals.person();
         EffectInstances.applyLines(list, List.of(line(14, 0, 0, 10, 0, 100)), byIndex,
-            "test spell", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "test spell", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         java.util.Random fixed = new java.util.Random() {
             @Override
             public int nextInt(int bound) {
@@ -117,7 +120,7 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         vitals.health = 50f;
         EffectInstances.applyLines(list, List.of(line(75, 0, 0, 5, 10, 10)), byIndex,
-            "test spell", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "test spell", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, 1f, true);
         assertEquals(60f, vitals.health, 0.0001f);
         EffectInstances.tick(list, vitals, 4f, true);
@@ -131,7 +134,7 @@ class EffectInstancesTest {
         List<EffectInstance> list = new ArrayList<>();
         ActorVitals vitals = ActorVitals.person();
         EffectInstances.applyLines(list, List.of(line(80, 0, 0, 10, 20, 20)), byIndex,
-            "test spell", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "test spell", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, 1f, true);
         assertEquals(20f, vitals.bonusHealth, 0.0001f);
         assertEquals(120f, vitals.maxHealth(), 0.0001f);
@@ -151,7 +154,7 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         List<EffectInstance> damage = new ArrayList<>();
         EffectInstances.applyLines(damage, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
-            "test spell", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "test spell", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         for (int i = 0; i < 10; i++) {
             EffectInstances.tick(damage, vitals, 1f, false);
         }
@@ -161,7 +164,7 @@ class EffectInstancesTest {
         vitals.health = 50f;
         List<EffectInstance> restore = new ArrayList<>();
         EffectInstances.applyLines(restore, List.of(line(75, 0, 0, 5, 10, 10)), byIndex,
-            "test spell", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "test spell", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(restore, vitals, 1f, false);
         assertEquals(60f, vitals.health, 0.0001f);
     }
@@ -172,20 +175,20 @@ class EffectInstancesTest {
         List<EffectInstance> list = new ArrayList<>();
         ActorVitals vitals = ActorVitals.person();
         EffectInstances.applyLines(list, List.of(line(14, 0, 0, 30, 2, 2)), byIndex,
-            "a", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "a", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, 5f, true);
         assertEquals(90f, vitals.health, 0.0001f);
         assertEquals(25f, list.get(0).timeLeft, 0.0001f);
 
         EffectInstances.applyLines(list, List.of(line(14, 0, 0, 30, 8, 8)), byIndex,
-            "a", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "a", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         assertEquals(1, list.size());
         assertEquals(30f, list.get(0).timeLeft, 0.0001f);
         EffectInstances.tick(list, vitals, 1f, true);
         assertEquals(82f, vitals.health, 0.0001f);
 
         EffectInstances.applyLines(list, List.of(line(14, 0, 0, 30, 3, 3)), byIndex,
-            "b", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "b", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         assertEquals(2, list.size());
         assertEquals(11f, EffectInstances.aggregate(list, 14, -1, -1), 0.0001f);
         EffectInstances.tick(list, vitals, 1f, true);
@@ -200,15 +203,65 @@ class EffectInstancesTest {
         List<EffectInstance> warded = new ArrayList<>();
         warded.add(live(90, 100f, "ward"));
         EffectInstances.applyLines(warded, List.of(line(14, 0, 0, 10, 10, 10)), byIndex,
-            "test spell", caster(), enemy, new int[]{0}, new int[]{22});
+            "test spell", caster(), enemy, new int[]{0}, new float[]{22f});
         assertEquals(1, warded.size());
 
         List<EffectInstance> halfWarded = new ArrayList<>();
         halfWarded.add(live(90, 50f, "ward"));
         EffectInstances.applyLines(halfWarded, List.of(line(14, 0, 0, 10, 10, 10)), byIndex,
-            "test spell", caster(), enemy, new int[]{0}, new int[]{22});
+            "test spell", caster(), enemy, new int[]{0}, new float[]{22f});
         assertEquals(2, halfWarded.size());
         assertEquals(5f, halfWarded.get(1).lastRolled, 0.0001f);
+    }
+
+    @Test
+    void selfCastRollsResistance() {
+        // Self-casts roll resistance too (spelleffects.cpp:369-375
+        // @ f4bec41): x = (40 + 0.1*40) * 1.0 scaled by 50/100 = 22,
+        // roll 22 meets it, so percent is the ward alone.
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0), mgef(90, 0));
+        MagicRules.Target selfCaster = new MagicRules.Target(40, 40, 1.0, 100, true);
+        List<EffectInstance> fullWard = new ArrayList<>(List.of(live(90, 100, "ward")));
+        EffectInstances.applyLines(fullWard, List.of(line(14, 0, 0, 0, 5, 5)), byIndex, "self",
+            caster(), selfCaster, new int[]{0}, new float[]{22f});
+        assertEquals(1, fullWard.size()); // percent 100: nothing created
+
+        List<EffectInstance> halfWard = new ArrayList<>(List.of(live(90, 50, "ward")));
+        EffectInstances.applyLines(halfWard, List.of(line(14, 0, 0, 0, 5, 5)), byIndex, "self",
+            caster(), selfCaster, new int[]{0}, new float[]{22f});
+        assertEquals(2.5f, halfWard.get(1).lastRolled, 1e-4); // percent 50 halves it
+    }
+
+    @Test
+    void effectParamTruncatesOnMerge() {
+        // magiceffects.cpp:19-23, 101-115 @ f4bec41: each merge truncates
+        // the modifier to 1/1024 steps toward zero. 0.1f merges to
+        // 102/1024; a second 0.1f merges to 204/1024 = 0.19921875.
+        EffectParam param = new EffectParam();
+        EffectParam tenth = new EffectParam();
+        tenth.setModifier(0.1f);
+        param.add(tenth);
+        assertEquals(102f / 1024f, param.getModifier(), 1e-9);
+        param.add(tenth);
+        assertEquals(204f / 1024f, param.getModifier(), 1e-9);
+        param.setBase(5);
+        param.modifyBase(3);
+        assertEquals(8, param.getBase());
+        assertEquals(8f + 204f / 1024f, param.getMagnitude(), 1e-9);
+        param.subtract(tenth); // 204/1024 - 0.1 truncates to 101/1024
+        assertEquals(101f / 1024f, param.getModifier(), 1e-9);
+    }
+
+    @Test
+    void magicEffectsStoreAggregatesWithTruncation() {
+        // magiceffects.cpp:117-129 @ f4bec41: first insert untruncated,
+        // merges truncated per add; absent kinds read zero.
+        MagicEffects store = new MagicEffects();
+        store.rebuildFrom(List.of(live(14, 0.1f, "a"), live(14, 0.1f, "b"), live(90, 50f, "ward")));
+        assertEquals(204f / 1024f, store.magnitudeOf(14), 1e-9);
+        assertEquals(50f, store.magnitudeOf(90), 1e-9);
+        assertEquals(0f, store.magnitudeOf(75), 1e-9);
+        assertEquals(0f, store.getOrDefault(75).getMagnitude(), 1e-9);
     }
 
     @Test
@@ -261,7 +314,7 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         ActorStats stats = npcStats();
         EffectInstances.applyLines(list, List.of(attrLine(79, 0, 3, 10)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
         EffectInstances.tick(list, vitals, stats, 1f, true, null);
@@ -282,7 +335,7 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         ActorStats stats = npcStats();
         EffectInstances.applyLines(list, List.of(attrLine(17, 1, 2, 15)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(25f, stats.modifiedAttribute(1), 0.0001f);
         assertEquals(15f, stats.attributes[1].getDamage(), 0.0001f);
@@ -302,7 +355,7 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         ActorStats stats = npcStats();
         EffectInstances.applyLines(list, List.of(attrLine(22, 2, 0, 55)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(0f, stats.modifiedAttribute(2), 0.0001f);
         assertEquals(40f, stats.attributes[2].getDamage(), 0.0001f);
@@ -319,7 +372,7 @@ class EffectInstancesTest {
         ActorStats stats = npcStats();
         stats.attributes[2].damage(30);
         EffectInstances.applyLines(list, List.of(attrLine(74, 2, 0, 10)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(20f, stats.attributes[2].getDamage(), 0.0001f);
         assertEquals(20f, stats.modifiedAttribute(2), 0.0001f);
@@ -334,12 +387,12 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         ActorStats stats = npcStats();
         EffectInstances.applyLines(list, List.of(skillLine(26, 10, 0, 50)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(0f, stats.modifiedSkill(10), 0.0001f);
         assertEquals(30f, stats.skills[10].getDamage(), 0.0001f);
         EffectInstances.applyLines(list, List.of(skillLine(78, 10, 0, 5)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(25f, stats.skills[10].getDamage(), 0.0001f);
         assertEquals(5f, stats.modifiedSkill(10), 0.0001f);
@@ -354,16 +407,16 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         ActorStats stats = npcStats();
         EffectInstances.applyLines(list, List.of(attrLine(79, 0, 10, 10)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
         EffectInstances.applyLines(list, List.of(attrLine(79, 0, 10, 10)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
         assertEquals(10f, stats.attributes[0].getModifier(), 0.0001f);
         EffectInstances.applyLines(list, List.of(attrLine(79, 0, 10, 10)), byIndex,
-            "other", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "other", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(60f, stats.modifiedAttribute(0), 0.0001f);
     }
@@ -380,11 +433,11 @@ class EffectInstancesTest {
         stats.attributes[1].setBase(40);
         stats.skills[10].setBase(30);
         EffectInstances.applyLines(list, List.of(skillLine(83, 10, 5, 15)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.applyLines(list, List.of(skillLine(21, 10, 5, 10)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.applyLines(list, List.of(attrLine(17, 1, 5, 15)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(30f, stats.modifiedSkill(10), 0.0001f);
         assertEquals(0f, stats.skills[10].getModifier(), 0.0001f);
@@ -401,7 +454,7 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         ActorStats stats = npcStats();
         EffectInstances.applyLines(list, List.of(attrLine(79, 0, 2, 20)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(60f, stats.modifiedAttribute(0), 0.0001f);
         stats.attributes[0].setModifier(5);
@@ -419,11 +472,211 @@ class EffectInstancesTest {
         ActorVitals vitals = ActorVitals.person();
         ActorStats stats = npcStats();
         EffectInstances.applyLines(list, List.of(attrLine(79, 0, 100, 10)), byIndex,
-            "s", caster(), selfTarget(), new int[]{0}, new int[]{0});
+            "s", caster(), selfTarget(), new int[]{0}, new float[]{0f});
         EffectInstances.tick(list, vitals, stats, 0f, true, null);
         assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
         EffectInstances.clear(list, stats);
         assertTrue(list.isEmpty());
         assertEquals(40f, stats.modifiedAttribute(0), 0.0001f);
+    }
+
+    // activespells.cpp:487-512 @ f4bec41: a temporary re-application merges
+    // only the line indexes the live group does not carry yet.
+    @Test
+    void mergeAppendsMissingLinesOnly() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0), mgef(15, 0), mgef(16, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        EffectInstances.Ctx ctx = new EffectInstances.Ctx("caster a", "", true);
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 5, 5), line(15, 0, 0, 10, 5, 5)),
+            byIndex, "spell x", caster(), selfTarget(), new int[]{0, 0}, new float[]{0f, 0f}, ctx);
+        assertEquals(2, list.size());
+        EffectInstance fire = list.get(0);
+        fire.timeLeft = 3f;
+        EffectInstances.applyLinesEx(list, List.of(line(16, 0, 0, 10, 5, 5)),
+            byIndex, "spell x", caster(), selfTarget(), new int[]{0}, new float[]{0f}, ctx);
+        assertEquals(3, list.size());
+        assertTrue(list.get(0) == fire);
+        assertEquals(3f, fire.timeLeft, 0.0001f);
+        assertEquals(16, list.get(2).effectId);
+        assertEquals("caster a", list.get(2).casterRef);
+    }
+
+    // activespells.cpp:505-510 @ f4bec41: a clashing temporary re-application
+    // zeroes the old group (it expires next tick) and lands fresh lines.
+    @Test
+    void mergeClashExpiresOldGroup() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        EffectInstances.Ctx ctx = new EffectInstances.Ctx("caster a", "", true);
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
+            "spell x", caster(), selfTarget(), new int[]{0}, new float[]{0f}, ctx);
+        EffectInstance old = list.get(0);
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 7, 7)), byIndex,
+            "spell x", caster(), selfTarget(), new int[]{0}, new float[]{0f}, ctx);
+        assertEquals(2, list.size());
+        assertEquals(0f, old.timeLeft, 0.0001f);
+        EffectInstances.tick(list, vitals, 0.1f, true);
+        assertEquals(1, list.size());
+        assertTrue(list.get(0) != old);
+        assertEquals(7f, list.get(0).lastRolled, 0.0001f);
+    }
+
+    // activespells.cpp:503-504 @ f4bec41: a non-temporary re-application
+    // against a live group is dropped entirely.
+    @Test
+    void nonTemporaryKeepsExistingGroup() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        EffectInstances.Ctx ctx = new EffectInstances.Ctx("caster a", "", false);
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
+            "spell x", caster(), selfTarget(), new int[]{0}, new float[]{0f}, ctx);
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 5, 9)), byIndex,
+            "spell x", caster(), selfTarget(), new int[]{4}, new float[]{0f}, ctx);
+        assertEquals(1, list.size());
+        assertEquals(5f, list.get(0).lastRolled, 0.0001f);
+    }
+
+    // spellcasting.cpp:375,450 @ f4bec41: potions and ingredients stack.
+    @Test
+    void stackableAlwaysAddsGroup() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        EffectInstances.Ctx ctx = new EffectInstances.Ctx("player", "", true);
+        ctx.stackable = true;
+        for (int drink = 0; drink < 2; drink++) {
+            EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
+                "potion x", caster(), selfTarget(), new int[]{0}, new float[]{0f}, ctx);
+        }
+        assertEquals(2, list.size());
+    }
+
+    // activespells.cpp:667-670 @ f4bec41: purge by caster removes only
+    // that caster's groups and reverses landed writes.
+    @Test
+    void purgeByCasterReversesAndSparesOthers() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(79, MagicRules.FLAG_APPLIED_ONCE), mgef(14, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstances.applyLinesEx(list, List.of(attrLine(79, 0, 100, 10)), byIndex,
+            "spell x", caster(), selfTarget(), new int[]{0}, new float[]{0f},
+            new EffectInstances.Ctx("caster a", "", true));
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
+            "spell y", caster(), selfTarget(), new int[]{0}, new float[]{0f},
+            new EffectInstances.Ctx("caster b", "", true));
+        EffectInstances.tick(list, vitals, stats, 0f, true, null);
+        assertEquals(50f, stats.modifiedAttribute(0), 0.0001f);
+        assertEquals(1, EffectInstances.purgeByCaster(list, "caster a", stats));
+        assertEquals(40f, stats.modifiedAttribute(0), 0.0001f);
+        assertEquals(1, list.size());
+        assertEquals("caster b", list.get(0).casterRef);
+    }
+
+    // activespells.cpp:644-647 @ f4bec41: remove by source spell id.
+    @Test
+    void removeBySourceSpellId() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0), mgef(15, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 5, 5)), byIndex,
+            "spell x", caster(), selfTarget(), new int[]{0}, new float[]{0f},
+            new EffectInstances.Ctx("caster a", "", true));
+        EffectInstances.applyLinesEx(list, List.of(line(15, 0, 0, 10, 5, 5)), byIndex,
+            "spell y", caster(), selfTarget(), new int[]{0}, new float[]{0f},
+            new EffectInstances.Ctx("caster a", "", true));
+        assertEquals(1, EffectInstances.removeEffectsBySourceSpellId(list, "SPELL X", null));
+        assertEquals(1, list.size());
+        assertEquals("spell y", list.get(0).sourceId);
+    }
+
+    // activespells.cpp:654-665 @ f4bec41: purgeEffect skips unlanded
+    // applied-once instances (Flag_Applied predicate), takes landed ones.
+    @Test
+    void purgeEffectLandedGate() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(23, MagicRules.FLAG_APPLIED_ONCE));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        EffectInstances.applyLines(list, List.of(line(23, 0, 0, 5, 7, 7)), byIndex,
+            "cure x", caster(), selfTarget(), new int[]{0}, new float[]{0f});
+        assertEquals(0, EffectInstances.purgeEffect(list, 23, -1, -1, null));
+        EffectInstances.tick(list, vitals, 0f, true);
+        assertEquals(1, EffectInstances.purgeEffect(list, 23, -1, -1, null));
+        assertTrue(list.isEmpty());
+    }
+
+    // activespells.cpp:312-349 @ f4bec41: worn constant effects land once
+    // per item and leave with the item.
+    @Test
+    void equipmentRefreshAddRemove() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(80, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        Map<String, List<EsmEffect>> worn = Map.of("boots x", List.of(line(80, 0, 0, 0, 10, 10)));
+        EffectInstances.refreshEquipment(list, null, "player", worn, byIndex, null);
+        assertEquals(1, list.size());
+        assertTrue(list.get(0).equipment);
+        assertEquals("boots x", list.get(0).itemRef);
+        EffectInstances.refreshEquipment(list, null, "player", worn, byIndex, null);
+        assertEquals(1, list.size());
+        EffectInstances.refreshEquipment(list, null, "player", Map.of(), byIndex, null);
+        assertTrue(list.isEmpty());
+    }
+
+    // activespells.cpp:245-262, 298-310 @ f4bec41: spell-store grants land
+    // for abilities and leave when the record is a plain spell again.
+    @Test
+    void spellStoreRefreshAddRemove() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        EsmSpell ability = new EsmSpell();
+        ability.id = "test ability";
+        ability.type = EsmSpell.TYPE_ABILITY;
+        ability.effects.add(line(14, 0, 0, 10, 5, 5));
+        Map<String, EsmSpell> known = new HashMap<>();
+        known.put("test ability", ability);
+        EffectInstances.refreshSpellStore(list, null, "player", known, byIndex, null);
+        assertEquals(1, list.size());
+        assertTrue(list.get(0).spellStore);
+        assertTrue(list.get(0).ignoreResistances);
+        ability.type = EsmSpell.TYPE_SPELL;
+        EffectInstances.refreshSpellStore(list, null, "player", known, byIndex, null);
+        assertTrue(list.isEmpty());
+    }
+
+    // spelleffects.cpp:370-389 @ f4bec41: protections scale the stored
+    // range every tick, compounding against live totals. Expected
+    // percent comes from MagicRules (covered in MagicRulesTest); this
+    // test pins the compounding wiring with resist rolls of 0.
+    @Test
+    void perTickResistanceScalesRange() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 0), mgef(MagicRules.EFFECT_RESIST_FIRE, 0));
+        List<EffectInstance> list = new ArrayList<>();
+        ActorVitals vitals = ActorVitals.person();
+        ActorStats stats = npcStats();
+        EffectInstance ward = live(MagicRules.EFFECT_RESIST_FIRE, 50f, "ward");
+        ward.magnMin = 50;
+        ward.magnMax = 50;
+        ward.magnMinF = 50f;
+        ward.magnMaxF = 50f;
+        list.add(ward);
+        EffectInstances.applyLinesEx(list, List.of(line(14, 0, 0, 10, 0, 100)), byIndex,
+            "fire x", caster(), selfTarget(), new int[]{0}, new float[]{100f},
+            new EffectInstances.Ctx("caster a", "", true));
+        EffectInstance fire = list.get(1);
+        assertEquals(100f, fire.magnMaxF, 0.0001f);
+        double percent = MagicRules.resistancePercent(14, MagicRules.resistanceAttr(list, 14), false,
+            stats.modifiedAttribute(2), stats.modifiedAttribute(7),
+            CombatRules.fatigueTerm(vitals.fatigue, vitals.baseFatigue), 100.0, 0);
+        double multiplier = 1.0 - percent / 100.0;
+        java.util.Random zeros = new java.util.Random() {
+            @Override
+            public int nextInt(int bound) {
+                return 0;
+            }
+        };
+        EffectInstances.tick(list, vitals, stats, 1f, true, zeros);
+        assertEquals(100f * multiplier, fire.magnMaxF, 0.01f);
+        EffectInstances.tick(list, vitals, stats, 1f, true, zeros);
+        assertEquals(100f * multiplier * multiplier, fire.magnMaxF, 0.01f);
+        assertEquals(100.0, fire.casterUncapped, 0.0001f);
     }
 }

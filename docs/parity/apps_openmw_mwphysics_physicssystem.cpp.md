@@ -10,6 +10,6 @@ speeds from MovementRules.
 | OpenMW function | Lines | Java location | Status |
 |---|---|---|---|
 | handleJump | 61-90 | JvmMwApp movement block (jump impulse) plus MovementRules.jumpFatigueLoss | PORTED: impulse, ground and swimming gates, fatigue loss, and the Acrobatics skill use all match |
-| stepActors (movement application) | stepActors region | jvm-engine CharacterMotor.move fed by MovementRules speeds | SKIPPED: collision stepping is the engine motor's job in both stacks; only the fed speeds are parity-relevant here |
+| prepareSimulation / stepSimulation / moveActors (movement application) | 644, 695, 733 | jvm-engine CharacterMotor.move fed by MovementRules speeds | SKIPPED: collision stepping is the engine motor's job in both stacks; only the fed speeds are parity-relevant here |
 
 Counts for this file (2 rows): PORTED 1, DIFFERS 0, SKIPPED 1, MISSING 0.

@@ -15,6 +15,6 @@ the success roll, so failed casts still cost magicka, matching Java.
 | cast (item) | 318-383 | JvmMwApp useFromInventory (potions, ingredients) and applyWeaponEnchantByPlayer (weapons) | DIFFERS: enchantment charge is never spent or checked, CastOnce items are not consumed, and Enchant_UseMagicItem (WhenUsed activation) has no site; Enchant_CastOnStrike trains Enchant since the skill progression pass |
 | cast (potion) | 385-390 | JvmMwApp.useFromInventory via CellSceneBuilder.applyPlayerSpell | PORTED: all ranges apply to the drinker as real effects (this pass replaced the old instant fixed restore) |
 | cast (spell) | 392-443 | JvmMwApp cast flow (player) and NpcMannequin.castSpellAttempt (NPCs) | DIFFERS: magicka paid before the roll and the school skill use on success match; powers never run out, and there is no god-mode arm |
-| cast (ingredient) | 445-465 | JvmMwApp.useFromInventory via MagicRules.rollIngredientEffect | PORTED: the roll, duration math, and the Alchemy skill use on eating all match |
+| cast (ingredient) | 445-465 | JvmMwApp.useFromInventory via MagicRules.rollIngredientEffect | DIFFERS: wiring matches (roll gate, Alchemy use on eating), but the duration and magnitude formulas differ from spellutil.cpp:195-210. Audit flipped from PORTED |
 
-Counts for this file (9 rows): PORTED 3, DIFFERS 5, SKIPPED 0, MISSING 1.
+Counts for this file (9 rows): PORTED 2, DIFFERS 6, SKIPPED 0, MISSING 1.

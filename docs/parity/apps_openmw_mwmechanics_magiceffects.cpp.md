@@ -5,8 +5,8 @@ Tracker: [missing-items.md](missing-items.md).
 
 | OpenMW function | Lines | Java location | Status |
 |---|---|---|---|
-| EffectParam::getMagnitude | 65-68 | NpcMannequin.effectAggregate (sum of lastRolled) | DIFFERS: OpenMW aggregates a base pool plus a 1/1024-truncated modifier pool and returns their sum; Java sums one rolled value per live instance with no truncation |
-| EffectParam::add | 70-80 | NpcMannequin.effectAggregate | DIFFERS: same model difference; the per-add truncation to 1/1024 steps does not exist in Java |
-| MagicEffects::count, empty, operator[] | 14-63 | NpcMannequin.effectAggregate returning 0 for absent kinds | PORTED in effect: absent kinds read as zero |
+| EffectParam::getMagnitude | 65-68 | actor/EffectParam.getMagnitude consumed through actor/MagicEffects.magnitudeOf | PORTED: base plus modifier pools, returned as their sum |
+| EffectParam::operator+= / operator-= | 70-115 | actor/EffectParam.add/subtract with truncate (19-23) | PORTED: per-merge truncation to 1/1024 steps; base merges beside the modifier |
+| MagicEffects::get / getOrDefault / add / modifyBase | 117-155 | actor/MagicEffects store rebuilt from live instances; absent kinds read zero | PORTED: first insert untruncated, merges truncated, absent kinds read as zero. Base-pool sources (abilities) land with the spelleffects pass |
 
-Counts for this file (3 rows): PORTED 1, DIFFERS 2, SKIPPED 0, MISSING 0.
+Counts for this file (3 rows): PORTED 3, DIFFERS 0, SKIPPED 0, MISSING 0.

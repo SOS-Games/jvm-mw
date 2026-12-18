@@ -31,4 +31,25 @@ public final class EffectInstance {
     public float timeLeft;
     /** Applied-once kinds set this after their one landing. */
     public boolean appliedOnceDone;
+    /** Lowercase caster identity ("player" or the actor placed identity); merge and purge key. */
+    public String casterRef = "";
+    /** Lowercase enchanted-item id for equipment effects and item casts; empty otherwise. */
+    public String itemRef = "";
+    /** OpenMW Flag_Temporary: a landed spell effect still ticking. */
+    public boolean temporary = true;
+    /** OpenMW Flag_Stackable (potions, ingredients): each use adds a new group. */
+    public boolean stackable;
+    /** OpenMW Flag_Equipment: constant effect of a worn item. */
+    public boolean equipment;
+    /** OpenMW Flag_SpellStore: ability or birthsign granted by the spell store. */
+    public boolean spellStore;
+    /** OpenMW Flag_Ignore_Resistances (spell-store grants). */
+    public boolean ignoreResistances;
+    /** Set on reflected copies; blocks re-absorption. */
+    public boolean ignoreAbsorb;
+    /** Resistance-scaled magnitude range; per-tick protections scale these in place. */
+    public float magnMinF;
+    public float magnMaxF;
+    /** Caster uncapped cast chance captured at application, for per-tick resistance. */
+    public float casterUncapped = 100f;
 }

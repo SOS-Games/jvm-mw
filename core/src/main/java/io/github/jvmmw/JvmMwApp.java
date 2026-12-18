@@ -46,6 +46,7 @@ import java.awt.datatransfer.StringSelection;
 
 import io.github.jvmmw.actor.ActorVitals;
 import io.github.jvmmw.actor.PlayerStats;
+import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.audio.AudioBox;
 import io.github.jvmmw.ui.GameFonts;
 import io.github.jvmmw.render.ContainerOpen;
@@ -227,8 +228,13 @@ public final class JvmMwApp extends ApplicationAdapter {
      * 2, lowest probed touch). One single-effect type-0 spell per
      * range kind, lowest computed cost found per kind.
      */
-    private final java.util.List<String> knownSpells = java.util.List.of("fireball", "hearth heal", "flame");
-    private int selectedSpell;
+    private final Spells knownSpells = seededPlayerSpells();
+
+    private static Spells seededPlayerSpells() {
+        Spells spells = new Spells(java.util.List.of("fireball", "hearth heal", "flame"));
+        spells.setSelectedSpell("fireball");
+        return spells;
+    }
     /** TEMP cast diagnostic for the F3 dump: outcome of the last cast attempt. */
     private String lastCastInfo = "-";
     /** Latched while G is held so one press casts once. */
@@ -1813,8 +1819,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (uiStack == null || !"-".equals(uiStack.currentName())) {
             return;
         }
-        selectedSpell = (selectedSpell + 1) % knownSpells.size();
-        Gdx.app.log("JVM-MW", "spell selected=" + knownSpells.get(selectedSpell));
+        if (knownSpells.isEmpty()) {
+            return;
+        }
+        java.util.List<String> known = knownSpells.getSpells();
+        knownSpells.setSelectedSpell(known.get((knownSpells.selectedIndex() + 1) % known.size()));
+        Gdx.app.log("JVM-MW", "spell selected=" + knownSpells.getSelectedSpell());
     }
 
     private static boolean spellHasRange(EsmSpell spell, int range) {
@@ -1831,7 +1841,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell == null || knownSpells.isEmpty()) {
             return "";
         }
-        EsmSpell spell = loadedCell.spells.get(knownSpells.get(selectedSpell));
+        EsmSpell spell = loadedCell.spells.get(knownSpells.getSelectedSpell());
         if (spell == null) {
             return "";
         }
@@ -1843,7 +1853,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell == null || knownSpells.isEmpty()) {
             return "";
         }
-        EsmSpell spell = loadedCell.spells.get(knownSpells.get(selectedSpell));
+        EsmSpell spell = loadedCell.spells.get(knownSpells.getSelectedSpell());
         if (spell == null || spell.effects.isEmpty()) {
             return "";
         }
@@ -1930,7 +1940,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (playerVitals.dead() || drawingRanged) {
             return;
         }
-        String spellId = knownSpells.get(selectedSpell);
+        String spellId = knownSpells.getSelectedSpell();
         EsmSpell spell = loadedCell.spells.get(spellId);
         if (spell == null) {
             Gdx.app.log("JVM-MW", "unknown spell " + spellId);
@@ -1954,10 +1964,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         double fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
         double sound = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SOUND);
         double silence = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SILENCE);
+        double nowHours = renderer.cycle.hoursPassed;
+        boolean powerReady = spell.type != EsmSpell.TYPE_POWER
+            || knownSpells.canUsePower(spellId, nowHours);
         double chance = MagicRules.castChance(spell, mgefs, schools, willpower, luck, fatigueTerm,
-            sound, silence, preMagicka);
+            sound, silence, preMagicka, powerReady);
         double uncapped = MagicRules.uncappedCastChance(spell, mgefs, schools, willpower, luck,
-            fatigueTerm, sound, silence, preMagicka, false, true);
+            fatigueTerm, sound, silence, preMagicka, false, powerReady);
         playerVitals.magicka -= cost;
         // OpenMW worldimp.cpp:2854-2863 @ f4bec41: casting also drains
         // fatigue by cost x (base + encumbrance x mult). Both GMSTs are
@@ -1980,6 +1993,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 eye.z + lookDir.z * 64f);
             Gdx.app.log("JVM-MW", "spell failed spell=" + spellId);
             return;
+        }
+        // OpenMW spellcasting.cpp:424-426 @ f4bec41: a successful power
+        // cast stamps the once-per-day timer.
+        if (spell.type == EsmSpell.TYPE_POWER) {
+            knownSpells.usePower(spellId, nowHours);
         }
         // OpenMW spellcasting.cpp:429-430 @ f4bec41: a successful cast trains the school.
         if (MagicRules.spellIncreasesSkill(spell)) {
@@ -2249,6 +2267,44 @@ public final class JvmMwApp extends ApplicationAdapter {
         return worn;
     }
 
+    /** Constant-effect lines of worn items, keyed by lowercase item id (activespells.cpp:312-349 @ f4bec41). */
+    private java.util.Map<String, java.util.List<io.github.jvmmw.esm.EsmEffect>> playerWornConstant() {
+        java.util.Map<String, java.util.List<io.github.jvmmw.esm.EsmEffect>> out = new java.util.HashMap<>();
+        if (loadedCell == null) {
+            return out;
+        }
+        for (String itemId : wornBySlot.values()) {
+            if (itemId == null) {
+                continue;
+            }
+            String lower = itemId.toLowerCase(java.util.Locale.ROOT);
+            EsmObject obj = loadedCell.objects.get(lower);
+            if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
+                continue;
+            }
+            EsmEnchantment ench = loadedCell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
+            if (ench != null && ench.type == EsmEnchantment.CONSTANT_EFFECT) {
+                out.put(lower, ench.effects);
+            }
+        }
+        return out;
+    }
+
+    /** Known spell-store records in the loaded cell, keyed by lowercase spell id. */
+    private java.util.Map<String, EsmSpell> playerKnownSpells() {
+        java.util.Map<String, EsmSpell> out = new java.util.HashMap<>();
+        if (loadedCell == null) {
+            return out;
+        }
+        for (String id : knownSpells.getSpells()) {
+            EsmSpell spell = loadedCell.spells.get(id.toLowerCase(java.util.Locale.ROOT));
+            if (spell != null) {
+                out.put(spell.id.toLowerCase(java.util.Locale.ROOT), spell);
+            }
+        }
+        return out;
+    }
+
     /** Attack cooldown and the death line, ticked by frame delta beside the cell update. */
     private void tickCombatTimers(float dt) {
         if (DebugVars.balancedCombat && !playerVitals.dead()) {
@@ -2259,6 +2315,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             castKeyHeld = false;
         }
         if (cellBuilder != null) {
+            if (loadedCell != null) {
+                cellBuilder.refreshPlayerConstantEffects(playerWornConstant(), playerKnownSpells(),
+                    loadedCell.magicEffectsByIndex);
+            }
             cellBuilder.tickPlayerEffects(dt, playerVitals, playerStats.stats());
         }
         if (playerAttackCooldownLeft > 0f) {
@@ -4153,7 +4213,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" vitals=").append((int) playerVitals.health).append("/").append((int) playerVitals.baseHealth)
                 .append(",").append((int) playerVitals.magicka).append("/").append((int) playerVitals.baseMagicka)
                 .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue);
-            snapshotBuf.append(" spell=").append(knownSpells.get(selectedSpell));
+            snapshotBuf.append(" spell=").append(knownSpells.getSelectedSpell());
             snapshotBuf.append(" enc=").append(playerNormalizedEncumbrance())
                 .append(" spd=").append(playerMoveSpeed(false));
             snapshotBuf.append(" swing=").append(cellBuilder != null ? cellBuilder.lastSwing() : "-");

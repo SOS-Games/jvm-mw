@@ -66,6 +66,17 @@ public final class MovementRules {
      * Encumbrance over capacity (class.cpp:479-496 @ f4bec41). Zero
      * weight reads 0; weight with zero capacity reads just over 1.
      */
+    /**
+     * Actor encumbrance weight (actor.cpp:50-58 @ f4bec41): inventory
+     * weight minus Feather plus Burden, floored at zero. The player
+     * god-mode Burden skip and the werewolf zero (npc.cpp:1068-1073)
+     * have no Java counterparts yet.
+     */
+    public static float encumbrance(float inventoryWeight, float featherMagnitude, float burdenMagnitude) {
+        float weight = inventoryWeight - featherMagnitude + burdenMagnitude;
+        return weight < 0f ? 0f : weight;
+    }
+
     public static float normalizedEncumbrance(float encumbrance, float capacity) {
         if (encumbrance == 0) {
             return 0f;
