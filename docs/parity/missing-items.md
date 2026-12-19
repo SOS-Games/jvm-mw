@@ -141,15 +141,38 @@ rolled up in this file). The shape of the remaining work:
   size truncated like upstream), tracked placement fractions for
   stats, inventory, spells, map, and container with responsive
   pane relayout (inventory adjustPanes half-aspect left pane,
-  stats 0.44 split), and bottom-center message anchoring. Still
-  unwired behind named blockers:
+  stats 0.44 split), and bottom-center message anchoring. Batch 6
+  slice 1 then landed: journal topics feed (recorded responses replay
+  in the topics pane), HUD spell-box spell-window entry, world-book
+  Take button, and companion minimumprofit plumbing over a new SCPT
+  parse (inert on Morrowind.esm alone; Tribunal scripts declare it).
+  Batch 6 slice 2 then landed: HUD cell-name toast (5s), breath bar
+  with drowning damage (fHoldBreathTime 20, fSuffocationDamage 3/s),
+  HUD weapon box (click toggles inventory), active-effect icon strip,
+  dialogue/barter/settings tracked-fraction anchors (position-only;
+  fixed content does not stretch to the rect), and a real loading
+  fraction (parse quarter, then builder land/models/collision stages).
+  Batch 2 (native mechanics + dialogue) then landed in parallel
+  slices: AI packages (avoid-door, breathe, cast, face, pursue,
+  obstacle + steering) ported and tested standalone but unwired
+  (stacking triggers need the script VM, crime bookkeeping, NPC
+  breath state, and stepPath feeds); security/repair/pickpocket/
+  difficulty rules ported (repair flow wired with credit, messages,
+  and spent-tool removal; difficulty wired at the elemental-shield
+  site; security and pickpocket still need a lock model and a
+  container pickpocket mode); dialogue journal/topic/quest types
+  and keyword-search tests ported (Journal::addEntry dedup/index
+  semantics and topic dedup wired locally; full seating deferred);
+  combat predicates, hand-to-hand full form, projectile normal-
+  weapon verdict, and enchanted-item cooldown wired; magic
+  drain/absorb dynamic kinds ported (caster-pool stamping and
+  world-op sites deferred). Still unwired behind named blockers:
   station activation (altars are script-driven upstream),
-  dialogue/barter/settings tracked fractions (packed layouts
-  stay centered), font reload at gui scale above 1 (fonts keep
-  boot size and blur), and fraction reapply on every resize
-  (upstream applies fractions at open/mode-change only),
+  alchemy tracked fraction (packed layout stays centered), font
+  reload at gui scale above 1 (fonts keep boot size and blur), and
+  fraction reapply on every resize (upstream applies fractions at
+  open/mode-change only),
   map terrain tiles, fog, world map, and marker note editing,
-  spell-window entry point (no inventory button upstream either),
   autosave on rest/wait (no wait UI constructed in the app yet)
   and the quickload key, pooled fallbacks and corpse per-unit
   projection (Phase 4 deletions),
@@ -160,8 +183,17 @@ rolled up in this file). The shape of the remaining work:
   the game core never calls it, so all 71 mwlua binding rows are missing
   (the mechanics those scripts implement were ported natively where
   topics needed them).
-- The Morrowind script interpreter is absent: mwscript is mostly
-  missing (25 of 43 rows), which also blocks script-driven packages.
+- The Morrowind script VM now exists as a library (Batch 1, Dec 2026):
+  compiler, interpreter, locals/globals/manager, and all 12 extension
+  opcode sets ported and unit-tested in the `mwscript` package, with
+  a keyword bridge feeding every extension table to the compiler.
+  It is not yet driven by the app: BNAM dialogue scripts still run
+  through the older DialogueScripts mini-executor (switching needs
+  the OpenMW choice flow), attached/global scripts have no per-ref
+  locals storage or activation seam, globals lose their type letter
+  at parse, and every extension Callback defaults to no-op until its
+  game service is wired. Script-driven packages (Batch 2 AI) stay
+  blocked on that wiring.
 - The renderer is a partial counterpart: 22 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.

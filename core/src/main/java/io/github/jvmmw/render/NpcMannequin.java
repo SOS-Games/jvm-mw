@@ -70,6 +70,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.IntSupplier;
 
 /**
  * An NPC as a dressed skeleton (head, hair, clothes on base_anim), not the
@@ -3179,7 +3180,13 @@ public final class NpcMannequin {
                         } else {
                             fireEnchantCast(actor, enchant, actor.selectedItemId);
                         }
-                        actor.castCooldownLeft = CAST_COOLDOWN_SECONDS;
+                        // aicombataction.hpp:63 @ f4bec41: enchanted-item
+                        // actions cool down 0.75s. Spell branch keeps the
+                        // 2s stand-in: ActionSpell's cooldown is 0 upstream
+                        // but its cadence comes from the cast animation,
+                        // which has no equivalent timer here yet.
+                        actor.castCooldownLeft = viaSpell ? CAST_COOLDOWN_SECONDS
+                            : CombatRules.ACTION_ENCHANTED_ITEM_COOLDOWN_SECONDS;
                     }
                     return;
                 }
@@ -3463,8 +3470,19 @@ public final class NpcMannequin {
 
     /** One actor swing at the player through the phase 79 rules. Results pend for the app drain. */
     /** Elemental shields burn the attacker (combat.cpp:346-408 @ f4bec41). */
+    /** Difficulty setting source for shield scaling (combat.cpp:399 @ f4bec41); 0 until wired. */
+    private IntSupplier difficultySupplier = () -> 0;
+
+    public void setDifficultySupplier(IntSupplier difficultySupplier) {
+        this.difficultySupplier = difficultySupplier == null ? () -> 0 : difficultySupplier;
+    }
+
+    private int difficultySetting() {
+        return difficultySupplier.getAsInt();
+    }
+
     private void burnAttackerWithShields(NpcActor attackerActor, CombatRules.Fighter att,
-                                         List<EffectInstance> victimEffects) {
+                                         List<EffectInstance> victimEffects, boolean shieldOwnerIsPlayer) {
         if (attackerActor == null || att == null || victimEffects == null) {
             return;
         }
@@ -3473,9 +3491,13 @@ public final class NpcMannequin {
             if (magnitude <= 0) {
                 continue;
             }
-            double burn = CombatRules.elementalShieldDamage(magnitude, att.destructionSkill,
+            // combat.cpp:396-399 @ f4bec41: shield damage, then
+            // scaleDamage with victim/attacker swapped (the attacker
+            // takes the damage); the taker here is never the player.
+            double burn = CombatRules.elementalShieldDamageScaled(magnitude, att.destructionSkill,
                 att.willpower, att.luck, att.fatigueCurrent, att.fatigueMax, 0.0,
-                combatRng.nextInt(100));
+                combatRng.nextInt(100), false, shieldOwnerIsPlayer, false,
+                difficultySetting(), io.github.jvmmw.actor.DifficultyScaling.DIFFICULTY_MULT);
             attackerActor.vitals.damage((float) CombatRules.reduceByArmor(burn, att.armorRating));
         }
         if (attackerActor.vitals.dead()) {
@@ -3547,10 +3569,13 @@ public final class NpcMannequin {
                 : CombatRules.itemHealthNormalized(actor.weaponObj, instanceFor(actor, actor.weaponObj));
             raw = CombatRules.weaponDamage(actor.weaponObj, attackType, draw, att.strength, normalized);
         } else {
-            // OpenMW combat.cpp:482 @ f4bec41: health damage when the victim is paralyzed or knocked down.
-            boolean healthdmg = effectAggregate(playerEffects, MagicRules.EFFECT_PARALYZE) > 0
-                || (playerEffectStats != null && playerEffectStats.getKnockedDown());
-            raw = CombatRules.handToHandDamage(att.skill, att.strength, draw, healthdmg);
+            // OpenMW combat.cpp:472-508 @ f4bec41: health damage when the
+            // victim is paralyzed or knocked down. Factor 2 is the
+            // launcher-strength default; no werewolf state exists yet.
+            boolean victimParalyzed = effectAggregate(playerEffects, MagicRules.EFFECT_PARALYZE) > 0;
+            boolean victimKnockedDown = playerEffectStats != null && playerEffectStats.getKnockedDown();
+            raw = CombatRules.handToHandDamage(att.skill, att.strength, draw,
+                victimParalyzed, victimKnockedDown, false, 2, 1.0);
         }
         double angle = attackAngleDeg(playerFwdX, playerFwdY,
             actor.tesPos[0] - playerX, actor.tesPos[1] - playerY);
@@ -3587,7 +3612,7 @@ public final class NpcMannequin {
         }
         if (strike.hit && !strike.blocked && strike.damage > 0) {
             // OpenMW combat.cpp:346-408 @ f4bec41: the player's elemental shields burn the attacker.
-            burnAttackerWithShields(actor, att, playerEffects);
+            burnAttackerWithShields(actor, att, playerEffects, true);
             if (!actor.vitals.dead()) {
                 // OpenMW combat.cpp:49-69 @ f4bec41: on-strike enchantment fires.
                 applyWeaponEnchantLines(actor, playerEffects, playerTarget(false), actor.weaponObj, att, false);
@@ -3614,6 +3639,11 @@ public final class NpcMannequin {
     public boolean targetParalyzed(SceneNode placed) {
         NpcActor actor = byPlaced(placed);
         return actor != null && effectAggregate(actor.effects, MagicRules.EFFECT_PARALYZE) > 0;
+    }
+
+    public boolean targetKnockedDown(SceneNode placed) {
+        NpcActor actor = byPlaced(placed);
+        return actor != null && actor.stats != null && actor.stats.getKnockedDown();
     }
 
     /** Live fatigue term for the NPC behind this record id, for barter pricing; full when not found. */
@@ -3808,9 +3838,13 @@ public final class NpcMannequin {
                     if (magnitude <= 0) {
                         continue;
                     }
-                    double burn = CombatRules.elementalShieldDamage(magnitude,
+                    // combat.cpp:396-399 @ f4bec41: swapped scaleDamage
+                    // (shield owner is the NPC victim, player takes it).
+                    double burn = CombatRules.elementalShieldDamageScaled(magnitude,
                         attacker.destructionSkill, attacker.willpower, attacker.luck,
-                        attacker.fatigueCurrent, attacker.fatigueMax, 0.0, rng.nextInt(100));
+                        attacker.fatigueCurrent, attacker.fatigueMax, 0.0, rng.nextInt(100),
+                        false, false, true, difficultySetting(),
+                        io.github.jvmmw.actor.DifficultyScaling.DIFFICULTY_MULT);
                     pendingPlayerDamage += (float) CombatRules.reduceByArmor(burn, playerFighter.armorRating);
                 }
             }
@@ -3849,8 +3883,21 @@ public final class NpcMannequin {
         boolean hitUnaware = unaware || knockedDown || paralyzed;
         boolean knockout = unaware || knockedDown;
         CombatRules.Fighter defender = snapshot(actor);
+        // OpenMW combat.cpp:269-272 @ f4bec41 (projectileHit): normal
+        // resistance reads the projectile record when the weapon is
+        // its own projectile (thrown: no ammo), the only-appropriate
+        // setting is on (absent here, vanilla false), or the launcher
+        // is a normal weapon.
+        boolean launcherNormal = CombatRules.isNormalWeapon(attacker.hasWeapon, attacker.weaponFlags,
+            attacker.weaponEnchanted);
+        boolean weaponIsProjectile = ammo == null && projectile != null;
+        boolean resistApplies = CombatRules.projectileResistNormalApplies(weaponIsProjectile, false, launcherNormal);
+        EsmObject projectileRecord = ammo != null ? ammo : projectile;
+        boolean projectileNormal = resistApplies && projectileRecord != null
+            && CombatRules.isNormalWeapon(true, projectileRecord.weaponFlags,
+                projectileRecord.enchantId != null && !projectileRecord.enchantId.isEmpty());
         CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, defender, hitUnaware, knockout,
-            rng.nextInt(100), DebugVars.balancedCombat);
+            rng.nextInt(100), DebugVars.balancedCombat, projectileNormal);
         // OpenMW combat.cpp:248/265 @ f4bec41: bow wear from the post-adjust damage.
         NpcActor shooterActor = shooterPlaced == null ? null : byPlaced(shooterPlaced);
         if (shooterActor != null && shooterActor != actor && !shooterActor.dead
@@ -3860,8 +3907,7 @@ public final class NpcMannequin {
             wearPlayerWeapon(projectile, raw, strike.hit);
         }
         if (strike.hit && strike.damage > 0) {
-            boolean normalWeapon = CombatRules.isNormalWeapon(attacker.hasWeapon, attacker.weaponFlags,
-                attacker.weaponEnchanted);
+            boolean normalWeapon = projectileNormal;
             double resisted = CombatRules.resistNormalWeaponDamage(raw, normalWeapon,
                 defender.resistNormalWeapons, defender.weaknessToNormalWeapons);
             if (knockout) {
@@ -3879,7 +3925,7 @@ public final class NpcMannequin {
             }
             if (strike.damage > 0) {
                 if (shooterActor != null && shooterActor != actor && !shooterActor.dead) {
-                    burnAttackerWithShields(shooterActor, attacker, actor.effects);
+                    burnAttackerWithShields(shooterActor, attacker, actor.effects, false);
                 }
                 boolean appliedEnchantment = false;
                 if (!byPlayer && shooterActor != null && !shooterActor.dead) {
@@ -3911,23 +3957,32 @@ public final class NpcMannequin {
 
     /** NPC arrow arriving on the player. Damage rides the existing pending drain. */
     public CombatRules.Strike rangedHitPlayer(CombatRules.Fighter attacker, double raw, Random rng) {
-        return rangedHitPlayer(attacker, raw, rng, null);
+        return rangedHitPlayer(attacker, raw, rng, null, null, null);
     }
 
     public CombatRules.Strike rangedHitPlayer(CombatRules.Fighter attacker, double raw, Random rng,
-                                              SceneNode shooterPlaced) {
+                                              SceneNode shooterPlaced, EsmObject ammo, EsmObject weapon) {
         if (playerFighter == null) {
             return null;
         }
+        // OpenMW combat.cpp:269-272 @ f4bec41 (projectileHit): same
+        // projectile-side verdict as rangedStrike.
+        boolean launcherNormal = CombatRules.isNormalWeapon(attacker.hasWeapon, attacker.weaponFlags,
+            attacker.weaponEnchanted);
+        boolean weaponIsProjectile = ammo == null && weapon != null;
+        boolean resistApplies = CombatRules.projectileResistNormalApplies(weaponIsProjectile, false, launcherNormal);
+        EsmObject projectileRecord = ammo != null ? ammo : weapon;
+        boolean projectileNormal = resistApplies && projectileRecord != null
+            && CombatRules.isNormalWeapon(true, projectileRecord.weaponFlags,
+                projectileRecord.enchantId != null && !projectileRecord.enchantId.isEmpty());
         CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, playerFighter, false, false,
-            rng.nextInt(100), DebugVars.balancedCombat);
+            rng.nextInt(100), DebugVars.balancedCombat, projectileNormal);
         pendingPlayerDamage += (float) strike.damage;
         if (strike.hit && strike.damage > 0) {
             // OpenMW combat/local.lua:178-188 @ f4bec41: armor hit advances armor skill.
             pendingArmorHits++;
             // OpenMW combat/local.lua:182-192 @ f4bec41: picked armor piece wears.
-            boolean normalWeapon = CombatRules.isNormalWeapon(attacker.hasWeapon, attacker.weaponFlags,
-                attacker.weaponEnchanted);
+            boolean normalWeapon = projectileNormal;
             double resisted = CombatRules.resistNormalWeaponDamage(raw, normalWeapon,
                 playerFighter.resistNormalWeapons, playerFighter.weaknessToNormalWeapons);
             wearPlayerArmor(resisted, CombatRules.adjustDamageForArmor(resisted, playerFighter.armorRating));
@@ -3935,7 +3990,7 @@ public final class NpcMannequin {
         if (strike.hit && strike.damage > 0 && shooterPlaced != null) {
             NpcActor shooterActor = byPlaced(shooterPlaced);
             if (shooterActor != null && !shooterActor.dead) {
-                burnAttackerWithShields(shooterActor, attacker, playerEffects);
+                burnAttackerWithShields(shooterActor, attacker, playerEffects, true);
             }
         }
         return strike;
@@ -4000,12 +4055,17 @@ public final class NpcMannequin {
         String source = sourceId == null ? "" : sourceId.toLowerCase(java.util.Locale.ROOT);
         for (int i = 0; i < lineScratch.size(); i++) {
             EsmEffect line = lineScratch.get(i);
+            // spelleffects.cpp:332-336 @ f4bec41: unreflectable kinds
+            // (MEDT Flag_Unreflectable) never reflect.
+            EsmMagicEffect incoming = MagicRules.mgefAt(mgefs, line.effectId);
+            boolean unreflectable = incoming != null
+                && (incoming.flags & MagicRules.FLAG_UNREFLECTABLE) != 0;
             boolean handled = false;
             for (EffectInstance inst : list) {
                 if (inst == null) {
                     continue;
                 }
-                if (inst.effectId == MagicRules.EFFECT_REFLECT && !inst.ignoreReflect && casterList != list
+                if (inst.effectId == MagicRules.EFFECT_REFLECT && !inst.ignoreReflect && !unreflectable && casterList != list
                     && MagicRules.protectionSucceeds(combatRng.nextInt(100), inst.lastRolled)) {
                     EffectInstances.applyLinesEx(casterList, List.of(line), mgefs, sourceId, caster,
                         casterTarget, new int[]{magnitudeRollScratch[i]}, new float[]{resistRollScratch[i]},

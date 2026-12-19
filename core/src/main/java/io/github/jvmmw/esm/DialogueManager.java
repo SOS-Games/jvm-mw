@@ -4,7 +4,6 @@ import io.github.jvmmw.ui.DialogueWindowScreen;
 import io.github.jvmmw.ui.PersuasionScreen;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -430,7 +429,9 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
                 keywordList.add(entry.getValue().dial.id);
             }
         }
-        keywordList.sort(Comparator.comparing(s -> s.toLowerCase(Locale.ROOT)));
+        // dialoguemanagerimp.cpp:411-412 @ f4bec41: sort again with
+        // ciLess (the map order above is case-sensitive).
+        keywordList.sort(DialogueManager::ciLess);
         return keywordList;
     }
 
@@ -865,5 +866,20 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
 
     private static String lower(String value) {
         return value == null ? "" : value.toLowerCase(Locale.ROOT);
+    }
+
+    // Misc::StringUtils::ciLess (algorithm.hpp) @ f4bec41:
+    // lexicographical compare over ASCII-lowered chars (lower.hpp
+    // toLower table: 'A'-'Z' fold, all else unchanged).
+    private static int ciLess(String left, String right) {
+        int common = Math.min(left.length(), right.length());
+        for (int i = 0; i < common; i++) {
+            char a = BookTextParser.lowerAscii(left.charAt(i));
+            char b = BookTextParser.lowerAscii(right.charAt(i));
+            if (a != b) {
+                return a - b;
+            }
+        }
+        return left.length() - right.length();
     }
 }

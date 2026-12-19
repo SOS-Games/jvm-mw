@@ -30,6 +30,8 @@ public final class CellRef {
     public String faction = "";
     public int factionRank = -2;
     public String globalVariable = "";
+    /** Attached script id (SCRI); empty when the ref carries none. */
+    public String scriptId = "";
     public int count = 1;
 
     public String takeKey() {

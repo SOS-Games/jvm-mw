@@ -52,4 +52,12 @@ public final class EffectInstance {
     public float magnMaxF;
     /** Caster uncapped cast chance captured at application, for per-tick resistance. */
     public float casterUncapped = 100f;
+    /**
+     * Caster pools for absorb-kind gains (spelleffects.cpp:862-920 @ f4bec41).
+     * Null until the delivery site carries them; absorb kinds then land
+     * target-side only, as before.
+     */
+    public ActorVitals casterVitals;
+    /** Caster attribute and skill pools for absorb kinds; null like {@link #casterVitals}. */
+    public ActorStats casterStats;
 }

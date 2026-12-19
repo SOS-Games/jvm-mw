@@ -451,6 +451,96 @@ class UiScreensTest {
     }
 
     @Test
+    void journalTopicsOpenEntry() {
+        Skin skin = UiTestSupport.testSkin();
+        JournalModel model = new JournalModel(
+            List.of(), List.of(),
+            List.of(new JournalModel.TopicInfo("background", "Background")),
+            List.of(new JournalModel.TopicEntryRecord("background", "Sellus Gravius",
+                "Sellus told you about his background.")),
+            name -> name, form -> form);
+        BookTypeset.Colour black = new BookTypeset.Colour(0f, 0f, 0f);
+        JournalBooks books = new JournalBooks(model, false, 16, FAKE, FAKE, "DefaultFont",
+            new JournalBooks.LinkColours(black, black, black, black, black, black),
+            month -> "Month" + month, "Day");
+        JournalWindowScreen journal = new JournalWindowScreen(skin, null, null,
+            BookWindowScreen.SoundHook.NO_OP, true);
+        journal.setListener(() -> { });
+        journal.open(books, model, false);
+        UiTestSupport.layout(journal);
+        journal.openTopic("background");
+        UiTestSupport.layout(journal);
+        assertTrue(labelTextContains(journal, "about his background"),
+            "journal topics: entry text missing");
+    }
+
+    @Test
+    void hudSpellBoxClickFires() {
+        HudScreen hud = new HudScreen();
+        AtomicBoolean clicked = new AtomicBoolean(false);
+        hud.setSpellBoxClicked(() -> clicked.set(true));
+        UiTestSupport.layout(hud);
+        hud.setSelectedSpell("Fireball", "");
+        UiTestSupport.layout(hud);
+        com.badlogic.gdx.scenes.scene2d.Actor box = null;
+        for (com.badlogic.gdx.scenes.scene2d.Actor child :
+             ((com.badlogic.gdx.scenes.scene2d.Group) hud.root()).getChildren()) {
+            if (child.getWidth() == 180f && child.getHeight() == 40f && child.isVisible()) {
+                box = child;
+            }
+        }
+        assertNotNull(box, "hud: spell box not visible");
+        UiTestSupport.tap(box);
+        assertTrue(clicked.get(), "hud: spell box click did not fire");
+    }
+
+    @Test
+    void hudWeaponBoxShowsAndClicks() {
+        HudScreen hud = new HudScreen();
+        AtomicBoolean clicked = new AtomicBoolean(false);
+        hud.setWeaponBoxClicked(() -> clicked.set(true));
+        UiTestSupport.layout(hud);
+        assertFalse(hud.isWeaponBoxVisible(), "hud: weapon box visible unarmed");
+        hud.setEquippedWeapon("Iron Longsword", "");
+        UiTestSupport.layout(hud);
+        assertTrue(hud.isWeaponBoxVisible(), "hud: weapon box hidden while armed");
+        com.badlogic.gdx.scenes.scene2d.Actor box = null;
+        for (com.badlogic.gdx.scenes.scene2d.Actor child :
+             ((com.badlogic.gdx.scenes.scene2d.Group) hud.root()).getChildren()) {
+            if (child.getWidth() == 160f && child.getHeight() == 40f && child.isVisible()) {
+                box = child;
+            }
+        }
+        assertNotNull(box, "hud: weapon box actor not found");
+        UiTestSupport.tap(box);
+        assertTrue(clicked.get(), "hud: weapon box click did not fire");
+        hud.setEquippedWeapon("", "");
+        assertFalse(hud.isWeaponBoxVisible(), "hud: weapon box stayed visible after unequip");
+    }
+
+    @Test
+    void hudBreathCellNameAndEffects() {
+        HudScreen hud = new HudScreen();
+        UiTestSupport.layout(hud);
+        hud.setBreath(0.5f, true);
+        assertTrue(hud.isBreathVisible(), "hud: breath bar hidden underwater");
+        assertEquals(0.5f, hud.breathFraction(), 0.001f, "hud: breath fraction");
+        hud.setBreath(1f, false);
+        assertFalse(hud.isBreathVisible(), "hud: breath bar visible out of water");
+        hud.setCellName("Seyda Neen");
+        assertTrue(hud.isCellNameVisible(), "hud: cell name not shown");
+        hud.tickCellName(4f);
+        assertTrue(hud.isCellNameVisible(), "hud: cell name hid before 5s");
+        hud.tickCellName(2f);
+        assertFalse(hud.isCellNameVisible(), "hud: cell name still visible after 5s");
+        hud.setActiveEffects(List.of("icons/definitely_missing_xyz.dds"));
+        assertEquals(0, hud.activeEffectCount(),
+            "hud: unresolvable effect icon produced a strip entry");
+        hud.setActiveEffects(List.of());
+        assertEquals(0, hud.activeEffectCount(), "hud: empty effects not cleared");
+    }
+
+    @Test
     void bookPagesCloseAndTake() {
         Skin skin = UiTestSupport.testSkin();
         BookFormatter formatter = new BookFormatter(FAKE, FAKE, FAKE);

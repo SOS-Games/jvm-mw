@@ -10,10 +10,16 @@ import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.scenes.scene2d.ui.Label;
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.utils.Align;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -39,11 +45,38 @@ public final class HudScreen extends UiScreen {
     private final TextureRegion white;
     /** Selected spell name and first-effect icon, bottom-right (classic Morrowind box). */
     private final Actor spellBox;
+    /** HUD spell box click (hud.cpp:278 @ f4bec41 toggles the spell window). */
+    private Runnable spellBoxClicked;
+
+    public void setSpellBoxClicked(Runnable spellBoxClicked) {
+        this.spellBoxClicked = spellBoxClicked;
+    }
     private final BitmapFont spellFont;
     private final Map<String, TextureRegion> spellIcons = new HashMap<>();
     private String spellName = "";
     private String spellIconPath = "";
     private TextureRegion spellIcon;
+    /** Equipped weapon name and icon, bottom-right left of the spell box (hud.cpp:281-291 @ f4bec41). */
+    private final Actor weaponBox;
+    private Runnable weaponBoxClicked;
+    private TextureRegion weaponIcon;
+    private String weaponName = "";
+    private String weaponIconPath = "";
+
+    public void setWeaponBoxClicked(Runnable weaponBoxClicked) {
+        this.weaponBoxClicked = weaponBoxClicked;
+    }
+    /** Breath bar above the vitals stack, shown only underwater (actors.cpp:984-1023 @ f4bec41). */
+    private final Bar breathBar = new Bar(0.35f, 0.6f, 1f);
+    /** Active effect icons strip above the spell/encumbrance column (hud.cpp @ f4bec41). */
+    private final Actor effectsStrip;
+    private final List<String> effectIconPaths = new ArrayList<>();
+    private final List<TextureRegion> effectRegions = new ArrayList<>();
+    /** Cell/region name toast, top-left, 5 seconds (hud.cpp:281-291 @ f4bec41). */
+    private final Label cellNameLabel;
+    private float cellNameTimer;
+    private float stageW;
+    private float stageH;
     /** Overencumbered warning icon above the spell box (vanilla icons/weight.dds). */
     private final Actor encumbranceBox;
     private TextureRegion encumbranceIcon;
@@ -119,8 +152,16 @@ public final class HudScreen extends UiScreen {
             }
         };
         spellBox.setSize(180f, 40f);
-        spellBox.setTouchable(Touchable.disabled);
+        spellBox.setTouchable(Touchable.enabled);
         spellBox.setVisible(false);
+        spellBox.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                if (spellBoxClicked != null) {
+                    spellBoxClicked.run();
+                }
+            }
+        });
         root.addActor(spellBox);
         encumbranceBox = new Actor() {
             @Override
@@ -150,23 +191,111 @@ public final class HudScreen extends UiScreen {
         encumbranceBox.setTouchable(Touchable.disabled);
         encumbranceBox.setVisible(false);
         root.addActor(encumbranceBox);
+        weaponBox = new Actor() {
+            @Override
+            public void draw(Batch batch, float parentAlpha) {
+                float x = getX();
+                float y = getY();
+                float w = getWidth();
+                float h = getHeight();
+                float oldR = batch.getColor().r;
+                float oldG = batch.getColor().g;
+                float oldB = batch.getColor().b;
+                float oldA = batch.getColor().a;
+                batch.setColor(0f, 0f, 0f, 0.45f * parentAlpha);
+                batch.draw(white, x, y, w, h);
+                float iconSize = 32f;
+                float pad = 4f;
+                if (weaponIcon != null) {
+                    batch.setColor(1f, 1f, 1f, parentAlpha);
+                    batch.draw(weaponIcon, x + pad, y + (h - iconSize) * 0.5f, iconSize, iconSize);
+                }
+                float textX = x + pad + iconSize + 6f;
+                float textY = y + h * 0.5f + spellFont.getCapHeight() * 0.5f;
+                spellFont.setColor(0f, 0f, 0f, parentAlpha);
+                spellFont.draw(batch, weaponName, textX + 1f, textY - 1f);
+                spellFont.setColor(1f, 1f, 1f, parentAlpha);
+                spellFont.draw(batch, weaponName, textX, textY);
+                batch.setColor(oldR, oldG, oldB, oldA);
+            }
+        };
+        weaponBox.setSize(160f, 40f);
+        weaponBox.setTouchable(Touchable.enabled);
+        weaponBox.setVisible(false);
+        weaponBox.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                if (weaponBoxClicked != null) {
+                    weaponBoxClicked.run();
+                }
+            }
+        });
+        root.addActor(weaponBox);
+        breathBar.setSize(BAR_W, BAR_H);
+        breathBar.setTouchable(Touchable.disabled);
+        breathBar.setVisible(false);
+        root.addActor(breathBar);
+        effectsStrip = new Actor() {
+            @Override
+            public void draw(Batch batch, float parentAlpha) {
+                float x = getX();
+                float y = getY();
+                float w = getWidth();
+                float h = getHeight();
+                float oldR = batch.getColor().r;
+                float oldG = batch.getColor().g;
+                float oldB = batch.getColor().b;
+                float oldA = batch.getColor().a;
+                batch.setColor(0f, 0f, 0f, 0.45f * parentAlpha);
+                batch.draw(white, x, y, w, h);
+                batch.setColor(1f, 1f, 1f, parentAlpha);
+                float ix = x + 4f;
+                for (TextureRegion region : effectRegions) {
+                    batch.draw(region, ix, y + (h - 24f) * 0.5f, 24f, 24f);
+                    ix += 28f;
+                }
+                batch.setColor(oldR, oldG, oldB, oldA);
+            }
+        };
+        effectsStrip.setSize(8f, 32f);
+        effectsStrip.setTouchable(Touchable.disabled);
+        effectsStrip.setVisible(false);
+        root.addActor(effectsStrip);
+        cellNameLabel = new Label("", new Label.LabelStyle(spellFont, Color.WHITE));
+        cellNameLabel.setTouchable(Touchable.disabled);
+        cellNameLabel.setVisible(false);
+        root.addActor(cellNameLabel);
     }
 
     /** Place bars bottom-left and the crosshair center for this stage size. */
     public void onResize(float stageWidth, float stageHeight) {
+        stageW = stageWidth;
+        stageH = stageHeight;
         float y = MARGIN;
         fatigueBar.setPosition(MARGIN, y, Align.bottomLeft);
         y += BAR_H + BAR_GAP;
         magickaBar.setPosition(MARGIN, y, Align.bottomLeft);
         y += BAR_H + BAR_GAP;
         healthBar.setPosition(MARGIN, y, Align.bottomLeft);
+        y += BAR_H + BAR_GAP;
+        breathBar.setPosition(MARGIN, y, Align.bottomLeft);
         crosshair.setPosition(stageWidth * 0.5f - crosshair.getWidth() * 0.5f,
             stageHeight * 0.5f - crosshair.getHeight() * 0.5f, Align.bottomLeft);
         enemyBar.setPosition(stageWidth * 0.5f - enemyBar.getWidth() * 0.5f,
             MARGIN, Align.bottomLeft);
         spellBox.setPosition(stageWidth - MARGIN - spellBox.getWidth(), MARGIN, Align.bottomLeft);
+        weaponBox.setPosition(stageWidth - MARGIN - spellBox.getWidth() - 8f - weaponBox.getWidth(),
+            MARGIN, Align.bottomLeft);
         encumbranceBox.setPosition(stageWidth - MARGIN - encumbranceBox.getWidth(),
             MARGIN + spellBox.getHeight() + 8f, Align.bottomLeft);
+        placeEffectsStrip();
+        cellNameLabel.setPosition(MARGIN, stageHeight - MARGIN - cellNameLabel.getPrefHeight(),
+            Align.bottomLeft);
+    }
+
+    private void placeEffectsStrip() {
+        effectsStrip.setPosition(stageW - MARGIN - effectsStrip.getWidth(),
+            MARGIN + spellBox.getHeight() + 8f + encumbranceBox.getHeight() + 8f, Align.bottomLeft);
     }
 
     /**
@@ -284,6 +413,117 @@ public final class HudScreen extends UiScreen {
             applyValues(vitals.health, vitals.baseHealth, vitals.magicka, vitals.baseMagicka,
                 vitals.fatigue, vitals.baseFatigue);
         }
+    }
+
+    /**
+     * Show the equipped weapon by name with its icon. Hidden when no
+     * weapon is equipped. Repeat calls with the same values are no-ops.
+     */
+    public void setEquippedWeapon(String name, String icon) {
+        String n = name == null ? "" : name;
+        String i = icon == null ? "" : icon;
+        if (n.equals(weaponName) && i.equals(weaponIconPath)) {
+            return;
+        }
+        weaponName = n;
+        weaponIconPath = i;
+        weaponIcon = i.isEmpty() ? null : iconRegion(i);
+        weaponBox.setVisible(!n.isEmpty());
+    }
+
+    /** Breath fraction (0..1) and underwater visibility for the breath bar. */
+    public void setBreath(float fraction, boolean underwater) {
+        breathBar.setFraction(fraction);
+        breathBar.setVisible(underwater);
+    }
+
+    public float breathFraction() {
+        return breathBar.fraction();
+    }
+
+    public boolean isBreathVisible() {
+        return breathBar.isVisible();
+    }
+
+    public boolean isWeaponBoxVisible() {
+        return weaponBox.isVisible();
+    }
+
+    /** Replace the active-effect icon strip. Repeat calls with the same paths are no-ops. */
+    public void setActiveEffects(List<String> iconPaths) {
+        List<String> incoming = iconPaths == null ? List.of() : iconPaths;
+        if (incoming.equals(effectIconPaths)) {
+            return;
+        }
+        effectIconPaths.clear();
+        effectIconPaths.addAll(incoming);
+        effectRegions.clear();
+        for (String path : effectIconPaths) {
+            TextureRegion region = path == null || path.isEmpty() ? null : iconRegion(path);
+            if (region != null) {
+                effectRegions.add(region);
+            }
+        }
+        float w = effectRegions.isEmpty() ? 8f : 8f + effectRegions.size() * 28f - 4f;
+        effectsStrip.setSize(w, 32f);
+        effectsStrip.setVisible(!effectRegions.isEmpty());
+        if (stageW > 0f) {
+            placeEffectsStrip();
+        }
+    }
+
+    public int activeEffectCount() {
+        return effectRegions.size();
+    }
+
+    /** Show the cell or region name for five seconds (hud.cpp:281-291 @ f4bec41). */
+    public void setCellName(String name) {
+        String n = name == null ? "" : name;
+        if (n.isEmpty()) {
+            cellNameTimer = 0f;
+            cellNameLabel.setVisible(false);
+            cellNameLabel.setText("");
+            return;
+        }
+        cellNameLabel.setText(n);
+        cellNameLabel.setColor(1f, 1f, 1f, 1f);
+        cellNameLabel.setVisible(true);
+        cellNameTimer = 5f;
+    }
+
+    public boolean isCellNameVisible() {
+        return cellNameLabel.isVisible();
+    }
+
+    /** Advance the cell-name toast timer; called once per frame by the app. */
+    public void tickCellName(float delta) {
+        if (cellNameTimer > 0f) {
+            cellNameTimer -= delta;
+            if (cellNameTimer <= 0f) {
+                cellNameTimer = 0f;
+                cellNameLabel.setVisible(false);
+            } else {
+                cellNameLabel.setColor(1f, 1f, 1f, Math.min(1f, cellNameTimer));
+            }
+        }
+    }
+
+    /** Cached icon region for an item or effect icon path, null when unresolvable. */
+    private TextureRegion iconRegion(String icon) {
+        String path = resolveIconPath(icon);
+        if (path == null) {
+            return null;
+        }
+        TextureRegion region = spellIcons.get(path);
+        if (region == null) {
+            try {
+                region = MenuTextures.region(path);
+                spellIcons.put(path, region);
+            } catch (Exception e) {
+                region = null;
+            }
+        }
+        return region;
     }
 
     public void dispose() {

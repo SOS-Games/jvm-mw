@@ -51,6 +51,11 @@ public final class CombatRules {
     public static final int ACTION_POTION = 3;
     public static final int ACTION_FLEE = 4;
 
+    /** Action cooldowns (aicombataction.hpp @ f4bec41): flee 3s, enchanted item and potion 0.75s. */
+    public static final float ACTION_FLEE_COOLDOWN_SECONDS = 3.0f;
+    public static final float ACTION_ENCHANTED_ITEM_COOLDOWN_SECONDS = 0.75f;
+    public static final float ACTION_POTION_COOLDOWN_SECONDS = 0.75f;
+
     /** Weapon classes (weapontype.hpp @ f4bec41). */
     public static final int WEAPON_CLASS_MELEE = 0;
     public static final int WEAPON_CLASS_RANGED = 1;
@@ -508,6 +513,47 @@ public final class CombatRules {
     }
 
     /**
+     * OpenMW combat.cpp:482,497-499 @ f4bec41 (inside
+     * getHandToHandDamage): health damage when the victim is
+     * paralyzed or knocked down, or always for a werewolf attacker.
+     */
+    public static boolean handToHandHealthDamage(boolean victimParalyzed, boolean victimKnockedDown,
+                                                 boolean attackerWerewolf) {
+        boolean healthdmg = victimParalyzed || victimKnockedDown;
+        if (attackerWerewolf) {
+            healthdmg = true;
+        }
+        return healthdmg;
+    }
+
+    /**
+     * OpenMW combat.cpp:472-508 @ f4bec41 (getHandToHandDamage) with
+     * the launcher strength setting and werewolf terms supplied:
+     * strength over 40 applies only when factorStrength is 1, or 2
+     * for a non-werewolf; a werewolf multiplies by the claw global;
+     * healthdmg comes from {@link #handToHandHealthDamage}. The
+     * swing fraction is not clamped.
+     */
+    public static double handToHandDamage(double skill, double strength, double attackStrength,
+                                          boolean victimParalyzed, boolean victimKnockedDown,
+                                          boolean attackerWerewolf, int factorStrength,
+                                          double werewolfClawMult) {
+        double damage = skill * (HAND_TO_HAND_MIN_MULT
+            + (HAND_TO_HAND_MAX_MULT - HAND_TO_HAND_MIN_MULT) * attackStrength);
+        boolean healthdmg = handToHandHealthDamage(victimParalyzed, victimKnockedDown, attackerWerewolf);
+        if (factorStrength == 1 || (factorStrength == 2 && !attackerWerewolf)) {
+            damage *= strength / 40.0;
+        }
+        if (attackerWerewolf) {
+            damage *= werewolfClawMult;
+        }
+        if (healthdmg) {
+            damage *= HAND_TO_HAND_HEALTH_PER;
+        }
+        return damage;
+    }
+
+    /**
      * Whether normal-weapon resistance applies to a weapon.
      * OpenMW combat.cpp:180-191 @ f4bec41 (isNormalWeapon). An empty
      * weapon (bare hands) is never a normal weapon; an enchanted
@@ -536,6 +582,19 @@ public final class CombatRules {
         double resistance = resistancePercent / 100.0;
         double weakness = weaknessPercent / 100.0;
         return damage * (1.0 - Math.min(1.0, resistance - weakness));
+    }
+
+    /**
+     * OpenMW combat.cpp:205-206 @ f4bec41 (inside
+     * resistNormalWeaponDamage): a player attacker whose normal
+     * weapon is fully resisted (resistance minus weakness at
+     * least a whole 1.0) gets the target-resists-weapons message.
+     */
+    public static boolean resistsAllNormalWeapons(double resistancePercent, double weaknessPercent,
+                                                  boolean attackerIsPlayer) {
+        double resistance = resistancePercent / 100.0;
+        double weakness = weaknessPercent / 100.0;
+        return resistance - weakness >= 1.0 && attackerIsPlayer;
     }
 
     /**
@@ -591,6 +650,60 @@ public final class CombatRules {
     }
 
     /**
+     * OpenMW difficultyscaling.cpp:11-38 @ f4bec41 (scaleDamage):
+     * damage against the player scales by fDifficultyMult times
+     * the difficulty term (term positive) or the term over the
+     * mult; damage by the player inverts it. Neither side being
+     * the player leaves damage untouched. difficultyMult is the
+     * GMST fDifficultyMult value supplied by the caller.
+     */
+    public static double scaleDamageForDifficulty(double damage, boolean victimIsPlayer,
+                                                  boolean attackerIsPlayer, int difficulty,
+                                                  double difficultyMult) {
+        float difficultyTerm = 0.01f * difficulty;
+        float x = 0f;
+        if (victimIsPlayer) {
+            if (difficultyTerm > 0f) {
+                x = (float) difficultyMult * difficultyTerm;
+            } else {
+                x = difficultyTerm / (float) difficultyMult;
+            }
+        } else if (attackerIsPlayer) {
+            if (difficultyTerm > 0f) {
+                x = -difficultyTerm / (float) difficultyMult;
+            } else {
+                x = (float) difficultyMult * (-difficultyTerm);
+            }
+        }
+        return damage * (1.0 + x);
+    }
+
+    /**
+     * OpenMW combat.cpp:346-408 @ f4bec41 (applyElementalShields)
+     * for one shield: the god-mode guard (a player attacker in god
+     * mode takes nothing), the save-roll damage of
+     * {@link #elementalShieldDamage}, then the scaleDamage step
+     * with victim and attacker swapped. Note the swapped roles:
+     * here the shield owner is the damage source, so
+     * shieldOwnerIsPlayer scales as the attacker side.
+     */
+    public static double elementalShieldDamageScaled(double magnitude, int destructionSkill,
+                                                      double willpower, double luck,
+                                                      double fatigueCurrent, double fatigueMax,
+                                                      double elementResistance, int saveRoll,
+                                                      boolean attackerIsPlayerInGodMode,
+                                                      boolean victimIsPlayer, boolean shieldOwnerIsPlayer,
+                                                      int difficulty, double difficultyMult) {
+        if (attackerIsPlayerInGodMode) {
+            return 0.0;
+        }
+        double damage = elementalShieldDamage(magnitude, destructionSkill, willpower, luck,
+            fatigueCurrent, fatigueMax, elementResistance, saveRoll);
+        return scaleDamageForDifficulty(damage, victimIsPlayer, shieldOwnerIsPlayer,
+            difficulty, difficultyMult);
+    }
+
+    /**
      * Shield block chance, clamped to 10..50. The blocker term
      * carries Block skill plus Agility and Luck slices, grows
      * with the incoming swing, and gains a still bonus. The
@@ -614,6 +727,32 @@ public final class CombatRules {
     /** Whether an attack arrives inside the block arc. Angles run -180..180. */
     public static boolean blockAngleOk(double angleDegrees) {
         return angleDegrees >= BLOCK_LEFT_ANGLE && angleDegrees <= BLOCK_RIGHT_ANGLE;
+    }
+
+    /**
+     * OpenMW combat.cpp:71-96 @ f4bec41 (blockMeleeAttack gates):
+     * the blocker needs an inventory store, must not be knocked
+     * down, in hit recovery, or paralyzed, must be ready to block,
+     * must wear a shield in the carried-left slot, and must have a
+     * base node. All pure state supplied by the caller.
+     */
+    public static boolean blockAttemptAllowed(boolean hasInventoryStore, boolean knockedDown,
+                                              boolean hitRecovery, boolean paralyzed,
+                                              boolean readyToBlock, boolean hasShield,
+                                              boolean hasBaseNode) {
+        if (!hasInventoryStore) {
+            return false;
+        }
+        if (knockedDown || hitRecovery || paralyzed) {
+            return false;
+        }
+        if (!readyToBlock) {
+            return false;
+        }
+        if (!hasShield) {
+            return false;
+        }
+        return hasBaseNode;
     }
 
     /**
@@ -961,6 +1100,58 @@ public final class CombatRules {
         return distance * 4;
     }
 
+    // OpenMW aicombataction.cpp:26-48 @ f4bec41: the range-types form;
+    // touch sorts to the plain combat distance, everything else to
+    // four times the hand-to-hand distance.
+    public static float suggestCombatRange(int rangeTypes) {
+        if ((rangeTypes & MagicRules.RANGE_TOUCH) != 0) {
+            return (float) COMBAT_DISTANCE;
+        }
+        float distance = (float) COMBAT_DISTANCE * Math.max(2.0f, HAND_TO_HAND_REACH);
+        return distance * 4;
+    }
+
+    /**
+     * OpenMW aicombataction.cpp:66,83 @ f4bec41
+     * (ActionSpell/ActionEnchantedItem::getCombatRange): ranged
+     * when the effect range types carry Target or Self.
+     */
+    public static boolean spellCombatRangeIsRanged(int rangeTypes) {
+        return (rangeTypes & MagicRules.RANGE_TARGET) != 0
+            || (rangeTypes & MagicRules.RANGE_SELF) != 0;
+    }
+
+    /** ActionWeapon::getCombatRange result (aicombataction.cpp:120-153 @ f4bec41). */
+    public static final class WeaponCombatRange {
+        public float range;
+        public boolean ranged;
+    }
+
+    /**
+     * OpenMW aicombataction.cpp:120-153 @ f4bec41
+     * (ActionWeapon::getCombatRange): bare hands reach
+     * fHandToHandReach times fCombatDistance; a non-melee weapon
+     * class stands at fProjectileMaxSpeed flat (not times ammo
+     * speed, unlike getMaxAttackDistance); melee reaches weapon
+     * reach times fCombatDistance.
+     */
+    public static WeaponCombatRange weaponCombatRange(boolean hasWeapon, int weaponType,
+                                                      float weaponReach) {
+        WeaponCombatRange out = new WeaponCombatRange();
+        out.ranged = false;
+        if (!hasWeapon) {
+            out.range = HAND_TO_HAND_REACH * (float) COMBAT_DISTANCE;
+            return out;
+        }
+        if (weaponClassFor(weaponType) != WEAPON_CLASS_MELEE) {
+            out.ranged = true;
+            out.range = (float) PROJECTILE_MAX_SPEED;
+            return out;
+        }
+        out.range = weaponReach * (float) COMBAT_DISTANCE;
+        return out;
+    }
+
     // OpenMW aicombataction.cpp:301-313 @ f4bec41. dist and dzAbs are the
     // caller-computed 3D distance and absolute height difference.
     public static float distanceMinusHalfExtents(float dist, float dzAbs,
@@ -1143,6 +1334,45 @@ public final class CombatRules {
     }
 
     /**
+     * OpenMW aicombataction.cpp:251-299 @ f4bec41
+     * (getBestActionRating): the best rating over enchanted items,
+     * then weapons (rated with the best arrow and bolt ratings),
+     * then spells, each winning only on a strictly greater score.
+     * Potions are deliberately absent here, unlike
+     * prepareNextAction. A werewolf NPC rates nothing. The caller
+     * supplies the per-category ratings; null reads as empty.
+     */
+    public static float bestActionRating(boolean actorIsNpcWerewolf, float[] enchantedItemRatings,
+                                         float[] weaponRatings, float[] spellRatings) {
+        float bestActionRating = 0f;
+        if (actorIsNpcWerewolf) {
+            return bestActionRating;
+        }
+        if (enchantedItemRatings != null) {
+            for (float rating : enchantedItemRatings) {
+                if (rating > bestActionRating) {
+                    bestActionRating = rating;
+                }
+            }
+        }
+        if (weaponRatings != null) {
+            for (float rating : weaponRatings) {
+                if (rating > bestActionRating) {
+                    bestActionRating = rating;
+                }
+            }
+        }
+        if (spellRatings != null) {
+            for (float rating : spellRatings) {
+                if (rating > bestActionRating) {
+                    bestActionRating = rating;
+                }
+            }
+        }
+        return bestActionRating;
+    }
+
+    /**
      * OpenMW weaponpriority.cpp:173-209 @ f4bec41
      * (vanillaRateWeaponAndAmmo). Damage maxima are the weapon
      * record's chop, slash, and thrust highs; ammoChopMax is the
@@ -1198,6 +1428,120 @@ public final class CombatRules {
      */
     public static float aiAttackCooldownSeconds(float baseDelay, int roll0to99) {
         return Math.min(baseDelay + 0.01f * roll0to99, baseDelay + 0.9f);
+    }
+
+    /**
+     * OpenMW aicombat.cpp:40-44 @ f4bec41
+     * (hitAttemptMatchesTarget): the actor's recorded hit-attempt
+     * refnum, when set, names this target.
+     */
+    public static boolean hitAttemptMatchesTarget(boolean hitAttemptSet, int hitAttemptActorRefNum,
+                                                  int targetRefNum) {
+        return hitAttemptSet && targetRefNum == hitAttemptActorRefNum;
+    }
+
+    /**
+     * OpenMW aicombat.cpp:199-201 @ f4bec41 (inside attack): an
+     * unfightable player-side target whose fight was already
+     * exchanged (either direction) forces fleeing instead of
+     * ending combat.
+     */
+    public static boolean hitAttemptForcesFlee(boolean targetIsPlayerOrSidesWithPlayer,
+                                               boolean actorHitAttemptMatches,
+                                               boolean targetHitAttemptMatches) {
+        return targetIsPlayerOrSidesWithPlayer
+            && (actorHitAttemptMatches || targetHitAttemptMatches);
+    }
+
+    /**
+     * OpenMW aicombat.cpp:686-695 @ f4bec41
+     * (AiCombatStorage::updateAttack): the wind-up holds while the
+     * controller is not ready to prepare again, the sampled
+     * strength has not crossed the rolled strength, and the
+     * sample is not the -1 no-reading sentinel.
+     */
+    public static boolean attackWindUpContinues(boolean readyToPrepareAttack, float attackStrength,
+                                                float strength) {
+        return !readyToPrepareAttack && attackStrength < strength && attackStrength != -1f;
+    }
+
+    /** AiCombatStorage::startCombatMove result (aicombat.cpp:533-624 @ f4bec41). */
+    public static final class CombatMoveDecision {
+        /** mMovement.mPosition[0] after the decision: the strafe sign, or 0. */
+        public float strafe;
+        /** mMovement.mPosition[1] after the decision: 0, or -1 backing up. */
+        public float forward;
+        /** mTimerCombatMove after the decision. */
+        public float timerSeconds;
+        public boolean combatMove;
+    }
+
+    /**
+     * OpenMW aicombat.cpp:533-624 @ f4bec41
+     * (AiCombatStorage::startCombatMove) with the world queries and
+     * rolls injected: an existing strafe re-times at 0.1 plus 0.1
+     * times its roll; otherwise a bipedal actor in melee flanks
+     * past PI/4 for 0.2s, or dodges inside the target's combat
+     * range at a quarter chance for 0.1 plus 0.1 times its roll,
+     * stepping left or right on its sign roll. Forward is zeroed,
+     * then a distant actor backs up unless the target is ranged,
+     * already beyond 1.5 times its range, the actor is
+     * underwater, or an obstacle or cliff sits behind.
+     * targetCombatRange is the target weapon's ActionWeapon range
+     * (see {@link #weaponCombatRange}); angleToTargetRadians is
+     * the normalized heading difference.
+     */
+    public static CombatMoveDecision startCombatMoveDecision(float existingStrafe, boolean actorBipedal,
+                                                             boolean distantCombat,
+                                                             float angleToTargetRadians,
+                                                             float distToTarget,
+                                                             float targetCombatRange,
+                                                             boolean targetUsesRanged,
+                                                             boolean actorUnderwater,
+                                                             boolean obstacleDetected,
+                                                             boolean cliffDetected,
+                                                             float rollClosedStrafeDuration,
+                                                             float rollClosedDodgeChance,
+                                                             float rollClosedDodgeDuration,
+                                                             float rollProbabilityStrafeSign) {
+        CombatMoveDecision out = new CombatMoveDecision();
+        out.strafe = existingStrafe;
+        out.forward = 0f;
+        out.timerSeconds = 0f;
+        out.combatMove = false;
+        if (existingStrafe != 0f) {
+            out.timerSeconds = 0.1f + 0.1f * rollClosedStrafeDuration;
+            out.combatMove = true;
+        } else if (actorBipedal && !distantCombat) {
+            float moveDuration = 0f;
+            if (Math.abs(angleToTargetRadians) > (float) (Math.PI / 4)) {
+                moveDuration = 0.2f;
+            } else if (distToTarget <= targetCombatRange && rollClosedDodgeChance < 0.25f) {
+                moveDuration = 0.1f + 0.1f * rollClosedDodgeDuration;
+            }
+            if (moveDuration > 0f) {
+                out.strafe = rollProbabilityStrafeSign < 0.5f ? 1.0f : -1.0f;
+                out.timerSeconds = moveDuration;
+                out.combatMove = true;
+            }
+        }
+        out.forward = 0f;
+        if (distantCombat) {
+            if (targetUsesRanged || distToTarget > targetCombatRange * 1.5f) {
+                return out;
+            }
+            if (actorUnderwater) {
+                return out;
+            }
+            if (obstacleDetected) {
+                return out;
+            }
+            if (cliffDetected) {
+                return out;
+            }
+            out.forward = -1f;
+        }
+        return out;
     }
 
     /** Actor and enemy state for rateWeapon, assembled by the caller. */
@@ -1605,6 +1949,16 @@ public final class CombatRules {
                                  boolean unaware, boolean blockAngleOk, boolean defenderStill,
                                  boolean critical, int hitRoll, int blockRoll, boolean alwaysHit) {
         Fighter att = orEmpty(attacker);
+        boolean normal = isNormalWeapon(att.hasWeapon, att.weaponFlags, att.weaponEnchanted);
+        return resolveInternal(rawDamage, attacker, defender, unaware, blockAngleOk, defenderStill,
+            critical, hitRoll, blockRoll, alwaysHit, normal);
+    }
+
+    private static Strike resolveInternal(double rawDamage, Fighter attacker, Fighter defender,
+                                          boolean unaware, boolean blockAngleOk, boolean defenderStill,
+                                          boolean critical, int hitRoll, int blockRoll,
+                                          boolean alwaysHit, boolean normalWeapon) {
+        Fighter att = orEmpty(attacker);
         Fighter def = orEmpty(defender);
         double fatigueCost = attackFatigueCost(att);
         if (!alwaysHit && hitRoll >= hitChance(att, def, unaware)) {
@@ -1618,8 +1972,7 @@ public final class CombatRules {
         // OpenMW combat.cpp:269-288 @ f4bec41: normal-weapon
         // resistance first, then the knockout multiplier. The
         // critical flag carries the knocked-down-or-unaware state.
-        boolean normal = isNormalWeapon(att.hasWeapon, att.weaponFlags, att.weaponEnchanted);
-        damage = resistNormalWeaponDamage(damage, normal,
+        damage = resistNormalWeaponDamage(damage, normalWeapon,
             def.resistNormalWeapons, def.weaknessToNormalWeapons);
         if (critical) {
             damage *= KO_DAMAGE_MULT;
@@ -1644,6 +1997,37 @@ public final class CombatRules {
                                        boolean alwaysHit) {
         return resolve(rawDamage, attacker, defender, unaware, false, false,
             critical, hitRoll, 0, alwaysHit);
+    }
+
+    /**
+     * OpenMW combat.cpp:269-271 @ f4bec41 (projectileHit): normal
+     * weapon resistance is consulted for a shot when the weapon
+     * is its own projectile (thrown), when the
+     * only-appropriate-ammunition setting is on, or when the
+     * launcher itself is a normal weapon. The resistance then
+     * reads the projectile (ammo), not the launcher.
+     */
+    public static boolean projectileResistNormalApplies(boolean weaponIsProjectile,
+                                                        boolean onlyAppropriateAmmunitionBypassesResistance,
+                                                        boolean launcherIsNormalWeapon) {
+        return weaponIsProjectile || onlyAppropriateAmmunitionBypassesResistance
+            || launcherIsNormalWeapon;
+    }
+
+    /**
+     * As {@link #resolveRanged} with the projectile-side normal
+     * weapon verdict: OpenMW combat.cpp:269-272 @ f4bec41 reads
+     * resistance off the ammo record (or the thrown weapon
+     * itself) once {@link #projectileResistNormalApplies} passes,
+     * so callers pass that combined verdict here as
+     * projectileNormalWeapon. The launcher snapshot still drives
+     * the hit roll and release fatigue.
+     */
+    public static Strike resolveRanged(double rawDamage, Fighter attacker, Fighter defender,
+                                       boolean unaware, boolean critical, int hitRoll,
+                                       boolean alwaysHit, boolean projectileNormalWeapon) {
+        return resolveInternal(rawDamage, attacker, defender, unaware, false, false,
+            critical, hitRoll, 0, alwaysHit, projectileNormalWeapon);
     }
 
     private static Fighter orEmpty(Fighter fighter) {

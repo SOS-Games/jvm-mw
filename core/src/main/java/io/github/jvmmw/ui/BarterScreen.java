@@ -41,6 +41,8 @@ public final class BarterScreen extends UiScreen {
     private static final float PILE_HEIGHT = 75f;
 
     private final Table window;
+    private float lastStageW;
+    private float lastStageH;
     private final Table stock;
     private final Table yours;
     private final Table buyPile;
@@ -260,12 +262,24 @@ public final class BarterScreen extends UiScreen {
         }
 
         window.pack();
+        // Content size changed: re-anchor at the fraction rect.
+        if (lastStageW > 0f) {
+            onResize(lastStageW, lastStageH);
+        }
     }
 
     /** Center the pane for this stage size. */
     public void onResize(float stageWidth, float stageHeight) {
+        lastStageW = stageWidth;
+        lastStageH = stageHeight;
         window.pack();
-        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
-            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+        // Tracked-window anchor (settings-default.cfg:827-830 barter
+        // x/y/w/h .6/.27/.38/.63 via trackWindow @ f4bec41): position
+        // only; the fixed content size does not stretch to the rect.
+        float[] rect = UiScale.fractionRect(0.6f, 0.27f, 0.38f, 0.63f, stageWidth, stageHeight);
+        float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
+        float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
+            stageHeight - window.getHeight()));
+        window.setPosition(wx, wy, Align.bottomLeft);
     }
 }

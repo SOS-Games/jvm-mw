@@ -50,6 +50,7 @@ import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.audio.AudioBox;
 import io.github.jvmmw.ui.GameFonts;
 import io.github.jvmmw.render.ContainerOpen;
+import io.github.jvmmw.render.ItemTake;
 import io.github.jvmmw.ui.CharacterScreen;
 import io.github.jvmmw.ui.HudScreen;
 import io.github.jvmmw.ui.InventoryWindow;
@@ -111,6 +112,7 @@ import io.github.jvmmw.esm.TextEncoding;
 import io.github.jvmmw.ui.ContainerWindow;
 import io.github.jvmmw.ui.DragAndDrop;
 import io.github.jvmmw.ui.MessageBoxLayer;
+import io.github.jvmmw.ui.MessageDialog;
 import io.github.jvmmw.ui.MessageQueue;
 import io.github.jvmmw.esm.ItemModel;
 import io.github.jvmmw.esm.ContainerStore;
@@ -138,6 +140,7 @@ import io.github.jvmmw.esm.EsmDial;
 import io.github.jvmmw.esm.EsmDialInfo;
 import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmFile;
+import io.github.jvmmw.esm.EsmScript;
 import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
@@ -236,6 +239,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private Map<String, EsmDial> dialogueDialsFor;
     /** Topic-response journal records, kept apart from quest journal entries. */
     private final List<JournalEntry> topicJournalEntries = new ArrayList<>();
+    /** Companion minimumprofit script locals by lowercase NPC id (companionitemmodel.cpp @ f4bec41). */
+    private final Map<String, Integer> companionProfit = new HashMap<>();
     /** Lowercase NPC ids already talked to this session (TalkedToPc conditions). */
     private final Set<String> talkedActorIds = new HashSet<>();
     /** Actor id while the dialogue pane is open, else null (F3 readout). */
@@ -323,6 +328,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String barterStatus = "";
     private JournalWindowScreen journal;
     private BookWindowScreen book;
+    /** World book currently open for reading; its Take button takes it. */
+    private ItemTake.Placed pendingBookPlaced;
+    /** Interactive message box (companion negative-profit warning). */
+    private MessageDialog messageDialog;
     /** Settings slice-1 store; owns the GUI font size for font consumers. */
     private SettingsStore settingsStore;
     private FontRegistry fontRegistry;
@@ -389,6 +398,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String lastCastInfo = "-";
     /** Latched while G is held so one press casts once. */
     private boolean castKeyHeld;
+    /** Seconds of breath left (fHoldBreathTime 20 @ f4bec41); refills instantly out of water (actors.cpp:1022-1023 @ f4bec41). */
+    private float breathTime = 20f;
+    /** Last cell key shown in the HUD cell-name toast (hud.cpp:281-291 @ f4bec41). */
+    private String lastHudCellKey = "";
 
     /** Third-person view (V): camera behind the player body. Wheel zooms. Starts on. */
     private boolean thirdPerson = true;
@@ -407,6 +420,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private Label status;
     private Table loader;
     private Image loaderImage;
+    private com.badlogic.gdx.scenes.scene2d.ui.Cell<Image> loaderBarCell;
+    private boolean chargenLoadingShown;
     private Texture loaderTexture;
     private String loaderCaption = "LoadingÃ¢â‚¬Â¦";
     private Table walkTiles;
@@ -996,6 +1011,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                         }
                     }
                     if (cellBuilder != null && !isLoading()) {
+                        ItemTake.Placed worldBook = cellBuilder.lookedBookItem(eye, lookDir);
+                        if (worldBook != null) {
+                            openWorldBook(worldBook);
+                            return true;
+                        }
+                    }
+                    if (cellBuilder != null && !isLoading()) {
                         String msg = cellBuilder.activateLooking(eye, lookDir);
                         Gdx.app.log("JVM-MW", msg == null ? "activate none in range" : msg);
                         DoorSwing.InteriorTeleport dest = cellBuilder.doors.consumeInteriorTeleport();
@@ -1320,6 +1342,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         } else {
             setLoaderCaption("Loading " + name + dots);
         }
+        if (loaderBarCell != null) {
+            loaderBarCell.width(Math.max(1f, 600f * loadingFraction()));
+        }
     }
 
     private void setLoaderCaption(String text) {
@@ -1403,6 +1428,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         try {
             loadedCell = cell;
             cellBuilder = new CellSceneBuilder();
+            cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.takenKeys = takenKeys;
             cellBuilder.begin(loadedCell);
             currentVfs = loadedCell.name;
@@ -1434,6 +1460,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             lastWalkGx = loadedCell.gridX;
             lastWalkGy = loadedCell.gridY;
             cellBuilder = new CellSceneBuilder();
+            cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.takenKeys = takenKeys;
             cellBuilder.begin(loadedCell);
             currentVfs = loadedCell.name + " (" + loadedCell.gridX + "," + loadedCell.gridY + ")";
@@ -1589,6 +1616,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             try {
                 long gpuStart = System.nanoTime();
                 walkBuilder = new CellSceneBuilder();
+                walkBuilder.setDifficultySupplier(this::difficultySetting);
                 walkBuilder.takenKeys = takenKeys;
                 walkBuilder.deferBullet = true;
                 if (cellBuilder != null && loadedCell != null && !loadedCell.interior && !cell.interior) {
@@ -1984,12 +2012,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         float fwdX = lookDir.x;
         float fwdY = -lookDir.z;
         SceneNode target = cellBuilder.meleeTarget((float) reach, eye, fwdX, fwdY);
-        // OpenMW combat.cpp:482 @ f4bec41: bare-hand hits on a paralyzed victim deal health damage.
-        boolean healthdmg = target != null && cellBuilder.meleeTargetParalyzed(target);
+        // OpenMW combat.cpp:472-508 @ f4bec41: bare-hand hits on a
+        // paralyzed or knocked-down victim deal health damage. Factor
+        // 2 is the launcher-strength default; no werewolf state yet.
+        boolean victimParalyzed = target != null && cellBuilder.meleeTargetParalyzed(target);
+        boolean victimKnockedDown = target != null && cellBuilder.meleeTargetKnockedDown(target);
         double raw = hasWeapon
             ? CombatRules.weaponDamage(weapon, attackType, 1.0, fighter.strength,
                 playerNormalizedHealth(weapon))
-            : CombatRules.handToHandDamage(fighter.skill, fighter.strength, 1.0, healthdmg);
+            : CombatRules.handToHandDamage(fighter.skill, fighter.strength, 1.0,
+                victimParalyzed, victimKnockedDown, false, 2, 1.0);
         CombatRules.Strike strike = null;
         if (target != null) {
             strike = cellBuilder.playerStrike(target, fighter, raw, combatRng);
@@ -2074,6 +2106,98 @@ public final class JvmMwApp extends ApplicationAdapter {
         EsmMagicEffect mgef = MagicRules.mgefAt(loadedCell.magicEffectsByIndex,
             spell.effects.get(0).effectId);
         return mgef == null ? "" : mgef.icon;
+    }
+
+    /** Equipped weapon (CarriedRight slot) name for the HUD weapon box, empty for fists. */
+    private String equippedWeaponName() {
+        EsmObject weapon = equippedWeaponObject();
+        if (weapon == null) {
+            return "";
+        }
+        return weapon.name != null && !weapon.name.isEmpty() ? weapon.name : weapon.id;
+    }
+
+    /** Equipped weapon icon path for the HUD weapon box, empty when unarmed. */
+    private String equippedWeaponIcon() {
+        EsmObject weapon = equippedWeaponObject();
+        return weapon == null || weapon.icon == null ? "" : weapon.icon;
+    }
+
+    private EsmObject equippedWeaponObject() {
+        if (loadedCell == null) {
+            return null;
+        }
+        ItemUnit unit = wornUnits.get(EquipRules.SLOT_CARRIED_RIGHT);
+        if (unit == null || unit.recordId == null) {
+            return null;
+        }
+        return loadedCell.objects.get(unit.recordId.toLowerCase(Locale.ROOT));
+    }
+
+    /** HUD weapon box click toggles the inventory pane (hud.cpp:281-291 @ f4bec41). */
+    private void toggleInventoryFromHud() {
+        if (isLoading() || uiStack == null) {
+            return;
+        }
+        if ("inventory".equals(uiStack.currentName())) {
+            uiStack.pop();
+        } else if ("-".equals(uiStack.currentName())) {
+            openInventoryPane();
+        }
+    }
+
+    /** Icon paths of the player's live effects, for the HUD effects strip. */
+    private java.util.List<String> activeEffectIcons() {
+        java.util.List<String> icons = new java.util.ArrayList<>();
+        if (cellBuilder == null || loadedCell == null) {
+            return icons;
+        }
+        for (io.github.jvmmw.actor.EffectInstance inst : cellBuilder.playerEffectsLive()) {
+            if (inst == null) {
+                continue;
+            }
+            EsmMagicEffect mgef = MagicRules.mgefAt(loadedCell.magicEffectsByIndex, inst.effectId);
+            if (mgef != null && mgef.icon != null && !mgef.icon.isEmpty()) {
+                icons.add(mgef.icon);
+            }
+        }
+        return icons;
+    }
+
+    /**
+     * Breath and drowning (actors.cpp:984-1023 @ f4bec41): underwater the
+     * breath pool drains over fHoldBreathTime (20s), then fSuffocationDamage
+     * (3/s) applies; out of water it refills instantly to full.
+     */
+    private void tickBreath() {
+        boolean underwater = loadedCell != null && !loadedCell.interior && renderer != null
+            && WaterMesh.eyeBelow(eye.y);
+        float dt = Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime();
+        if (underwater) {
+            breathTime -= dt;
+            if (breathTime < 0f) {
+                playerVitals.damage(3f * dt);
+            }
+        } else {
+            breathTime = 20f;
+        }
+        hud.setBreath(Math.max(0f, Math.min(1f, breathTime / 20f)), underwater);
+    }
+
+    /** Show the cell or region name once per cell key (hud.cpp:281-291 @ f4bec41). */
+    private void updateCellNameToast() {
+        if (loadedCell == null || isLoading()) {
+            return;
+        }
+        String key = currentVfs == null ? "" : currentVfs;
+        if (key.equals(lastHudCellKey)) {
+            return;
+        }
+        lastHudCellKey = key;
+        String name = loadedCell.name;
+        if (name != null && !name.isEmpty()) {
+            hud.setCellName(name);
+        }
     }
 
     /** Carried weight over Strength capacity (OpenMW class.cpp:479-496 @ f4bec41). */
@@ -4005,6 +4129,15 @@ public final class JvmMwApp extends ApplicationAdapter {
         refreshInventoryWindow();
     }
 
+    /** CompanionItemModel::hasProfit (companionitemmodel.cpp:29-37 @ f4bec41): the actor script declares minimumprofit. */
+    private boolean hasCompanionProfit(EsmNpc npc) {
+        if (npc == null || npc.scriptId == null || npc.scriptId.isEmpty() || loadedCell == null) {
+            return false;
+        }
+        EsmScript script = loadedCell.scripts.get(npc.scriptId.toLowerCase(Locale.ROOT));
+        return script != null && script.declaresVar("minimumprofit");
+    }
+
     /** Move units from the talking companion to the player (instant take). */
     private void companionGiveToPlayer(ItemModel.ItemStack stack, int count) {
         if (stack == null || talkNpc == null || count <= 0) {
@@ -4015,6 +4148,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         int moved = Math.min(count, have);
         if (moved <= 0) {
             return;
+        }
+        // CompanionItemModel::removeItem (companionitemmodel.cpp:68-77 @ f4bec41): debit minimumprofit by value moved.
+        if (hasCompanionProfit(talkNpc)) {
+            EsmObject obj = barterObject(key);
+            int unitValue = obj != null ? obj.value : 0;
+            String profitKey = talkNpc.id.toLowerCase(Locale.ROOT);
+            companionProfit.put(profitKey,
+                companionProfit.getOrDefault(profitKey, 0) - unitValue * moved);
         }
         if (moved >= have) {
             talkNpc.inventoryCounts.remove(key);
@@ -4130,14 +4271,35 @@ public final class JvmMwApp extends ApplicationAdapter {
         chargenFed = true;
     }
 
+    /**
+     * Real load fraction for the loading bars: the background parse
+     * phase reports a quarter done; the build phase maps the builder
+     * land/models/collision stages onto the remaining three quarters.
+     */
+    private float loadingFraction() {
+        if (!isLoading()) {
+            return 1f;
+        }
+        if (cellStepping && cellBuilder != null) {
+            return 0.25f + 0.75f * cellBuilder.loadFraction();
+        }
+        return 0.25f;
+    }
+
     /** J-7: loading overlay for the census-under-menu first load only. */
     private void tickChargenLoading() {
         if (!chargenBoot || loadingScreen == null || uiStack == null) {
             return;
         }
         if (isLoading()) {
-            loadingScreen.show("Loading...");
+            if (!chargenLoadingShown) {
+                loadingScreen.show("Loading...");
+                chargenLoadingShown = true;
+            } else {
+                loadingScreen.setProgress(loadingFraction(), "Loading...");
+            }
         } else {
+            chargenLoadingShown = false;
             loadingScreen.hide();
             uiStack.removeMode("loading");
         }
@@ -4411,6 +4573,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         journal.open(books, model, entries.isEmpty());
     }
 
+    // Tribunal GMST defaults (GMST store deferred); companionwindow.cpp:198-200 @ f4bec41.
+    private static final String COMPANION_WARNING_MESSAGE =
+        "Your mercenary is poorer now than when he contracted with you.  "
+            + "Your mercenary will quit if you do not give him gold or goods to bring his Profit to a positive value.";
+    private static final String COMPANION_WARNING_BUTTON_ONE = "Let the mercenary quit.";
+    private static final String COMPANION_WARNING_BUTTON_TWO = "Return to Companion Share display.";
+
     // Vanilla GMST month names (sMonth_1..12); a modded ESM value
     // would need the GMST store threaded here (deferred).
     private static final String[] JOURNAL_MONTHS = {
@@ -4435,7 +4604,27 @@ public final class JvmMwApp extends ApplicationAdapter {
         for (Map.Entry<String, Set<String>> quest : infoIdsByQuest.entrySet()) {
             quests.add(new JournalModel.QuestInfo(quest.getKey(), quest.getKey(), false, quest.getValue()));
         }
-        return new JournalModel(stamped, quests, List.of(), List.of(), name -> name, form -> form);
+        // Topics pane (journalwindow.cpp:11-16 @ f4bec41): distinct
+        // learned topics plus every recorded response entry.
+        List<JournalModel.TopicInfo> topics = new ArrayList<>();
+        List<JournalModel.TopicEntryRecord> topicEntries = new ArrayList<>();
+        Set<String> seenTopics = new HashSet<>();
+        for (JournalEntry entry : topicJournalEntries) {
+            String key = entry.questId.toLowerCase(Locale.ROOT);
+            if (seenTopics.add(key)) {
+                String display = entry.questId;
+                if (loadedCell != null) {
+                    EsmDial dial = loadedCell.dials.get(key);
+                    if (dial != null && dial.id != null && !dial.id.isEmpty()) {
+                        display = dial.id;
+                    }
+                }
+                topics.add(new JournalModel.TopicInfo(display, display));
+            }
+            topicEntries.add(new JournalModel.TopicEntryRecord(
+                entry.questId, entry.actorName, entry.text));
+        }
+        return new JournalModel(stamped, quests, topics, topicEntries, name -> name, form -> form);
     }
 
     /** TextColours journal colours (DEFAULT fallback until skin tags resolve). */
@@ -4455,10 +4644,6 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void recordJournalStage(String questId, int stage) {
         String key = questId.toLowerCase(java.util.Locale.ROOT);
         int current = journalStages.getOrDefault(key, 0);
-        if (stage <= current) {
-            return;
-        }
-        journalStages.put(key, stage);
         String text = "";
         String display = questId;
         if (loadedCell != null) {
@@ -4473,7 +4658,23 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         }
-        journalEntries.add(new JournalEntry(display, stage, text));
+        // Journal::addEntry (journalimp.cpp:81-116 @ f4bec41): an
+        // already-heard (quest, stage) only advances the index; a new
+        // lower stage still records, and empty text is not shown.
+        for (JournalEntry entry : journalEntries) {
+            if (entry.questId.equalsIgnoreCase(display) && entry.stage == stage) {
+                if (current < stage) {
+                    journalStages.put(key, stage);
+                }
+                return;
+            }
+        }
+        if (current < stage) {
+            journalStages.put(key, stage);
+        }
+        if (!text.isEmpty()) {
+            journalEntries.add(new JournalEntry(display, stage, text));
+        }
     }
 
     /** Result-script side effects for the dialogue manager. */
@@ -4527,13 +4728,40 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         @Override
         public void addTopic(String topicId, String infoId) {
-            topicJournalEntries.add(new JournalEntry(topicId, 0, "", infoId, 0, 0, 0));
+            // Journal::addTopic (journalimp.cpp:170-176 @ f4bec41):
+            // record the response text and speaking actor so the
+            // journal topics book can replay it.
+            String text = "";
+            if (loadedCell != null) {
+                EsmDial dial = loadedCell.dials.get(topicId.toLowerCase(Locale.ROOT));
+                if (dial != null) {
+                    for (EsmDialInfo info : dial.infos) {
+                        if (infoId != null && infoId.equalsIgnoreCase(info.id)) {
+                            text = info.response == null ? "" : info.response;
+                            break;
+                        }
+                    }
+                }
+            }
+            String source = talkNpc == null ? ""
+                : talkNpc.name == null || talkNpc.name.isEmpty() ? talkNpc.id : talkNpc.name;
+            // Topic::addEntry (topic.cpp:42-54 @ f4bec41): bail out
+            // when this info was already heard for the topic.
+            for (JournalEntry heard : topicJournalEntries) {
+                if (heard.questId.equalsIgnoreCase(topicId)
+                        && heard.infoId.equalsIgnoreCase(infoId == null ? "" : infoId)) {
+                    return;
+                }
+            }
+            topicJournalEntries.add(new JournalEntry(topicId, 0, text, infoId, 0, 0, 0, source));
         }
 
         @Override
         public void removeLastAddedTopicResponse(String topicId, String actorName) {
             for (int i = topicJournalEntries.size() - 1; i >= 0; i--) {
-                if (topicJournalEntries.get(i).questId.equalsIgnoreCase(topicId)) {
+                JournalEntry entry = topicJournalEntries.get(i);
+                if (entry.questId.equalsIgnoreCase(topicId)
+                        && entry.actorName.equals(actorName == null ? "" : actorName)) {
                     topicJournalEntries.remove(i);
                     return;
                 }
@@ -4549,7 +4777,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return PersuasionRules.getPersuasionDispositionChange(type,
                 npcPersonalityOf(npc), npcLuckOf(npc), Math.max(0, npc == null ? 0 : npc.reputation),
                 npcFatigueTermOf(npc), npc == null ? 0 : npc.level,
-                0f, npcMercantileOf(npc), npc == null ? -1 : npc.aiFlee, npc == null ? -1 : npc.aiFight,
+                npcSpeechcraftOf(npc), npcMercantileOf(npc), npc == null ? -1 : npc.aiFlee, npc == null ? -1 : npc.aiFight,
                 playerStats.personality(), playerStats.luck(), 0,
                 barterPlayerFatigueTerm(), playerStats.level(),
                 playerStats.skill(PlayerStats.SKILL_SPEECHCRAFT), playerStats.mercantile(),
@@ -4592,6 +4820,17 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private static int npcMercantileOf(EsmNpc npc) {
         return npc != null && npc.mercantile >= 0 ? npc.mercantile : 25;
+    }
+
+    private static int npcSpeechcraftOf(EsmNpc npc) {
+        return npc != null && !npc.autocalc && npc.skills.length > PlayerStats.SKILL_SPEECHCRAFT
+            ? npc.skills[PlayerStats.SKILL_SPEECHCRAFT] : 25;
+    }
+
+    /** Game difficulty setting, clamped as OpenMW's sanitizer does (game.hpp:27 @ f4bec41). */
+    private int difficultySetting() {
+        int d = settingsStore == null ? 0 : settingsStore.getInt("difficulty", "Game");
+        return Math.max(-500, Math.min(500, d));
     }
 
     private float npcFatigueTermOf(EsmNpc npc) {
@@ -4837,7 +5076,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public int playerHealthPercent() {
                 return playerVitals.baseHealth > 0f
-                    ? Math.round(100f * playerVitals.health / playerVitals.baseHealth) : 0;
+                    ? (int) (100f * playerVitals.health / playerVitals.baseHealth) : 0;
             }
 
             @Override
@@ -5442,6 +5681,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         refreshInventoryPane();
     }
 
+    /** World/container book read (bookwindow.cpp:96 @ f4bec41): Take shown outside the inventory. */
+    private void openWorldBook(ItemTake.Placed placed) {
+        if (loadedCell == null || book == null || uiStack == null || placed == null) {
+            return;
+        }
+        EsmObject obj = loadedCell.objects.get(placed.refId.toLowerCase(Locale.ROOT));
+        if (obj == null) {
+            return;
+        }
+        pendingBookPlaced = placed;
+        book.showMarkup(barterItemName(placed.refId), obj.bookText == null ? "" : obj.bookText, true, false);
+        uiStack.push(book);
+        book.onResize(stage.getWidth(), stage.getHeight());
+    }
+
     private void readFromInventory(String itemId) {
         EsmObject obj = barterObject(itemId);
         if (obj == null || book == null || uiStack == null) {
@@ -5571,6 +5825,19 @@ public final class JvmMwApp extends ApplicationAdapter {
      * (mapwindow.cpp:1083-1086 setCellName). Fog/visited tiles and
      * the world map stay deferred; tilesDrawn -1 shows every tile.
      */
+    /** HUD spell box click (hud.cpp:278 @ f4bec41): toggle the spell window. */
+    private void toggleSpellWindow() {
+        if (isLoading() || uiStack == null || spellList == null) {
+            return;
+        }
+        if ("spelllist".equals(uiStack.currentName())) {
+            uiStack.pop();
+        } else if ("-".equals(uiStack.currentName())) {
+            spellList.open();
+            pushService(spellList);
+        }
+    }
+
     private void openMapPane() {
         if (mapScreen == null || uiStack == null || loadedCell == null) {
             return;
@@ -5933,7 +6200,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 + "and it is my duty to deliver those papers to the Emperor. Never mind "
                 + "your past. I'm sure you will be of great use to the Empire.");
         dialogue.setDisposition(66);
-        dialogue.placeWindow(117f, 110f);
+        dialogue.onResize(stage.getWidth(), stage.getHeight());
         dialogue.root().setVisible(true);
         stage.getRoot().addActor(dialogue.root());
         Gdx.app.log("JVM-MW", "ui dialogue preview ready");
@@ -5962,7 +6229,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             java.util.Arrays.asList("Iron Dagger x1 Ã¢â‚¬â€ 45g"),
             java.util.Arrays.asList("Corkbulb x1 Ã¢â‚¬â€ 2g"),
             "Your gold: 120", "Arrille's gold: 300", "You owe 43g", "", skin);
-        barter.placeWindow(80f, 90f);
+        barter.onResize(stage.getWidth(), stage.getHeight());
         barter.root().setVisible(true);
         stage.getRoot().addActor(barter.root());
         Gdx.app.log("JVM-MW", "ui barter preview ready");
@@ -6240,7 +6507,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         loader.setFillParent(true);
         loader.setTouchable(Touchable.enabled);
         loader.setBackground(dim);
-        loader.add(loaderImage);
+        loader.add(loaderImage).row();
+        Image loaderBar = new Image(dim);
+        loaderBar.setColor(0.8f, 0.8f, 0.8f, 1f);
+        loaderBarCell = loader.add(loaderBar).width(1f).height(10f).padTop(6f);
         loader.setVisible(false);
         overlay.addActor(loader);
 
@@ -6288,6 +6558,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         overlay.addActor(aimShadow);
         overlay.addActor(aimName);
         hud = new HudScreen();
+        hud.setSpellBoxClicked(this::toggleSpellWindow);
+        hud.setWeaponBoxClicked(this::toggleInventoryFromHud);
         stage.getRoot().addActor(hud.root());
         hud.onResize(stage.getWidth(), stage.getHeight());
         // The debug overlay is the stack's base layer; modal screens stack above it later.
@@ -6584,6 +6856,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         book.setListener(new BookWindowScreen.Listener() {
             @Override
             public void onCloseRequest() {
+                pendingBookPlaced = null;
                 if ("book".equals(uiStack.currentName())) {
                     uiStack.pop();
                 }
@@ -6591,6 +6864,16 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onTake() {
+                if (pendingBookPlaced != null && cellBuilder != null) {
+                    ItemTake.Placed placed = pendingBookPlaced;
+                    pendingBookPlaced = null;
+                    if (cellBuilder.takePlaced(placed)) {
+                        ItemUnit unit = cellBuilder.consumeTakenItemUnit();
+                        if (unit != null) {
+                            playerStore.add(unit, unit.getCount(), playerMaxCharge());
+                        }
+                    }
+                }
                 if ("book".equals(uiStack.currentName())) {
                     uiStack.pop();
                 }
@@ -6819,12 +7102,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         companionWindow.setProfitProvider(new CompanionWindow.ProfitProvider() {
             @Override
             public boolean hasProfit() {
-                return false;
+                return hasCompanionProfit(talkNpc);
             }
 
             @Override
             public int profit() {
-                return 0;
+                return talkNpc == null ? 0
+                    : companionProfit.getOrDefault(talkNpc.id.toLowerCase(Locale.ROOT), 0);
             }
         });
         companionWindow.setListener(new CompanionWindow.Listener() {
@@ -6845,6 +7129,32 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onNegativeProfitWarning() {
+                // companionwindow.cpp:193-206 @ f4bec41: interactive warning box; button 0 leaves.
+                if (messageDialog == null || uiStack == null) {
+                    return;
+                }
+                messageDialog.showInteractiveMessage(COMPANION_WARNING_MESSAGE,
+                    List.of(COMPANION_WARNING_BUTTON_ONE, COMPANION_WARNING_BUTTON_TWO));
+                pushService(messageDialog);
+                if (stage != null) {
+                    messageDialog.onResize(stage.getWidth(), stage.getHeight());
+                }
+            }
+        });
+        messageDialog = new MessageDialog(skin, panel, messageQueue);
+        messageDialog.setListener(new MessageDialog.Listener() {
+            @Override
+            public void onButtonPressed(int index) {
+                if ("message".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
+                if (index == 0) {
+                    popService("companion");
+                }
+            }
+
+            @Override
+            public void onStaticCleared() {
             }
         });
         alchemy = new AlchemyScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
@@ -6945,11 +7255,38 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (unit != null) {
                         unit.setCharge(attempt.newHealth());
                     }
+                    // repair.cpp:72-82 @ f4bec41: Armorer credit, sound
+                    // (no one-shot SFX surface in AudioBox yet), and the
+                    // sRepairSuccess/sRepairFailed message. Texts are the
+                    // vanilla GMST values (Morrowind.esm probed).
+                    if (attempt.success()) {
+                        playerSkillUsed(1, SkillRules.USE_ARMORER_REPAIR, 1f);
+                        queueMessage("Your repair succeeded!");
+                    } else {
+                        queueMessage("Your repair failed!");
+                    }
                 }
                 if (pendingRepairToolId != null) {
                     ItemUnit toolUnit = findPlayerUnit(pendingRepairToolId);
                     if (toolUnit != null) {
                         toolUnit.setCharge(toolUsesAfter);
+                    }
+                    // repair.cpp:84-112 @ f4bec41: spent tool is removed
+                    // with the sNotifyMessage51 notice, then the next
+                    // same-id tool is readied ("Item Repair Up" sound
+                    // deferred with the rest of SFX).
+                    if (toolUsesAfter == 0 && toolUnit != null) {
+                        String toolName = barterItemName(pendingRepairToolId);
+                        playerStore.remove(toolUnit, 1);
+                        queueMessage("The " + toolName + " has been used up.");
+                        ItemUnit next = findPlayerUnit(pendingRepairToolId);
+                        EsmObject toolObj = loadedCell == null ? null
+                            : loadedCell.objects.get(pendingRepairToolId.toLowerCase(java.util.Locale.ROOT));
+                        if (next != null && toolObj != null && repair != null) {
+                            repair.setTool(toolName,
+                                next.getCharge() == -1 ? toolObj.toolUses : next.getCharge(),
+                                toolObj.toolQuality);
+                        }
                     }
                 }
                 refreshInventoryWindow();
@@ -7691,6 +8028,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             hud.applyValues(playerVitals);
             hud.setSelectedSpell(selectedSpellName(), selectedSpellIcon());
             hud.setOverencumbered(playerEncumbrance > 1f);
+            tickBreath();
+            hud.setEquippedWeapon(equippedWeaponName(), equippedWeaponIcon());
+            hud.setActiveEffects(activeEffectIcons());
+            updateCellNameToast();
+            hud.tickCellName(Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime());
         }
         if (root != null) {
             renderer.render(camera, root, mood);

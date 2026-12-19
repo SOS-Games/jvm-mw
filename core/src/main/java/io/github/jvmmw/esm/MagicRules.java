@@ -70,6 +70,8 @@ public final class MagicRules {
     public static final int FLAG_HARMFUL = 0x10;
     public static final int FLAG_APPLIED_ONCE = 0x1000;
     public static final int FLAG_NON_RECASTABLE = 0x4000;
+    /** Unreflectable bit (loadmgef.hpp:53 @ f4bec41): the effect always lands normally. */
+    public static final int FLAG_UNREFLECTABLE = 0x10000;
     /** Bits a legacy MEDT may set; every other bit comes from the hardcoded table. */
     public static final int FLAG_MODIFIABLE_MASK = 0xE00;
 
@@ -834,15 +836,29 @@ public final class MagicRules {
     /**
      * Cast chance before the 0..100 clamp. Check order follows
      * OpenMW spellutil.cpp:267-303 @ f4bec41 (getSpellSuccessChance):
-     * powers, silence, type, magicka (when asked), always. The
-     * resistance roll reads this with checkMagicka off. Java has no
-     * god mode arm; callers pass powerReady true until once-per-day
-     * power tracking exists.
+     * powers, god mode (see the overload below), silence, type,
+     * magicka (when asked), always. The resistance roll reads this
+     * with checkMagicka off. Callers pass powerReady true until
+     * once-per-day power tracking exists.
      */
     public static double uncappedCastChance(EsmSpell spell, EsmMagicEffect[] byIndex, int[] schoolSkills,
                                             double willpower, double luck, double fatigueTerm,
                                             double soundMagnitude, double silenceMagnitude, double magicka,
                                             boolean checkMagicka, boolean powerReady) {
+        return uncappedCastChance(spell, byIndex, schoolSkills, willpower, luck, fatigueTerm,
+            soundMagnitude, silenceMagnitude, magicka, checkMagicka, powerReady, false);
+    }
+
+    /**
+     * Same cast chance with the god-mode arm (spellutil.cpp:273, 280-281
+     * @ f4bec41): a player caster in god mode reads 100 after the power
+     * gate and before silence. Callers pass false until a god-mode
+     * state exists (none in Java today).
+     */
+    public static double uncappedCastChance(EsmSpell spell, EsmMagicEffect[] byIndex, int[] schoolSkills,
+                                            double willpower, double luck, double fatigueTerm,
+                                            double soundMagnitude, double silenceMagnitude, double magicka,
+                                            boolean checkMagicka, boolean powerReady, boolean godMode) {
         // OpenMW spellresistance.cpp:50-52 @ f4bec41: with no spell the
         // resistance roll keeps castChance 100. Java cast callers guard
         // null spells themselves; this default only feeds resistance
@@ -853,7 +869,10 @@ public final class MagicRules {
         if (spell.type == EsmSpell.TYPE_POWER) {
             return powerReady ? 100.0 : 0.0;
         }
-        // TODO(godmode): OpenMW returns 100 under god mode (spellutil.cpp:282-283); Java has no god mode.
+        // spellutil.cpp:280-281 @ f4bec41: god mode returns 100 here.
+        if (godMode) {
+            return 100.0;
+        }
         if (silenceMagnitude > 0) {
             return 0.0;
         }

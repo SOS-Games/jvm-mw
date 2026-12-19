@@ -22,6 +22,8 @@ public final class EsmNpc {
     public String model = "";
     public String race = "";
     public String classId = "";
+    /** Attached script id (SCRI); empty when the record carries none. */
+    public String scriptId = "";
     public String factionId = "";
     public String head = "";
     public String hair = "";

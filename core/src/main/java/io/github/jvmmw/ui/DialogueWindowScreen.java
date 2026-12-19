@@ -673,6 +673,9 @@ public final class DialogueWindowScreen extends UiScreen {
     // OpenMW dialogue.cpp:566-572 @ f4bec41 (redrawTopicsList).
     private void redrawTopicsList() {
         updateTopicFormat();
+        if (lastStageWidth > 0f) {
+            onResize(lastStageWidth, lastStageHeight);
+        }
     }
 
     // OpenMW dialogue.cpp:840-874 @ f4bec41 (updateTopicFormat).
@@ -753,6 +756,10 @@ public final class DialogueWindowScreen extends UiScreen {
         boolean topicsEnabled = !inChoiceNow() && !goodbye;
         for (TextButton row : topicButtons) {
             row.setDisabled(!topicsEnabled);
+        }
+        // History height changed: re-anchor at the fraction rect.
+        if (lastStageWidth > 0f) {
+            onResize(lastStageWidth, lastStageHeight);
         }
     }
 
@@ -1005,8 +1012,14 @@ public final class DialogueWindowScreen extends UiScreen {
     // unchanged size is a plain move; a real resize re-typesets.
     public void onResize(float stageWidth, float stageHeight) {
         window.pack();
-        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
-            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+        // Tracked-window anchor (settings-default.cfg:783-786 dialogue
+        // x/y/w/h .15/.5/.7/.45 via trackWindow @ f4bec41): position
+        // only; the fixed content size does not stretch to the rect.
+        float[] rect = UiScale.fractionRect(0.15f, 0.5f, 0.7f, 0.45f, stageWidth, stageHeight);
+        float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
+        float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
+            stageHeight - window.getHeight()));
+        window.setPosition(wx, wy, Align.bottomLeft);
         if (stageWidth != lastStageWidth || stageHeight != lastStageHeight) {
             boolean first = lastStageWidth == 0 && lastStageHeight == 0;
             lastStageWidth = stageWidth;

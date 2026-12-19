@@ -418,8 +418,8 @@ public final class EffectInstances {
             }
             instance.timeLeft = Math.max(0f, instance.timeLeft - dt);
             if (instance.timeLeft <= 0f) {
-                if (vitals != null && stats != null && instance.appliedOnceDone) {
-                    reverseKind(instance, stats);
+                if ((vitals != null || stats != null) && instance.appliedOnceDone) {
+                    reverseKind(instance, stats, vitals);
                 }
                 list.remove(i);
             }
@@ -434,17 +434,92 @@ public final class EffectInstances {
                  MagicRules.EFFECT_FROST_DAMAGE, MagicRules.EFFECT_DAMAGE_HEALTH,
                  MagicRules.EFFECT_POISON -> {
                 if (harmfulOn) {
-                    vitals.damage(amount);
+                    // spelleffects.cpp:702-703 @ f4bec41: base-value sources
+                    // (abilities, equipment) reduce the base pool instead.
+                    if (affectsBaseValues(instance)) {
+                        modDynamicStat(vitals, 0, -amount);
+                    } else {
+                        vitals.damage(amount);
+                    }
                 }
             }
             case MagicRules.EFFECT_DAMAGE_MAGICKA -> {
                 if (harmfulOn) {
-                    vitals.magicka = Math.max(0f, vitals.magicka - amount);
+                    if (affectsBaseValues(instance)) {
+                        modDynamicStat(vitals, 1, -amount);
+                    } else {
+                        vitals.magicka = Math.max(0f, vitals.magicka - amount);
+                    }
                 }
             }
             case MagicRules.EFFECT_DAMAGE_FATIGUE -> {
                 if (harmfulOn) {
-                    vitals.fatigue = Math.max(0f, vitals.fatigue - amount);
+                    if (affectsBaseValues(instance)) {
+                        modDynamicStat(vitals, 2, -amount);
+                    } else {
+                        vitals.fatigue = Math.max(0f, vitals.fatigue - amount);
+                    }
+                }
+            }
+            // spelleffects.cpp:767-797 @ f4bec41: drains may take the
+            // pool below zero; expiry adds the roll back (see reverseKind).
+            case MagicRules.EFFECT_DRAIN_HEALTH -> {
+                if (harmfulOn) {
+                    adjustDynamicStat(vitals, 0, -amount, true);
+                }
+            }
+            case MagicRules.EFFECT_DRAIN_MAGICKA -> {
+                if (harmfulOn) {
+                    adjustDynamicStat(vitals, 1, -amount, true);
+                }
+            }
+            case MagicRules.EFFECT_DRAIN_FATIGUE -> {
+                if (harmfulOn) {
+                    adjustDynamicStat(vitals, 2, -amount, true);
+                }
+            }
+            // spelleffects.cpp:862-897 @ f4bec41: absorb drains the target
+            // and feeds the caster the same amount when one is carried.
+            case MagicRules.EFFECT_ABSORB_HEALTH -> {
+                if (harmfulOn) {
+                    adjustDynamicStat(vitals, 0, -amount, false);
+                    if (instance.casterVitals != null) {
+                        adjustDynamicStat(instance.casterVitals, 0, amount, false);
+                    }
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_MAGICKA -> {
+                if (harmfulOn) {
+                    adjustDynamicStat(vitals, 1, -amount, false);
+                    if (instance.casterVitals != null) {
+                        adjustDynamicStat(instance.casterVitals, 1, amount, false);
+                    }
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_FATIGUE -> {
+                if (harmfulOn) {
+                    adjustDynamicStat(vitals, 2, -amount, false);
+                    if (instance.casterVitals != null) {
+                        adjustDynamicStat(instance.casterVitals, 2, amount, false);
+                    }
+                }
+            }
+            // spelleffects.cpp:798-818 @ f4bec41: base-value fortifies edit
+            // base plus current; temporary fortifies feed the bonus pool
+            // in recomputeBonuses instead (see sumKind exclusion below).
+            case MagicRules.EFFECT_FORTIFY_HEALTH -> {
+                if (affectsBaseValues(instance)) {
+                    modDynamicStat(vitals, 0, amount);
+                }
+            }
+            case MagicRules.EFFECT_FORTIFY_MAGICKA -> {
+                if (affectsBaseValues(instance)) {
+                    modDynamicStat(vitals, 1, amount);
+                }
+            }
+            case MagicRules.EFFECT_FORTIFY_FATIGUE -> {
+                if (affectsBaseValues(instance)) {
+                    modDynamicStat(vitals, 2, amount);
                 }
             }
             case MagicRules.EFFECT_SUN_DAMAGE -> {
@@ -502,18 +577,30 @@ public final class EffectInstances {
                 }
             }
             case MagicRules.EFFECT_ABSORB_ATTRIBUTE -> {
-                // Target side only; the caster gain needs a caster stats
-                // reference no live instance carries (ledger DIFFERS).
+                // spelleffects.cpp:898-908 @ f4bec41: target drains, caster
+                // fortifies when a caster pool is carried on the instance.
                 if (harmfulOn && stats != null) {
                     AttributeValue pool = attributePool(stats, instance.attribute);
                     if (pool != null) {
                         pool.damage(amount);
                     }
                 }
+                if (harmfulOn && instance.casterStats != null) {
+                    fortifyAttribute(instance, instance.casterStats, amount);
+                }
             }
             case MagicRules.EFFECT_DAMAGE_SKILL -> {
                 if (harmfulOn && stats != null && stats.npcKind) {
-                    damageSkill(instance, stats, amount);
+                    // spelleffects.cpp:723-729 @ f4bec41: base-value sources
+                    // reduce the base skill, floored at zero.
+                    if (affectsBaseValues(instance)) {
+                        SkillValue pool = skillPool(stats, instance.skill);
+                        if (pool != null) {
+                            pool.setBase(Math.max(0f, pool.getBase() - amount));
+                        }
+                    } else {
+                        damageSkill(instance, stats, amount);
+                    }
                 }
             }
             case MagicRules.EFFECT_DRAIN_SKILL -> {
@@ -543,11 +630,16 @@ public final class EffectInstances {
                 }
             }
             case MagicRules.EFFECT_ABSORB_SKILL -> {
+                // spelleffects.cpp:909-920 @ f4bec41: both sides need an
+                // NPC-kind pool (target drain, caster fortify).
                 if (harmfulOn && stats != null && stats.npcKind) {
                     SkillValue pool = skillPool(stats, instance.skill);
                     if (pool != null) {
                         pool.damage(amount);
                     }
+                }
+                if (harmfulOn && instance.casterStats != null && instance.casterStats.npcKind) {
+                    fortifySkill(instance, instance.casterStats, amount);
                 }
             }
             default -> {
@@ -879,32 +971,57 @@ public final class EffectInstances {
      * Absorb reverses the target side only.
      */
     private static void reverseKind(EffectInstance instance, ActorStats stats) {
+        reverseKind(instance, stats, null);
+    }
+
+    // A null vitals skips the dynamic-pool reversals (purge helpers carry
+    // no vitals); the attribute and skill pools reverse either way.
+    private static void reverseKind(EffectInstance instance, ActorStats stats, ActorVitals vitals) {
         float roll = instance.lastRolled;
         switch (instance.effectId) {
-            case MagicRules.EFFECT_DRAIN_ATTRIBUTE, MagicRules.EFFECT_ABSORB_ATTRIBUTE ->
-                restoreAttribute(instance, stats, roll);
+            case MagicRules.EFFECT_DRAIN_ATTRIBUTE -> {
+                if (stats != null) {
+                    restoreAttribute(instance, stats, roll);
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_ATTRIBUTE -> {
+                // spelleffects.cpp:1183-1189 @ f4bec41: target restores,
+                // caster loses the fortify again.
+                if (stats != null) {
+                    restoreAttribute(instance, stats, roll);
+                }
+                if (instance.casterStats != null) {
+                    fortifyAttribute(instance, instance.casterStats, -roll);
+                }
+            }
             case MagicRules.EFFECT_FORTIFY_ATTRIBUTE -> {
-                if (instance.spellStore || instance.equipment) {
-                    AttributeValue pool = attributePool(stats, instance.attribute);
-                    if (pool != null) {
-                        pool.setBase(pool.getBase() - roll);
+                if (stats != null) {
+                    if (instance.spellStore || instance.equipment) {
+                        AttributeValue pool = attributePool(stats, instance.attribute);
+                        if (pool != null) {
+                            pool.setBase(pool.getBase() - roll);
+                        }
+                    } else {
+                        fortifyAttribute(instance, stats, -roll);
                     }
-                } else {
-                    fortifyAttribute(instance, stats, -roll);
                 }
             }
             case MagicRules.EFFECT_DRAIN_SKILL -> {
-                if (stats.npcKind) {
+                if (stats != null && stats.npcKind) {
                     restoreSkill(instance, stats, roll);
                 }
             }
             case MagicRules.EFFECT_ABSORB_SKILL -> {
-                if (stats.npcKind) {
+                // spelleffects.cpp:1190-1197 @ f4bec41.
+                if (stats != null && stats.npcKind) {
                     restoreSkill(instance, stats, roll);
+                }
+                if (instance.casterStats != null && instance.casterStats.npcKind) {
+                    fortifySkill(instance, instance.casterStats, -roll);
                 }
             }
             case MagicRules.EFFECT_FORTIFY_SKILL -> {
-                if (stats.npcKind) {
+                if (stats != null && stats.npcKind) {
                     if (instance.spellStore || instance.equipment) {
                         SkillValue pool = skillPool(stats, instance.skill);
                         if (pool != null) {
@@ -915,9 +1032,115 @@ public final class EffectInstances {
                     }
                 }
             }
+            // spelleffects.cpp:1118-1144 @ f4bec41: drains add the roll
+            // back; base fortifies reverse through modDynamicStat, while
+            // temporary fortifies reverse via the bonus recompute.
+            case MagicRules.EFFECT_DRAIN_HEALTH -> {
+                if (vitals != null) {
+                    adjustDynamicStat(vitals, 0, roll, false);
+                }
+            }
+            case MagicRules.EFFECT_DRAIN_MAGICKA -> {
+                if (vitals != null) {
+                    adjustDynamicStat(vitals, 1, roll, false);
+                }
+            }
+            case MagicRules.EFFECT_DRAIN_FATIGUE -> {
+                if (vitals != null) {
+                    adjustDynamicStat(vitals, 2, roll, false);
+                }
+            }
+            case MagicRules.EFFECT_FORTIFY_HEALTH -> {
+                if (vitals != null && affectsBaseValues(instance)) {
+                    modDynamicStat(vitals, 0, -roll);
+                }
+            }
+            case MagicRules.EFFECT_FORTIFY_MAGICKA -> {
+                if (vitals != null && affectsBaseValues(instance)) {
+                    modDynamicStat(vitals, 1, -roll);
+                }
+            }
+            case MagicRules.EFFECT_FORTIFY_FATIGUE -> {
+                if (vitals != null && affectsBaseValues(instance)) {
+                    modDynamicStat(vitals, 2, -roll);
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_HEALTH -> {
+                if (vitals != null) {
+                    adjustDynamicStat(vitals, 0, roll, false);
+                }
+                if (instance.casterVitals != null) {
+                    adjustDynamicStat(instance.casterVitals, 0, -roll, false);
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_MAGICKA -> {
+                if (vitals != null) {
+                    adjustDynamicStat(vitals, 1, roll, false);
+                }
+                if (instance.casterVitals != null) {
+                    adjustDynamicStat(instance.casterVitals, 1, -roll, false);
+                }
+            }
+            case MagicRules.EFFECT_ABSORB_FATIGUE -> {
+                if (vitals != null) {
+                    adjustDynamicStat(vitals, 2, roll, false);
+                }
+                if (instance.casterVitals != null) {
+                    adjustDynamicStat(instance.casterVitals, 2, -roll, false);
+                }
+            }
             default -> {
             }
         }
+    }
+
+    /** Flag_AffectsBaseValues (spelleffects.cpp:702 @ f4bec41): spell-store or equipment source. */
+    private static boolean affectsBaseValues(EffectInstance instance) {
+        return instance.spellStore || instance.equipment;
+    }
+
+    // OpenMW spelleffects.cpp:77-85 @ f4bec41 (modDynamicStat): the base
+    // floors at zero, then the current moves by the same amount under
+    // the default setCurrent clamps (stat.cpp:69-91 @ f4bec41).
+    private static void modDynamicStat(ActorVitals vitals, int index, float amount) {
+        switch (index) {
+            case 0 -> {
+                vitals.baseHealth = Math.max(0f, vitals.baseHealth + amount);
+                vitals.health = clampCurrent(vitals.health, amount, vitals.maxHealth());
+            }
+            case 1 -> {
+                vitals.baseMagicka = Math.max(0f, vitals.baseMagicka + amount);
+                vitals.magicka = clampCurrent(vitals.magicka, amount, vitals.maxMagicka());
+            }
+            default -> {
+                vitals.baseFatigue = Math.max(0f, vitals.baseFatigue + amount);
+                vitals.fatigue = clampCurrent(vitals.fatigue, amount, vitals.maxFatigue());
+            }
+        }
+    }
+
+    // OpenMW spelleffects.cpp:68-75 @ f4bec41 (adjustDynamicStat) with
+    // allowIncreaseAboveModified false: increases clamp at the modified
+    // maximum, decreases at zero unless allowed below.
+    private static void adjustDynamicStat(ActorVitals vitals, int index, float amount, boolean allowDecreaseBelowZero) {
+        switch (index) {
+            case 0 -> vitals.health = clampCurrent(vitals.health, amount, vitals.maxHealth(), allowDecreaseBelowZero);
+            case 1 -> vitals.magicka = clampCurrent(vitals.magicka, amount, vitals.maxMagicka(), allowDecreaseBelowZero);
+            default -> vitals.fatigue = clampCurrent(vitals.fatigue, amount, vitals.maxFatigue(), allowDecreaseBelowZero);
+        }
+    }
+
+    private static float clampCurrent(float current, float amount, float maximum) {
+        return clampCurrent(current, amount, maximum, false);
+    }
+
+    private static float clampCurrent(float current, float amount, float maximum, boolean allowDecreaseBelowZero) {
+        float value = current + amount;
+        if (amount > 0f) {
+            // stat.cpp:76-77 @ f4bec41: already above the maximum stays put.
+            return current > maximum ? current : Math.min(value, maximum);
+        }
+        return allowDecreaseBelowZero ? value : Math.max(0f, value);
     }
 
     // OpenMW spelleffects.cpp:87-96 @ f4bec41: Damage Attribute caps at the modified value.
@@ -969,11 +1192,11 @@ public final class EffectInstances {
     }
 
     private static AttributeValue attributePool(ActorStats stats, int index) {
-        return index >= 0 && index < stats.attributes.length ? stats.attributes[index] : null;
+        return stats != null && index >= 0 && index < stats.attributes.length ? stats.attributes[index] : null;
     }
 
     private static SkillValue skillPool(ActorStats stats, int index) {
-        return index >= 0 && index < stats.skills.length ? stats.skills[index] : null;
+        return stats != null && index >= 0 && index < stats.skills.length ? stats.skills[index] : null;
     }
 
     /** Fortify pool bonuses are the live kind sums, never a stored delta. */
@@ -991,7 +1214,9 @@ public final class EffectInstances {
         float sum = 0f;
         for (int i = 0; i < list.size(); i++) {
             EffectInstance instance = list.get(i);
-            if (instance != null && instance.effectId == effectId) {
+            // Base-value fortifies edit the base pool directly (applyKind);
+            // counting them here too would double them.
+            if (instance != null && instance.effectId == effectId && !affectsBaseValues(instance)) {
                 sum += instance.lastRolled;
             }
         }

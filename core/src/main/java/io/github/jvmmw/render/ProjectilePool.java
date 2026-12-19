@@ -453,7 +453,7 @@ public final class ProjectilePool {
         attacker.weaponEnchanted = slot.weapon != null && slot.weapon.enchantId != null
             && !slot.weapon.enchantId.isEmpty();
         if (hitPlayer) {
-            mannequin.rangedHitPlayer(attacker, slot.rawDamage, rng, slot.shooterPlaced);
+            mannequin.rangedHitPlayer(attacker, slot.rawDamage, rng, slot.shooterPlaced, slot.ammo, slot.weapon);
         } else if (hitPlaced != null) {
             CombatRules.Strike strike = mannequin.rangedStrike(hitPlaced, attacker, slot.rawDamage, rng,
                 slot.shooterPlaced == null, slot.ammo, slot.shooterPlaced, slot.weapon);

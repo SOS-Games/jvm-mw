@@ -192,20 +192,23 @@ class UiPixelTest {
 
     /**
      * Dialogue-only capture ("ui dialogue" launcher mode): the pane
-     * spans image x117-763, y97-488. Bands cover the top border,
-     * the history text (bottom-left), the topic column, and the
-     * Goodbye row; thresholds sit well under the measured counts.
+     * sits at the dialogue fraction (.15,.5,.7,.45) anchor, spanning
+     * image x120-767, y207-599 (content taller than the rect at this
+     * size, so the bottom clamps to the screen edge). Bands cover
+     * the top border, the history text (bottom-left), the topic
+     * column, and the Goodbye row; thresholds sit near half the
+     * measured counts (1130, 236, 1312, 795).
      */
     @Test
     void dialoguePreviewPixels() throws Exception {
         BufferedImage img = loadCapture("ui-dialogue.png");
         assertEquals(800, img.getWidth());
         assertEquals(600, img.getHeight());
-        assertAtLeast("dialogue top border", goldCount(img, 110, 770, 100, 130), 150);
-        assertAtLeast("dialogue history", goldCount(img, 110, 520, 380, 490), 350);
-        assertAtLeast("dialogue topics", goldCount(img, 520, 770, 250, 360), 600);
-        assertAtLeast("dialogue goodbye row", goldCount(img, 520, 770, 440, 480), 350);
-        assertLessSaturated("dialogue top border", img, 110, 100, 770, 115);
+        assertAtLeast("dialogue top border", goldCount(img, 110, 770, 205, 235), 500);
+        assertAtLeast("dialogue history", goldCount(img, 110, 520, 480, 595), 110);
+        assertAtLeast("dialogue topics", goldCount(img, 520, 770, 340, 470), 600);
+        assertAtLeast("dialogue goodbye row", goldCount(img, 520, 770, 540, 595), 350);
+        assertLessSaturated("dialogue top border", img, 110, 205, 770, 220);
     }
 
     /**
@@ -227,22 +230,25 @@ class UiPixelTest {
 
     /**
      * Barter-only capture ("ui barter" launcher mode): the window
-     * spans image x80-646, y60-508. Bands cover the top border,
-     * the stock and your-goods rows, the buy and sell piles, and
-     * the Offer and Cancel buttons; thresholds sit well under
-     * the measured counts.
+     * sits at the barter fraction (.6,.27,.38,.63) anchor, spanning
+     * image x232-799, y150-599 (content wider and taller than the
+     * rect at this size, so the right and bottom edges clamp to the
+     * screen). Bands cover the top border, the stock and your-goods
+     * rows, the buy and sell piles, and the Offer and Cancel
+     * buttons; thresholds sit near half the measured counts (1444,
+     * 2525, 2133, 2920, 1578).
      */
     @Test
     void barterPreviewPixels() throws Exception {
         BufferedImage img = loadCapture("ui-barter.png");
         assertEquals(800, img.getWidth());
         assertEquals(600, img.getHeight());
-        assertAtLeast("barter top border", goldCount(img, 80, 646, 58, 80), 400);
-        assertAtLeast("barter stock rows", goldCount(img, 80, 400, 90, 260), 1500);
-        assertAtLeast("barter your rows", goldCount(img, 400, 646, 90, 260), 800);
-        assertAtLeast("barter piles", goldCount(img, 80, 646, 290, 410), 1000);
-        assertAtLeast("barter offer row", goldCount(img, 80, 646, 470, 530), 600);
-        assertLessSaturated("barter top border", img, 80, 60, 646, 75);
+        assertAtLeast("barter top border", goldCount(img, 230, 799, 148, 175), 700);
+        assertAtLeast("barter stock rows", goldCount(img, 230, 510, 180, 330), 1200);
+        assertAtLeast("barter your rows", goldCount(img, 510, 799, 180, 330), 1000);
+        assertAtLeast("barter piles", goldCount(img, 230, 799, 400, 520), 1400);
+        assertAtLeast("barter offer row", goldCount(img, 230, 799, 545, 599), 700);
+        assertLessSaturated("barter top border", img, 230, 150, 799, 165);
     }
 
     /**

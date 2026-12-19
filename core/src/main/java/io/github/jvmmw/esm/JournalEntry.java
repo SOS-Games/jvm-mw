@@ -18,13 +18,20 @@ public final class JournalEntry {
     public final int month;
     /** Absolute day count at recording time. */
     public final int day;
+    /** Speaking actor for topic entries (StampedTopicEntry source); empty for quest entries. */
+    public final String actorName;
 
     public JournalEntry(String questId, int stage, String text) {
-        this(questId, stage, text, "", 0, 0, 0);
+        this(questId, stage, text, "", 0, 0, 0, "");
     }
 
     public JournalEntry(String questId, int stage, String text, String infoId,
                         int dayOfMonth, int month, int day) {
+        this(questId, stage, text, infoId, dayOfMonth, month, day, "");
+    }
+
+    public JournalEntry(String questId, int stage, String text, String infoId,
+                        int dayOfMonth, int month, int day, String actorName) {
         this.questId = questId;
         this.stage = stage;
         this.text = text;
@@ -32,5 +39,6 @@ public final class JournalEntry {
         this.dayOfMonth = dayOfMonth;
         this.month = month;
         this.day = day;
+        this.actorName = actorName == null ? "" : actorName;
     }
 }

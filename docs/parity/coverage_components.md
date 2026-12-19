@@ -14,7 +14,7 @@ Method: file lists per directory from mechanical enumeration; representative `.c
 | `components/bgsm/` (2 cpp) | BGSM/BGEM material file parsing for Fallout 4 meshes | none found in jvm-mw or jvm-engine | MISSING | No BGSM/BGEM reader; Morrowind-only port has no consumer, but no counterpart exists |
 | `components/bsa/` (5 cpp) | BSA and BA2 archive reading (compressed BSA, BA2 dx10/gnrl) | `bsa/BsaArchive.java` (Morrowind BSA, header 0x100 only; opened) | PARTIAL | 3 BA2 files have no reader; Morrowind BSA main path covered |
 | `components/bullethelpers/` (0 cpp, header-only) | Bullet helpers: AABB, heightfield, collision object, triangle-process callback | `render/BulletWorld.java` plus engine-physics `CharacterMotor`/`CapsuleCache` | PARTIAL | Helpers inlined ad hoc in BulletWorld; no general helper API |
-| `components/compiler/` (21 cpp) | Morrowind script compiler: scanner and parsers down to bytecode generator/output | none (`esm/DialogueScripts.java` runs only BNAM dialogue result text; opened) | MISSING | No SCPT compile path anywhere in the Java tree |
+| `components/compiler/` (21 cpp) | Morrowind script compiler: scanner and parsers down to bytecode generator/output | `mwscript` package (`MwCompiler`, scanner/parsers/generator, `KeywordRegistry`, `MwKeywords` bridge) | PARTIAL | Batch 1 (Dec 2026): full compiler ported and unit-tested, emitting OpenMW-layout bytecode. Not yet driven by the app (BNAM still uses DialogueScripts). |
 | `components/config/` (2 cpp) | GameSettings data-path validation; LauncherSettings Qt profiles, fallback-archive and content keys | `resource/TestData.java` data-root resolution and VFS mount (opened) | PARTIAL | Env/sysprop/local.properties only; no openmw.cfg profiles or launcher keys |
 | `components/contentselector/` (5 cpp) | Qt launcher content-list model and view | none | SKIPPED | Launcher UI plumbing; no gameplay counterpart needed |
 | `components/crashcatcher/` (4 cpp) | Signal/Windows crash handler and crash-dump path helpers | none needed | SKIPPED | OS platform plumbing |
@@ -29,7 +29,7 @@ Method: file lists per directory from mechanical enumeration; representative `.c
 | `components/files/` (13 cpp) | Files framework: collections, ConfigurationManager template paths, platform path impls, hash, openfile | `vfs/VfsManager`, `vfs/FileSystemArchive`, engine-mod `LayeredVfs`/`LoadOrder`, `resource/TestData` paths | PARTIAL | No ConfigurationManager (`?local?` etc.) or platform path classes; mount order is manual |
 | `components/fontloader/` (1 cpp) | FreeType font loading for MyGUI (TTF variants, size parsing) | `ui/GameFonts.java`, `ui/MwFont.java`, `ui/FontRegistry.java` + `ui/RetainedFont.java` (bitmap branch), `ui/MwFontMeasurer.java` | PARTIAL | Bitmap .fnt/.tex retained by name (DefaultFont/ScrollFont + Journalbook aliases) with Unicode/fallback/omitted codes and skin BMFonts built from the retained parses (wiring Pass 1); .omwfont TrueType branch and MonoFont still missing |
 | `components/fx/` (5 cpp) | OSG shader-effect techniques, passes, state updaters | `render/ForwardRenderer` shaders; engine-gl `ShaderVariants` | SKIPPED | OSG fx framework replaced by Java render pipeline; no counterpart needed |
-| `components/interpreter/` (4 cpp) | Script bytecode interpreter and runtime, opcode installation | none (`DialogueScripts` BNAM subset is not a bytecode VM) | MISSING | No SCPT execution in Java |
+| `components/interpreter/` (4 cpp) | Script bytecode interpreter and runtime, opcode installation | `mwscript` package (`Interpreter`, `MwRuntime`, `MwValue`, base opcode sets, `Extensions` installer) | PARTIAL | Batch 1 (Dec 2026): run loop, runtime coercions, and base + all extension opcode sets ported and unit-tested. Callbacks default no-op until game services are wired. |
 | `components/l10n/` (3 cpp) | ICU locale manager and message bundles with gmst priority | none (only `java.util.Locale` imports for lowercasing in Java tree) | MISSING | No bundle loading or locale contexts |
 | `components/loadinglistener/` (1 cpp) | Load-progress Reporter/Listener plumbing | none needed (inline loading in `JvmMwApp`) | SKIPPED | UI plumbing only |
 | `components/lua/` (13 cpp) | OpenMW Lua state: sandbox environment, VFS module loading, storage, serialization, script tracker, input actions, yaml config | engine-lua `LuaHost`/`Sandbox`/`ScriptResolver` generic host (LuaHost opened) | PARTIAL | Generic host only; jvm-mw registers no `openmw` game packages, Lua storage post-load or serialization compatibility |
@@ -64,7 +64,7 @@ Method: file lists per directory from mechanical enumeration; representative `.c
 - Mechanical `.cpp` count (recursive Get-ChildItem/.NET over `openmw/components`): **454**
 - Table rows: **47** (one per top-level subdirectory; 5 header-only dirs contribute 0 cpp: bullethelpers, serialization, std140, testing, version)
 - Sum of per-row cpp counts: **454** — matches the mechanical count, no difference
-- Status counts (rows): PORTED=0, PARTIAL=23, MISSING=6 (bgsm, compiler, interpreter, l10n, lua_ui, translation), SKIPPED=18, DEEP=0
+- Status counts (rows): PORTED=0, PARTIAL=25, MISSING=4 (bgsm, l10n, lua_ui, translation), SKIPPED=18, DEEP=0
 - No directory reaches PORTED: every directory with a Java counterpart still has a clear sub-gap at directory granularity (named in its Note), which is PARTIAL by definition (vfs downgraded PORTED->PARTIAL on critic re-audit)
 
 ## Borderline calls for the owner
@@ -75,6 +75,6 @@ Method: file lists per directory from mechanical enumeration; representative `.c
 - `sceneutil` and `nifosg` split: nifosg PARTIAL (direct NifSceneBuilder counterpart with fog/particle gaps), sceneutil SKIPPED (pure OSG framework per scope instruction, counterparts live under `render`).
 - Directory-level only, per scope: subdirectories inside e.g. `esm3`, `detournavigator`, `lua`, `resource` are not separately classified; a file-level sweep would move some PARTIAL rows.
 
-Counts: PORTED=0 PARTIAL=23 MISSING=6 SKIPPED=18 DEEP=0 total=47 rows (454 .cpp).
+Counts: PORTED=0 PARTIAL=25 MISSING=4 SKIPPED=18 DEEP=0 total=47 rows (454 .cpp).
 
 Critic re-audit (PORTED claims checked against OpenMW and Java bodies): PORTED downgraded to PARTIAL where gaps were substantiated; notes appended in those rows.

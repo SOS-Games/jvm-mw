@@ -72,6 +72,8 @@ public final class EsmFile {
     public final Map<Integer, String> landTextures = new HashMap<>();
     /** {@code DIAL} string id (lowercase) → dialogue record with its INFO lines. */
     public final Map<String, EsmDial> dials = new LinkedHashMap<>();
+    /** {@code SCPT} script id (lowercase) → parsed script header/text (loadscpt.cpp @ f4bec41). */
+    public final Map<String, EsmScript> scripts = new LinkedHashMap<>();
     /** {@code GLOB} name (lowercase) → default value. */
     public final Map<String, Float> globals = new LinkedHashMap<>();
     private EsmDial currentDial;
@@ -101,6 +103,8 @@ public final class EsmFile {
             esm.getRecHeader();
             if (isPlaceable(rec)) {
                 file.readObject(esm, rec);
+            } else if ("SCPT".equals(rec)) {
+                file.readScript(esm);
             } else if ("DIAL".equals(rec)) {
                 file.readDial(esm);
             } else if ("INFO".equals(rec)) {
@@ -178,6 +182,8 @@ public final class EsmFile {
                 }
             } else if ("PGRD".equals(rec)) {
                 file.readPathgrid(esm);
+            } else if ("SCPT".equals(rec)) {
+                file.readScript(esm);
             } else if ("DIAL".equals(rec)) {
                 file.readDial(esm);
             } else if ("INFO".equals(rec)) {
@@ -216,6 +222,7 @@ public final class EsmFile {
         found.bodies = file.bodies;
         found.actorIds = file.actorIds;
         found.dials = file.dials;
+        found.scripts = file.scripts;
         found.globals = file.globals;
         file.appendLeasedRefs(found);
         file.bindPathgrids();
@@ -282,6 +289,8 @@ public final class EsmFile {
                 }
             } else if ("PGRD".equals(rec)) {
                 file.readPathgrid(esm);
+            } else if ("SCPT".equals(rec)) {
+                file.readScript(esm);
             } else if ("DIAL".equals(rec)) {
                 file.readDial(esm);
             } else if ("INFO".equals(rec)) {
@@ -320,6 +329,7 @@ public final class EsmFile {
         center.actorIds = file.actorIds;
         center.landTextures = file.landTextures;
         center.dials = file.dials;
+        center.scripts = file.scripts;
         center.globals = file.globals;
         List<CellRef> ordered = new ArrayList<>();
         for (int x = gridX - farRadius; x <= gridX + farRadius; x++) {
@@ -1358,6 +1368,7 @@ public final class EsmFile {
                 case "MODL" -> npc.model = esm.getHString();
                 case "RNAM" -> npc.race = esm.getHString();
                 case "CNAM" -> npc.classId = esm.getHString();
+                case "SCRI" -> npc.scriptId = esm.getHString();
                 case "ANAM" -> npc.factionId = esm.getHString();
                 case "BNAM" -> npc.head = esm.getHString();
                 case "KNAM" -> npc.hair = esm.getHString();
@@ -1488,6 +1499,45 @@ public final class EsmFile {
         }
     }
 
+    // OpenMW components/esm3/loadscpt.cpp:19-80 @ f4bec41 (SCHD/SCVR/SCTX; SCDT skipped until the VM lands).
+    private void readScript(EsmReader esm) {
+        EsmScript script = new EsmScript();
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "SCHD" -> {
+                    esm.getSubHeader();
+                    script.id = esm.takeString(32);
+                    script.numShorts = (int) esm.getU32();
+                    script.numLongs = (int) esm.getU32();
+                    script.numFloats = (int) esm.getU32();
+                    esm.skipRestOfSub();
+                }
+                case "SCVR" -> {
+                    esm.getSubHeader();
+                    // NUL-separated names; read raw (takeString would stop at the first NUL).
+                    StringBuilder names = new StringBuilder();
+                    while (esm.leftSub() > 0) {
+                        int b = esm.getU8();
+                        names.append(b == 0 ? '\0' : (char) b);
+                    }
+                    for (String name : names.toString().split("\0")) {
+                        String var = name.trim();
+                        if (!var.isEmpty()) {
+                            script.varNames.add(var);
+                        }
+                    }
+                }
+                case "SCTX" -> script.text = esm.getHString();
+                case "SCDT" -> esm.skipHSub();
+                default -> esm.skipHSub();
+            }
+        }
+        if (!script.id.isEmpty()) {
+            scripts.put(script.lowerId(), script);
+        }
+    }
+
     private void readDial(EsmReader esm) {
         EsmDial dial = new EsmDial();
         while (esm.hasMoreSubs()) {
@@ -1532,6 +1582,18 @@ public final class EsmFile {
                 case "ANAM" -> info.cell = esm.getHString();
                 case "NAME" -> info.response = esm.getHString();
                 case "BNAM" -> info.resultScript = esm.getHString();
+                case "QSTN" -> {
+                    info.questStatus = EsmDialInfo.QS_NAME;
+                    esm.skipHSub();
+                }
+                case "QSTF" -> {
+                    info.questStatus = EsmDialInfo.QS_FINISHED;
+                    esm.skipHSub();
+                }
+                case "QSTR" -> {
+                    info.questStatus = EsmDialInfo.QS_RESTART;
+                    esm.skipHSub();
+                }
                 case "SNAM" -> info.sound = esm.getHString();
                 case "DATA" -> {
                     // type (i32, unused here), disposition or journal
@@ -2047,6 +2109,7 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                case "SCRI" -> ref.scriptId = esm.getHString();
                 case "UNAM", "FLTV", "KNAM", "TNAM" -> esm.skipHSub();
                 default -> {
                     esm.cacheSubName();
@@ -2315,6 +2378,7 @@ public final class EsmFile {
         public Set<String> actorIds = Set.of();
         public Map<Integer, String> landTextures = Map.of();
         public Map<String, EsmDial> dials = Map.of();
+        public Map<String, EsmScript> scripts = Map.of();
         public Map<String, Float> globals = Map.of();
         public EsmPathgrid pathgrid = EsmPathgrid.NONE;
         public final float[] ambient = {0.35f, 0.35f, 0.35f};

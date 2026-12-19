@@ -27,5 +27,18 @@ public final class EsmDialInfo {
     public int pcRank = -1;
     /** True when the FNAM filter is the "FFFF" sentinel (factionless speakers only). */
     public boolean factionLess;
+    /** QuestStatus QS_None (loadinfo.hpp:53-59 @ f4bec41). */
+    public static final int QS_NONE = 0;
+    /** QuestStatus QS_Name. */
+    public static final int QS_NAME = 1;
+    /** QuestStatus QS_Finished. */
+    public static final int QS_FINISHED = 2;
+    /** QuestStatus QS_Restart. */
+    public static final int QS_RESTART = 3;
+    /**
+     * QSTN/QSTF/QSTR quest status, parsed by EsmFile.readInfo
+     * (loadinfo.cpp:77-88 @ f4bec41); QS_NONE when none present.
+     */
+    public int questStatus = QS_NONE;
     public final List<EsmDialCondition> conditions = new ArrayList<>();
 }

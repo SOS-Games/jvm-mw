@@ -1075,6 +1075,39 @@ public final class CellSceneBuilder {
             ? actor.npc : null;
     }
 
+    /**
+     * Book under the crosshair when it wins the usual E arbitration
+     * (a nearer door, container, or person still beats it), else null.
+     * Checked before activation so world books open reading instead
+     * of being taken silently (bookwindow.cpp take button @ f4bec41).
+     */
+    public ItemTake.Placed lookedBookItem(Vector3 origin, Vector3 direction) {
+        DoorSwing.Hit door = doors.nearest(origin, direction);
+        ContainerOpen.Hit cont = containers.nearest(origin, direction);
+        ItemTake.Hit item = items.nearest(origin, direction);
+        if (item == null || !item.item.book) {
+            return null;
+        }
+        NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
+        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
+        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
+        float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
+        return item.dist <= doorDist && item.dist <= contDist && item.dist <= actorDist
+            ? item.item : null;
+    }
+
+    /** Remove a placed item the book window just took (same exit as ItemTake.activate). */
+    public boolean takePlaced(ItemTake.Placed placed) {
+        if (placed == null || !items.items.contains(placed)) {
+            return false;
+        }
+        items.activate(new ItemTake.Hit(placed, 0f), lighting);
+        takenKeys.add(placed.takeKey);
+        lastTakenItem = placed.refId;
+        lastTakenUnit = placed.unit;
+        return true;
+    }
+
     /** Dialogue Detected condition (filter.cpp:660-662 @ f4bec41): cached-roll awareness of the player by this NPC. */
     public boolean playerDetectedBy(EsmNpc npc) {
         return mannequin.playerDetectedBy(npc);
@@ -1115,6 +1148,10 @@ public final class CellSceneBuilder {
         return mannequin != null && mannequin.targetParalyzed(target);
     }
 
+    public boolean meleeTargetKnockedDown(SceneNode target) {
+        return mannequin != null && mannequin.targetKnockedDown(target);
+    }
+
     /** Live fatigue term for the NPC behind this record id, for barter pricing; full when not found. */
     public float npcFatigueTerm(String recordId) {
         return mannequin == null ? (float) CombatRules.FATIGUE_BASE : mannequin.npcFatigueTerm(recordId);
@@ -1129,6 +1166,13 @@ public final class CellSceneBuilder {
     /** Hand the app combat rolls used for projectile impacts. */
     public void setShotRng(Random rng) {
         shotRng = rng;
+    }
+
+    /** Difficulty setting source for elemental-shield scaling (combat.cpp:399 @ f4bec41). */
+    public void setDifficultySupplier(java.util.function.IntSupplier supplier) {
+        if (mannequin != null) {
+            mannequin.setDifficultySupplier(supplier);
+        }
     }
 
     /** Spawn the player's released arrow in GL flight space. False when the pool is full. */
@@ -1632,6 +1676,30 @@ public final class CellSceneBuilder {
             return "loading collision " + colTile + "/" + colOrder.size();
         }
         return "loading models " + refIndex + "/" + Math.max(1, refCount());
+    }
+
+    /**
+     * Build-phase fraction for the loading bar: land 0..0.3, models
+     * 0.3..0.8, collision 0.8..1 (mirrors the gpuPhase() stages).
+     * Interiors skip the land band, so models start at 0.3 there too.
+     */
+    public float loadFraction() {
+        if (cell == null) {
+            return 0f;
+        }
+        if (finished && !(bulletLive && colTile < colOrder.size())) {
+            return 1f;
+        }
+        if (!cell.interior && landIndex < landCount()) {
+            return 0.3f * landIndex / Math.max(1, landCount());
+        }
+        if (refIndex < refCount()) {
+            return 0.3f + 0.5f * refIndex / Math.max(1, refCount());
+        }
+        if (!cell.interior && colOrder.size() > 1) {
+            return 0.8f + 0.2f * Math.min(colTile, colOrder.size()) / colOrder.size();
+        }
+        return 0.85f;
     }
 
     public float tileProgress(int gx, int gy) {
