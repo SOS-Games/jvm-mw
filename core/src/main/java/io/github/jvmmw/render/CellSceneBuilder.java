@@ -1075,6 +1075,11 @@ public final class CellSceneBuilder {
             ? actor.npc : null;
     }
 
+    /** Dialogue Detected condition (filter.cpp:660-662 @ f4bec41): cached-roll awareness of the player by this NPC. */
+    public boolean playerDetectedBy(EsmNpc npc) {
+        return mannequin.playerDetectedBy(npc);
+    }
+
     /**
      * Dead NPC corpse under the crosshair when it wins the usual E arbitration
      * (a nearer door, container, or item still beats it), else null. Checked

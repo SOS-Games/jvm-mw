@@ -72,6 +72,8 @@ public final class StatsSheetModel {
         public int reputation;
         public int bounty;
         public int levelProgress;
+        /** Absolute level (LevelText, statswindow.cpp:219-232 @ f4bec41); 0 = unset. */
+        public int level;
     }
 
     private StatsSheetModel() {

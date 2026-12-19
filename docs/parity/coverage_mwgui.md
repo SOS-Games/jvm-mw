@@ -18,7 +18,7 @@ Counts: PORTED=0 PARTIAL=71 MISSING=2 SKIPPED=8 DEEP=1 total=82 (mechanical .cpp
 
 
 
-mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget files) plus 41 tests; inventory + container windows and the message stack are wired in JvmMwApp; remaining screens are landed but unwired behind missing DialogueManager/save/settings/measurer surfaces (PARTIAL, not PORTED).
+mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget files) plus 41 tests; inventory + container windows and the message stack are wired in JvmMwApp; remaining screens are landed but unwired behind missing DialogueManager/save/settings/measurer surfaces (PARTIAL, not PORTED). Gui-scale pass (Dec 2026): viewport gui scale plus tracked fractions for stats/inventory/spells/map/container (see the windowbase row).
 
 
 
@@ -28,7 +28,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | OpenMW file | Job | Java counterpart | Status | Note |
 
-| alchemywindow.cpp | Alchemy station window: pick ingredients + apparatus, effect filters, brew potions | none | PARTIAL | No apparatus/createPotion UI (0 hits); only eat-ingredient/drink-potion paths in JvmMwApp. docs/alchemy-spellmaking.md: stations "do not exist" Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated; inventory APPA use opens it (combat-guarded), brews consume ingredients and insert generated potions; station activation still missing. |
+| alchemywindow.cpp | Alchemy station window: pick ingredients + apparatus, effect filters, brew potions | none | PARTIAL | No apparatus/createPotion UI (0 hits); only eat-ingredient/drink-potion paths in JvmMwApp. docs/alchemy-spellmaking.md: stations "do not exist" Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated; inventory APPA use opens it (combat-guarded), brews consume ingredients and insert generated potions; station activation still missing. Gui-scale pass (Dec 2026): tracked fraction deferred (recentered upstream); packed layout kept. |
 
 | backgroundimage.cpp | MyGUI BackgroundImage widget: aspect-fit background image child | libGDX Skin drawables (ui/FrameDrawable.java) | SKIPPED | MyGUI widget plumbing; scene2d window backgrounds replace it, no gameplay logic |
 
@@ -50,7 +50,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | console.cpp | In-game script console window + MWScript interpreter context, history/search/autocomplete | debug/EngineConsole.java + debug/DebugCli.java | PARTIAL | EngineConsole is a headless fixed debug-command registry ("No window"); no script interpreter, history, search, or selected-object context |
 
-| container.cpp | Container/corpse window: item transfer, take all, dispose corpse, drop | ui/LootScreen.java | PARTIAL | Take (per row or Take All) works via ContainerOpen; no put-back, drag, drop, or dispose-corpse ContainerWindow now wired (take/partial take/put-back/drag/dispose empties corpse); pickpocket mode and world-drop spawn still open. ||
+| container.cpp | Container/corpse window: item transfer, take all, dispose corpse, drop | ui/LootScreen.java | PARTIAL | Take (per row or Take All) works via ContainerOpen; no put-back, drag, drop, or dispose-corpse ContainerWindow now wired (take/partial take/put-back/drag/dispose empties corpse); pickpocket mode and world-drop spawn still open. Gui-scale pass (Dec 2026): container fraction (.49,.54,.39,.38) shared by loot and dead-view. ||
 
 | containeritemmodel.cpp | Stack model behind container window: counts, take/drop moves, allowed-to-use check | render/ContainerOpen.java (contents + take/takeAll) | PARTIAL | Contents list with counts exists; no ownership/allowed-to-use check and no move-back/drop semantics |
 
@@ -64,7 +64,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | debugwindow.cpp | Debug window: scrolling log view + Lua/Bullet profiling panes | debug/FrameProfiler.java (+ F3/F4 overlay in JvmMwApp) | PARTIAL | Frame-section/GPU profiling counters exist headless/in-overlay; no log window and no Lua profile view |
 
-| dialogue.cpp | Dialogue window (history, topics, choices, disposition) + PersuasionDialog | ui/DialogueWindowScreen.java + ui/PersuasionScreen.java | PARTIAL | Wired (Pass 2 dialogue switch): DialogueManager provider seated (first-match via DialogueFilter, goodbye commit on every exit, persuasion rolls/gold, service-refusal speech); barter routed, spell-service screens pending the spell phase; restock no-op (no world clock), translation identity, TextColours DEFAULT fallback; DialogueScreen retired |
+| dialogue.cpp | Dialogue window (history, topics, choices, disposition) + PersuasionDialog | ui/DialogueWindowScreen.java + ui/PersuasionScreen.java | PARTIAL | Wired (Pass 2 dialogue switch): DialogueManager provider seated (first-match via DialogueFilter, goodbye commit on every exit, persuasion rolls/gold, service-refusal speech); barter routed, spell-service screens pending the spell phase; restock no-op (no world clock), translation identity, TextColours DEFAULT fallback; DialogueScreen retired. Gui-scale pass (Dec 2026): tracked fraction (.15,.5,.7,.45) deferred; packed layout kept (still viewport-scaled). Detected-condition fix (Dec 2026): talkConditions now supplies awarenessCheck (filter.cpp:660-662) via NpcMannequin.playerDetectedBy; the default false let Greeting 1's Detected==0 "Who's there?" INFO hijack greetings (Sellus Gravius included) and open conversations in goodbye state. |
 
 | draganddrop.cpp | Drag-and-drop controller moving item stacks between windows | none | PARTIAL | Interactions are button clicks (Take/Equip/Use); "drag" has a single comment hit in Java Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. DragAndDrop wired as the shared singleton across both windows. ||
 
@@ -84,7 +84,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | inventorytabsoverlay.cpp | Inventory category tabs overlay | none found | PARTIAL | InventoryScreen is one unfiltered list; no tabs. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| inventorywindow.cpp | Main inventory window: icons, equip/use/drop/read, preview | ui/InventoryScreen + JvmMwApp.openInventoryPane | PARTIAL | Equip/use/read buttons work; no icons, drag-drop, preview, or tabs. InventoryWindow now wired (icon grid, filters, encumbrance/armor labels, shared DragAndDrop); RTT preview replaced by worn-slot buttons, world drop has no spawn path yet. ||
+| inventorywindow.cpp | Main inventory window: icons, equip/use/drop/read, preview | ui/InventoryScreen + JvmMwApp.openInventoryPane | PARTIAL | Equip/use/read buttons work; no icons, drag-drop, preview, or tabs. InventoryWindow now wired (icon grid, filters, encumbrance/armor labels, shared DragAndDrop); RTT preview replaced by worn-slot buttons, world drop has no spawn path yet. Layout parity pass (Dec 2026): openmw_inventory_window.layout geometry (600x300, filter tabs top, encumbrance bar, empty avatar box with armor rating), caption plate shows readied weapon else sHandToHand, black 0.84 panel chrome shared with all windows. Icon fix (Dec 2026): ESM ITEX names .tga files under icons\ subfolders while the archive ships .dds, so ItemWidget resolution now tries icons\ first and the .dds spelling (previously every cell fell back to the default icon), and ItemView columns now stack from the top like itemview.cpp. Fractional placement landed in the gui-scale pass (Dec 2026): inventory fraction (.015,.54,.45,.38) with adjustPanes relayout (left pane from the 0.5 avatar aspect against window height, UiScale.inventoryLeftWidth) at the viewport gui scale; RTT avatar preview remains. ||
 
 | itemchargeview.cpp | Enchantment-charge picker list (repair/recharge) | none found (charge state in esm/ItemInstance) | PARTIAL | Charge tracked per instance; no charge/repair picker view. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
@@ -114,11 +114,11 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | mainmenu.cpp | Main menu (new/load/exit, bg image/video) | none found | PARTIAL | App boots into world load; no menu screen. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): seated as the boot gate; New runs chargen, Load/Options open inert shells, Credits is a no-op, Exit quits. |
 
-| mapwindow.cpp | Local/world map + custom markers/notes | none found | PARTIAL | Spec only (docs/map.md); no map screen in ui/. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| mapwindow.cpp | Local/world map + custom markers/notes | none found | PARTIAL | Spec only (docs/map.md); no map screen in ui/. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. Layout parity pass (Dec 2026): MapScreen constructed (300x300, caption = cell name, Local/World toggle bottom-right, M key via UiStack) and fed a 3x3 local grid + player arrow + plotted custom markers on open; terrain tiles, fog/visited cells, world map, and marker note editing remain. Gui-scale pass (Dec 2026): map fraction (.63,.015,.36,.37); markers re-plot on resize via setMapData. ||
 
 | merchantrepair.cpp | Merchant paid-repair dialog | none found | PARTIAL | Condition model exists; no repair-service dialog. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind REPAIR service; pooled condition restored to max on payment. |
 
-| messagebox.cpp | MessageBox + manager/queue, interactive buttons | none found | PARTIAL | Status text only (BarterScreen/debug label); no modal boxes. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. MessageQueue + MessageBoxLayer wired (status lines); modal MessageDialog/TextInputDialog landed unwired. ||
+| messagebox.cpp | MessageBox + manager/queue, interactive buttons | none found | PARTIAL | Status text only (BarterScreen/debug label); no modal boxes. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. MessageQueue + MessageBoxLayer wired (status lines); modal MessageDialog/TextInputDialog landed unwired. Gui-scale pass (Dec 2026): layer anchors bottom-center on resize. ||
 
 | pickpocketitemmodel.cpp | Pickpocket victim-inventory model | none found | MISSING | No pickpocket/steal UI or model. |
 
@@ -146,7 +146,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | settings.cpp | Window rect/visibility persistence | settings/SettingsStore.java | PARTIAL | SettingsStore (slice-1 catalog) constructed at boot (wiring Pass 1); guiFontSize live for the measurer. Window rect/visibility persistence and cfg file load still absent (Pass 2 saves/settings) |
 
-| settingswindow.cpp | Options window (video/audio/gameplay) | none found (debug/DebugVars only) | PARTIAL | Debug vars/F3 only; no settings UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): shell seated behind menu Options; inert (no provider) until the saves/settings phase. |
+| settingswindow.cpp | Options window (video/audio/gameplay) | none found (debug/DebugVars only) | PARTIAL | Debug vars/F3 only; no settings UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): shell seated behind menu Options; inert (no provider) until the saves/settings phase. Gui-scale pass (Dec 2026): tracked fraction (.1,.1,.8,.8) deferred. |
 
 | sortfilteritemmodel.cpp | Sort/filter item model decorator | none found | PARTIAL | Carry order kept (first-seen); no sort, filter, or categories. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ItemSortFilter landed and drives both windows. ||
 
@@ -162,11 +162,11 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | spellview.cpp | Grouped spell list widget | none found | PARTIAL | No spell list UI; H-key cycle substitutes selection only. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| spellwindow.cpp | Spell window (select/cast/delete) | actor/Spells + JvmMwApp G/H keys; ui/HudScreen | PARTIAL | Cast plus HUD name/icon work; no window, no delete-spell UI.  Wiring Pass 2 (spell services, Dec 2026): SpellListScreen seated with a live provider (select/delete wired); no inventory entry button yet. |
+| spellwindow.cpp | Spell window (select/cast/delete) | actor/Spells + JvmMwApp G/H keys; ui/HudScreen | PARTIAL | Cast plus HUD name/icon work; no window, no delete-spell UI.  Wiring Pass 2 (spell services, Dec 2026): SpellListScreen seated with a live provider (select/delete wired); no inventory entry button yet. Layout parity pass (Dec 2026): openmw_spell_window.layout geometry (300x600, school filter row with icons\k\magic_<school>.dds icons, caption plate = selection else "None", no Close button); still no in-game entry point. Gui-scale pass (Dec 2026): spells fraction (.63,.39,.36,.51) with relayout. |
 
 | statswatcher.cpp | Actor stats change watcher/notifier | none found (push in JvmMwApp) | PARTIAL | HUD pushed per frame, sheets rebuilt on open; no watcher class. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
 
-| statswindow.cpp | Stats window (attrs/skills/factions/effects) | ui/CharacterScreen + JvmMwApp.openCharacterPane | PARTIAL | Vitals/attrs/skills/worn lines; no factions, effects, or pin UI. StatsSheetModel landed; CharacterScreen routing deferred. ||
+| statswindow.cpp | Stats window (attrs/skills/factions/effects) | ui/CharacterScreen + JvmMwApp.openCharacterPane | PARTIAL | Vitals/attrs/skills/worn lines; no factions, effects, or pin UI. StatsSheetModel landed; CharacterScreen routing deferred. Layout parity pass (Dec 2026): pane layout at openmw_stats_window.layout geometry (500x342: vitals bars, level/race/class, attributes, grouped skills scroll, sign/reputation/bounty), caption plate = player name, fed from StatsSheetModel.Input via characterSheetInput() (C key); faction detail, active effects, and pinnable placement remain. Gui-scale pass (Dec 2026): stats fraction (.015,.015,.4275,.45) with the 0.44 statsPanes split relayout. ||
 
 | textcolours.cpp | Load GUI text colours from settings | ui screens hardcode colours | PARTIAL | Palette hardcoded in skin/screens; no data-driven colour load. |
 
@@ -188,7 +188,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | widgets.cpp | MWAttribute/DynamicStat/EffectList widgets | ui/HudScreen bars; ui/CharacterScreen lines | PARTIAL | Bars/text lines substitute; no reusable stat/effect widgets. StatRow/DynamicStatBar/EffectLine actors landed unwired (HUD rebuild deferred). ||
 
-| windowbase.cpp | WindowBase/Modal/Book base chrome | ui/UiScreen + ui/UiStack | PARTIAL | Modal stack/Esc pop covered; no drag or close animation. |
+| windowbase.cpp | WindowBase/Modal/Book base chrome | ui/UiScreen + ui/UiStack | PARTIAL | Modal stack/Esc pop covered; no drag or close animation. Gui-scale pass (Dec 2026): tracked placement fractions (UiScale.fractionRect) and the viewport gui scale (clamp([GUI] scaling factor, 0.5, 8) times int(drawableW/windowW), virtual size truncated); fractions reapply on every resize (upstream: open/mode-change only). Dialogue/barter/settings/alchemy fractions deferred (packed fixed-height layouts stay centered). |
 
 | windowmanagerimp.cpp | Window manager (owns all windows/modes) | JvmMwApp screen creation + ui/UiStack | PARTIAL | Eight screens stacked; most windows/modes absent (see own rows). UiStack gained top layer, contains/removeMode, focus save/restore, pop-veto, onFrame; app still constructs screens directly. ||
 

@@ -47,8 +47,8 @@ class SettingsStoreTest {
         assertEquals(SettingsCatalog.SanitizerKind.CLAMP, fontSize.sanitizerKind());
         assertEquals(12.0, fontSize.sanitizerMin());
         assertEquals(18.0, fontSize.sanitizerMax());
-        assertEquals(20, catalog.entries().size());
-        assertEquals(4, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.VIDEO).size());
+        assertEquals(21, catalog.entries().size());
+        assertEquals(5, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.AUDIO).size());
         assertEquals(5, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.CONTROLS).size());

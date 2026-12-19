@@ -10,6 +10,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
@@ -61,6 +62,12 @@ public final class ContainerWindow extends UiScreen {
     private final Skin skin;
     private final Label title;
     private final ItemView itemView;
+    private final float inL;
+    private final float inR;
+    private final float inT;
+    private final float inB;
+    private Cell itemViewCell;
+    private boolean hasDivider;
     private final ItemSortFilter sortFilter = new ItemSortFilter();
     private final CountDialog countDialog;
     private final DragAndDrop dragAndDrop;
@@ -84,6 +91,11 @@ public final class ContainerWindow extends UiScreen {
         this.dragAndDrop = dragAndDrop;
         window = new Table(skin);
         window.setBackground(background);
+        inL = background == null ? 0f : background.getLeftWidth();
+        inR = background == null ? 0f : background.getRightWidth();
+        inT = background == null ? 0f : background.getTopHeight();
+        inB = background == null ? 0f : background.getBottomHeight();
+        hasDivider = divider != null;
         title = new Label("", skin, "title");
         itemView = new ItemView(skin);
         itemView.setListener(new ItemView.Listener() {
@@ -148,7 +160,8 @@ public final class ContainerWindow extends UiScreen {
         if (divider != null) {
             window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
         }
-        window.add(itemView).width(436f).height(300f).padBottom(8f).row();
+        itemViewCell = window.add(itemView).width(436f).height(300f).padBottom(8f);
+        window.row();
         window.add(buttons).align(Align.center);
         window.pack();
         ((Group) root()).addActor(window);
@@ -409,10 +422,21 @@ public final class ContainerWindow extends UiScreen {
         }
     }
 
-    /** Center the pane for this stage size. */
+    /**
+     * Tracked-window placement (container via trackWindow @ f4bec41):
+     * the regular fraction rect (.49,.54,.39,.38 of the view,
+     * settings-default.cfg:722-723; loot and dead-view share it),
+     * clamped on-screen, with the item view taking the rect. Stage
+     * size arrives in design units (gui-scaled viewport).
+     */
     public void onResize(float stageWidth, float stageHeight) {
-        window.pack();
-        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
-            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+        float[] rect = UiScale.fractionRect(0.49f, 0.54f, 0.39f, 0.38f, stageWidth, stageHeight);
+        float fixedH = title.getPrefHeight() + 2f + (hasDivider ? 8f : 0f) + 8f
+            + disposeCorpseButton.getPrefHeight();
+        itemViewCell.width(Math.max(42f, rect[2] - inL - inR))
+            .height(Math.max(42f, rect[3] - inT - inB - fixedH));
+        window.setSize(rect[2], rect[3]);
+        window.setPosition(rect[0], rect[1], Align.bottomLeft);
+        window.invalidateHierarchy();
     }
 }

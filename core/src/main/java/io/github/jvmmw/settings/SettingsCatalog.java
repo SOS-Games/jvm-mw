@@ -72,6 +72,10 @@ public final class SettingsCatalog {
                 SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.VIDEO, null));
         table.add(new Entry("GUI", "menu transparency", Kind.FLOAT, "0.84",
                 SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.VIDEO, null));
+        // GUI scaling factor, clamp 0.5..8 default 1.0 (gui.hpp:21,
+        // settings-default.cfg:188-189 @ f4bec41).
+        table.add(new Entry("GUI", "scaling factor", Kind.FLOAT, "1.0",
+                SanitizerKind.CLAMP, 0.5, 8, SettingsScreen.Tab.VIDEO, "guiScale"));
         // Bound candidate: maps to the DebugVars.hud master toggle
         // (no crosshair-only knob exists); integrator picks.
         table.add(new Entry("HUD", "crosshair", Kind.BOOL, "true",

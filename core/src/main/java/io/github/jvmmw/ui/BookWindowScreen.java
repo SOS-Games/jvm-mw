@@ -107,6 +107,10 @@ public final class BookWindowScreen extends UiScreen {
         this.pageHeight = pageHeight;
         window = new Table(skin);
         window.setBackground(background);
+        // Page margins inside the parchment spread (openmw_book.layout:9
+        // inner widget at x71 of 728 @ f4bec41); with the panel fallback
+        // these read as ordinary window padding.
+        window.padLeft(40f).padRight(40f).padTop(14f).padBottom(10f);
         title = new Label("Book", skin, "title");
 
         leftContainer = pageContainer();

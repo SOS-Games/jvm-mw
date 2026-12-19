@@ -25,6 +25,8 @@ public final class UiStack {
     private final Group topLayer = new Group();
     /** Keyboard focus to restore when each screen leaves the stack. */
     private final Map<UiScreen, Actor> savedFocus = new IdentityHashMap<>();
+    /** Optional per-push resize dispatch (concrete onResize lives on screens). */
+    private java.util.function.Consumer<UiScreen> resizeDispatch;
 
     public UiStack(Group container, Actor base) {
         this.container = container;
@@ -40,6 +42,11 @@ public final class UiStack {
         return topLayer;
     }
 
+    /** Hook called after every push so the app can lay the screen out. */
+    public void setResizeDispatch(java.util.function.Consumer<UiScreen> dispatch) {
+        this.resizeDispatch = dispatch;
+    }
+
     public void push(UiScreen screen) {
         if (screen == null || screen.root() == null) {
             return;
@@ -50,6 +57,9 @@ public final class UiStack {
         container.addActor(screen.root());
         topLayer.toFront();
         screen.onEnter();
+        if (resizeDispatch != null) {
+            resizeDispatch.accept(screen);
+        }
         releaseCursor();
     }
 

@@ -27,6 +27,7 @@ public final class FrameDrawable implements Drawable {
     private float padX;
     private float padY;
     private float scale = 1f;
+    private float borderThickness;
     private static TextureRegion white;
 
     /**
@@ -62,6 +63,29 @@ public final class FrameDrawable implements Drawable {
         this.scale = scale;
     }
 
+    /**
+     * Fixed border thickness in draw units (design px). When greater than
+     * zero, every corner is scaled to this size and every edge is stretched
+     * to this thickness, ignoring the piece sizes; scale then only sets the
+     * edge tile length. Zero (the default) keeps the scale-based sizing.
+     */
+    public void setBorderThickness(float px) {
+        borderThickness = px;
+    }
+
+    /** Effective border thickness: the fixed value if set, else corner height times scale. */
+    public float getBorderThickness() {
+        return borderThickness > 0f ? borderThickness : topLeft.getRegionHeight() * scale;
+    }
+
+    private float effWidth(TextureRegion region) {
+        return borderThickness > 0f ? borderThickness : region.getRegionWidth() * scale;
+    }
+
+    private float effHeight(TextureRegion region) {
+        return borderThickness > 0f ? borderThickness : region.getRegionHeight() * scale;
+    }
+
     /** Multiply every drawn pixel by this color (hover brightening). */
     public void setTint(float r, float g, float b, float a) {
         tint.set(r, g, b, a);
@@ -69,10 +93,10 @@ public final class FrameDrawable implements Drawable {
 
     @Override
     public void draw(Batch batch, float x, float y, float width, float height) {
-        float lw = topLeft.getRegionWidth() * scale;
-        float rw = topRight.getRegionWidth() * scale;
-        float th = topLeft.getRegionHeight() * scale;
-        float bh = bottomLeft.getRegionHeight() * scale;
+        float lw = effWidth(topLeft);
+        float rw = effWidth(topRight);
+        float th = effHeight(topLeft);
+        float bh = effHeight(bottomLeft);
         saved.set(batch.getColor());
         if (center != null) {
             batch.setColor(saved.r * tint.r, saved.g * tint.g, saved.b * tint.b, saved.a * tint.a);
@@ -134,22 +158,22 @@ public final class FrameDrawable implements Drawable {
 
     @Override
     public float getLeftWidth() {
-        return topLeft.getRegionWidth() * scale + padX;
+        return effWidth(topLeft) + padX;
     }
 
     @Override
     public float getRightWidth() {
-        return topRight.getRegionWidth() * scale + padX;
+        return effWidth(topRight) + padX;
     }
 
     @Override
     public float getTopHeight() {
-        return topLeft.getRegionHeight() * scale + padY;
+        return effHeight(topLeft) + padY;
     }
 
     @Override
     public float getBottomHeight() {
-        return bottomLeft.getRegionHeight() * scale + padY;
+        return effHeight(bottomLeft) + padY;
     }
 
     // This libGDX version's Drawable asks for setters; sizes here are fixed
@@ -181,11 +205,11 @@ public final class FrameDrawable implements Drawable {
 
     @Override
     public float getMinWidth() {
-        return (topLeft.getRegionWidth() + topRight.getRegionWidth()) * scale;
+        return effWidth(topLeft) + effWidth(topRight);
     }
 
     @Override
     public float getMinHeight() {
-        return (topLeft.getRegionHeight() + bottomLeft.getRegionHeight()) * scale;
+        return effHeight(topLeft) + effHeight(bottomLeft);
     }
 }

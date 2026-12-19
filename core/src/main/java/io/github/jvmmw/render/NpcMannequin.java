@@ -2006,6 +2006,25 @@ public final class NpcMannequin {
     }
 
     /**
+     * Dialogue Detected condition for one NPC record (OpenMW
+     * filter.cpp:660-662 @ f4bec41: awarenessCheck(player, actor)
+     * with the cached roll). An unknown or unspawned record reads
+     * detected, as a face-to-face talk target does.
+     */
+    public boolean playerDetectedBy(EsmNpc npc) {
+        if (npc == null || npc.id == null) {
+            return true;
+        }
+        for (NpcActor actor : actors) {
+            if (!actor.creature && actor.npcRecord != null
+                    && npc.id.equalsIgnoreCase(actor.npcRecord.id)) {
+                return awarenessOfPlayer(actor, true);
+            }
+        }
+        return true;
+    }
+
+    /**
      * OpenMW mechanicsmanagerimp.cpp:1864-1909 @ f4bec41
      * (isAggressive) for the player target. Derived disposition
      * reads the record byte with neutral race, faction, and bounty

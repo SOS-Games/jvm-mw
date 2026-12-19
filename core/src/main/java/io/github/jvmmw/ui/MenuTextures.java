@@ -26,12 +26,16 @@ public final class MenuTextures {
     private final com.badlogic.gdx.scenes.scene2d.utils.Drawable divider;
     private final com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollTrack;
     private final com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollKnob;
+    private final com.badlogic.gdx.scenes.scene2d.utils.Drawable titlePlate;
+    private final com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground;
 
     private MenuTextures(FrameDrawable panel, FrameDrawable buttonUp,
         FrameDrawable buttonDown, FrameDrawable buttonOver,
         com.badlogic.gdx.scenes.scene2d.utils.Drawable divider,
         com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollTrack,
-        com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollKnob) {
+        com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollKnob,
+        com.badlogic.gdx.scenes.scene2d.utils.Drawable titlePlate,
+        com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground) {
         this.panel = panel;
         this.buttonUp = buttonUp;
         this.buttonDown = buttonDown;
@@ -39,6 +43,8 @@ public final class MenuTextures {
         this.divider = divider;
         this.scrollTrack = scrollTrack;
         this.scrollKnob = scrollKnob;
+        this.titlePlate = titlePlate;
+        this.bookBackground = bookBackground;
     }
 
     /** Thin rule under window titles. */
@@ -58,6 +64,20 @@ public final class MenuTextures {
         return panel;
     }
 
+    /** Window caption plate background (see TitlePlate); never null when load() succeeds. */
+    public com.badlogic.gdx.scenes.scene2d.utils.Drawable titlePlate() {
+        return titlePlate;
+    }
+
+    /**
+     * Book page background (textures\tx_menubook.dds, the parchment
+     * spread behind OpenMW's book text, openmw_book.layout:8
+     * @ f4bec41), or null when the texture is unavailable.
+     */
+    public com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground() {
+        return bookBackground;
+    }
+
     public FrameDrawable buttonUp() {
         return buttonUp;
     }
@@ -73,12 +93,26 @@ public final class MenuTextures {
     public static MenuTextures load() {
         try {
             Map<String, TextureRegion> cache = new HashMap<>();
+            // OpenMW files/data/mygui/openmw_windows.skin.xml:728-733 @ f4bec41
+            // (MW_Window_Pinnable): fill is BlackBG stretched over the whole
+            // window; BlackBG (same file:5-6) is texture "transparent" tinted
+            // #{fontcolour=background}, i.e. black, not the old blue fill.
+            // Fill alpha 0.84 is the OpenMW menu transparency default
+            // (openmw.cfg "menu transparency" 0.84 @ f4bec41).
             FrameDrawable panel = new FrameDrawable(frame(cache, "menu_thick_border_", null),
-                new Color(0.04f, 0.05f, 0.12f, 0.88f));
-            panel.setPadding(12f, 10f);
+                new Color(0f, 0f, 0f, 0.84f));
+            // Client margin (same file:733, offset "8 28 240 220" in the 256px
+            // design): 8px on left/right/bottom; the 28px top includes the
+            // caption strip, which screens reserve via the layout TitlePlate
+            // overlaps, so the symmetric padding only carries the 8px sides.
+            // Padding is beyond the frame, hence 8 - 4px border = 4.
+            panel.setPadding(4f, 4f);
             // The stage scales the whole interface from an 800x600 design
             // size (like OpenMW); the border gets a little extra on top.
             panel.setScale(2f);
+            // Skin border size (same file:736-753 @ f4bec41): TB_T is 4px tall,
+            // TB_L 4px wide, TB_TL corner 4x4, all in design px.
+            panel.setBorderThickness(4f);
             TextureRegion[] buttonPieces = frame(cache, "menu_button_frame_", null);
             FrameDrawable up = new FrameDrawable(buttonPieces, new Color(0.05f, 0.06f, 0.12f, 1f));
             up.setPadding(10f, 6f);
@@ -96,8 +130,30 @@ public final class MenuTextures {
             if (FrameDrawableWhite.region() != null) {
                 FrameDrawable.setWhitePixel(FrameDrawableWhite.region());
             }
+            // Caption plate. OpenMW files/data/mygui/openmw_windows.skin.xml:434-444
+            // @ f4bec41 (HB_ALL, the MW_Caption plate) is built from the
+            // menu_head_block_* pieces (same file:374-432). Guarded in its own
+            // try/catch: a missing piece must not fail the whole load, so fall
+            // back to the button-frame pieces over a black fill (already loaded
+            // above, hence this fallback cannot fail on texture grounds).
+            com.badlogic.gdx.scenes.scene2d.utils.Drawable titlePlate;
+            try {
+                titlePlate = new FrameDrawable(
+                    frame(cache, "menu_head_block_", "menu_head_block_middle"),
+                    new Color(0f, 0f, 0f, 1f));
+            } catch (Exception plateError) {
+                titlePlate = new FrameDrawable(buttonPieces, new Color(0f, 0f, 0f, 1f));
+            }
             Gdx.app.log("JVM-MW", "menu textures from data");
-            return new MenuTextures(panel, up, down, over, divider, track, knob);
+            com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground;
+            try {
+                bookBackground = new com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable(
+                    region("textures/tx_menubook.dds"));
+            } catch (Exception bookError) {
+                bookBackground = null;
+            }
+            return new MenuTextures(panel, up, down, over, divider, track, knob, titlePlate,
+                bookBackground);
         } catch (Exception e) {
             try {
                 Gdx.app.log("JVM-MW", "menu textures unavailable (" + e.getMessage() + "), using drawn panels");

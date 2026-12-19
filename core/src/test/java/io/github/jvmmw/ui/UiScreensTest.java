@@ -141,7 +141,7 @@ class UiScreensTest {
     }
 
     @Test
-    void inventoryCellsAndWornSlotsAreOnStageAndClickable() {
+    void inventoryCellsAreOnStageAndClickable() {
         Skin skin = UiTestSupport.testSkin();
         InventoryWindow window = new InventoryWindow(skin, null, null, null);
         AtomicReference<ItemModel.ItemStack> used = new AtomicReference<>();
@@ -183,7 +183,8 @@ class UiScreensTest {
             List.of(new InventoryWindow.WornSlot("cuirass", "Iron Cuirass")), 10, 100, 5);
         UiTestSupport.layout(window);
 
-        UiTestSupport.assertButtonsOnStage(window, "inventory", "Close");
+        // No Close button: the OpenMW inventory window has none
+        // (openmw_inventory_window.layout @ f4bec41); Tab/Esc pops it.
         UiTestSupport.assertTypePresent(window, ScrollPane.class, "inventory scroll");
         List<ItemWidget> cells = UiTestSupport.findAll(window.root(), ItemWidget.class);
         assertFalse(cells.isEmpty(), "inventory: no item cells");
@@ -192,24 +193,24 @@ class UiScreensTest {
         UiTestSupport.tap(cells.get(0));
         assertEquals("iron sword", used.get() == null ? null : used.get().recordId);
 
-        UiTestSupport.click(UiTestSupport.button(window.root(), "Iron Cuirass"));
+        // No worn-item list (the OpenMW avatar box shows the preview,
+        // not text buttons); onSlotClicked stays callable for callers.
+        window.onSlotClicked("cuirass: Iron Cuirass");
         assertEquals("cuirass: Iron Cuirass", slot.get());
     }
 
     @Test
-    void characterSheetShowsLinesAndClose() {
+    void characterSheetShowsLines() {
         Skin skin = UiTestSupport.testSkin();
         CharacterScreen screen = new CharacterScreen(skin, null, null);
-        AtomicBoolean closed = new AtomicBoolean(false);
-        screen.setListener(() -> closed.set(true));
+        screen.setListener(() -> {
+        });
         screen.show(List.of("Attributes", "Strength 40"), skin);
         UiTestSupport.layout(screen);
 
-        UiTestSupport.assertButtonsOnStage(screen, "character", "Close");
+        // No Close button: the OpenMW stats window has none
+        // (openmw_stat_window.layout @ f4bec41); Esc/C pops it.
         assertTrue(labelTextContains(screen, "Strength 40"), "character: stats line not shown");
-
-        UiTestSupport.click(UiTestSupport.button(screen.root(), "Close"));
-        assertTrue(closed.get());
     }
 
     @Test

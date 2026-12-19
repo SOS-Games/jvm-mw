@@ -85,6 +85,9 @@ public final class DebugVars {
     /** Music gain, 0 to 1. Default is 30% of the old 0.8. */
     public static float musicVolume = f("musicVolume", 0.24f);
 
+    /** GUI scaling factor user value, 0.5 to 8 (windowmanagerimp.cpp:207-212). */
+    public static float guiScale = f("guiScale", 1f);
+
     /** In-game HUD (bars and crosshair) on/off. */
     public static boolean hud = b("hud", true);
 
@@ -189,6 +192,7 @@ public final class DebugVars {
         shared.register("shadowNormalBias", () -> Float.toString(shadowNormalBias), null);
         shared.register("music", () -> music ? "1" : "0", DebugVars::writeMusic);
         shared.register("musicVolume", () -> Float.toString(musicVolume), DebugVars::writeMusicVolume);
+        shared.register("guiScale", () -> Float.toString(guiScale), DebugVars::writeGuiScale);
         shared.register("ambientVolume", () -> Float.toString(ambientVolume), DebugVars::writeAmbientVolume);
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
@@ -315,6 +319,17 @@ public final class DebugVars {
         }
     }
 
+    private static void writeGuiScale(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                guiScale = Math.max(0.5f, Math.min(8f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
     private static void writeAmbientVolume(String raw) {
         try {
             float value = Float.parseFloat(raw.trim());
@@ -352,6 +367,7 @@ public final class DebugVars {
             .append(" shadowNormalBias=").append(shadowNormalBias)
             .append(" music=").append(music ? 1 : 0)
             .append(" musicVolume=").append(musicVolume)
+            .append(" guiScale=").append(guiScale)
             .append(" ambientVolume=").append(ambientVolume)
             .append(" hud=").append(hud ? 1 : 0)
             .append(" dialogue=").append(dialogue ? 1 : 0)

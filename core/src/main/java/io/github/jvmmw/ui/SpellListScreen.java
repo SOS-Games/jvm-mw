@@ -3,31 +3,59 @@ package io.github.jvmmw.ui;
 import io.github.jvmmw.actor.EffectInstance;
 import io.github.jvmmw.actor.SpellListModel;
 import io.github.jvmmw.esm.EsmMagicEffect;
+import io.github.jvmmw.esm.MagicRules;
+import io.github.jvmmw.resource.TestData;
 
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
+import com.badlogic.gdx.scenes.scene2d.ui.Button;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
- * Magic window (OpenMW SpellWindow + SpellView): filter edit,
- * grouped Powers/Spells/Magic Item rows with cost columns from
- * SpellListModel, delete button and Shift-click delete. Row
- * clicks report selection; delete requests go to the listener,
- * which owns the inherent-spell guard and the confirmation
- * prompt (integrator wiring). The active-effects strip hosts
- * at the top of the window and refreshes with the row model.
+ * Magic window (OpenMW SpellWindow + SpellView), built at the exact
+ * geometry of openmw_spell_window.layout @ f4bec41: root 300x600
+ * (layout:4), EffectsBox 8 8 268x23 (layout:8-10), SpellView
+ * 8 38 268x490 (layout:13), and the bottom FilterEdit + Delete row
+ * at y535 h23 (layout:16-28). The 7px gaps above SpellView and the
+ * bottom row are the layout's own spacing (38-(8+23), 535-(38+490)).
+ * The panel background's 8px padding puts the first row exactly on
+ * the layout's 8px edge. Group headings and the right-aligned
+ * cost column follow spellview.cpp:98-103,120-136,238-268
+ * @ f4bec41; rows come from SpellListModel (spellmodel.cpp
+ * @ f4bec41). Delete requests go to the listener, which owns the
+ * inherent-spell guard and confirmation prompt
+ * (spellwindow.cpp:153-187,210-219 @ f4bec41). The active-effects
+ * strip keeps its existing hosting and refresh wiring, seated in
+ * the layout's EffectsBox slot (spellwindow.cpp:49,110 @ f4bec41).
+ *
+ * <p>School filter row: OpenMW has no school buttons anywhere in
+ * this window — spellmodel.cpp:80-90,130-133 @ f4bec41 filters by
+ * name-or-effect substring only. Per assignment, the six school
+ * buttons at the top-left of the SpellView area instead set the
+ * filter edit to the school's skill name (toggle), so the existing
+ * SpellListModel.matchesFilter name/effect test applies. That is a
+ * heuristic approximation of a true school filter (by
+ * EsmMagicEffect.school), not OpenMW behavior.
  */
 public final class SpellListScreen extends UiScreen {
     public interface Listener {
@@ -40,7 +68,7 @@ public final class SpellListScreen extends UiScreen {
         /** Delete requested for this spell (button or Shift-click). */
         void onSpellDeleteRequested(String spellId);
 
-        /** Close was clicked: pop this screen. */
+        /** Close was requested: pop this screen. Kept for the Esc/stack path; there is no Close button actor (no such widget in openmw_spell_window.layout @ f4bec41). */
         void onCloseRequest();
     }
 
@@ -72,21 +100,68 @@ public final class SpellListScreen extends UiScreen {
 
     private static final float REFRESH_SECONDS = 0.5f;
 
+    // OpenMW openmw_spell_window.layout:4 @ f4bec41 (root Window 0 0 300 600).
+    private static final float WIN_W = 300f;
+    private static final float WIN_H = 600f;
+    // openmw_spell_window.layout:8-10 (EffectsBox outer 8 8 268 23),
+    // :13 (SpellView 8 38 268 490), :16-28 (bottom row y535 h23).
+    private static final float CONTENT_W = 268f;
+    private static final float EFFECTS_H = 23f;
+    private static final float VIEW_H = 490f;
+    private static final float BOTTOM_H = 23f;
+    private static final float GAP = 7f;
+    // School row inset at the top of the SpellView area; 24 matches
+    // the group-heading height in spellview.cpp:249 @ f4bec41.
+    private static final float SCHOOL_ROW_H = 24f;
+    private static final float SCHOOL_BUTTON = 24f;
+
+    // Icon texture cache (null value = tried and unavailable).
+    private static final Map<String, TextureRegion> SCHOOL_ICONS = new HashMap<>();
+
     private final Skin skin;
+    private final Drawable divider;
+    private final float inL;
+    private final float inR;
+    private final float inT;
+    private final float inB;
+    private Cell effectsCell;
+    private Cell spellAreaCell;
+    private Cell schoolRowCell;
+    private Cell listCell;
+    private Cell bottomCell;
     private final Table window;
     private final Table rows;
     private final TextField filterEdit;
     private final TextButton deleteButton;
     private final ActiveEffectsStrip effectsStrip;
+    private final TitlePlate titlePlate;
 
     private Listener listener;
     private SpellListProvider provider;
     private SpellListModel model;
     private float refreshAccumulator;
+    private float stageWidth;
+    private float stageHeight;
 
+    /** Legacy constructor kept for existing call sites; no title-plate art. */
     public SpellListScreen(Skin skin, Drawable background, Drawable divider) {
+        this(skin, background, divider, null);
+    }
+
+    /**
+     * @param titlePlateBackground caption plate drawable
+     *                             (MenuTextures.titlePlate()), or null
+     *                             for a text-only plate
+     */
+    public SpellListScreen(Skin skin, Drawable background, Drawable divider,
+                           Drawable titlePlateBackground) {
         super("spelllist", new Group());
         this.skin = skin;
+        this.divider = divider;
+        inL = background == null ? 0f : background.getLeftWidth();
+        inR = background == null ? 0f : background.getRightWidth();
+        inT = background == null ? 0f : background.getTopHeight();
+        inB = background == null ? 0f : background.getBottomHeight();
         window = new Table(skin);
         window.setBackground(background);
         rows = new Table(skin);
@@ -99,6 +174,7 @@ public final class SpellListScreen extends UiScreen {
                 rebuild();
             }
         });
+        // Caption #{sDelete} (openmw_spell_window.layout:20 @ f4bec41).
         deleteButton = new TextButton("Delete", skin);
         deleteButton.setDisabled(true);
         deleteButton.addListener(new ChangeListener() {
@@ -109,23 +185,122 @@ public final class SpellListScreen extends UiScreen {
             }
         });
         effectsStrip = new ActiveEffectsStrip(skin);
+        titlePlate = new TitlePlate(skin, titlePlateBackground);
 
         ScrollPane list = new ScrollPane(rows, skin);
         list.setFadeScrollBars(false);
         list.setScrollingDisabled(true, false);
         hoverScrollFocus(list);
 
-        Table filterRow = new Table(skin);
-        filterRow.add(new Label("Filter:", skin)).padRight(4f);
-        filterRow.add(filterEdit).width(220f).padRight(6f);
-        filterRow.add(deleteButton);
+        // SpellView area (layout:13): school inset row over the list.
+        Table schoolRow = new Table(skin);
+        for (int school = 0; school < MagicRules.SCHOOL_NAMES.length; school++) {
+            Button button = makeSchoolButton(school);
+            // Icon buttons are square; text fallbacks keep their
+            // natural (school-name) width.
+            if (button instanceof TextButton) {
+                schoolRow.add(button).height(SCHOOL_ROW_H).padRight(2f);
+            } else {
+                schoolRow.add(button).size(SCHOOL_BUTTON, SCHOOL_ROW_H).padRight(2f);
+            }
+        }
+        Table spellArea = new Table(skin);
+        schoolRowCell = spellArea.add(schoolRow).width(CONTENT_W).height(SCHOOL_ROW_H).align(Align.left);
+        spellArea.row();
+        listCell = spellArea.add(list).width(CONTENT_W).height(VIEW_H - SCHOOL_ROW_H);
+        spellArea.row();
 
-        window.add(new Label("Spells", skin, "title")).align(Align.center).padBottom(2f).row();
-        window.add(filterRow).padBottom(6f).row();
-        window.add(effectsStrip).align(Align.left).padBottom(6f).row();
-        window.add(list).width(420f).height(300f);
-        window.pack();
+        // Bottom row (layout:16-28 @ f4bec41): FilterEdit stretches
+        // left of the auto-sized Delete button; spellwindow.cpp:59-60
+        // @ f4bec41 sets the same widths (view width - delete - 3).
+        Table bottomRow = new Table(skin);
+        bottomRow.add(filterEdit).expandX().fillX().height(BOTTOM_H);
+        bottomRow.add(deleteButton).height(BOTTOM_H);
+
+        effectsCell = window.add(effectsStrip).width(CONTENT_W).height(EFFECTS_H).align(Align.left);
+        window.row();
+        spellAreaCell = window.add(spellArea).width(CONTENT_W).height(VIEW_H).align(Align.left)
+            .padTop(GAP);
+        window.row();
+        bottomCell = window.add(bottomRow).width(CONTENT_W).height(BOTTOM_H).align(Align.left)
+            .padTop(GAP);
+        window.row();
+        window.setSize(WIN_W, WIN_H);
         ((Group) root()).addActor(window);
+        // Sibling after the window so it draws over the top border.
+        ((Group) root()).addActor(titlePlate);
+    }
+
+    // School buttons are not in the OpenMW layout; see class doc.
+    // Icon first: Morrowind's school icons are icons\k\magic_<school>.dds
+    // in Morrowind.bsa (verified against the BSA index); text-button
+    // fallback showing the school name when no texture loads.
+    private Button makeSchoolButton(int school) {
+        String name = MagicRules.SCHOOL_NAMES[school];
+        TextureRegion region = trySchoolIcon(name.toLowerCase(Locale.ROOT));
+        Button button = region != null
+            ? new Button(new TextureRegionDrawable(region))
+            : new TextButton(name, skin);
+        button.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                onSchoolClicked(school);
+            }
+        });
+        return button;
+    }
+
+    private static TextureRegion trySchoolIcon(String schoolLower) {
+        String[] candidates = {
+            "icons/k/magic_" + schoolLower + ".dds",
+            "icons/k/" + schoolLower + ".dds",
+            "icons/k/k_" + schoolLower + ".dds",
+            "textures/icons/k/magic_" + schoolLower + ".dds",
+        };
+        for (String path : candidates) {
+            if (SCHOOL_ICONS.containsKey(path)) {
+                TextureRegion cached = SCHOOL_ICONS.get(path);
+                if (cached != null) {
+                    return cached;
+                }
+                continue;
+            }
+            TextureRegion region = null;
+            try {
+                if (TestData.vfsExists(path)) {
+                    region = MenuTextures.region(path);
+                }
+            } catch (Exception | LinkageError e) {
+                region = null;
+            }
+            SCHOOL_ICONS.put(path, region);
+            if (region != null) {
+                return region;
+            }
+        }
+        return null;
+    }
+
+    // Toggle: clicking sets the filter text to the school's skill
+    // name (resolved through the provider's skillNames at
+    // MagicRules.SCHOOL_SKILL), clicking again clears it. The
+    // ensuing rebuild is SpellListModel's name/effect filter.
+    private void onSchoolClicked(int school) {
+        String skillName = schoolSkillName(school);
+        filterEdit.setText(filterEdit.getText().equals(skillName) ? "" : skillName);
+        rebuild();
+    }
+
+    private String schoolSkillName(int school) {
+        if (provider != null) {
+            String[] names = provider.skillNames();
+            int index = MagicRules.SCHOOL_SKILL[school];
+            if (names != null && index >= 0 && index < names.length
+                && names[index] != null && !names[index].isEmpty()) {
+                return names[index];
+            }
+        }
+        return MagicRules.SCHOOL_NAMES[school];
     }
 
     public void setListener(Listener listener) {
@@ -154,61 +329,106 @@ public final class SpellListScreen extends UiScreen {
         rows.clear();
         if (provider == null) {
             model = null;
-            window.pack();
+            updateTitlePlate();
             return;
         }
         model = SpellListModel.build(provider.spells(), provider.items(), filterEdit.getText(),
             provider.selectedSpellId(), provider.selectedItemId(), provider.byIndex(),
             provider.skillNames(), provider.attributeNames());
         int lastType = -1;
+        boolean firstGroup = true;
         for (int i = 0; i < model.getItemCount(); i++) {
             SpellListModel.Row row = model.getItem(i);
             if (row.type() != lastType) {
                 lastType = row.type();
-                rows.add(new Label(groupTitle(row.type()), skin, "title")).align(Align.left).padTop(6f).row();
-            }
-            String caption = row.name() + (row.count() > 1 ? " x" + row.count() : "");
-            if (!row.costColumn().isEmpty()) {
-                caption += "  (" + row.costColumn() + ")";
-            }
-            if (row.selected()) {
-                caption = "> " + caption;
-            }
-            if (!row.active()) {
-                caption += " (inactive)";
-            }
-            int index = i;
-            TextButton button = new TextButton(caption, skin);
-            button.getLabel().setAlignment(Align.left);
-            button.addListener(new InputListener() {
-                @Override
-                public boolean touchDown(InputEvent event, float x, float y, int pointer, int buttonCode) {
-                    // spellwindow.cpp:189-203 @ f4bec41 (onModelIndexSelected):
-                    // Shift-click asks to delete a spell instead.
-                    boolean shift = com.badlogic.gdx.Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
-                        || com.badlogic.gdx.Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
-                    if (row.type() == SpellListModel.TYPE_ENCHANTED_ITEM) {
-                        if (listener != null) {
-                            listener.onEnchantedItemSelected(row.id());
-                        }
-                    } else if (shift) {
-                        if (listener != null) {
-                            listener.onSpellDeleteRequested(row.id());
-                        }
-                    } else if (listener != null) {
-                        listener.onSpellSelected(row.id());
-                    }
-                    return true;
+                if (!firstGroup && divider != null) {
+                    // Group separator (spellview.cpp:240-246 @ f4bec41, MW_HLine).
+                    rows.add(new Image(divider)).fillX().height(4f).padTop(4f).row();
                 }
-            });
-            rows.add(button).fillX().padBottom(2f).row();
+                firstGroup = false;
+                rows.add(groupHeading(row.type())).fillX().padTop(6f).row();
+            }
+            rows.add(spellRow(row)).fillX().padBottom(2f).row();
         }
         if (model.getItemCount() == 0) {
             rows.add(new Label("No spells known", skin)).align(Align.left).row();
         }
         updateDeleteButton();
         refreshStrip();
-        window.pack();
+        updateTitlePlate();
+    }
+
+    // Heading row: left caption, right cost caption right-aligned
+    // (spellview.cpp:98-103,254-262 @ f4bec41, addGroup label2).
+    private Table groupHeading(int type) {
+        Table heading = new Table(skin);
+        heading.add(new Label(groupTitleLeft(type), skin, "title")).align(Align.left).expandX();
+        String right = groupTitleRight(type);
+        if (!right.isEmpty()) {
+            heading.add(new Label(right, skin, "title")).align(Align.right);
+        }
+        return heading;
+    }
+
+    // One spell line: name button left, cost column right-aligned
+    // (spellview.cpp:112-136 @ f4bec41: separate right widget,
+    // right-aligned; count suffix from tooltips.cpp:688-694 —
+    // " (N)" unless the count is 1). The "> " selected marker and
+    // the dimmed inactive label stand in for OpenMW's selected /
+    // unequipped button skins (spellview.cpp:107,138 @ f4bec41).
+    private Table spellRow(SpellListModel.Row row) {
+        String caption = (row.selected() ? "> " : "") + row.name() + countSuffix(row.count());
+        TextButton button = new TextButton(caption, skin);
+        button.getLabel().setAlignment(Align.left);
+        if (!row.active()) {
+            button.getLabel().setColor(0.65f, 0.65f, 0.65f, 1f);
+        }
+        InputListener click = new InputListener() {
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int buttonCode) {
+                onRowClicked(row);
+                return true;
+            }
+        };
+        button.addListener(click);
+
+        Table line = new Table(skin);
+        line.add(button).expandX().fillX();
+        if (!row.costColumn().isEmpty()) {
+            Label cost = new Label(row.costColumn(), skin);
+            cost.setAlignment(Align.right);
+            cost.addListener(click);
+            line.add(cost).align(Align.right);
+        }
+        return line;
+    }
+
+    private static String countSuffix(int count) {
+        return count == 1 ? "" : " (" + count + ")";
+    }
+
+    // spellwindow.cpp:189-203 @ f4bec41 (onModelIndexSelected):
+    // Shift-click asks to delete a spell instead of selecting it.
+    private void onRowClicked(SpellListModel.Row row) {
+        boolean shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
+            || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
+        if (row.type() == SpellListModel.TYPE_ENCHANTED_ITEM) {
+            titlePlate.setText(row.name());
+            layoutTitlePlate();
+            if (listener != null) {
+                listener.onEnchantedItemSelected(row.id());
+            }
+        } else if (shift) {
+            if (listener != null) {
+                listener.onSpellDeleteRequested(row.id());
+            }
+        } else {
+            titlePlate.setText(row.name());
+            layoutTitlePlate();
+            if (listener != null) {
+                listener.onSpellSelected(row.id());
+            }
+        }
     }
 
     // spellwindow.cpp:113-118 @ f4bec41 (updateSpells) also refreshes the icons.
@@ -257,17 +477,81 @@ public final class SpellListScreen extends UiScreen {
         }
     }
 
-    private static String groupTitle(int type) {
+    // Group captions are the GMST strings spellview.cpp:99-103
+    // @ f4bec41 resolves (#{sPowers} / #{sSpells} + #{sCostChance} /
+    // #{sMagicItem} + #{sCostCharge}); no GMST lookup is wired into
+    // this screen, so the English values are the literals here.
+    private static String groupTitleLeft(int type) {
         return switch (type) {
             case SpellListModel.TYPE_POWER -> "Powers";
             case SpellListModel.TYPE_ENCHANTED_ITEM -> "Magic Item";
-            default -> "Spells / Cost/Chance";
+            default -> "Spells";
         };
     }
 
+    private static String groupTitleRight(int type) {
+        return switch (type) {
+            case SpellListModel.TYPE_SPELL -> "Cost/Chance";
+            case SpellListModel.TYPE_ENCHANTED_ITEM -> "Cost/Charge";
+            default -> "";
+        };
+    }
+
+    // Title plate text = the currently selected spell/item name
+    // (assignment; OpenMW's SpellWindow never sets a caption).
+    // With no selection the plate reads "None" (spellwindow layout
+    // default caption, openmw_spell_window.layout @ f4bec41).
+    private void updateTitlePlate() {
+        String text = "None";
+        if (model != null && model.getSelectedIndex() >= 0) {
+            text = model.getItem(model.getSelectedIndex()).name();
+        }
+        titlePlate.setText(text);
+        layoutTitlePlate();
+    }
+
+    // Centered on the window's top border; width capped at the
+    // window width so a long spell name cannot slide off-window.
+    private void layoutTitlePlate() {
+        float plateW = Math.min(titlePlate.getPrefWidth(), window.getWidth());
+        float plateH = titlePlate.getPrefHeight();
+        titlePlate.setSize(plateW, plateH);
+        if (stageWidth > 0f && stageHeight > 0f) {
+            titlePlate.setPosition(window.getX() + (window.getWidth() - plateW) * 0.5f,
+                window.getY() + window.getHeight() - plateH * 0.5f);
+        }
+    }
+
+    /**
+     * Tracked-window placement (spellwindow via trackWindow
+     * @ f4bec41): the regular fraction rect (.63,.39,.36,.51 of the
+     * view, settings-default.cfg:711-712), clamped on-screen, with
+     * the list area taking the rect height. Stage size arrives in
+     * design units (gui-scaled viewport).
+     */
     public void onResize(float stageWidth, float stageHeight) {
-        window.pack();
-        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
-            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+        this.stageWidth = stageWidth;
+        this.stageHeight = stageHeight;
+        float[] rect = UiScale.fractionRect(0.63f, 0.39f, 0.36f, 0.51f, stageWidth, stageHeight);
+        window.setSize(rect[2], rect[3]);
+        window.setPosition(rect[0], rect[1], Align.bottomLeft);
+        relayout(rect[2], rect[3]);
+        layoutTitlePlate();
+    }
+
+    // Content width follows the window; the spell view takes the
+    // height left after the effects strip, gaps, and bottom row
+    // (the design slack of 50px absorbs the panel insets).
+    private void relayout(float w, float h) {
+        float contentW = Math.max(0f, w - inL - inR);
+        float fixedH = EFFECTS_H + BOTTOM_H + 2f * GAP;
+        float slack = WIN_H - (fixedH + VIEW_H);
+        float viewH = Math.max(80f, h - slack - fixedH);
+        effectsCell.width(contentW);
+        spellAreaCell.width(contentW).height(viewH);
+        schoolRowCell.width(contentW);
+        listCell.width(contentW).height(Math.max(40f, viewH - SCHOOL_ROW_H));
+        bottomCell.width(contentW);
+        window.invalidateHierarchy();
     }
 }

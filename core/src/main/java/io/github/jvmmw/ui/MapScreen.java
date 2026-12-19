@@ -1,15 +1,12 @@
 package io.github.jvmmw.ui;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
-import com.badlogic.gdx.scenes.scene2d.ui.Image;
-import com.badlogic.gdx.scenes.scene2d.ui.Label;
-import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
+import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
-import com.badlogic.gdx.utils.Align;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,96 +15,152 @@ import io.github.jvmmw.esm.CustomMarkers;
 import io.github.jvmmw.esm.MapMath;
 
 /**
- * World/local map screen over {@code MapMath} and
- * {@code CustomMarkers}: mode toggle, zoom buttons, player
- * arrow, custom-marker list, and a note-edit request handed to
- * the listener (double-click in OpenMW). Map imagery and fog
- * state are integrator inputs shown through {@link LocalMapView}.
+ * World/local map window over {@link LocalMapView}: marker imagery,
+ * the player arrow, and fog are integrator inputs drawn by the
+ * embedded local view; the Local/World toggle switches modes; a
+ * double-click on a plotted custom marker (or on empty map) is
+ * handed to the listener for note editing. There is no close
+ * button in the OpenMW layout; Esc/the UI stack closes.
  */
-// OpenMW mwgui/mapwindow.cpp @ f4bec41 (MapWindow)
+// OpenMW mwgui/mapwindow.cpp:788-870 @ f4bec41 (MapWindow ctor)
 public final class MapScreen extends UiScreen {
     public interface Listener {
-        /** A custom marker was double-clicked (or its Edit button pressed). */
+        /** A custom marker was double-clicked on the map. */
         void onEditMarker(CustomMarkers.Marker marker);
 
-        /** Close pressed. */
+        /**
+         * Double-click on empty map: local pixel coords in
+         * {@link LocalMapView} plotted space. The integrator converts
+         * to a world position/cell and opens the note editor for a
+         * new marker (OpenMW onMapDoubleClicked,
+         * mwgui/mapwindow.cpp:909-940 @ f4bec41); default is a no-op.
+         */
+        default void onMapDoubleClicked(float localX, float localY) {
+        }
+
+        /** Close requested via Esc/stack (no button in the layout). */
         void onCloseRequest();
     }
 
-    private final Skin skin;
+    // OpenMW openmw_map_window.layout:4 @ f4bec41 (_Main window).
+    private static final float WINDOW_W = 300f;
+    private static final float WINDOW_H = 300f;
+    // OpenMW openmw_map_window.layout:8,19 @ f4bec41 (LocalMap and
+    // GlobalMap ScrollViews, filling the Client area).
+    private static final float MAP_W = 284f;
+    private static final float MAP_H = 264f;
+    // OpenMW files/data/mygui/openmw_windows.skin.xml:733 @ f4bec41
+    // (MW_Window_Pinnable Client offset 8 28 in the 256px skin: 8px
+    // side/bottom margins, 28px top caption strip).
+    private static final float CLIENT_X = 8f;
+    private static final float CLIENT_Y = 8f;
+    // OpenMW openmw_map_window.layout:32 @ f4bec41 (WorldButton
+    // 213 233 61x22, Bottom Right in the 284x264 Client; MyGUI y is
+    // down from the Client top, so scene2d y = 264 - 233 - 22 = 9).
+    private static final float BUTTON_W = 61f;
+    private static final float BUTTON_H = 22f;
+    private static final float BUTTON_X = 213f;
+    private static final float BUTTON_Y = MAP_H - 233f - BUTTON_H;
+
     private final Table window;
+    private final Group content;
     private final LocalMapView localView;
-    private final Label modeLabel;
-    private final Table markerRows;
+    // Last map data fed via setMapData, for relayout on resize.
+    private int[] lastGrid;
+    private int lastGx;
+    private int lastGy;
+    private float lastNx;
+    private float lastNy;
+    private int lastTiles = -1;
+    private final TitlePlate titlePlate;
+    private final TextButton modeButton;
     private Listener listener;
     private boolean worldMode;
     private float zoom = 1f;
     private List<CustomMarkers.Marker> markers = List.of();
 
-    // OpenMW mwgui/mapwindow.cpp @ f4bec41 (MapWindow ctor)
+    /**
+     * @param background window frame drawable (MenuTextures.panel())
+     * @param divider kept for call-site compatibility; the map layout
+     *                has no divider widget, so it is not drawn
+     */
+    // Tag so the private layout ctor below does not clash with the
+    // public (Skin, Drawable, Drawable) signature.
+    private enum Ctor {
+        LAYOUT
+    }
+
     public MapScreen(Skin skin, Drawable background, Drawable divider) {
+        this(skin, background, null, Ctor.LAYOUT);
+    }
+
+    /**
+     * Layout ctor: frame and caption plate from the loaded menu
+     * textures (null-safe: a null {@code textures} falls back to a
+     * bare frame and a plateless caption).
+     */
+    public MapScreen(Skin skin, MenuTextures textures) {
+        this(skin, textures == null ? null : textures.panel(),
+            textures == null ? null : textures.titlePlate(), Ctor.LAYOUT);
+    }
+
+    // OpenMW mwgui/mapwindow.cpp:816-860 @ f4bec41 (LocalMap/GlobalMap
+    // widgets, WorldButton caption = other mode at :838, EventBoxLocal
+    // double-click at :853).
+    private MapScreen(Skin skin, Drawable background, Drawable plateBackground, Ctor ctor) {
         super("map", new Group());
-        this.skin = skin;
         window = new Table(skin);
         window.setBackground(background);
+        window.setSize(WINDOW_W, WINDOW_H);
         localView = new LocalMapView(skin);
-        modeLabel = new Label("Local", skin);
-        markerRows = new Table(skin);
+        localView.setSize(MAP_W, MAP_H);
+        // The view itself must be hit-testable across the whole
+        // 284x264 map area (the canvas inside it can be smaller), or
+        // empty-map double-clicks outside the canvas never arrive.
+        localView.setTouchable(Touchable.enabled);
+        localView.setMarkerListener(new LocalMapView.MarkerListener() {
+            @Override
+            public void onMarkerDoubleClicked(LocalMapView.PlottedMarker marker) {
+                // OpenMW mwgui/mapwindow.cpp:901-907,1408-1415 @ f4bec41
+                // (customMarkerCreated double-click -> edit dialog).
+                // Door/detection markers carry no custom marker and
+                // have no double-click handler in OpenMW (:1417-1423).
+                if (listener != null && marker.customMarker() != null) {
+                    listener.onEditMarker(marker.customMarker());
+                }
+            }
 
-        ScrollPane list = new ScrollPane(markerRows, skin);
-        list.setFadeScrollBars(false);
-        list.setScrollingDisabled(true, false);
-        hoverScrollFocus(list);
-
-        TextButton modeButton = new TextButton("World / Local", skin);
-        modeButton.addListener(new ChangeListener() {
             @Override
-            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                worldMode = !worldMode;
-                modeLabel.setText(worldMode ? "World" : "Local");
-            }
-        });
-        TextButton zoomIn = new TextButton("+", skin);
-        zoomIn.addListener(new ChangeListener() {
-            @Override
-            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                zoom *= MapMath.zoomFactor(1);
-                modeLabel.setText(modeCaption(worldMode, zoom));
-            }
-        });
-        TextButton zoomOut = new TextButton("-", skin);
-        zoomOut.addListener(new ChangeListener() {
-            @Override
-            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                zoom *= MapMath.zoomFactor(-1);
-                modeLabel.setText(modeCaption(worldMode, zoom));
-            }
-        });
-        TextButton close = new TextButton("Close", skin);
-        close.addListener(new ChangeListener() {
-            @Override
-            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+            public void onMapDoubleClicked(float localX, float localY) {
                 if (listener != null) {
-                    listener.onCloseRequest();
+                    listener.onMapDoubleClicked(localX, localY);
                 }
             }
         });
+        modeButton = new TextButton("World", skin);
+        modeButton.setSize(BUTTON_W, BUTTON_H);
+        modeButton.setPosition(BUTTON_X, BUTTON_Y);
+        modeButton.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                // OpenMW mwgui/mapwindow.cpp:1253-1265 @ f4bec41
+                // (onWorldButtonClicked: flip mode, caption = other mode).
+                worldMode = !worldMode;
+                modeButton.setText(worldMode ? "Local" : "World");
+            }
+        });
 
-        Table controls = new Table();
-        controls.add(modeButton).padRight(8f);
-        controls.add(zoomOut).padRight(4f);
-        controls.add(zoomIn).padRight(8f);
-        controls.add(close);
+        Group content = new Group();
+        this.content = content;
+        content.setPosition(CLIENT_X, CLIENT_Y);
+        content.setSize(MAP_W, MAP_H);
+        content.addActor(localView);
+        content.addActor(modeButton);
+        window.addActor(content);
 
-        window.add(new Label("Map", skin, "title")).align(Align.center).padBottom(2f).row();
-        if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
-        }
-        window.add(localView).width(360f).height(300f).padBottom(6f).row();
-        window.add(modeLabel).align(Align.center).padBottom(6f).row();
-        window.add(list).width(360f).height(120f).padBottom(8f).row();
-        window.add(controls).align(Align.center);
-        window.pack();
+        titlePlate = new TitlePlate(skin, plateBackground);
+        window.addActor(titlePlate);
+        positionTitlePlate();
         ((Group) root()).addActor(window);
         root().setVisible(false);
     }
@@ -121,37 +174,82 @@ public final class MapScreen extends UiScreen {
         return localView;
     }
 
+    /**
+     * Window caption (region or cell name).
+     * OpenMW mwgui/mapwindow.cpp:1083-1086 @ f4bec41 (setCellName).
+     */
+    public void setTitleText(String text) {
+        titlePlate.setText(text);
+        positionTitlePlate();
+    }
+
+    /** Center the caption plate on the window's top border. */
+    private void positionTitlePlate() {
+        float plateW = titlePlate.getPrefWidth();
+        float plateH = titlePlate.getPrefHeight();
+        titlePlate.setSize(plateW, plateH);
+        titlePlate.setPosition((window.getWidth() - plateW) * 0.5f,
+            window.getHeight() - plateH * 0.5f);
+    }
+
     /** Show the map with the cell's custom markers. */
     public void show(List<CustomMarkers.Marker> cellMarkers, boolean worldMode) {
         this.markers = cellMarkers == null ? List.of() : new ArrayList<>(cellMarkers);
         this.worldMode = worldMode;
         this.zoom = 1f;
-        modeLabel.setText(modeCaption(worldMode, zoom));
-        rebuildMarkers();
-        window.pack();
+        modeButton.setText(worldMode ? "Local" : "World");
         root().setVisible(true);
+        refreshMap();
     }
 
-    private void rebuildMarkers() {
-        markerRows.clear();
+    /**
+     * Feed the local-map grid and player position (replaces direct
+     * LocalMapView.show calls so resize can re-plot at the new size).
+     * grid is {minX, minY, maxX, maxY} from MapMath.createRect.
+     */
+    public void setMapData(int[] grid, int gx, int gy, float nx, float ny, int tilesDrawn) {
+        lastGrid = grid;
+        lastGx = gx;
+        lastGy = gy;
+        lastNx = nx;
+        lastNy = ny;
+        lastTiles = tilesDrawn;
+        refreshMap();
+    }
+
+    // Re-plot markers and redraw the canvas at the current size:
+    // cellPixels fits the canvas (the OpenMW canvas fills the client).
+    private void refreshMap() {
+        if (lastGrid == null) {
+            return;
+        }
+        float cw = localView.getWidth();
+        float ch = localView.getHeight();
+        int cellPixels = Math.max(4, (int) (Math.min(cw, ch) / 3f));
+        List<LocalMapView.PlottedMarker> plotted = new ArrayList<>();
         for (CustomMarkers.Marker marker : markers) {
-            TextButton button = new TextButton(marker.note() == null ? "" : marker.note(), skin);
-            button.addListener(new ChangeListener() {
-                @Override
-                public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                    if (listener != null) {
-                        listener.onEditMarker(marker);
-                    }
-                }
-            });
-            markerRows.add(button).align(Align.left).fillX().row();
+            if (marker == null) {
+                continue;
+            }
+            int mx = (int) Math.floor(marker.worldX() / MapMath.CELL_SIZE_IN_UNITS);
+            int my = (int) Math.floor(marker.worldY() / MapMath.CELL_SIZE_IN_UNITS);
+            if (mx < lastGrid[0] || mx > lastGrid[2] || my < lastGrid[1] || my > lastGrid[3]) {
+                continue;
+            }
+            MapMath.MarkerPosition pos = MapMath.exteriorMarkerPosition(
+                marker.worldX(), marker.worldY(), lastGrid[0], lastGrid[1], cellPixels);
+            plotted.add(new LocalMapView.PlottedMarker(
+                marker.note() == null ? "" : marker.note(), pos.pixelX(), pos.pixelY(), marker));
         }
-        if (markers.isEmpty()) {
-            markerRows.add(new Label("No notes", skin)).align(Align.left).row();
-        }
+        localView.show(lastGrid, cellPixels, plotted, lastGx, lastGy, lastNx, lastNy, lastTiles);
     }
 
-    /** Mode/zoom caption; pure helper for headless tests. */
+    /** Custom markers last passed to {@link #show}, as a copy. */
+    public List<CustomMarkers.Marker> markers() {
+        return List.copyOf(markers);
+    }
+
+    /** Mode caption; pure helper for headless tests. */
     public static String modeCaption(boolean worldMode, float zoom) {
         return (worldMode ? "World" : "Local") + "  x" + Math.round(zoom * 100f) + "%";
     }
@@ -169,10 +267,30 @@ public final class MapScreen extends UiScreen {
         window.setPosition(x, y);
     }
 
-    /** Center the pane for this stage size. */
+    /**
+     * Tracked-window placement (mapwindow via trackWindow
+     * @ f4bec41): the regular fraction rect (.63,.015,.36,.37 of the
+     * view, settings-default.cfg:706-710), clamped on-screen, with
+     * the canvas taking the rect. Stage size arrives in design
+     * units (gui-scaled viewport).
+     */
     public void onResize(float stageWidth, float stageHeight) {
-        window.pack();
-        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
-            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+        float[] rect = UiScale.fractionRect(0.63f, 0.015f, 0.36f, 0.37f, stageWidth, stageHeight);
+        window.setSize(rect[2], rect[3]);
+        window.setPosition(rect[0], rect[1]);
+        relayout(rect[2], rect[3]);
+        positionTitlePlate();
+    }
+
+    // Client area at the given window size: 8px sides/bottom, 28px
+    // caption strip on top (openmw_map_window.layout @ f4bec41);
+    // the World toggle keeps its bottom-right corner.
+    private void relayout(float w, float h) {
+        float contentW = Math.max(40f, w - 2f * CLIENT_X);
+        float contentH = Math.max(40f, h - CLIENT_X - 28f);
+        content.setSize(contentW, contentH);
+        localView.setSize(contentW, contentH);
+        modeButton.setPosition(contentW - BUTTON_W - 10f, 9f);
+        refreshMap();
     }
 }

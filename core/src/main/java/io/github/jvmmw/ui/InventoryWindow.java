@@ -5,11 +5,17 @@ import io.github.jvmmw.esm.ItemSortFilter;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
+import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.Batch;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Group;
-import com.badlogic.gdx.scenes.scene2d.ui.Image;
+import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
@@ -20,13 +26,21 @@ import java.util.List;
 
 /**
  * Main inventory window, ported from OpenMW {@code InventoryWindow}
- * (inventorywindow.cpp:83-932 @ f4bec41). Worn-slot buttons stand in
- * for RTT preview picking (:694-749, plan-accepted deviation); the
- * preview itself, window rects/pin/maximize and controller branches
- * are SKIPPED glue. Actions report through {@link Listener}; count>1
- * picks route through the owned {@link CountDialog} (:339-378).
- * Live-store effects (equip/use scripts, merchant services checks,
- * attacking-weapon guard :304-335) belong to the integrator.
+ * (inventorywindow.cpp:83-932 @ f4bec41). Geometry is the literal
+ * {@code openmw_inventory_window.layout} design (root 600x300, same
+ * file:4 @ f4bec41): LeftPane 224 wide with the blue encumbrance bar
+ * and Avatar box, RightPane at x228 with the category/filter row on
+ * top and the ItemView below. The caption is a {@link TitlePlate}
+ * centered on the top border (readied weapon name, else Hand to
+ * Hand, windowmanagerimp.cpp:1576); there is no Close button in the
+ * OpenMW window and no worn-item list: the Avatar box holds the
+ * (absent) RTT preview and the armor rating, and equipped items
+ * are unequipped from the grid. Preview, window rects/pin/maximize
+ * and controller branches are SKIPPED glue. Actions report through
+ * {@link Listener}; count>1 picks route through the owned
+ * {@link CountDialog} (:339-378). Live-store effects (equip/use
+ * scripts, merchant services checks, attacking-weapon guard
+ * :304-335) belong to the integrator.
  */
 public final class InventoryWindow extends UiScreen {
     public interface Listener {
@@ -41,7 +55,7 @@ public final class InventoryWindow extends UiScreen {
         void onSellItem(ItemStack stack, int count);
         /** dragItem when no DragAndDrop controller is bound (:416-421). */
         void onDragItem(ItemStack stack, int count);
-        /** Worn-slot button clicked: slot label in, equip/unequip out (:694-729). */
+        /** Kept for callers: slot label in, equip/unequip out (:694-729). */
         void onSlotClicked(String slotLabel);
     }
 
@@ -50,7 +64,7 @@ public final class InventoryWindow extends UiScreen {
         void message(String key);
     }
 
-    /** One worn-slot button: equipment slot name + worn item label. */
+    /** One worn entry: equipment slot name + worn item label (caption feed). */
     public record WornSlot(String slot, String itemLabel) {
     }
 
@@ -61,18 +75,75 @@ public final class InventoryWindow extends UiScreen {
         Drop
     }
 
-    private static final float WIDTH = 640f;
-    private static final float LIST_HEIGHT = 300f;
+    // OpenMW openmw_inventory_window.layout:4 @ f4bec41 (root window).
+    private static final float WINDOW_W = 600f;
+    private static final float WINDOW_H = 300f;
+    // openmw_inventory_window.layout:7 @ f4bec41 (LeftPane 224x223).
+    private static final float LEFT_W = 224f;
+    // openmw_inventory_window.layout:25 @ f4bec41 (RightPane x228 w350).
+    private static final float RIGHT_W = 350f;
+    private static final float RIGHT_GAP = 228f - LEFT_W;
+    // Pane height from the layout: both panes are h223 (layout:7, :25).
+    private static final float PANE_H = 223f;
+    // openmw_inventory_window.layout:10 @ f4bec41 (EncumbranceBar 8 8 212 24).
+    private static final float ENC_X = 8f;
+    private static final float ENC_Y = 8f;
+    private static final float ENC_W = 212f;
+    private static final float ENC_H = 24f;
+    // openmw_inventory_window.layout:14 @ f4bec41 (Avatar 8 38 212 185).
+    private static final float AVATAR_X = 8f;
+    private static final float AVATAR_H = 185f;
+    private static final float AVATAR_TOP_GAP = 38f - (ENC_Y + ENC_H);
+    // openmw_inventory_window.layout:18 @ f4bec41 (ArmorRating h24 at box bottom).
+    private static final float ARMOR_H = 24f;
+    // openmw_inventory_window.layout:32 @ f4bec41 (Categories y6 h28).
+    private static final float CAT_Y = 6f;
+    private static final float CAT_H = 28f;
+    // openmw_inventory_window.layout:28 @ f4bec41 (ItemView y38 h185).
+    private static final float ITEM_H = 185f;
+    private static final float ITEM_TOP_GAP = 38f - (CAT_Y + CAT_H);
+    // openmw_inventory_window.layout:40-58 @ f4bec41 (filter buttons h24);
+    // :68 (FilterEdit h23).
+    private static final float BUTTON_H = 24f;
+    private static final float FILTER_EDIT_H = 23f;
+
+    private static final int[] FILTER_CATEGORIES = {
+        ItemSortFilter.CATEGORY_ALL, ItemSortFilter.CATEGORY_WEAPON,
+        ItemSortFilter.CATEGORY_APPAREL, ItemSortFilter.CATEGORY_MAGIC,
+        ItemSortFilter.CATEGORY_MISC
+    };
 
     private final Skin skin;
     private final Table window;
-    private final Table wornSlots;
+    private final TitlePlate titlePlate;
     private final ItemView itemView;
     private final ItemSortFilter sortFilter = new ItemSortFilter();
+    private final TextButton[] filterButtons = new TextButton[FILTER_CATEGORIES.length];
+    private final EncumbranceBar encumbranceBar;
+    private final Label armorRating;
+    private final float armorWidth;
+    // Panel insets + layout cells captured for fraction relayout.
+    private final float inL;
+    private final float inR;
+    private final float inT;
+    private final float inB;
+    private Cell encumbranceCell;
+    private Cell avatarCell;
+    private Cell armorCell;
+    private Cell categoriesCell;
+    private Cell filterEditCell;
+    private Cell itemViewCell;
+    private final Cell[] filterButtonCells = new Cell[FILTER_CATEGORIES.length];
+    private Cell leftPaneCell;
+    private Cell rightPaneCell;
+    private Cell bodyCell;
+    private Cell spacerCell;
     private final CountDialog countDialog;
     private final DragAndDrop dragAndDrop;
-    private final Label encumbranceBar;
-    private final Label armorRating;
+    // Caption fallback (windowmanagerimp.cpp:1576 @ f4bec41): carried-right
+    // weapon name, else GMST sHandToHand. Slot "16" is SLOT_CARRIED_RIGHT
+    // (EquipRules.java:51).
+    private String readiedWeapon = "";
     private List<ItemStack> source = List.of();
     private List<ItemStack> displayed = List.of();
     private ItemStack selected;
@@ -82,16 +153,27 @@ public final class InventoryWindow extends UiScreen {
     private Listener listener;
     private MessageCallback messageCallback;
 
-    // OpenMW inventorywindow.cpp:83-159 @ f4bec41 (ctor): title, avatar
-    // pane, encumbrance bar, five filter buttons, name filter, item view.
-    // The RTT preview (:94-101, :119-122) is replaced by worn-slot buttons.
-    public InventoryWindow(Skin skin, Drawable background, Drawable divider, DragAndDrop dragAndDrop) {
+    // OpenMW inventorywindow.cpp:83-159 @ f4bec41 (ctor): avatar pane,
+    // encumbrance bar, five filter buttons, name filter, item view in
+    // openmw_inventory_window.layout coordinates. The RTT preview
+    // (:94-101, :119-122) stays empty; the caption plate shows the
+    // readied weapon (updateTitle).
+    public InventoryWindow(Skin skin, Drawable background, Drawable divider,
+                           Drawable titlePlateBackground, DragAndDrop dragAndDrop) {
         super("inventory", new Group());
         this.skin = skin;
         this.dragAndDrop = dragAndDrop;
+        float inL = background == null ? 0f : background.getLeftWidth();
+        float inR = background == null ? 0f : background.getRightWidth();
+        float inT = background == null ? 0f : background.getTopHeight();
+        float inB = background == null ? 0f : background.getBottomHeight();
+        this.inL = inL;
+        this.inR = inR;
+        this.inT = inT;
+        this.inB = inB;
         window = new Table(skin);
         window.setBackground(background);
-        wornSlots = new Table(skin);
+        titlePlate = new TitlePlate(skin, titlePlateBackground);
         itemView = new ItemView(skin);
         itemView.setListener(new ItemView.Listener() {
             @Override
@@ -104,8 +186,11 @@ public final class InventoryWindow extends UiScreen {
                 onBackgroundSelected();
             }
         });
-        encumbranceBar = new Label("", skin);
+        encumbranceBar = new EncumbranceBar(skin);
         armorRating = new Label("", skin);
+        armorRating.setAlignment(Align.center);
+        armorRating.setTouchable(Touchable.disabled);
+        armorWidth = Math.max(0f, ENC_W - inL - inR);
         countDialog = new CountDialog(skin, background, divider);
         countDialog.setListener(new CountDialog.Listener() {
             @Override
@@ -116,6 +201,7 @@ public final class InventoryWindow extends UiScreen {
             @Override
             public void onCancelClicked() {
                 selected = null;
+                updateTitle();
             }
         });
 
@@ -129,43 +215,77 @@ public final class InventoryWindow extends UiScreen {
             }
         });
 
-        Table filters = new Table();
-        filters.add(filterButton("All", ItemSortFilter.CATEGORY_ALL, skin));
-        filters.add(filterButton("Weapon", ItemSortFilter.CATEGORY_WEAPON, skin));
-        filters.add(filterButton("Apparel", ItemSortFilter.CATEGORY_APPAREL, skin));
-        filters.add(filterButton("Magic", ItemSortFilter.CATEGORY_MAGIC, skin));
-        filters.add(filterButton("Misc", ItemSortFilter.CATEGORY_MISC, skin));
-
-        TextButton close = new TextButton("Close", skin);
-        close.addListener(new ChangeListener() {
-            @Override
-            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                if (listener != null) {
-                    listener.onCloseRequest();
-                }
-            }
-        });
-
-        Table header = new Table();
-        header.add(wornSlots).align(Align.top).padRight(8f);
-        Table right = new Table();
-        right.add(itemView).width(WIDTH * 0.62f).height(LIST_HEIGHT).padBottom(6f).row();
-        right.add(filters).align(Align.center).padBottom(4f).row();
-        right.add(filterEdit).width(220f).align(Align.center).padBottom(6f).row();
-        Table bars = new Table();
-        bars.add(encumbranceBar).align(Align.left).padRight(12f);
-        bars.add(armorRating).align(Align.left);
-        right.add(bars).align(Align.center).padBottom(6f).row();
-        right.add(close).align(Align.center);
-        header.add(right).align(Align.top);
-
-        window.add(new Label("Inventory", skin, "title")).align(Align.center).padBottom(2f).row();
-        if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+        // Categories HBox (layout:32-72): five auto-width filter
+        // buttons, then FilterEdit stretching to fill the rest.
+        // inventorywindow.cpp:128-135 @ f4bec41 (ctor wiring; All
+        // starts selected, :135).
+        Table categories = new Table();
+        String[] filterLabels = {"All", "Weapon", "Apparel", "Magic", "Misc"};
+        // Fixed widths: auto-width buttons overflow the 350px pane at
+        // the app font size (measured in the ui inventory capture).
+        float[] filterWidths = {40f, 72f, 72f, 58f, 50f};
+        for (int i = 0; i < FILTER_CATEGORIES.length; i++) {
+            filterButtons[i] = filterButton(filterLabels[i], FILTER_CATEGORIES[i], skin);
+            filterButtonCells[i] = categories.add(filterButtons[i]).width(filterWidths[i]).height(BUTTON_H)
+                .align(Align.topLeft);
         }
-        window.add(header).align(Align.top);
+        filterButtons[0].setChecked(true);
+        // Fixed remainder width (350 pane - 292 buttons): expandX alone
+        // lets the field's preferred width push the row past the pane.
+        float filterEditW = Math.max(20f, RIGHT_W - 292f);
+        filterEditCell = categories.add(filterEdit).width(filterEditW).height(FILTER_EDIT_H)
+            .align(Align.topLeft);
+
+        // Avatar box (layout:14-21): OpenMW shows the 3D AvatarImage
+        // preview here; with no RTT preview the box stays empty apart
+        // from ArmorRating at its bottom (layout:18). Equipped items
+        // are clicked in the grid to unequip, as upstream.
+        Table avatar = new Table(skin);
+        avatar.setBackground(background);
+        avatar.add().expandY().row();
+        armorCell = avatar.add(armorRating).width(armorWidth).height(ARMOR_H);
+
+        Table leftPane = new Table();
+        encumbranceCell = leftPane.add(encumbranceBar).width(ENC_W).height(ENC_H)
+            .padLeft(ENC_X).padTop(ENC_Y).align(Align.topLeft);
+        leftPane.row();
+        avatarCell = leftPane.add(avatar).width(ENC_W).height(AVATAR_H)
+            .padLeft(AVATAR_X).padTop(AVATAR_TOP_GAP).align(Align.topLeft);
+        leftPane.row();
+
+        Table rightPane = new Table();
+        categoriesCell = rightPane.add(categories).width(RIGHT_W).height(CAT_H)
+            .padTop(CAT_Y).align(Align.topLeft);
+        rightPane.row();
+        itemViewCell = rightPane.add(itemView).width(RIGHT_W).height(ITEM_H)
+            .padTop(ITEM_TOP_GAP).align(Align.topLeft);
+        rightPane.row();
+
+        Table body = new Table();
+        leftPaneCell = body.add(leftPane).width(LEFT_W).height(PANE_H).align(Align.topLeft);
+        rightPaneCell = body.add(rightPane).width(RIGHT_W).height(PANE_H)
+            .padLeft(RIGHT_GAP).align(Align.topLeft);
+
+        // Fixed layout budget: body (223) plus the layout bottom
+        // slack absorb the panel insets so the packed window is
+        // exactly 600x300 (layout:4), whatever background is passed.
+        float spacerH = Math.max(0f, WINDOW_H - inT - inB - PANE_H);
+        float rightSlack = Math.max(0f, WINDOW_W - inL - inR - (LEFT_W + RIGHT_GAP + RIGHT_W));
+        bodyCell = window.add(body).width(LEFT_W + RIGHT_GAP + RIGHT_W).height(PANE_H)
+            .padRight(rightSlack).align(Align.topLeft);
+        window.row();
+        spacerCell = window.add().height(spacerH);
+        window.row();
         window.pack();
+        window.setSize(WINDOW_W, WINDOW_H);
         ((Group) root()).addActor(window);
+        ((Group) root()).addActor(titlePlate);
+        layoutTitlePlate();
+    }
+
+    /** Legacy ctor: no caption plate art; {@link TitlePlate} still shows text. */
+    public InventoryWindow(Skin skin, Drawable background, Drawable divider, DragAndDrop dragAndDrop) {
+        this(skin, background, divider, null, dragAndDrop);
     }
 
     private TextButton filterButton(String text, int category, Skin skin) {
@@ -187,9 +307,38 @@ public final class InventoryWindow extends UiScreen {
         this.messageCallback = callback;
     }
 
+    /**
+     * Compat hook: the caption is not the player name. OpenMW shows the
+     * readied weapon name (windowmanagerimp.cpp:1576 @ f4bec41), fed from
+     * the worn list in updatePlayer. Kept so older callers still compile.
+     */
+    public void setPlayerName(String name) {
+        // Intentionally unused: see updateTitle.
+    }
+
+    // Caption (windowmanagerimp.cpp:1576 @ f4bec41): the readied weapon
+    // name, else GMST sHandToHand ("Hand to Hand"). Selection does not
+    // change it; onItemSelectedFromSourceModel only tracks clicks.
+    private void updateTitle() {
+        titlePlate.setText(readiedWeapon.isEmpty() ? "Hand to Hand" : readiedWeapon);
+        layoutTitlePlate();
+    }
+
+    // Center the plate on the window top border (scene2d y-up:
+    // y = windowH - plateH/2).
+    private void layoutTitlePlate() {
+        float plateW = titlePlate.getPrefWidth();
+        float plateH = titlePlate.getPrefHeight();
+        titlePlate.setSize(plateW, plateH);
+        titlePlate.setPosition(window.getX() + (window.getWidth() - plateW) / 2f,
+            window.getY() + window.getHeight() - plateH / 2f);
+    }
+
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
+        window.setSize(WINDOW_W, WINDOW_H);
         window.setPosition(x, y);
+        layoutTitlePlate();
     }
 
     /** The owned count dialog; the integrator pushes/pops it (:341). */
@@ -214,45 +363,51 @@ public final class InventoryWindow extends UiScreen {
 
     // OpenMW inventorywindow.cpp:170-204 @ f4bec41 (updatePlayer): rebuild
     // source stacks while preserving category/filter state. The preview
-    // rebuild (:193-199) is the worn-slot buttons here.
+    // rebuild (:193-199) needs the RTT avatar and stays empty here; the
+    // worn list only feeds the caption plate (slot 16, updateTitle).
+    // The window size is fixed by the layout, so no pack() growth happens.
     public void updatePlayer(List<ItemStack> stacks, List<WornSlot> worn,
                              int encumbranceCeil, int capacity, int armor) {
         source = stacks == null ? List.of() : List.copyOf(stacks);
-        wornSlots.clear();
+        readiedWeapon = "";
         if (worn != null) {
             for (WornSlot slot : worn) {
-                TextButton button = new TextButton(slot.itemLabel(), skin);
-                button.addListener(new ChangeListener() {
-                    @Override
-                    public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                        onSlotClicked(slot.slot() + ": " + slot.itemLabel());
-                    }
-                });
-                wornSlots.add(button).align(Align.left).padBottom(2f).row();
+                if ("16".equals(slot.slot()) && slot.itemLabel() != null) {
+                    readiedWeapon = slot.itemLabel();
+                }
             }
         }
         refreshView();
         updateEncumbranceBar(encumbranceCeil, capacity);
         updateArmorRating(armor);
-        window.pack();
+        updateTitle();
     }
 
-    // onFilterChanged (:570-591): set the category and rebuild. The
-    // selected-state visuals (:582-590) have no TextButton analogue here.
+    // onFilterChanged (:570-591): set the category, move the selected
+    // state to the pressed button, and rebuild.
     public void onFilterChanged(int category) {
         sortFilter.setCategory(category);
+        for (int i = 0; i < filterButtons.length; i++) {
+            if (filterButtons[i] != null) {
+                filterButtons[i].setChecked(FILTER_CATEGORIES[i] == category);
+            }
+        }
         refreshView();
     }
 
-    // updateEncumbranceBar (:751-759): ceil value over capacity. The C++
-    // bar widget becomes a label until a stat-bar actor is wired.
+    // updateEncumbranceBar (:751-759): ceil value over capacity on the
+    // blue charge bar (layout:10, MW_ChargeBar_Blue).
     public void updateEncumbranceBar(int encumbranceCeil, int capacity) {
-        encumbranceBar.setText(encumbranceCeil + " / " + capacity);
+        encumbranceBar.setValue(encumbranceCeil, capacity);
     }
 
-    // updateArmorRating (:543-552): "#{sArmor}: " + rating.
+    // updateArmorRating (:543-552): "Armor: " + rating, falling back
+    // to the bare rating when the full caption is wider than the box.
     public void updateArmorRating(int rating) {
-        armorRating.setText("#{sArmor}: " + rating);
+        armorRating.setText("Armor: " + rating);
+        if (armorRating.getPrefWidth() > armorWidth) {
+            armorRating.setText(String.valueOf(rating));
+        }
     }
 
     // setTrading (:782-785).
@@ -290,7 +445,7 @@ public final class InventoryWindow extends UiScreen {
         }
     }
 
-    // onAvatarClicked substitute (:694-729): worn-slot buttons.
+    // onAvatarClicked (:694-729) kept for callers; no worn list UI.
     public void onSlotClicked(String slotLabel) {
         if (listener != null) {
             listener.onSlotClicked(slotLabel);
@@ -320,6 +475,7 @@ public final class InventoryWindow extends UiScreen {
             message("#{sBarterDialog9}");
             return;
         }
+        updateTitle();
         boolean useAlt = alt;
         if (count > 1 && !shift) {
             pending = trading ? PendingAction.Sell
@@ -339,6 +495,7 @@ public final class InventoryWindow extends UiScreen {
             route(count, pending);
         }
         selected = null;
+        updateTitle();
     }
 
     private void route(int count, PendingAction action) {
@@ -436,10 +593,136 @@ public final class InventoryWindow extends UiScreen {
         }
     }
 
-    /** Center the pane for this stage size. */
+    /**
+     * Blue encumbrance charge bar (layout:10 MW_ChargeBar_Blue;
+     * openmw_text.skin.xml:176-179 @ f4bec41): one full-width row,
+     * dark track, blue fill to the clamped fraction, and the
+     * "cur/max" text centered over the bar. {@link DynamicStatBar}
+     * models the split title+bar skins instead (its text sits on
+     * its own row, DynamicStatBar.java:86-88), so it cannot fit
+     * this single-row skin; only its clamp/text helpers are reused.
+     */
+    private static final class EncumbranceBar extends com.badlogic.gdx.scenes.scene2d.ui.WidgetGroup {
+        // MW_Track_Blue is texture art with no decoded Java
+        // analogue; this flat magicka blue is the chosen default.
+        private static final float FILL_R = 0.16f;
+        private static final float FILL_G = 0.32f;
+        private static final float FILL_B = 0.78f;
+
+        private final Label label;
+        private final TextureRegion white;
+        private float fraction;
+
+        EncumbranceBar(Skin skin) {
+            Pixmap px = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
+            px.setColor(1f, 1f, 1f, 1f);
+            px.fill();
+            Texture texture = new Texture(px);
+            px.dispose();
+            white = new TextureRegion(texture);
+            label = new Label("", skin);
+            label.setAlignment(Align.center);
+            label.setTouchable(Touchable.disabled);
+            setTouchable(Touchable.disabled);
+            addActor(label);
+            setValue(0, 1);
+        }
+
+        void setValue(int cur, int max) {
+            fraction = DynamicStatBar.fraction(cur, max);
+            label.setText(DynamicStatBar.barText(cur, max));
+        }
+
+        // WidgetGroup gets layout() from validate(); the label fills
+        // the bar so its centered text tracks the cell size. A plain
+        // Group setSize override never fires under Table layout.
+        @Override
+        public void layout() {
+            label.setBounds(0f, 0f, getWidth(), getHeight());
+        }
+
+        @Override
+        public float getPrefWidth() {
+            return label.getPrefWidth();
+        }
+
+        @Override
+        public float getPrefHeight() {
+            return label.getPrefHeight();
+        }
+
+        @Override
+        public void draw(Batch batch, float parentAlpha) {
+            float x = getX();
+            float y = getY();
+            float w = getWidth();
+            float h = getHeight();
+            float oldR = batch.getColor().r;
+            float oldG = batch.getColor().g;
+            float oldB = batch.getColor().b;
+            float oldA = batch.getColor().a;
+            batch.setColor(0.14f, 0.14f, 0.2f, parentAlpha);
+            batch.draw(white, x, y, w, h);
+            batch.setColor(FILL_R, FILL_G, FILL_B, parentAlpha);
+            batch.draw(white, x, y, w * fraction, h);
+            batch.setColor(oldR, oldG, oldB, oldA);
+            super.draw(batch, parentAlpha);
+        }
+    }
+
+    /**
+     * Tracked-window placement (inventorywindow.cpp:243-252 setGuiMode
+     * @ f4bec41): the regular-mode fraction rect (.015,.54,.45,.38 of
+     * the view, settings-default.cfg:737-744), clamped on-screen, with
+     * panes adjusted to the rect (adjustPanes, inventorywindow.cpp:
+     * 162-168). Stage size arrives in design units (gui-scaled
+     * viewport). OpenMW reapplies fractions only on mode change (no
+     * onResChange); our resize dispatch reapplies on every resize.
+     */
     public void onResize(float stageWidth, float stageHeight) {
-        window.pack();
-        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
-            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+        float[] rect = UiScale.fractionRect(0.015f, 0.54f, 0.45f, 0.38f, stageWidth, stageHeight);
+        window.setSize(rect[2], rect[3]);
+        window.setPosition(rect[0], rect[1]);
+        relayout(rect[2], rect[3]);
+        layoutTitlePlate();
+    }
+
+    // adjustPanes at the given window size: left pane width from the
+    // fixed 0.5 avatar aspect against the window height, right pane
+    // takes the rest (inventorywindow.cpp:162-168 @ f4bec41); pane
+    // heights fill the client height.
+    private void relayout(float w, float h) {
+        float contentW = Math.max(0f, w - inL - inR);
+        float contentH = Math.max(0f, h - inT - inB);
+        float leftW = UiScale.inventoryLeftWidth(h, ARMOR_H);
+        leftW = Math.max(72f, Math.min(leftW, Math.max(72f, contentW - 160f)));
+        float encW = Math.max(40f, leftW - 16f);
+        float paneH = contentH;
+        float avatarH = Math.max(40f, paneH - ENC_Y - ENC_H - AVATAR_TOP_GAP);
+        float rightW = Math.max(80f, contentW - leftW - RIGHT_GAP - 27f);
+        encumbranceCell.width(encW);
+        avatarCell.width(encW).height(avatarH);
+        armorCell.width(Math.max(20f, encW - inL - inR));
+        categoriesCell.width(rightW);
+        // Filter buttons shrink toward their text width at narrow
+        // fraction widths, never below it (labels stay readable; any
+        // remaining overflow runs past the pane like OpenMW's fixed
+        // layout buttons at small window sizes).
+        float[] filterWidths = {40f, 72f, 72f, 58f, 50f};
+        float buttonsBudget = Math.max(120f, rightW - 70f);
+        float scale = Math.min(1f, buttonsBudget / 292f);
+        float used = 0f;
+        for (int i = 0; i < filterButtonCells.length; i++) {
+            float bw = Math.max(filterButtons[i].getPrefWidth(), filterWidths[i] * scale);
+            filterButtonCells[i].width(bw);
+            used += bw;
+        }
+        filterEditCell.width(Math.max(20f, rightW - used));
+        itemViewCell.width(rightW).height(Math.max(42f, paneH - 38f));
+        leftPaneCell.width(leftW).height(paneH);
+        rightPaneCell.width(rightW).height(paneH);
+        bodyCell.width(contentW).height(paneH).padRight(0f);
+        spacerCell.height(0f);
+        window.invalidateHierarchy();
     }
 }

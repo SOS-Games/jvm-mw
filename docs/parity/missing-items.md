@@ -127,9 +127,29 @@ rolled up in this file). The shape of the remaining work:
   exact entries against the live merchant store with timed gold
   restock, and Phase 9 slice 1 wired saves (save/load/quicksave
   in-game, settings.cfg boot load with bound DebugVars writers,
-  true-staging settings Cancel). Still unwired behind named
-  blockers:
+  true-staging settings Cancel). The UI layout parity pass then
+  rebuilt the four inventory windows at their `.layout` geometry
+  (stats 500x342 pane, inventory 600x300 with tabs/encumbrance/
+  avatar box, spells 300x600, map 300x300 on M), the shared panel
+  chrome (black fill at the 0.84 menu-transparency default, 4px
+  border, 8px client margin), and caption plates (player name,
+  readied weapon or Hand to Hand, selected spell or None, cell
+  name); the book window gained its parchment background
+  (tx_menubook.dds) so its black text reads again. The gui-scale
+  pass then landed: viewport gui scaling ([GUI] scaling factor
+  clamped 0.5-8 times the integer drawable/window ratio, virtual
+  size truncated like upstream), tracked placement fractions for
+  stats, inventory, spells, map, and container with responsive
+  pane relayout (inventory adjustPanes half-aspect left pane,
+  stats 0.44 split), and bottom-center message anchoring. Still
+  unwired behind named blockers:
   station activation (altars are script-driven upstream),
+  dialogue/barter/settings tracked fractions (packed layouts
+  stay centered), font reload at gui scale above 1 (fonts keep
+  boot size and blur), and fraction reapply on every resize
+  (upstream applies fractions at open/mode-change only),
+  map terrain tiles, fog, world map, and marker note editing,
+  spell-window entry point (no inventory button upstream either),
   autosave on rest/wait (no wait UI constructed in the app yet)
   and the quickload key, pooled fallbacks and corpse per-unit
   projection (Phase 4 deletions),

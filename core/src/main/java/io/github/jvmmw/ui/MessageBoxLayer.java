@@ -19,10 +19,19 @@ import java.util.List;
  */
 // OpenMW mwgui/messagebox.cpp @ f4bec41 (MessageBoxManager + MessageBox)
 public final class MessageBoxLayer extends Group {
+    // OpenMW mwgui/messagebox.cpp:192-213 @ f4bec41: plain boxes are
+    // horizontally centered with a 48px bottom padding, stacked with
+    // 4px between boxes. Our single box table stacks the messages;
+    // it takes the same bottom-center anchor (individual centering
+    // would need per-line widths).
+    private static final float BOTTOM_PAD = 48f;
+
     private final MessageQueue queue;
     private final Skin skin;
     private final Table box;
     private final List<String> shown = new ArrayList<>();
+    private float stageWidth;
+    private float stageHeight;
 
     public MessageBoxLayer(MessageQueue queue, Skin skin) {
         this.queue = queue;
@@ -72,6 +81,20 @@ public final class MessageBoxLayer extends Group {
         box.setPosition(x, y);
     }
 
+    /** Bottom-center the stack at the stage bottom (in-game layout). */
+    public void onResize(float stageWidth, float stageHeight) {
+        this.stageWidth = stageWidth;
+        this.stageHeight = stageHeight;
+        positionBox();
+    }
+
+    private void positionBox() {
+        if (stageWidth <= 0) {
+            return;
+        }
+        box.setPosition((stageWidth - box.getWidth()) / 2f, BOTTOM_PAD);
+    }
+
     private void refresh(boolean force) {
         List<String> texts = new ArrayList<>();
         for (MessageQueue.MessageBox entry : queue.getActiveMessageBoxes()) {
@@ -89,5 +112,6 @@ public final class MessageBoxLayer extends Group {
             box.add(new Label(text, skin)).align(Align.left).row();
         }
         box.pack();
+        positionBox();
     }
 }

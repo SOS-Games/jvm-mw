@@ -67,7 +67,10 @@ import io.github.jvmmw.ui.RechargeScreen;
 import io.github.jvmmw.ui.SoulGemScreen;
 import io.github.jvmmw.ui.ItemSelectionDialog;
 import io.github.jvmmw.ui.SpellListScreen;
+import io.github.jvmmw.ui.MapScreen;
+import io.github.jvmmw.ui.LocalMapView;
 import io.github.jvmmw.ui.ChargenNameScreen;
+import io.github.jvmmw.ui.UiScale;
 import io.github.jvmmw.ui.RaceDialogScreen;
 import io.github.jvmmw.ui.ClassChoiceScreen;
 import io.github.jvmmw.ui.PickClassScreen;
@@ -158,6 +161,8 @@ import io.github.jvmmw.esm.TrainingRules;
 import io.github.jvmmw.esm.SpellMakingRules;
 import io.github.jvmmw.esm.EsmSkill;
 import io.github.jvmmw.esm.LandRecord;
+import io.github.jvmmw.esm.CustomMarkers;
+import io.github.jvmmw.esm.MapMath;
 import io.github.jvmmw.esm.LevelledCreatures;
 import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.render.AssetPrep;
@@ -213,6 +218,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private ForwardRenderer renderer;
     private AudioBox audio;
     private Stage stage;
+    // Combined OpenMW gui scale factor and its int(drawable/window)
+    // width ratio, captured at build (windowmanagerimp.cpp:207-212).
+    private float guiScaleFactor = 1f;
+    private int guiDpiRatio = 1;
     private UiStack uiStack;
     private HudScreen hud;
     private ContainerWindow loot;
@@ -249,6 +258,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private ItemSelectionDialog itemPicker;
     private ItemSelectionDialog namePicker;
     private SpellListScreen spellList;
+    private MapScreen mapScreen;
+    private final CustomMarkers customMarkers = new CustomMarkers();
     // Chargen boot gate (Phase 7): menu-before-world new game.
     private boolean chargenBoot;
     private boolean chargenActive;
@@ -540,6 +551,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreviewBook;
     private boolean uiPreviewInventory;
     private boolean uiPreviewCharacter;
+    private boolean uiPreviewSpells;
+    private boolean uiPreviewMap;
     private boolean uiPreviewAll;
     /** Avatar-only preview (launcher arg "avatar"): render just the player body on black, capture, exit. No world, sound, or UI. */
     private boolean avatarPreview;
@@ -562,7 +575,9 @@ public final class JvmMwApp extends ApplicationAdapter {
     private static final int UI_ALL_BOOK = 6;
     private static final int UI_ALL_INVENTORY = 7;
     private static final int UI_ALL_PIECES = 8;
-    private static final int UI_ALL_LAST = UI_ALL_PIECES;
+    private static final int UI_ALL_SPELLS = 9;
+    private static final int UI_ALL_MAP = 10;
+    private static final int UI_ALL_LAST = UI_ALL_MAP;
     private long uiPreviewDeadlineNanos;
     private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
@@ -645,6 +660,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewInventory = true;
                 } else if ("character".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewCharacter = true;
+                } else if ("spells".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewSpells = true;
+                } else if ("map".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewMap = true;
                 } else if ("all".equalsIgnoreCase(startupArgs[i]) || "cycle".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewAll = true;
                 } else {
@@ -1024,6 +1043,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                             uiStack.pop();
                         } else if ("-".equals(uiStack.currentName())) {
                             openJournalPane();
+                        }
+                    }
+                    return true;
+                }
+                if (keycode == Input.Keys.M) {
+                    if (!isLoading() && uiStack != null) {
+                        if ("map".equals(uiStack.currentName())) {
+                            uiStack.pop();
+                        } else if ("-".equals(uiStack.currentName())) {
+                            openMapPane();
                         }
                     }
                     return true;
@@ -2854,17 +2883,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
-    private void pushService(UiScreen screen) {
-        if (screen == null || uiStack == null) {
-            return;
-        }
-        uiStack.push(screen);
-        if (stage == null) {
-            return;
-        }
-        float w = stage.getWidth();
-        float h = stage.getHeight();
-        // onResize lives on each concrete screen, not on UiScreen.
+    /**
+     * Lay one screen out at the given stage size. onResize lives on
+     * each concrete screen, not on UiScreen; this is the single
+     * instanceof dispatch used by push paths, the UiStack push hook
+     * (chargen screens pushed by ChargenController), and resize().
+     * Stage size arrives in design units (gui-scaled viewport).
+     */
+    private void dispatchScreenResize(UiScreen screen, float w, float h) {
         if (screen instanceof SpellBuyingScreen s) {
             s.onResize(w, h);
         } else if (screen instanceof TravelScreen s) {
@@ -2891,7 +2917,58 @@ public final class JvmMwApp extends ApplicationAdapter {
             s.onResize(w, h);
         } else if (screen instanceof SpellListScreen s) {
             s.onResize(w, h);
+        } else if (screen instanceof CharacterScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof InventoryWindow s) {
+            s.onResize(w, h);
+        } else if (screen instanceof MapScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof DialogueWindowScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof BarterScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof BookWindowScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof JournalWindowScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof ContainerWindow s) {
+            s.onResize(w, h);
+        } else if (screen instanceof MainMenuScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof LoadingScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof SaveGameScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof SettingsScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof BirthDialogScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof ChargenNameScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof ClassChoiceScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof ClassQuestionScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof CreateClassScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof PickClassScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof RaceDialogScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof ReviewScreen s) {
+            s.onResize(w, h);
         }
+    }
+
+    private void pushService(UiScreen screen) {
+        if (screen == null || uiStack == null) {
+            return;
+        }
+        uiStack.push(screen);
+        if (stage == null) {
+            return;
+        }
+        dispatchScreenResize(screen, stage.getWidth(), stage.getHeight());
     }
 
     /** Merchant buy-offer over a base value with the talking actor's terms. */
@@ -2914,9 +2991,34 @@ public final class JvmMwApp extends ApplicationAdapter {
         switch (key) {
             case "exteriorViewDistance" -> raw = Integer.toString((int) value);
             case "hud" -> raw = value > 0.5f ? "1" : "0";
+            case "guiScale" -> {
+                raw = Float.toString(value);
+                applyGuiScale(value);
+            }
             default -> raw = Float.toString(value);
         }
         io.github.sosgames.engine.core.DebugVars.shared().set(key, raw);
+    }
+
+    /**
+     * Apply a new gui scaling factor: recompute the combined factor
+     * (windowmanagerimp.cpp:207-212 @ f4bec41), reset the stage
+     * viewport units, and redispatch resize so every screen relayouts
+     * in the new design units. Before the stage exists (boot wiring)
+     * only the stored factor is updated; stage creation reads it.
+     * Fonts are not reloaded (OpenMW rescales font resolution by
+     * ceil(factor) fontloader.cpp:360 @ f4bec41; accepted blur here).
+     */
+    private void applyGuiScale(float userFactor) {
+        int windowW = Gdx.graphics == null ? 0 : Gdx.graphics.getWidth();
+        int drawableW = Gdx.graphics == null ? 0 : Gdx.graphics.getBackBufferWidth();
+        guiScaleFactor = UiScale.guiScale(userFactor, drawableW, windowW);
+        if (stage == null || Gdx.graphics == null) {
+            return;
+        }
+        ((ScreenViewport) stage.getViewport()).setUnitsPerPixel(UiScale.unitsPerPixel(
+            Gdx.graphics.getWidth(), Gdx.graphics.getHeight(), guiScaleFactor));
+        resize(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
     }
 
     /** Current store value of a bound entry as the screen float. */
@@ -4775,6 +4877,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 return JvmMwApp.this.derivedDisposition(npc);
             }
 
+            // OpenMW filter.cpp:660-662 @ f4bec41: Detected is
+            // awarenessCheck(player, actor); defaulting it false let
+            // Detected==0 greeting INFOs hijack every conversation.
+            @Override
+            public boolean detected() {
+                return cellBuilder == null || cellBuilder.playerDetectedBy(npc);
+            }
+
             @Override
             public int factionReaction(String faction1, String faction2) {
                 return dialogueManager == null ? 0
@@ -5377,7 +5487,8 @@ public final class JvmMwApp extends ApplicationAdapter {
      * chargen identity's major/minor lists, plus carried/gold/worn
      * lines the model does not own.
      */
-    private List<String> characterSheetLines(int gold) {
+    /** Structured sheet snapshot for the pane layout (C key). */
+    private StatsSheetModel.Input characterSheetInput() {
         StatsSheetModel.Input input = new StatsSheetModel.Input();
         input.playerName = playerIdentity.name == null ? "" : playerIdentity.name;
         input.raceName = playerIdentity.raceDisplayName(loadedCell == null ? Map.of() : loadedCell.races);
@@ -5393,6 +5504,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         input.attributeModified = playerStats.modifiedAttributes();
         input.attributeBases = playerStats.attributes.clone();
         input.levelProgress = playerStats.levelProgress();
+        input.level = playerStats.level();
         java.util.List<String> majorIds = new java.util.ArrayList<>();
         java.util.List<String> minorIds = new java.util.ArrayList<>();
         java.util.List<String> miscIds = new java.util.ArrayList<>();
@@ -5420,7 +5532,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         input.majorSkillIds = majorIds;
         input.minorSkillIds = minorIds;
         input.miscSkillIds = miscIds;
-        List<String> lines = new ArrayList<>(StatsSheetModel.build(input));
+        return input;
+    }
+
+    private List<String> characterSheetLines(int gold) {
+        List<String> lines = new ArrayList<>(StatsSheetModel.build(characterSheetInput()));
         lines.add("Items carried: " + totalItemCount());
         if (gold > 0) {
             lines.add("Gold: " + gold);
@@ -5443,10 +5559,53 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         pruneWorn();
-        List<String> lines = characterSheetLines(playerGoldNow());
-        character.show(lines, skin);
+        character.show(characterSheetInput(), skin);
         uiStack.push(character);
         character.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /**
+     * Open the map window (M): local 3x3 grid (CELL_GRID_RADIUS,
+     * MapMath.java:17 @ f4bec41) around the player cell, custom
+     * markers plotted by world position, caption from the cell name
+     * (mapwindow.cpp:1083-1086 setCellName). Fog/visited tiles and
+     * the world map stay deferred; tilesDrawn -1 shows every tile.
+     */
+    private void openMapPane() {
+        if (mapScreen == null || uiStack == null || loadedCell == null) {
+            return;
+        }
+        float tesX = eye.x;
+        float tesY = -eye.z;
+        int gx = LandRecord.cellGrid(tesX);
+        int gy = LandRecord.cellGrid(tesY);
+        int radius = MapMath.CELL_GRID_RADIUS;
+        int[] grid = MapMath.createRect(gx, gy, radius);
+        float nx = tesX / MapMath.CELL_SIZE_IN_UNITS - gx;
+        float ny = tesY / MapMath.CELL_SIZE_IN_UNITS - gy;
+        String title = loadedCell.name != null && !loadedCell.name.isEmpty()
+            ? loadedCell.name : (currentVfs == null ? "" : currentVfs);
+        int cut = title.lastIndexOf(" (");
+        if (cut > 0) {
+            title = title.substring(0, cut);
+        }
+        java.util.List<CustomMarkers.Marker> cellMarkers = new java.util.ArrayList<>();
+        for (CustomMarkers.Marker marker : customMarkers.markers()) {
+            if (marker == null) {
+                continue;
+            }
+            int mx = (int) Math.floor(marker.worldX() / MapMath.CELL_SIZE_IN_UNITS);
+            int my = (int) Math.floor(marker.worldY() / MapMath.CELL_SIZE_IN_UNITS);
+            if (mx < grid[0] || mx > grid[2] || my < grid[1] || my > grid[3]) {
+                continue;
+            }
+            cellMarkers.add(marker);
+        }
+        mapScreen.setMapData(grid, gx, gy, nx, ny, -1);
+        mapScreen.setTitleText(title);
+        mapScreen.show(cellMarkers, false);
+        uiStack.push(mapScreen);
+        mapScreen.onResize(stage.getWidth(), stage.getHeight());
     }
 
     /**
@@ -5574,6 +5733,14 @@ public final class JvmMwApp extends ApplicationAdapter {
             setupUiCharacterPreview();
             return;
         }
+        if (uiPreviewSpells) {
+            setupUiSpellsPreview();
+            return;
+        }
+        if (uiPreviewMap) {
+            setupUiMapPreview();
+            return;
+        }
         setupUiNormalPreview();
     }
 
@@ -5582,7 +5749,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
         for (String id : java.util.Arrays.asList("iron_dagger", "gold_001", "ingred_flora_muckspawn_01",
                 "lockpick_01", "steel_longsword", "dwarven_shield")) {
-            ItemModel.ItemStack stack = new ItemModel.ItemStack(null, "preview", 1, false);
+            // Stub record so cells take the real-icon branch (see the
+            // inventory preview note).
+            EsmObject stub = new EsmObject();
+            stub.id = id;
+            stub.rec = "MISC";
+            stub.icon = previewIcon(id);
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(stub, "preview", 1, false);
             stack.recordId = id;
             stacks.add(stack);
         }
@@ -5607,6 +5780,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             case UI_ALL_BOOK -> setupUiBookPreview();
             case UI_ALL_INVENTORY -> setupUiInventoryPreview();
             case UI_ALL_PIECES -> setupUiPieces();
+            case UI_ALL_SPELLS -> setupUiSpellsPreview();
+            case UI_ALL_MAP -> setupUiMapPreview();
             default -> setupUiNormalPreview();
         }
         Gdx.app.log("JVM-MW", "ui all step " + step + " ready");
@@ -5622,6 +5797,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             case UI_ALL_BOOK -> "uitest/ui-book.png";
             case UI_ALL_INVENTORY -> "uitest/ui-inventory.png";
             case UI_ALL_PIECES -> "uitest/ui-pieces.png";
+            case UI_ALL_SPELLS -> "uitest/ui-spells.png";
+            case UI_ALL_MAP -> "uitest/ui-map.png";
             default -> "uitest/ui-preview.png";
         };
     }
@@ -5651,14 +5828,33 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Character-only preview (ui character): sample sheet with stats and worn gear. */
     private void setupUiCharacterPreview() {
-        java.util.List<String> sheet = new ArrayList<>(
-            CharacterScreen.sheetLines(84, 100, 50, 100, 150, 150, 3, 12));
-        appendStatsLines(sheet);
-        sheet.add("Worn");
-        sheet.add("Cuirass: Iron Cuirass");
-        sheet.add("CarriedRight: Iron Dagger");
-        character.show(sheet, skin);
-        character.placeWindow(158f, 8f);
+        StatsSheetModel.Input input = new StatsSheetModel.Input();
+        input.playerName = "Preview Hero";
+        input.raceName = "Nord";
+        input.className = "Warrior";
+        input.birthSignName = "The Warrior";
+        input.health = 84;
+        input.maxHealth = 100;
+        input.magicka = 50;
+        input.maxMagicka = 100;
+        input.fatigue = 150;
+        input.maxFatigue = 150;
+        input.level = 3;
+        input.levelProgress = 12;
+        input.attributeModified = new int[] {45, 30, 32, 28, 35, 40, 30, 33};
+        input.attributeBases = input.attributeModified.clone();
+        input.attributeMultipliers = new int[] {1, 0, 0, 0, 0, 0, 0, 0};
+        input.skillValues.put("long_blade", new StatsSheetModel.SkillRow(
+            "long_blade", "Long Blade", 35, 35, 12, 10, true));
+        input.skillValues.put("athletics", new StatsSheetModel.SkillRow(
+            "athletics", "Athletics", 20, 20, 0, 10, true));
+        input.skillValues.put("acrobatics", new StatsSheetModel.SkillRow(
+            "acrobatics", "Acrobatics", 15, 15, 0, 10, true));
+        input.majorSkillIds = java.util.List.of("long_blade");
+        input.minorSkillIds = java.util.List.of("athletics");
+        input.miscSkillIds = java.util.List.of("acrobatics");
+        character.show(input, skin);
+        character.onResize(stage.getWidth(), stage.getHeight());
         character.root().setVisible(true);
         stage.getRoot().addActor(character.root());
         Gdx.app.log("JVM-MW", "ui character preview ready");
@@ -5704,6 +5900,27 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         Gdx.app.log("JVM-MW", "ui pieces ready");
+    }
+
+    /** Spells-only preview (ui spells): the live provider is empty here. */
+    private void setupUiSpellsPreview() {
+        spellList.open();
+        spellList.onResize(stage.getWidth(), stage.getHeight());
+        spellList.root().setVisible(true);
+        stage.getRoot().addActor(spellList.root());
+        Gdx.app.log("JVM-MW", "ui spells preview ready");
+    }
+
+    /** Map-only preview (ui map): Seyda Neen grid, player mid-cell. */
+    private void setupUiMapPreview() {
+        int[] grid = MapMath.createRect(-2, -9, MapMath.CELL_GRID_RADIUS);
+        mapScreen.setMapData(grid, -2, -9, 0.5f, 0.5f, -1);
+        mapScreen.setTitleText("Seyda Neen");
+        mapScreen.show(java.util.List.of(), false);
+        mapScreen.onResize(stage.getWidth(), stage.getHeight());
+        mapScreen.root().setVisible(true);
+        stage.getRoot().addActor(mapScreen.root());
+        Gdx.app.log("JVM-MW", "ui map preview ready");
     }
 
     /** Dialogue-only preview (ui dialogue): sample greeting and topics, centered. */
@@ -5766,19 +5983,42 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     /** Inventory-only preview (ui inventory): sample rows with action buttons. */
+    /** Real ITEX-style (.tga) icon names for a few preview records. */
+    private static String previewIcon(String recordId) {
+        String id = recordId == null ? "" : recordId.toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("cuirass")) {
+            return "a\\tx_iron_cuirass.tga";
+        }
+        if (id.contains("dagger")) {
+            return "w\\tx_dagger_iron.tga";
+        }
+        if (id.contains("longsword")) {
+            return "w\\tx_iron_longsword.tga";
+        }
+        return "";
+    }
+
     private void setupUiInventoryPreview() {
         java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
         String[][] sample = {{"iron_cuirass", "1"}, {"iron_dagger", "2"}, {"p_restore_health_s", "1"},
             {"ingred_corkbulb_root_01", "3"}, {"book_skillmarksman1", "1"}, {"gold_001", "12"}};
         for (String[] row : sample) {
-            ItemModel.ItemStack stack = new ItemModel.ItemStack(null, "preview",
+            // Stub record so ItemWidget takes the real-icon branch
+            // (a null obj renders an empty cell, ItemWidget.java:163).
+            // Icon strings keep the ESM .tga spelling on purpose: the
+            // preview then exercises the .tga-to-.dds resolution.
+            EsmObject stub = new EsmObject();
+            stub.id = row[0];
+            stub.rec = "MISC";
+            stub.icon = previewIcon(row[0]);
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(stub, row[0],
                 Integer.parseInt(row[1]), false);
             stack.recordId = row[0];
             stacks.add(stack);
         }
         inventory.updatePlayer(stacks,
             java.util.List.of(new InventoryWindow.WornSlot("1", "Iron Cuirass")), 140, 300, 42);
-        inventory.placeWindow(170f, 140f);
+        inventory.onResize(stage.getWidth(), stage.getHeight());
         inventory.root().setVisible(true);
         stage.getRoot().addActor(inventory.root());
         Gdx.app.log("JVM-MW", "ui inventory preview ready");
@@ -5794,7 +6034,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         ForwardRenderer.resetForScene2d();
         updateLoader();
         if (!uiPreviewAll && !uiPreviewPieces && !uiPreviewDialogue && !uiPreviewJournal && !uiPreviewBarter
-            && !uiPreviewBook && !uiPreviewInventory && !uiPreviewCharacter) {
+            && !uiPreviewBook && !uiPreviewInventory && !uiPreviewCharacter
+            && !uiPreviewSpells && !uiPreviewMap) {
             loot.onResize(stage.getWidth(), stage.getHeight());
         }
         stage.act(Gdx.graphics.getDeltaTime());
@@ -5813,7 +6054,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         if (!uiPreviewDone && System.nanoTime() >= uiPreviewDeadlineNanos) {
             uiPreviewDone = true;
-            String shotPath = uiPreviewPieces ? "uitest/ui-pieces.png"
+            String shotPath = uiPreviewSpells ? "uitest/ui-spells.png"
+                : uiPreviewMap ? "uitest/ui-map.png"
+                : uiPreviewPieces ? "uitest/ui-pieces.png"
                 : uiPreviewCharacter ? "uitest/ui-character.png"
                 : uiPreviewBook ? "uitest/ui-book.png"
                 : uiPreviewInventory ? "uitest/ui-inventory.png"
@@ -5962,7 +6205,18 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         skin.add("default", sps);
 
-        stage = new Stage(new ScreenViewport());
+        guiDpiRatio = Gdx.graphics != null && Gdx.graphics.getWidth() > 0
+            ? Gdx.graphics.getBackBufferWidth() / Gdx.graphics.getWidth() : 1;
+        guiScaleFactor = UiScale.guiScale(
+            settingsStore.guiScalingFactor(),
+            Gdx.graphics == null ? 0 : Gdx.graphics.getBackBufferWidth(),
+            Gdx.graphics == null ? 0 : Gdx.graphics.getWidth());
+        float guiUpp = Gdx.graphics == null ? 1f
+            : UiScale.unitsPerPixel(Gdx.graphics.getWidth(),
+                Gdx.graphics.getHeight(), guiScaleFactor);
+        ScreenViewport guiViewport = new ScreenViewport();
+        guiViewport.setUnitsPerPixel(guiUpp);
+        stage = new Stage(guiViewport);
         Group overlay = new Group();
         Window win = new Window("JVM-MW", skin);
         Table body = new Table();
@@ -6038,6 +6292,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         hud.onResize(stage.getWidth(), stage.getHeight());
         // The debug overlay is the stack's base layer; modal screens stack above it later.
         uiStack = new UiStack(stage.getRoot(), overlay);
+        uiStack.setResizeDispatch(screen -> {
+            if (stage != null) {
+                dispatchScreenResize(screen, stage.getWidth(), stage.getHeight());
+            }
+        });
         dragAndDrop = new DragAndDrop();
         dragAndDrop.setListener(new DragAndDrop.Listener() {
             @Override
@@ -6118,7 +6377,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         });
         loot.setMessageCallback(key -> queueMessage(key));
-        character = new CharacterScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        character = new CharacterScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(),
+            menuTextures == null ? null : menuTextures.titlePlate());
         character.setListener(new CharacterScreen.Listener() {
             @Override
             public void onCloseRequest() {
@@ -6127,7 +6388,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
-        inventory = new InventoryWindow(skin, panel, menuTextures == null ? null : menuTextures.divider(), dragAndDrop);
+        inventory = new InventoryWindow(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(),
+            menuTextures == null ? null : menuTextures.titlePlate(), dragAndDrop);
         inventory.setListener(new InventoryWindow.Listener() {
             @Override
             public void onCloseRequest() {
@@ -6312,7 +6575,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
-        book = new BookWindowScreen(skin, panel,
+        book = new BookWindowScreen(skin,
+            menuTextures != null && menuTextures.bookBackground() != null
+                ? menuTextures.bookBackground() : panel,
             menuTextures == null ? null : menuTextures.divider(),
             BookWindowScreen.SoundHook.NO_OP,
             new BookFormatter(fontMeasurer, fontMeasurer, fontMeasurer), null, 240, 320);
@@ -6810,7 +7075,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 pendingPick = ServicePick.NONE;
             }
         });
-        spellList = new SpellListScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        spellList = new SpellListScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(),
+            menuTextures == null ? null : menuTextures.titlePlate());
         spellList.setProvider(new SpellListScreen.SpellListProvider() {
             @Override
             public java.util.List<io.github.jvmmw.actor.SpellListModel.SpellInput> spells() {
@@ -6934,6 +7201,23 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public void onCloseRequest() {
                 popService("spelllist");
+            }
+        });
+        mapScreen = new MapScreen(skin, menuTextures);
+        mapScreen.setListener(new MapScreen.Listener() {
+            @Override
+            public void onEditMarker(CustomMarkers.Marker marker) {
+                // Note editing needs the EditNoteScreen flow; deferred.
+            }
+
+            @Override
+            public void onMapDoubleClicked(float localX, float localY) {
+                // New-marker creation deferred with the note editor.
+            }
+
+            @Override
+            public void onCloseRequest() {
+                popService("map");
             }
         });
         // Chargen boot gate shells (J-2): menu, load/options shells,
@@ -7948,26 +8232,54 @@ public final class JvmMwApp extends ApplicationAdapter {
             hud.onResize(stage.getWidth(), stage.getHeight());
         }
         if (!uiPreview) {
+            float sw = stage.getWidth();
+            float sh = stage.getHeight();
             if (loot != null) {
-                loot.onResize(stage.getWidth(), stage.getHeight());
+                loot.onResize(sw, sh);
             }
             if (inventory != null) {
-                inventory.onResize(stage.getWidth(), stage.getHeight());
+                inventory.onResize(sw, sh);
             }
             if (character != null) {
-                character.onResize(stage.getWidth(), stage.getHeight());
+                character.onResize(sw, sh);
             }
             if (dialogue != null) {
-                dialogue.onResize(stage.getWidth(), stage.getHeight());
+                dialogue.onResize(sw, sh);
             }
             if (journal != null) {
-                journal.onResize(stage.getWidth(), stage.getHeight());
+                journal.onResize(sw, sh);
             }
             if (book != null) {
-                book.onResize(stage.getWidth(), stage.getHeight());
+                book.onResize(sw, sh);
             }
             if (barter != null) {
-                barter.onResize(stage.getWidth(), stage.getHeight());
+                barter.onResize(sw, sh);
+            }
+            if (spellList != null) {
+                spellList.onResize(sw, sh);
+            }
+            if (mapScreen != null) {
+                mapScreen.onResize(sw, sh);
+            }
+            if (mainMenuScreen != null) {
+                mainMenuScreen.onResize(sw, sh);
+            }
+            if (loadingScreen != null) {
+                loadingScreen.onResize(sw, sh);
+            }
+            if (saveGameScreen != null) {
+                saveGameScreen.onResize(sw, sh);
+            }
+            if (settingsScreen != null) {
+                settingsScreen.onResize(sw, sh);
+            }
+            if (messageBoxLayer != null) {
+                messageBoxLayer.onResize(sw, sh);
+            }
+            // Chargen/service screens on the stack (push hook covers
+            // pushes; this covers the screen already open at resize).
+            if (uiStack != null && uiStack.topScreen() != null) {
+                dispatchScreenResize(uiStack.topScreen(), sw, sh);
             }
         }
     }

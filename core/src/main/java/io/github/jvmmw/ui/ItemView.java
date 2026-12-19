@@ -145,9 +145,14 @@ public final class ItemView extends Group {
             maxHeight -= 18;
             rows = Math.max(maxHeight / 42, 1);
         }
+        // Stack the column from the canvas top: OpenMW's MyGUI y grows
+        // downward from (0,0) (itemview.cpp:65-78 @ f4bec41, canvas
+        // Align Left|Top :43); scene2d y grows upward, so invert
+        // against the canvas height to keep the first item top-left.
+        float canvasH = scrollView.getHeight();
         var children = dragArea.getChildren();
         for (int i = 0; i < itemCount; i++) {
-            children.get(i).setPosition(x, y);
+            children.get(i).setPosition(x, canvasH - 42 - y);
             y += 42;
             if (y > maxHeight - 42 && i < itemCount - 1) {
                 x += 42;

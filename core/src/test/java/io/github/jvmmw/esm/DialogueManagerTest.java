@@ -22,9 +22,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DialogueManagerTest {
     private static final class FakeConditions implements DialogueFilter.Conditions {
         int derived = 50;
+        boolean detected;
         Map<String, EsmDial> dials = Map.of();
         @Override public String actorId() { return "Aldred"; }
         @Override public int derivedDisposition() { return derived; }
+        @Override public boolean detected() { return detected; }
         @Override public EsmDial findDialogue(String id) { return dials.get(id); }
     }
 
@@ -314,6 +316,43 @@ class DialogueManagerTest {
         RecordingSink sink = new RecordingSink();
         assertTrue(manager.startDialogue(new FakeActor(), sink));
         assertEquals("Aldred greets you", sink.texts.get(0));
+    }
+
+    @Test
+    void detectedConditionSkipsUndetectedGreeting() {
+        // Greeting 1's generic Detected==0 INFO ("Who's there?" with
+        // a Goodbye script) sits ahead of actor-specific greetings
+        // in file order. With the player detected (awarenessCheck,
+        // filter.cpp:660-662) the specific greeting must win and the
+        // conversation must not open in goodbye state; undetected,
+        // the generic INFO fires exactly as written.
+        EsmDialInfo undetected = info("undetectedInfo", "Who's there?");
+        undetected.resultScript = "Goodbye";
+        EsmDialCondition detectedCond = new EsmDialCondition();
+        detectedCond.function = 48; // Function_Detected
+        detectedCond.comparison = '0';
+        detectedCond.value = 0;
+        undetected.conditions.add(detectedCond);
+        EsmDialInfo specific = info("specificInfo", "I am %Name.");
+        specific.actor = "Aldred";
+        Map<String, EsmDial> dials = dialMap(
+            dial("Greeting 1", EsmDial.TYPE_GREETING, undetected, specific));
+
+        FakeActor seen = new FakeActor();
+        seen.conditions.detected = true;
+        DialogueManager seenManager = manager(dials, new FakeJournal(), new FakePersuasion());
+        RecordingSink seenSink = new RecordingSink();
+        assertTrue(seenManager.startDialogue(seen, seenSink));
+        assertEquals(List.of("I am Aldred."), seenSink.texts);
+        assertFalse(seenManager.isGoodbye());
+
+        FakeActor unseen = new FakeActor();
+        unseen.conditions.detected = false;
+        DialogueManager unseenManager = manager(dials, new FakeJournal(), new FakePersuasion());
+        RecordingSink unseenSink = new RecordingSink();
+        assertTrue(unseenManager.startDialogue(unseen, unseenSink));
+        assertEquals(List.of("Who's there?"), unseenSink.texts);
+        assertTrue(unseenManager.isGoodbye());
     }
 
     @Test

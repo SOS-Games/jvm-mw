@@ -707,7 +707,12 @@ public final class JournalWindowScreen extends UiScreen {
             if (text.isEmpty()) {
                 return;
             }
-            Label label = BookWindowScreen.runLabel(text, skin, run.style.fontName, run.style.normalColour);
+            // BookTypeset's default normal colour is black (for the
+            // parchment book page); journal entries sit on the black
+            // panel, so black runs fall back to the skin default.
+            BookTypeset.Colour nc = run.style.normalColour;
+            boolean black = nc != null && nc.red() == 0 && nc.green() == 0 && nc.blue() == 0;
+            Label label = BookWindowScreen.runLabel(text, skin, run.style.fontName, black ? null : nc);
             int lineHeight = Math.max(1, line.rect.height());
             label.setSize(Math.max(1, run.right - run.left), lineHeight);
             label.setPosition(section.rect.left + line.rect.left + run.left,

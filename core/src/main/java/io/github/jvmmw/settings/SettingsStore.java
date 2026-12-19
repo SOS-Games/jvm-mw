@@ -391,6 +391,11 @@ public final class SettingsStore {
         return getInt("font size", "GUI");
     }
 
+    /** GUI scaling factor (0.5..8, default 1.0) for the stage viewport. */
+    public float guiScalingFactor() {
+        return getFloat("scaling factor", "GUI");
+    }
+
     /** GUI/color topic enable for dialogue topic colouring. */
     public boolean colorTopicEnabled() {
         return getBool("color topic enable", "GUI");

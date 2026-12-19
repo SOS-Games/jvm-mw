@@ -36,7 +36,7 @@ class SettingsScreenProviderTest {
     void entriesPerTabAndToggleShape() {
         SettingsScreenProvider provider =
                 new SettingsScreenProvider(new SettingsStore(SettingsCatalog.slice1()));
-        assertEquals(4, provider.entries(SettingsScreen.Tab.VIDEO).size());
+        assertEquals(5, provider.entries(SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, provider.entries(SettingsScreen.Tab.AUDIO).size());
         assertEquals(5, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, provider.entries(SettingsScreen.Tab.CONTROLS).size());
@@ -173,9 +173,10 @@ class SettingsScreenProviderTest {
     }
 
     // Bound entries in catalog order: viewing distance
-    // (exteriorViewDistance), crosshair (hud), music volume
-    // (musicVolume). The writer fires only for bound applies and
-    // receives the screen float; store-only applies never fire it.
+    // (exteriorViewDistance), scaling factor (guiScale), crosshair
+    // (hud), music volume (musicVolume). The writer fires only for
+    // bound applies and receives the screen float; store-only
+    // applies never fire it.
     @Test
     void boundEntriesListedAndWriterNotifiedOnlyForBound() {
         SettingsStore store = new SettingsStore(SettingsCatalog.slice1());
@@ -183,17 +184,20 @@ class SettingsScreenProviderTest {
         SettingsScreenProvider provider = new SettingsScreenProvider(store,
                 (entry, value) -> calls.add(entry.debugVarsKey() + "=" + value));
         List<SettingsCatalog.Entry> bound = provider.debugVarsBoundEntries();
-        assertEquals(3, bound.size());
+        assertEquals(4, bound.size());
         assertEquals("exteriorViewDistance", bound.get(0).debugVarsKey());
-        assertEquals("hud", bound.get(1).debugVarsKey());
-        assertEquals("musicVolume", bound.get(2).debugVarsKey());
+        assertEquals("guiScale", bound.get(1).debugVarsKey());
+        assertEquals("hud", bound.get(2).debugVarsKey());
+        assertEquals("musicVolume", bound.get(3).debugVarsKey());
 
         provider.apply("Video/gamma", 2.0f);
         assertEquals(List.of(), calls);
         provider.apply("Sound/music volume", 0.7f);
         provider.apply("HUD/crosshair", 0f);
-        assertEquals(List.of("musicVolume=0.7", "hud=0.0"), calls);
+        provider.apply("GUI/scaling factor", 2f);
+        assertEquals(List.of("musicVolume=0.7", "hud=0.0", "guiScale=2.0"), calls);
         assertEquals(0.7f, store.getFloat("music volume", "Sound"), 0.0f);
+        assertEquals(2f, store.guiScalingFactor(), 0.0f);
     }
 
     // Cancel-restore primitive the screen performs: snapshot all
@@ -209,7 +213,7 @@ class SettingsScreenProviderTest {
                 snapshot.put(entry.id(), entry.value());
             }
         }
-        assertEquals(17, snapshot.size());
+        assertEquals(18, snapshot.size());
 
         provider.apply("GUI/menu transparency", 0.1f);
         provider.apply("GUI/font size", 13f);

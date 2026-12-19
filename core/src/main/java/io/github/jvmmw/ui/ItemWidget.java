@@ -145,14 +145,16 @@ public final class ItemWidget extends Group {
 
     // OpenMW itemwidget.cpp:137-152 @ f4bec41 (setIcon by pointer):
     // empty icon falls back to "default icon.tga", missing files too.
+    // The BSA ships it as icons\default icon.dds; our resolver has no
+    // .tga-to-.dds fallback, so the .dds name is used directly.
     public void setIcon(EsmObject obj) {
         String iconPath = obj == null || obj.icon == null ? "" : obj.icon;
         if (iconPath.isEmpty()) {
-            iconPath = "default icon.tga";
+            iconPath = "default icon.dds";
         }
         String resolved = correctPath(iconPath);
         if (resolve(resolved, true) == null) {
-            resolved = correctPath("default icon.tga");
+            resolved = correctPath("default icon.dds");
         }
         setIcon(resolved);
     }
@@ -195,15 +197,27 @@ public final class ItemWidget extends Group {
         text.setPosition(SIZE - text.getWidth() - 2f, 2f, Align.bottomLeft);
     }
 
-    /** correctIconPath analogue: icons\ first, then the path as given. */
-    private static String correctPath(String iconPath) {
+    /**
+     * correctIconPath analogue (itemwidget.cpp:137-152 @ f4bec41):
+     * icons\ first, then the path as given. ESM ITEX values name .tga
+     * files (e.g. w\tx_iron_longsword.tga) while the archive ships
+     * icons\w\tx_iron_longsword.dds, so resolution also tries the
+     * .dds spelling (OpenMW's VFS does the same fallback).
+     */
+    static String correctPath(String iconPath) {
         String normalized = iconPath.replace('\\', '/');
-        String base = normalized.substring(normalized.lastIndexOf('/') + 1);
-        return has(normalized) ? normalized : "icons/" + base;
+        String[] candidates = {"icons/" + normalized, normalized};
+        for (String candidate : candidates) {
+            if (resolve(candidate, true) != null) {
+                return candidate;
+            }
+        }
+        return candidates[0];
     }
 
-    private static boolean has(String vfsPath) {
-        return resolve(vfsPath, true) != null;
+    /** The .dds spelling of a .tga path, or null for other paths. */
+    private static String ddsVariant(String path) {
+        return path.endsWith(".tga") ? path.substring(0, path.length() - 4) + ".dds" : null;
     }
 
     private static TextureRegionDrawable resolve(String vfsPath, boolean iconCache) {
@@ -213,11 +227,26 @@ public final class ItemWidget extends Group {
         if (cached != null) {
             return cached;
         }
-        try {
-            TextureRegion region = MenuTextures.region(path.toLowerCase(Locale.ROOT));
-            TextureRegionDrawable drawable = new TextureRegionDrawable(region);
+        TextureRegionDrawable drawable = resolveDirect(path.toLowerCase(Locale.ROOT));
+        if (drawable == null) {
+            String variant = ddsVariant(path.toLowerCase(Locale.ROOT));
+            if (variant != null) {
+                drawable = resolveDirect(variant);
+                if (drawable != null) {
+                    cache.put(variant, drawable);
+                }
+            }
+        }
+        if (drawable != null) {
             cache.put(path, drawable);
-            return drawable;
+        }
+        return drawable;
+    }
+
+    private static TextureRegionDrawable resolveDirect(String lowerPath) {
+        try {
+            TextureRegion region = MenuTextures.region(lowerPath);
+            return new TextureRegionDrawable(region);
         } catch (Exception e) {
             return null;
         }
