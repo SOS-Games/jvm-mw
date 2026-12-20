@@ -28,10 +28,12 @@ import java.util.Objects;
  * fallback surface for collectors that have no store body yet.
  * When {@code inventory} is non-empty it supersedes them.
  *
- * <p>Excluded in v1 (disclosed omissions): merchant stock/gold,
+ * <p>Excluded (disclosed omissions): merchant stock/gold,
  * talked-to set, effect instances, active spells on actors, and
- * world/cell object state (placed-object changes reset on load
- * because cells reload from ESM). {@code attributes} holds 8 pools
+ * world/cell object state beyond {@code placedLocks} (v2: current-cell
+ * door/container lock state by takeKey; other placed-object changes
+ * reset on load because cells reload from ESM).
+ * {@code attributes} holds 8 pools
  * and {@code skills} 27 in live use; the serializer is
  * size-agnostic and round-trips any count. Pool bases carry the
  * {@code PlayerStats} base arrays and {@code header.playerLevel()}
@@ -67,7 +69,8 @@ public record SaveSnapshot(
         CellDescriptor cell,
         List<QuickKey> quickKeys,
         InventoryStateCodec.InventoryData inventory,
-        Map<Integer, Integer> wornByInventoryIndex) {
+        Map<Integer, Integer> wornByInventoryIndex,
+        List<PlacedLockSection.PlacedLock> placedLocks) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -140,6 +143,7 @@ public record SaveSnapshot(
                         inventory.selectedEnchantItem());
         wornByInventoryIndex = wornByInventoryIndex == null
                 ? Map.of() : Map.copyOf(wornByInventoryIndex);
+        placedLocks = placedLocks == null ? List.of() : List.copyOf(placedLocks);
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -181,6 +185,7 @@ public record SaveSnapshot(
         private InventoryStateCodec.InventoryData inventory =
                 new InventoryStateCodec.InventoryData(List.of(), null);
         private Map<Integer, Integer> wornByInventoryIndex = Map.of();
+        private List<PlacedLockSection.PlacedLock> placedLocks = List.of();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -220,6 +225,9 @@ public record SaveSnapshot(
         public Builder wornByInventoryIndex(Map<Integer, Integer> value) {
             wornByInventoryIndex = value; return this;
         }
+        public Builder placedLocks(List<PlacedLockSection.PlacedLock> value) {
+            placedLocks = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -227,7 +235,7 @@ public record SaveSnapshot(
                     wornBySlot, spells, selectedSpell, usedPowers, journalEntries,
                     journalStages, scriptGlobals, actorDispositions, feetX, feetY, feetZ,
                     yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys,
-                    inventory, wornByInventoryIndex);
+                    inventory, wornByInventoryIndex, placedLocks);
         }
     }
 

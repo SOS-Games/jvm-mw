@@ -114,6 +114,8 @@ public final class CellSceneBuilder {
     public java.util.function.Function<String, String> lockKeyName;
     /** App-supplied message sink for the key-used line. */
     public java.util.function.Consumer<String> lockMessageSink;
+    /** App-supplied trap-fire delivery sink; invoked on TRAP_FIRE before the trap clears (actiontrap.cpp:26-34 @ f4bec41). */
+    public java.util.function.Consumer<io.github.jvmmw.actor.LockTrapGate.Decision> trapFireSink;
     private ContainerOpen.Placed lastOpenedContainer;
 
     /** The container opened by the last activation, or null. Clears on read. */
@@ -1025,8 +1027,8 @@ public final class CellSceneBuilder {
     // Returns null to proceed, "" when the action is spent (locked without
     // key, or trap fired). No message on either spent path: FailedAction
     // carries an empty message upstream, and the trap spell itself is the
-    // feedback. TRAP_FIRE degrades because no cast-from-activation surface
-    // exists yet (the trap is cleared, the open/teleport does not happen).
+    // feedback. TRAP_FIRE delivers its spell through trapFireSink when the
+    // app wires one (JvmMwApp.wireLockGate); unwired, only the clear runs.
     private String applyLockGate(io.github.jvmmw.esm.CellRef ref, String lockedSound) {
         if (ref == null || lockKeyProvider == null) {
             return null;
@@ -1049,6 +1051,12 @@ public final class CellSceneBuilder {
                 return null;
             }
             case TRAP_FIRE -> {
+                // ActionTrap casts from the trap source first, then clears
+                // (actiontrap.cpp:26-34 @ f4bec41): deliver through the sink
+                // while the ref still carries its trap spell.
+                if (trapFireSink != null) {
+                    trapFireSink.accept(decision);
+                }
                 io.github.jvmmw.actor.LockTrapGate.clearTrap(ref);
                 return "";
             }
@@ -1716,6 +1724,16 @@ public final class CellSceneBuilder {
     }
 
     /** Live player instances for read-only diagnostics. */
+    /** Worldspace key for the navmesh debug publisher (NavmeshDb.worldspace). */
+    public String navWorld() {
+        return navWorld;
+    }
+
+    /** Live actors for the debug path publisher (actorspaths.cpp @ f4bec41). */
+    public java.util.List<NpcMannequin.NpcActor> debugActors() {
+        return mannequin == null ? java.util.List.of() : mannequin.actors();
+    }
+
     public java.util.List<io.github.jvmmw.actor.EffectInstance> playerEffectsLive() {
         return mannequin == null ? java.util.List.of() : mannequin.playerEffectsLive();
     }

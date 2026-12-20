@@ -27,12 +27,16 @@ public final class PlayerStats {
     public static final int SKILL_ATHLETICS = 8;
     /** Acrobatics skill index in stored order. */
     public static final int SKILL_ACROBATICS = 19;
+    /** Security skill index in stored order. */
+    public static final int SKILL_SECURITY = 18;
+    /** Agility attribute index in stored order. */
+    public static final int ATTRIBUTE_AGILITY = 3;
     /** Intelligence attribute index in stored order. */
     public static final int ATTRIBUTE_INTELLIGENCE = 1;
     /** Endurance attribute index in stored order. */
     public static final int ATTRIBUTE_ENDURANCE = 5;
     private static final int ATTRIBUTE_PERSONALITY = 6;
-    private static final int ATTRIBUTE_LUCK = 7;
+    public static final int ATTRIBUTE_LUCK = 7;
 
     public static final String[] ATTRIBUTE_NAMES = {
         "Strength", "Intelligence", "Willpower", "Agility",

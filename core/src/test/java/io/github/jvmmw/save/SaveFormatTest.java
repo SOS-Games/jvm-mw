@@ -263,10 +263,10 @@ class SaveFormatTest {
     // Version gate mirrors statemanagerimp.cpp:462-466 @ f4bec41.
     @Test
     void versionGateRejectsNewOldAndBadMagic() {
-        byte[] tooNew = preambleBytes(2);
+        byte[] tooNew = preambleBytes(3);
         SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
                 () -> SaveFormat.deserialize(tooNew));
-        assertEquals(2, newer.version);
+        assertEquals(3, newer.version);
         assertTrue(newer.getMessage().contains("too new"));
 
         SaveFormat.TooOldException older = assertThrows(SaveFormat.TooOldException.class,
@@ -278,6 +278,20 @@ class SaveFormatTest {
         assertThrows(SaveFormat.BadMagicException.class, () -> SaveFormat.deserialize(badMagic));
         // Truncated file cannot even yield a header.
         assertThrows(IOException.class, () -> SaveFormat.parseHeader(new byte[] {'J', 'V'}));
+    }
+
+    // v1 bodies (no placed-lock tail) still load, with an empty section.
+    // Hand-built: serialize a v2 header-only snapshot (its tail is the
+    // 4-byte zero locks count), drop those 4 bytes, stamp version 1.
+    @Test
+    void v1BodyLoadsWithEmptyPlacedLocks() throws IOException {
+        byte[] v2 = SaveFormat.serialize(SaveSnapshot.headerOnly(header("V1", 1)));
+        byte[] v1 = java.util.Arrays.copyOf(v2, v2.length - 4);
+        v1[7] = 1;
+        SaveSnapshot loaded = SaveFormat.deserialize(v1);
+        assertTrue(loaded.placedLocks().isEmpty());
+        assertEquals("V1", loaded.header().description());
+        assertTrue(SaveFormat.deserialize(v2).placedLocks().isEmpty());
     }
 
     private static byte[] preambleBytes(int version) {
@@ -431,7 +445,7 @@ class SaveFormatTest {
             SaveSnapshot broken = new SaveSnapshot(null, 0, List.of(), List.of(), List.of(),
                     List.of(), null, List.of(), Map.of(), List.of(), "", Map.of(),
                     List.of(), Map.of(), Map.of(), Map.of(), 0f, 0f, 0f, 0f, 0f,
-                    false, 0f, null, List.of(), null, Map.of());
+                    false, 0f, null, List.of(), null, Map.of(), List.of());
             store.updateSlot(slot, broken);
         });
         assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(slot.path())));

@@ -27,6 +27,8 @@ import java.util.Set;
  */
 public final class EsmFile {
     public static final int CELL_INTERIOR = 0x01;
+    /** Cell DATA flag: sleeping is not allowed here (loadcell.hpp @ f4bec41). */
+    public static final int CELL_NO_SLEEP = 0x04;
     /** Bounding half-size of the active exterior grid (5×5). Corners are cut in {@link #inCellGrid}. */
     public static final int CELL_GRID_RADIUS = 2;
     public static final String CENSUS_CELL = "Seyda Neen, Census and Excise Office";
@@ -1963,6 +1965,7 @@ public final class EsmFile {
         cell.gridY = head.gridY;
         cell.waterLevel = head.waterLevel;
         cell.hasWater = !interior || (head.flags & CELL_HAS_WATER) != 0;
+        cell.noSleep = (head.flags & CELL_NO_SLEEP) != 0;
         if (interior) {
             colourFromRgb(head.ambiAmbient, cell.ambient);
             colourFromRgb(head.ambiSun, cell.sunlight);
@@ -2402,6 +2405,8 @@ public final class EsmFile {
         public float waterLevel = -1f;
         /** OpenMW loadcell.hpp:164 @ f4bec41: HasWater flag, or exterior. */
         public boolean hasWater;
+        /** DATA flags bit 0x04: the rest gate reads it (waitdialog.cpp:87-116 @ f4bec41). */
+        public boolean noSleep;
         public boolean hasSpawn;
         /** Every arrival door into this cell, in file order (first is spawnPos). */
         public final List<CellRef> spawnCandidates = new ArrayList<>();

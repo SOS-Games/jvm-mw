@@ -52,20 +52,28 @@ public final class MwScriptHost {
         private final EsmFile mEsmFile;
         private final InterpreterContextImpl.World mWorld;
         private final MwScriptManager[] mManagerSlot;
+        private final boolean mCanDeclareLocals;
 
         HostCompilerContext(KeywordRegistry registry, MwGlobalsStore globals, EsmFile esmFile,
                             InterpreterContextImpl.World world, MwScriptManager[] managerSlot) {
+            this(registry, globals, esmFile, world, managerSlot, true);
+        }
+
+        HostCompilerContext(KeywordRegistry registry, MwGlobalsStore globals, EsmFile esmFile,
+                            InterpreterContextImpl.World world, MwScriptManager[] managerSlot,
+                            boolean canDeclareLocals) {
             mRegistry = registry;
             mGlobals = globals;
             mEsmFile = esmFile;
             mWorld = world;
             mManagerSlot = managerSlot;
+            mCanDeclareLocals = canDeclareLocals;
         }
 
         // OpenMW apps/openmw/mwscript/compilercontext.cpp:43-46 @ f4bec41 (Type_Full)
         @Override
         public boolean canDeclareLocals() {
-            return true;
+            return mCanDeclareLocals;
         }
 
         // OpenMW components/compiler/context.hpp:29-31 @ f4bec41
@@ -122,12 +130,14 @@ public final class MwScriptHost {
     private final InterpreterContextImpl.Activation mActivation;
     private final InterpreterContextImpl.DeclarationsLookup mDeclLookup;
     private final Locals.Source mLocalsSource;
+    private final CompilerContext mDialogueContext;
     private final IdentityHashMap<Object, Locals> mRefLocals = new IdentityHashMap<>();
 
     private MwScriptHost(MwScriptManager manager, Interpreter interpreter, MwGlobalsStore globals,
                          EsmScriptStore scriptStore, InterpreterContextImpl.Messages messages,
                          InterpreterContextImpl.World world, InterpreterContextImpl.Activation activation,
-                         InterpreterContextImpl.DeclarationsLookup declLookup, Locals.Source localsSource) {
+                         InterpreterContextImpl.DeclarationsLookup declLookup, Locals.Source localsSource,
+                         CompilerContext dialogueContext) {
         mManager = manager;
         mInterpreter = interpreter;
         mGlobals = globals;
@@ -137,6 +147,7 @@ public final class MwScriptHost {
         mActivation = activation;
         mDeclLookup = declLookup;
         mLocalsSource = localsSource;
+        mDialogueContext = dialogueContext;
     }
 
     /**
@@ -157,6 +168,8 @@ public final class MwScriptHost {
         KeywordRegistry registry = MwKeywords.create();
         MwScriptManager[] managerSlot = new MwScriptManager[1];
         CompilerContext context = new HostCompilerContext(registry, globals, esmFile, world, managerSlot);
+        CompilerContext dialogueContext = new HostCompilerContext(registry, globals, esmFile, world,
+            managerSlot, false);
         MwCompiler compiler = new MwCompiler(context);
         Interpreter interpreter = new Interpreter();
         Extensions.installOpcodes(interpreter, false,
@@ -173,7 +186,16 @@ public final class MwScriptHost {
             desc -> new InterpreterContextImpl(desc, globals, messages, world, activation, declLookup));
         managerSlot[0] = manager;
         return new MwScriptHost(manager, interpreter, globals, scriptStore, messages, world, activation,
-            declLookup, scriptStore.localsSource(manager));
+            declLookup, scriptStore.localsSource(manager), dialogueContext);
+    }
+
+    /**
+     * BNAM compile context: same seams as the full-compile context but
+     * result scripts may not declare locals
+     * (compilercontext.cpp:43-46 dialogue variant @ f4bec41).
+     */
+    public CompilerContext dialogueCompilerContext() {
+        return mDialogueContext;
     }
 
     // OpenMW apps/openmw/mwscript/scriptmanagerimp.cpp:27-37 @ f4bec41 (the wired manager)

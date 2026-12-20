@@ -212,6 +212,11 @@ public final class NpcMannequin {
     private final Map<String, PartNif> parts = new HashMap<>();
     private final Map<String, KfFile> kfs = new HashMap<>();
     private final List<NpcActor> actors = new ArrayList<>();
+
+    /** Live actor list for the debug path publisher (actorspaths.cpp @ f4bec41). */
+    public List<NpcActor> actors() {
+        return actors;
+    }
     private final Ray pickRay = new Ray();
     private final BoundingBox pickBox = new BoundingBox();
     private final Vector3 pickHit = new Vector3();

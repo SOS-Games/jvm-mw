@@ -83,8 +83,8 @@ physicssystem have no open rows.
 29. NPC/merchant stores + saves slice 1 — done (actor stores with
     per-unit wear/recharge/counts/corpse; exact-entry barter with
     timed gold restock; settings.cfg boot load + bound writers;
-    save/load/quicksave wired in-game; autosave-on-wait and the
-    calendar surface remain)
+    save/load/quicksave wired in-game; autosave-on-wait landed with
+    batch-next6, the calendar surface remains)
 
 ## Whole-project coverage sweep
 
@@ -297,6 +297,42 @@ rolled up in this file). The shape of the remaining work:
   `coverage_mwworld.md`, `coverage_components.md`,
   `coverage_mwgui.md`, `coverage_mwscript_state_input_sound.md`,
   `coverage_mwmechanics.md`, `coverage_mwclass_physics_dialogue.md`.
+- Batch-next5 wiring landed (Dec 2026, staged on top): dialogue
+  BNAM stage 1 (mwscript/DialogueScriptRunner on the VM behind the
+  ScriptRunner seam, MwCompiler.compileDialogue + dialogue
+  compiler context, callback bridge in initMwScriptHost;
+  mini-executor fallback kept, resume deletion deferred),
+  debug-overlay feeders live (ActorsPathsPublisher +
+  RecastMeshPublisher publish calls at F8/F10, attach, per-frame),
+  rest inputs real (enemies = any hostile, CELL_NO_SLEEP parsed,
+  stunted-magicka duration/rate), shift+double-click maximize on
+  Map/Inventory/Spells, Game/rebalance soul gem values toggle
+  threaded into barter pricing, alchemy creation skill credit,
+  lockpicking/probing wired (LOCK/PROB equip + attack branch),
+  and save format v2 with the placed-lock section (v1 saves still
+  load). Still deferred: script `activate` opcode gate (literal
+  seam designed, blocked on decisions), BNAM stage 2 (resume
+  deletion, Container/Stats opcode audit), level-up screen after
+  rest, werewolf state, crime/unlock-attempt hook, trap spell
+  casting on activate, autosave-on-rest, window pin. Details:
+  `coverage_mwworld.md`, `coverage_mwgui.md`,
+  `coverage_mwscript_state_input_sound.md`,
+  `coverage_mwmechanics.md`, `coverage_mwclass_physics_dialogue.md`.
+- Batch-next6 wiring landed (Dec 2026, staged on top): script-activate
+  gate (CellRef mFlags protocol literal from refdata.cpp:277-303, misc
+  callbacks through AppWorld with hasContainerStore literally false and
+  player actor null, E-key activate() first), BNAM stage 2 (manager and
+  runner resume deleted, single-channel Choice, fallback sink addChoice,
+  container player-only and stats speaker-gated opcode callbacks
+  restored, topicExists/journal-index/clearInfoActor routed), level-up
+  screen after rest (apply-bases-then-levelUp order, iLevelUpTotal gate),
+  trap spell delivery on activate (touch/target, neutral caster), and
+  autosave-on-wait (Autosave slot before startWaiting, never in the hour
+  tick). Still deferred: ForceGreeting/Reputation/SameFaction/FillJournal
+  opcodes, fallback post-Choice lines, self-range trap lines, telekinesis
+  branch, trap bolt ownership and sound, werewolf state, window pin,
+  quickload key. Details: `coverage_mwworld.md`, `coverage_mwgui.md`,
+  `coverage_mwscript_state_input_sound.md`.
 - The renderer is a partial counterpart: 27 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.
@@ -437,8 +473,8 @@ systems do not exist yet.
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
 | Character class skill factors | playerskillhandlers.lua:20-38 | Every skill counts as misc | Character creation pass |
-| Level-up application | npcstats.cpp:222-244 | Counters bank, levelUp() has no caller | Rest and level-up dialog pass |
-| Level-up attribute gains | levelupdialog.cpp:117,205,254 | Multiplier ported, never applied | Rest and level-up dialog pass |
+| Level-up application | npcstats.cpp:222-244 | Batch-next6: levelUp() called from the level-up screen OK (after applyBases) | In-game check |
+| Level-up attribute gains | levelupdialog.cpp:117,205,254 | Batch-next6: spent coins applied through LevelUpRules.appliedBases on OK | In-game check |
 | Skill-up sounds and messages | playerskillhandlers.lua:96-116 | Log lines only | UI message pass |
 | Armor-hit training per hit | combat/local.lua:178-188 | Done: landed melee and ranged hits counted per hit; blocked and fully absorbed hits still skip | Blocked-hit damage events |
 | Enchant UseMagicItem activation | spellcasting.cpp:338-342 | Missing for the player (NPC WhenUsed spends charge; CastOnStrike wired both ways) | Player WhenUsed item activation site |

@@ -364,10 +364,14 @@ public final class JvmMwApp extends ApplicationAdapter {
     private io.github.jvmmw.mwscript.AppActivation mwActivation;
     /** Rest/wait dialog (waitdialog.cpp @ f4bec41); constructed in buildUi. */
     private io.github.jvmmw.ui.WaitDialogScreen waitDialog;
+    /** Level-up attribute picker (levelupdialog.cpp @ f4bec41); constructed in buildUi. */
+    private io.github.jvmmw.ui.LevelUpScreen levelUpScreen;
     /** Whether the open rest dialog is sleeping (bed/can-sleep) vs waiting. */
     private boolean pendingSleeping;
     /** GMST reads over the retained ESM records (loadgmst.cpp @ f4bec41). */
     private io.github.jvmmw.luasvc.GmstLookup gmstLookup;
+    /** Dialogue BNAM VM runner (dialoguemanagerimp.cpp:199-269 @ f4bec41); null until the script host exists. */
+    private io.github.jvmmw.mwscript.DialogueScriptRunner dialogueVmRunner;
 
     /** Lock-gate context for a fresh builder (door.cpp/container.cpp @ f4bec41). */
     private void wireLockGate(io.github.jvmmw.render.CellSceneBuilder builder) {
@@ -377,6 +381,38 @@ public final class JvmMwApp extends ApplicationAdapter {
         builder.lockKeyProvider = key -> findPlayerUnit(key) != null;
         builder.lockKeyName = key -> barterItemName(key);
         builder.lockMessageSink = text -> queueMessage(text);
+        // ActionTrap delivery (actiontrap.cpp:20-34 + spellcasting.cpp:394
+        // @ f4bec41): the trap source is not an actor, so there is no cast
+        // roll and no magicka payment; touch/target lines land through the
+        // same delivery arms as castSelectedSpell with a neutral caster.
+        // Self-range lines, the telekinesis branch, bolt ownership, and the
+        // "Disarm Trap Fail" sound stay deferred.
+        builder.trapFireSink = decision -> {
+            if (loadedCell == null || decision.trapSpellId() == null || cellBuilder == null) {
+                return;
+            }
+            EsmSpell spell = loadedCell.spells.get(
+                decision.trapSpellId().toLowerCase(java.util.Locale.ROOT));
+            if (spell == null) {
+                return;
+            }
+            EsmMagicEffect[] mgefs = loadedCell.magicEffectsByIndex;
+            MagicRules.Caster caster = new MagicRules.Caster();
+            if (spellHasRange(spell, 1)) {
+                float reach = (float) CombatRules.meleeReach(false, 0.0);
+                SceneNode target = cellBuilder.meleeTarget(reach, eye, lookDir.x, -lookDir.z);
+                if (target != null) {
+                    cellBuilder.touchStrike(target, spell.effects, mgefs, spell.id, caster);
+                }
+            }
+            if (spellHasRange(spell, 2)) {
+                float vel = (float) MagicRules.boltSpeed(MagicRules.TARGET_SPELL_MAX_SPEED,
+                    MagicRules.averageMgefSpeed(spell.effects, mgefs));
+                cellBuilder.spawnBolt(
+                    eye.x + lookDir.x * 48f, eye.y + lookDir.y * 48f, eye.z + lookDir.z * 48f,
+                    lookDir.x * vel, lookDir.y * vel, lookDir.z * vel, spell, mgefs, 0f, 0f, 1f, 100f);
+            }
+        };
     }
     /** Scripted refs of the current cell, rebuilt on cell identity change. */
     private final java.util.List<Object> mwScriptedRefs = new java.util.ArrayList<>();
@@ -389,6 +425,24 @@ public final class JvmMwApp extends ApplicationAdapter {
         new io.github.jvmmw.render.ActorsPathsGlDebug(null);
     private final io.github.jvmmw.render.RecastMeshGlDebug recastMeshGl =
         new io.github.jvmmw.render.RecastMeshGlDebug(null);
+    /** Debug overlay feeders (actorspaths.cpp / recastmesh.cpp @ f4bec41). */
+    private final io.github.jvmmw.render.ActorsPathsPublisher actorsPathsPublisher =
+        new io.github.jvmmw.render.ActorsPathsPublisher();
+    private final io.github.jvmmw.render.RecastMeshPublisher recastPublisher =
+        new io.github.jvmmw.render.RecastMeshPublisher();
+
+    /** Feed the visible debug overlays from live sources (generation-gated, cheap when idle). */
+    private void publishDebugOverlays() {
+        if (cellBuilder == null) {
+            return;
+        }
+        if (io.github.jvmmw.render.ActorsPathsGlDebug.visible) {
+            actorsPathsPublisher.publish(actorsPathsGl.source(), cellBuilder.debugActors(), loadedCell);
+        }
+        if (io.github.jvmmw.render.RecastMeshGlDebug.visible) {
+            recastPublisher.publish(recastMeshGl.source(), cellBuilder.navWorld());
+        }
+    }
     /** Effect shell with EMPTY source (no producers yet; lifecycle wired). */
     private io.github.jvmmw.render.EffectManager effectManager;
     /** NPC id (lowercase) Ã¢â€ â€™ current disposition, moved by result scripts. */
@@ -1000,6 +1054,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (keycode == Input.Keys.F8) {
                     boolean on = io.github.jvmmw.render.ActorsPathsGlDebug.toggleVisible();
                     if (on) {
+                        publishDebugOverlays();
                         actorsPathsGl.attach(root);
                     } else {
                         actorsPathsGl.detach();
@@ -1010,6 +1065,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (keycode == Input.Keys.F10) {
                     boolean on = io.github.jvmmw.render.RecastMeshGlDebug.toggleVisible();
                     if (on) {
+                        publishDebugOverlays();
                         recastMeshGl.attach(root);
                     } else {
                         recastMeshGl.detach();
@@ -1087,9 +1143,19 @@ public final class JvmMwApp extends ApplicationAdapter {
                             return true;
                         }
                     }
-                    if (cellBuilder != null && !isLoading() && mwActivation != null) {
+                    if (cellBuilder != null && !isLoading()) {
                         io.github.jvmmw.esm.CellRef looked = cellBuilder.lookedRef(eye, lookDir);
-                        if (looked != null && mwActivation.tryScriptedActivation(looked)) {
+                        // OpenMW refdata.cpp:284-295 @ f4bec41: a suppressed ref
+                        // buffers the activation (OnActivate|Buffered set) and
+                        // only the script runs; the standard action never fires.
+                        if (looked != null && !looked.activate()) {
+                            if (mwActivation != null) {
+                                mwActivation.tryScriptedActivation(looked);
+                            }
+                            return true;
+                        }
+                        if (looked != null && mwActivation != null
+                                && mwActivation.tryScriptedActivation(looked)) {
                             return true;
                         }
                     }
@@ -2080,6 +2146,75 @@ public final class JvmMwApp extends ApplicationAdapter {
      * hit or miss. Full swing strength stands in for the missing attack
      * animations; fist damage goes to health until knockdown exists.
      */
+    // OpenMW character.cpp:1731-1749 @ f4bec41 (AttackRelease pick/probe).
+    private void playerSecurityAttempt(EsmObject tool) {
+        ItemUnit unit = wornUnits.get(EquipRules.SLOT_CARRIED_RIGHT);
+        if (unit == null || cellBuilder == null) {
+            return;
+        }
+        io.github.jvmmw.esm.CellRef target = cellBuilder.lookedRef(eye, lookDir);
+        if (target == null) {
+            return;
+        }
+        boolean pick = "LOCK".equals(tool.rec);
+        int uses = unit.chargeInt == -1 ? tool.toolUses : unit.chargeInt;
+        float agility = playerStats.attribute(PlayerStats.ATTRIBUTE_AGILITY);
+        float luck = playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK);
+        float security = playerStats.skill(PlayerStats.SKILL_SECURITY);
+        float fatigueTerm = barterPlayerFatigueTerm();
+        int roll = combatRng.nextInt(100);
+        io.github.jvmmw.actor.SecurityRules.Attempt attempt;
+        if (pick) {
+            attempt = io.github.jvmmw.actor.SecurityRules.pickLock(target.lockLevel,
+                isDoorOrContainerRef(target), uses, tool.toolQuality, agility, luck, security,
+                fatigueTerm, roll);
+        } else {
+            EsmSpell trapSpell = target.trap == null || target.trap.isEmpty() || loadedCell == null
+                ? null : loadedCell.spells.get(target.trap.toLowerCase(java.util.Locale.ROOT));
+            int trapPoints = MagicRules.spellCost(trapSpell,
+                loadedCell == null ? null : loadedCell.magicEffectsByIndex);
+            attempt = io.github.jvmmw.actor.SecurityRules.probeTrap(
+                target.trap == null || target.trap.isEmpty(), uses, tool.toolQuality, trapPoints,
+                agility, luck, security, fatigueTerm, roll);
+        }
+        if (!attempt.attempted()) {
+            return;
+        }
+        playerAttackCooldownLeft = 1f;
+        unit.setCharge(attempt.usesAfter());
+        if (attempt.usesAfter() <= 0) {
+            EquipRules.unequipUnitSlot(wornUnits, EquipRules.SLOT_CARRIED_RIGHT);
+            syncWornUnitsToStore();
+            cellBuilder.rebuildPlayerAvatar(wornIdList());
+        }
+        if (attempt.message() != null) {
+            queueMessage(attempt.message());
+        }
+        if (attempt.success()) {
+            if (pick) {
+                io.github.jvmmw.actor.LockTrapGate.applyUnlock(target);
+            } else {
+                io.github.jvmmw.actor.LockTrapGate.clearTrap(target);
+            }
+            playerSkillUsed(PlayerStats.SKILL_SECURITY,
+                pick ? SkillRules.USE_SECURITY_PICK_LOCK : SkillRules.USE_SECURITY_DISARM_TRAP, 1f);
+        }
+    }
+
+    private boolean isDoorOrContainerRef(io.github.jvmmw.esm.CellRef target) {
+        for (io.github.jvmmw.render.DoorSwing.Placed p : cellBuilder.doors.doors) {
+            if (p.cellRef == target) {
+                return true;
+            }
+        }
+        for (io.github.jvmmw.render.ContainerOpen.Placed p : cellBuilder.containers.containers) {
+            if (p.cellRef == target) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void playerAttack() {
         if (cellBuilder == null || loadedCell == null || isLoading()) {
             return;
@@ -2091,6 +2226,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         pruneWorn();
+        EsmObject heldTool = wornObject(EquipRules.SLOT_CARRIED_RIGHT);
+        if (heldTool != null && ("LOCK".equals(heldTool.rec) || "PROB".equals(heldTool.rec))) {
+            playerSecurityAttempt(heldTool);
+            return;
+        }
         EsmObject ranged = rangedWeapon();
         if (ranged != null) {
             beginDraw(ranged);
@@ -3045,7 +3185,6 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         // OpenMW misc.cpp:75-107 @ f4bec41 (Miscellaneous::getValue):
         // gold stacks price 1, filled soul gems carry the soul value.
-        // The rebalance setting key has no catalog entry yet, so false.
         ItemUnit miscUnit = findPlayerUnit(itemId);
         String soulId = miscUnit == null ? "" : miscUnit.getSoul();
         Integer creatureSoul = null;
@@ -3055,7 +3194,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         value = io.github.jvmmw.esm.MiscValue.getValue(value,
             io.github.jvmmw.esm.ContainerStore.isGoldId(itemId),
-            miscUnit == null ? 1 : miscUnit.getCount(), soulId, creatureSoul, false, itemId);
+            miscUnit == null ? 1 : miscUnit.getCount(), soulId, creatureSoul,
+            settingsStore != null && settingsStore.getBool("rebalance soul gem values", "Game"),
+            itemId);
         // OpenMW tradewindow.cpp:38-46 @ f4bec41 (getEffectiveValue):
         // condition-carrying items price by normalized health.
         if (CombatRules.hasItemHealth(obj)) {
@@ -3203,6 +3344,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         } else if (screen instanceof RaceDialogScreen s) {
             s.onResize(w, h);
         } else if (screen instanceof ReviewScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof io.github.jvmmw.ui.LevelUpScreen s) {
             s.onResize(w, h);
         }
     }
@@ -3625,7 +3768,56 @@ public final class JvmMwApp extends ApplicationAdapter {
             .cell(cell)
             .inventory(inventory)
             .wornByInventoryIndex(wornByIndex)
+            .placedLocks(placedLockRecords())
             .build();
+    }
+
+    // OpenMW cellref.cpp:231-245 @ f4bec41 (placed lock save): collect the
+    // current cell's changed door/container refs by takeKey.
+    private java.util.List<io.github.jvmmw.save.PlacedLockSection.PlacedLock> placedLockRecords() {
+        java.util.List<io.github.jvmmw.esm.CellRef> refs = new java.util.ArrayList<>();
+        if (cellBuilder != null) {
+            for (io.github.jvmmw.render.DoorSwing.Placed p : cellBuilder.doors.doors) {
+                refs.add(p.cellRef);
+            }
+            for (io.github.jvmmw.render.ContainerOpen.Placed p : cellBuilder.containers.containers) {
+                refs.add(p.cellRef);
+            }
+        }
+        return io.github.jvmmw.save.PlacedLockSection.collect(refs);
+    }
+
+    // OpenMW cellref.cpp:80-164 @ f4bec41 (placed lock load): match saved
+    // records against the fresh placements by takeKey.
+    private void applyPlacedLocks(java.util.List<io.github.jvmmw.save.PlacedLockSection.PlacedLock> locks) {
+        if (cellBuilder == null || locks == null || locks.isEmpty()) {
+            return;
+        }
+        java.util.Map<String, io.github.jvmmw.save.PlacedLockSection.PlacedLock> byKey =
+            new java.util.HashMap<>();
+        for (io.github.jvmmw.save.PlacedLockSection.PlacedLock lock : locks) {
+            byKey.put(lock.takeKey(), lock);
+        }
+        java.util.function.Consumer<io.github.jvmmw.esm.CellRef> apply = ref -> {
+            if (ref == null) {
+                return;
+            }
+            io.github.jvmmw.save.PlacedLockSection.PlacedLock lock = byKey.get(ref.takeKey());
+            if (lock == null) {
+                return;
+            }
+            ref.lockLevel = io.github.jvmmw.esm.CellRefLock.lockLevelAfterLoad(lock.lockLevelForSave());
+            ref.locked = lock.locked();
+            ref.key = lock.key();
+            ref.trap = lock.trap();
+            ref.referenceBlocked = lock.referenceBlocked();
+        };
+        for (io.github.jvmmw.render.DoorSwing.Placed p : cellBuilder.doors.doors) {
+            apply.accept(p.cellRef);
+        }
+        for (io.github.jvmmw.render.ContainerOpen.Placed p : cellBuilder.containers.containers) {
+            apply.accept(p.cellRef);
+        }
     }
 
     /** Defer a parsed snapshot: request its cell now, apply state once loaded. */
@@ -3725,6 +3917,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         playerStore.setWornUnits(wornUnits.values());
+        applyPlacedLocks(s.placedLocks());
         // Spells, journal, globals, dispositions.
         knownSpells.removeAllSpells();
         for (String id : s.spells()) {
@@ -3793,20 +3986,38 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** F9 quicksave (F5 stays the pathgrid toggle; see slice note). */
     private void quickSaveNow() {
-        if (saveStore == null || chargenActive || loadedCell == null || isLoading()) {
-            return;
-        }
         int maxSaves = 3;
         try {
             maxSaves = Math.max(1, settingsStore.getInt("max quicksaves", "Saves"));
         } catch (RuntimeException ignored) {
             // Catalog default stands.
         }
+        quickSaveByName("Quick Save", maxSaves);
+    }
+
+    /** One named quick-save slot (waitdialog.cpp:191-192 @ f4bec41 autosaves as "Autosave"). */
+    private void quickSaveByName(String saveName, int maxSaves) {
+        if (saveStore == null || chargenActive || loadedCell == null || isLoading()) {
+            return;
+        }
         try {
-            saveStore.quickSave("Quick Save", maxSaves, collectSnapshot("Quick Save"));
-            Gdx.app.log("JVM-MW", "quick saved");
+            saveStore.quickSave(saveName, Math.max(1, maxSaves), collectSnapshot(saveName));
+            Gdx.app.log("JVM-MW", "quick saved (" + saveName + ")");
         } catch (Exception e) {
             Gdx.app.log("JVM-MW", "quick save failed: " + e.getMessage());
+        }
+    }
+
+    /** Wait-start autosave, gated on the [Saves] autosave bool (waitdialog.cpp:191-192 @ f4bec41). */
+    private void autosaveNow() {
+        boolean enabled = true;
+        try {
+            enabled = settingsStore == null || settingsStore.getBool("autosave", "Saves");
+        } catch (RuntimeException ignored) {
+            // Catalog default (true) stands.
+        }
+        if (enabled) {
+            quickSaveByName("Autosave", 1);
         }
     }
 
@@ -5123,8 +5334,213 @@ public final class JvmMwApp extends ApplicationAdapter {
                     openWaitDialog(bedId);
                 }
             };
+            // BNAM stage 2: dialogue opcodes bridge onto the DialogueManager
+            // sink targets; Choice has the single manager channel
+            // (dialoguemanagerimp.cpp:511-515 @ f4bec41). Late-bound: the
+            // manager is created after this host.
+            scriptCallbacks.dialogue = new io.github.jvmmw.mwscript.DialogueExtensions.Callbacks() {
+                @Override
+                public void addChoice(String question, int choice) {
+                    if (dialogueManager != null) {
+                        dialogueManager.addChoice(question, choice);
+                    }
+                }
+
+                @Override
+                public void goodbye() {
+                    if (dialogueManager != null) {
+                        dialogueManager.goodbye();
+                    }
+                }
+
+                @Override
+                public void addTopic(String topic) {
+                    if (dialogueManager != null) {
+                        dialogueManager.addTopic(topic);
+                    }
+                }
+
+                @Override
+                public void addJournalEntry(String quest, String actorId, int index) {
+                    if (dialogueManager != null) {
+                        dialogueManager.journal(quest, index);
+                    }
+                }
+
+                @Override
+                public void modFactionReaction(String faction1, String faction2, int value) {
+                    if (dialogueManager != null) {
+                        dialogueManager.modFactionReaction(faction1, faction2, value);
+                    }
+                }
+
+                @Override
+                public void setFactionReaction(String faction1, String faction2, int value) {
+                    if (dialogueManager != null) {
+                        dialogueManager.setFactionReaction(faction1, faction2, value);
+                    }
+                }
+
+                @Override
+                public int getFactionReaction(String faction1, String faction2) {
+                    return dialogueManager == null ? 0
+                        : dialogueManager.getFactionReaction(faction1, faction2);
+                }
+
+                // OpenMW dialogueextensions.cpp:118-135 @ f4bec41: the ESM
+                // store search gates AddTopic and the enable checks.
+                @Override
+                public boolean topicExists(String topic) {
+                    return dialogueManager != null && dialogueManager.searchDialogue(topic) != null;
+                }
+
+                // OpenMW dialogueextensions.cpp:56-83 @ f4bec41 (journalimp indices).
+                @Override
+                public int getJournalIndex(String quest) {
+                    return journalStages.getOrDefault(
+                        quest == null ? "" : quest.toLowerCase(java.util.Locale.ROOT), 0);
+                }
+
+                @Override
+                public void setJournalIndex(String quest, int index) {
+                    recordJournalStage(quest, index);
+                }
+
+                // OpenMW dialogueextensions.cpp:306-316 @ f4bec41.
+                @Override
+                public void clearInfoActor(String id) {
+                    if (dialogueManager != null) {
+                        dialogueManager.clearInfoActor(id);
+                    }
+                }
+            };
+            // Script-activate protocol (miscextensions.cpp:341-366 @ f4bec41):
+            // OnActivate/Activate consult the ref's RefData flags through the
+            // world; executeActivation runs the scripted/default activation
+            // with the player actor null (cell refs have no player CellRef;
+            // AppActivation ignores the actor on the scripted branch).
+            // hasContainerStore stays literally false: cell pointers carry a
+            // null container store upstream (getContainerStore), so the
+            // CONT-record check is deliberately not used here.
+            scriptCallbacks.misc = new io.github.jvmmw.mwscript.MiscExtensions.Callbacks() {
+                @Override
+                public boolean onActivate(String id) {
+                    Object ptr = world.resolveExplicit(id, false);
+                    return ptr instanceof io.github.jvmmw.esm.CellRef ref && ref.onActivate();
+                }
+
+                @Override
+                public boolean activateByScript(String id) {
+                    Object ptr = world.resolveExplicit(id, false);
+                    return ptr instanceof io.github.jvmmw.esm.CellRef ref && ref.activateByScript();
+                }
+
+                @Override
+                public boolean hasContainerStore(String id) {
+                    return false;
+                }
+
+                @Override
+                public void executeActivation(String id) {
+                    Object ptr = world.resolveExplicit(id, false);
+                    if (ptr instanceof io.github.jvmmw.esm.CellRef ref && mwActivation != null) {
+                        mwActivation.executeActivation(ref, null);
+                    }
+                }
+            };
+            // Container opcodes (containerextensions.cpp:84-184 @ f4bec41):
+            // player-only parity via the dialogue ScriptEffects; non-player
+            // holders drop (no NPC inventory store yet).
+            scriptCallbacks.container = new io.github.jvmmw.mwscript.ContainerExtensions.Callbacks() {
+                @Override
+                public boolean itemExists(String item) {
+                    if (item == null) {
+                        return false;
+                    }
+                    String key = item.toLowerCase(java.util.Locale.ROOT);
+                    return (loadedCell != null && loadedCell.objects.containsKey(key))
+                        || (luaEsm != null && luaEsm.objects.containsKey(key));
+                }
+
+                @Override
+                public boolean isPlayer(String id) {
+                    return "player".equalsIgnoreCase(id);
+                }
+
+                @Override
+                public boolean isActor(String id) {
+                    if (isPlayer(id) || loadedCell == null || id == null) {
+                        return isPlayer(id);
+                    }
+                    String key = id.toLowerCase(java.util.Locale.ROOT);
+                    return loadedCell.npcs.containsKey(key) || loadedCell.creatures.containsKey(key);
+                }
+
+                @Override
+                public void storeAdd(String holderId, String item, int count) {
+                    if (isPlayer(holderId)) {
+                        dialogueEffects.addItem(item, count);
+                    }
+                }
+
+                @Override
+                public int storeRemove(String holderId, String item, int count) {
+                    if (isPlayer(holderId)) {
+                        dialogueEffects.removeItem(item, count);
+                        return count;
+                    }
+                    return 0;
+                }
+            };
+            // Disposition opcodes (statsextensions.cpp:741-789 @ f4bec41):
+            // every access gates on the current conversation speaker.
+            scriptCallbacks.stats = new io.github.jvmmw.mwscript.StatsExtensions.Callbacks() {
+                private DialogueManager.ActorState speaker() {
+                    return dialogueManager == null ? null : dialogueManager.actorState();
+                }
+
+                private boolean isSpeaker(String id) {
+                    DialogueManager.ActorState actor = speaker();
+                    return actor != null && id != null && actor.actorId() != null
+                        && actor.actorId().equalsIgnoreCase(id);
+                }
+
+                @Override
+                public boolean isNpc(String id) {
+                    DialogueManager.ActorState actor = speaker();
+                    return actor != null && actor.isNpc() && isSpeaker(id);
+                }
+
+                @Override
+                public boolean isPlayer(String id) {
+                    return "player".equalsIgnoreCase(id);
+                }
+
+                @Override
+                public int getBaseDisposition(String id) {
+                    DialogueManager.ActorState actor = speaker();
+                    return actor == null ? 0 : actor.getBaseDisposition();
+                }
+
+                @Override
+                public void setBaseDisposition(String id, int value) {
+                    DialogueManager.ActorState actor = speaker();
+                    if (actor != null && isSpeaker(id)) {
+                        actor.setBaseDisposition(value);
+                    }
+                }
+
+                @Override
+                public int getDerivedDisposition(String id) {
+                    DialogueManager.ActorState actor = speaker();
+                    return actor != null && isSpeaker(id) && actor.conditions() != null
+                        ? actor.conditions().derivedDisposition() : 0;
+                }
+            };
             mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
                 messages, msg -> Gdx.app.error("MWScript", msg));
+            dialogueVmRunner = new io.github.jvmmw.mwscript.DialogueScriptRunner(mwHost, world,
+                mwHost.dialogueCompilerContext());
             Gdx.app.log("JVM-MW", "MWScript host ready");
         } catch (Throwable failure) {
             mwHost = null;
@@ -5230,7 +5646,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         dialogueManager = new DialogueManager(loadedCell.dials,
-            new FactionReactionStore(null), translationStorage, null, null, null, null,
+            new FactionReactionStore(null), translationStorage, null, null, null, dialogueVmRunner,
             dialogueEffects, dialogueJournal, dialoguePersuasion,
             () -> combatRng.nextInt(100), () -> false, null);
         dialogueDialsFor = loadedCell.dials;
@@ -5604,9 +6020,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         boolean hasBed = bedId != null && !bedId.isEmpty();
-        // enemiesNearby/noSleep/werewolf have no Java source yet (fixed false).
+        // enemiesNearby: any living hostile (narrower than upstream's
+        // range/follower split). Werewolf state does not exist yet (false).
         io.github.jvmmw.actor.RestGate.Decision decision = io.github.jvmmw.actor.RestGate.decide(
-            WaterMesh.eyeBelow(eye.y), !BulletWorld.onGround, hasBed, false, true);
+            WaterMesh.eyeBelow(eye.y), !BulletWorld.onGround, hasBed, playerInCombat(),
+            loadedCell == null || !loadedCell.noSleep);
         if (!decision.allowed()) {
             for (String message : decision.messages()) {
                 queueMessage(message);
@@ -5653,6 +6071,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         return new io.github.jvmmw.ui.WaitDialogScreen.Listener() {
             @Override
             public void onWait(int hours) {
+                // OpenMW waitdialog.cpp:189-195 @ f4bec41: autosave first,
+                // before the advancer starts; never in the per-hour tick.
+                autosaveNow();
                 int interruptAt = restInterruptAt(hours);
                 if (interruptAt >= 0) {
                     waitDialog.startWaiting(hours, interruptAt);
@@ -5667,7 +6088,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                 int hours = io.github.jvmmw.actor.RestRules.hoursToRest(playerVitals,
                     playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_ENDURANCE),
                     playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_INTELLIGENCE),
-                    gmstFloat("frestmagicmult", 0f), false);
+                    gmstFloat("frestmagicmult", 0f),
+                    cellBuilder != null && cellBuilder.playerEffectAggregate(
+                        MagicRules.EFFECT_STUNTED_MAGICKA) > 0);
+                autosaveNow();
                 waitDialog.startWaiting(hours, restInterruptAt(hours));
             }
 
@@ -5686,11 +6110,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                         playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
                     enc = MovementRules.normalizedEncumbrance(burdened, capacity);
                 }
-                // Stunted-magicka duration has no Java source; magicka rate x1.
+                // Stunted magicka: rate from the live effect duration
+                // (actors.cpp:860-879 @ f4bec41; time scale 1.0, no Java source).
+                float stuntedMagnitude = cellBuilder == null ? 0f
+                    : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_STUNTED_MAGICKA);
+                double restoreHours = io.github.jvmmw.actor.StuntedMagickaDuration.magickaRestoreHours(
+                    stuntedMagnitude,
+                    io.github.jvmmw.actor.StuntedMagickaDuration.stuntedDuration(
+                        cellBuilder == null ? java.util.List.of() : cellBuilder.playerEffectsLive()), 1.0);
                 io.github.jvmmw.actor.RestRules.restoreOneHour(playerVitals, endurance, intelligence,
                     gmstFloat("frestmagicmult", 0f), enc,
                     gmstFloat("ffatiguereturnbase", 0f), gmstFloat("ffatiguereturnmult", 0f),
-                    gmstFloat("fendfatiguemult", 0f), pendingSleeping, 1.0);
+                    gmstFloat("fendfatiguemult", 0f), pendingSleeping, restoreHours);
                 io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, 1.0);
                 if (playerVitals.dead()) {
                     waitDialog.stopWaiting();
@@ -5700,10 +6131,23 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onFinished() {
-                // The level-up dialog hook (waitdialog.cpp:286-289) has no
-                // Java screen yet; finishing just closes the dialog.
+                // OpenMW waitdialog.cpp:286-289 @ f4bec41: finishing closes
+                // the wait dialog, then the level-up dialog opens when the
+                // progress total is met (GMST iLevelUpTotal, else the
+                // SkillRules default of 10).
                 if (uiStack != null && "wait".equals(uiStack.currentName())) {
                     uiStack.pop();
+                }
+                int levelUpTotal = (int) gmstFloat("iLevelUpTotal", SkillRules.LEVEL_UP_TOTAL);
+                if (levelUpScreen != null && uiStack != null && !uiStack.containsMode("levelup")
+                        && playerStats.levelProgress() >= levelUpTotal) {
+                    int[] multipliers = new int[8];
+                    for (int i = 0; i < multipliers.length; i++) {
+                        multipliers[i] = playerStats.skillIncreasesForAttribute(i);
+                    }
+                    levelUpScreen.show(PlayerStats.ATTRIBUTE_NAMES,
+                        playerStats.attributes.clone(), multipliers);
+                    pushService(levelUpScreen);
                 }
             }
 
@@ -7666,6 +8110,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     generatedObjectIds, generatedId("jvmmw_potion"), name, "", weight,
                     potionValue, 0, effects);
                 addLootUnits(potion.id, brewCount);
+                playerSkillUsed(PlayerStats.SKILL_ALCHEMY, SkillRules.USE_ALCHEMY_CREATE_POTION, 1f);
                 alchemy.afterBrew(brewCount);
                 refreshInventoryWindow();
             }
@@ -8116,6 +8561,18 @@ public final class JvmMwApp extends ApplicationAdapter {
         waitDialog = new io.github.jvmmw.ui.WaitDialogScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
         waitDialog.setListener(newWaitDialogListener());
+        levelUpScreen = new io.github.jvmmw.ui.LevelUpScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        levelUpScreen.setListener((spentAttributes, appliedBases) -> {
+            // OpenMW levelupdialog.cpp:241-265 @ f4bec41: bases are raised
+            // BEFORE levelUp() reads the Endurance base for the health gain;
+            // the screen never pops itself, removeMode closes it (:263).
+            playerStats.applyBases(appliedBases, null);
+            playerStats.levelUp(playerVitals);
+            if (uiStack != null) {
+                uiStack.removeMode("levelup");
+            }
+        });
         loadingScreen = new LoadingScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         chargenController = new ChargenController(uiStack, playerIdentity,
             new ChargenNameScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
@@ -8303,10 +8760,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         hud.showEnemy(fraction, alpha);
     }
 
-    /** Attach debug GL overlays to the live cell root (fresh empty holders until feeders publish). */
+    /** Attach debug GL overlays to the live cell root, publishing fresh sources first. */
     private void attachDebugOverlays() {
         actorsPathsGl.detach();
         recastMeshGl.detach();
+        publishDebugOverlays();
         if (io.github.jvmmw.render.ActorsPathsGlDebug.visible) {
             actorsPathsGl.attach(root);
         }
@@ -8526,9 +8984,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 effectManager.update(Gdx.graphics.getDeltaTime());
             }
             if (actorsPathsGl.attached()) {
+                publishDebugOverlays();
                 actorsPathsGl.refreshIfChanged(root);
             }
             if (recastMeshGl.attached()) {
+                publishDebugOverlays();
                 recastMeshGl.refreshIfChanged(root);
             }
             cellBuilder.setPlayerAirborneState(!BulletWorld.onGround);

@@ -70,8 +70,6 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
     /** Result-script execution backed by DialogueScripts today. */
     public interface ScriptRunner {
         DialogueScripts.Result run(String script, String speakerId, DialogueScripts.Sink sink);
-        DialogueScripts.Result resume(List<String> lines, int choiceValue, String speakerId,
-                                      DialogueScripts.Sink sink);
     }
 
     /** Script side effects with no manager state of their own. */
@@ -145,11 +143,6 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
         public DialogueScripts.Result run(String script, String speakerId, DialogueScripts.Sink sink) {
             return DialogueScripts.run(script, speakerId, sink);
         }
-        @Override
-        public DialogueScripts.Result resume(List<String> lines, int choiceValue, String speakerId,
-                                             DialogueScripts.Sink sink) {
-            return DialogueScripts.resume(lines, choiceValue, speakerId, sink);
-        }
     };
 
     private static final ScriptEffects NOOP_EFFECTS = new ScriptEffects() {
@@ -192,7 +185,6 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
     private boolean inChoice;
     private boolean goodbye;
     private final List<DialogueWindowScreen.Choice> choices = new ArrayList<>();
-    private List<String> pendingRemainingLines = new ArrayList<>();
     private int originalDisposition;
     private int currentDisposition;
     private int permanentDispositionChange;
@@ -311,7 +303,6 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
         inChoice = false;
         goodbye = false;
         choices.clear();
-        pendingRemainingLines = new ArrayList<>();
 
         actorState = actor;
         talkedTo = actor.hasTalkedToPlayer();
@@ -478,10 +469,9 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
         currentDisposition = 0;
     }
 
-    // OpenMW dialoguemanagerimp.cpp:464-509 @ f4bec41, plus the Java
-    // script-resume half (spec section 4d): display the follow-up
-    // text, run its result script, then resume the paused script
-    // lines with the choice value.
+    // OpenMW dialoguemanagerimp.cpp:464-509 @ f4bec41: re-filter by the
+    // answer, clear choice state (:481-483), then executeScript (:497)
+    // runs the follow-up BNAM to completion; nothing resumes.
     public void questionAnswered(int answer, ResponseSink sink) {
         choice = answer;
         EsmDial dialogue = searchDialogue(lastTopic);
@@ -504,10 +494,7 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
                         journal.addTopic(lower(lastTopic), info.id);
                     }
 
-                    List<String> toResume = pendingRemainingLines;
-                    pendingRemainingLines = new ArrayList<>();
                     executeScript(info.resultScript);
-                    resumeScript(toResume, answer);
                 } else {
                     choice = -1;
                     inChoice = false;
@@ -791,9 +778,11 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
         return effects.isGlobal(name);
     }
 
-    // OpenMW dialoguemanagerimp.cpp:253-269 @ f4bec41 (executeScript),
-    // adapted to the DialogueScripts subset runner: a pause at a
-    // Choice line surfaces as choices + remaining lines.
+    // OpenMW dialoguemanagerimp.cpp:253-269 @ f4bec41 (executeScript):
+    // compile + run to completion. Choice options arrive live through
+    // addChoice (the VM bridge, or the DialogueScripts fallback sink);
+    // the returned Result is not consumed (its pause lists serve direct
+    // DialogueScripts callers only).
     private void executeScript(String script) {
         executeScriptFor(script, actorState == null ? "" : actorState.actorId());
     }
@@ -802,31 +791,12 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
         if (script == null || script.isEmpty()) {
             return;
         }
-        DialogueScripts.Result result = scripts.run(script, speakerId, this);
-        applyScriptResult(result);
+        scripts.run(script, speakerId, this);
     }
 
-    private void resumeScript(List<String> lines, int answer) {
-        if (lines == null || lines.isEmpty()) {
-            return;
-        }
-        String speakerId = actorState == null ? "" : actorState.actorId();
-        DialogueScripts.Result result = scripts.resume(lines, answer, speakerId, this);
-        applyScriptResult(result);
-    }
-
-    private void applyScriptResult(DialogueScripts.Result result) {
-        if (result == null || result.pendingChoices == null || result.pendingChoices.isEmpty()) {
-            pendingRemainingLines = new ArrayList<>();
-            return;
-        }
-        choices.clear();
-        for (DialogueScripts.Choice pending : result.pendingChoices) {
-            choices.add(new DialogueWindowScreen.Choice(pending.text, pending.id));
-        }
-        inChoice = true;
-        pendingRemainingLines = result.remainingLines == null
-            ? new ArrayList<>() : new ArrayList<>(result.remainingLines);
+    /** Current conversation actor, or null between conversations (Java accessor for opcode bridges). */
+    public ActorState actorState() {
+        return actorState;
     }
 
     private DialogueFilter newFilter(int forChoice) {

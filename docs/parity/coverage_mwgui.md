@@ -108,7 +108,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | layout.cpp | MyGUI layout loader/widget proxy | ui/* programmatic Scene2D tables | SKIPPED | MyGUI plumbing; Java builds layouts in code, no XML layouts needed. |
 
-| levelupdialog.cpp | Level-up dialog (pick 3 attributes) | none found (progress in actor/PlayerStats) | PARTIAL | Only "level up ready" log in JvmMwApp; no dialog. Spec: docs/level-up.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| levelupdialog.cpp | Level-up dialog (pick 3 attributes) | `ui/LevelUpScreen.java` + `esm/LevelUpRules.java`, wired in `JvmMwApp` | PARTIAL | Batch-next6 (Dec 2026): constructed in buildUi; wait-finish opens it when progress >= iLevelUpTotal (GMST else SkillRules default 10); OK applies bases before levelUp() (post-increase Endurance health) then removeMode. Deferred per tests: screen resize dispatch added; no other gap known. Spec: docs/level-up.md. ||
 
 | loadingscreen.cpp | Loading splash (wallpaper+progress) | JvmMwApp async load + overlay label | PARTIAL | Load gate/label exist (isLoading); no splash/progress screen; OSG copy-back not needed under libGDX.  Wiring Pass 2 (chargen, Dec 2026): mounted for the census-under-menu first load only. Batch 6 slice 2 (Dec 2026): real fraction from the load pump (background parse = first quarter, then CellSceneBuilder land 0-.3 / models .3-.8 / collision .8-1 of the build phase) drives both the in-game loader bar and LoadingScreen.setProgress; wallpaper splash still absent. |
 
@@ -184,7 +184,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | videowidget.cpp | Movie/Bink playback widget | none found | MISSING | No video playback found in Java tree. |
 
-| waitdialog.cpp | Rest/wait picker + rest resolution | ui/WaitDialogScreen.java | PARTIAL | No wait/rest dialog; spec only (docs/rest-waiting.md). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. Batch-next4 (Dec 2026): wired in JvmMwApp (T key + bed ShowRestMenu path, RestGate gate, per-hour restore+calendar advance, until-healed); enemies/noSleep/werewolf inputs fixed false, no region sleep list, level-up screen absent. |
+| waitdialog.cpp | Rest/wait picker + rest resolution | ui/WaitDialogScreen.java | PARTIAL | No wait/rest dialog; spec only (docs/rest-waiting.md). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. Batch-next4 (Dec 2026): wired in JvmMwApp (T key + bed ShowRestMenu path, RestGate gate, per-hour restore+calendar advance, until-healed); enemies/noSleep/werewolf inputs fixed false, no region sleep list, level-up screen absent. Batch-next5 (Dec 2026): enemies (any-hostile), no-sleep cell flag, and stunted-magicka duration wired; shift+double-click maximize wired on Map/Inventory/Spells; level-up screen still unwired. Batch-next6 (Dec 2026): wait button notifies the listener before any startWaiting (screen no longer self-starts; the app owns autosave + start); autosave "Autosave" (single slot, [Saves] autosave bool) fires in onWait/onWaitUntilHealed before startWaiting, never in the hour tick; level-up screen wired on finish. |
 
 | widgets.cpp | MWAttribute/DynamicStat/EffectList widgets | ui/HudScreen bars; ui/CharacterScreen lines | PARTIAL | Bars/text lines substitute; no reusable stat/effect widgets. StatRow/DynamicStatBar/EffectLine actors landed unwired (HUD rebuild deferred). ||
 

@@ -40,6 +40,38 @@ public final class CellRef {
     public int referenceBlocked = -1;
     public int count = 1;
 
+    /** RefData activation flags (refdata.hpp:17-23 @ f4bec41): suppress / on-activate / buffered. */
+    public static final int FLAG_SUPPRESS_ACTIVATE = 0x1;
+    public static final int FLAG_ON_ACTIVATE = 0x2;
+    public static final int FLAG_ACTIVATION_BUFFERED = 0x4;
+    /** Live activation flags; starts 0 (refdata.cpp:79 @ f4bec41). */
+    public int mFlags;
+
+    // OpenMW apps/openmw/mwworld/refdata.cpp:277-282 @ f4bec41 (activateByScript)
+    public boolean activateByScript() {
+        boolean ret = (mFlags & FLAG_ACTIVATION_BUFFERED) != 0;
+        mFlags &= ~(FLAG_SUPPRESS_ACTIVATE | FLAG_ON_ACTIVATE);
+        return ret;
+    }
+
+    // OpenMW apps/openmw/mwworld/refdata.cpp:284-295 @ f4bec41 (activate)
+    public boolean activate() {
+        if ((mFlags & FLAG_SUPPRESS_ACTIVATE) != 0) {
+            mFlags |= FLAG_ON_ACTIVATE | FLAG_ACTIVATION_BUFFERED;
+            return false;
+        } else {
+            return true;
+        }
+    }
+
+    // OpenMW apps/openmw/mwworld/refdata.cpp:297-303 @ f4bec41 (onActivate)
+    public boolean onActivate() {
+        boolean ret = (mFlags & FLAG_ON_ACTIVATE) != 0;
+        mFlags |= FLAG_SUPPRESS_ACTIVATE;
+        mFlags &= (~FLAG_ON_ACTIVATE);
+        return ret;
+    }
+
     public String takeKey() {
         return frmr + ":" + refId + ":" + pos[0] + ":" + pos[1] + ":" + pos[2];
     }

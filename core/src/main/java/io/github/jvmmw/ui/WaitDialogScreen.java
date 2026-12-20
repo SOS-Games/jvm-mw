@@ -74,7 +74,10 @@ public final class WaitDialogScreen extends UiScreen {
         waitButton.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                startWaiting(chosenHours);
+                // OpenMW waitdialog.cpp:189-195 @ f4bec41: the listener runs
+                // first (it owns the autosave and the startWaiting call), so
+                // the advancer never starts before notification — same shape
+                // as the until-healed button below.
                 if (listener != null) {
                     listener.onWait(chosenHours);
                 }

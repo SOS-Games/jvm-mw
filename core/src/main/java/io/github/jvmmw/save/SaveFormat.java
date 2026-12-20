@@ -37,9 +37,9 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java v1 format written and read by this class. */
-    public static final int CURRENT_FORMAT_VERSION = 1;
-    /** Oldest Java format read; v1-only format, so equal to current. */
+    /** Java v2 format written by this class (v1 bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 2;
+    /** Oldest Java format read; v1 bodies read with an empty placed-lock section. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
     /** OpenMW current save version (37); documentation only. */
@@ -308,9 +308,9 @@ public final class SaveFormat {
     /** Parses a full snapshot from memory bytes. */
     public static SaveSnapshot deserialize(byte[] bytes) throws IOException {
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
-        readPreamble(in);
+        int version = readPreamble(in);
         Header header = readHeaderBody(in);
-        return readBody(in, header);
+        return readBody(in, header, version);
     }
 
     /** Parses only the header from memory bytes (slot scan path). */
@@ -331,9 +331,9 @@ public final class SaveFormat {
     /** Reads preamble + header + body. Caller owns closing. */
     public static SaveSnapshot readSnapshot(InputStream in) throws IOException {
         DataInputStream din = in instanceof DataInputStream d ? d : new DataInputStream(in);
-        readPreamble(din);
+        int version = readPreamble(din);
         Header header = readHeaderBody(din);
-        return readBody(din, header);
+        return readBody(din, header, version);
     }
 
     // Body groups mirror the Java present-state surface (wire spec
@@ -456,9 +456,10 @@ public final class SaveFormat {
             out.writeInt(e.getKey());
             out.writeInt(e.getValue());
         }
+        PlacedLockSection.write(out, s.placedLocks());
     }
 
-    private static SaveSnapshot readBody(DataInput in, Header header) throws IOException {
+    private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
         int levelProgress = in.readInt();
         List<Integer> incAttr = readIntList(in);
         List<Integer> incSpec = readIntList(in);
@@ -548,6 +549,8 @@ public final class SaveFormat {
         for (int i = 0; i < wornLinkCount; i++) {
             wornLinks.put(in.readInt(), in.readInt());
         }
+        java.util.List<PlacedLockSection.PlacedLock> placedLocks = version >= 2
+                ? PlacedLockSection.read(in) : java.util.List.of();
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -555,7 +558,7 @@ public final class SaveFormat {
                 new SaveSnapshot.CellDescriptor(interior, cellName, gridX, gridY),
                 hasQuickKeys ? quickKeys : List.of(),
                 new InventoryStateCodec.InventoryData(invItems, selectedEnchant),
-                wornLinks);
+                wornLinks, placedLocks);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

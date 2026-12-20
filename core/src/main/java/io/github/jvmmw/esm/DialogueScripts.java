@@ -44,6 +44,9 @@ public final class DialogueScripts {
         void removeItem(String itemId, int count);
         void setGlobal(String name, float value);
         boolean isGlobal(String name);
+        /** Result-script `Choice` options, delivered live (dialoguemanagerimp.cpp:511-515 @ f4bec41). */
+        default void addChoice(String text, int choiceId) {
+        }
         /** Result-script `Goodbye` command (plan T8a). */
         default void goodbye() {
         }
@@ -235,6 +238,15 @@ public final class DialogueScripts {
                     result.pendingChoices.addAll(choices);
                     result.remainingLines.addAll(
                         lines.subList(i + 1, lines.size()));
+                    // Stage 2 (dialoguemanagerimp.cpp:511-515 @ f4bec41):
+                    // the manager receives each option live through the
+                    // sink; the pending lists above stay for direct
+                    // DialogueScripts callers (fallback pause machinery).
+                    if (sink != null) {
+                        for (Choice option : choices) {
+                            sink.addChoice(option.text, option.id);
+                        }
+                    }
                     return result;
                 }
                 case "while":

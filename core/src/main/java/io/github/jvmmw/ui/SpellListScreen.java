@@ -528,6 +528,18 @@ public final class SpellListScreen extends UiScreen {
     /** Load this window's rects once; never reloaded on resize. */
     public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
         winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS);
+        // Shift+double-click toggles maximize (windowbase.cpp:65-69 @ f4bec41); attached before the drag listener so tap 2 never starts a drag.
+        window.addListener(WindowMaximizeGesture.maximizeListener(
+            new WindowMaximizeGesture(() -> System.nanoTime(),
+                () -> com.badlogic.gdx.Gdx.input.isKeyPressed(com.badlogic.gdx.Input.Keys.SHIFT_LEFT)
+                    || com.badlogic.gdx.Gdx.input.isKeyPressed(com.badlogic.gdx.Input.Keys.SHIFT_RIGHT)),
+            () -> {
+                winSettings = io.github.jvmmw.settings.WindowRectSettings.toggleMaximized(store,
+                    io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, winSettings);
+                if (window.getStage() != null) {
+                    onResize(window.getStage().getWidth(), window.getStage().getHeight());
+                }
+            }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
             io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, store, () -> winSettings,

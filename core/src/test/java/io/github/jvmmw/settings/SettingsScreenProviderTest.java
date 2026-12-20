@@ -38,7 +38,7 @@ class SettingsScreenProviderTest {
                 new SettingsScreenProvider(new SettingsStore(SettingsCatalog.slice1()));
         assertEquals(5, provider.entries(SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, provider.entries(SettingsScreen.Tab.AUDIO).size());
-        assertEquals(5, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
+        assertEquals(6, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, provider.entries(SettingsScreen.Tab.CONTROLS).size());
         assertEquals(List.of(), provider.entries(null));
 
@@ -213,7 +213,7 @@ class SettingsScreenProviderTest {
                 snapshot.put(entry.id(), entry.value());
             }
         }
-        assertEquals(18, snapshot.size());
+        assertEquals(19, snapshot.size());
 
         provider.apply("GUI/menu transparency", 0.1f);
         provider.apply("GUI/font size", 13f);

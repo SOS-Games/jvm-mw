@@ -79,6 +79,25 @@ public final class MwCompiler implements MwScriptManager.Compiler {
         return parser.getProgram(id);
     }
 
+    /**
+     * Dialogue result-script (BNAM) compile: body only, no BEGIN peek,
+     * with the actor's declarations (dialoguemanagerimp.cpp:199-251
+     * @ f4bec41). The context must be the dialogue variant
+     * (canDeclareLocals false, compilercontext.cpp:43-46).
+     */
+    // OpenMW apps/openmw/mwdialogue/dialoguemanagerimp.cpp:199-251 @ f4bec41
+    public static MwProgram compileDialogue(String id, String source,
+                                            CompilerContext context,
+                                            Locals.Declarations declarations) {
+        CompilerContext ctx = context == null ? EMPTY_CONTEXT : context;
+        MwErrors errors = new MwErrors();
+        MwScanner scanner = new MwScanner(errors, source, ctx.getExtensions());
+        ScriptParser parser = new ScriptParser(errors, ctx,
+            declarations == null ? new Locals.Declarations() : declarations, false);
+        parser.scanBody(scanner);
+        return parser.getProgram(id);
+    }
+
     // OpenMW apps/openmw/mwscript/scriptmanagerimp.cpp:177-179 @ f4bec41
     public static Locals.Declarations extractLocals(
             String source, CompilerContext context) {

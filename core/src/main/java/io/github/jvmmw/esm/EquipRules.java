@@ -107,6 +107,10 @@ public final class EquipRules {
                 }
                 return isAmmo(type) ? SLOT_AMMUNITION : SLOT_CARRIED_RIGHT;
             }
+            case "LOCK", "PROB" -> {
+                // Pick/probe tools equip to the right hand (character.cpp:1731-1749 @ f4bec41).
+                return SLOT_CARRIED_RIGHT;
+            }
             default -> {
                 return -1;
             }
