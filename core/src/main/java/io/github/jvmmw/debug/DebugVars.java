@@ -70,6 +70,10 @@ public final class DebugVars {
     /** Merchant gold override for tuning tests. Negative: use the record pool. */
     public static float merchantGold = f("merchantGold", -1f);
 
+    /** Activation-distance override (worldimp.cpp:883-891 @ f4bec41).
+     *  -1/absent: GMST iMaxActivateDist; >= 0 wins (0 = nothing in range). */
+    public static float activateDist = f("activateDist", -1f);
+
     /** Shadow camera half-size in TES units, centered on the eye. */
     public static float shadowBoxHalf = f("shadowBoxHalf", 2500f);
 
@@ -187,6 +191,7 @@ public final class DebugVars {
         shared.register("shadows", () -> shadows ? "1" : "0", DebugVars::writeShadows);
         shared.register("mercantile", () -> Float.toString(mercantile), DebugVars::writeMercantile);
         shared.register("merchantGold", () -> Float.toString(merchantGold), DebugVars::writeMerchantGold);
+        shared.register("activateDist", () -> Float.toString(activateDist), DebugVars::writeActivateDist);
         shared.register("shadowBoxHalf", () -> Float.toString(shadowBoxHalf), null);
         shared.register("shadowBias", () -> Float.toString(shadowBias), null);
         shared.register("shadowNormalBias", () -> Float.toString(shadowNormalBias), null);
@@ -236,6 +241,17 @@ public final class DebugVars {
             float value = Float.parseFloat(raw.trim());
             if (Float.isFinite(value)) {
                 merchantGold = Math.max(-1f, value);
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeActivateDist(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                activateDist = Math.max(-1f, value);
             }
         } catch (RuntimeException ignored) {
             // Keep the current value.
@@ -362,6 +378,7 @@ public final class DebugVars {
             .append(" shadows=").append(shadows ? 1 : 0)
             .append(" mercantile=").append(mercantile)
             .append(" merchantGold=").append(merchantGold)
+            .append(" activateDist=").append(activateDist)
             .append(" shadowBoxHalf=").append(shadowBoxHalf)
             .append(" shadowBias=").append(shadowBias)
             .append(" shadowNormalBias=").append(shadowNormalBias)

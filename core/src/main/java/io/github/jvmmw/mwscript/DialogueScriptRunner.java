@@ -5,9 +5,6 @@
  */
 package io.github.jvmmw.mwscript;
 
-import java.util.ArrayList;
-import java.util.List;
-
 import io.github.jvmmw.esm.DialogueManager;
 import io.github.jvmmw.esm.DialogueScripts;
 
@@ -16,7 +13,7 @@ import io.github.jvmmw.esm.DialogueScripts;
  * with the actor's locals declarations, run to completion through the
  * host interpreter (apps/openmw/mwdialogue/dialoguemanagerimp.cpp:199-269
  * @ f4bec41). Choice does not pause: OpChoice appends through the
- * parent-wired dialogue callback bridge into {@link #recordChoice}
+ * parent-wired dialogue callback bridge
  * (dialoguemanagerimp.cpp:511-515 @ f4bec41) and execution continues;
  * there is no BNAM choice variable and no resume
  * (dialoguemanagerimp.cpp:464-509 @ f4bec41).
@@ -33,18 +30,12 @@ public final class DialogueScriptRunner implements DialogueManager.ScriptRunner 
     private final MwScriptHost mHost;
     private final InterpreterContextImpl.World mWorld;
     private final CompilerContext mDialogueContext;
-    private final List<DialogueScripts.Choice> mCapturedChoices = new ArrayList<>();
 
     public DialogueScriptRunner(MwScriptHost host, InterpreterContextImpl.World world,
                                 CompilerContext dialogueContext) {
         mHost = host;
         mWorld = world;
         mDialogueContext = dialogueContext;
-    }
-
-    // OpenMW dialoguemanagerimp.cpp:511-515 @ f4bec41 (addChoice appends, no pause)
-    public void recordChoice(String question, int choice) {
-        mCapturedChoices.add(new DialogueScripts.Choice(question, choice));
     }
 
     // OpenMW dialoguemanagerimp.cpp:199-269 @ f4bec41 (compile + executeScript)
@@ -56,7 +47,6 @@ public final class DialogueScriptRunner implements DialogueManager.ScriptRunner 
         if (script == null || script.isEmpty()) {
             return new DialogueScripts.Result();
         }
-        mCapturedChoices.clear();
         try {
             Object ref = speakerId == null || speakerId.isEmpty()
                 ? null : mWorld.resolveExplicit(speakerId, false);
@@ -76,12 +66,10 @@ public final class DialogueScriptRunner implements DialogueManager.ScriptRunner 
             mHost.interpreter().run(program, mHost.contextFor(locals, ref));
         } catch (RuntimeException e) {
             // All-or-nothing: a failed compile or a thrown run yields no
-            // partial counts and no choices (dialoguemanagerimp.cpp:245-269 @ f4bec41).
-            mCapturedChoices.clear();
+            // partial counts (dialoguemanagerimp.cpp:245-269 @ f4bec41).
             return new DialogueScripts.Result();
         }
-        DialogueScripts.Result result =
-            new DialogueScripts.Result(new ArrayList<>(mCapturedChoices), List.of());
+        DialogueScripts.Result result = new DialogueScripts.Result();
         result.executed = 1;
         return result;
     }

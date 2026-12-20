@@ -20,6 +20,12 @@ public class NiAvObject extends NifRecord {
     public final float[] velocity = new float[3];
     public final List<Integer> properties = new ArrayList<>();
     public boolean skipMeshes;
+    // Bounding volume (node.hpp:22 BOX_BV=1, :56 BASE_BV default @ f4bec41).
+    // Axes (36 B) are not stored: upstream copies only center+extents and
+    // trap aim uses extents.z; center is kept for dump parity.
+    public int boundsType = 0xFFFFFFFF;
+    public final float[] boxCenter = new float[3];
+    public final float[] boxExtents = new float[3];
 
     public boolean hidden() {
         return (flags & FLAG_HIDDEN) != 0;

@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * OpenMW barter pricing and one-unit gold and stock transfers between
@@ -45,11 +46,67 @@ public final class BarterRules {
     /** GMST fDispWeaponDrawn (mechanicsmanagerimp.cpp:559 @ f4bec41). */
     public static final float DISP_WEAPON_DRAWN = -5f;
 
+    /** Faction selection outcome for derived disposition: reaction term and rank term. */
+    public record FactionTerms(float reaction, int rank) {
+    }
+
+    /**
+     * Faction reaction/rank selection (mechanicsmanagerimp.cpp:507-551
+     * @ f4bec41), literal port including the {@code begin()} baseline:
+     * member of the NPC faction (and not expelled) takes the self
+     * reaction and rank; an expelled member stays neutral (the
+     * upstream else-if binds to the membership test, so no fallthrough
+     * to the minimum scan); a non-member scans the player's factions
+     * skipping expelled ones, auto-selecting the first iterated entry
+     * and keeping the strictly lowest reaction after it. Null maps,
+     * sets and functions read as empty/zero.
+     */
+    public static FactionTerms factionTerms(String npcFaction, Map<String, Integer> ranks,
+                                            Set<String> expelled,
+                                            Function<String, Integer> reactionFn) {
+        String npcKey = npcFaction == null ? "" : npcFaction.toLowerCase(Locale.ROOT);
+        Map<String, Integer> safeRanks = ranks == null ? Map.of() : ranks;
+        Set<String> safeExpelled = expelled == null ? Set.of() : expelled;
+        if (safeRanks.containsKey(npcKey)) {
+            if (!safeExpelled.contains(npcKey)) {
+                return new FactionTerms(reaction(npcKey, reactionFn),
+                    safeRanks.get(npcKey) == null ? 0 : safeRanks.get(npcKey));
+            }
+            return new FactionTerms(0f, 0);
+        }
+        if (npcKey.isEmpty()) {
+            return new FactionTerms(0f, 0);
+        }
+        float reaction = 0f;
+        int rank = 0;
+        int index = 0;
+        for (Map.Entry<String, Integer> entry : safeRanks.entrySet()) {
+            String otherKey = entry.getKey() == null ? "" : entry.getKey().toLowerCase(Locale.ROOT);
+            int itRank = entry.getValue() == null ? 0 : entry.getValue();
+            boolean baseline = index == 0;
+            index++;
+            if (safeExpelled.contains(otherKey)) {
+                continue;
+            }
+            float itReaction = reaction(otherKey, reactionFn);
+            if (baseline || itReaction < reaction) {
+                reaction = itReaction;
+                rank = itRank;
+            }
+        }
+        return new FactionTerms(reaction, rank);
+    }
+
+    private static float reaction(String otherKey, Function<String, Integer> reactionFn) {
+        Integer value = reactionFn == null ? null : reactionFn.apply(otherKey);
+        return value == null ? 0f : value.floatValue();
+    }
+
     /**
      * OpenMW mechanicsmanagerimp.cpp:486-572 @ f4bec41
      * (getDerivedDisposition). Terms Java cannot supply yet (same
-     * race, faction reaction and rank, bounty) arrive as neutral
-     * inputs from the caller.
+     * race, bounty) arrive as neutral inputs from the caller;
+     * faction reaction and rank come from {@link #factionTerms}.
      */
     public static int derivedDisposition(int baseDisposition, int crimeDispositionModifier,
                                          boolean sameRace, int playerPersonality,

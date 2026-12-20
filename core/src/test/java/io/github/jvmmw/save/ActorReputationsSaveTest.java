@@ -126,28 +126,28 @@ class ActorReputationsSaveTest {
         assertEquals("V2Body", loaded.header().description());
     }
 
-    // Pin 4: version gate. CURRENT is 5 post-parent (MIN stays 1;
-    // batch-next10 slice 3 added the faction-rank tail), the
-    // serialized version int ends in byte 5 at index 7
-    // (writeInt(5) = 00 00 00 05 at bytes 4-7), and preamble
-    // version 6 is too new, mirroring SaveFormatTest's gate.
+    // Pin 4: version gate. CURRENT is 8 post-parent (MIN stays 1;
+    // batch-next13 added the v8 tail), the serialized version int
+    // ends in byte 8 at index 7 (writeInt(8) = 00 00 00 08 at
+    // bytes 4-7), and preamble version 9 is too new, mirroring
+    // SaveFormatTest's gate.
     // Gate: // OpenMW apps/openmw/mwstate/statemanagerimp.cpp:462-466 @ f4bec41
     @Test
-    void version6RejectedTooNewAndCurrentIs5() throws IOException {
-        assertEquals(5, SaveFormat.CURRENT_FORMAT_VERSION);
+    void version9RejectedTooNewAndCurrentIs8() throws IOException {
+        assertEquals(8, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
-        byte[] v5 = SaveFormat.serialize(SaveSnapshot.headerOnly(header("V5", 1)));
-        assertEquals(5, v5[7]);
+        byte[] v6 = SaveFormat.serialize(SaveSnapshot.headerOnly(header("V6", 1)));
+        assertEquals(8, v6[7]);
 
         SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
-                () -> SaveFormat.deserialize(preambleBytes(6)));
-        assertEquals(6, newer.version);
+                () -> SaveFormat.deserialize(preambleBytes(9)));
+        assertEquals(9, newer.version);
         assertTrue(newer.getMessage().contains("too new"));
     }
 
-    // Pin 5: truncated v5 body (valid bytes minus the last byte)
+    // Pin 5: truncated v8 body (valid bytes minus the last byte)
     // throws IOException. Hand-computed: the final int written is
-    // the v5 faction-rank count (default 0, 00 00 00 00); dropping
+    // the v8 placed-locks-by-cell count (default 0, 00 00 00 00); dropping
     // the last byte leaves 3 bytes for that readInt, which fails
     // with EOFException, an IOException, matching SaveFormatTest's
     // truncated style (SaveFormatTest.java:280).

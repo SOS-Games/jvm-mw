@@ -4274,6 +4274,25 @@ public final class NpcMannequin {
             !byPlayer, px, py, -pz);
     }
 
+    /**
+     * Beyond-range trap self-cast splash (actiontrap.cpp:20-27 +
+     * spellcasting.cpp:436-439 @ f4bec41): caster == target == trap
+     * source (a non-actor), so self/touch AREA lines splash around
+     * the trap feet; the range-2 bolt aborts zero-direction upstream
+     * (projectilemanager.cpp:329-333) and area-0 lines land on the
+     * trap object upstream (no Java actor — dropped, retained
+     * divergence). Center is in TES coordinates.
+     */
+    public void trapExplodeAt(float tesX, float tesY, float tesZ, EsmSpell spell,
+                              EsmMagicEffect[] mgefs, MagicRules.Caster caster) {
+        splashArea(spell == null ? null : spell.effects, spell == null ? "" : spell.id, mgefs, caster,
+            false, spell == null ? -1 : MagicRules.spellCost(spell, mgefs), 0, null, null,
+            true, tesX, tesZ, tesY);
+        splashArea(spell == null ? null : spell.effects, spell == null ? "" : spell.id, mgefs, caster,
+            false, spell == null ? -1 : MagicRules.spellCost(spell, mgefs), 1, null, null,
+            true, tesX, tesZ, tesY);
+    }
+
     /** Touch lines delivered into the melee reach arc. A passive NPC victim turns hostile. */
     public boolean touchStrike(SceneNode targetPlaced, List<EsmEffect> lines, EsmMagicEffect[] mgefs,
                                String sourceId, MagicRules.Caster caster) {
@@ -4664,7 +4683,8 @@ public final class NpcMannequin {
     public CorpsePick nearestCorpse(Vector3 origin, Vector3 direction, EsmFile.LoadedCell cell) {
         pickRay.set(origin, direction);
         NpcActor best = null;
-        float bestDist = DoorSwing.MAX_ACTIVATE;
+        float bestDist = DoorSwing.maxActivateDistance(DebugVars.activateDist,
+            cell == null ? null : cell.gmsts.get("imaxactivatedist"));
         for (NpcActor actor : actors) {
             if (!actor.dead || actor.creature) {
                 continue;
@@ -6179,6 +6199,22 @@ public final class NpcMannequin {
         return (min + wanderRng.nextFloat() * extra) / freq;
     }
 
+    /**
+     * Player skeleton mesh path for collision-extent reads (trap aim):
+     * players have no placed CellRef, so the synthetic template rides
+     * the same pickAvatarTemplate fallback buildPlayerAvatar uses.
+     * Race height is NOT applied here (upstream npc.cpp:1139-1141
+     * collision meshes exclude it; computeHalfExtents is the
+     * rendering quantity and is not reused).
+     */
+    public static String playerSkeletonPath(EsmFile.LoadedCell cell, PlayerIdentity identity) {
+        if (cell == null || identity == null) {
+            return null;
+        }
+        EsmNpc template = syntheticPlayerTemplate(identity, pickAvatarTemplate(cell.npcs.values()));
+        return template == null ? null : skeletonPath(template, cell);
+    }
+
     public static String skeletonPath(EsmNpc npc, EsmFile.LoadedCell cell) {
         String def = defaultSkeletonPath(npc, cell);
         if (!npc.model.isEmpty()) {
@@ -6248,7 +6284,8 @@ public final class NpcMannequin {
         if (cell == null) {
             return null;
         }
-        NpcActor actor = closestHit(origin, direction, DoorSwing.MAX_ACTIVATE);
+        NpcActor actor = closestHit(origin, direction,
+            DoorSwing.maxActivateDistance(DebugVars.activateDist, cell.gmsts.get("imaxactivatedist")));
         if (actor == null) {
             return null;
         }
@@ -6294,7 +6331,8 @@ public final class NpcMannequin {
         if (cell == null) {
             return null;
         }
-        NpcActor actor = closestHit(origin, direction, DoorSwing.MAX_ACTIVATE);
+        NpcActor actor = closestHit(origin, direction,
+            DoorSwing.maxActivateDistance(DebugVars.activateDist, cell.gmsts.get("imaxactivatedist")));
         if (actor == null) {
             return null;
         }

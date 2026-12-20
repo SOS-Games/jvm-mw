@@ -276,10 +276,6 @@ public final class ContainerOpen {
         return n;
     }
 
-    public Hit nearest(Vector3 origin, Vector3 direction) {
-        return nearest(origin, direction, DoorSwing.MAX_ACTIVATE);
-    }
-
     public Hit nearest(Vector3 origin, Vector3 direction, float maxDist) {
         ray.set(origin, direction);
         Hit best = null;

@@ -3,8 +3,6 @@ package io.github.jvmmw.esm;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Runs the small subset of Morrowind INFO result scripts (BNAM text)
@@ -14,18 +12,14 @@ import java.util.regex.Pattern;
  * <p>Commands are case-insensitive and may carry a target prefix such
  * as {@code Player->AddItem "x" 1} or
  * {@code "Sul-Matuul"->SetDisposition 50} (spaces around the arrow are
- * allowed). Lines run top to bottom. An active {@code Choice} line
- * appends its options (to {@link Result#pendingChoices} and the sink)
- * and execution continues (dialoguemanagerimp.cpp:511-515 @ f4bec41);
- * {@link Result#remainingLines} stays empty. {@link #resume} (passing
- * the chosen id as the Choice variable) remains for direct callers.
- * {@code if} / {@code elseif} / {@code else} / {@code endif} lines on
- * the Choice variable are then evaluated against that value in
- * {@link #resume}; in {@link #run} (no choice value yet) such a line
- * stops the script as unsupported flow. Lines inside an untaken
- * branch count as skippedFlow. Every other flow line ({@code while},
- * {@code return}, ...) and every unsupported condition still stops
- * the script: that line and every remaining non-empty, non-comment
+ * allowed). Lines run top to bottom. A {@code Choice} line
+ * delivers its options live to the sink
+ * and execution continues (dialoguemanagerimp.cpp:511-515 @ f4bec41):
+ * upstream has no BNAM choice variable, so there is no pause/resume.
+ * {@code if} / {@code elseif} / {@code else} lines stop the script
+ * as unsupported flow ({@code endif} is a no-op). Every other flow
+ * line ({@code while}, {@code return}, ...) likewise stops the
+ * script: that line and every remaining non-empty, non-comment
  * line are counted as skipped and execution stops. Every other
  * unsupported or malformed line is counted as ignored and execution
  * continues with the next line.
@@ -66,48 +60,15 @@ public final class DialogueScripts {
         }
     }
 
-    /** Outcome counts for one {@link #run} or {@link #resume} call. */
+    /** Outcome counts for one {@link #run} call. */
     public static final class Result {
         /** Supported commands run. */
         public int executed;
         /** Lines skipped as unsupported, malformed, or wrong target. */
         public int ignored;
-        /** Lines not run because of flow (stopped, paused-branch, ...). */
+        /** Lines not run because of flow (stopped, ...). */
         public int skippedFlow;
-        /** All Choice options emitted during the run (execution continues past Choice); else empty. */
-        public final List<Choice> pendingChoices;
-        /** Raw lines after a pausing Choice line; always empty since tier-1 (kept for direct callers). */
-        public final List<String> remainingLines;
-
-        public Result() {
-            this.pendingChoices = new ArrayList<>();
-            this.remainingLines = new ArrayList<>();
-        }
-
-        public Result(List<Choice> pendingChoices,
-                      List<String> remainingLines) {
-            this.pendingChoices = pendingChoices == null
-                ? new ArrayList<>() : new ArrayList<>(pendingChoices);
-            this.remainingLines = remainingLines == null
-                ? new ArrayList<>() : new ArrayList<>(remainingLines);
-        }
     }
-
-    /** One open if/elseif/else/endif frame. */
-    private static final class Frame {
-        final boolean parentActive;
-        boolean branchTaken;
-        boolean active;
-
-        Frame(boolean parentActive, boolean active) {
-            this.parentActive = parentActive;
-            this.active = active;
-            this.branchTaken = active;
-        }
-    }
-
-    private static final Pattern CHOICE_CONDITION = Pattern.compile(
-        "(?i)^choice\\s*(==|!=|>=|<=|>|<)\\s*(-?\\d+)\\s*$");
 
     private DialogueScripts() {
     }
@@ -120,27 +81,13 @@ public final class DialogueScripts {
         for (String line : script.split("\r?\n", -1)) {
             lines.add(line);
         }
-        return execute(lines, null, speakerId, sink);
+        return execute(lines, speakerId, sink);
     }
 
-    /**
-     * Executes {@code lines} with the Choice variable set to
-     * {@code choiceValue}. Pauses again if another active Choice
-     * line is reached.
-     */
-    public static Result resume(List<String> lines, int choiceValue,
-                                String speakerId, Sink sink) {
-        if (lines == null || lines.isEmpty()) {
-            return new Result();
-        }
-        return execute(lines, choiceValue, speakerId, sink);
-    }
-
-    private static Result execute(List<String> lines, Integer choiceValue,
+    private static Result execute(List<String> lines,
                                   String speakerId, Sink sink) {
         Result result = new Result();
         String speaker = speakerId == null ? "" : speakerId;
-        List<Frame> stack = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
             String raw = lines.get(i);
             String line = raw == null ? "" : raw.trim();
@@ -149,98 +96,36 @@ public final class DialogueScripts {
             }
             String[] parsed = splitTarget(line);
             if (parsed == null) {
-                if (isActive(stack)) {
-                    result.ignored++;
-                } else {
-                    result.skippedFlow++;
-                }
+                result.ignored++;
                 continue;
             }
             String commandPart = parsed[1];
             String command = commandWord(commandPart);
             switch (command) {
-                case "if": {
-                    boolean parentActive = isActive(stack);
-                    Boolean evaluated = null;
-                    if (parentActive) {
-                        if (choiceValue == null) {
-                            result.skippedFlow += 1 + countRemaining(lines, i);
-                            return result;
-                        }
-                        evaluated = evaluateCondition(
-                            afterCommandWord(commandPart), choiceValue);
-                        if (evaluated == null) {
-                            result.skippedFlow += 1 + countRemaining(lines, i);
-                            return result;
-                        }
-                    }
-                    boolean active = parentActive
-                        && Boolean.TRUE.equals(evaluated);
-                    stack.add(new Frame(parentActive, active));
-                    break;
-                }
-                case "elseif": {
-                    if (stack.isEmpty()) {
-                        // No frame to attach to: treat as an unsupported
-                        // flow-stop (this line + the rest skipped) rather
-                        // than guessing a branch state.
-                        result.skippedFlow += 1 + countRemaining(lines, i);
-                        return result;
-                    }
-                    Frame frame = stack.get(stack.size() - 1);
-                    if (!frame.parentActive) {
-                        frame.active = false;
-                    } else if (frame.branchTaken) {
-                        frame.active = false;
-                    } else {
-                        if (choiceValue == null) {
-                            result.skippedFlow += 1 + countRemaining(lines, i);
-                            return result;
-                        }
-                        Boolean evaluated = evaluateCondition(
-                            afterCommandWord(commandPart), choiceValue);
-                        if (evaluated == null) {
-                            result.skippedFlow += 1 + countRemaining(lines, i);
-                            return result;
-                        }
-                        frame.active = evaluated;
-                        frame.branchTaken = evaluated;
-                    }
-                    break;
-                }
+                case "if":
+                case "elseif":
                 case "else": {
-                    if (stack.isEmpty()) {
-                        // Same choice as empty-stack elseif above.
-                        result.skippedFlow += 1 + countRemaining(lines, i);
-                        return result;
-                    }
-                    Frame frame = stack.get(stack.size() - 1);
-                    frame.active = frame.parentActive && !frame.branchTaken;
-                    frame.branchTaken = true;
-                    break;
+                    // Upstream has no BNAM choice variable (dialoguemanagerimp.cpp:464-509
+                    // @ f4bec41), so these lines stop the script as
+                    // unsupported flow, exactly as run() did before the
+                    // dead resume machinery was deleted.
+                    result.skippedFlow += 1 + countRemaining(lines, i);
+                    return result;
                 }
                 case "endif":
-                    if (!stack.isEmpty()) {
-                        stack.remove(stack.size() - 1);
-                    }
+                    // No-op: a bare endif has nothing to close.
                     break;
                 case "choice": {
-                    if (!isActive(stack)) {
-                        result.skippedFlow++;
-                        break;
-                    }
                     List<Choice> choices = parseChoices(
                         afterCommandWord(commandPart));
                     if (choices == null) {
                         result.skippedFlow += 1 + countRemaining(lines, i);
                         return result;
                     }
-                    result.pendingChoices.addAll(choices);
                     // OpenMW dialoguemanagerimp.cpp:511-515 + dialogueextensions.cpp:137-158
                     // @ f4bec41: each option is appended live through addChoice
-                    // and execution CONTINUES past the Choice line (tier-1:
-                    // no pause, no remaining-lines capture). pendingChoices
-                    // mirrors the VM runner's Result shape for direct callers.
+                    // and execution CONTINUES past the Choice line (no pause,
+                    // no choice capture — upstream has no BNAM choice variable).
                     if (sink != null) {
                         for (Choice option : choices) {
                             sink.addChoice(option.text, option.id);
@@ -253,17 +138,9 @@ public final class DialogueScripts {
                 case "return":
                 case "stopscript":
                 case "goto":
-                    if (!isActive(stack)) {
-                        result.skippedFlow++;
-                        break;
-                    }
                     result.skippedFlow += 1 + countRemaining(lines, i);
                     return result;
                 default:
-                    if (!isActive(stack)) {
-                        result.skippedFlow++;
-                        break;
-                    }
                     executeSupported(result, parsed, speaker, sink);
                     break;
             }
@@ -412,44 +289,6 @@ public final class DialogueScripts {
         return commandPart.substring(end);
     }
 
-    /**
-     * Evaluates {@code Choice <op> <int>} with optional surrounding
-     * parentheses. Returns null for any unsupported condition form.
-     */
-    private static Boolean evaluateCondition(String text, int choiceValue) {
-        String condition = text.trim();
-        while (condition.length() >= 2
-            && condition.startsWith("(") && condition.endsWith(")")) {
-            condition = condition.substring(1, condition.length() - 1).trim();
-        }
-        Matcher matcher = CHOICE_CONDITION.matcher(condition);
-        if (!matcher.matches()) {
-            return null;
-        }
-        int expected;
-        try {
-            expected = Integer.parseInt(matcher.group(2));
-        } catch (NumberFormatException e) {
-            return null;
-        }
-        switch (matcher.group(1)) {
-            case "==":
-                return choiceValue == expected;
-            case "!=":
-                return choiceValue != expected;
-            case ">=":
-                return choiceValue >= expected;
-            case "<=":
-                return choiceValue <= expected;
-            case ">":
-                return choiceValue > expected;
-            case "<":
-                return choiceValue < expected;
-            default:
-                return null;
-        }
-    }
-
     /** Parses alternating Choice text/id tokens; null when malformed. */
     private static List<Choice> parseChoices(String argsText) {
         List<String> tokens = tokenize(argsText);
@@ -466,15 +305,6 @@ public final class DialogueScripts {
             }
         }
         return choices;
-    }
-
-    private static boolean isActive(List<Frame> stack) {
-        for (Frame frame : stack) {
-            if (!frame.active) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /** Returns {target, commandPart}, or null for a malformed quoted prefix. */

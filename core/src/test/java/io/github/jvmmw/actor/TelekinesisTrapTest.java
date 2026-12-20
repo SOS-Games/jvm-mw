@@ -73,11 +73,11 @@ class TelekinesisTrapTest {
 
     @Test
     void telekinesisMaxDistanceTable() {
-        assertEquals(192f, DoorSwing.telekinesisMaxDistance(0f), 1e-6f);
-        assertEquals(412f, DoorSwing.telekinesisMaxDistance(10f), 1e-6f);
-        assertEquals(1292f, DoorSwing.telekinesisMaxDistance(50f), 1e-6f);
+        assertEquals(192f, DoorSwing.telekinesisMaxDistance(192f, 0f), 1e-6f);
+        assertEquals(412f, DoorSwing.telekinesisMaxDistance(192f, 10f), 1e-6f);
+        assertEquals(1292f, DoorSwing.telekinesisMaxDistance(192f, 50f), 1e-6f);
         // Zero magnitude is exactly the pinned base cap, never below it.
-        assertEquals(DoorSwing.MAX_ACTIVATE, DoorSwing.telekinesisMaxDistance(0f), 1e-6f);
+        assertEquals(DoorSwing.MAX_ACTIVATE, DoorSwing.telekinesisMaxDistance(192f, 0f), 1e-6f);
         assertEquals(192f, DoorSwing.MAX_ACTIVATE);
     }
 
@@ -102,7 +102,7 @@ class TelekinesisTrapTest {
         assertTrue(beyondRange(192.001f));
         // Pickable at magnitude 10 (extended max 412) yet still beyond the
         // 192 trap range: the self arm, not the player arm, must fire.
-        assertTrue(192.001f < DoorSwing.telekinesisMaxDistance(10f));
+        assertTrue(192.001f < DoorSwing.telekinesisMaxDistance(192f, 10f));
         assertTrue(beyondRange(300f));
         assertFalse(beyondRange(DoorSwing.MAX_ACTIVATE));
     }
@@ -275,7 +275,7 @@ class TelekinesisTrapTest {
 
         // Aggregate feeds the pure helper directly: 192 + 15.5 * 22.
         float magnitude = MagicEffects.magnitudeOf(live, MagicRules.EFFECT_TELEKINESIS);
-        assertEquals(533f, DoorSwing.telekinesisMaxDistance(magnitude), 1e-6f);
+        assertEquals(533f, DoorSwing.telekinesisMaxDistance(192f, magnitude), 1e-6f);
     }
 
     @Test
@@ -283,7 +283,7 @@ class TelekinesisTrapTest {
         List<EffectInstance> live = List.of(
                 live(MagicRules.EFFECT_TELEKINESIS, 1f, "telekinesis spell"));
         assertEquals(1f, MagicEffects.magnitudeOf(live, MagicRules.EFFECT_TELEKINESIS), 1e-6f);
-        assertEquals(214f, DoorSwing.telekinesisMaxDistance(
+        assertEquals(214f, DoorSwing.telekinesisMaxDistance(192f,
                 MagicEffects.magnitudeOf(live, MagicRules.EFFECT_TELEKINESIS)), 1e-6f);
     }
 }

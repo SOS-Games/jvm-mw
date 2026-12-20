@@ -105,6 +105,12 @@ public final class NifDump {
                 .append(fmt(av.transform.translation.z)).append(')')
                 .append(" s=").append(fmt(av.transform.scale))
                 .append(" flags=0x").append(Integer.toHexString(av.flags));
+            if (av.boundsType == 1) {
+                sb.append(" bboxExtents=(")
+                    .append(fmt(av.boxExtents[0])).append(',')
+                    .append(fmt(av.boxExtents[1])).append(',')
+                    .append(fmt(av.boxExtents[2])).append(')');
+            }
             if (av.hidden()) {
                 sb.append(" hidden");
             }

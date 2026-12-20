@@ -37,8 +37,8 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java v5 format written by this class (v1–v4 bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 5;
+    /** Java v8 format written by this class (v1–v7 bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 8;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -480,6 +480,41 @@ public final class SaveFormat {
             writeString(out, e.getKey());
             out.writeInt(e.getValue());
         }
+        // v6a tail (per-faction reputation; upstream NPCStats writes
+        // FARE skipping zero entries, esm3/npcstats.cpp:93 @ f4bec41):
+        // count + sorted entries AFTER the v5 tail so v1–v5 bodies
+        // stay byte-identical prefixes. Zero entries are omitted, so
+        // an in-memory rep==0 does not round-trip (documented).
+        java.util.Map<String, Integer> nonzeroReputations = new java.util.LinkedHashMap<>();
+        for (var e : s.factionReputations().entrySet()) {
+            if (e.getValue() != null && e.getValue() != 0) {
+                nonzeroReputations.put(e.getKey(), e.getValue());
+            }
+        }
+        out.writeInt(nonzeroReputations.size());
+        for (var e : sortedStringKeys(nonzeroReputations.entrySet())) {
+            writeString(out, e.getKey());
+            out.writeInt(e.getValue());
+        }
+        // v6b tail (expelled factions; upstream FAEX list): count +
+        // sorted strings after v6a.
+        java.util.List<String> expelledSorted = new java.util.ArrayList<>(s.expelledFactions());
+        java.util.Collections.sort(expelledSorted);
+        out.writeInt(expelledSorted.size());
+        for (String factionId : expelledSorted) {
+            writeString(out, factionId);
+        }
+        // v6c tail (script-disabled placed refs, current cell only):
+        // PlacedEnabledSection count+strings after v6b.
+        PlacedEnabledSection.write(out, s.placedEnabled());
+        // v7 tail (script-disabled placed refs, all visited cells):
+        // PlacedEnabledByCellSection count + cellKey/takeKey pairs
+        // after v6c, so v1–v6 bodies stay byte-identical prefixes.
+        PlacedEnabledByCellSection.write(out, s.placedEnabledByCell());
+        // v8 tail (placed locks across all visited cells):
+        // PlacedLockByCellSection count + cellKey/takeKey records
+        // after v7, so v1–v7 bodies stay byte-identical prefixes.
+        PlacedLockByCellSection.write(out, s.placedLocksByCell());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -591,6 +626,26 @@ public final class SaveFormat {
                 factionRanks.put(readString(in), in.readInt());
             }
         }
+        java.util.Map<String, Integer> factionReputations = java.util.Map.of();
+        java.util.Set<String> expelledFactions = java.util.Set.of();
+        java.util.List<PlacedEnabledSection.PlacedEnabled> placedEnabled = java.util.List.of();
+        if (version >= 6) {
+            int repCount = readCount(in, "faction reputations");
+            factionReputations = new java.util.LinkedHashMap<>();
+            for (int i = 0; i < repCount; i++) {
+                factionReputations.put(readString(in), in.readInt());
+            }
+            int expelledCount = readCount(in, "expelled factions");
+            expelledFactions = new java.util.LinkedHashSet<>();
+            for (int i = 0; i < expelledCount; i++) {
+                expelledFactions.add(readString(in));
+            }
+            placedEnabled = PlacedEnabledSection.read(in);
+        }
+        java.util.List<PlacedEnabledByCellSection.PlacedEnabledByCell> placedEnabledByCell =
+                version >= 7 ? PlacedEnabledByCellSection.read(in) : java.util.List.of();
+        java.util.List<PlacedLockByCellSection.PlacedLockByCell> placedLocksByCell =
+                version >= 8 ? PlacedLockByCellSection.read(in) : java.util.List.of();
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -598,7 +653,9 @@ public final class SaveFormat {
                 new SaveSnapshot.CellDescriptor(interior, cellName, gridX, gridY),
                 hasQuickKeys ? quickKeys : List.of(),
                 new InventoryStateCodec.InventoryData(invItems, selectedEnchant),
-                wornLinks, placedLocks, reputations, playerReputation, factionRanks);
+                wornLinks, placedLocks, reputations, playerReputation, factionRanks,
+                factionReputations, expelledFactions, placedEnabled, placedEnabledByCell,
+                placedLocksByCell);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

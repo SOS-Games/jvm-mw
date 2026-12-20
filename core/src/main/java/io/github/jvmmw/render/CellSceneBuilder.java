@@ -75,6 +75,7 @@ public final class CellSceneBuilder {
     public int skippedLevcNone;
     public int skippedDeleted;
     public int skippedNif;
+    public int skippedDisabled;
     public int placedStat;
     /** Far-tile STATs placed (phase 66) and those dropped by the size cull. */
     public int farStatPlaced;
@@ -243,7 +244,8 @@ public final class CellSceneBuilder {
         navPolys = NavmeshCache.polys(navWorld);
         navTiles = NavmeshCache.tiles(navWorld);
         navSource = navTiles > 0 ? "db" : "none";
-        placed = skippedUnknown = skippedEmpty = skippedActor = skippedDeleted = skippedNif = placedStat = placedNpc
+        placed = skippedUnknown = skippedEmpty = skippedActor = skippedDeleted = skippedNif = skippedDisabled
+            = placedStat = placedNpc
             = placedCrea = placedLevc = skippedLevcNone = farStatPlaced = farStatCulled = farChunks = 0;
         farPending.clear();
         farPendingTileKey = Long.MIN_VALUE;
@@ -838,6 +840,7 @@ public final class CellSceneBuilder {
             + " byRec=" + byRec + " empty=" + skippedEmpty
             + " actor=" + skippedActor
             + " unknown=" + skippedUnknown + " deleted=" + skippedDeleted + " nifFail=" + skippedNif
+            + " disabled=" + skippedDisabled
             + " lights=" + lighting.lights.size() + " fog=" + lighting.fogDensity
             + " doors=" + doors.swingCount() + "+" + doors.teleportCount()
             + " cont=" + containers.withOpen() + "/" + containers.containers.size()
@@ -1095,16 +1098,18 @@ public final class CellSceneBuilder {
         }
     }
 
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:883-891 @ f4bec41: the base
+    // activation distance is the GMST iMaxActivateDist (192 fallback).
+    private float activationBaseDistance() {
+        return DoorSwing.maxActivateDistance(io.github.jvmmw.debug.DebugVars.activateDist,
+            cell == null ? null : cell.gmsts.get("imaxactivatedist"));
+    }
+
     // OpenMW apps/openmw/mwworld/worldimp.cpp:911-916 @ f4bec41 (aggregated
     // telekinesis magnitude from the player effect store).
     private float activationMaxDistance() {
-        return DoorSwing.telekinesisMaxDistance(
+        return DoorSwing.telekinesisMaxDistance(activationBaseDistance(),
             playerEffectAggregate(MagicRules.EFFECT_TELEKINESIS));
-    }
-
-    /** Nearest near ACTI under the ray (same AABB pick as DoorSwing.nearest). */
-    private ActiPlaced nearestActi(Vector3 origin, Vector3 direction) {
-        return nearestActi(origin, direction, DoorSwing.MAX_ACTIVATE);
     }
 
     private ActiPlaced nearestActi(Vector3 origin, Vector3 direction, float maxDist) {
@@ -1130,6 +1135,7 @@ public final class CellSceneBuilder {
 
     public String activateLooking(Vector3 origin, Vector3 direction) {
         float maxDist = activationMaxDistance();
+        float baseDist = activationBaseDistance();
         DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
         ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
         ItemTake.Hit item = items.nearest(origin, direction, maxDist);
@@ -1148,13 +1154,13 @@ public final class CellSceneBuilder {
             boolean trappedBefore = door.door.cellRef != null
                 && door.door.cellRef.trap != null && !door.door.cellRef.trap.isEmpty();
             String gated = applyLockGate(door.door.cellRef, "LockedDoor",
-                doorDist > DoorSwing.MAX_ACTIVATE);
+                doorDist > baseDist);
             if (gated != null) {
                 return gated;
             }
             // OpenMW mwclass/door.cpp:186-192,247-253 @ f4bec41: an
             // untrapped beyond-range teleport door must not teleport.
-            if (doorDist > DoorSwing.MAX_ACTIVATE && door.door.teleport && !trappedBefore) {
+            if (doorDist > baseDist && door.door.teleport && !trappedBefore) {
                 return "";
             }
             return doors.activate(door);
@@ -1162,7 +1168,7 @@ public final class CellSceneBuilder {
         if (contDist <= itemDist) {
             if (!cont.container.opened && !cont.container.moving) {
                 String gated = applyLockGate(cont.container.cellRef, "LockedChest",
-                    contDist > DoorSwing.MAX_ACTIVATE);
+                    contDist > baseDist);
                 if (gated != null) {
                     return gated;
                 }
@@ -1247,11 +1253,40 @@ public final class CellSceneBuilder {
     }
 
     /**
+     * Same arbitration {@link #lookedRef} ran inline (actor wins strict
+     * &lt;, then door &lt;= container &lt;= item &lt;= acti), extracted as
+     * a pure helper so it is headless-testable. Absent picks arrive as
+     * {@code +INF}: 0 = none, 1 = actor, 2 = door, 3 = container,
+     * 4 = item, 5 = activator.
+     */
+    static int pickWinner(float doorDist, float contDist, float itemDist,
+            float actorDist, float actiDist) {
+        if (Float.isFinite(actorDist) && actorDist < doorDist && actorDist < contDist
+                && actorDist < itemDist && actorDist < actiDist) {
+            return 1;
+        }
+        if (Float.isFinite(doorDist) && doorDist <= contDist && doorDist <= itemDist
+                && doorDist <= actiDist) {
+            return 2;
+        }
+        if (Float.isFinite(contDist) && contDist <= itemDist && contDist <= actiDist) {
+            return 3;
+        }
+        if (Float.isFinite(itemDist) && itemDist <= actiDist) {
+            return 4;
+        }
+        if (Float.isFinite(actiDist)) {
+            return 5;
+        }
+        return 0;
+    }
+
+    /**
      * CellRef under the crosshair with the same arbitration as
      * {@link #activateLooking} (actor wins strict &lt;, then door &lt;=
-     * container &lt;= item), for scripted activation
-     * (interpretercontext.cpp:440-459 @ f4bec41). ACTI refs have no
-     * pick registry yet and read null here.
+     * container &lt;= item &lt;= activator), for scripted activation
+     * (interpretercontext.cpp:440-459 @ f4bec41). ACTI refs are
+     * included via {@link #nearestActi}.
      */
     public io.github.jvmmw.esm.CellRef lookedRef(Vector3 origin, Vector3 direction) {
         float maxDist = activationMaxDistance();
@@ -1265,23 +1300,14 @@ public final class CellSceneBuilder {
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
         float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
         float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
-        if (actor != null && actorDist < doorDist && actorDist < contDist && actorDist < itemDist
-                && actorDist < actiDist) {
-            return actor.cellRef;
-        }
-        if (door == null && cont == null && item == null) {
-            return null;
-        }
-        if (doorDist <= contDist && doorDist <= itemDist && doorDist <= actiDist) {
-            return door.door.cellRef;
-        }
-        if (contDist <= itemDist && contDist <= actiDist) {
-            return cont.container.cellRef;
-        }
-        if (itemDist <= actiDist) {
-            return item.item.cellRef;
-        }
-        return acti == null ? null : acti.cellRef;
+        return switch (pickWinner(doorDist, contDist, itemDist, actorDist, actiDist)) {
+            case 1 -> actor.cellRef;
+            case 2 -> door.door.cellRef;
+            case 3 -> cont.container.cellRef;
+            case 4 -> item.item.cellRef;
+            case 5 -> acti.cellRef;
+            default -> null;
+        };
     }
 
     /**
@@ -1846,6 +1872,14 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Beyond-range trap splash around the trap feet (TES coords, actiontrap.cpp:20-27 @ f4bec41). */
+    public void trapExplodeAt(float tesX, float tesY, float tesZ, EsmSpell spell,
+                              EsmMagicEffect[] mgefs, MagicRules.Caster caster) {
+        if (mannequin != null) {
+            mannequin.trapExplodeAt(tesX, tesY, tesZ, spell, mgefs, caster);
+        }
+    }
+
     /** Touch lines delivered into the melee reach arc. False when the victim is gone or dead. */
     public boolean touchStrike(SceneNode target, java.util.List<EsmEffect> lines,
                                EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster) {
@@ -2007,6 +2041,20 @@ public final class CellSceneBuilder {
         return boundRadius >= 0.01f * dist;
     }
 
+    // OpenMW apps/openmw/mwworld/cellstore.cpp:286-290 @ f4bec41:
+    // a restored disabled ref is removed from the scene at load
+    // (the store keeps the ref). Pure predicate; place() gates on it.
+    static boolean shouldPlace(CellRef ref) {
+        return ref != null && !ref.deleted && !ref.refId.isEmpty()
+            && !EsmFile.isHiddenMarker(ref.refId) && ref.enabled;
+    }
+
+    /** True only when the enabled flag alone is why this ref is skipped. */
+    static boolean isDisabledOnlySkip(CellRef ref) {
+        return ref != null && !ref.enabled && !ref.deleted && !ref.refId.isEmpty()
+            && !EsmFile.isHiddenMarker(ref.refId);
+    }
+
     /**
      * Visual-only far placement (phase 66; STAT/ACTI/DOOR since phase 70). Registers
      * nothing: no collision, lights, doors, containers, or items. Tiny far objects
@@ -2014,6 +2062,10 @@ public final class CellSceneBuilder {
      */
     private boolean placeFarStat(CellRef ref) {
         if (ref.deleted || ref.refId.isEmpty() || EsmFile.isHiddenMarker(ref.refId)) {
+            return true;
+        }
+        if (!ref.enabled) {
+            skippedDisabled++;
             return true;
         }
         EsmObject obj = cell.objects.get(ref.refId.toLowerCase(Locale.ROOT));
@@ -2409,6 +2461,10 @@ public final class CellSceneBuilder {
         if (EsmFile.isHiddenMarker(ref.refId)) {
             skippedUnknown++;
             log.append("skip marker=").append(ref.refId).append('\n');
+            return true;
+        }
+        if (!ref.enabled) {
+            skippedDisabled++;
             return true;
         }
         if (cell.actorIds.contains(key)) {

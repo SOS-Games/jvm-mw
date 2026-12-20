@@ -6,6 +6,7 @@ import io.github.jvmmw.esm.JournalEntry;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Detached present-state snapshot: the {@link SaveFormat.Header}
@@ -73,7 +74,12 @@ public record SaveSnapshot(
         List<PlacedLockSection.PlacedLock> placedLocks,
         Map<String, Integer> actorReputations,
         int playerReputation,
-        Map<String, Integer> factionRanks) {
+        Map<String, Integer> factionRanks,
+        Map<String, Integer> factionReputations,
+        Set<String> expelledFactions,
+        List<PlacedEnabledSection.PlacedEnabled> placedEnabled,
+        List<PlacedEnabledByCellSection.PlacedEnabledByCell> placedEnabledByCell,
+        List<PlacedLockByCellSection.PlacedLockByCell> placedLocksByCell) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -149,6 +155,11 @@ public record SaveSnapshot(
         placedLocks = placedLocks == null ? List.of() : List.copyOf(placedLocks);
         actorReputations = actorReputations == null ? Map.of() : Map.copyOf(actorReputations);
         factionRanks = factionRanks == null ? Map.of() : Map.copyOf(factionRanks);
+        factionReputations = factionReputations == null ? Map.of() : Map.copyOf(factionReputations);
+        expelledFactions = expelledFactions == null ? Set.of() : Set.copyOf(expelledFactions);
+        placedEnabled = placedEnabled == null ? List.of() : List.copyOf(placedEnabled);
+        placedEnabledByCell = placedEnabledByCell == null ? List.of() : List.copyOf(placedEnabledByCell);
+        placedLocksByCell = placedLocksByCell == null ? List.of() : List.copyOf(placedLocksByCell);
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -194,6 +205,11 @@ public record SaveSnapshot(
         private Map<String, Integer> actorReputations = Map.of();
         private int playerReputation;
         private Map<String, Integer> factionRanks = Map.of();
+        private Map<String, Integer> factionReputations = Map.of();
+        private Set<String> expelledFactions = Set.of();
+        private List<PlacedEnabledSection.PlacedEnabled> placedEnabled = List.of();
+        private List<PlacedEnabledByCellSection.PlacedEnabledByCell> placedEnabledByCell = List.of();
+        private List<PlacedLockByCellSection.PlacedLockByCell> placedLocksByCell = List.of();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -245,6 +261,21 @@ public record SaveSnapshot(
         public Builder factionRanks(Map<String, Integer> value) {
             factionRanks = value; return this;
         }
+        public Builder factionReputations(Map<String, Integer> value) {
+            factionReputations = value; return this;
+        }
+        public Builder expelledFactions(Set<String> value) {
+            expelledFactions = value; return this;
+        }
+        public Builder placedEnabled(List<PlacedEnabledSection.PlacedEnabled> value) {
+            placedEnabled = value; return this;
+        }
+        public Builder placedEnabledByCell(List<PlacedEnabledByCellSection.PlacedEnabledByCell> value) {
+            placedEnabledByCell = value; return this;
+        }
+        public Builder placedLocksByCell(List<PlacedLockByCellSection.PlacedLockByCell> value) {
+            placedLocksByCell = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -253,7 +284,8 @@ public record SaveSnapshot(
                     journalStages, scriptGlobals, actorDispositions, feetX, feetY, feetZ,
                     yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys,
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
-                    playerReputation, factionRanks);
+                    playerReputation, factionRanks, factionReputations,
+                    expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell);
         }
     }
 

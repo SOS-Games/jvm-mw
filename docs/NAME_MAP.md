@@ -100,7 +100,7 @@ Status: `same` = keep the C++ name, `rewrite` = new Java type (no OSG/MyGUI 1:1)
 | `apps/openmw/mwworld/actiondoor.cpp` | `ActionDoor` | `DoorSwing.activateDoor` | rewrite |
 | `apps/openmw/mwworld/worldimp.cpp` | `activateDoor` / `rotateDoor` / `processDoors` | `render.DoorSwing` | rewrite |
 | `apps/openmw/mwworld/doorstate.hpp` | `MWWorld::DoorState` | `DoorSwing.State` | same |
-| `apps/openmw/mwworld/worldimp.cpp` | `getMaxActivationDistance` | `DoorSwing.MAX_ACTIVATE` (192) | rewrite |
+| `apps/openmw/mwworld/worldimp.cpp` | `getMaxActivationDistance` | `DoorSwing.maxActivateDistance` (GMST `iMaxActivateDist`, 192 fallback) | rewrite |
 | `apps/openmw/mwworld/worldimp.cpp` | `getFocusObject` | camera ray vs door AABB | rewrite |
 | `apps/openmw/mwworld/actionteleport.cpp` | `ActionTeleport` | `DoorSwing.InteriorTeleport` | rewrite |
 | `apps/openmw/mwworld/cellref.cpp` | `getDestCell` | empty `destCell` → `LandRecord.cellGrid(DODT)` | rewrite |

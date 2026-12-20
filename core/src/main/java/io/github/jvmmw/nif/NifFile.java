@@ -348,7 +348,7 @@ public final class NifFile {
         nif.getVec3(av.velocity, 0);
         readIndexList(nif, av.properties);
         if (nif.getBool()) {
-            readBoundingVolume(nif);
+            readBoundingVolume(nif, av);
         }
         if (av.hidden()) {
             av.skipMeshes = true;
@@ -362,13 +362,32 @@ public final class NifFile {
         }
     }
 
-    private static void readBoundingVolume(NifStream nif) {
+    // Box layout (node.cpp:88-93 @ f4bec41): center, axes, extents.
+    // Consumption is byte-identical to the old skip, so stream
+    // alignment holds for every following record. Union children are
+    // inline volumes with no owning av (av == null: store nothing).
+    private static void readBoundingVolume(NifStream nif, NiAvObject av) {
         int type = nif.getI32();
+        if (av != null) {
+            av.boundsType = type;
+        }
         switch (type) {
             case 0xFFFFFFFF -> {
             }
             case 0 -> nif.skip(16); // sphere
-            case 1 -> nif.skip(12 + 36 + 12); // box
+            case 1 -> {
+                if (av != null) {
+                    nif.getVec3(av.boxCenter, 0);
+                } else {
+                    nif.skip(12);
+                }
+                nif.skip(36); // axes, never stored
+                if (av != null) {
+                    nif.getVec3(av.boxExtents, 0);
+                } else {
+                    nif.skip(12);
+                }
+            }
             case 2 -> nif.skip(12 + 12 + 8); // capsule
             case 3 -> {
                 nif.getF32(); // radius
@@ -377,12 +396,55 @@ public final class NifFile {
             case 4 -> {
                 int n = nif.getI32();
                 for (int i = 0; i < n; i++) {
-                    readBoundingVolume(nif);
+                    readBoundingVolume(nif, null);
                 }
             }
             case 5 -> nif.skip(16); // plane only on MW
             default -> throw new IllegalArgumentException("Unhandled BoundingVolume type " + type);
         }
+    }
+
+    /**
+     * First {@code Bounding Box} node's extents, mirroring upstream
+     * bulletnifloader.cpp:84-107 @ f4bec41: roots in order, the first
+     * name match stops the search (valid only when boundsType == 1 and
+     * all extents > 0), NiNode children recurse in order. Null when
+     * absent everywhere or the first match is invalid.
+     */
+    public static float[] findBoundingBoxExtents(NifFile nif) {
+        if (nif == null) {
+            return null;
+        }
+        float[][] out = new float[1][];
+        for (int root : nif.roots) {
+            if (findInto(nif, root, out)) {
+                return out[0];
+            }
+        }
+        return null;
+    }
+
+    private static boolean findInto(NifFile nif, int index, float[][] out) {
+        NifRecord rec = nif.get(index);
+        if (rec == null) {
+            return false;
+        }
+        if (rec instanceof NiAvObject av && av.name != null
+                && av.name.equalsIgnoreCase("Bounding Box")) {
+            if (av.boundsType == 1 && av.boxExtents[0] > 0f && av.boxExtents[1] > 0f
+                    && av.boxExtents[2] > 0f) {
+                out[0] = av.boxExtents.clone();
+            }
+            return true;
+        }
+        if (rec instanceof NiNode node) {
+            for (int child : node.children) {
+                if (child >= 0 && findInto(nif, child, out)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void readGeometryData(NifStream nif, NiTriShapeData data) {

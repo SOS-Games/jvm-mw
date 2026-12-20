@@ -409,6 +409,70 @@ rolled up in this file). The shape of the remaining work:
   pin, quickload key, fallback resume tier-2 deletion. Details:
   `coverage_mwworld.md`, `coverage_mwmechanics.md`,
   `coverage_mwscript_state_input_sound.md`, `coverage_components.md`.
+- Batch-next11 wiring landed (Dec 2026, staged on top): faction
+  reputation and expulsion (per-faction reputation on PlayerStats
+  with absent-is-zero and unconditional set; expelled set with
+  insert-if-absent reporting, expulsion erased by a negative rank
+  set; the script opcodes wired, expulsion posting the upstream
+  message once; dialogue reputation-rank and expelled conditions
+  live), derived disposition now consumes the live faction
+  reaction and rank selection (literal port including the first-
+  faction baseline; an expelled member of the NPC faction stays
+  neutral), trap bolt aim at the upstream mid-body formula
+  (beyond-range no-spawn confirmed as parity), and script-disabled
+  refs persisting in the current cell. Save format v6 carries all
+  of it in one bump (reputations skip zeros on write; v1-v5 saves
+  still load with empty v6 sections). Still deferred: per-race
+  trap aim half extents and the beyond-range area splash,
+  item/ACTI telekinesis completion (including the lookedRef ACTI
+  arbitration defect) and GMST-driven activation range, multi-cell
+  enabled persistence and scene/physics presence, the NpcMannequin
+  aggro-side derived terms, werewolf state, window pin, quickload
+  key, fallback resume tier-2 deletion. Details:
+  `coverage_mwworld.md`, `coverage_mwmechanics.md`,
+  `coverage_mwscript_state_input_sound.md`, `coverage_components.md`.
+- Batch-next12 wiring landed (Dec 2026, staged on top): telekinesis
+  completion (the lookedRef ACTI-only arbitration defect fixed via
+  the extracted pickWinner helper; the activation base now reads
+  the GMST iMaxActivateDist with the 192 fallback, threaded through
+  the beyond-range compares and the mannequin actor/corpse caps),
+  the fallback dialogue tier-2 deletion (dead resume machinery and
+  Result.remainingLines removed; run() counts unchanged), and
+  multi-cell flag-only enabled persistence (save v7 by
+  cellKey+takeKey after v6c, retained accumulator applied before
+  placement; v1-v6 saves still load). Still deferred: trap aim
+  mesh Bounding Box half extents (per-race premise corrected
+  upstream) and the beyond-range area splash, scene/physics
+  presence on disable, the NpcMannequin aggro-side derived terms,
+  werewolf state, window pin, quickload key, tier-2b
+  pendingChoices deletion. Details:
+- Batch-next13 wiring landed (Dec 2026, staged on top): beyond-range
+  trap splash (the self sink now resolves the trap spell and
+  splashes self/touch area lines around the trap feet; bolt still
+  skipped, area-0 lines still drop), placed locks persisting
+  across all visited cells (save v8 by cellKey+takeKey, retained
+  accumulator, applied before placement; v1-v7 saves still load),
+  a prerequisite fix so exterior snapshot apply fires at all, and
+  the tier-2b/dead-overload cleanup (pendingChoices capture and
+  unused nearest/activate/pick/telekinesis overloads deleted,
+  zero behavior change). Details:
+- Batch-next14 wiring landed (Dec 2026, staged on top): disabled
+  refs are now removed from the scene at load time (place and
+  far placement skip them; snapshot loads seed the retained map
+  before placement; live script toggles update it so reloads
+  honor them), trap bolts aim using the player skeleton mesh
+  Bounding Box height when present (fixed fallback otherwise),
+  and an activation-range override knob exists (runtime setting,
+  zero or more wins over the game setting; unset keeps today's
+  behavior). Saves unchanged at v8. Still deferred: live
+  in-session scene toggling on disable, the within-session
+  cell-revisit reset hole for enabled/locks (next-batch first
+  candidate), shipped-skeleton Bounding Box confirmation against
+  installed game data, the other four arbitration sites, the
+  aggro handoff-channel decision, werewolf state, window pin,
+  quickload key. Details:
+  `coverage_mwworld.md`, `coverage_mwmechanics.md`,
+  `coverage_mwscript_state_input_sound.md`, `coverage_components.md`.
 - The renderer is a partial counterpart: 27 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.

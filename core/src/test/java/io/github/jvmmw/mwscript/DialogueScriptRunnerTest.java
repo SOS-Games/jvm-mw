@@ -57,20 +57,25 @@ class DialogueScriptRunnerTest {
         @Override public String getCurrentCellName() { return null; }
     }
 
-    /** Parent-bridge stand-in (P1c): forwards OpChoice into the runner. */
+    /** Parent-bridge stand-in: forwards OpChoice to the current sink (production forwards into the dialogue manager). */
     static final class ChoiceBridge implements DialogueExtensions.Callbacks {
-        DialogueScriptRunner runner;
+        DialogueScripts.Sink sink;
 
         @Override
         public void addChoice(String question, int choice) {
-            if (runner != null) {
-                runner.recordChoice(question, choice);
+            if (sink != null) {
+                sink.addChoice(question, choice);
             }
         }
     }
 
     static final class RecordingSink implements DialogueScripts.Sink {
         final List<String> journals = new ArrayList<>();
+        final List<DialogueScripts.Choice> choices = new ArrayList<>();
+
+        @Override public void addChoice(String text, int choiceId) {
+            choices.add(new DialogueScripts.Choice(text, choiceId));
+        }
 
         @Override public void journal(String questId, int stage) { journals.add(questId + "=" + stage); }
         @Override public void modDisposition(int delta) { }
@@ -129,7 +134,7 @@ class DialogueScriptRunnerTest {
     }
 
     private record Fixture(EsmFile esm, FakeWorld world, MwGlobalsStore globals,
-                           MwScriptHost host, DialogueScriptRunner runner) {
+                           MwScriptHost host, DialogueScriptRunner runner, ChoiceBridge bridge) {
     }
 
     private static Fixture fixture() {
@@ -147,8 +152,7 @@ class DialogueScriptRunnerTest {
         context.globals = globals;
         context.world = world;
         DialogueScriptRunner runner = new DialogueScriptRunner(host, world, context);
-        bridge.runner = runner;
-        return new Fixture(esm, world, globals, host, runner);
+        return new Fixture(esm, world, globals, host, runner, bridge);
     }
 
     @Test
@@ -158,22 +162,25 @@ class DialogueScriptRunnerTest {
         f.world().register(speaker, "speaker", null);
         String script = "choice \"hello\" 3 \"bye\" 4\nset counter to counter + 1\n";
 
-        DialogueScripts.Result result = f.runner().run(script, "speaker", new RecordingSink());
+        RecordingSink sink = new RecordingSink();
+        f.bridge().sink = sink;
+        DialogueScripts.Result result = f.runner().run(script, "speaker", sink);
 
         // dialoguemanagerimp.cpp:511-515: addChoice appends, interpreter keeps running.
         assertEquals(1, result.executed);
-        assertEquals(2, result.pendingChoices.size());
-        assertEquals("hello", result.pendingChoices.get(0).text);
-        assertEquals(3, result.pendingChoices.get(0).id);
-        assertEquals("bye", result.pendingChoices.get(1).text);
-        assertEquals(4, result.pendingChoices.get(1).id);
-        assertTrue(result.remainingLines.isEmpty());
+        assertEquals(2, sink.choices.size());
+        assertEquals("hello", sink.choices.get(0).text);
+        assertEquals(3, sink.choices.get(0).id);
+        assertEquals("bye", sink.choices.get(1).text);
+        assertEquals(4, sink.choices.get(1).id);
         // Post-Choice line already ran, before any answer: 41 + 1 = 42.
         assertEquals(42, f.globals().getInt("counter"));
 
         // Per-run capture: a second run does not accumulate choices.
-        DialogueScripts.Result again = f.runner().run(script, "speaker", new RecordingSink());
-        assertEquals(2, again.pendingChoices.size());
+        RecordingSink sink2 = new RecordingSink();
+        f.bridge().sink = sink2;
+        DialogueScripts.Result again = f.runner().run(script, "speaker", sink2);
+        assertEquals(2, sink2.choices.size());
         // 42 + 1 = 43.
         assertEquals(43, f.globals().getInt("counter"));
     }
@@ -229,11 +236,12 @@ class DialogueScriptRunnerTest {
         // Dialogue context cannot declare locals (compilercontext.cpp:43-46):
         // `short x` is a compile error, so nothing runs at all (all-or-nothing).
         String script = "short x\nset counter to 5\n";
-        DialogueScripts.Result result = f.runner().run(script, "speaker", new RecordingSink());
+        RecordingSink sink = new RecordingSink();
+        f.bridge().sink = sink;
+        DialogueScripts.Result result = f.runner().run(script, "speaker", sink);
 
         assertEquals(0, result.executed);
-        assertTrue(result.pendingChoices.isEmpty());
-        assertTrue(result.remainingLines.isEmpty());
+        assertTrue(sink.choices.isEmpty());
         // Unchanged: still the seeded 41, never 5.
         assertEquals(41, f.globals().getInt("counter"));
     }

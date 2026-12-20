@@ -48,7 +48,7 @@ import io.github.jvmmw.mwscript.DialogueScriptRunner;
  * are parent work and are not duplicated here.
  *
  * <p>Every production method exercised here exists today and is
- * called for real: DialogueScripts.run/resume,
+ * called for real: DialogueScripts.run,
  * DialogueScriptRunner.run (all-null fallback only — see the B
  * tests), and DialogueManager with a null scripts argument (the
  * DEFAULT_SCRIPTS fallback). No production API is invented; the
@@ -56,11 +56,11 @@ import io.github.jvmmw.mwscript.DialogueScriptRunner;
  * fakes in DialogueManagerTest because those originals are not
  * reusable from this file.
  *
- * <p>Deferred (not pinned here): deleting resume()/evaluateCondition
- * or the Result pendingChoices/remainingLines fields (later tier;
- * resume tests below pin current resume semantics only),
- * malformed-Choice all-or-nothing compile divergence, and whether
- * real ESM BNAM data relies on same-script Choice == branches.
+ * <p>Deferred (not pinned here): malformed-Choice all-or-nothing
+ * compile divergence, and whether real ESM BNAM data relies on
+ * same-script Choice == branches. (The dead resume machinery and
+ * the Result pendingChoices capture were deleted in batches
+ * next12/next13; choices are asserted on the sink only.)
  */
 class DialogueScriptsTier1Test {
 
@@ -98,17 +98,6 @@ class DialogueScriptsTier1Test {
         }
     }
 
-    private static void assertPending(DialogueScripts.Result result,
-                                      String... expectedTextId) {
-        assertEquals(expectedTextId.length, result.pendingChoices.size());
-        for (int i = 0; i < expectedTextId.length; i++) {
-            String[] parts = expectedTextId[i].split(":", 2);
-            assertEquals(parts[0], result.pendingChoices.get(i).text);
-            assertEquals(Integer.parseInt(parts[1]),
-                result.pendingChoices.get(i).id);
-        }
-    }
-
     private static void assertSinkChoices(RecordingSink sink,
                                           String... expectedTextId) {
         assertEquals(expectedTextId.length, sink.choices.size());
@@ -141,9 +130,7 @@ class DialogueScriptsTier1Test {
         assertEquals(3, result.executed);
         assertEquals(0, result.ignored);
         assertEquals(0, result.skippedFlow);
-        assertPending(result, "Yes.:1", "No.:2");
         assertSinkChoices(sink, "Yes.:1", "No.:2");
-        assertTrue(result.remainingLines.isEmpty());
     }
 
     // OpenMW dialoguemanagerimp.cpp:511-515 @ f4bec41,
@@ -166,9 +153,7 @@ class DialogueScriptsTier1Test {
         assertEquals(2, result.executed);
         assertEquals(0, result.ignored);
         assertEquals(0, result.skippedFlow);
-        assertPending(result, "One:1", "Two:2", "Three:3");
         assertSinkChoices(sink, "One:1", "Two:2", "Three:3");
-        assertTrue(result.remainingLines.isEmpty());
     }
 
     // OpenMW dialoguemanagerimp.cpp:253-269 @ f4bec41: run() has no
@@ -190,30 +175,7 @@ class DialogueScriptsTier1Test {
         assertEquals(0, result.executed);
         assertEquals(3, result.skippedFlow);
         assertTrue(sink.journals.isEmpty());
-        assertPending(result, "Yes.:1", "No.:2");
-        assertTrue(result.remainingLines.isEmpty());
-    }
-
-    // OpenMW dialoguemanagerimp.cpp:464-509 @ f4bec41: resume() is
-    // the pre-tier fallback pause machinery (kept this tier); an
-    // inactive-branch Choice emits nothing and does not stop the
-    // lines after endif. Pins current resume semantics only.
-    @Test
-    void a4ResumeInactiveBranchChoiceDoesNotEmit() {
-        RecordingSink sink = new RecordingSink();
-        DialogueScripts.Result result = DialogueScripts.resume(
-            List.of(
-                "if ( Choice == 2 )",
-                "Choice \"Yes.\" 1 \"No.\" 2",
-                "endif",
-                "ModDisposition 7"),
-            1, "Sul-Matuul", sink);
-        assertTrue(sink.choices.isEmpty());
-        assertEquals(1, result.executed);
-        assertEquals(1, result.skippedFlow);
-        assertEquals(List.of(7), sink.modDispositions);
-        assertTrue(result.pendingChoices.isEmpty());
-        assertTrue(result.remainingLines.isEmpty());
+        assertSinkChoices(sink, "Yes.:1", "No.:2");
     }
 
     // ---- B: DialogueScriptRunner null fallback (real production path) ----
@@ -249,9 +211,7 @@ class DialogueScriptsTier1Test {
         assertEquals(3, result.executed);
         assertEquals(0, result.ignored);
         assertEquals(0, result.skippedFlow);
-        assertPending(result, "Yes.:1", "No.:2");
         assertSinkChoices(sink, "Yes.:1", "No.:2");
-        assertTrue(result.remainingLines.isEmpty());
     }
 
     @Test
@@ -265,8 +225,7 @@ class DialogueScriptsTier1Test {
         assertEquals(List.of("A:10"), sink.journals);
         assertEquals(List.of("choice:One:1", "journal:A:10"), sink.events);
         assertEquals(1, result.executed);
-        assertPending(result, "One:1");
-        assertTrue(result.remainingLines.isEmpty());
+        assertSinkChoices(sink, "One:1");
     }
 
     // ---- C1: DialogueManager default fallback ----

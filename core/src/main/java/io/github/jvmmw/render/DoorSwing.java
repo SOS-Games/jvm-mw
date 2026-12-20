@@ -26,13 +26,39 @@ public final class DoorSwing {
     /** GMST {@code iMaxActivateDist}. */
     public static final float MAX_ACTIVATE = 192f;
 
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:883-891 @ f4bec41:
+    // getMaxActivationDistance() returns the GMST iMaxActivateDist int;
+    // Java keeps MAX_ACTIVATE (192f) as the fallback when the GMST is
+    // absent. A numeric GMST value above zero wins; anything else
+    // (null, a string, zero or negative) falls back to MAX_ACTIVATE.
+    public static float maxActivateDistance(Object gmstValue) {
+        if (gmstValue instanceof Number number) {
+            float value = number.floatValue();
+            if (value > 0f) {
+                return value;
+            }
+        }
+        return MAX_ACTIVATE;
+    }
+
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:883-891 @ f4bec41:
+    // a config override >= 0 wins over the GMST (0 is legal);
+    // below zero (or NaN, which fails >= 0) delegates to the GMST.
+    public static float maxActivateDistance(float override, Object gmstValue) {
+        if (override >= 0f) {
+            return override;
+        }
+        return maxActivateDistance(gmstValue);
+    }
+
     // OpenMW apps/openmw/mwworld/worldimp.cpp:916 + :3428-3433,
     // components/misc/constants.hpp:11 @ f4bec41: telekinesis extends
     // the pick range by feetToGameUnits(magnitude), i.e. magnitude
     // times ceil(UnitsPerFoot) = magnitude * 22.
-    public static float telekinesisMaxDistance(float telekinesisMagnitude) {
-        return MAX_ACTIVATE + telekinesisMagnitude * 22f;
+    public static float telekinesisMaxDistance(float baseDistance, float telekinesisMagnitude) {
+        return baseDistance + telekinesisMagnitude * 22f;
     }
+
     static final float RAD_PER_SEC = (float) Math.toRadians(90);
 
     public enum State {
@@ -174,10 +200,6 @@ public final class DoorSwing {
         return rewound;
     }
 
-    public Hit nearest(Vector3 origin, Vector3 direction) {
-        return nearest(origin, direction, MAX_ACTIVATE);
-    }
-
     public Hit nearest(Vector3 origin, Vector3 direction, float maxDist) {
         ray.set(origin, direction);
         Hit best = null;
@@ -212,19 +234,6 @@ public final class DoorSwing {
         return "door " + door.refId + " " + door.state;
     }
 
-    /**
-     * Camera-center pick. Empty-{@code DNAM} teleport doors queue an exterior
-     * load ({@link #consumeInteriorTeleport()} with empty dest name). Named dest
-     * queues an interior load. Returns a log line, or null if nothing was in range.
-     */
-    public String activate(Vector3 origin, Vector3 direction) {
-        Hit picked = nearest(origin, direction);
-        if (picked == null) {
-            return null;
-        }
-        return activate(picked);
-    }
-
     void activateDoor(Placed door) {
         switch (door.state) {
             case Idle -> door.state = door.liveRot[2] == door.closedRot[2] ? State.Opening : State.Closing;
@@ -245,11 +254,6 @@ public final class DoorSwing {
         door.node.moved = true;
         door.reached = (targetRot == maxRot && door.state != State.Idle) || targetRot == minRot;
         return door.reached;
-    }
-
-    Placed pick(Vector3 origin, Vector3 direction) {
-        Hit h = nearest(origin, direction);
-        return h == null ? null : h.door;
     }
 
     private static float clamp(float v, float lo, float hi) {

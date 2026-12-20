@@ -50,7 +50,7 @@ class FactionRankSaveTest {
             "mages guild", 0,
             "thieves guild", 7);
         byte[] bytes = SaveFormat.serialize(snapshot(ranks));
-        assertEquals(5, bytes[7]);
+        assertEquals(8, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(ranks, restored.factionRanks());
         assertEquals(17, restored.playerReputation());
@@ -59,12 +59,12 @@ class FactionRankSaveTest {
 
     @Test
     void v4BodyDefaultsToEmptyRanks() throws IOException {
-        // Drop the v5 tail: count int (4) + 2 entries ("fighters guild"
-        // 14 chars + 4-prefix and "mages guild" 11 chars + 4-prefix,
-        // each + 4 value bytes) = 4 + (4+14+4) + (4+11+4) = 45 bytes.
+        // Drop the v5 tail (count 4 + entries (4+14+4) + (4+11+4) = 45)
+        // plus the empty v6 tails (reps count 4 + expelled count 4 +
+        // enabled count 4) = 57 bytes total to reach the v4 body end.
         Map<String, Integer> ranks = Map.of("fighters guild", 2, "mages guild", 0);
         byte[] v5 = SaveFormat.serialize(snapshot(ranks));
-        byte[] v4 = Arrays.copyOf(v5, v5.length - 45);
+        byte[] v4 = Arrays.copyOf(v5, v5.length - 57);
         v4[7] = 4;
         SaveSnapshot restored = SaveFormat.deserialize(v4);
         assertEquals(Map.of(), restored.factionRanks());
@@ -87,8 +87,10 @@ class FactionRankSaveTest {
     }
 
     @Test
-    void currentVersionIsFive() {
-        assertEquals(5, SaveFormat.CURRENT_FORMAT_VERSION);
+    void currentVersionIsEight() {
+        // v8 landed in batch-next13 (placed locks by cell); pins
+        // below still read v5 tails.
+        assertEquals(8, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
     }
 }

@@ -66,7 +66,13 @@ class DialogueScriptsTest {
         }
 
         final List<String> addedTopics = new ArrayList<>();
+        final List<DialogueScripts.Choice> choices = new ArrayList<>();
         boolean goodbyeCalled;
+
+        @Override
+        public void addChoice(String text, int choiceId) {
+            choices.add(new DialogueScripts.Choice(text, choiceId));
+        }
 
         @Override
         public void goodbye() {
@@ -219,12 +225,11 @@ class DialogueScriptsTest {
         assertEquals(0, result.skippedFlow);
         assertEquals(List.of("A:10", "B:20"), sink.journals);
         assertEquals(List.of(5), sink.modDispositions);
-        assertEquals(2, result.pendingChoices.size());
-        assertEquals("Yes.", result.pendingChoices.get(0).text);
-        assertEquals(1, result.pendingChoices.get(0).id);
-        assertEquals("No.", result.pendingChoices.get(1).text);
-        assertEquals(2, result.pendingChoices.get(1).id);
-        assertTrue(result.remainingLines.isEmpty());
+        assertEquals(2, sink.choices.size());
+        assertEquals("Yes.", sink.choices.get(0).text);
+        assertEquals(1, sink.choices.get(0).id);
+        assertEquals("No.", sink.choices.get(1).text);
+        assertEquals(2, sink.choices.get(1).id);
     }
 
     @Test
@@ -305,73 +310,6 @@ class DialogueScriptsTest {
     }
 
     @Test
-    void resumeYesBranchRunsJournal() {
-        RecordingSink sink = new RecordingSink();
-        List<String> lines = List.of(
-            "if ( Choice == 1 )",
-            "Journal QuestX 50",
-            "elseif ( Choice == 2 )",
-            "Journal QuestX 60",
-            "endif",
-            "ModDisposition 5");
-        DialogueScripts.Result result = DialogueScripts.resume(
-            lines, 1, "Sul-Matuul", sink);
-        assertEquals(List.of("QuestX:50"), sink.journals);
-        assertEquals(List.of(5), sink.modDispositions);
-        assertEquals(2, result.executed);
-        assertEquals(1, result.skippedFlow);
-        assertTrue(result.pendingChoices.isEmpty());
-        assertTrue(result.remainingLines.isEmpty());
-    }
-
-    @Test
-    void resumeNoBranch() {
-        RecordingSink sink = new RecordingSink();
-        List<String> lines = List.of(
-            "if ( Choice == 1 )",
-            "Journal QuestX 50",
-            "elseif ( Choice == 2 )",
-            "Journal QuestX 60",
-            "endif",
-            "ModDisposition 5");
-        DialogueScripts.Result result = DialogueScripts.resume(
-            lines, 2, "Sul-Matuul", sink);
-        assertEquals(List.of("QuestX:60"), sink.journals);
-        assertEquals(List.of(5), sink.modDispositions);
-        assertEquals(2, result.executed);
-        assertEquals(1, result.skippedFlow);
-    }
-
-    @Test
-    void resumeElseBranch() {
-        RecordingSink sink = new RecordingSink();
-        List<String> lines = List.of(
-            "if ( Choice == 1 )",
-            "ModDisposition 10",
-            "else",
-            "ModDisposition -3",
-            "endif");
-        DialogueScripts.Result result = DialogueScripts.resume(
-            lines, 2, "Sul-Matuul", sink);
-        assertTrue(sink.setDispositions.isEmpty());
-        assertEquals(List.of(-3), sink.modDispositions);
-        assertEquals(1, result.executed);
-        assertEquals(1, result.skippedFlow);
-    }
-
-    @Test
-    void resumeUnsupportedConditionStops() {
-        RecordingSink sink = new RecordingSink();
-        DialogueScripts.Result result = DialogueScripts.resume(
-            List.of("if ( SomeVar == 1 )", "Journal A 10"),
-            1, "Sul-Matuul", sink);
-        assertEquals(0, result.executed);
-        assertEquals(2, result.skippedFlow);
-        assertTrue(sink.untouched());
-        assertTrue(result.pendingChoices.isEmpty());
-    }
-
-    @Test
     void runChoiceThenIfStopsAtIf() {
         RecordingSink sink = new RecordingSink();
         DialogueScripts.Result result = DialogueScripts.run(
@@ -384,30 +322,12 @@ class DialogueScriptsTest {
             "Sul-Matuul", sink);
         assertEquals(0, result.executed);
         assertEquals(5, result.skippedFlow);
-        assertEquals(2, result.pendingChoices.size());
-        assertEquals("Yes.", result.pendingChoices.get(0).text);
-        assertEquals(1, result.pendingChoices.get(0).id);
-        assertEquals("No.", result.pendingChoices.get(1).text);
-        assertEquals(2, result.pendingChoices.get(1).id);
+        assertEquals(2, sink.choices.size());
+        assertEquals("Yes.", sink.choices.get(0).text);
+        assertEquals(1, sink.choices.get(0).id);
+        assertEquals("No.", sink.choices.get(1).text);
+        assertEquals(2, sink.choices.get(1).id);
         assertTrue(sink.untouched());
-        assertTrue(result.remainingLines.isEmpty());
-    }
-
-    @Test
-    void choiceInsideInactiveBranchDoesNotPause() {
-        RecordingSink sink = new RecordingSink();
-        DialogueScripts.Result result = DialogueScripts.resume(
-            List.of(
-                "if ( Choice == 2 )",
-                "Choice \"Yes.\" 1 \"No.\" 2",
-                "endif",
-                "ModDisposition 7"),
-            1, "Sul-Matuul", sink);
-        assertTrue(result.pendingChoices.isEmpty());
-        assertTrue(result.remainingLines.isEmpty());
-        assertEquals(List.of(7), sink.modDispositions);
-        assertEquals(1, result.executed);
-        assertTrue(result.skippedFlow >= 1);
     }
 
     @Test
@@ -415,46 +335,10 @@ class DialogueScriptsTest {
         RecordingSink sink = new RecordingSink();
         DialogueScripts.Result result = DialogueScripts.run(
             "Choice \"OnlyText\"", "Sul-Matuul", sink);
-        assertTrue(result.pendingChoices.isEmpty());
-        assertTrue(result.remainingLines.isEmpty());
+        assertTrue(sink.choices.isEmpty());
         assertEquals(1, result.skippedFlow);
         assertEquals(0, result.executed);
         assertTrue(sink.untouched());
     }
 
-    @Test
-    void secondChoiceDoesNotPause() {
-        RecordingSink sink = new RecordingSink();
-        DialogueScripts.Result result = DialogueScripts.resume(
-            List.of(
-                "Journal A 10",
-                "Choice \"Yes.\" 1 \"No.\" 2",
-                "Journal B 20"),
-            1, "Sul-Matuul", sink);
-        assertEquals(2, result.executed);
-        assertEquals(List.of("A:10", "B:20"), sink.journals);
-        assertEquals(2, result.pendingChoices.size());
-        assertEquals("Yes.", result.pendingChoices.get(0).text);
-        assertEquals(1, result.pendingChoices.get(0).id);
-        assertEquals("No.", result.pendingChoices.get(1).text);
-        assertEquals(2, result.pendingChoices.get(1).id);
-        assertTrue(result.remainingLines.isEmpty());
-    }
-
-    @Test
-    void resumeNullOrEmptyZeroed() {
-        RecordingSink sink = new RecordingSink();
-        DialogueScripts.Result nullResult = DialogueScripts.resume(
-            null, 1, "Sul-Matuul", sink);
-        assertEquals(0, nullResult.executed);
-        assertEquals(0, nullResult.ignored);
-        assertEquals(0, nullResult.skippedFlow);
-        assertTrue(nullResult.pendingChoices.isEmpty());
-        assertTrue(nullResult.remainingLines.isEmpty());
-        DialogueScripts.Result emptyResult = DialogueScripts.resume(
-            List.of(), 1, "Sul-Matuul", sink);
-        assertEquals(0, emptyResult.executed);
-        assertEquals(0, emptyResult.skippedFlow);
-        assertTrue(sink.untouched());
-    }
 }

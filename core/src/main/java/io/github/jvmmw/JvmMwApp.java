@@ -373,6 +373,52 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Dialogue BNAM VM runner (dialoguemanagerimp.cpp:199-269 @ f4bec41); null until the script host exists. */
     private io.github.jvmmw.mwscript.DialogueScriptRunner dialogueVmRunner;
 
+    /**
+     * Trap-bolt aim point in GL coords (batch-next11 slice 2):
+     * upstream aims at the target's mid-body
+     * (spellcasting.cpp:131-132,137 @ f4bec41: eye - eyeHeight +
+     * half-extent z), not at the feet. The half-extent comes from
+     * the mesh Bounding Box extents.z x CellRef scale
+     * (spellcasting.cpp:132, actor.cpp:252-257 @ f4bec41; race
+     * height excluded per npc.cpp:1139-1141), via halfZForAim.
+     */
+    public static float[] trapAimPointGl(float eyeX, float eyeY, float eyeZ,
+                                         float eyeHeight, float playerHalfZ) {
+        return new float[]{eyeX, eyeY - eyeHeight + playerHalfZ, eyeZ};
+    }
+
+    /**
+     * Mesh halfZ scaled for trap aim. Null/invalid inputs fall back
+     * to the capsule half height (64): documented deviation from
+     * upstream, where an absent Bounding Box yields zero extents
+     * (actor.cpp:29 @ f4bec41); Java's fixed-height capsule world
+     * keeps the bolt aimed mid-body instead.
+     */
+    public static float halfZForAim(Float meshHalfZ, float refScale) {
+        if (meshHalfZ == null || !(meshHalfZ > 0f) || !(refScale > 0f)) {
+            return io.github.jvmmw.render.BulletWorld.HEIGHT * 0.5f;
+        }
+        return meshHalfZ * refScale;
+    }
+
+    /** Player mesh Bounding Box halfZ (extents.z), or null when unavailable. */
+    private Float trapMeshHalfZ() {
+        if (loadedCell == null || playerIdentity.raceId == null || playerIdentity.raceId.isEmpty()) {
+            return null;
+        }
+        String skel = io.github.jvmmw.render.NpcMannequin.playerSkeletonPath(loadedCell, playerIdentity);
+        if (skel == null) {
+            return null;
+        }
+        try {
+            float[] extents = io.github.jvmmw.nif.NifFile.findBoundingBoxExtents(
+                io.github.jvmmw.render.GpuCache.nifFile(skel));
+            return extents == null ? null : extents[2];
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** Lock-gate context for a fresh builder (door.cpp/container.cpp @ f4bec41). */
     private void wireLockGate(io.github.jvmmw.render.CellSceneBuilder builder) {
         if (builder == null) {
@@ -390,10 +436,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         // (spellcasting.cpp:436); here they land on the player (area
         // self-lines splash the player upstream too). The bolt spawns at
         // the trap source aimed at the player (spellcasting.cpp:127-141,
-        // projectilemanager.cpp:294 @ f4bec41); the +64 aim point is the
-        // inherited Java chest precedent (upstream getHalfExtents deferred)
-        // and the <1e-6 length guard is a deliberate divergence from
-        // upstream's exactly-zero abort (projectilemanager.cpp:329). The
+        // projectilemanager.cpp:294 @ f4bec41); the aim point is the
+        // target mid-body via trapAimPointGl (spellcasting.cpp:131-132;
+        // half-extent is the mesh Bounding Box extents.z via
+        // halfZForAim, capsule-64 fallback when absent) and the
+        // <1e-6 length guard mirrors upstream's zero-direction abort
+        // (projectilemanager.cpp:329-333, beyond-range self aim included:
+        // caster==target spawns nothing). The
         // beyond-range self arm and the gate sounds land below
         // (actiontrap.cpp:20-27; door.cpp/container.cpp @ f4bec41).
         builder.trapFireSink = (decision, ref) -> {
@@ -429,7 +478,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 float oy = ref.pos[2];
                 float oz = -ref.pos[1];
                 float dx = eye.x - ox;
-                float dy = (eye.y - EYE_HEIGHT + 64f) - oy;
+                float dy = trapAimPointGl(eye.x, eye.y, eye.z, EYE_HEIGHT,
+                    halfZForAim(trapMeshHalfZ(), 1f))[1] - oy;
                 float dz = eye.z - oz;
                 float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
                 if (len >= 1e-6f) {
@@ -440,14 +490,24 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         };
         // Beyond-range self arm (actiontrap.cpp:20-27 +
-        // spellcasting.cpp:436-441 @ f4bec41): self/touch lines land on
-        // the trap-source object, which is not an actor here, so there
-        // is no player delivery; the bolt launch is skipped
-        // (documented divergence). The trap still clears in the builder.
+        // spellcasting.cpp:436-439 @ f4bec41): the trap casts on
+        // itself, so self/touch AREA lines splash around the trap
+        // feet (explodeSpell, spellcasting.cpp:238-239,95-123) and
+        // area lines land on nearby actors and the player. The bolt
+        // launch is skipped (zero-direction parity,
+        // projectilemanager.cpp:329-333) and area-0 lines still drop
+        // (no trap-source actor). The trap still clears in the builder.
         builder.trapSelfFireSink = (decision, ref) -> {
-            if (decision != null && Gdx.app != null) {
-                Gdx.app.log("JVM-MW", "beyond-range trap self-fired: " + decision.trapSpellId());
+            if (loadedCell == null || decision.trapSpellId() == null || cellBuilder == null) {
+                return;
             }
+            EsmSpell spell = loadedCell.spells.get(
+                decision.trapSpellId().toLowerCase(java.util.Locale.ROOT));
+            if (spell == null) {
+                return;
+            }
+            cellBuilder.trapExplodeAt(ref.pos[0], ref.pos[1], ref.pos[2], spell,
+                loadedCell.magicEffectsByIndex, new MagicRules.Caster());
         };
         // Gate sounds (door.cpp:162-181 / container.cpp:182-209 +
         // soundbuffer.cpp:181,196 @ f4bec41): resolve the SOUN record,
@@ -659,6 +719,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     private EsmFile.LoadedCell walkIncoming;
     private boolean walkStepping;
     private final Set<String> takenKeys = new HashSet<>();
+    // Retained across cell swaps (like takenKeys): script-disabled
+    // refs by cellKey ("I:"+name interior, "E:"+gridX+","+gridY per
+    // ref exterior), for the v7 placedEnabledByCell save tail.
+    private final Map<String, Set<String>> placedDisabledByCell = new HashMap<>();
+    // Same retention for placed locks (v8 tail): cellKey -> takeKey -> record.
+    private final Map<String, Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>>
+        placedLocksByCell = new HashMap<>();
     private final float[] doorArrivalPos = new float[3];
     /** Reused so the underwater clear does not allocate. */
     private final float[] underFog = new float[3];
@@ -1653,6 +1720,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.takenKeys = takenKeys;
+            applyPlacedDisabledByCell(loadedCell);
+            applyPlacedLocksByCell(loadedCell);
             cellBuilder.begin(loadedCell);
             currentVfs = loadedCell.name;
             cellStepping = true;
@@ -1689,6 +1758,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.takenKeys = takenKeys;
+            applyPlacedDisabledByCell(loadedCell);
+            applyPlacedLocksByCell(loadedCell);
             cellBuilder.begin(loadedCell);
             currentVfs = loadedCell.name + " (" + loadedCell.gridX + "," + loadedCell.gridY + ")";
             cellStepping = true;
@@ -1883,6 +1954,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                     walkBuilder.keepTilesFrom(cellBuilder, kept, leaving, landKept);
                 }
+                applyPlacedDisabledByCell(cell);
+                applyPlacedLocksByCell(cell);
                 walkBuilder.begin(cell);
                 profiler.addWalkGpuNs(System.nanoTime() - gpuStart);
                 walkIncoming = cell;
@@ -3819,6 +3892,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             .actorReputations(new java.util.HashMap<>(actorReputations))
             .playerReputation(playerStats.getReputation())
             .factionRanks(playerStats.factionRanks())
+            .factionReputations(playerStats.factionReputations())
+            .expelledFactions(playerStats.expelledFactions())
+            .placedEnabled(placedEnabledRecords())
+            .placedEnabledByCell(placedEnabledByCellRecords())
+            .placedLocksByCell(placedLocksByCellRecords())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -3844,6 +3922,178 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         return io.github.jvmmw.save.PlacedLockSection.collect(refs);
+    }
+
+    /** Script-disabled refs of the current cell for the v6c save tail (presence = disabled). */
+    private java.util.List<io.github.jvmmw.save.PlacedEnabledSection.PlacedEnabled> placedEnabledRecords() {
+        return loadedCell == null ? java.util.List.of()
+            : io.github.jvmmw.save.PlacedEnabledSection.collect(loadedCell.refs);
+    }
+
+    // v7 scope (components/esm3/refdata.cpp:149 @ f4bec41): the
+    // retained per-cell disabled set, with the current cell's keys
+    // refreshed from its live refs (a re-enabled ref drops out).
+    private java.util.List<io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell>
+            placedEnabledByCellRecords() {
+        Map<String, Set<String>> merged = new HashMap<>();
+        for (Map.Entry<String, Set<String>> e : placedDisabledByCell.entrySet()) {
+            merged.put(e.getKey(), new HashSet<>(e.getValue()));
+        }
+        if (loadedCell != null && loadedCell.refs != null) {
+            Set<String> currentKeys = new HashSet<>();
+            for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+                String key = refCellKey(loadedCell, ref);
+                if (key != null) {
+                    currentKeys.add(key);
+                }
+            }
+            merged.keySet().removeAll(currentKeys);
+            for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+                if (ref == null || ref.enabled) {
+                    continue;
+                }
+                String key = refCellKey(loadedCell, ref);
+                if (key != null) {
+                    merged.computeIfAbsent(key, k -> new HashSet<>()).add(ref.takeKey());
+                }
+            }
+        }
+        java.util.List<io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell> records =
+            new java.util.ArrayList<>();
+        for (Map.Entry<String, Set<String>> e : merged.entrySet()) {
+            for (String takeKey : e.getValue()) {
+                records.add(new io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell(
+                    e.getKey(), takeKey));
+            }
+        }
+        records.sort(java.util.Comparator
+            .comparing(io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell::cellKey)
+            .thenComparing(io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell::takeKey));
+        return records;
+    }
+
+    private static String refCellKey(EsmFile.LoadedCell cell, io.github.jvmmw.esm.CellRef ref) {
+        if (cell == null || ref == null) {
+            return null;
+        }
+        return cell.interior ? "I:" + cell.name
+            : "E:" + LandRecord.cellGrid(ref.pos[0]) + "," + LandRecord.cellGrid(ref.pos[1]);
+    }
+
+    // Flag-only restore before placement (components/esm3/refdata.cpp:118
+    // @ f4bec41): flip enabled on the incoming cell's refs by
+    // cellKey+takeKey. Scene presence stays deferred whole.
+    private void applyPlacedDisabledByCell(EsmFile.LoadedCell cell) {
+        if (cell == null || cell.refs == null || placedDisabledByCell.isEmpty()) {
+            return;
+        }
+        Map<String, java.util.List<io.github.jvmmw.esm.CellRef>> byKey = new HashMap<>();
+        for (io.github.jvmmw.esm.CellRef ref : cell.refs) {
+            String key = refCellKey(cell, ref);
+            if (key != null && placedDisabledByCell.containsKey(key)) {
+                byKey.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(ref);
+            }
+        }
+        for (Map.Entry<String, java.util.List<io.github.jvmmw.esm.CellRef>> e : byKey.entrySet()) {
+            java.util.List<io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell> records =
+                new java.util.ArrayList<>();
+            for (String takeKey : placedDisabledByCell.get(e.getKey())) {
+                records.add(new io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell(
+                    e.getKey(), takeKey));
+            }
+            io.github.jvmmw.save.PlacedEnabledByCellSection.apply(e.getKey(), e.getValue(), records);
+        }
+    }
+
+    // Live script toggle bookkeeping (miscextensions.cpp:240-290
+    // @ f4bec41 flag flip above): keep the retained map in step so a
+    // later reload/teleport-back/walk-entry honors the toggle.
+    private void retainPlacedDisabled(io.github.jvmmw.esm.CellRef ref) {
+        String key = refCellKey(loadedCell, ref);
+        if (key == null) {
+            return;
+        }
+        if (ref.enabled) {
+            Set<String> set = placedDisabledByCell.get(key);
+            if (set != null) {
+                set.remove(ref.takeKey());
+                if (set.isEmpty()) {
+                    placedDisabledByCell.remove(key);
+                }
+            }
+        } else {
+            placedDisabledByCell.computeIfAbsent(key, k -> new HashSet<>()).add(ref.takeKey());
+        }
+    }
+
+    // v8 scope (components/esm3/cellref.cpp:231-245 @ f4bec41): the
+    // retained per-cell lock set, with the current cell's placed
+    // door/container refs refreshed per (cellKey,takeKey) — a ref
+    // back at blank drops its retained record.
+    private java.util.List<io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>
+            placedLocksByCellRecords() {
+        Map<String, Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>> merged =
+            new HashMap<>();
+        for (Map.Entry<String, Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>> e
+                : placedLocksByCell.entrySet()) {
+            merged.put(e.getKey(), new HashMap<>(e.getValue()));
+        }
+        if (loadedCell != null && cellBuilder != null) {
+            java.util.List<io.github.jvmmw.esm.CellRef> live = new java.util.ArrayList<>();
+            for (io.github.jvmmw.render.DoorSwing.Placed p : cellBuilder.doors.doors) {
+                live.add(p.cellRef);
+            }
+            for (io.github.jvmmw.render.ContainerOpen.Placed p : cellBuilder.containers.containers) {
+                live.add(p.cellRef);
+            }
+            for (io.github.jvmmw.esm.CellRef ref : live) {
+                if (ref == null) {
+                    continue;
+                }
+                String key = refCellKey(loadedCell, ref);
+                if (key == null) {
+                    continue;
+                }
+                Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell> cellLocks =
+                    merged.computeIfAbsent(key, k -> new HashMap<>());
+                cellLocks.remove(ref.takeKey());
+                for (io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell record
+                        : io.github.jvmmw.save.PlacedLockByCellSection.collect(
+                                key, java.util.List.of(ref))) {
+                    cellLocks.put(record.takeKey(), record);
+                }
+            }
+        }
+        java.util.List<io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell> records =
+            new java.util.ArrayList<>();
+        for (Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell> cellLocks
+                : merged.values()) {
+            records.addAll(cellLocks.values());
+        }
+        records.sort(java.util.Comparator
+            .comparing(io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell::cellKey)
+            .thenComparing(io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell::takeKey));
+        return records;
+    }
+
+    // Flag-only lock restore before placement (components/esm3/cellref.cpp:80-164
+    // @ f4bec41): write the five lock fields on the incoming cell's
+    // refs by cellKey+takeKey.
+    private void applyPlacedLocksByCell(EsmFile.LoadedCell cell) {
+        if (cell == null || cell.refs == null || placedLocksByCell.isEmpty()) {
+            return;
+        }
+        Map<String, java.util.List<io.github.jvmmw.esm.CellRef>> byKey = new HashMap<>();
+        for (io.github.jvmmw.esm.CellRef ref : cell.refs) {
+            String key = refCellKey(cell, ref);
+            if (key != null && placedLocksByCell.containsKey(key)) {
+                byKey.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(ref);
+            }
+        }
+        for (Map.Entry<String, java.util.List<io.github.jvmmw.esm.CellRef>> e : byKey.entrySet()) {
+            io.github.jvmmw.save.PlacedLockByCellSection.apply(e.getKey(), e.getValue(),
+                new java.util.ArrayList<>(placedLocksByCell.get(e.getKey()).values()));
+        }
     }
 
     // OpenMW cellref.cpp:80-164 @ f4bec41 (placed lock load): match saved
@@ -3889,6 +4139,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         SaveSnapshot.CellDescriptor cell = snapshot.cell();
         String key = cell.interior() ? CELL_PREFIX + cell.name()
             : EXT_PREFIX + cell.gridX() + "," + cell.gridY();
+        // Seed before the load so applyPlacedDisabledByCell flips
+        // flags before placement (the scene gate reads them).
+        // Pre-v7 saves carry only the current-cell list; seed it under
+        // the descriptor key. applySnapshot re-seeds idempotently.
+        placedDisabledByCell.clear();
+        for (io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell entry
+                : snapshot.placedEnabledByCell()) {
+            placedDisabledByCell.computeIfAbsent(entry.cellKey(), k -> new HashSet<>())
+                .add(entry.takeKey());
+        }
+        String descKey = cell.interior() ? "I:" + cell.name()
+            : "E:" + cell.gridX() + "," + cell.gridY();
+        for (io.github.jvmmw.save.PlacedEnabledSection.PlacedEnabled entry
+                : snapshot.placedEnabled()) {
+            placedDisabledByCell.computeIfAbsent(descKey, k -> new HashSet<>())
+                .add(entry.takeKey());
+        }
         requestLoad(key, false);
     }
 
@@ -3901,7 +4168,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return loadedCell.interior && currentVfs.equals(cell.name());
         }
         return !loadedCell.interior
-            && currentVfs.equals(cell.gridX() + "," + cell.gridY());
+            && loadedCell.gridX == cell.gridX() && loadedCell.gridY == cell.gridY();
     }
 
     /** Apply a snapshot onto live state (its cell has just loaded). */
@@ -3977,6 +4244,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         playerStore.setWornUnits(wornUnits.values());
         applyPlacedLocks(s.placedLocks());
+        if (loadedCell != null) {
+            io.github.jvmmw.save.PlacedEnabledSection.apply(loadedCell.refs, s.placedEnabled());
+        }
+        placedDisabledByCell.clear();
+        for (io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell entry
+                : s.placedEnabledByCell()) {
+            placedDisabledByCell.computeIfAbsent(entry.cellKey(), k -> new HashSet<>())
+                .add(entry.takeKey());
+        }
+        applyPlacedDisabledByCell(loadedCell);
+        placedLocksByCell.clear();
+        for (io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell entry
+                : s.placedLocksByCell()) {
+            placedLocksByCell.computeIfAbsent(entry.cellKey(), k -> new HashMap<>())
+                .put(entry.takeKey(), entry);
+        }
+        applyPlacedLocksByCell(loadedCell);
         // Spells, journal, globals, dispositions.
         knownSpells.removeAllSpells();
         for (String id : s.spells()) {
@@ -4013,6 +4297,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         actorReputations.putAll(s.actorReputations());
         playerStats.restoreReputation(s.playerReputation());
         playerStats.restoreFactionRanks(s.factionRanks());
+        playerStats.restoreFactionReputation(s.factionReputations());
+        playerStats.restoreExpelled(s.expelledFactions());
         pruneWorn();
         refreshInventoryWindow();
     }
@@ -5678,13 +5964,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // re-resolves the first match (duplicate ids stay
                 // ambiguous); the upstream player-disable throw
                 // (worldimp.cpp:767-768) is unreachable (no player
-                // CellRef). Disabled refs still render and collide
-                // (DIFFERS, ledger: no scene-presence wiring yet).
+                // CellRef). The retained map tracks live toggles so
+                // reloads honor them; in-session scene removal on
+                // toggle stays deferred (refs render until reload).
                 @Override
                 public void enableObject(String id) {
                     Object ptr = world.resolveExplicit(id, false);
                     if (ptr instanceof io.github.jvmmw.esm.CellRef ref) {
                         ref.enabled = true;
+                        retainPlacedDisabled(ref);
                     }
                 }
 
@@ -5693,6 +5981,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     Object ptr = world.resolveExplicit(id, false);
                     if (ptr instanceof io.github.jvmmw.esm.CellRef ref) {
                         ref.enabled = false;
+                        retainPlacedDisabled(ref);
                     }
                 }
 
@@ -5832,6 +6121,42 @@ public final class JvmMwApp extends ApplicationAdapter {
                         r -> faction != null && r >= 0 && r < faction.ranks.length
                             && !faction.ranks[r].isEmpty());
                 }
+
+                // Per-faction reputation + expulsion
+                // (statsextensions.cpp:1008 OpPcExpelFaction guard and
+                // npcstats.cpp:126-168 @ f4bec41).
+                @Override
+                public int getPlayerFactionReputation(String factionId) {
+                    return playerStats.getFactionReputation(factionId);
+                }
+
+                @Override
+                public void setPlayerFactionReputation(String factionId, int value) {
+                    playerStats.setFactionReputation(factionId, value);
+                }
+
+                @Override
+                public boolean getPlayerExpelled(String factionId) {
+                    return playerStats.getExpelled(factionId);
+                }
+
+                @Override
+                public void expellPlayer(String factionId) {
+                    if (factionId == null || factionId.isEmpty()) {
+                        return;
+                    }
+                    if (playerStats.expell(factionId)) {
+                        io.github.jvmmw.esm.EsmFaction faction = factionRecord(factionId);
+                        String name = faction != null && faction.name != null && !faction.name.isEmpty()
+                            ? faction.name : factionId;
+                        messages.messageBox("#{sExpelledMessage}" + name, java.util.List.of());
+                    }
+                }
+
+                @Override
+                public void clearPlayerExpelled(String factionId) {
+                    playerStats.clearExpelled(factionId);
+                }
             };
             mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
                 messages, msg -> Gdx.app.error("MWScript", msg));
@@ -5859,9 +6184,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     /**
      * OpenMW mechanicsmanagerimp.cpp:486-572 @ f4bec41
      * (getDerivedDisposition). Java supplies personality, disease
-     * (spell-store instances), drawn weapon (a wielded weapon), and
-     * charm; race, faction reaction and rank, and bounty have no
-     * Java state yet and read neutral.
+     * (spell-store instances), drawn weapon (a wielded weapon),
+     * charm, and the faction reaction/rank selection
+     * (BarterRules.factionTerms over live ranks, expulsion and the
+     * FACT-fed reaction store); race and bounty still read neutral.
      */
     private int derivedDisposition(EsmNpc npc) {
         return derivedDispositionCalc(npc, true, true);
@@ -5883,11 +6209,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         float charm = !includeCharm || cellBuilder == null || npc == null || npc.id == null ? 0f
             : cellBuilder.npcEffectAggregate(npc.id.toLowerCase(java.util.Locale.ROOT), MagicRules.EFFECT_CHARM);
+        String npcFaction = npc == null || npc.factionId == null ? "" : npc.factionId;
+        BarterRules.FactionTerms terms = BarterRules.factionTerms(npcFaction,
+            playerStats.factionRanks(), playerStats.expelledFactions(),
+            other -> dialogueManager == null ? 0
+                : dialogueManager.getFactionReaction(npcFaction, other));
         return clamp
             ? BarterRules.derivedDisposition(dispositionBase(npc), 0, false,
-                playerStats.personality(), 0f, 0, 0, diseased, weaponDrawn, charm)
+                playerStats.personality(), terms.reaction(), terms.rank(), 0, diseased, weaponDrawn, charm)
             : BarterRules.derivedDispositionUnclamped(dispositionBase(npc), 0, false,
-                playerStats.personality(), 0f, 0, 0, diseased, weaponDrawn, charm);
+                playerStats.personality(), terms.reaction(), terms.rank(), 0, diseased, weaponDrawn, charm);
     }
 
     private boolean playerCommonDisease() {
@@ -6095,6 +6426,28 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public java.util.Map<String, Integer> playerFactionRanks() {
                 return playerStats.factionRanks();
+            }
+
+            @Override
+            public int playerFactionRank(String factionId) {
+                return playerStats.getFactionRank(factionId);
+            }
+
+            @Override
+            public boolean playerExpelled(String factionId) {
+                return playerStats.getExpelled(factionId);
+            }
+
+            // filter.cpp:704-712 @ f4bec41: reputation needed for the
+            // rank; upstream .at() throws out of range, Java guards false.
+            @Override
+            public boolean hasFactionRankReputationRequirements(String factionId, int rank) {
+                io.github.jvmmw.esm.EsmFaction faction = factionRecord(factionId);
+                if (faction == null || rank < 0 || rank >= faction.rankData.length) {
+                    return false;
+                }
+                return playerStats.getFactionReputation(factionId)
+                    >= faction.rankData[rank].factReputation;
             }
 
             @Override

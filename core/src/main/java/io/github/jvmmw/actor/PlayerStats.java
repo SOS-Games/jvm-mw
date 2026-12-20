@@ -80,6 +80,10 @@ public final class PlayerStats {
     private int reputation;
     /** Player faction ranks by lowercase faction id (mwmechanics/npcstats.cpp:86-153 @ f4bec41). */
     private final Map<String, Integer> factionRanks = new LinkedHashMap<>();
+    /** Per-faction reputation by lowercase faction id (npcstats.cpp:155-168 @ f4bec41). */
+    private final Map<String, Integer> factionReputation = new LinkedHashMap<>();
+    /** Expelled faction ids, lowercase (npcstats.cpp:126-148 @ f4bec41). */
+    private final java.util.Set<String> expelled = new java.util.LinkedHashSet<>();
 
     public PlayerStats() {
     }
@@ -194,6 +198,7 @@ public final class PlayerStats {
         }
         if (rank < 0) {
             factionRanks.remove(key);
+            expelled.remove(key);
             return;
         }
         if (rank >= 10) {
@@ -209,6 +214,56 @@ public final class PlayerStats {
     /** Live ranks snapshot by lowercase faction id, for dialogue conditions and saves. */
     public Map<String, Integer> factionRanks() {
         return new LinkedHashMap<>(factionRanks);
+    }
+
+    // OpenMW npcstats.cpp:155-168 @ f4bec41: absent reads 0; set is
+    // unconditional (no membership check) and unclamped.
+
+    public int getFactionReputation(String factionId) {
+        Integer rep = factionId == null ? null
+            : factionReputation.get(factionId.toLowerCase(Locale.ROOT));
+        return rep == null ? 0 : rep;
+    }
+
+    public void setFactionReputation(String factionId, int value) {
+        if (factionId != null) {
+            factionReputation.put(factionId.toLowerCase(Locale.ROOT), value);
+        }
+    }
+
+    /** Live reputation snapshot by lowercase faction id, for saves. */
+    public Map<String, Integer> factionReputations() {
+        return new LinkedHashMap<>(factionReputation);
+    }
+
+    // OpenMW npcstats.cpp:126-148 @ f4bec41.
+
+    public boolean getExpelled(String factionId) {
+        return factionId != null
+            && expelled.contains(factionId.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Inserts into the expelled set when absent and reports whether
+     * this call newly inserted it (the bridge's one-time message);
+     * rank and membership are untouched. Never prints.
+     */
+    public boolean expell(String factionId) {
+        if (factionId == null) {
+            return false;
+        }
+        return expelled.add(factionId.toLowerCase(Locale.ROOT));
+    }
+
+    public void clearExpelled(String factionId) {
+        if (factionId != null) {
+            expelled.remove(factionId.toLowerCase(Locale.ROOT));
+        }
+    }
+
+    /** Live expelled snapshot (lowercase ids), for derived terms and saves. */
+    public java.util.Set<String> expelledFactions() {
+        return new java.util.LinkedHashSet<>(expelled);
     }
 
     // npcstats.cpp:217-220 @ f4bec41
@@ -259,6 +314,36 @@ public final class PlayerStats {
             for (Map.Entry<String, Integer> e : ranks.entrySet()) {
                 if (e.getKey() != null && e.getValue() != null) {
                     factionRanks.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
+                }
+            }
+        }
+    }
+
+    /**
+     * Save-load restore of faction reputation: replaces the map
+     * with raw values (keys lowercased), mirroring
+     * restoreFactionRanks. Upstream readState drops zero entries
+     * (esm3/npcstats.cpp:486-487 @ f4bec41); the Java raw-restore
+     * convention keeps them (documented DIFFERS, unobservable).
+     */
+    public void restoreFactionReputation(Map<String, Integer> reputations) {
+        factionReputation.clear();
+        if (reputations != null) {
+            for (Map.Entry<String, Integer> e : reputations.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    factionReputation.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
+                }
+            }
+        }
+    }
+
+    /** Save-load restore of the expelled set: replaces with lowercased raw ids. */
+    public void restoreExpelled(java.util.Collection<String> factionIds) {
+        expelled.clear();
+        if (factionIds != null) {
+            for (String id : factionIds) {
+                if (id != null) {
+                    expelled.add(id.toLowerCase(Locale.ROOT));
                 }
             }
         }
