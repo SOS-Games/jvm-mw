@@ -49,6 +49,8 @@ public final class ContainerOpen {
     public static final class Placed {
         public final SceneNode node;
         public final String refId;
+        /** Retained placement identity for scripted activation (interpretercontext.cpp:440-459 @ f4bec41). */
+        public io.github.jvmmw.esm.CellRef cellRef;
         public final KfFile kf;
         /** Template contents copied from the record; the store fills from these on first open. */
         final List<io.github.jvmmw.esm.EsmObject.ContItem> template = new ArrayList<>();

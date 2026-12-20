@@ -40,6 +40,8 @@ public final class ItemTake {
         public final String rec;
         public final boolean book;
         public final String takeKey;
+        /** Retained placement identity for scripted activation (interpretercontext.cpp:440-459 @ f4bec41). */
+        public CellRef cellRef;
         /** The placed item as one unit (charge, soul, owner), from its CellRef. */
         public final ItemUnit unit;
         CellLight light;
@@ -76,6 +78,7 @@ public final class ItemTake {
         unit.factionRank = ref.factionRank;
         unit.globalVariable = ref.globalVariable;
         Placed placed = new Placed(node, ref.refId, obj.rec, "BOOK".equals(obj.rec), ref.takeKey(), unit);
+        placed.cellRef = ref;
         items.add(placed);
         return placed;
     }

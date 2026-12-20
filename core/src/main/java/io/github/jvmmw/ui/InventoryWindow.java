@@ -670,6 +670,26 @@ public final class InventoryWindow extends UiScreen {
         }
     }
 
+    // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
+    private io.github.jvmmw.settings.WindowRectSettings.WindowSettings winSettings;
+
+    /** Load this window's rects once; never reloaded on resize. */
+    public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
+        winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY);
+        // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        window.addListener(WindowChrome.dragListener(window,
+            io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY, store, () -> winSettings,
+            () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
+            () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+    }
+
+    private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
+        return winSettings != null
+            ? io.github.jvmmw.settings.WindowRectSettings.activeRect(winSettings)
+            : io.github.jvmmw.settings.WindowRectSettings.activeRect(
+                io.github.jvmmw.settings.WindowRectSettings.load(null, io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY));
+    }
+
     /**
      * Tracked-window placement (inventorywindow.cpp:243-252 setGuiMode
      * @ f4bec41): the regular-mode fraction rect (.015,.54,.45,.38 of
@@ -680,7 +700,7 @@ public final class InventoryWindow extends UiScreen {
      * onResChange); our resize dispatch reapplies on every resize.
      */
     public void onResize(float stageWidth, float stageHeight) {
-        float[] rect = UiScale.fractionRect(0.015f, 0.54f, 0.45f, 0.38f, stageWidth, stageHeight);
+        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
         window.setSize(rect[2], rect[3]);
         window.setPosition(rect[0], rect[1]);
         relayout(rect[2], rect[3]);

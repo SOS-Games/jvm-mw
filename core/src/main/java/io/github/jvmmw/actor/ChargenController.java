@@ -349,7 +349,8 @@ public final class ChargenController {
                 quizResultShown = false;
                 if (questionScreen != null) {
                     List<ChargenRules.QuestionStep> steps = questionSteps != null && !questionSteps.isEmpty()
-                        ? questionSteps : ChargenQuestionTexts.buildSteps(new Random());
+                        ? questionSteps : ChargenQuestionTexts.buildSteps(
+                            io.github.jvmmw.fallback.FallbackMap.shared(), new Random());
                     questionScreen.showQuiz(steps);
                     uiStack.push(questionScreen);
                 }

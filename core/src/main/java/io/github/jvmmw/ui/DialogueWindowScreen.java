@@ -1008,6 +1008,26 @@ public final class DialogueWindowScreen extends UiScreen {
         }
     }
 
+    // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
+    private io.github.jvmmw.settings.WindowRectSettings.WindowSettings winSettings;
+
+    /** Load this window's rects once; never reloaded on resize. */
+    public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
+        winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.DIALOGUE);
+        // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        window.addListener(WindowChrome.dragListener(window,
+            io.github.jvmmw.settings.WindowRectSettings.Window.DIALOGUE, store, () -> winSettings,
+            () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
+            () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+    }
+
+    private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
+        return winSettings != null
+            ? io.github.jvmmw.settings.WindowRectSettings.activeRect(winSettings)
+            : io.github.jvmmw.settings.WindowRectSettings.activeRect(
+                io.github.jvmmw.settings.WindowRectSettings.load(null, io.github.jvmmw.settings.WindowRectSettings.Window.DIALOGUE));
+    }
+
     // OpenMW dialogue.cpp:381-390 @ f4bec41 (onWindowResize):
     // unchanged size is a plain move; a real resize re-typesets.
     public void onResize(float stageWidth, float stageHeight) {
@@ -1015,7 +1035,7 @@ public final class DialogueWindowScreen extends UiScreen {
         // Tracked-window anchor (settings-default.cfg:783-786 dialogue
         // x/y/w/h .15/.5/.7/.45 via trackWindow @ f4bec41): position
         // only; the fixed content size does not stretch to the rect.
-        float[] rect = UiScale.fractionRect(0.15f, 0.5f, 0.7f, 0.45f, stageWidth, stageHeight);
+        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
         float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
         float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
             stageHeight - window.getHeight()));

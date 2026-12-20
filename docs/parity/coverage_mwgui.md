@@ -14,7 +14,7 @@ Mechanical count (Get-ChildItem `openmw/apps/openmw/mwgui/*.cpp`): 82 total .cpp
 
 
 
-Counts: PORTED=0 PARTIAL=71 MISSING=2 SKIPPED=8 DEEP=1 total=82 (mechanical .cpp count: 82).
+Counts: PORTED=0 PARTIAL=72 MISSING=1 SKIPPED=8 DEEP=1 total=82 (mechanical .cpp count: 82). (Batch-next, Dec 2026: pickpocketitemmodel MISSING→PARTIAL; video widget remains the only MISSING row.)
 
 
 
@@ -50,7 +50,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | console.cpp | In-game script console window + MWScript interpreter context, history/search/autocomplete | debug/EngineConsole.java + debug/DebugCli.java | PARTIAL | EngineConsole is a headless fixed debug-command registry ("No window"); no script interpreter, history, search, or selected-object context |
 
-| container.cpp | Container/corpse window: item transfer, take all, dispose corpse, drop | ui/LootScreen.java | PARTIAL | Take (per row or Take All) works via ContainerOpen; no put-back, drag, drop, or dispose-corpse ContainerWindow now wired (take/partial take/put-back/drag/dispose empties corpse); pickpocket mode and world-drop spawn still open. Gui-scale pass (Dec 2026): container fraction (.49,.54,.39,.38) shared by loot and dead-view. ||
+| container.cpp | Container/corpse window: item transfer, take all, dispose corpse, drop | ui/LootScreen.java | PARTIAL | Take (per row or Take All) works via ContainerOpen; no put-back, drag, drop, or dispose-corpse ContainerWindow now wired (take/partial take/put-back/drag/dispose empties corpse); world-drop spawn still open (pickpocket model built Dec 2026; activation wiring open). Gui-scale pass (Dec 2026): container fraction (.49,.54,.39,.38) shared by loot and dead-view. ||
 
 | containeritemmodel.cpp | Stack model behind container window: counts, take/drop moves, allowed-to-use check | render/ContainerOpen.java (contents + take/takeAll) | PARTIAL | Contents list with counts exists; no ownership/allowed-to-use check and no move-back/drop semantics |
 
@@ -120,7 +120,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | messagebox.cpp | MessageBox + manager/queue, interactive buttons | none found | PARTIAL | Status text only (BarterScreen/debug label); no modal boxes. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. MessageQueue + MessageBoxLayer wired (status lines); modal MessageDialog/TextInputDialog landed unwired. Gui-scale pass (Dec 2026): layer anchors bottom-center on resize. ||
 
-| pickpocketitemmodel.cpp | Pickpocket victim-inventory model | none found | MISSING | No pickpocket/steal UI or model. |
+| pickpocketitemmodel.cpp | Pickpocket victim-inventory model | `esm/PickpocketItemModel.java` | PARTIAL | Batch-next (Dec 2026): pure-logic model ported and unit-tested over PickpocketRules (hide rolls, bound/equipped/hidden filtering, steal/finish outcomes); living-NPC activation entry and crime-listener wiring deferred (no sneak-activate pickpocket path yet). |
 
 | postprocessorhud.cpp | Post-process shader editor HUD (debug) | none found | SKIPPED | Debug-only tooling; Java has no post-process chain to edit. |
 
@@ -146,7 +146,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | settings.cpp | Window rect/visibility persistence | settings/SettingsStore.java | PARTIAL | SettingsStore (slice-1 catalog) constructed at boot (wiring Pass 1); guiFontSize live for the measurer. Window rect/visibility persistence and cfg file load still absent (Pass 2 saves/settings) |
 
-| settingswindow.cpp | Options window (video/audio/gameplay) | none found (debug/DebugVars only) | PARTIAL | Debug vars/F3 only; no settings UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): shell seated behind menu Options; inert (no provider) until the saves/settings phase. Gui-scale pass (Dec 2026): tracked fraction (.1,.1,.8,.8) deferred. Batch 6 slice 2 (Dec 2026): fraction anchor landed (position-only; content does not stretch to the rect). |
+| settingswindow.cpp | Options window (video/audio/gameplay) | none found (debug/DebugVars only) | PARTIAL | Debug vars/F3 only; no settings UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (chargen, Dec 2026): shell seated behind menu Options; inert (no provider) until the saves/settings phase. Gui-scale pass (Dec 2026): tracked fraction (.1,.1,.8,.8) deferred. Batch 6 slice 2 (Dec 2026): fraction anchor landed (position-only; content does not stretch to the rect). Batch-next2 (Dec 2026): `settings/WindowRectSettings` model built (cfg defaults, load/save/maximize/pin); screen seating still deferred. Batch-next3 (Dec 2026): all eight tracked screens seated from `[Windows]` rects (loaded once in buildUi via setSettingsStore; never reloaded on resize); maximize/pin buttons and drag-save still deferred (no drag seam). |
 
 | sortfilteritemmodel.cpp | Sort/filter item model decorator | none found | PARTIAL | Carry order kept (first-seen); no sort, filter, or categories. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ItemSortFilter landed and drives both windows. ||
 
@@ -184,7 +184,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | videowidget.cpp | Movie/Bink playback widget | none found | MISSING | No video playback found in Java tree. |
 
-| waitdialog.cpp | Rest/wait picker + rest resolution | none found | PARTIAL | No wait/rest dialog; spec only (docs/rest-waiting.md). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. ||
+| waitdialog.cpp | Rest/wait picker + rest resolution | ui/WaitDialogScreen.java | PARTIAL | No wait/rest dialog; spec only (docs/rest-waiting.md). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. Batch-next4 (Dec 2026): wired in JvmMwApp (T key + bed ShowRestMenu path, RestGate gate, per-hour restore+calendar advance, until-healed); enemies/noSleep/werewolf inputs fixed false, no region sleep list, level-up screen absent. |
 
 | widgets.cpp | MWAttribute/DynamicStat/EffectList widgets | ui/HudScreen bars; ui/CharacterScreen lines | PARTIAL | Bars/text lines substitute; no reusable stat/effect widgets. StatRow/DynamicStatBar/EffectLine actors landed unwired (HUD rebuild deferred). ||
 

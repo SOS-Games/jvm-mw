@@ -220,6 +220,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     private EsmFile.LoadedCell loadedCell;
     private ForwardRenderer renderer;
     private AudioBox audio;
+    /** Lua script host (luamanagerimp.cpp @ f4bec41); bindings live with service adapters for core/settings/cell/world/magic, other callbacks default until their services are wired. */
+    private io.github.jvmmw.lua.LuaGameHost luaHost;
+    /** Lua cell/ref handles for the service adapters; cleared on cell change so stale script userdata cannot alias a new cell. */
+    private io.github.jvmmw.luasvc.LuaHandleRegistry luaHandles;
+    private boolean luaErrorLogged;
     private Stage stage;
     // Combined OpenMW gui scale factor and its int(drawable/window)
     // width ratio, captured at build (windowmanagerimp.cpp:207-212).
@@ -344,6 +349,48 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final List<JournalEntry> journalEntries = new ArrayList<>();
     /** Script-written globals (lowercase name), laid over ESM defaults. */
     private final Map<String, Float> scriptGlobals = new HashMap<>();
+    /** Calendar clock (datetimemanager.cpp @ f4bec41); drives the calendar keys in scriptGlobals. */
+    private final io.github.jvmmw.world.DateTimeManager calendar = new io.github.jvmmw.world.DateTimeManager();
+    /** Fallback values seeded once in buildUi (fallback.cpp @ f4bec41); shared with static render helpers. */
+    private final io.github.jvmmw.fallback.FallbackMap fallbackMap = io.github.jvmmw.fallback.FallbackMap.shared();
+    /** ESM records loaded once for Lua/MWScript services (hoisted from initLuaHost). */
+    private EsmFile luaEsm;
+    /** MWScript globals store mirroring scriptGlobals (parent wiring). */
+    private io.github.jvmmw.mwscript.MwGlobalsStore mwGlobals;
+    /** MWScript host (fires global and scripted-ref scripts per frame). */
+    private io.github.jvmmw.mwscript.MwScriptHost mwHost;
+    private io.github.jvmmw.mwscript.AppWorld mwWorld;
+    /** Scripted-first activation seam (interpretercontext.cpp:440-459 @ f4bec41). */
+    private io.github.jvmmw.mwscript.AppActivation mwActivation;
+    /** Rest/wait dialog (waitdialog.cpp @ f4bec41); constructed in buildUi. */
+    private io.github.jvmmw.ui.WaitDialogScreen waitDialog;
+    /** Whether the open rest dialog is sleeping (bed/can-sleep) vs waiting. */
+    private boolean pendingSleeping;
+    /** GMST reads over the retained ESM records (loadgmst.cpp @ f4bec41). */
+    private io.github.jvmmw.luasvc.GmstLookup gmstLookup;
+
+    /** Lock-gate context for a fresh builder (door.cpp/container.cpp @ f4bec41). */
+    private void wireLockGate(io.github.jvmmw.render.CellSceneBuilder builder) {
+        if (builder == null) {
+            return;
+        }
+        builder.lockKeyProvider = key -> findPlayerUnit(key) != null;
+        builder.lockKeyName = key -> barterItemName(key);
+        builder.lockMessageSink = text -> queueMessage(text);
+    }
+    /** Scripted refs of the current cell, rebuilt on cell identity change. */
+    private final java.util.List<Object> mwScriptedRefs = new java.util.ArrayList<>();
+    private EsmFile.LoadedCell lastMwCell;
+    private boolean mwErrorLogged;
+    /** Translation storage for dialogue/journal topics (translation.cpp @ f4bec41). */
+    private io.github.jvmmw.translation.TranslationStorage translationStorage;
+    /** Debug GL overlays (inert until data feeders publish; F8/F10 toggles). */
+    private final io.github.jvmmw.render.ActorsPathsGlDebug actorsPathsGl =
+        new io.github.jvmmw.render.ActorsPathsGlDebug(null);
+    private final io.github.jvmmw.render.RecastMeshGlDebug recastMeshGl =
+        new io.github.jvmmw.render.RecastMeshGlDebug(null);
+    /** Effect shell with EMPTY source (no producers yet; lifecycle wired). */
+    private io.github.jvmmw.render.EffectManager effectManager;
     /** NPC id (lowercase) Ã¢â€ â€™ current disposition, moved by result scripts. */
     private final Map<String, Integer> actorDispositions = new HashMap<>();
     private ContainerOpen.Placed lootPlaced;
@@ -884,6 +931,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!avatarPreview) {
             buildUi();
         }
+        if (!uiPreview && !avatarPreview) {
+            initLuaHost();
+        }
         chargenBoot = !uiPreview && !avatarPreview && !shotMode && !tpMode && !hasStartupCellArg();
         if (uiPreview) {
             setupUiPreview();
@@ -945,6 +995,26 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (keycode == Input.Keys.F7) {
                     boolean on = BulletColliderDebug.toggleVisible();
                     Gdx.app.log("JVM-MW", on ? "colliders on" : "colliders off");
+                    return true;
+                }
+                if (keycode == Input.Keys.F8) {
+                    boolean on = io.github.jvmmw.render.ActorsPathsGlDebug.toggleVisible();
+                    if (on) {
+                        actorsPathsGl.attach(root);
+                    } else {
+                        actorsPathsGl.detach();
+                    }
+                    Gdx.app.log("JVM-MW", on ? "actor paths on" : "actor paths off");
+                    return true;
+                }
+                if (keycode == Input.Keys.F10) {
+                    boolean on = io.github.jvmmw.render.RecastMeshGlDebug.toggleVisible();
+                    if (on) {
+                        recastMeshGl.attach(root);
+                    } else {
+                        recastMeshGl.detach();
+                    }
+                    Gdx.app.log("JVM-MW", on ? "recast mesh on" : "recast mesh off");
                     return true;
                 }
                 if (keycode == Input.Keys.F9) {
@@ -1017,6 +1087,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                             return true;
                         }
                     }
+                    if (cellBuilder != null && !isLoading() && mwActivation != null) {
+                        io.github.jvmmw.esm.CellRef looked = cellBuilder.lookedRef(eye, lookDir);
+                        if (looked != null && mwActivation.tryScriptedActivation(looked)) {
+                            return true;
+                        }
+                    }
                     if (cellBuilder != null && !isLoading()) {
                         String msg = cellBuilder.activateLooking(eye, lookDir);
                         Gdx.app.log("JVM-MW", msg == null ? "activate none in range" : msg);
@@ -1036,6 +1112,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                         if (takenUnit != null) {
                             playerStore.add(takenUnit, takenUnit.getCount(), playerMaxCharge());
                         }
+                    }
+                    return true;
+                }
+                if (keycode == Input.Keys.T) {
+                    // OpenMW A_Rest (bindingsmanager.cpp:274 @ f4bec41): no GUI mode open.
+                    if (!isLoading() && uiStack != null && !uiStack.modalOpen() && !chargenActive) {
+                        openWaitDialog(null);
                     }
                     return true;
                 }
@@ -1267,6 +1350,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             try {
                 if (cellBuilder.step(LOAD_BUDGET_BOOT_NS)) {
                     root = cellBuilder.end();
+                    attachDebugOverlays();
                     if (keepEye && loadedCell != null && !loadedCell.interior) {
                         keepWalkCamera();
                     } else {
@@ -1373,6 +1457,19 @@ public final class JvmMwApp extends ApplicationAdapter {
                 builder.dispose();
                 builder = null;
             }
+            actorsPathsGl.detach();
+            recastMeshGl.detach();
+            if (effectManager != null) {
+                effectManager.clear();
+                effectManager = null;
+            }
+            if (mwHost != null && loadedCell != null) {
+                for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+                    mwHost.forgetRef(ref);
+                }
+                mwScriptedRefs.clear();
+                lastMwCell = null;
+            }
             if (cellBuilder != null) {
                 cellBuilder.dispose();
                 cellBuilder = null;
@@ -1427,7 +1524,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         disposeScene();
         try {
             loadedCell = cell;
+            if (luaHandles != null) {
+                luaHandles.clear();
+            }
             cellBuilder = new CellSceneBuilder();
+            wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.takenKeys = takenKeys;
             cellBuilder.begin(loadedCell);
@@ -1457,9 +1558,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         try {
             disposeScene();
             loadedCell = cell;
+            if (luaHandles != null) {
+                luaHandles.clear();
+            }
             lastWalkGx = loadedCell.gridX;
             lastWalkGy = loadedCell.gridY;
             cellBuilder = new CellSceneBuilder();
+            wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.takenKeys = takenKeys;
             cellBuilder.begin(loadedCell);
@@ -1691,8 +1796,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             profiler.addWalkGpuNs(System.nanoTime() - swapStart);
             CellSceneBuilder old = cellBuilder;
             cellBuilder = walkBuilder;
+            wireLockGate(cellBuilder);
             root = nextRoot;
+            attachDebugOverlays();
             loadedCell = walkIncoming;
+            if (luaHandles != null) {
+                luaHandles.clear();
+            }
             walkBuilder = null;
             walkIncoming = null;
             walkStepping = false;
@@ -2933,6 +3043,19 @@ public final class JvmMwApp extends ApplicationAdapter {
         } else {
             value = obj.value;
         }
+        // OpenMW misc.cpp:75-107 @ f4bec41 (Miscellaneous::getValue):
+        // gold stacks price 1, filled soul gems carry the soul value.
+        // The rebalance setting key has no catalog entry yet, so false.
+        ItemUnit miscUnit = findPlayerUnit(itemId);
+        String soulId = miscUnit == null ? "" : miscUnit.getSoul();
+        Integer creatureSoul = null;
+        if (soulId != null && !soulId.isEmpty() && loadedCell != null) {
+            EsmCreature creature = loadedCell.creatures.get(soulId.toLowerCase(Locale.ROOT));
+            creatureSoul = creature == null ? null : creature.soul;
+        }
+        value = io.github.jvmmw.esm.MiscValue.getValue(value,
+            io.github.jvmmw.esm.ContainerStore.isGoldId(itemId),
+            miscUnit == null ? 1 : miscUnit.getCount(), soulId, creatureSoul, false, itemId);
         // OpenMW tradewindow.cpp:38-46 @ f4bec41 (getEffectiveValue):
         // condition-carrying items price by normalized health.
         if (CombatRules.hasItemHealth(obj)) {
@@ -3397,10 +3520,18 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     // ---- Phase 9 slice 1: snapshot collect/apply ----
 
+    /** Script globals copy with the six calendar keys written fresh (save body). */
+    private java.util.Map<String, Float> calendarScriptGlobalsCopy() {
+        java.util.Map<String, Float> copy = new java.util.HashMap<>(scriptGlobals);
+        io.github.jvmmw.world.CalendarGlobals.writeToMap(calendar, copy);
+        return copy;
+    }
+
     /** Collect the full present-state snapshot for {@code description}. */
     private SaveSnapshot collectSnapshot(String description) {
         boolean interior = loadedCell != null && loadedCell.interior;
-        int days = (int) (renderer.cycle.hoursPassed / 24f);
+        io.github.jvmmw.world.CalendarGlobals.Snapshot calendarSnap =
+            io.github.jvmmw.world.CalendarGlobals.Snapshot.of(calendar);
         SaveFormat.Header header = new SaveFormat.Header.Builder()
             .description(description)
             .playerName(playerIdentity.name)
@@ -3408,12 +3539,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             .playerClassId(playerIdentity.clazz == null ? "" : playerIdentity.clazz.id)
             .playerClassName(playerIdentity.clazz == null ? "" : playerIdentity.clazz.displayName)
             .playerCellName(interior && currentVfs != null ? currentVfs : "")
-            .gameHour(renderer.cycle.hour)
-            .epochDay(1)
-            .epochMonth(1)
-            .epochYear(1)
+            .gameHour(calendarSnap.gameHour())
+            .epochDay(calendarSnap.day())
+            .epochMonth(calendarSnap.month())
+            .epochYear(calendarSnap.year())
             .timePlayedSeconds(timePlayedSeconds)
-            .currentDay(days + 1)
+            .currentDay(calendarSnap.daysPassed() + 1)
             .currentHealth(playerVitals.health)
             .maximumHealth(playerVitals.maxHealth())
             .contentFiles(java.util.List.of())
@@ -3484,7 +3615,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             .usedPowers(knownSpells.usedPowers())
             .journalEntries(new java.util.ArrayList<>(journalEntries))
             .journalStages(new java.util.LinkedHashMap<>(journalStages))
-            .scriptGlobals(new java.util.HashMap<>(scriptGlobals))
+            .scriptGlobals(calendarScriptGlobalsCopy())
             .actorDispositions(new java.util.HashMap<>(actorDispositions))
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
@@ -3607,6 +3738,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         journalStages.putAll(s.journalStages());
         scriptGlobals.clear();
         scriptGlobals.putAll(s.scriptGlobals());
+        io.github.jvmmw.world.CalendarGlobals.Snapshot headerFallback =
+            new io.github.jvmmw.world.CalendarGlobals.Snapshot(s.header().gameHour(),
+                Math.max(0, s.header().currentDay() - 1), s.header().epochDay(),
+                s.header().epochMonth(), s.header().epochYear(),
+                io.github.jvmmw.world.CalendarGlobals.Snapshot.defaults().timeScale());
+        io.github.jvmmw.world.CalendarGlobals.setupFrom(calendar, scriptGlobals,
+            loadedCell == null ? java.util.Map.of() : loadedCell.globals, headerFallback);
+        io.github.jvmmw.world.CalendarGlobals.writeToMap(calendar, scriptGlobals);
+        if (renderer != null && renderer.cycle != null) {
+            renderer.cycle.hour = calendar.getGameHour();
+        }
+        if (mwGlobals != null) {
+            mwGlobals.loadValues(scriptGlobals, loadedCell == null ? null : loadedCell.globalTypes);
+        }
+        if (luaHost != null) {
+            luaHost.gameLoaded();
+        }
         actorDispositions.clear();
         actorDispositions.putAll(s.actorDispositions());
         pruneWorn();
@@ -4265,7 +4413,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             loadedCell.spells,
             new java.util.ArrayList<>(loadedCell.spells.values()),
             loadedCell.skillsByIndex,
-            ChargenQuestionTexts.buildSteps(combatRng));
+            ChargenQuestionTexts.buildSteps(io.github.jvmmw.fallback.FallbackMap.shared(), combatRng));
         chargenController.setPlayerRecord(loadedCell.npcs.get("player"));
         chargenController.setEffectsByIndex(loadedCell.magicEffectsByIndex);
         chargenFed = true;
@@ -4624,7 +4772,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             topicEntries.add(new JournalModel.TopicEntryRecord(
                 entry.questId, entry.actorName, entry.text));
         }
-        return new JournalModel(stamped, quests, topics, topicEntries, name -> name, form -> form);
+        JournalModel.KeywordProvider keywordProvider =
+            translationStorage == null ? name -> name : translationStorage::topicKeyword;
+        java.util.function.Function<String, String> standardForm =
+            translationStorage == null ? form -> form : translationStorage.topicStandardForm();
+        return new JournalModel(stamped, quests, topics, topicEntries, keywordProvider, standardForm);
     }
 
     /** TextColours journal colours (DEFAULT fallback until skin tags resolve). */
@@ -4697,7 +4849,14 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         @Override
         public void setGlobal(String name, float value) {
-            scriptGlobals.put(name.toLowerCase(java.util.Locale.ROOT), value);
+            String key = name.toLowerCase(java.util.Locale.ROOT);
+            if (io.github.jvmmw.world.CalendarGlobals.isCalendarKey(key)) {
+                calendar.updateGlobalFloat(key, value);
+            }
+            if (mwGlobals != null) {
+                mwGlobals.loadValues(java.util.Map.of(key, value), null);
+            }
+            scriptGlobals.put(key, value);
         }
 
         @Override
@@ -4827,6 +4986,152 @@ public final class JvmMwApp extends ApplicationAdapter {
             ? npc.skills[PlayerStats.SKILL_SPEECHCRAFT] : 25;
     }
 
+    /**
+     * Lua host lifecycle (luamanagerimp.cpp @ f4bec41): binding packages
+     * register once; global scripts load by VFS path (default set is
+     * only the conditional worldeventhandlers opt-in). Any failure logs
+     * and disables Lua rather than breaking startup.
+     */
+    private void initLuaHost() {
+        try {
+            // Service adapters (luasvc): real cell/magic record data behind
+            // the frozen binding seams. ESM records load once here; on
+            // failure they degrade to cell-local data instead of disabling Lua.
+            // UiBindings seam is settings-backed (buildUi runs before this init).
+            io.github.jvmmw.luasvc.LuaHandleRegistry handles =
+                new io.github.jvmmw.luasvc.LuaHandleRegistry();
+            luaHandles = handles;
+            luaEsm = null;
+            try {
+                luaEsm = EsmFile.load(EsmReader.open(TestData.esmPath()));
+            } catch (Throwable esmFailure) {
+                Gdx.app.error("JVM-MW", "Lua ESM records unavailable; lookups degrade to cell-local data", esmFailure);
+            }
+            // Calendar boot setup (datetimemanager.cpp:53-64 read order);
+            // boot-only: never re-setup on cell load or travel.
+            io.github.jvmmw.world.CalendarGlobals.setupFrom(calendar, scriptGlobals,
+                luaEsm == null ? java.util.Map.of() : luaEsm.globals);
+            io.github.jvmmw.world.CalendarGlobals.writeToMap(calendar, scriptGlobals);
+            Gdx.app.log("JVM-MW", "calendar hour=" + calendar.getGameHour()
+                + " timescale=" + calendar.getGameTimeScale());
+            java.util.function.Supplier<EsmFile.LoadedCell> cellNow = () -> loadedCell;
+            io.github.jvmmw.lua.CoreBindings.CoreSeam luaCoreBase =
+                io.github.jvmmw.luasvc.LuaServiceAdapters.coreSeam(settingsStore,
+                    null, () -> timePlayedSeconds, null, this::isLoading,
+                    () -> Gdx.graphics.getDeltaTime(), new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm));
+            io.github.jvmmw.lua.CoreBindings luaCore = new io.github.jvmmw.lua.CoreBindings(
+                new io.github.jvmmw.lua.CoreBindings.CoreSeam() {
+                    @Override public int gameDifficulty() { return difficultySetting(); }
+                    @Override public double simulationTime() { return luaCoreBase.simulationTime(); }
+                    @Override public double simulationTimeScale() { return luaCoreBase.simulationTimeScale(); }
+                    @Override public double gameTime() { return luaCoreBase.gameTime(); }
+                    @Override public boolean worldPaused() { return luaCoreBase.worldPaused(); }
+                    @Override public double realFrameDuration() { return luaCoreBase.realFrameDuration(); }
+                    @Override public Object gmst(String setting) { return luaCoreBase.gmst(setting); }
+                });
+            luaHost = new io.github.jvmmw.lua.LuaGameHost(java.util.List.of(
+                luaCore,
+                new io.github.jvmmw.lua.SettingsBindings(
+                    io.github.jvmmw.luasvc.LuaSectionStores.globalStore(),
+                    io.github.jvmmw.luasvc.LuaSectionStores.playerStore(),
+                    io.github.jvmmw.lua.SettingsBindings.Mode.GLOBAL),
+                io.github.jvmmw.lua.UiBindings.withSettingsStore(settingsStore, null),
+                new io.github.jvmmw.lua.UtilBindings(),
+                new io.github.jvmmw.lua.ObjectBindings(),
+                new io.github.jvmmw.lua.PlayerBindings(),
+                new io.github.jvmmw.lua.CellBindings(
+                    io.github.jvmmw.luasvc.LuaServiceAdapters.cellCallbacks(cellNow, handles, luaEsm)),
+                new io.github.jvmmw.lua.WorldBindings(
+                    io.github.jvmmw.luasvc.LuaServiceAdapters.worldCallbacks(
+                        renderer == null ? null : renderer.cycle, cellNow, calendar, scriptGlobals)),
+                new io.github.jvmmw.lua.AnimationBindings(),
+                new io.github.jvmmw.lua.MagicBindings(
+                    io.github.jvmmw.luasvc.LuaServiceAdapters.magicCallbacks(luaEsm, actor -> null)),
+                new io.github.jvmmw.lua.InputBindings()));
+            luaHost.setScriptSource(path -> {
+                try {
+                    return TestData.vfsExists(path)
+                        ? new String(TestData.readBytes(path), java.nio.charset.StandardCharsets.UTF_8) : null;
+                } catch (Exception e) {
+                    return null;
+                }
+            });
+            luaHost.init();
+            luaHost.loadGlobalScripts(java.util.List.of("scripts/omw/worldeventhandlers.lua"));
+            initMwScriptHost();
+        } catch (Throwable t) {
+            Gdx.app.error("JVM-MW", "Lua host init failed; continuing without Lua", t);
+            luaHost = null;
+        }
+    }
+
+    /** MWScript host creation (parent wiring): ESM globals seed the store, writes mirror into scriptGlobals. */
+    private void initMwScriptHost() {
+        if (luaEsm == null) {
+            Gdx.app.log("JVM-MW", "MWScript host skipped: no ESM records");
+            return;
+        }
+        try {
+            mwGlobals = new io.github.jvmmw.mwscript.MwGlobalsStore(null, luaEsm.globalTypes);
+            mwGlobals.loadValues(luaEsm.globals, luaEsm.globalTypes);
+            mwGlobals.loadValues(scriptGlobals, null);
+            mwGlobals.mirrorTo(scriptGlobals);
+            io.github.jvmmw.mwscript.AppWorld world = new io.github.jvmmw.mwscript.AppWorld(
+                () -> loadedCell, playerIdentity, ref -> {
+                    if (mwHost == null) {
+                        throw new IllegalStateException("world not available in this context");
+                    }
+                    return mwHost.localsForRef(ref);
+                });
+            mwWorld = world;
+            io.github.jvmmw.mwscript.AppMessages messages = new io.github.jvmmw.mwscript.AppMessages(
+                () -> messageQueue, msg -> Gdx.app.log("MWScript", msg));
+            mwActivation = new io.github.jvmmw.mwscript.AppActivation(() -> mwHost, world,
+                ref -> {
+                    if (mwHost == null) {
+                        return false;
+                    }
+                    try {
+                        String scriptId = world.scriptOf(ref);
+                        if (scriptId == null || scriptId.isEmpty()) {
+                            return false;
+                        }
+                        mwHost.manager().run(scriptId, mwHost.contextFor(mwHost.localsForRef(ref), ref));
+                        return true;
+                    } catch (Throwable failure) {
+                        if (!mwErrorLogged) {
+                            mwErrorLogged = true;
+                            Gdx.app.error("JVM-MW", "MWScript activation run failed (logged once)", failure);
+                        }
+                        return false;
+                    }
+                },
+                (ref, actor) -> cellBuilder == null ? null : cellBuilder.activateRef(ref));
+            gmstLookup = new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm);
+            io.github.jvmmw.mwscript.Extensions.Callbacks scriptCallbacks =
+                new io.github.jvmmw.mwscript.Extensions.Callbacks();
+            scriptCallbacks.gui = new io.github.jvmmw.mwscript.GuiExtensions.Callbacks() {
+                @Override
+                public boolean sleepInBed(String bedId) {
+                    // mechanicsmanagerimp.cpp:937-962 @ f4bec41 degrades to
+                    // allowed: werewolf/enemy/owned-bed gates have no source yet.
+                    return false;
+                }
+
+                @Override
+                public void pushRestMenu(String bedId) {
+                    openWaitDialog(bedId);
+                }
+            };
+            mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
+                messages, msg -> Gdx.app.error("MWScript", msg));
+            Gdx.app.log("JVM-MW", "MWScript host ready");
+        } catch (Throwable failure) {
+            mwHost = null;
+            Gdx.app.error("JVM-MW", "MWScript host init failed; scripts disabled", failure);
+        }
+    }
+
     /** Game difficulty setting, clamped as OpenMW's sanitizer does (game.hpp:27 @ f4bec41). */
     private int difficultySetting() {
         int d = settingsStore == null ? 0 : settingsStore.getInt("difficulty", "Game");
@@ -4925,7 +5230,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         dialogueManager = new DialogueManager(loadedCell.dials,
-            new FactionReactionStore(null), null, null, null, null, null,
+            new FactionReactionStore(null), translationStorage, null, null, null, null,
             dialogueEffects, dialogueJournal, dialoguePersuasion,
             () -> combatRng.nextInt(100), () -> false, null);
         dialogueDialsFor = loadedCell.dials;
@@ -5285,6 +5590,131 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     /** Show one status line through the shared message queue. */
+    private float gmstFloat(String key, float dflt) {
+        if (gmstLookup == null) {
+            return dflt;
+        }
+        Object value = gmstLookup.apply(key);
+        return value instanceof Number n ? n.floatValue() : dflt;
+    }
+
+    // OpenMW waitdialog.cpp:87-116 @ f4bec41 (setPtr gate).
+    private void openWaitDialog(String bedId) {
+        if (waitDialog == null || uiStack == null || isLoading()) {
+            return;
+        }
+        boolean hasBed = bedId != null && !bedId.isEmpty();
+        // enemiesNearby/noSleep/werewolf have no Java source yet (fixed false).
+        io.github.jvmmw.actor.RestGate.Decision decision = io.github.jvmmw.actor.RestGate.decide(
+            WaterMesh.eyeBelow(eye.y), !BulletWorld.onGround, hasBed, false, true);
+        if (!decision.allowed()) {
+            for (String message : decision.messages()) {
+                queueMessage(message);
+            }
+            return;
+        }
+        pendingSleeping = decision.sleeping();
+        waitDialog.setHealedButtonVisible(pendingSleeping && !playerPoolsFull());
+        if (!"wait".equals(uiStack.currentName())) {
+            uiStack.push(waitDialog);
+            if (stage != null) {
+                waitDialog.onResize(stage.getWidth(), stage.getHeight());
+            }
+        }
+        waitDialog.show(restDateLine());
+    }
+
+    private boolean playerPoolsFull() {
+        return playerVitals == null
+            || (playerVitals.health >= playerVitals.maxHealth()
+                && playerVitals.magicka >= playerVitals.maxMagicka());
+    }
+
+    private String restDateLine() {
+        io.github.jvmmw.world.CalendarGlobals.Snapshot s =
+            io.github.jvmmw.world.CalendarGlobals.Snapshot.of(calendar);
+        return s.day() + "/" + (s.month() + 1) + "/" + s.year() + " " + (int) s.gameHour() + ":00";
+    }
+
+    // OpenMW waitdialog.cpp:204-229 @ f4bec41. No region sleep list exists
+    // in Java yet, so the interrupt roll never fires (hasSleepList false).
+    private int restInterruptAt(int hours) {
+        return io.github.jvmmw.actor.RestRules.interruptAtFor(hours, 0,
+            gmstFloat("fsleeprandmod", 0f), gmstFloat("fsleeprestmod", 0f), false);
+    }
+
+    private void popWaitDialog() {
+        if (uiStack != null && "wait".equals(uiStack.currentName())) {
+            uiStack.forcePop();
+        }
+    }
+
+    private io.github.jvmmw.ui.WaitDialogScreen.Listener newWaitDialogListener() {
+        return new io.github.jvmmw.ui.WaitDialogScreen.Listener() {
+            @Override
+            public void onWait(int hours) {
+                int interruptAt = restInterruptAt(hours);
+                if (interruptAt >= 0) {
+                    waitDialog.startWaiting(hours, interruptAt);
+                }
+            }
+
+            @Override
+            public void onWaitUntilHealed() {
+                if (!pendingSleeping || playerPoolsFull()) {
+                    return;
+                }
+                int hours = io.github.jvmmw.actor.RestRules.hoursToRest(playerVitals,
+                    playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_ENDURANCE),
+                    playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_INTELLIGENCE),
+                    gmstFloat("frestmagicmult", 0f), false);
+                waitDialog.startWaiting(hours, restInterruptAt(hours));
+            }
+
+            // OpenMW waitdialog.cpp:258-267 @ f4bec41: rest(1) then advanceTime(1) per hour.
+            @Override
+            public void onHourTick(int currentHour, int totalHours) {
+                float endurance = playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_ENDURANCE);
+                float intelligence = playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_INTELLIGENCE);
+                float enc = 0f;
+                if (cellBuilder != null) {
+                    float carried = playerStore.getWeight();
+                    float burdened = MovementRules.encumbrance(carried,
+                        cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FEATHER),
+                        cellBuilder.playerEffectAggregate(MagicRules.EFFECT_BURDEN));
+                    float capacity = MovementRules.capacity(
+                        playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
+                    enc = MovementRules.normalizedEncumbrance(burdened, capacity);
+                }
+                // Stunted-magicka duration has no Java source; magicka rate x1.
+                io.github.jvmmw.actor.RestRules.restoreOneHour(playerVitals, endurance, intelligence,
+                    gmstFloat("frestmagicmult", 0f), enc,
+                    gmstFloat("ffatiguereturnbase", 0f), gmstFloat("ffatiguereturnmult", 0f),
+                    gmstFloat("fendfatiguemult", 0f), pendingSleeping, 1.0);
+                io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, 1.0);
+                if (playerVitals.dead()) {
+                    waitDialog.stopWaiting();
+                    popWaitDialog();
+                }
+            }
+
+            @Override
+            public void onFinished() {
+                // The level-up dialog hook (waitdialog.cpp:286-289) has no
+                // Java screen yet; finishing just closes the dialog.
+                if (uiStack != null && "wait".equals(uiStack.currentName())) {
+                    uiStack.pop();
+                }
+            }
+
+            @Override
+            public void onInterrupted() {
+                queueMessage("#{sSleepInterrupt}");
+                popWaitDialog();
+            }
+        };
+    }
+
     private void queueMessage(String text) {
         if (messageQueue == null || text == null || text.isEmpty()) {
             return;
@@ -6357,6 +6787,38 @@ public final class JvmMwApp extends ApplicationAdapter {
         } catch (Exception e) {
             Gdx.app.log("JVM-MW", "settings.cfg load failed: " + e.getMessage());
         }
+        // Fallback seeding: shipped defaults first, then cfg files (init is
+        // putIfAbsent, so the first writer wins; files/openmw.cfg @ f4bec41).
+        try {
+            int defaults = io.github.jvmmw.fallback.FallbackDefaults.seedInto(fallbackMap);
+            int seeded = io.github.jvmmw.fallback.FallbackSeeder.seed(fallbackMap,
+                io.github.jvmmw.fallback.FallbackSeeder.defaultSources(settingsFilePath, TestData.dataRoot()));
+            Gdx.app.log("JVM-MW", "fallback tokens seeded=" + seeded + " defaults=" + defaults);
+        } catch (Throwable seedFailure) {
+            Gdx.app.error("JVM-MW", "fallback seeding failed", seedFailure);
+        }
+        // Translation files (cel/top/mrk) for dialogue/journal topics; absent files stay identity.
+        translationStorage = new io.github.jvmmw.translation.TranslationStorage();
+        translationStorage.setEncoder(dataEncoding);
+        try {
+            translationStorage.loadTranslationData(new io.github.jvmmw.translation.TranslationStorage.DataFiles() {
+                @Override
+                public boolean doesExist(String fileName) {
+                    return TestData.vfsExists(fileName);
+                }
+
+                @Override
+                public byte[] readAllBytes(String fileName) throws java.io.IOException {
+                    try {
+                        return TestData.readBytes(fileName);
+                    } catch (Exception e) {
+                        throw new java.io.IOException("failed to open translation file: " + fileName, e);
+                    }
+                }
+            }, "Morrowind.esm");
+        } catch (Throwable translationFailure) {
+            Gdx.app.error("JVM-MW", "translation data load failed", translationFailure);
+        }
         settingsProvider = new SettingsScreenProvider(settingsStore,
             (entry, value) -> applyBoundSetting(entry, value));
         for (SettingsCatalog.Entry entry : settingsProvider.debugVarsBoundEntries()) {
@@ -6954,7 +7416,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
                 creditServiceMerchant(destination.price());
                 if (renderer != null && renderer.cycle != null) {
-                    renderer.cycle.hoursPassed += destination.hours();
+                    io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, destination.hours());
                 }
                 EsmNpc.TransportDest dest = pendingTravelDests.get(index);
                 String key = dest.cellName != null && !dest.cellName.isEmpty()
@@ -7065,7 +7527,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // Training takes two hours (trainingwindow.cpp @ f4bec41);
                 // the progress animation is applied instantly here.
                 if (renderer != null && renderer.cycle != null) {
-                    renderer.cycle.hoursPassed += 2.0;
+                    io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, 2.0);
                 }
                 training.setProgress(1f);
                 training.finishTraining();
@@ -7642,6 +8104,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                 popService("settings");
             }
         });
+        // Tracked-window rects load once from [Windows] (settings-default.cfg @ f4bec41).
+        loot.setSettingsStore(settingsStore);
+        character.setSettingsStore(settingsStore);
+        inventory.setSettingsStore(settingsStore);
+        dialogue.setSettingsStore(settingsStore);
+        barter.setSettingsStore(settingsStore);
+        spellList.setSettingsStore(settingsStore);
+        mapScreen.setSettingsStore(settingsStore);
+        settingsScreen.setSettingsStore(settingsStore);
+        waitDialog = new io.github.jvmmw.ui.WaitDialogScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        waitDialog.setListener(newWaitDialogListener());
         loadingScreen = new LoadingScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         chargenController = new ChargenController(uiStack, playerIdentity,
             new ChargenNameScreen(skin, panel, menuTextures == null ? null : menuTextures.divider()),
@@ -7655,7 +8129,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             mainMenuScreen,
             java.util.List.of(), java.util.List.of(), java.util.List.of(), java.util.List.of(),
             java.util.Map.of(), java.util.List.of(), null,
-            ChargenQuestionTexts.buildSteps(combatRng),
+            ChargenQuestionTexts.buildSteps(io.github.jvmmw.fallback.FallbackMap.shared(), combatRng),
             new ChargenController.ApplyCallback() {
                 @Override
                 public void onName(String name) {
@@ -7685,6 +8159,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 @Override
                 public void onFinished() {
                     chargenActive = false;
+                    if (luaHost != null) {
+                        luaHost.newGameStarted();
+                    }
                 }
 
                 @Override
@@ -7826,9 +8303,54 @@ public final class JvmMwApp extends ApplicationAdapter {
         hud.showEnemy(fraction, alpha);
     }
 
+    /** Attach debug GL overlays to the live cell root (fresh empty holders until feeders publish). */
+    private void attachDebugOverlays() {
+        actorsPathsGl.detach();
+        recastMeshGl.detach();
+        if (io.github.jvmmw.render.ActorsPathsGlDebug.visible) {
+            actorsPathsGl.attach(root);
+        }
+        if (io.github.jvmmw.render.RecastMeshGlDebug.visible) {
+            recastMeshGl.attach(root);
+        }
+        if (effectManager == null && root != null) {
+            effectManager = new io.github.jvmmw.render.EffectManager(root,
+                io.github.jvmmw.render.EffectManager.SceneSource.EMPTY,
+                io.github.jvmmw.render.EffectManager.TextureOverrider.NOOP);
+        }
+    }
+
+    /** Run this cell's scripted refs (parent wiring; by-ref activation itself deferred). */
+    private void runMwScriptedRefs() {
+        if (mwHost == null || mwWorld == null || loadedCell == null || chargenActive || isLoading()) {
+            return;
+        }
+        try {
+            if (loadedCell != lastMwCell) {
+                lastMwCell = loadedCell;
+                mwScriptedRefs.clear();
+                for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+                    String scriptId = mwWorld.scriptOf(ref);
+                    if (scriptId != null && !scriptId.isEmpty()) {
+                        mwScriptedRefs.add(ref);
+                    }
+                }
+            }
+            for (Object ref : mwScriptedRefs) {
+                String scriptId = mwWorld.scriptOf(ref);
+                mwHost.manager().run(scriptId, mwHost.contextFor(mwHost.localsForRef(ref), ref));
+            }
+        } catch (Throwable failure) {
+            if (!mwErrorLogged) {
+                mwErrorLogged = true;
+                Gdx.app.error("JVM-MW", "MWScript ref run failed (logged once)", failure);
+            }
+        }
+    }
+
     private void stepHour(float delta) {
         renderer.cycle.playing = false;
-        renderer.cycle.advance(delta);
+        io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, delta);
     }
 
     @Override
@@ -7842,6 +8364,27 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         profiler.beginFrame();
+        if (luaHost != null) {
+            try {
+                luaHost.update(Gdx.graphics.getDeltaTime(), isLoading());
+                luaHost.synchronizedUpdate(Gdx.graphics.getDeltaTime());
+            } catch (Throwable t) {
+                if (!luaErrorLogged) {
+                    luaErrorLogged = true;
+                    Gdx.app.error("JVM-MW", "Lua update failed (logged once)", t);
+                }
+            }
+        }
+        if (mwHost != null && !isLoading() && !chargenActive) {
+            try {
+                mwHost.manager().runGlobalScripts();
+            } catch (Throwable failure) {
+                if (!mwErrorLogged) {
+                    mwErrorLogged = true;
+                    Gdx.app.error("JVM-MW", "MWScript global run failed (logged once)", failure);
+                }
+            }
+        }
         // Deferred save load (slice 1): parse at the frame top, then
         // request the snapshot cell; state applies once it has loaded.
         if (pendingLoadSlotId != null) {
@@ -7903,7 +8446,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         camera.update();
 
         Gdx.gl.glViewport(0, 0, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
-        renderer.cycle.tick(Gdx.graphics.getDeltaTime());
+        io.github.jvmmw.world.CalendarGlobals.tick(calendar, renderer.cycle, scriptGlobals, Gdx.graphics.getDeltaTime());
         CellLighting mood = (cellBuilder != null && !isLoading()) ? cellBuilder.lighting : null;
         if (mood != null) {
             applyExteriorCycle(mood);
@@ -7978,6 +8521,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                     wornWeapon ? CombatRules.DRAW_WEAPON : CombatRules.DRAW_NONE, wornArmor, wornWeapon);
             }
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
+            runMwScriptedRefs();
+            if (effectManager != null) {
+                effectManager.update(Gdx.graphics.getDeltaTime());
+            }
+            if (actorsPathsGl.attached()) {
+                actorsPathsGl.refreshIfChanged(root);
+            }
+            if (recastMeshGl.attached()) {
+                recastMeshGl.refreshIfChanged(root);
+            }
             cellBuilder.setPlayerAirborneState(!BulletWorld.onGround);
             cellBuilder.setPlayerSneakingState(playerSneaking);
             float avatarYaw = (float) Math.atan2(lookDir.x, -lookDir.z);
@@ -8643,6 +9196,14 @@ public final class JvmMwApp extends ApplicationAdapter {
             audio.dispose();
             audio = null;
         }
+        if (luaHost != null) {
+            try {
+                luaHost.dispose();
+            } catch (Throwable ignored) {
+            }
+            luaHost = null;
+            luaHandles = null;
+        }
         if (builder != null) {
             builder.dispose();
         }
@@ -8655,6 +9216,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         BulletWorld.disposeWorld();
         BulletWorld.disposeInterned();
+        actorsPathsGl.detach();
+        recastMeshGl.detach();
         if (renderer != null) {
             renderer.dispose();
         }

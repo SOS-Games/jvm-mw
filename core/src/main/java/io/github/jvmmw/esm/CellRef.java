@@ -32,6 +32,12 @@ public final class CellRef {
     public String globalVariable = "";
     /** Attached script id (SCRI); empty when the ref carries none. */
     public String scriptId = "";
+    /** Placement lock/key/trap from FLTV/KNAM/TNAM/UNAM (cellref.cpp:80-132 @ f4bec41). */
+    public int lockLevel;
+    public boolean locked;
+    public String key = "";
+    public String trap = "";
+    public int referenceBlocked = -1;
     public int count = 1;
 
     public String takeKey() {

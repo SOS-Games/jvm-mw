@@ -76,6 +76,10 @@ public final class EsmFile {
     public final Map<String, EsmScript> scripts = new LinkedHashMap<>();
     /** {@code GLOB} name (lowercase) → default value. */
     public final Map<String, Float> globals = new LinkedHashMap<>();
+    /** {@code GLOB} name (lowercase) → type letter ('f' FLTV, 's' SHRT, 'l' LNGV), beside {@link #globals}. */
+    public final Map<String, Character> globalTypes = new LinkedHashMap<>();
+    /** {@code GMST} name (lowercase) → typed value (Float FLTV, Integer INTV, String STRV). */
+    public final Map<String, Object> gmsts = new LinkedHashMap<>();
     private EsmDial currentDial;
     private CellRef censusExit;
     private final List<PendingPgrd> pendingPgrd = new ArrayList<>();
@@ -111,6 +115,8 @@ public final class EsmFile {
                 file.readInfo(esm);
             } else if ("GLOB".equals(rec)) {
                 file.readGlob(esm);
+            } else if ("GMST".equals(rec)) {
+                file.readGmst(esm);
             } else if ("SKIL".equals(rec)) {
                 file.readSkill(esm);
             } else if ("CLAS".equals(rec)) {
@@ -190,6 +196,8 @@ public final class EsmFile {
                 file.readInfo(esm);
             } else if ("GLOB".equals(rec)) {
                 file.readGlob(esm);
+            } else if ("GMST".equals(rec)) {
+                file.readGmst(esm);
             } else {
                 esm.skipRecord();
             }
@@ -224,6 +232,8 @@ public final class EsmFile {
         found.dials = file.dials;
         found.scripts = file.scripts;
         found.globals = file.globals;
+        found.globalTypes = file.globalTypes;
+        found.gmsts = file.gmsts;
         file.appendLeasedRefs(found);
         file.bindPathgrids();
         found.pathgrid = file.pathgridForInterior(found.name);
@@ -297,6 +307,8 @@ public final class EsmFile {
                 file.readInfo(esm);
             } else if ("GLOB".equals(rec)) {
                 file.readGlob(esm);
+            } else if ("GMST".equals(rec)) {
+                file.readGmst(esm);
             } else {
                 esm.skipRecord();
             }
@@ -331,6 +343,8 @@ public final class EsmFile {
         center.dials = file.dials;
         center.scripts = file.scripts;
         center.globals = file.globals;
+        center.globalTypes = file.globalTypes;
+        center.gmsts = file.gmsts;
         List<CellRef> ordered = new ArrayList<>();
         for (int x = gridX - farRadius; x <= gridX + farRadius; x++) {
             for (int y = gridY - farRadius; y <= gridY + farRadius; y++) {
@@ -1695,6 +1709,47 @@ public final class EsmFile {
     private void readGlob(EsmReader esm) {
         String name = "";
         float value = 0f;
+        char type = 'f';
+        boolean seen = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> name = esm.getHString();
+                case "FLTV" -> {
+                    esm.getSubHeader();
+                    value = esm.getF32();
+                    type = 'f';
+                    seen = true;
+                    esm.skipRestOfSub();
+                }
+                case "SHRT" -> {
+                    esm.getSubHeader();
+                    value = esm.getI16();
+                    type = 's';
+                    seen = true;
+                    esm.skipRestOfSub();
+                }
+                case "LNGV" -> {
+                    esm.getSubHeader();
+                    value = esm.getI32();
+                    type = 'l';
+                    seen = true;
+                    esm.skipRestOfSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!name.isEmpty() && seen) {
+            String key = name.toLowerCase(Locale.ROOT);
+            globals.put(key, value);
+            globalTypes.put(key, type);
+        }
+    }
+
+    // OpenMW components/esm3/loadgmst.cpp:8-15 + variant.cpp:89-115 (Format_Gmst) @ f4bec41
+    private void readGmst(EsmReader esm) {
+        String name = "";
+        Object value = null;
         boolean seen = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
@@ -1706,23 +1761,21 @@ public final class EsmFile {
                     seen = true;
                     esm.skipRestOfSub();
                 }
-                case "SHRT" -> {
-                    esm.getSubHeader();
-                    value = esm.getI16();
-                    seen = true;
-                    esm.skipRestOfSub();
-                }
-                case "LNGV" -> {
+                case "INTV" -> {
                     esm.getSubHeader();
                     value = esm.getI32();
                     seen = true;
                     esm.skipRestOfSub();
                 }
+                case "STRV" -> {
+                    value = esm.getHString();
+                    seen = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!name.isEmpty() && seen) {
-            globals.put(name.toLowerCase(Locale.ROOT), value);
+            gmsts.put(name.toLowerCase(Locale.ROOT), value);
         }
     }
 
@@ -2110,13 +2163,31 @@ public final class EsmFile {
                     esm.skipRestOfSub();
                 }
                 case "SCRI" -> ref.scriptId = esm.getHString();
-                case "UNAM", "FLTV", "KNAM", "TNAM" -> esm.skipHSub();
+                case "FLTV" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        ref.lockLevel = esm.getI32();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "KNAM" -> ref.key = esm.getHString().toLowerCase(Locale.ROOT);
+                case "TNAM" -> ref.trap = esm.getHString().toLowerCase(Locale.ROOT);
+                case "UNAM" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 1) {
+                        ref.referenceBlocked = esm.getI8();
+                    }
+                    esm.skipRestOfSub();
+                }
                 default -> {
                     esm.cacheSubName();
                     done = true;
                 }
             }
         }
+        // Content-file load derivation (cellref.cpp:158-163 @ f4bec41).
+        ref.locked = CellRefLock.deriveLockedAfterLoad(ref.key.isEmpty(), ref.lockLevel, true);
+        ref.lockLevel = CellRefLock.lockLevelAfterLoad(ref.lockLevel);
         return ref;
     }
 
@@ -2380,6 +2451,8 @@ public final class EsmFile {
         public Map<String, EsmDial> dials = Map.of();
         public Map<String, EsmScript> scripts = Map.of();
         public Map<String, Float> globals = Map.of();
+        public Map<String, Character> globalTypes = Map.of();
+        public Map<String, Object> gmsts = Map.of();
         public EsmPathgrid pathgrid = EsmPathgrid.NONE;
         public final float[] ambient = {0.35f, 0.35f, 0.35f};
         public final float[] sunlight = {1f, 1f, 1f};

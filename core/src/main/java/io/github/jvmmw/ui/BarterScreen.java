@@ -268,6 +268,26 @@ public final class BarterScreen extends UiScreen {
         }
     }
 
+    // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
+    private io.github.jvmmw.settings.WindowRectSettings.WindowSettings winSettings;
+
+    /** Load this window's rects once; never reloaded on resize. */
+    public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
+        winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.BARTER);
+        // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        window.addListener(WindowChrome.dragListener(window,
+            io.github.jvmmw.settings.WindowRectSettings.Window.BARTER, store, () -> winSettings,
+            () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
+            () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+    }
+
+    private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
+        return winSettings != null
+            ? io.github.jvmmw.settings.WindowRectSettings.activeRect(winSettings)
+            : io.github.jvmmw.settings.WindowRectSettings.activeRect(
+                io.github.jvmmw.settings.WindowRectSettings.load(null, io.github.jvmmw.settings.WindowRectSettings.Window.BARTER));
+    }
+
     /** Center the pane for this stage size. */
     public void onResize(float stageWidth, float stageHeight) {
         lastStageW = stageWidth;
@@ -276,7 +296,7 @@ public final class BarterScreen extends UiScreen {
         // Tracked-window anchor (settings-default.cfg:827-830 barter
         // x/y/w/h .6/.27/.38/.63 via trackWindow @ f4bec41): position
         // only; the fixed content size does not stretch to the rect.
-        float[] rect = UiScale.fractionRect(0.6f, 0.27f, 0.38f, 0.63f, stageWidth, stageHeight);
+        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
         float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
         float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
             stageHeight - window.getHeight()));

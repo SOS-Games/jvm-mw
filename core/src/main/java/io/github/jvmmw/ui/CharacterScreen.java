@@ -475,6 +475,26 @@ public final class CharacterScreen extends UiScreen {
             window.getY() + window.getHeight() - plateH * 0.5f);
     }
 
+    // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
+    private io.github.jvmmw.settings.WindowRectSettings.WindowSettings winSettings;
+
+    /** Load this window's rects once; never reloaded on resize. */
+    public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
+        winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.STATS);
+        // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        window.addListener(WindowChrome.dragListener(window,
+            io.github.jvmmw.settings.WindowRectSettings.Window.STATS, store, () -> winSettings,
+            () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
+            () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+    }
+
+    private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
+        return winSettings != null
+            ? io.github.jvmmw.settings.WindowRectSettings.activeRect(winSettings)
+            : io.github.jvmmw.settings.WindowRectSettings.activeRect(
+                io.github.jvmmw.settings.WindowRectSettings.load(null, io.github.jvmmw.settings.WindowRectSettings.Window.STATS));
+    }
+
     /**
      * Tracked-window placement (statswindow.cpp via trackWindow
      * @ f4bec41): the regular fraction rect (.015,.015,.4275,.45 of
@@ -486,7 +506,7 @@ public final class CharacterScreen extends UiScreen {
      */
     public void onResize(float stageWidth, float stageHeight) {
         if (paneMode) {
-            float[] rect = UiScale.fractionRect(0.015f, 0.015f, 0.4275f, 0.45f, stageWidth, stageHeight);
+            float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
             curW = rect[2];
             curH = rect[3];
             buildPaneAt(curW, curH);

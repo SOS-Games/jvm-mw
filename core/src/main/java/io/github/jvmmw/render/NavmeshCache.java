@@ -460,5 +460,7 @@ public final class NavmeshCache {
         public PolyMesh mesh;
         public PolyMeshDetail detail;
         public final List<float[]> tris = new ArrayList<>();
+        /** Input triangle soup fed to the baker (recast-input debug view); null for db tiles. */
+        public float[] inputSoup;
     }
 }

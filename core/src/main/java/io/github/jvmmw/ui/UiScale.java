@@ -80,6 +80,12 @@ public final class UiScale {
         return new float[] {left, vh - top - h, w, h};
     }
 
+    /** Tracked-window variant: fractions come from a {@code [Windows]} rect. */
+    public static float[] fractionRect(io.github.jvmmw.settings.WindowRectSettings.WindowRect r,
+                                       float viewW, float viewH) {
+        return fractionRect(r.x(), r.y(), r.w(), r.h(), viewW, viewH);
+    }
+
     /**
      * Stats pane split (statswindow.cpp:104-139 @ f4bec41): left pane
      * ratio 0.44 of the window width, minimum full width 500 (the

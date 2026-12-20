@@ -422,6 +422,26 @@ public final class ContainerWindow extends UiScreen {
         }
     }
 
+    // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
+    private io.github.jvmmw.settings.WindowRectSettings.WindowSettings winSettings;
+
+    /** Load this window's rects once; never reloaded on resize. */
+    public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
+        winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.CONTAINER);
+        // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        window.addListener(WindowChrome.dragListener(window,
+            io.github.jvmmw.settings.WindowRectSettings.Window.CONTAINER, store, () -> winSettings,
+            () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
+            () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+    }
+
+    private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
+        return winSettings != null
+            ? io.github.jvmmw.settings.WindowRectSettings.activeRect(winSettings)
+            : io.github.jvmmw.settings.WindowRectSettings.activeRect(
+                io.github.jvmmw.settings.WindowRectSettings.load(null, io.github.jvmmw.settings.WindowRectSettings.Window.CONTAINER));
+    }
+
     /**
      * Tracked-window placement (container via trackWindow @ f4bec41):
      * the regular fraction rect (.49,.54,.39,.38 of the view,
@@ -430,7 +450,7 @@ public final class ContainerWindow extends UiScreen {
      * size arrives in design units (gui-scaled viewport).
      */
     public void onResize(float stageWidth, float stageHeight) {
-        float[] rect = UiScale.fractionRect(0.49f, 0.54f, 0.39f, 0.38f, stageWidth, stageHeight);
+        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
         float fixedH = title.getPrefHeight() + 2f + (hasDivider ? 8f : 0f) + 8f
             + disposeCorpseButton.getPrefHeight();
         itemViewCell.width(Math.max(42f, rect[2] - inL - inR))

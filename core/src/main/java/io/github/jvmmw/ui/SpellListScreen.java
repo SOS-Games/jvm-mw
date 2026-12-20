@@ -522,6 +522,26 @@ public final class SpellListScreen extends UiScreen {
         }
     }
 
+    // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
+    private io.github.jvmmw.settings.WindowRectSettings.WindowSettings winSettings;
+
+    /** Load this window's rects once; never reloaded on resize. */
+    public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
+        winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS);
+        // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        window.addListener(WindowChrome.dragListener(window,
+            io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, store, () -> winSettings,
+            () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
+            () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+    }
+
+    private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
+        return winSettings != null
+            ? io.github.jvmmw.settings.WindowRectSettings.activeRect(winSettings)
+            : io.github.jvmmw.settings.WindowRectSettings.activeRect(
+                io.github.jvmmw.settings.WindowRectSettings.load(null, io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS));
+    }
+
     /**
      * Tracked-window placement (spellwindow via trackWindow
      * @ f4bec41): the regular fraction rect (.63,.39,.36,.51 of the
@@ -532,7 +552,7 @@ public final class SpellListScreen extends UiScreen {
     public void onResize(float stageWidth, float stageHeight) {
         this.stageWidth = stageWidth;
         this.stageHeight = stageHeight;
-        float[] rect = UiScale.fractionRect(0.63f, 0.39f, 0.36f, 0.51f, stageWidth, stageHeight);
+        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
         window.setSize(rect[2], rect[3]);
         window.setPosition(rect[0], rect[1], Align.bottomLeft);
         relayout(rect[2], rect[3]);

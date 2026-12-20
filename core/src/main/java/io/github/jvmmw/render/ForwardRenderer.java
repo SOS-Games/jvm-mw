@@ -1194,12 +1194,11 @@ public final class ForwardRenderer {
             if (lighting != null) {
                 lighting.underwaterFogColor(uwFog);
             } else {
-                uwFog[0] = CellLighting.UNDERWATER_COLOR[0] * CellLighting.UNDERWATER_WEIGHT
-                    + 0.08f * (1f - CellLighting.UNDERWATER_WEIGHT);
-                uwFog[1] = CellLighting.UNDERWATER_COLOR[1] * CellLighting.UNDERWATER_WEIGHT
-                    + 0.09f * (1f - CellLighting.UNDERWATER_WEIGHT);
-                uwFog[2] = CellLighting.UNDERWATER_COLOR[2] * CellLighting.UNDERWATER_WEIGHT
-                    + 0.12f * (1f - CellLighting.UNDERWATER_WEIGHT);
+                float[] uwc = CellLighting.underwaterColor();
+                float uww = CellLighting.underwaterWeight();
+                uwFog[0] = uwc[0] * uww + 0.08f * (1f - uww);
+                uwFog[1] = uwc[1] * uww + 0.09f * (1f - uww);
+                uwFog[2] = uwc[2] * uww + 0.12f * (1f - uww);
             }
             Gdx.gl.glUniform1i(enabledLoc, 1);
             Gdx.gl.glUniform1f(startLoc, CellLighting.underwaterFogStart());

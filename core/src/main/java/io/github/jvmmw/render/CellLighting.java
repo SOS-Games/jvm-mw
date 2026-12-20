@@ -1,6 +1,7 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.debug.DebugVars;
+import io.github.jvmmw.fallback.FallbackMap;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -141,8 +142,23 @@ public final class CellLighting {
         return Math.min(DebugVars.exteriorViewDistance, 7168f);
     }
 
+    /** {@code Water_UnderwaterDayFog} from fallback defaults (files/openmw.cfg:171 @ f4bec41). */
+    public static float underwaterDayFog() {
+        return FallbackMap.f("Water_UnderwaterDayFog", UNDERWATER_DAY_FOG);
+    }
+
+    /** {@code Water_UnderwaterColorWeight} (files/openmw.cfg:170 @ f4bec41). */
+    public static float underwaterWeight() {
+        return FallbackMap.f("Water_UnderwaterColorWeight", UNDERWATER_WEIGHT);
+    }
+
+    /** {@code Water_UnderwaterColor} (files/openmw.cfg:169 @ f4bec41). */
+    public static float[] underwaterColor() {
+        return FallbackMap.color256("Water_UnderwaterColor", UNDERWATER_COLOR);
+    }
+
     public static float underwaterFogStart() {
-        return underwaterFogEnd() * (1f - UNDERWATER_DAY_FOG);
+        return underwaterFogEnd() * (1f - underwaterDayFog());
     }
 
     public static float underwaterFogScale() {
@@ -150,10 +166,11 @@ public final class CellLighting {
     }
 
     public void underwaterFogColor(float[] out) {
-        float w = UNDERWATER_WEIGHT;
-        out[0] = UNDERWATER_COLOR[0] * w + fogColor[0] * (1f - w);
-        out[1] = UNDERWATER_COLOR[1] * w + fogColor[1] * (1f - w);
-        out[2] = UNDERWATER_COLOR[2] * w + fogColor[2] * (1f - w);
+        float w = underwaterWeight();
+        float[] c = underwaterColor();
+        out[0] = c[0] * w + fogColor[0] * (1f - w);
+        out[1] = c[1] * w + fogColor[1] * (1f - w);
+        out[2] = c[2] * w + fogColor[2] * (1f - w);
     }
 
     public void updateFlicker(float dt) {

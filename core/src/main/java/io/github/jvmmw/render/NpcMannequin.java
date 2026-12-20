@@ -656,6 +656,7 @@ public final class NpcMannequin {
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromNpc(npc);
         actor.stats = ActorStats.fromNpc(npc);
         actor.npcRecord = npc;
+        actor.cellRef = ref;
         // OpenMW containerstore.cpp:709-718 @ f4bec41 (fill): the
         // rolled template inventory becomes this actor's store entries.
         seedActorStore(actor.store, inv, npc, cell);
@@ -725,6 +726,7 @@ public final class NpcMannequin {
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromCreature(crea);
         actor.stats = ActorStats.fromCreature(crea);
         actor.creaRecord = crea;
+        actor.cellRef = ref;
         actor.spells = new Spells(crea.spells);
         collectSkins(placed, actor.skins);
         if (crea.bipedal()) {
@@ -6294,7 +6296,9 @@ public final class NpcMannequin {
         String id = actor.placed.name == null ? "" : actor.placed.name;
         String name = displayName(actor, cell);
         EsmNpc npc = actor.creature ? null : cell.npcs.get(id.toLowerCase(java.util.Locale.ROOT));
-        return new ActorPick(origin.dst(aimPoint), AiPackage.format(id, name, actor.packages), npc);
+        ActorPick pick = new ActorPick(origin.dst(aimPoint), AiPackage.format(id, name, actor.packages), npc);
+        pick.cellRef = actor.cellRef;
+        return pick;
     }
 
     /**
@@ -6359,6 +6363,8 @@ public final class NpcMannequin {
         public final String text;
         /** The picked NPC record, or null for creatures. */
         public final EsmNpc npc;
+        /** Retained placement identity for scripted activation; null when unknown. */
+        public io.github.jvmmw.esm.CellRef cellRef;
 
         ActorPick(float dist, String text, EsmNpc npc) {
             this.dist = dist;
@@ -6961,6 +6967,8 @@ public final class NpcMannequin {
 
     static final class NpcActor {
         final SceneNode placed;
+        /** Retained placement identity for scripted activation (interpretercontext.cpp:440-459 @ f4bec41). */
+        io.github.jvmmw.esm.CellRef cellRef;
         io.github.jvmmw.actor.ActorVitals vitals = io.github.jvmmw.actor.ActorVitals.person();
         /** Attribute and skill pools, seeded from the record at spawn. */
         ActorStats stats = ActorStats.empty(true);

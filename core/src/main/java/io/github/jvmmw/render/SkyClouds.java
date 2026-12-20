@@ -1,5 +1,6 @@
 package io.github.jvmmw.render;
 
+import io.github.jvmmw.fallback.FallbackMap;
 import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
@@ -45,9 +46,14 @@ public final class SkyClouds {
         Gdx.app.log("SkyClouds", "loaded " + MODEL + " tex=" + vfs);
     }
 
+    /** {@code Weather_Clear_Cloud_Speed} from fallback defaults (files/openmw.cfg:288 @ f4bec41). */
+    public static float cloudSpeed() {
+        return FallbackMap.f("Weather_Clear_Cloud_Speed", SPEED);
+    }
+
     /** UV offset from game hour so the HUD slider / Play / [ ] scrub the dome. One wrap per 24h. */
     public void setFromHour(float hour) {
-        timer = hour * SPEED / 6f;
+        timer = hour * cloudSpeed() / 6f;
         timer -= 4f * (float) Math.floor(timer / 4f);
         if (timer < 0f) {
             timer += 4f;

@@ -35,6 +35,10 @@ public final class WaitDialogScreen extends UiScreen {
 
         /** The advancer was interrupted (sleep disturbance). */
         void onInterrupted();
+
+        /** One hour elapsed (rest + clock advance, waitdialog.cpp:261-262 @ f4bec41). */
+        default void onHourTick(int currentHour, int totalHours) {
+        }
     }
 
     private final Table window;
@@ -43,6 +47,7 @@ public final class WaitDialogScreen extends UiScreen {
     private final Slider hourSlider;
     private final ProgressBar progress;
     private final TextButton waitButton;
+    private final TextButton healedButton;
     private final TimeAdvancer advancer = new TimeAdvancer();
     private Listener listener;
     private int chosenHours = 1;
@@ -75,7 +80,7 @@ public final class WaitDialogScreen extends UiScreen {
                 }
             }
         });
-        TextButton healedButton = new TextButton("Wait until healed", skin);
+        healedButton = new TextButton("Wait until healed", skin);
         healedButton.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
@@ -105,6 +110,9 @@ public final class WaitDialogScreen extends UiScreen {
         advancer.addListener(new TimeAdvancer.Listener() {
             @Override
             public void onProgressChanged(int currentHour, int totalHours) {
+                if (listener != null) {
+                    listener.onHourTick(currentHour, totalHours);
+                }
                 progress.setRange(0f, Math.max(1, totalHours));
                 progress.setValue(currentHour);
             }
@@ -144,11 +152,27 @@ public final class WaitDialogScreen extends UiScreen {
 
     /** Start the ticker for {@code hours} (interrupt hour -1 = never). */
     public void startWaiting(int hours) {
+        startWaiting(hours, -1);
+    }
+
+    /** Start the ticker with an explicit interrupt hour (waitdialog.cpp:204-229 @ f4bec41). */
+    public void startWaiting(int hours, int interruptAt) {
         int span = Math.max(1, hours);
         progress.setRange(0f, span);
         progress.setValue(0f);
         progress.setVisible(true);
-        advancer.run(span);
+        advancer.run(span, interruptAt);
+    }
+
+    /** Stop the ticker without finishing (death mid-wait, waitdialog.cpp:265-266 @ f4bec41). */
+    public void stopWaiting() {
+        advancer.stop();
+        progress.setVisible(false);
+    }
+
+    /** Until-healed visibility (hidden when already full, waitdialog.cpp:301 @ f4bec41). */
+    public void setHealedButtonVisible(boolean visible) {
+        healedButton.setVisible(visible);
     }
 
     /** Slider caption; pure helper for headless tests. */

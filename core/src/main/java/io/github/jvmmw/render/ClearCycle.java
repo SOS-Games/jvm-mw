@@ -1,10 +1,14 @@
 package io.github.jvmmw.render;
 
+import io.github.jvmmw.fallback.FallbackMap;
+
 /**
  * Clear-weather hour: sky, fog, sun color, sun in the sky, night flag.
  * No other weathers yet. The HUD slider, [ ], and Play scrub the hour
  * (stars after sunset). hoursPassed counts hours moved forward by Play,
  * ], or dragging the slider later. Dragging earlier does not add.
+ * Colors come from the fallback defaults (files/openmw.cfg:268-283
+ * @ f4bec41), overridable in jvmmw.cfg.
  */
 public final class ClearCycle {
     public static final float SUNRISE = 6f;
@@ -58,22 +62,46 @@ public final class ClearCycle {
     public float sunVis;
     public boolean night;
 
-    private static final float[] SKY_RISE = rgb(117, 141, 164);
-    private static final float[] SKY_DAY = rgb(95, 135, 203);
-    private static final float[] SKY_SET = rgb(56, 89, 129);
-    private static final float[] SKY_NIGHT = rgb(9, 10, 11);
-    private static final float[] FOG_RISE = rgb(255, 189, 157);
-    private static final float[] FOG_DAY = rgb(206, 227, 255);
-    private static final float[] FOG_SET = rgb(255, 189, 157);
-    private static final float[] FOG_NIGHT = rgb(9, 10, 11);
-    private static final float[] AMB_RISE = rgb(47, 66, 96);
-    private static final float[] AMB_DAY = rgb(137, 140, 160);
-    private static final float[] AMB_SET = rgb(68, 75, 96);
-    private static final float[] AMB_NIGHT = rgb(32, 35, 42);
-    private static final float[] SUN_RISE = rgb(242, 159, 119);
-    private static final float[] SUN_DAY = rgb(255, 252, 238);
-    private static final float[] SUN_SET = rgb(255, 114, 79);
-    private static final float[] SUN_NIGHT = rgb(59, 97, 176);
+    // Lazily filled on first evaluate(): the app seeds the fallback map in
+    // buildUi, which may run after this cycle is constructed.
+    private float[] skyRise;
+    private float[] skyDay;
+    private float[] skySet;
+    private float[] skyNight;
+    private float[] fogRise;
+    private float[] fogDay;
+    private float[] fogSet;
+    private float[] fogNight;
+    private float[] ambRise;
+    private float[] ambDay;
+    private float[] ambSet;
+    private float[] ambNight;
+    private float[] sunRise;
+    private float[] sunDay;
+    private float[] sunSet;
+    private float[] sunNight;
+
+    private void ensureColors() {
+        if (skyRise != null) {
+            return;
+        }
+        skyRise = FallbackMap.color256("Weather_Clear_Sky_Sunrise_Color", rgb(117, 141, 164));
+        skyDay = FallbackMap.color256("Weather_Clear_Sky_Day_Color", rgb(95, 135, 203));
+        skySet = FallbackMap.color256("Weather_Clear_Sky_Sunset_Color", rgb(56, 89, 129));
+        skyNight = FallbackMap.color256("Weather_Clear_Sky_Night_Color", rgb(9, 10, 11));
+        fogRise = FallbackMap.color256("Weather_Clear_Fog_Sunrise_Color", rgb(255, 189, 157));
+        fogDay = FallbackMap.color256("Weather_Clear_Fog_Day_Color", rgb(206, 227, 255));
+        fogSet = FallbackMap.color256("Weather_Clear_Fog_Sunset_Color", rgb(255, 189, 157));
+        fogNight = FallbackMap.color256("Weather_Clear_Fog_Night_Color", rgb(9, 10, 11));
+        ambRise = FallbackMap.color256("Weather_Clear_Ambient_Sunrise_Color", rgb(47, 66, 96));
+        ambDay = FallbackMap.color256("Weather_Clear_Ambient_Day_Color", rgb(137, 140, 160));
+        ambSet = FallbackMap.color256("Weather_Clear_Ambient_Sunset_Color", rgb(68, 75, 96));
+        ambNight = FallbackMap.color256("Weather_Clear_Ambient_Night_Color", rgb(32, 35, 42));
+        sunRise = FallbackMap.color256("Weather_Clear_Sun_Sunrise_Color", rgb(242, 159, 119));
+        sunDay = FallbackMap.color256("Weather_Clear_Sun_Day_Color", rgb(255, 252, 238));
+        sunSet = FallbackMap.color256("Weather_Clear_Sun_Sunset_Color", rgb(255, 114, 79));
+        sunNight = FallbackMap.color256("Weather_Clear_Sun_Night_Color", rgb(59, 97, 176));
+    }
 
     private static final float[] SKY_T = {0.5f, 1f, 1.5f, 0.5f};
     private static final float[] FOG_T = {0.5f, 1f, 2f, 1f};
@@ -96,11 +124,12 @@ public final class ClearCycle {
     }
 
     public void evaluate() {
+        ensureColors();
         wrapHour();
-        colorAt(hour, SKY_T, SKY_RISE, SKY_DAY, SKY_SET, SKY_NIGHT, sky);
-        colorAt(hour, FOG_T, FOG_RISE, FOG_DAY, FOG_SET, FOG_NIGHT, fog);
-        colorAt(hour, AMB_T, AMB_RISE, AMB_DAY, AMB_SET, AMB_NIGHT, ambient);
-        colorAt(hour, SUN_T, SUN_RISE, SUN_DAY, SUN_SET, SUN_NIGHT, sun);
+        colorAt(hour, SKY_T, skyRise, skyDay, skySet, skyNight, sky);
+        colorAt(hour, FOG_T, fogRise, fogDay, fogSet, fogNight, fog);
+        colorAt(hour, AMB_T, ambRise, ambDay, ambSet, ambNight, ambient);
+        colorAt(hour, SUN_T, sunRise, sunDay, sunSet, sunNight, sun);
         nightFade = floatAt(hour, STAR_T, 0f, 0f, 0f, 1f);
         night = hour < SUNRISE || hour > NIGHT_START + STARS_POST_SUNSET - STARS_FADING;
         sunAlpha = sunPercentage(hour);

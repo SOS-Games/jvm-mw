@@ -112,6 +112,7 @@ public final class NavmeshBaker {
             packed.mesh = mesh;
             packed.detail = detail;
             packed.tesSpace = false;
+            packed.inputSoup = verts;
             if (mesh != null && mesh.npolys > 0) {
                 packed.polys = mesh.npolys;
             }
@@ -194,6 +195,7 @@ public final class NavmeshBaker {
         out.mesh = mesh;
         out.detail = detail;
         out.tesSpace = true;
+        out.inputSoup = packed;
         out.polys = mesh.npolys;
         float inv = 1f / SCALE;
         if (detail != null && detail.ntris > 0) {

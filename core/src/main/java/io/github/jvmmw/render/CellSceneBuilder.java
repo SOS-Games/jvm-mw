@@ -94,6 +94,26 @@ public final class CellSceneBuilder {
     public final CellLighting lighting = new CellLighting();
     public final DoorSwing doors = new DoorSwing();
     public final ContainerOpen containers = new ContainerOpen();
+    /** Near ACTI placements for scripted activation picks (activator.cpp @ f4bec41). */
+    public static final class ActiPlaced {
+        public final SceneNode node;
+        public final io.github.jvmmw.esm.CellRef cellRef;
+        /** Distance filled by {@link #nearestActi} on each pick. */
+        public float dist = Float.POSITIVE_INFINITY;
+
+        ActiPlaced(SceneNode node, io.github.jvmmw.esm.CellRef cellRef) {
+            this.node = node;
+            this.cellRef = cellRef;
+        }
+    }
+
+    public final java.util.List<ActiPlaced> activators = new java.util.ArrayList<>();
+    /** App-supplied lock context: key presence by key id. Null = ungated. */
+    public java.util.function.Predicate<String> lockKeyProvider;
+    /** App-supplied key display name by key id. */
+    public java.util.function.Function<String, String> lockKeyName;
+    /** App-supplied message sink for the key-used line. */
+    public java.util.function.Consumer<String> lockMessageSink;
     private ContainerOpen.Placed lastOpenedContainer;
 
     /** The container opened by the last activation, or null. Clears on read. */
@@ -261,6 +281,7 @@ public final class CellSceneBuilder {
         pendingLights.clear();
         doors.clear();
         containers.clear();
+        activators.clear();
         items.clear();
         pendingCol.clear();
         pathgridDebug.dispose();
@@ -1000,6 +1021,65 @@ public final class CellSceneBuilder {
         return true;
     }
 
+    // OpenMW door.cpp:158-239 / container.cpp:177-217 @ f4bec41 (lock/trap gate, actor.LockTrapGate).
+    // Returns null to proceed, "" when the action is spent (locked without
+    // key, or trap fired). No message on either spent path: FailedAction
+    // carries an empty message upstream, and the trap spell itself is the
+    // feedback. TRAP_FIRE degrades because no cast-from-activation surface
+    // exists yet (the trap is cleared, the open/teleport does not happen).
+    private String applyLockGate(io.github.jvmmw.esm.CellRef ref, String lockedSound) {
+        if (ref == null || lockKeyProvider == null) {
+            return null;
+        }
+        boolean hasKey = ref.key != null && !ref.key.isEmpty() && lockKeyProvider.test(ref.key);
+        boolean trapped = ref.trap != null && !ref.trap.isEmpty();
+        io.github.jvmmw.actor.LockTrapGate.Decision decision = io.github.jvmmw.actor.LockTrapGate.decide(
+            ref.locked, hasKey, trapped, ref.trap, lockedSound);
+        switch (decision.outcome()) {
+            case LOCKED_NO_KEY -> {
+                return "";
+            }
+            case KEY_USED_PROCEED -> {
+                io.github.jvmmw.actor.LockTrapGate.applyUnlock(ref);
+                io.github.jvmmw.actor.LockTrapGate.clearTrap(ref);
+                if (lockMessageSink != null) {
+                    String keyName = lockKeyName != null ? lockKeyName.apply(ref.key) : ref.key;
+                    lockMessageSink.accept(keyName + " " + decision.message());
+                }
+                return null;
+            }
+            case TRAP_FIRE -> {
+                io.github.jvmmw.actor.LockTrapGate.clearTrap(ref);
+                return "";
+            }
+            default -> {
+                return null;
+            }
+        }
+    }
+
+    /** Nearest near ACTI under the ray (same AABB pick as DoorSwing.nearest). */
+    private ActiPlaced nearestActi(Vector3 origin, Vector3 direction) {
+        com.badlogic.gdx.math.collision.Ray ray = new com.badlogic.gdx.math.collision.Ray();
+        ray.set(origin, direction);
+        com.badlogic.gdx.math.collision.BoundingBox box = new com.badlogic.gdx.math.collision.BoundingBox();
+        Vector3 hit = new Vector3();
+        ActiPlaced best = null;
+        for (ActiPlaced acti : activators) {
+            box.inf();
+            acti.node.collectAabb(box);
+            if (!box.isValid() || !com.badlogic.gdx.math.Intersector.intersectRayBounds(ray, box, hit)) {
+                continue;
+            }
+            float dist = origin.dst(hit);
+            if (dist <= DoorSwing.MAX_ACTIVATE && (best == null || dist < best.dist)) {
+                acti.dist = dist;
+                best = acti;
+            }
+        }
+        return best;
+    }
+
     public String activateLooking(Vector3 origin, Vector3 direction) {
         DoorSwing.Hit door = doors.nearest(origin, direction);
         ContainerOpen.Hit cont = containers.nearest(origin, direction);
@@ -1016,9 +1096,19 @@ public final class CellSceneBuilder {
             return null;
         }
         if (doorDist <= contDist && doorDist <= itemDist) {
+            String gated = applyLockGate(door.door.cellRef, "LockedDoor");
+            if (gated != null) {
+                return gated;
+            }
             return doors.activate(door);
         }
         if (contDist <= itemDist) {
+            if (!cont.container.opened && !cont.container.moving) {
+                String gated = applyLockGate(cont.container.cellRef, "LockedChest");
+                if (gated != null) {
+                    return gated;
+                }
+            }
             lastOpenedContainer = cont.container;
             return containers.activate(cont);
         }
@@ -1094,6 +1184,95 @@ public final class CellSceneBuilder {
         float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
         return item.dist <= doorDist && item.dist <= contDist && item.dist <= actorDist
             ? item.item : null;
+    }
+
+    /**
+     * CellRef under the crosshair with the same arbitration as
+     * {@link #activateLooking} (actor wins strict &lt;, then door &lt;=
+     * container &lt;= item), for scripted activation
+     * (interpretercontext.cpp:440-459 @ f4bec41). ACTI refs have no
+     * pick registry yet and read null here.
+     */
+    public io.github.jvmmw.esm.CellRef lookedRef(Vector3 origin, Vector3 direction) {
+        DoorSwing.Hit door = doors.nearest(origin, direction);
+        ContainerOpen.Hit cont = containers.nearest(origin, direction);
+        ItemTake.Hit item = items.nearest(origin, direction);
+        NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
+        ActiPlaced acti = nearestActi(origin, direction);
+        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
+        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
+        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
+        float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
+        float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
+        if (actor != null && actorDist < doorDist && actorDist < contDist && actorDist < itemDist
+                && actorDist < actiDist) {
+            return actor.cellRef;
+        }
+        if (door == null && cont == null && item == null) {
+            return null;
+        }
+        if (doorDist <= contDist && doorDist <= itemDist && doorDist <= actiDist) {
+            return door.door.cellRef;
+        }
+        if (contDist <= itemDist && contDist <= actiDist) {
+            return cont.container.cellRef;
+        }
+        if (itemDist <= actiDist) {
+            return item.item.cellRef;
+        }
+        return acti == null ? null : acti.cellRef;
+    }
+
+    /**
+     * Default activation of a retained placement by its CellRef
+     * (interpretercontext.cpp:440-459 @ f4bec41): the same activate()
+     * paths {@link #activateLooking} dispatches to. Returns the action
+     * message, or null when the ref is not a door, container, or
+     * takeable placement in this cell.
+     */
+    public String activateRef(io.github.jvmmw.esm.CellRef ref) {
+        if (ref == null) {
+            return null;
+        }
+        for (DoorSwing.Placed p : doors.doors) {
+            if (p.cellRef == ref) {
+                String gated = applyLockGate(p.cellRef, "LockedDoor");
+                if (gated != null) {
+                    return gated;
+                }
+                return doors.activate(new DoorSwing.Hit(p, 0f));
+            }
+        }
+        for (ContainerOpen.Placed p : containers.containers) {
+            if (p.cellRef == ref) {
+                if (!p.opened && !p.moving) {
+                    String gated = applyLockGate(p.cellRef, "LockedChest");
+                    if (gated != null) {
+                        return gated;
+                    }
+                }
+                lastOpenedContainer = p;
+                return containers.activate(new ContainerOpen.Hit(p, 0f));
+            }
+        }
+        for (ItemTake.Placed p : items.items) {
+            if (p.cellRef == ref) {
+                String msg = items.activate(new ItemTake.Hit(p, 0f), lighting);
+                if (!p.book && p.takeKey != null) {
+                    takenKeys.add(p.takeKey);
+                    lastTakenItem = p.refId;
+                    lastTakenUnit = p.unit;
+                }
+                return msg;
+            }
+        }
+        for (ActiPlaced p : activators) {
+            if (p.cellRef == ref) {
+                // Upstream Activator::activate is NullAction (activator.cpp:116-131 @ f4bec41).
+                return "";
+            }
+        }
+        return null;
     }
 
     /** Remove a placed item the book window just took (same exit as ItemTake.activate). */
@@ -2231,7 +2410,10 @@ public final class CellSceneBuilder {
                 doors.add(inst, ref);
             }
             if ("CONT".equals(obj.rec)) {
-                containers.add(inst, ref.refId, obj.model, obj.contents);
+                containers.add(inst, ref.refId, obj.model, obj.contents).cellRef = ref;
+            }
+            if ("ACTI".equals(obj.rec)) {
+                activators.add(new ActiPlaced(inst, ref));
             }
             if (EsmObject.isTakeable(obj) || EsmObject.isBook(obj)) {
                 items.add(inst, ref, obj);

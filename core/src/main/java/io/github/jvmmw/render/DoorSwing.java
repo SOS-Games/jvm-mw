@@ -36,6 +36,8 @@ public final class DoorSwing {
     public static final class Placed {
         public final SceneNode node;
         public final String refId;
+        /** Retained placement identity for scripted activation (interpretercontext.cpp:440-459 @ f4bec41). */
+        public CellRef cellRef;
         public final boolean teleport;
         public final String destCell;
         public final float[] destPos = new float[3];
@@ -112,6 +114,7 @@ public final class DoorSwing {
 
     public Placed add(SceneNode node, CellRef ref) {
         Placed placed = new Placed(node, ref);
+        placed.cellRef = ref;
         doors.add(placed);
         return placed;
     }

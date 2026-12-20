@@ -92,13 +92,15 @@ The Dec 2026 sweep classified every OpenMW game source file against the
 Java tree, one row per file (components at directory level). Full tables
 and per-file notes: [coverage.md](coverage.md). These file-level counts
 sit beside the function totals above: 439 rows covering 821 `.cpp` files
-(plus header-only and Lua rows) — PORTED 9, PARTIAL 169, MISSING 175,
-SKIPPED 66, DEEP 20 (deep files link back to the function ledgers
+(plus header-only and Lua rows) — PORTED 9, PARTIAL 261, MISSING 83,
+SKIPPED 66, DEEP 20 (counts refreshed Dec 2026 through the batch-next
+slices; deep files link back to the function ledgers
 rolled up in this file). The shape of the remaining work:
 
 - Interface windows (updated by the 2026-12 mwgui batch, then wiring
-  Pass 1): 71 of 82 files are PARTIAL and only 2 remain MISSING
-  (pickpocket item model, video widget). The mwgui batch landed 97
+  Pass 1): 72 of 82 files are PARTIAL and only 1 remains MISSING
+  (video widget; the pickpocket item model landed Dec 2026, its
+  activation wiring is still open). The mwgui batch landed 97
   files (pure rules + screens); wiring Pass 1 seated the foundations
   (FontRegistry/MwFontMeasurer over retained bitmap fonts, per-unit
   ContainerStore for world containers, SettingsStore at boot) and
@@ -193,8 +195,109 @@ rolled up in this file). The shape of the remaining work:
   locals storage or activation seam, globals lose their type letter
   at parse, and every extension Callback defaults to no-op until its
   game service is wired. Script-driven packages (Batch 2 AI) stay
-  blocked on that wiring.
-- The renderer is a partial counterpart: 22 of 42 mwrender rows are
+  blocked on that wiring. The host factory and stores now exist
+  library-side (`mwscript/MwScriptHost.java`, Batch-next Dec 2026).
+  Global and per-ref firing went live in Batch-next2 (Dec 2026);
+  by-ref activation and the BNAM switch stay deferred.
+- The Lua surface now exists as a library (Batch 3, Dec 2026):
+  `lua/LuaGameHost.java` plus twelve binding classes port the
+  `openmw.*` tables and the global lifecycle over `engine-lua`,
+  wired fail-safe in the app. Core/settings/cell/world/magic callbacks
+  are service-backed since Batch-next (Dec 2026); the rest default to
+  no-op or zero until their game service is wired, local (object)
+  scripts are not built, and the only default script load is the
+  conditional `worldeventhandlers` opt-in. Details:
+  `coverage_mwlua.md`.
+- Four rendering pieces now exist headless (Batch 5, Dec 2026):
+  `render/EffectManager.java`, `WaterRipples.java`,
+  `ActorsPathsDebug.java`, and `RecastMeshDebug.java` port OpenMW's
+  effect-node/ripple/debug systems behind seams. No GL draw or
+  renderer call site calls them yet. Details:
+  `coverage_mwrender.md`.
+- Batch-next slices landed (Dec 2026, staged on top of Batch 3+5):
+  calendar clock (`world/Duration.java`, `TimeStamp.java`,
+  `DateTimeManager.java`), fallback store
+  (`fallback/FallbackValidate.java`, `FallbackMap.java`,
+  `misc/strings/StringUtils.java`), pickpocket item model
+  (`esm/PickpocketItemModel.java`), MWScript host factory
+  (`mwscript/MwScriptHost.java`, `MwGlobalsStore.java`,
+  `EsmScriptStore.java`), Lua service adapters (`luasvc/`) wired in
+  the app for core/settings/cell/world/magic with settings storage
+  and per-frame synchronized updates, and render debug GL adapters
+  (`render/DebugMeshPacking.java`, `DebugMeshGl.java`,
+  `ActorsPathsGlDebug.java`, `RecastMeshGlDebug.java`). Still
+  deferred: calendar Globals/save wiring, fallback cfg seeding and
+  consumer swaps, pickpocket activation and crime wiring, MWScript
+  in-game firing and BNAM switch, Lua GMST/input/animation/object
+  services, EffectManager/water-ripple renderer wiring, and the
+  video widget (no Bink decoder). Details: `coverage_mwworld.md`,
+  `coverage_components.md`, `coverage_mwgui.md`,
+  `coverage_mwscript_state_input_sound.md`, `coverage_mwlua.md`,
+  `coverage_mwrender.md`.
+- Batch-next2 wiring landed (Dec 2026, staged on top): calendar
+  driving (`world/CalendarGlobals.java` wired to boot setup,
+  hour-step/tick/travel/training/Lua advances, save and load),
+  fallback seeding (`fallback/FallbackSeeder.java` runs once in
+  buildUi; consumer swaps still deferred for lack of shipped
+  defaults), translation (`translation/TranslationStorage.java`
+  wired into dialogue and journal topics), window-rect model
+  (`settings/WindowRectSettings.java`; screen seating deferred),
+  MWScript firing (`mwscript/AppWorld.java`/`AppMessages.java` plus
+  host creation in the app; global and per-ref scripts run per
+  frame, activation deferred), Lua GMST reads
+  (`luasvc/GmstLookup.java` over retained GMST records in
+  `esm/EsmFile.java`) with new-game/load lifecycle hooks, and inert
+  render toggles (F8 actor paths, F10 recast mesh, EMPTY
+  EffectManager shell). Still deferred: rest/wait driving, fallback
+  consumer swaps, window screen seating, by-ref activation, BNAM
+  switch, Lua save blob, debug-overlay feeders, real effect spawn.
+  Details: `coverage_mwworld.md`, `coverage_components.md`,
+  `coverage_mwgui.md`, `coverage_mwscript_state_input_sound.md`,
+  `coverage_mwlua.md`, `coverage_mwrender.md`.
+- Batch-next3 wiring landed (Dec 2026, staged on top): shipped
+  fallback defaults (`fallback/FallbackDefaults.java` from
+  files/openmw.cfg, seeded before cfg files in buildUi) with
+  consumers swapped in ClearCycle (16 colors), CellLighting
+  (underwater), and SkyClouds (cloud speed); CellRef lock fields
+  (FLTV/KNAM/TNAM/UNAM parsed, derive-on-load in
+  `esm/CellRefLock.java`); all eight window screens seated from
+  `[Windows]` rects; scripted E-key activation
+  (`mwscript/AppActivation.java` + `CellSceneBuilder.lookedRef`/
+  `activateRef` with retained CellRef identity); toutf8 legacy
+  encoders (`esm/Utf8Encoder.java`); rest/wait rules
+  (`actor/RestRules.java`, library-only); navmesh input-soup
+  retention + `render/RecastMeshPublisher.java` (library-only).
+  Still deferred: rest/wait driving (bed activation path untraced),
+  ChargenQuestionTexts/SkyAtmosphere fallback swaps, lock/trap
+  activation gates and CellRef save persistence, ACTI pick
+  registry, script `activate` opcode gate, debug-overlay publisher
+  call-sites (ActorsPaths/RecastMesh feeders), maximize/pin/drag
+  window chrome, BNAM switch. Details: `coverage_mwworld.md`,
+  `coverage_components.md`, `coverage_mwgui.md`,
+  `coverage_mwscript_state_input_sound.md`,
+  `coverage_mwmechanics.md`, `coverage_mwrender.md`.
+- Batch-next4 wiring landed (Dec 2026, staged on top): rest/wait
+  driving (T key + bed ShowRestMenu path via new ACTI pick registry
+  in CellSceneBuilder, actor/RestGate gate, per-hour
+  RestRules.restoreOneHour + CalendarGlobals.advance in
+  JvmMwApp's WaitDialogScreen listener; enemies/noSleep/werewolf
+  inputs fixed false, no sleep-interrupt roll or level-up screen),
+  lock/trap activation gate (actor/LockTrapGate at
+  CellSceneBuilder door/container activation: key unlocks and
+  clears trap, locked-no-key blocks silently, trap-fire degrades
+  to clear+spend; pick/probe surface and save v2 deferred),
+  barter gold/soul-gem values (esm/MiscValue wired into
+  barterBaseValue), chargen question texts from the fallback map,
+  window drag seating (ui/WindowChrome on all eight screens;
+  maximize/pin still deferred), and the loudness port
+  (audio/SoundLoudness, library-only). Still deferred: script
+  `activate` opcode gate, BNAM switch, debug-overlay publisher
+  call-sites, SkyAtmosphere dead constant, soul-gem rebalance
+  settings key, misc-rng distribution scaling. Details:
+  `coverage_mwworld.md`, `coverage_components.md`,
+  `coverage_mwgui.md`, `coverage_mwscript_state_input_sound.md`,
+  `coverage_mwmechanics.md`, `coverage_mwclass_physics_dialogue.md`.
+- The renderer is a partial counterpart: 27 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.
 - World, cells, and containers are mostly partial (30 of 43 mwworld

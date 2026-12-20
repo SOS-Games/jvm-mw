@@ -97,12 +97,31 @@ public final class ChargenQuestionTexts {
     // Misc::Rng::rollDice(6) at :61. A null Random rolls 0,
     // keeping the AnswerOne/Two/Three order.
     public static List<ChargenRules.QuestionStep> buildSteps(Random random) {
+        return buildSteps(null, random);
+    }
+
+    /**
+     * Fallback-map variant: {@code Question_<n+1>_Question/AnswerOne/
+     * AnswerTwo/AnswerThree} from the map (files/openmw.cfg:140-188
+     * @ f4bec41), falling back per-field to {@link #TEXTS} when the map
+     * is null or a value is empty (a missing Fallback key reads "").
+     */
+    public static List<ChargenRules.QuestionStep> buildSteps(io.github.jvmmw.fallback.FallbackMap map,
+                                                             Random random) {
         List<ChargenRules.QuestionStep> steps = new ArrayList<>();
         for (int i = 0; i < TEXTS.size(); i++) {
             QuestionText text = TEXTS.get(i);
+            String prefix = "Question_" + (i + 1) + "_";
+            String question = map == null ? "" : map.getString(prefix + "Question");
+            String answerOne = map == null ? "" : map.getString(prefix + "AnswerOne");
+            String answerTwo = map == null ? "" : map.getString(prefix + "AnswerTwo");
+            String answerThree = map == null ? "" : map.getString(prefix + "AnswerThree");
             int roll = random == null ? 0 : random.nextInt(6);
-            steps.add(ChargenRules.generateClassStep(i, text.question(), text.answerOne(),
-                text.answerTwo(), text.answerThree(), roll));
+            steps.add(ChargenRules.generateClassStep(i,
+                question.isEmpty() ? text.question() : question,
+                answerOne.isEmpty() ? text.answerOne() : answerOne,
+                answerTwo.isEmpty() ? text.answerTwo() : answerTwo,
+                answerThree.isEmpty() ? text.answerThree() : answerThree, roll));
         }
         return steps;
     }
