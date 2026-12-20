@@ -396,8 +396,9 @@ public final class StatsExtensions {
             return false;
         }
 
+        // npcstats.cpp:91-98 @ f4bec41: absent reads -1, not 0.
         default int getPlayerFactionRank(String factionId) {
-            return 0;
+            return -1;
         }
 
         default void setPlayerFactionRank(String factionId, int rank) {

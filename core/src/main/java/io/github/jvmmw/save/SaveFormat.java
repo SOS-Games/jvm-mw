@@ -37,9 +37,9 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java v2 format written by this class (v1 bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 2;
-    /** Oldest Java format read; v1 bodies read with an empty placed-lock section. */
+    /** Java v5 format written by this class (v1–v4 bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 5;
+    /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
     /** OpenMW current save version (37); documentation only. */
@@ -457,6 +457,29 @@ public final class SaveFormat {
             out.writeInt(e.getValue());
         }
         PlacedLockSection.write(out, s.placedLocks());
+        // v3 tail (per-actor reputation is save state upstream,
+        // components/esm3/npcstats.hpp:39 @ f4bec41): count + sorted
+        // entries in the actorDispositions inline shape, AFTER the
+        // placed-lock tail so v1/v2 bodies stay byte-identical prefixes.
+        out.writeInt(s.actorReputations().size());
+        for (var e : sortedStringKeys(s.actorReputations().entrySet())) {
+            writeString(out, e.getKey());
+            out.writeInt(e.getValue());
+        }
+        // v4 tail (player reputation is ordinary NPCStats state
+        // upstream, components/esm3/npcstats.cpp:78-113 @ f4bec41):
+        // one int AFTER the v3 tail so v1–v3 bodies stay
+        // byte-identical prefixes.
+        out.writeInt(s.playerReputation());
+        // v5 tail (player faction ranks; upstream NPCStats serializes
+        // member ranks in FARA, esm3/npcstats.cpp @ f4bec41): count +
+        // sorted entries AFTER the v4 tail so v1–v4 bodies stay
+        // byte-identical prefixes.
+        out.writeInt(s.factionRanks().size());
+        for (var e : sortedStringKeys(s.factionRanks().entrySet())) {
+            writeString(out, e.getKey());
+            out.writeInt(e.getValue());
+        }
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -551,6 +574,23 @@ public final class SaveFormat {
         }
         java.util.List<PlacedLockSection.PlacedLock> placedLocks = version >= 2
                 ? PlacedLockSection.read(in) : java.util.List.of();
+        java.util.Map<String, Integer> reputations = java.util.Map.of();
+        if (version >= 3) {
+            int repCount = readCount(in, "reputations");
+            reputations = new java.util.LinkedHashMap<>();
+            for (int i = 0; i < repCount; i++) {
+                reputations.put(readString(in), in.readInt());
+            }
+        }
+        int playerReputation = version >= 4 ? in.readInt() : 0;
+        java.util.Map<String, Integer> factionRanks = java.util.Map.of();
+        if (version >= 5) {
+            int rankCount = readCount(in, "faction ranks");
+            factionRanks = new java.util.LinkedHashMap<>();
+            for (int i = 0; i < rankCount; i++) {
+                factionRanks.put(readString(in), in.readInt());
+            }
+        }
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -558,7 +598,7 @@ public final class SaveFormat {
                 new SaveSnapshot.CellDescriptor(interior, cellName, gridX, gridY),
                 hasQuickKeys ? quickKeys : List.of(),
                 new InventoryStateCodec.InventoryData(invItems, selectedEnchant),
-                wornLinks, placedLocks);
+                wornLinks, placedLocks, reputations, playerReputation, factionRanks);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

@@ -24,13 +24,17 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * (spellcasting.cpp:436-441 @ f4bec41): no player cast roll exists upstream.
  * In Java the TRAP_FIRE arm today only clears the trap and drops spell and
  * sound (CellSceneBuilder.java:1051-1054); the parent adds a
- * {@code Consumer<LockTrapGate.Decision>} trapFireSink mirroring
- * lockMessageSink (CellSceneBuilder.java:116), invoked in that arm before
- * clearTrap, and wired in JvmMwApp.wireLockGate (JvmMwApp.java:375-382) to
- * resolve the spell by id and apply it through the delivery layer with
- * ranges restricted to {1,2}. These tests pin the decision payload and the
- * sink invocation contract (TRAP_FIRE only, exactly once, before the clear)
- * against that Consumer<Decision> shape.
+ * trapFireSink mirroring lockMessageSink (CellSceneBuilder.java:116),
+ * invoked in that arm before clearTrap, and wired in
+ * JvmMwApp.wireLockGate (JvmMwApp.java:375-382) to resolve the spell by
+ * id and apply it through the delivery layer. These tests pin the
+ * decision payload and the sink invocation contract (TRAP_FIRE only,
+ * exactly once, before the clear) against that shape. Note (batch-next8):
+ * the production field is now
+ * {@code BiConsumer<LockTrapGate.Decision, CellRef>} so the bolt arm can
+ * origin at the trap ref; this file's local
+ * {@code Consumer<Decision>} mirror is unchanged (invocation contract
+ * only) and still compiles.
  */
 class TrapFireDeliveryTest {
 

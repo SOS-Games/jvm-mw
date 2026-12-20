@@ -101,6 +101,7 @@ public final class SaveStore {
             return List.copyOf(reversed);
         }
 
+
         public boolean isEmpty() {
             return slots.isEmpty();
         }
@@ -184,6 +185,18 @@ public final class SaveStore {
 
     public Character currentCharacter() {
         return current;
+    }
+
+    // OpenMW statemanagerimp.cpp:706-715 @ f4bec41 (quickLoad): the
+    // current character's newest slot overall (begin() = rbegin,
+    // character.cpp:182-185), or null with no current character or
+    // zero slots. Description-blind, unlike the quicksave pool.
+    public Slot pickQuickLoadSlot() {
+        Character character = current;
+        if (character == null || character.isEmpty()) {
+            return null;
+        }
+        return character.slotsNewestFirst().get(0);
     }
 
     /** Last successfully saved/loaded slot path, or null. */

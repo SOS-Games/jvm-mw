@@ -383,11 +383,20 @@ public final class JvmMwApp extends ApplicationAdapter {
         builder.lockMessageSink = text -> queueMessage(text);
         // ActionTrap delivery (actiontrap.cpp:20-34 + spellcasting.cpp:394
         // @ f4bec41): the trap source is not an actor, so there is no cast
-        // roll and no magicka payment; touch/target lines land through the
-        // same delivery arms as castSelectedSpell with a neutral caster.
-        // Self-range lines, the telekinesis branch, bolt ownership, and the
-        // "Disarm Trap Fail" sound stay deferred.
-        builder.trapFireSink = decision -> {
+        // roll and no magicka payment; self/touch/target lines land through
+        // the same delivery arms as castSelectedSpell with a neutral
+        // caster, in range0 -> range1 -> range2 order. Divergence flagged:
+        // upstream self-lines inflict on the trap source
+        // (spellcasting.cpp:436); here they land on the player (area
+        // self-lines splash the player upstream too). The bolt spawns at
+        // the trap source aimed at the player (spellcasting.cpp:127-141,
+        // projectilemanager.cpp:294 @ f4bec41); the +64 aim point is the
+        // inherited Java chest precedent (upstream getHalfExtents deferred)
+        // and the <1e-6 length guard is a deliberate divergence from
+        // upstream's exactly-zero abort (projectilemanager.cpp:329). The
+        // beyond-range self arm and the gate sounds land below
+        // (actiontrap.cpp:20-27; door.cpp/container.cpp @ f4bec41).
+        builder.trapFireSink = (decision, ref) -> {
             if (loadedCell == null || decision.trapSpellId() == null || cellBuilder == null) {
                 return;
             }
@@ -398,6 +407,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             EsmMagicEffect[] mgefs = loadedCell.magicEffectsByIndex;
             MagicRules.Caster caster = new MagicRules.Caster();
+            if (spellHasRange(spell, 0)) {
+                cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, false, false);
+                cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+            }
             if (spellHasRange(spell, 1)) {
                 float reach = (float) CombatRules.meleeReach(false, 0.0);
                 SceneNode target = cellBuilder.meleeTarget(reach, eye, lookDir.x, -lookDir.z);
@@ -408,10 +421,51 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (spellHasRange(spell, 2)) {
                 float vel = (float) MagicRules.boltSpeed(MagicRules.TARGET_SPELL_MAX_SPEED,
                     MagicRules.averageMgefSpeed(spell.effects, mgefs));
-                cellBuilder.spawnBolt(
-                    eye.x + lookDir.x * 48f, eye.y + lookDir.y * 48f, eye.z + lookDir.z * 48f,
-                    lookDir.x * vel, lookDir.y * vel, lookDir.z * vel, spell, mgefs, 0f, 0f, 1f, 100f);
+                // OpenMW projectilemanager.cpp:294 + spellcasting.cpp:137-138
+                // @ f4bec41: spawn at the trap source (TES->GL (x, z, -y), no
+                // actor half-extent bump, no Java +48 eye offset), aimed at
+                // the player chest point feet + (0,0,64).
+                float ox = ref.pos[0];
+                float oy = ref.pos[2];
+                float oz = -ref.pos[1];
+                float dx = eye.x - ox;
+                float dy = (eye.y - EYE_HEIGHT + 64f) - oy;
+                float dz = eye.z - oz;
+                float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (len >= 1e-6f) {
+                    cellBuilder.spawnTrapBolt(ox, oy, oz,
+                        dx / len * vel, dy / len * vel, dz / len * vel,
+                        spell, mgefs, 0f, 0f, 1f, 100f);
+                }
             }
+        };
+        // Beyond-range self arm (actiontrap.cpp:20-27 +
+        // spellcasting.cpp:436-441 @ f4bec41): self/touch lines land on
+        // the trap-source object, which is not an actor here, so there
+        // is no player delivery; the bolt launch is skipped
+        // (documented divergence). The trap still clears in the builder.
+        builder.trapSelfFireSink = (decision, ref) -> {
+            if (decision != null && Gdx.app != null) {
+                Gdx.app.log("JVM-MW", "beyond-range trap self-fired: " + decision.trapSpellId());
+            }
+        };
+        // Gate sounds (door.cpp:162-181 / container.cpp:182-209 +
+        // soundbuffer.cpp:181,196 @ f4bec41): resolve the SOUN record,
+        // prefix its file the upstream way, play at the pow10-decoded
+        // volume only (no master/sfx base factor in Java). A missing
+        // SOUN record or file stays silent.
+        builder.soundSink = (decision, ref) -> {
+            if (audio == null || loadedCell == null || decision.sound() == null) {
+                return;
+            }
+            io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+                decision.sound().toLowerCase(java.util.Locale.ROOT));
+            if (sound == null) {
+                return;
+            }
+            audio.playOneShot(
+                io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+                sound.decodedVolume());
         };
     }
     /** Scripted refs of the current cell, rebuilt on cell identity change. */
@@ -447,6 +501,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private io.github.jvmmw.render.EffectManager effectManager;
     /** NPC id (lowercase) Ã¢â€ â€™ current disposition, moved by result scripts. */
     private final Map<String, Integer> actorDispositions = new HashMap<>();
+    /** Live per-actor reputation overrides (dialogueextensions.cpp:201-239 @ f4bec41); seeded from EsmNpc.reputation on read; persisted since save format v3. */
+    private final Map<String, Integer> actorReputations = new HashMap<>();
     private ContainerOpen.Placed lootPlaced;
     /** Player inventory: one entry per stack, per-unit state on the entry. */
     private final ContainerStore playerStore = new ContainerStore(true);
@@ -3760,6 +3816,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             .journalStages(new java.util.LinkedHashMap<>(journalStages))
             .scriptGlobals(calendarScriptGlobalsCopy())
             .actorDispositions(new java.util.HashMap<>(actorDispositions))
+            .actorReputations(new java.util.HashMap<>(actorReputations))
+            .playerReputation(playerStats.getReputation())
+            .factionRanks(playerStats.factionRanks())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -3950,6 +4009,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         actorDispositions.clear();
         actorDispositions.putAll(s.actorDispositions());
+        actorReputations.clear();
+        actorReputations.putAll(s.actorReputations());
+        playerStats.restoreReputation(s.playerReputation());
+        playerStats.restoreFactionRanks(s.factionRanks());
         pruneWorn();
         refreshInventoryWindow();
     }
@@ -4019,6 +4082,26 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (enabled) {
             quickSaveByName("Autosave", 1);
         }
+    }
+
+    /**
+     * Quickload (statemanagerimp.cpp:706-715 @ f4bec41): hand the
+     * current character's newest slot to the deferred frame-top load
+     * consumer, mirroring upstream's deferred requestLoad. Guard
+     * parity note: upstream ActionManager adds only the modal guard
+     * (actionmanager.cpp:205-215); the chargen/isLoading guards copy
+     * quickSaveByName's Java-side safety (DIFFERS). Key binding is
+     * owner-pending (U-8: upstream F5/F9 literals are taken here).
+     */
+    private void quickLoadNow() {
+        if (saveStore == null || chargenActive || isLoading() || uiStack == null || uiStack.modalOpen()) {
+            return;
+        }
+        SaveStore.Slot picked = saveStore.pickQuickLoadSlot();
+        if (picked == null) {
+            return;
+        }
+        pendingLoadSlotId = picked.path().toString();
     }
 
     /** Open barter for the talking actor (dialogue stays open underneath). */
@@ -5098,9 +5181,17 @@ public final class JvmMwApp extends ApplicationAdapter {
 
         @Override
         public void addTopic(String topicId, String infoId) {
+            addTopic(topicId, infoId, null);
+        }
+
+        @Override
+        public void addTopic(String topicId, String infoId, String actorName) {
             // Journal::addTopic (journalimp.cpp:170-176 @ f4bec41):
             // record the response text and speaking actor so the
-            // journal topics book can replay it.
+            // journal topics book can replay it. The actor name is
+            // the threaded attribution when supplied
+            // (journalimp.cpp:125-132 @ f4bec41); otherwise it falls
+            // back to the talk target.
             String text = "";
             if (loadedCell != null) {
                 EsmDial dial = loadedCell.dials.get(topicId.toLowerCase(Locale.ROOT));
@@ -5113,7 +5204,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                 }
             }
-            String source = talkNpc == null ? ""
+            String source = actorName != null && !actorName.isEmpty() ? actorName
+                : talkNpc == null ? ""
                 : talkNpc.name == null || talkNpc.name.isEmpty() ? talkNpc.id : talkNpc.name;
             // Topic::addEntry (topic.cpp:42-54 @ f4bec41): bail out
             // when this info was already heard for the topic.
@@ -5148,7 +5240,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 npcPersonalityOf(npc), npcLuckOf(npc), Math.max(0, npc == null ? 0 : npc.reputation),
                 npcFatigueTermOf(npc), npc == null ? 0 : npc.level,
                 npcSpeechcraftOf(npc), npcMercantileOf(npc), npc == null ? -1 : npc.aiFlee, npc == null ? -1 : npc.aiFight,
-                playerStats.personality(), playerStats.luck(), 0,
+                playerStats.personality(), playerStats.luck(), playerStats.getReputation(),
                 barterPlayerFatigueTerm(), playerStats.level(),
                 playerStats.skill(PlayerStats.SKILL_SPEECHCRAFT), playerStats.mercantile(),
                 dialogueManager == null ? dispositionBase(npc) : dialogueManager.getCurrentDisposition(),
@@ -5293,7 +5385,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                         throw new IllegalStateException("world not available in this context");
                     }
                     return mwHost.localsForRef(ref);
-                });
+                },
+                () -> loadedCell != null ? loadedCell.factions
+                    : luaEsm == null ? java.util.Map.of() : luaEsm.factions,
+                () -> playerStats);
             mwWorld = world;
             io.github.jvmmw.mwscript.AppMessages messages = new io.github.jvmmw.mwscript.AppMessages(
                 () -> messageQueue, msg -> Gdx.app.log("MWScript", msg));
@@ -5413,6 +5508,135 @@ public final class JvmMwApp extends ApplicationAdapter {
                         dialogueManager.clearInfoActor(id);
                     }
                 }
+
+                // OpenMW dialogueextensions.cpp:85-116 @ f4bec41 (OpFillJournal):
+                // store rows in chain order (EsmDial.insertInfo maintains
+                // PNAM order at parse); journal index = INFO disposition,
+                // QS_Name marks the name row.
+                @Override
+                public List<io.github.jvmmw.mwscript.DialogueExtensions.FillDialogue> getDialogues() {
+                    if (loadedCell == null) {
+                        return List.of();
+                    }
+                    List<io.github.jvmmw.mwscript.DialogueExtensions.FillDialogue> rows = new ArrayList<>();
+                    for (EsmDial dial : loadedCell.dials.values()) {
+                        if (dial.type == EsmDial.TYPE_JOURNAL) {
+                            io.github.jvmmw.mwscript.DialogueExtensions.FillDialogue row =
+                                new io.github.jvmmw.mwscript.DialogueExtensions.FillDialogue(true, dial.id);
+                            for (EsmDialInfo info : dial.infos) {
+                                row.journalIndexes.add(info.disposition);
+                                row.journalIsName.add(info.questStatus == EsmDialInfo.QS_NAME);
+                            }
+                            rows.add(row);
+                        } else if (dial.type == EsmDial.TYPE_TOPIC) {
+                            io.github.jvmmw.mwscript.DialogueExtensions.FillDialogue row =
+                                new io.github.jvmmw.mwscript.DialogueExtensions.FillDialogue(false, dial.id);
+                            for (EsmDialInfo info : dial.infos) {
+                                row.knownInfoIds.add(info.id);
+                            }
+                            rows.add(row);
+                        }
+                    }
+                    return rows;
+                }
+
+                // OpenMW dialogueextensions.cpp:110 @ f4bec41. The
+                // actor name is the player's character name for the
+                // player, else the actor id (journalimp.cpp:125-132
+                // @ f4bec41: mActorName from the actor's class name).
+                @Override
+                public void addJournalTopic(String dialogueId, String infoId, String actorId) {
+                    String actorName = actorId != null && "player".equalsIgnoreCase(actorId)
+                        ? playerIdentity.name : actorId;
+                    dialogueJournal.addTopic(dialogueId, infoId, actorName);
+                }
+
+                // OpenMW dialogueextensions.cpp:160-190 @ f4bec41
+                // (OpForceGreeting guards): disabled refs stay silent
+                // (:168-169). resolveExplicit already skips deleted
+                // refs. playerIsWerewolf stays the inert default
+                // false (no werewolf state).
+                @Override
+                public boolean isEnabled(String id) {
+                    Object ptr = world.resolveExplicit(id, false);
+                    return ptr instanceof io.github.jvmmw.esm.CellRef ref && ref.enabled;
+                }
+
+                @Override
+                public boolean isActor(String id) {
+                    if ("player".equalsIgnoreCase(id)) {
+                        return true;
+                    }
+                    if (loadedCell == null || id == null) {
+                        return false;
+                    }
+                    String key = id.toLowerCase(java.util.Locale.ROOT);
+                    return loadedCell.npcs.containsKey(key) || loadedCell.creatures.containsKey(key);
+                }
+
+                @Override
+                public String getScript(String id) {
+                    Object ptr = world.resolveExplicit(id, false);
+                    return ptr == null ? "" : world.scriptOf(ptr);
+                }
+
+                @Override
+                public boolean scriptHasVar(String script, String name) {
+                    if (mwHost == null || script == null || script.isEmpty()) {
+                        return false;
+                    }
+                    try {
+                        return mwHost.manager().getLocals(script).getIndex(name) != -1;
+                    } catch (RuntimeException failure) {
+                        return false;
+                    }
+                }
+
+                @Override
+                public void startDialogue(String id) {
+                    if (loadedCell == null || id == null) {
+                        return;
+                    }
+                    // Creature targets have no conversation path here (deferred).
+                    EsmNpc npc = loadedCell.npcs.get(id.toLowerCase(java.util.Locale.ROOT));
+                    if (npc != null) {
+                        openDialogue(npc);
+                    }
+                }
+
+                // OpenMW dialogueextensions.cpp:201-239 @ f4bec41
+                // (reputation): the player is an ordinary Ptr with no
+                // special case upstream, so the player branch lands on
+                // PlayerStats like any other holder.
+                @Override
+                public int getReputation(String id) {
+                    return reputationOf(id);
+                }
+
+                @Override
+                public void setReputation(String id, int value) {
+                    if (id == null) {
+                        return;
+                    }
+                    if ("player".equalsIgnoreCase(id)) {
+                        playerStats.setReputation(value);
+                    } else {
+                        actorReputations.put(id.toLowerCase(java.util.Locale.ROOT),
+                            Math.max(0, Math.min(255, value)));
+                    }
+                }
+
+                // OpenMW dialogueextensions.cpp:241-253 @ f4bec41
+                // (OpSameFaction). playerInFaction deliberately stays the
+                // inert default false: no player faction-membership state.
+                @Override
+                public String getPrimaryFaction(String id) {
+                    if (loadedCell == null || id == null) {
+                        return "";
+                    }
+                    EsmNpc npc = loadedCell.npcs.get(id.toLowerCase(java.util.Locale.ROOT));
+                    return npc == null || npc.factionId == null ? "" : npc.factionId;
+                }
             };
             // Script-activate protocol (miscextensions.cpp:341-366 @ f4bec41):
             // OnActivate/Activate consult the ref's RefData flags through the
@@ -5446,6 +5670,45 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (ptr instanceof io.github.jvmmw.esm.CellRef ref && mwActivation != null) {
                         mwActivation.executeActivation(ref, null);
                     }
+                }
+
+                // OpenMW miscextensions.cpp:240-290 @ f4bec41
+                // (OpEnable/OpDisable/OpGetDisabled): the flag lives
+                // on the resolved CellRef. String-handle resolution
+                // re-resolves the first match (duplicate ids stay
+                // ambiguous); the upstream player-disable throw
+                // (worldimp.cpp:767-768) is unreachable (no player
+                // CellRef). Disabled refs still render and collide
+                // (DIFFERS, ledger: no scene-presence wiring yet).
+                @Override
+                public void enableObject(String id) {
+                    Object ptr = world.resolveExplicit(id, false);
+                    if (ptr instanceof io.github.jvmmw.esm.CellRef ref) {
+                        ref.enabled = true;
+                    }
+                }
+
+                @Override
+                public void disableObject(String id) {
+                    Object ptr = world.resolveExplicit(id, false);
+                    if (ptr instanceof io.github.jvmmw.esm.CellRef ref) {
+                        ref.enabled = false;
+                    }
+                }
+
+                @Override
+                public boolean isEnabled(String id) {
+                    Object ptr = world.resolveExplicit(id, false);
+                    return ptr instanceof io.github.jvmmw.esm.CellRef ref && ref.enabled;
+                }
+
+                // OpenMW miscextensions.cpp:263 @ f4bec41 (explicit
+                // OpDisable searchPtr): the queried id when found,
+                // else "" (empty ptr). Disabled refs stay findable
+                // (worldimp.cpp:600-639 @ f4bec41).
+                @Override
+                public String searchPtr(String id) {
+                    return world.resolveExplicit(id, false) != null ? id : "";
                 }
             };
             // Container opcodes (containerextensions.cpp:84-184 @ f4bec41):
@@ -5535,6 +5798,39 @@ public final class JvmMwApp extends ApplicationAdapter {
                     DialogueManager.ActorState actor = speaker();
                     return actor != null && isSpeaker(id) && actor.conditions() != null
                         ? actor.conditions().derivedDisposition() : 0;
+                }
+
+                // Faction opcodes (statsextensions.cpp:629-727 @ f4bec41):
+                // existence check throws upstream; membership and ranks
+                // live on PlayerStats (npcstats.cpp:91-153 @ f4bec41).
+                @Override
+                public void requireFaction(String factionId) {
+                    if (factionRecord(factionId) == null) {
+                        throw new IllegalArgumentException("unknown faction: " + factionId);
+                    }
+                }
+
+                @Override
+                public void playerJoinFaction(String factionId) {
+                    playerStats.joinFaction(factionId);
+                }
+
+                @Override
+                public boolean playerInFaction(String factionId) {
+                    return playerStats.isInFaction(factionId);
+                }
+
+                @Override
+                public int getPlayerFactionRank(String factionId) {
+                    return playerStats.getFactionRank(factionId);
+                }
+
+                @Override
+                public void setPlayerFactionRank(String factionId, int rank) {
+                    io.github.jvmmw.esm.EsmFaction faction = factionRecord(factionId);
+                    playerStats.setFactionRank(factionId, rank,
+                        r -> faction != null && r >= 0 && r < faction.ranks.length
+                            && !faction.ranks[r].isEmpty());
                 }
             };
             mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
@@ -5629,6 +5925,54 @@ public final class JvmMwApp extends ApplicationAdapter {
         return npc.disposition >= 0 ? npc.disposition : 50;
     }
 
+    /** FACT record for an id from the live cell, else the any-record luaEsm fallback. */
+    private io.github.jvmmw.esm.EsmFaction factionRecord(String factionId) {
+        if (factionId == null) {
+            return null;
+        }
+        String key = factionId.toLowerCase(java.util.Locale.ROOT);
+        io.github.jvmmw.esm.EsmFaction faction = loadedCell == null ? null
+            : loadedCell.factions.get(key);
+        if (faction == null && luaEsm != null) {
+            faction = luaEsm.factions.get(key);
+        }
+        return faction;
+    }
+
+    /** Directed-reaction base copy for the FactionReactionStore (loadfact.cpp:99-104 @ f4bec41). */
+    private java.util.Map<String, java.util.Map<String, Integer>> factionReactionBase() {
+        java.util.Map<String, java.util.Map<String, Integer>> base = new java.util.LinkedHashMap<>();
+        if (loadedCell != null) {
+            for (io.github.jvmmw.esm.EsmFaction faction : loadedCell.factions.values()) {
+                base.put(faction.id.toLowerCase(java.util.Locale.ROOT),
+                    new java.util.LinkedHashMap<>(faction.reactions));
+            }
+        }
+        return base;
+    }
+
+    /** Live reputation: stored override, else the record byte clamped at 0 (EsmNpc.reputation -1 = absent). */
+    private int reputationOf(String id) {
+        if (id == null) {
+            return 0;
+        }
+        if ("player".equalsIgnoreCase(id)) {
+            return playerStats.getReputation();
+        }
+        String key = id.toLowerCase(java.util.Locale.ROOT);
+        Integer stored = actorReputations.get(key);
+        if (stored != null) {
+            return stored;
+        }
+        if (loadedCell != null) {
+            EsmNpc npc = loadedCell.npcs.get(key);
+            if (npc != null) {
+                return Math.max(0, npc.reputation);
+            }
+        }
+        return 0;
+    }
+
     private void storeDisposition(int value) {
         if (talkNpc == null || talkNpc.id == null) {
             return;
@@ -5646,7 +5990,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         dialogueManager = new DialogueManager(loadedCell.dials,
-            new FactionReactionStore(null), translationStorage, null, null, null, dialogueVmRunner,
+            new FactionReactionStore(factionReactionBase()), translationStorage, null, null, null, dialogueVmRunner,
             dialogueEffects, dialogueJournal, dialoguePersuasion,
             () -> combatRng.nextInt(100), () -> false, null);
         dialogueDialsFor = loadedCell.dials;
@@ -5740,7 +6084,17 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public int actorReputation() {
-                return Math.max(0, npc.reputation);
+                return reputationOf(npc.id);
+            }
+
+            @Override
+            public int playerReputation() {
+                return playerStats.getReputation();
+            }
+
+            @Override
+            public java.util.Map<String, Integer> playerFactionRanks() {
+                return playerStats.factionRanks();
             }
 
             @Override
@@ -6633,6 +6987,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         input.attributeBases = playerStats.attributes.clone();
         input.levelProgress = playerStats.levelProgress();
         input.level = playerStats.level();
+        input.reputation = playerStats.getReputation();
         java.util.List<String> majorIds = new java.util.ArrayList<>();
         java.util.List<String> minorIds = new java.util.ArrayList<>();
         java.util.List<String> miscIds = new java.util.ArrayList<>();

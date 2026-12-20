@@ -41,6 +41,10 @@ public final class EsmFile {
     public final Map<String, EsmLevi> levi = new LinkedHashMap<>();
     /** {@code SPEL} id (lowercase) → spell record. */
     public final Map<String, EsmSpell> spells = new LinkedHashMap<>();
+    /** {@code SOUN} id (lowercase) → sound record (loadsoun.cpp @ f4bec41). */
+    public final Map<String, EsmSound> sounds = new LinkedHashMap<>();
+    /** {@code FACT} id (lowercase) → faction record (loadfact.cpp @ f4bec41). */
+    public final Map<String, EsmFaction> factions = new LinkedHashMap<>();
     /** {@code ENCH} id (lowercase) → enchantment record. */
     public final Map<String, EsmEnchantment> enchants = new LinkedHashMap<>();
     /** {@code MGEF} id (lowercase) → effect row. */
@@ -131,6 +135,10 @@ public final class EsmFile {
                 file.readLevi(esm);
             } else if ("SPEL".equals(rec)) {
                 file.readSpell(esm);
+            } else if ("SOUN".equals(rec)) {
+                file.readSound(esm);
+            } else if ("FACT".equals(rec)) {
+                file.readFaction(esm);
             } else if ("ENCH".equals(rec)) {
                 file.readEnchantment(esm);
             } else if ("MGEF".equals(rec)) {
@@ -143,6 +151,7 @@ public final class EsmFile {
                 esm.skipRecord();
             }
         }
+        file.finishDials();
         return file;
     }
 
@@ -164,6 +173,10 @@ public final class EsmFile {
                 file.readLevi(esm);
             } else if ("SPEL".equals(rec)) {
                 file.readSpell(esm);
+            } else if ("SOUN".equals(rec)) {
+                file.readSound(esm);
+            } else if ("FACT".equals(rec)) {
+                file.readFaction(esm);
             } else if ("ENCH".equals(rec)) {
                 file.readEnchantment(esm);
             } else if ("MGEF".equals(rec)) {
@@ -221,6 +234,8 @@ public final class EsmFile {
         found.levc = file.levc;
         found.levi = file.levi;
         found.spells = file.spells;
+        found.sounds = file.sounds;
+        found.factions = file.factions;
         found.enchants = file.enchants;
         found.magicEffects = file.magicEffects;
         found.magicEffectsByIndex = file.magicEffectsByIndex;
@@ -240,6 +255,7 @@ public final class EsmFile {
         file.bindPathgrids();
         found.pathgrid = file.pathgridForInterior(found.name);
         file.applySpawn(found);
+        file.finishDials();
         return found;
     }
 
@@ -269,6 +285,10 @@ public final class EsmFile {
                 file.readLevi(esm);
             } else if ("SPEL".equals(rec)) {
                 file.readSpell(esm);
+            } else if ("SOUN".equals(rec)) {
+                file.readSound(esm);
+            } else if ("FACT".equals(rec)) {
+                file.readFaction(esm);
             } else if ("ENCH".equals(rec)) {
                 file.readEnchantment(esm);
             } else if ("MGEF".equals(rec)) {
@@ -331,6 +351,8 @@ public final class EsmFile {
         center.levc = file.levc;
         center.levi = file.levi;
         center.spells = file.spells;
+        center.sounds = file.sounds;
+        center.factions = file.factions;
         center.enchants = file.enchants;
         center.magicEffects = file.magicEffects;
         center.magicEffectsByIndex = file.magicEffectsByIndex;
@@ -429,6 +451,7 @@ public final class EsmFile {
         }
         center.pathgrid = file.pathgridForGrid(center.gridX, center.gridY);
         file.applyCensusExitSpawn(center);
+        file.finishDials();
         return center;
     }
 
@@ -1335,6 +1358,124 @@ public final class EsmFile {
         }
     }
 
+    // OpenMW components/esm3/loadsoun.cpp:16-53 @ f4bec41. Java house
+    // style tolerates missing NAME/DATA (no load failure); DELE removes
+    // any earlier same-id record, as the upstream store erase does.
+    private void readSound(EsmReader esm) {
+        EsmSound sound = new EsmSound();
+        boolean deleted = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> sound.id = esm.getHString();
+                case "FNAM" -> sound.sound = esm.getHString();
+                case "DATA" -> {
+                    // Volume, min range, max range (u8 each), 3 bytes in all.
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 1) {
+                        sound.volume = esm.getU8();
+                    }
+                    if (esm.leftSub() >= 1) {
+                        sound.minRange = esm.getU8();
+                    }
+                    if (esm.leftSub() >= 1) {
+                        sound.maxRange = esm.getU8();
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "DELE" -> {
+                    deleted = true;
+                    esm.skipHSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!sound.id.isEmpty()) {
+            String key = sound.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                sounds.remove(key);
+            } else {
+                sounds.put(key, sound);
+            }
+        }
+    }
+
+    // OpenMW components/esm3/loadfact.cpp:61-121 @ f4bec41. Java house
+    // style never fails the load: RNAM beyond the 10th is consumed and
+    // ignored, FADT ints read guarded by leftSub like SPDT, ANAM keeps
+    // the lowest duplicate reaction, DELE removes any earlier record.
+    private void readFaction(EsmReader esm) {
+        EsmFaction faction = new EsmFaction();
+        boolean deleted = false;
+        int rankCounter = 0;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> faction.id = esm.getHString();
+                case "FNAM" -> faction.name = esm.getHString();
+                case "RNAM" -> {
+                    String rank = esm.getHString();
+                    if (rankCounter < faction.ranks.length) {
+                        faction.ranks[rankCounter++] = rank;
+                    }
+                }
+                case "FADT" -> {
+                    // 2 attributes, 10x5 rank data, 7 skills, hidden: 240 bytes.
+                    esm.getSubHeader();
+                    for (int i = 0; i < faction.attributes.length; i++) {
+                        if (esm.leftSub() >= 4) {
+                            faction.attributes[i] = esm.getI32();
+                        }
+                    }
+                    for (EsmFaction.RankData row : faction.rankData) {
+                        if (esm.leftSub() >= 4) {
+                            row.attribute1 = esm.getI32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            row.attribute2 = esm.getI32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            row.primarySkill = esm.getI32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            row.favouredSkill = esm.getI32();
+                        }
+                        if (esm.leftSub() >= 4) {
+                            row.factReputation = esm.getI32();
+                        }
+                    }
+                    for (int i = 0; i < faction.skills.length; i++) {
+                        if (esm.leftSub() >= 4) {
+                            faction.skills[i] = esm.getI32();
+                        }
+                    }
+                    if (esm.leftSub() >= 4) {
+                        faction.hidden = esm.getI32() != 0;
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "ANAM" -> {
+                    String other = esm.getHString();
+                    int reaction = esm.getHNTInt("INTV");
+                    faction.putReaction(other, reaction);
+                }
+                case "DELE" -> {
+                    deleted = true;
+                    esm.skipHSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!faction.id.isEmpty()) {
+            String key = faction.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                factions.remove(key);
+            } else {
+                factions.put(key, faction);
+            }
+        }
+    }
+
     private void readEnchantment(EsmReader esm) {
         EsmEnchantment enchantment = new EsmEnchantment();
         while (esm.hasMoreSubs()) {
@@ -1556,6 +1697,7 @@ public final class EsmFile {
 
     private void readDial(EsmReader esm) {
         EsmDial dial = new EsmDial();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -1567,12 +1709,43 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                // OpenMW loaddial.cpp:59-63 @ f4bec41
+                case "DELE" -> {
+                    deleted = true;
+                    esm.skipHSub();
+                }
                 default -> esm.skipHSub();
             }
         }
-        currentDial = dial;
-        if (!dial.id.isEmpty()) {
-            dials.put(dial.id.toLowerCase(Locale.ROOT), dial);
+        if (deleted) {
+            if (!dial.id.isEmpty()) {
+                dials.remove(dial.id.toLowerCase(Locale.ROOT));
+            }
+            currentDial = null;
+            return;
+        }
+        // Find-or-reuse: a repeated DIAL keeps its INFOs and
+        // overwrites only its type (store.cpp:1070-1080 @ f4bec41).
+        EsmDial existing = dial.id.isEmpty() ? null
+            : dials.get(dial.id.toLowerCase(Locale.ROOT));
+        if (existing != null) {
+            existing.type = dial.type;
+            currentDial = existing;
+        } else {
+            currentDial = dial;
+            if (!dial.id.isEmpty()) {
+                dials.put(dial.id.toLowerCase(Locale.ROOT), dial);
+            }
+        }
+    }
+
+    /**
+     * Prunes deleted INFOs from every dial (the Java
+     * {@code setUp} equivalent, store.cpp:1007-1012 @ f4bec41).
+     */
+    private void finishDials() {
+        for (EsmDial dial : dials.values()) {
+            dial.removeDeleted();
         }
     }
 
@@ -1583,6 +1756,14 @@ public final class EsmFile {
             String sub = esm.getSubName();
             switch (sub) {
                 case "INAM" -> info.id = esm.getHString();
+                // OpenMW loadinfo.cpp:26-27 @ f4bec41
+                case "PNAM" -> info.prev = esm.getHString();
+                case "NNAM" -> info.next = esm.getHString();
+                // OpenMW loadinfo.cpp:89-92 @ f4bec41
+                case "DELE" -> {
+                    info.deleted = true;
+                    esm.skipHSub();
+                }
                 case "ONAM" -> info.actor = esm.getHString();
                 case "RNAM" -> info.race = esm.getHString();
                 case "CNAM" -> info.classId = esm.getHString();
@@ -1650,7 +1831,7 @@ public final class EsmFile {
             }
         }
         if (currentDial != null) {
-            currentDial.infos.add(info);
+            currentDial.insertInfo(info, info.deleted);
         }
     }
 
@@ -2442,6 +2623,8 @@ public final class EsmFile {
         public Map<String, EsmLevc> levc = Map.of();
         public Map<String, EsmLevi> levi = Map.of();
         public Map<String, EsmSpell> spells = Map.of();
+        public Map<String, EsmSound> sounds = Map.of();
+        public Map<String, EsmFaction> factions = Map.of();
         public Map<String, EsmEnchantment> enchants = Map.of();
         public Map<String, EsmMagicEffect> magicEffects = Map.of();
         public EsmMagicEffect[] magicEffectsByIndex = new EsmMagicEffect[0];

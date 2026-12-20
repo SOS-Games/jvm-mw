@@ -9,9 +9,11 @@ import java.util.Locale;
 import java.util.function.Supplier;
 
 import io.github.jvmmw.actor.PlayerIdentity;
+import io.github.jvmmw.actor.PlayerStats;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmClass;
 import io.github.jvmmw.esm.EsmCreature;
+import io.github.jvmmw.esm.EsmFaction;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
@@ -29,10 +31,11 @@ import io.github.jvmmw.esm.EsmRace;
  * strings may be null; the context then applies the OpenMW empty-branch
  * fallbacks ("None", "%", "", 0). References are {@link CellRef} handles.
  *
- * <p>UNBACKED, honestly: action bindings (no input registry in the app) and
- * faction/rank names (no FACT store retained yet; {@code EsmNpc.factionId/rank}
- * exist but rank names live in FACT mRanks) return null, and bounty returns 0
- * (no bounty state exists). Activation stays parent-owned (null callback).
+ * <p>UNBACKED, honestly: action bindings (no input registry in the app)
+ * return null, and bounty returns 0 (no bounty state exists). Faction and
+ * rank names resolve through the optional FACT/player-stats suppliers;
+ * a null supplier keeps the old null answers. Activation stays
+ * parent-owned (null callback).
  */
 public final class AppWorld implements InterpreterContextImpl.World {
 
@@ -44,11 +47,34 @@ public final class AppWorld implements InterpreterContextImpl.World {
     private final Supplier<EsmFile.LoadedCell> mCellNow;
     private final PlayerIdentity mPlayer;
     private final LocalsSupplier mLocals;
+    private final Supplier<java.util.Map<String, EsmFaction>> mFactions;
+    private final Supplier<PlayerStats> mPlayerStats;
 
     public AppWorld(Supplier<EsmFile.LoadedCell> cellNow, PlayerIdentity player, LocalsSupplier locals) {
+        this(cellNow, player, locals, null, null);
+    }
+
+    public AppWorld(Supplier<EsmFile.LoadedCell> cellNow, PlayerIdentity player, LocalsSupplier locals,
+                    Supplier<java.util.Map<String, EsmFaction>> factions,
+                    Supplier<PlayerStats> playerStats) {
         mCellNow = cellNow;
         mPlayer = player;
         mLocals = locals;
+        mFactions = factions;
+        mPlayerStats = playerStats;
+    }
+
+    private EsmFaction factionOf(String factionId) {
+        String key = lower(factionId);
+        if (key == null || mFactions == null) {
+            return null;
+        }
+        java.util.Map<String, EsmFaction> factions = mFactions.get();
+        return factions == null ? null : factions.get(key);
+    }
+
+    private PlayerStats playerStats() {
+        return mPlayerStats == null ? null : mPlayerStats.get();
     }
 
     private EsmFile.LoadedCell cell() {
@@ -225,18 +251,28 @@ public final class AppWorld implements InterpreterContextImpl.World {
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:302-316 @ f4bec41 ("%" at :309)
-    // BLOCKED: no FACT store is retained, so faction names cannot be answered;
-    // returning the raw id/rank would fake a name. Null yields "%" in the context.
     @Override
     public String getNPCFaction(Object ptr) {
-        return null;
+        EsmNpc npc = npcOf(ptr);
+        if (npc == null || npc.factionId == null || npc.factionId.isEmpty()) {
+            return null;
+        }
+        EsmFaction faction = factionOf(npc.factionId);
+        return faction != null ? displayOrId(faction.name, faction.id) : npc.factionId;
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:318-341 @ f4bec41 ("%" at :326,338; mRanks at :340)
-    // BLOCKED as getNPCFaction: rank names live in FACT mRanks, which is not retained.
     @Override
     public String getNPCRank(Object ptr) {
-        return null;
+        EsmNpc npc = npcOf(ptr);
+        if (npc == null || npc.factionId == null || npc.factionId.isEmpty()) {
+            return null;
+        }
+        if (npc.rank < 0 || npc.rank > 9) {
+            return null;
+        }
+        EsmFaction faction = factionOf(npc.factionId);
+        return faction == null ? null : faction.ranks[npc.rank];
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:343-347 @ f4bec41
@@ -265,17 +301,49 @@ public final class AppWorld implements InterpreterContextImpl.World {
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:363-393 @ f4bec41 ("%" at :370)
-    // BLOCKED as getNPCFaction: no FACT store and no player faction-membership state.
     @Override
     public String getPCRank(Object ptr) {
-        return null;
+        EsmNpc npc = npcOf(ptr);
+        if (npc == null || npc.factionId == null || npc.factionId.isEmpty()) {
+            return null;
+        }
+        EsmFaction faction = factionOf(npc.factionId);
+        if (faction == null) {
+            return null;
+        }
+        PlayerStats stats = playerStats();
+        int rank = stats == null ? -1 : stats.getFactionRank(npc.factionId);
+        // Not a member reads rank 0, for whatever reason (:381-384).
+        if (rank == -1) {
+            rank = 0;
+        }
+        if (rank < 0 || rank > 9) {
+            return "";
+        }
+        return faction.ranks[rank];
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:395-426 @ f4bec41 ("%" at :402)
-    // BLOCKED as getPCRank.
     @Override
     public String getPCNextRank(Object ptr) {
-        return null;
+        EsmNpc npc = npcOf(ptr);
+        if (npc == null || npc.factionId == null || npc.factionId.isEmpty()) {
+            return null;
+        }
+        EsmFaction faction = factionOf(npc.factionId);
+        if (faction == null) {
+            return null;
+        }
+        PlayerStats stats = playerStats();
+        int rank = stats == null ? -1 : stats.getFactionRank(npc.factionId);
+        rank++;
+        if (rank > 9) {
+            rank = 9;
+        }
+        if (rank < 0) {
+            return "";
+        }
+        return faction.ranks[rank];
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:428-433 @ f4bec41

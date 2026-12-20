@@ -114,8 +114,12 @@ public final class CellSceneBuilder {
     public java.util.function.Function<String, String> lockKeyName;
     /** App-supplied message sink for the key-used line. */
     public java.util.function.Consumer<String> lockMessageSink;
-    /** App-supplied trap-fire delivery sink; invoked on TRAP_FIRE before the trap clears (actiontrap.cpp:26-34 @ f4bec41). */
-    public java.util.function.Consumer<io.github.jvmmw.actor.LockTrapGate.Decision> trapFireSink;
+    /** App-supplied trap-fire delivery sink (decision + trapped ref for bolt origin); invoked on TRAP_FIRE before the trap clears (actiontrap.cpp:26-34 @ f4bec41). */
+    public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> trapFireSink;
+    /** App-supplied beyond-range self trap sink (actiontrap.cpp:20-27 @ f4bec41); same shape as trapFireSink. */
+    public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> trapSelfFireSink;
+    /** App-supplied gate sound sink (decision + ref); fired on every arm whose Decision carries a sound (door.cpp/container.cpp @ f4bec41). */
+    public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> soundSink;
     private ContainerOpen.Placed lastOpenedContainer;
 
     /** The container opened by the last activation, or null. Clears on read. */
@@ -1030,6 +1034,14 @@ public final class CellSceneBuilder {
     // feedback. TRAP_FIRE delivers its spell through trapFireSink when the
     // app wires one (JvmMwApp.wireLockGate); unwired, only the clear runs.
     private String applyLockGate(io.github.jvmmw.esm.CellRef ref, String lockedSound) {
+        return applyLockGate(ref, lockedSound, false);
+    }
+
+    // Beyond-range is the strict-> comparison against MAX_ACTIVATE
+    // (actiontrap.cpp:20-22 @ f4bec41): the telekinesis extension only
+    // widens the pick (worldimp.cpp:916), never the trap range.
+    private String applyLockGate(io.github.jvmmw.esm.CellRef ref, String lockedSound,
+                                 boolean beyondRange) {
         if (ref == null || lockKeyProvider == null) {
             return null;
         }
@@ -1039,11 +1051,13 @@ public final class CellSceneBuilder {
             ref.locked, hasKey, trapped, ref.trap, lockedSound);
         switch (decision.outcome()) {
             case LOCKED_NO_KEY -> {
+                fireGateSound(decision, ref);
                 return "";
             }
             case KEY_USED_PROCEED -> {
                 io.github.jvmmw.actor.LockTrapGate.applyUnlock(ref);
                 io.github.jvmmw.actor.LockTrapGate.clearTrap(ref);
+                fireGateSound(decision, ref);
                 if (lockMessageSink != null) {
                     String keyName = lockKeyName != null ? lockKeyName.apply(ref.key) : ref.key;
                     lockMessageSink.accept(keyName + " " + decision.message());
@@ -1053,10 +1067,17 @@ public final class CellSceneBuilder {
             case TRAP_FIRE -> {
                 // ActionTrap casts from the trap source first, then clears
                 // (actiontrap.cpp:26-34 @ f4bec41): deliver through the sink
-                // while the ref still carries its trap spell.
-                if (trapFireSink != null) {
-                    trapFireSink.accept(decision);
+                // while the ref still carries its trap spell. Beyond range
+                // the self arm casts on the trap source instead of the
+                // activating actor (:20-27); both arms still clear.
+                if (beyondRange) {
+                    if (trapSelfFireSink != null) {
+                        trapSelfFireSink.accept(decision, ref);
+                    }
+                } else if (trapFireSink != null) {
+                    trapFireSink.accept(decision, ref);
                 }
+                fireGateSound(decision, ref);
                 io.github.jvmmw.actor.LockTrapGate.clearTrap(ref);
                 return "";
             }
@@ -1066,8 +1087,27 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Fires the gate sound sink when the Decision carries a sound id (PROCEED never does). */
+    private void fireGateSound(io.github.jvmmw.actor.LockTrapGate.Decision decision,
+                               io.github.jvmmw.esm.CellRef ref) {
+        if (decision.sound() != null && soundSink != null) {
+            soundSink.accept(decision, ref);
+        }
+    }
+
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:911-916 @ f4bec41 (aggregated
+    // telekinesis magnitude from the player effect store).
+    private float activationMaxDistance() {
+        return DoorSwing.telekinesisMaxDistance(
+            playerEffectAggregate(MagicRules.EFFECT_TELEKINESIS));
+    }
+
     /** Nearest near ACTI under the ray (same AABB pick as DoorSwing.nearest). */
     private ActiPlaced nearestActi(Vector3 origin, Vector3 direction) {
+        return nearestActi(origin, direction, DoorSwing.MAX_ACTIVATE);
+    }
+
+    private ActiPlaced nearestActi(Vector3 origin, Vector3 direction, float maxDist) {
         com.badlogic.gdx.math.collision.Ray ray = new com.badlogic.gdx.math.collision.Ray();
         ray.set(origin, direction);
         com.badlogic.gdx.math.collision.BoundingBox box = new com.badlogic.gdx.math.collision.BoundingBox();
@@ -1080,7 +1120,7 @@ public final class CellSceneBuilder {
                 continue;
             }
             float dist = origin.dst(hit);
-            if (dist <= DoorSwing.MAX_ACTIVATE && (best == null || dist < best.dist)) {
+            if (dist <= maxDist && (best == null || dist < best.dist)) {
                 acti.dist = dist;
                 best = acti;
             }
@@ -1089,9 +1129,10 @@ public final class CellSceneBuilder {
     }
 
     public String activateLooking(Vector3 origin, Vector3 direction) {
-        DoorSwing.Hit door = doors.nearest(origin, direction);
-        ContainerOpen.Hit cont = containers.nearest(origin, direction);
-        ItemTake.Hit item = items.nearest(origin, direction);
+        float maxDist = activationMaxDistance();
+        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
+        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
+        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
         NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
         float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
@@ -1104,15 +1145,24 @@ public final class CellSceneBuilder {
             return null;
         }
         if (doorDist <= contDist && doorDist <= itemDist) {
-            String gated = applyLockGate(door.door.cellRef, "LockedDoor");
+            boolean trappedBefore = door.door.cellRef != null
+                && door.door.cellRef.trap != null && !door.door.cellRef.trap.isEmpty();
+            String gated = applyLockGate(door.door.cellRef, "LockedDoor",
+                doorDist > DoorSwing.MAX_ACTIVATE);
             if (gated != null) {
                 return gated;
+            }
+            // OpenMW mwclass/door.cpp:186-192,247-253 @ f4bec41: an
+            // untrapped beyond-range teleport door must not teleport.
+            if (doorDist > DoorSwing.MAX_ACTIVATE && door.door.teleport && !trappedBefore) {
+                return "";
             }
             return doors.activate(door);
         }
         if (contDist <= itemDist) {
             if (!cont.container.opened && !cont.container.moving) {
-                String gated = applyLockGate(cont.container.cellRef, "LockedChest");
+                String gated = applyLockGate(cont.container.cellRef, "LockedChest",
+                    contDist > DoorSwing.MAX_ACTIVATE);
                 if (gated != null) {
                     return gated;
                 }
@@ -1159,9 +1209,10 @@ public final class CellSceneBuilder {
      * Creatures pick as null so their package log still wins.
      */
     public EsmNpc lookedNpc(Vector3 origin, Vector3 direction) {
-        DoorSwing.Hit door = doors.nearest(origin, direction);
-        ContainerOpen.Hit cont = containers.nearest(origin, direction);
-        ItemTake.Hit item = items.nearest(origin, direction);
+        float maxDist = activationMaxDistance();
+        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
+        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
+        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
         NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
         if (actor == null || actor.npc == null) {
             return null;
@@ -1180,9 +1231,10 @@ public final class CellSceneBuilder {
      * of being taken silently (bookwindow.cpp take button @ f4bec41).
      */
     public ItemTake.Placed lookedBookItem(Vector3 origin, Vector3 direction) {
-        DoorSwing.Hit door = doors.nearest(origin, direction);
-        ContainerOpen.Hit cont = containers.nearest(origin, direction);
-        ItemTake.Hit item = items.nearest(origin, direction);
+        float maxDist = activationMaxDistance();
+        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
+        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
+        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
         if (item == null || !item.item.book) {
             return null;
         }
@@ -1202,11 +1254,12 @@ public final class CellSceneBuilder {
      * pick registry yet and read null here.
      */
     public io.github.jvmmw.esm.CellRef lookedRef(Vector3 origin, Vector3 direction) {
-        DoorSwing.Hit door = doors.nearest(origin, direction);
-        ContainerOpen.Hit cont = containers.nearest(origin, direction);
-        ItemTake.Hit item = items.nearest(origin, direction);
+        float maxDist = activationMaxDistance();
+        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
+        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
+        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
         NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
-        ActiPlaced acti = nearestActi(origin, direction);
+        ActiPlaced acti = nearestActi(origin, direction, maxDist);
         float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
         float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
@@ -1310,15 +1363,16 @@ public final class CellSceneBuilder {
         if (corpse == null) {
             return null;
         }
-        DoorSwing.Hit door = doors.nearest(origin, direction);
+        float maxDist = activationMaxDistance();
+        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
         if (door != null && door.dist <= corpse.dist) {
             return null;
         }
-        ContainerOpen.Hit cont = containers.nearest(origin, direction);
+        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
         if (cont != null && cont.dist <= corpse.dist) {
             return null;
         }
-        ItemTake.Hit item = items.nearest(origin, direction);
+        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
         if (item != null && item.dist <= corpse.dist) {
             return null;
         }
@@ -1379,6 +1433,24 @@ public final class CellSceneBuilder {
                              float casterUncappedChance) {
         return projectiles.spawnBolt(px, py, pz, vx, vy, vz, spell, mgefs,
             casterWillpower, casterLuck, casterFatigueTerm, casterUncappedChance, null);
+    }
+
+    /**
+     * Identity-only non-player shooter for trap bolts (upstream caster =
+     * trapSource, spellcasting.cpp:441 @ f4bec41): never in the scene, so
+     * it matches no actor box; non-null is what marks the bolt
+     * non-player-owned in ProjectilePool. Literal trap origin/direction
+     * still needs ref/position plumbing (deferred).
+     */
+    private static final SceneNode TRAP_SHOOTER = new SceneNode();
+
+    /** Spawn a trap-sourced bolt (non-player-owned). False when the pool is full. */
+    public boolean spawnTrapBolt(float px, float py, float pz, float vx, float vy, float vz,
+                                 EsmSpell spell, EsmMagicEffect[] mgefs,
+                                 float casterWillpower, float casterLuck, float casterFatigueTerm,
+                                 float casterUncappedChance) {
+        return projectiles.spawnBolt(px, py, pz, vx, vy, vz, spell, mgefs,
+            casterWillpower, casterLuck, casterFatigueTerm, casterUncappedChance, TRAP_SHOOTER);
     }
 
     /** TEMP chase diagnostic for the F3 dump. */

@@ -206,7 +206,7 @@ class DialogueScriptsTest {
     }
 
     @Test
-    void flowStopsScript() {
+    void choiceDoesNotStopScript() {
         RecordingSink sink = new RecordingSink();
         DialogueScripts.Result result = DialogueScripts.run(
             "Journal A 10\n"
@@ -214,19 +214,17 @@ class DialogueScriptsTest {
                 + "Journal B 20\n"
                 + "ModDisposition 5",
             "Sul-Matuul", sink);
-        assertEquals(1, result.executed);
+        assertEquals(3, result.executed);
         assertEquals(0, result.ignored);
         assertEquals(0, result.skippedFlow);
-        assertEquals(List.of("A:10"), sink.journals);
-        assertTrue(sink.modDispositions.isEmpty());
+        assertEquals(List.of("A:10", "B:20"), sink.journals);
+        assertEquals(List.of(5), sink.modDispositions);
         assertEquals(2, result.pendingChoices.size());
         assertEquals("Yes.", result.pendingChoices.get(0).text);
         assertEquals(1, result.pendingChoices.get(0).id);
         assertEquals("No.", result.pendingChoices.get(1).text);
         assertEquals(2, result.pendingChoices.get(1).id);
-        assertEquals(2, result.remainingLines.size());
-        assertEquals("Journal B 20", result.remainingLines.get(0));
-        assertEquals("ModDisposition 5", result.remainingLines.get(1));
+        assertTrue(result.remainingLines.isEmpty());
     }
 
     @Test
@@ -374,7 +372,7 @@ class DialogueScriptsTest {
     }
 
     @Test
-    void runPausesAtChoiceEvenWithFollowingIfs() {
+    void runChoiceThenIfStopsAtIf() {
         RecordingSink sink = new RecordingSink();
         DialogueScripts.Result result = DialogueScripts.run(
             "Choice \"Yes.\" 1 \"No.\" 2\n"
@@ -385,15 +383,14 @@ class DialogueScriptsTest {
                 + "endif",
             "Sul-Matuul", sink);
         assertEquals(0, result.executed);
-        assertEquals(0, result.skippedFlow);
+        assertEquals(5, result.skippedFlow);
         assertEquals(2, result.pendingChoices.size());
         assertEquals("Yes.", result.pendingChoices.get(0).text);
         assertEquals(1, result.pendingChoices.get(0).id);
         assertEquals("No.", result.pendingChoices.get(1).text);
         assertEquals(2, result.pendingChoices.get(1).id);
         assertTrue(sink.untouched());
-        assertEquals("if ( Choice == 1 )", result.remainingLines.get(0));
-        assertEquals(5, result.remainingLines.size());
+        assertTrue(result.remainingLines.isEmpty());
     }
 
     @Test
@@ -426,7 +423,7 @@ class DialogueScriptsTest {
     }
 
     @Test
-    void secondChoicePausesAgain() {
+    void secondChoiceDoesNotPause() {
         RecordingSink sink = new RecordingSink();
         DialogueScripts.Result result = DialogueScripts.resume(
             List.of(
@@ -434,14 +431,14 @@ class DialogueScriptsTest {
                 "Choice \"Yes.\" 1 \"No.\" 2",
                 "Journal B 20"),
             1, "Sul-Matuul", sink);
-        assertEquals(1, result.executed);
-        assertEquals(List.of("A:10"), sink.journals);
+        assertEquals(2, result.executed);
+        assertEquals(List.of("A:10", "B:20"), sink.journals);
         assertEquals(2, result.pendingChoices.size());
         assertEquals("Yes.", result.pendingChoices.get(0).text);
         assertEquals(1, result.pendingChoices.get(0).id);
         assertEquals("No.", result.pendingChoices.get(1).text);
         assertEquals(2, result.pendingChoices.get(1).id);
-        assertEquals(List.of("Journal B 20"), result.remainingLines);
+        assertTrue(result.remainingLines.isEmpty());
     }
 
     @Test

@@ -5,6 +5,10 @@ import io.github.jvmmw.esm.EsmSkill;
 import io.github.jvmmw.esm.SkillRules;
 
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.IntPredicate;
 
 /**
  * The player attribute and skill numbers, in stored ESM order. Reads
@@ -72,6 +76,10 @@ public final class PlayerStats {
     private final int[] skillIncreasesForAttribute = new int[8];
     /** Skill increases per specialization; these keep accumulating across levels. */
     private final int[] skillIncreasesForSpecialization = new int[3];
+    /** Player reputation (npcstats.cpp:315-324 @ f4bec41). */
+    private int reputation;
+    /** Player faction ranks by lowercase faction id (mwmechanics/npcstats.cpp:86-153 @ f4bec41). */
+    private final Map<String, Integer> factionRanks = new LinkedHashMap<>();
 
     public PlayerStats() {
     }
@@ -138,6 +146,71 @@ public final class PlayerStats {
         return levelProgress;
     }
 
+    /** Player reputation (npcstats.cpp:315-324 @ f4bec41). */
+    public int getReputation() {
+        return reputation;
+    }
+
+    // OpenMW components/esm3/npcstats.cpp:320-324 @ f4bec41 (capped in original engine).
+    public void setReputation(int value) {
+        reputation = Math.max(0, Math.min(255, value));
+    }
+
+    // OpenMW apps/openmw/mwmechanics/npcstats.cpp:91-153 @ f4bec41.
+    // Keys are lowercase faction ids; absent reads -1.
+
+    public int getFactionRank(String factionId) {
+        Integer rank = factionId == null ? null
+            : factionRanks.get(factionId.toLowerCase(Locale.ROOT));
+        return rank == null ? -1 : rank;
+    }
+
+    public boolean isInFaction(String factionId) {
+        return factionId != null
+            && factionRanks.containsKey(factionId.toLowerCase(Locale.ROOT));
+    }
+
+    public void joinFaction(String factionId) {
+        if (factionId != null) {
+            factionRanks.putIfAbsent(factionId.toLowerCase(Locale.ROOT), 0);
+        }
+    }
+
+    /**
+     * Sets a member's rank with the upstream walk-down: a negative
+     * rank erases membership, otherwise the rank settles on the
+     * highest non-empty rank name at or below the request (rank 0
+     * always lands). {@code rankNameExists} replaces upstream's
+     * ESMStore rank-name lookup; a request of 10 or more changes
+     * nothing, as upstream's size guard does.
+     */
+    public void setFactionRank(String factionId, int rank, IntPredicate rankNameExists) {
+        if (factionId == null) {
+            return;
+        }
+        String key = factionId.toLowerCase(Locale.ROOT);
+        if (!factionRanks.containsKey(key)) {
+            return;
+        }
+        if (rank < 0) {
+            factionRanks.remove(key);
+            return;
+        }
+        if (rank >= 10) {
+            return;
+        }
+        int settled = rank;
+        while (settled > 0 && (rankNameExists == null || !rankNameExists.test(settled))) {
+            settled--;
+        }
+        factionRanks.put(key, settled);
+    }
+
+    /** Live ranks snapshot by lowercase faction id, for dialogue conditions and saves. */
+    public Map<String, Integer> factionRanks() {
+        return new LinkedHashMap<>(factionRanks);
+    }
+
     // npcstats.cpp:217-220 @ f4bec41
     public void setLevelProgress(int progress) {
         levelProgress = progress;
@@ -163,6 +236,30 @@ public final class PlayerStats {
             for (int i = 0; i < Math.min(forSpecialization.size(), skillIncreasesForSpecialization.length); i++) {
                 Integer v = forSpecialization.get(i);
                 skillIncreasesForSpecialization[i] = v == null ? 0 : v;
+            }
+        }
+    }
+
+    /**
+     * Save-load restore of player reputation: upstream readState
+     * assigns mReputation unclamped (npcstats.cpp:505 @ f4bec41),
+     * so no clamp here.
+     */
+    public void restoreReputation(int value) {
+        reputation = value;
+    }
+
+    /**
+     * Save-load restore of faction ranks: replaces the map with
+     * raw values (keys lowercased), mirroring restoreReputation.
+     */
+    public void restoreFactionRanks(Map<String, Integer> ranks) {
+        factionRanks.clear();
+        if (ranks != null) {
+            for (Map.Entry<String, Integer> e : ranks.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    factionRanks.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
+                }
             }
         }
     }

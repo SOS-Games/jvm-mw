@@ -261,12 +261,13 @@ class SaveFormatTest {
     }
 
     // Version gate mirrors statemanagerimp.cpp:462-466 @ f4bec41.
+    // CURRENT is 5 (batch-next10 slice 3), so 6 is too new.
     @Test
     void versionGateRejectsNewOldAndBadMagic() {
-        byte[] tooNew = preambleBytes(3);
+        byte[] tooNew = preambleBytes(6);
         SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
                 () -> SaveFormat.deserialize(tooNew));
-        assertEquals(3, newer.version);
+        assertEquals(6, newer.version);
         assertTrue(newer.getMessage().contains("too new"));
 
         SaveFormat.TooOldException older = assertThrows(SaveFormat.TooOldException.class,
@@ -281,17 +282,19 @@ class SaveFormatTest {
     }
 
     // v1 bodies (no placed-lock tail) still load, with an empty section.
-    // Hand-built: serialize a v2 header-only snapshot (its tail is the
-    // 4-byte zero locks count), drop those 4 bytes, stamp version 1.
+    // Hand-built: serialize a current header-only snapshot, drop the
+    // last 4 bytes (the v4 player-reputation int; the zero locks and
+    // reputations counts before it stay unread under a v1 read),
+    // stamp version 1.
     @Test
     void v1BodyLoadsWithEmptyPlacedLocks() throws IOException {
-        byte[] v2 = SaveFormat.serialize(SaveSnapshot.headerOnly(header("V1", 1)));
-        byte[] v1 = java.util.Arrays.copyOf(v2, v2.length - 4);
+        byte[] v4 = SaveFormat.serialize(SaveSnapshot.headerOnly(header("V1", 1)));
+        byte[] v1 = java.util.Arrays.copyOf(v4, v4.length - 4);
         v1[7] = 1;
         SaveSnapshot loaded = SaveFormat.deserialize(v1);
         assertTrue(loaded.placedLocks().isEmpty());
         assertEquals("V1", loaded.header().description());
-        assertTrue(SaveFormat.deserialize(v2).placedLocks().isEmpty());
+        assertTrue(SaveFormat.deserialize(v4).placedLocks().isEmpty());
     }
 
     private static byte[] preambleBytes(int version) {
@@ -430,6 +433,35 @@ class SaveFormatTest {
         assertThrows(IllegalStateException.class, () -> store.deleteSlot(slot));
     }
 
+    // v4 tail (batch-next9 slice 2): player reputation is one int
+    // after the v3 reputations block. Round-trips byte-stably, and
+    // a v3 body (v4 bytes minus the last 4, version stamped 3)
+    // reads with playerReputation defaulting to 0 and the v3
+    // reputations intact (npcstats.cpp:78-113 @ f4bec41).
+    @Test
+    void playerReputationV4RoundTripAndV3Default() throws IOException {
+        // CURRENT is 5 (batch-next10 slice 3); this v4-tail case still
+        // round-trips through the v5 body (empty faction tail).
+        assertEquals(5, SaveFormat.CURRENT_FORMAT_VERSION);
+        SaveSnapshot original = SaveSnapshot.builder(header("V4Rep", 9))
+                .actorReputations(Map.of("npc_a", 55))
+                .playerReputation(37)
+                .build();
+        byte[] bytes = SaveFormat.serialize(original);
+        // Version int big-endian at bytes 4-7; LSB at index 7.
+        assertEquals(5, bytes[7]);
+        SaveSnapshot restored = SaveFormat.deserialize(bytes);
+        assertEquals(37, restored.playerReputation());
+        assertEquals(Map.of("npc_a", 55), restored.actorReputations());
+        assertTrue(java.util.Arrays.equals(bytes, SaveFormat.serialize(restored)));
+
+        byte[] v3 = java.util.Arrays.copyOf(bytes, bytes.length - 4);
+        v3[7] = 3;
+        SaveSnapshot legacy = SaveFormat.deserialize(v3);
+        assertEquals(0, legacy.playerReputation());
+        assertEquals(Map.of("npc_a", 55), legacy.actorReputations());
+    }
+
     // Failed write leaves the old file intact: serialization runs
     // before any file touch, so a null-header snapshot (rejected
     // by the record) cannot clobber the existing save. No new
@@ -445,7 +477,7 @@ class SaveFormatTest {
             SaveSnapshot broken = new SaveSnapshot(null, 0, List.of(), List.of(), List.of(),
                     List.of(), null, List.of(), Map.of(), List.of(), "", Map.of(),
                     List.of(), Map.of(), Map.of(), Map.of(), 0f, 0f, 0f, 0f, 0f,
-                    false, 0f, null, List.of(), null, Map.of(), List.of());
+                    false, 0f, null, List.of(), null, Map.of(), List.of(), Map.of(), 0, Map.of());
             store.updateSlot(slot, broken);
         });
         assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(slot.path())));

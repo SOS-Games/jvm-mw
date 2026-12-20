@@ -85,6 +85,12 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
     public interface JournalSink {
         boolean hasJournalEntry(String topicId, String infoId);
         void addTopic(String topicId, String infoId);
+
+        /** Attribution-carrying form (journalimp.cpp:125-132 @ f4bec41). */
+        default void addTopic(String topicId, String infoId, String actorName) {
+            addTopic(topicId, infoId);
+        }
+
         void removeLastAddedTopicResponse(String topicId, String actorName);
     }
 

@@ -14,11 +14,11 @@ import java.util.regex.Pattern;
  * <p>Commands are case-insensitive and may carry a target prefix such
  * as {@code Player->AddItem "x" 1} or
  * {@code "Sul-Matuul"->SetDisposition 50} (spaces around the arrow are
- * allowed). Lines run top to bottom. Reaching an active {@code Choice}
- * line pauses execution: the parsed choices are returned in
- * {@link Result#pendingChoices} and the raw lines after the Choice
- * line in {@link Result#remainingLines}; the caller resumes with
- * {@link #resume} passing the chosen id as the Choice variable.
+ * allowed). Lines run top to bottom. An active {@code Choice} line
+ * appends its options (to {@link Result#pendingChoices} and the sink)
+ * and execution continues (dialoguemanagerimp.cpp:511-515 @ f4bec41);
+ * {@link Result#remainingLines} stays empty. {@link #resume} (passing
+ * the chosen id as the Choice variable) remains for direct callers.
  * {@code if} / {@code elseif} / {@code else} / {@code endif} lines on
  * the Choice variable are then evaluated against that value in
  * {@link #resume}; in {@link #run} (no choice value yet) such a line
@@ -74,9 +74,9 @@ public final class DialogueScripts {
         public int ignored;
         /** Lines not run because of flow (stopped, paused-branch, ...). */
         public int skippedFlow;
-        /** Choices to present when paused at a Choice line; else empty. */
+        /** All Choice options emitted during the run (execution continues past Choice); else empty. */
         public final List<Choice> pendingChoices;
-        /** Raw lines after the pausing Choice line; else empty. */
+        /** Raw lines after a pausing Choice line; always empty since tier-1 (kept for direct callers). */
         public final List<String> remainingLines;
 
         public Result() {
@@ -236,18 +236,17 @@ public final class DialogueScripts {
                         return result;
                     }
                     result.pendingChoices.addAll(choices);
-                    result.remainingLines.addAll(
-                        lines.subList(i + 1, lines.size()));
-                    // Stage 2 (dialoguemanagerimp.cpp:511-515 @ f4bec41):
-                    // the manager receives each option live through the
-                    // sink; the pending lists above stay for direct
-                    // DialogueScripts callers (fallback pause machinery).
+                    // OpenMW dialoguemanagerimp.cpp:511-515 + dialogueextensions.cpp:137-158
+                    // @ f4bec41: each option is appended live through addChoice
+                    // and execution CONTINUES past the Choice line (tier-1:
+                    // no pause, no remaining-lines capture). pendingChoices
+                    // mirrors the VM runner's Result shape for direct callers.
                     if (sink != null) {
                         for (Choice option : choices) {
                             sink.addChoice(option.text, option.id);
                         }
                     }
-                    return result;
+                    break;
                 }
                 case "while":
                 case "endwhile":

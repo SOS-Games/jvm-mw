@@ -10,6 +10,12 @@ import java.util.List;
  */
 public final class EsmDialInfo {
     public String id = "";
+    /** PNAM: previous INFO in the dialogue chain (loadinfo.cpp:26 @ f4bec41). */
+    public String prev = "";
+    /** NNAM: next INFO in the dialogue chain (loadinfo.cpp:27 @ f4bec41). */
+    public String next = "";
+    /** DELE sub present: this INFO is deleted (loadinfo.cpp:89-92 @ f4bec41). */
+    public boolean deleted;
     public String response = "";
     public String resultScript = "";
     public String sound = "";

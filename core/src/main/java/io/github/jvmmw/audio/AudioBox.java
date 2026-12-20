@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -94,6 +95,12 @@ public final class AudioBox {
     private String ambientPath;
     private String lastAmbientAttempt;
     private float ambientGainApplied = -1f;
+
+    /** Retained one-shot voices (trap/lock sounds); pruned in update once finished. */
+    private final List<AudioBackend.Voice> oneShots = new ArrayList<>();
+    /** One-shot voices observed playing at least once (libGDX start latency guard). */
+    private final Set<AudioBackend.Voice> oneShotsSeenPlaying =
+        Collections.newSetFromMap(new IdentityHashMap<>());
 
     public AudioBox(AudioBackend backend, AudioFileLister lister) {
         this(backend, lister, new Random());
@@ -197,6 +204,7 @@ public final class AudioBox {
             return;
         }
         float dt = Float.isFinite(dtSeconds) && dtSeconds > 0f ? dtSeconds : 0f;
+        pruneOneShots();
 
         if (!hasLastState || interior != lastInterior || !Objects.equals(regionName, lastRegion)) {
             recomputeDesired(regionName, interior);
@@ -240,6 +248,11 @@ public final class AudioBox {
         stopVoice(currentVoice);
         stopVoice(outgoingVoice);
         stopVoice(ambientVoice);
+        for (AudioBackend.Voice voice : oneShots) {
+            stopVoice(voice);
+        }
+        oneShots.clear();
+        oneShotsSeenPlaying.clear();
         currentVoice = null;
         outgoingVoice = null;
         ambientVoice = null;
@@ -473,6 +486,46 @@ public final class AudioBox {
             if (ambientGainApplied != gain) {
                 ambientGainApplied = gain;
                 quietSetVolume(ambientVoice, gain);
+            }
+        }
+    }
+
+    /**
+     * Plays one non-looping sound at the given gain (trap/lock
+     * sounds). Missing files and a disposed or absent backend are
+     * silent no-ops. The voice is retained until {@link #update}
+     * observes it finished after having played, then disposed;
+     * {@link #dispose} releases anything still retained.
+     */
+    public void playOneShot(String path, float gain) {
+        if (disposed || backend == null || path == null || path.isEmpty()) {
+            return;
+        }
+        AudioBackend.Voice voice = loadQuietly(path);
+        if (voice == null) {
+            return;
+        }
+        quietSetLooping(voice, false);
+        quietSetVolume(voice, clamp01(gain));
+        quietPlay(voice);
+        oneShots.add(voice);
+    }
+
+    /** Releases one-shot voices that finished after having played (start-latency guard). */
+    private void pruneOneShots() {
+        for (int i = oneShots.size() - 1; i >= 0; i--) {
+            AudioBackend.Voice voice = oneShots.get(i);
+            boolean playing;
+            try {
+                playing = voice.isPlaying();
+            } catch (RuntimeException ignored) {
+                playing = false;
+            }
+            if (playing) {
+                oneShotsSeenPlaying.add(voice);
+            } else if (oneShotsSeenPlaying.remove(voice)) {
+                oneShots.remove(i);
+                stopVoice(voice);
             }
         }
     }

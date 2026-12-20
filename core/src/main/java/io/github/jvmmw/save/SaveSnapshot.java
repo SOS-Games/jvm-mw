@@ -70,7 +70,10 @@ public record SaveSnapshot(
         List<QuickKey> quickKeys,
         InventoryStateCodec.InventoryData inventory,
         Map<Integer, Integer> wornByInventoryIndex,
-        List<PlacedLockSection.PlacedLock> placedLocks) {
+        List<PlacedLockSection.PlacedLock> placedLocks,
+        Map<String, Integer> actorReputations,
+        int playerReputation,
+        Map<String, Integer> factionRanks) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -144,6 +147,8 @@ public record SaveSnapshot(
         wornByInventoryIndex = wornByInventoryIndex == null
                 ? Map.of() : Map.copyOf(wornByInventoryIndex);
         placedLocks = placedLocks == null ? List.of() : List.copyOf(placedLocks);
+        actorReputations = actorReputations == null ? Map.of() : Map.copyOf(actorReputations);
+        factionRanks = factionRanks == null ? Map.of() : Map.copyOf(factionRanks);
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -186,6 +191,9 @@ public record SaveSnapshot(
                 new InventoryStateCodec.InventoryData(List.of(), null);
         private Map<Integer, Integer> wornByInventoryIndex = Map.of();
         private List<PlacedLockSection.PlacedLock> placedLocks = List.of();
+        private Map<String, Integer> actorReputations = Map.of();
+        private int playerReputation;
+        private Map<String, Integer> factionRanks = Map.of();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -228,6 +236,15 @@ public record SaveSnapshot(
         public Builder placedLocks(List<PlacedLockSection.PlacedLock> value) {
             placedLocks = value; return this;
         }
+        public Builder actorReputations(Map<String, Integer> value) {
+            actorReputations = value; return this;
+        }
+        public Builder playerReputation(int value) {
+            playerReputation = value; return this;
+        }
+        public Builder factionRanks(Map<String, Integer> value) {
+            factionRanks = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -235,7 +252,8 @@ public record SaveSnapshot(
                     wornBySlot, spells, selectedSpell, usedPowers, journalEntries,
                     journalStages, scriptGlobals, actorDispositions, feetX, feetY, feetZ,
                     yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys,
-                    inventory, wornByInventoryIndex, placedLocks);
+                    inventory, wornByInventoryIndex, placedLocks, actorReputations,
+                    playerReputation, factionRanks);
         }
     }
 

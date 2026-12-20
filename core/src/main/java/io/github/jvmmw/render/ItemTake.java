@@ -103,6 +103,10 @@ public final class ItemTake {
     }
 
     public Hit nearest(Vector3 origin, Vector3 direction) {
+        return nearest(origin, direction, DoorSwing.MAX_ACTIVATE);
+    }
+
+    public Hit nearest(Vector3 origin, Vector3 direction, float maxDist) {
         ray.set(origin, direction);
         Hit best = null;
         for (Placed item : items) {
@@ -112,7 +116,7 @@ public final class ItemTake {
                 continue;
             }
             float dist = origin.dst(hit);
-            if (dist <= DoorSwing.MAX_ACTIVATE && (best == null || dist < best.dist)) {
+            if (dist <= maxDist && (best == null || dist < best.dist)) {
                 best = new Hit(item, dist);
             }
         }

@@ -333,6 +333,82 @@ rolled up in this file). The shape of the remaining work:
   branch, trap bolt ownership and sound, werewolf state, window pin,
   quickload key. Details: `coverage_mwworld.md`, `coverage_mwgui.md`,
   `coverage_mwscript_state_input_sound.md`.
+- Batch-next7 wiring landed (Dec 2026, staged on top): the four deferred
+  dialogue opcodes (FillJournal rows from loadedCell.dials with QS_Name
+  skip and addJournalTopic routed; Reputation over a live
+  actorReputations map seeded from EsmNpc.reputation, player inert;
+  SameFaction primary-faction lookup with playerInFaction deliberately
+  inert; ForceGreeting guards via AppWorld, NPC startDialogue wired,
+  isEnabled = resolvable non-deleted ref), trap completion (range0 arm
+  first with the self-to-player divergence flagged, non-player-owned
+  trap bolts via spawnTrapBolt), and the quickload picker
+  (SaveStore.pickQuickLoadSlot newest-overall description-blind +
+  JvmMwApp.quickLoadNow into the deferred load consumer; key still
+  unbound, owner decision U-8, and chargen/isLoading guards are a
+  documented DIFFERS from upstream's modal-only guard). Still deferred:
+  player faction-membership and player-reputation state, a true
+  isEnabled disabled state, creature ForceGreeting, FillJournal INFO
+  chain order and topic attribution, actorReputations save persistence,
+  telekinesis trap branch, literal trap bolt origin, trap sound
+  playback, fallback BNAM run-to-completion (tier-1 recipe ready,
+  next-batch first candidate), werewolf state, window pin, quickload
+  key. Details: `coverage_mwworld.md`, `coverage_mwgui.md`,
+  `coverage_mwscript_state_input_sound.md`.
+- Batch-next8 wiring landed (Dec 2026, staged on top): fallback BNAM
+  tier-1 (DialogueScripts no longer pauses at Choice; execution runs to
+  completion with live sink delivery, three DialogueScriptsTest tests
+  rewritten to the new counts), literal trap bolt origin (sink is now
+  BiConsumer<Decision, CellRef>; range-2 bolts spawn at the trap and aim
+  at the player chest; <1e-6 guard is a documented divergence from
+  upstream's exactly-zero abort), and actorReputations persistence
+  (save format v3 tail after placed locks; v1/v2 saves still load with
+  empty reputations). Still deferred: trap sound playback (needs SOUN
+  parse + one-shot audio surface), telekinesis branch, exact
+  half-extent aim offset, player reputation + FACT/faction state,
+  enabled-flag wiring, FillJournal chain order, werewolf state, window
+  pin, quickload key, fallback resume tier-2 deletion, reputation
+  0..255 clamp. Details: `coverage_mwworld.md`, `coverage_mwgui.md`,
+  `coverage_mwscript_state_input_sound.md`.
+- Batch-next9 wiring landed (Dec 2026, staged on top): INFO chain
+  order (PNAM/NNAM/DELE parsed; EsmDial.insertInfo maintains chain
+  order at load with deleted INFOs pruned at loader end; DIAL
+  find-or-reuse plus DELE removal; FillJournal rows now come out in
+  chain order), journal topic attribution threaded ('player' maps
+  to the character name through the journal sink), player
+  reputation scope R (PlayerStats field with the [0,255] clamp;
+  dialogue conditions, persuasion, and the character sheet wired;
+  save format v4 tail, v1-v3 saves still load with reputation 0),
+  and CellRef.enabled with Enable/Disable/GetDisabled and
+  ForceGreeting wiring (disabled refs stay resolvable and still
+  render and collide; not yet persisted). Still deferred: trap
+  sound playback, telekinesis branch, FACT/faction state (scope
+  F), enabled persistence and scene/physics presence, werewolf
+  state, window pin, quickload key, fallback resume tier-2
+  deletion. Details: `coverage_mwworld.md`,
+  `coverage_mwscript_state_input_sound.md`, `coverage_components.md`.
+- Batch-next10 wiring landed (Dec 2026, staged on top): trap
+  sound playback (SOUN records parse with DATA defaults and DELE
+  removal; lock/trap gate sounds play at the pow10-decoded volume
+  through a new one-shot audio path, no distance attenuation),
+  telekinesis Option B (activation picks extend by magnitude x22
+  for doors, containers, items and ACTI; a trapped target beyond
+  the plain 192 range self-fires its trap and clears it with no
+  player damage; untrapped beyond-range teleport doors do not
+  teleport), and faction state scope F (FACT records parse:
+  FADT block, rank names, lowest-wins reactions, DELE removal;
+  player faction ranks on PlayerStats with the absent-is-minus-one
+  rule and the rank walk-down; JoinFaction/InFaction/rank script
+  opcodes wired; NPC/PC faction and rank names answered by the
+  script world; FACT reactions feed derived disposition's store
+  and dialogue PcFaction conditions; save format v5 tail, v1-v4
+  saves still load with empty ranks). Still deferred: trap bolt
+  half-extent aim offset, beyond-range self bolt and splash,
+  item/ACTI telekinesis full parity, per-faction reputation and
+  derived-disposition faction terms, expulsion set, enabled
+  persistence and scene/physics presence, werewolf state, window
+  pin, quickload key, fallback resume tier-2 deletion. Details:
+  `coverage_mwworld.md`, `coverage_mwmechanics.md`,
+  `coverage_mwscript_state_input_sound.md`, `coverage_components.md`.
 - The renderer is a partial counterpart: 27 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.

@@ -25,6 +25,14 @@ import java.util.List;
 public final class DoorSwing {
     /** GMST {@code iMaxActivateDist}. */
     public static final float MAX_ACTIVATE = 192f;
+
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:916 + :3428-3433,
+    // components/misc/constants.hpp:11 @ f4bec41: telekinesis extends
+    // the pick range by feetToGameUnits(magnitude), i.e. magnitude
+    // times ceil(UnitsPerFoot) = magnitude * 22.
+    public static float telekinesisMaxDistance(float telekinesisMagnitude) {
+        return MAX_ACTIVATE + telekinesisMagnitude * 22f;
+    }
     static final float RAD_PER_SEC = (float) Math.toRadians(90);
 
     public enum State {
@@ -167,6 +175,10 @@ public final class DoorSwing {
     }
 
     public Hit nearest(Vector3 origin, Vector3 direction) {
+        return nearest(origin, direction, MAX_ACTIVATE);
+    }
+
+    public Hit nearest(Vector3 origin, Vector3 direction, float maxDist) {
         ray.set(origin, direction);
         Hit best = null;
         for (Placed door : doors) {
@@ -176,7 +188,7 @@ public final class DoorSwing {
                 continue;
             }
             float dist = origin.dst(hit);
-            if (dist <= MAX_ACTIVATE && (best == null || dist < best.dist)) {
+            if (dist <= maxDist && (best == null || dist < best.dist)) {
                 best = new Hit(door, dist);
             }
         }

@@ -14,6 +14,8 @@ public final class CellRef {
     public String refId = "";
     public float scale = 1f;
     public boolean deleted;
+    /** RefData enabled flag (refdata.hpp:59 @ f4bec41); true on fresh cell load (refdata.cpp:81). */
+    public boolean enabled = true;
     public boolean teleport;
     public String destCell = "";
     public final float[] pos = new float[3];
