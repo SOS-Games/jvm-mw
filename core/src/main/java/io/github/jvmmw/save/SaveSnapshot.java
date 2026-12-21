@@ -85,7 +85,8 @@ public record SaveSnapshot(
         int paidCrimeId,
         List<WitnessSection.Witness> witnesses,
         List<ScriptStateSection.ScriptLocals> scriptLocals,
-        List<ScriptStateSection.SavedGlobal> globalScripts) {
+        List<ScriptStateSection.SavedGlobal> globalScripts,
+        WeatherSection.Tail weather) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -169,6 +170,7 @@ public record SaveSnapshot(
         witnesses = witnesses == null ? List.of() : List.copyOf(witnesses);
         scriptLocals = scriptLocals == null ? List.of() : List.copyOf(scriptLocals);
         globalScripts = globalScripts == null ? List.of() : List.copyOf(globalScripts);
+        weather = weather == null ? WeatherSection.Tail.defaults() : weather;
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -225,6 +227,7 @@ public record SaveSnapshot(
         private List<WitnessSection.Witness> witnesses = List.of();
         private List<ScriptStateSection.ScriptLocals> scriptLocals = List.of();
         private List<ScriptStateSection.SavedGlobal> globalScripts = List.of();
+        private WeatherSection.Tail weather = WeatherSection.Tail.defaults();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -303,6 +306,9 @@ public record SaveSnapshot(
         public Builder globalScripts(List<ScriptStateSection.SavedGlobal> value) {
             globalScripts = value; return this;
         }
+        public Builder weather(WeatherSection.Tail value) {
+            weather = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -313,7 +319,7 @@ public record SaveSnapshot(
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
                     playerReputation, factionRanks, factionReputations,
                     expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
-                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts);
+                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather);
         }
     }
 

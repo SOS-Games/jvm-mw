@@ -70,6 +70,13 @@ public final class DebugVars {
     public static float reflectionDistance = f("reflectionDistance", 49152f);
 
     /**
+     * Debug weather force (batch next30): -1 = auto (Clear until the
+     * weather system rolls its own), otherwise a weather index
+     * (0 Clear, 3 Overcast) queued through the normal transition.
+     */
+    public static int weatherForce = i("weatherForce", -1);
+
+    /**
      * Groundcover (grass from plugin files) on/off. Off by default
      * (Groundcover/enabled, settings-default.cfg:1155-1180 @ f4bec41).
      * Read at store build on cell load; toggling takes effect on the
@@ -229,6 +236,8 @@ public final class DebugVars {
                 DebugVars::writeExteriorViewDistance);
         shared.register("reflectionDistance", () -> Float.toString(reflectionDistance),
                 DebugVars::writeReflectionDistance);
+        shared.register("weatherForce", () -> Integer.toString(weatherForce),
+                DebugVars::writeWeatherForce);
         shared.register("groundcover", () -> groundcover ? "1" : "0", DebugVars::writeGroundcover);
         shared.register("groundcoverDensity", () -> Float.toString(groundcoverDensity),
                 DebugVars::writeGroundcoverDensity);
@@ -269,6 +278,15 @@ public final class DebugVars {
             if (Float.isFinite(value)) {
                 exteriorViewDistance = Math.max(4096f, Math.min(163840f, value));
             }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeWeatherForce(String raw) {
+        try {
+            int value = Integer.parseInt(raw.trim());
+            weatherForce = Math.max(-1, Math.min(9, value));
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
@@ -480,6 +498,7 @@ public final class DebugVars {
             .append(" gpuTimers=").append(gpuTimers ? 1 : 0)
             .append(" exteriorViewDistance=").append(exteriorViewDistance)
             .append(" reflectionDistance=").append(reflectionDistance)
+            .append(" weatherForce=").append(weatherForce)
             .append(" groundcover=").append(groundcover ? 1 : 0)
             .append(" groundcoverDensity=").append(groundcoverDensity)
             .append(" groundcoverRenderingDistance=").append(groundcoverRenderingDistance)
@@ -526,6 +545,18 @@ public final class DebugVars {
         }
         return raw.equals("1") || raw.equalsIgnoreCase("true") || raw.equalsIgnoreCase("yes")
             || raw.equalsIgnoreCase("on");
+    }
+
+    private static int i(String name, int fallback) {
+        String raw = value(name);
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     private static float f(String name, float fallback) {

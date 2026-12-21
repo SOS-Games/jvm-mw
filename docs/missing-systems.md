@@ -36,10 +36,13 @@ it must wait for data or another system first.
 - **Fast travel. Blocked.** No travelling across the world map;
   transport records are read, but the trip itself is not there. Needs
   the world-map mode first (see map extras below).
-- **Full weather. Large single project.** Only clear sky with a
-  time-of-day slider. No rain, thunder, overcast, or per-region
-  climate. (One extra weather type is a small queued slice; see
-  next-topics.)
+- **Full weather. Mostly landed (batch next30).** Clear, Overcast,
+  Rain, and Thunderstorm blend on the hour slider and on real
+  per-region climate (REGN chances, 20 h expiry, teleport snap,
+  save v11); rain streaks and thunder flash/sound are in. Still
+  missing: Foggy/Snow/Blizzard/Ashstorm/Blight rows, cloud texture
+  swap, precipitation occlusion, water rain ripples, and storm
+  gameplay (walk slowdown, wind push).
 - **Grass and groundcover. Large single project (bounded v1 shipped).**
   Batch next25 loads groundcover plugin files when configured
   (`jvmmw.data.groundcover` + `jvmmw.debug.groundcover=1`) and merges
@@ -104,5 +107,5 @@ it must wait for data or another system first.
 ## Small queued items
 
 Small slices already queued live in [next-topics.md](next-topics.md)
-(moons, sun glare, one extra weather type, and the like). This document
+(sun glare and the like). This document
 is only for the larger holes.

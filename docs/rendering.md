@@ -29,7 +29,7 @@ Window: `Lwjgl3Launcher` requests GL 3.3, 1280×720, RGBA8, depth 24, no stencil
 | Cell root, lights, water follow | `CellSceneBuilder` | `render/CellSceneBuilder.java` |
 | CPU skin | `Skinning`, `NpcMannequin` | `nif/Skinning.java`, `render/NpcMannequin.java` |
 | Fog, 8-light list | `CellLighting`, `CellLight` | `render/CellLighting.java` |
-| Clear-day hour | `ClearCycle` | `render/ClearCycle.java` |
+| Weather hour, blend, rain, thunder, regions | `ClearCycle`, `WeatherState`, `WeatherTable`, `RainEmitter`, `Thunder`, `RegionWeather`, `WeatherRegions` | `render/ClearCycle.java`, `render/WeatherState.java`, `render/WeatherTable.java`, `render/RainEmitter.java`, `render/Thunder.java`, `render/RegionWeather.java`, `render/WeatherRegions.java` |
 | Sky domes | `SkyAtmosphere`, `SkyClouds`, `SkySun`, `SkyStars` | `render/Sky*.java` |
 | App frame, HUD, F3 | `JvmMwApp` | `core/src/main/java/io/github/jvmmw/JvmMwApp.java` |
 
@@ -250,7 +250,7 @@ The renderer does not stream. It draws the `SceneNode` it is given. Exteriors ar
 
 ## Lighting and fog
 
-`bindLighting` (`397`): sun direction, ambient, sun color. Null lighting uses a fixed sun and ambient and zero point lights. Exteriors: `ClearCycle.applyLighting` overwrites ambient, sun color, sun direction, and fog color every frame (`114`). It does not set `fogEnabled`. `configureFog(..., 0)` on exteriors (`CellSceneBuilder.java:156`) leaves `fogEnabled` false. Outdoor world and water shaders do not fog. The clear color and the cloud pass still use the cycle fog color.
+`bindLighting` (`397`): sun direction, ambient, sun color. Null lighting uses a fixed sun and ambient and zero point lights. Exteriors: `ClearCycle.applyLighting` overwrites ambient, sun color, sun direction, and fog color every frame, and drives exterior fog depth from the weather blend (`configureFog(fog, fogDensity)`); Clear carries depth 0 (fog off, as shipped), Overcast .70, Rain .8, Thunderstorm 1.0 (batch next30; debug force `weatherForce`, 3 = Overcast, 4 = Rain, 5 = Thunderstorm, transitions on real seconds like upstream). Outdoor world and water shaders do not fog (fog still feeds the sky, clear color, and cloud pass). Rain is a persistent streak emitter (`RainEmitter`, one dynamic mesh in the alpha pool, skipped in reflection and underwater/interior) driven by the precipitation amount, which switches hard at the next weather's Rain_Threshold (0.6) with an alpha ramp. Thunder is colour only: per-weather flash envelopes (`Thunder`) sum across a transition and add to fog, ambient, and sun, with Thunder0-3 one-shots on strikes. Regional climate (slice 4): REGN chances seed `WeatherRegions` on cell enter (RGNN), picks expire together every 20 game hours, walking a border queues a blend, teleporting snaps, wait/rest/travel/train fast-forwards, and save v11 stores the whole state. The sky script opcodes `GetCurrentWeather`, `ChangeWeather`, and `ModRegion` call the same table. Cloud texture swap, Foggy/Snow/Blizzard/Ash/Blight rows, precipitation occlusion, and water ripples stay deferred.
 
 Interiors: `configureFog(cell.fogColor, cell.fogDensity)` (`47`). `fogStart = viewDistance * (1 - density)`, `fogEnd = viewDistance` (the `exteriorViewDistance` debug var, 7168 by default), `fogScale = 1/(end-start)`. Density 0 disables fog.
 

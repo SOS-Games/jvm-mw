@@ -43,6 +43,8 @@ public final class EsmFile {
     public final Map<String, EsmSpell> spells = new LinkedHashMap<>();
     /** {@code SOUN} id (lowercase) → sound record (loadsoun.cpp @ f4bec41). */
     public final Map<String, EsmSound> sounds = new LinkedHashMap<>();
+    /** {@code REGN} id (lowercase) → region record (loadregn.cpp @ f4bec41). */
+    public final Map<String, RegionData> regions = new LinkedHashMap<>();
     /** {@code FACT} id (lowercase) → faction record (loadfact.cpp @ f4bec41). */
     public final Map<String, EsmFaction> factions = new LinkedHashMap<>();
     /** {@code ENCH} id (lowercase) → enchantment record. */
@@ -145,6 +147,8 @@ public final class EsmFile {
                 file.readSpell(esm);
             } else if ("SOUN".equals(rec)) {
                 file.readSound(esm);
+            } else if ("REGN".equals(rec)) {
+                file.readRegion(esm);
             } else if ("FACT".equals(rec)) {
                 file.readFaction(esm);
             } else if ("ENCH".equals(rec)) {
@@ -210,6 +214,8 @@ public final class EsmFile {
                 file.readSpell(esm);
             } else if ("SOUN".equals(rec)) {
                 file.readSound(esm);
+            } else if ("REGN".equals(rec)) {
+                file.readRegion(esm);
             } else if ("FACT".equals(rec)) {
                 file.readFaction(esm);
             } else if ("ENCH".equals(rec)) {
@@ -270,6 +276,7 @@ public final class EsmFile {
         found.levi = file.levi;
         found.spells = file.spells;
         found.sounds = file.sounds;
+        found.regions = file.regions;
         found.factions = file.factions;
         found.enchants = file.enchants;
         found.magicEffects = file.magicEffects;
@@ -322,6 +329,8 @@ public final class EsmFile {
                 file.readSpell(esm);
             } else if ("SOUN".equals(rec)) {
                 file.readSound(esm);
+            } else if ("REGN".equals(rec)) {
+                file.readRegion(esm);
             } else if ("FACT".equals(rec)) {
                 file.readFaction(esm);
             } else if ("ENCH".equals(rec)) {
@@ -387,6 +396,7 @@ public final class EsmFile {
         center.levi = file.levi;
         center.spells = file.spells;
         center.sounds = file.sounds;
+    center.regions = file.regions;
         center.factions = file.factions;
         center.enchants = file.enchants;
         center.magicEffects = file.magicEffects;
@@ -1483,6 +1493,50 @@ public final class EsmFile {
         }
     }
 
+    // OpenMW components/esm3/loadregn.cpp:9-73 @ f4bec41. WEAT is a
+    // 10-byte probability array; the pre-1.3 8-byte form zero-fills
+    // Snow/Blizzard (:35-39). BNAM/CNAM/SNAM are read past (sleep list,
+    // map colour, region sounds are not consumed yet).
+    private void readRegion(EsmReader esm) {
+        RegionData region = new RegionData();
+        boolean deleted = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> region.id = esm.getHString();
+                case "FNAM" -> region.name = esm.getHString();
+                case "WEAT" -> {
+                    esm.getSubHeader();
+                    int size = esm.leftSub();
+                    if (size == region.chances.length) {
+                        for (int i = 0; i < size; i++) {
+                            region.chances[i] = esm.getU8();
+                        }
+                    } else if (size == region.chances.length - 2) {
+                        for (int i = 0; i < size; i++) {
+                            region.chances[i] = esm.getU8();
+                        }
+                    } else {
+                        esm.skipRestOfSub();
+                    }
+                }
+                case "DELE" -> {
+                    deleted = true;
+                    esm.skipHSub();
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!region.id.isEmpty()) {
+            String key = region.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                regions.remove(key);
+            } else {
+                regions.put(key, region);
+            }
+        }
+    }
+
     // OpenMW components/esm3/loadfact.cpp:61-121 @ f4bec41. Java house
     // style never fails the load: RNAM beyond the 10th is consumed and
     // ignored, FADT ints read guarded by leftSub like SPDT, ANAM keeps
@@ -2253,6 +2307,7 @@ public final class EsmFile {
         cell.gridX = head.gridX;
         cell.gridY = head.gridY;
         cell.waterLevel = head.waterLevel;
+        cell.region = head.region;
         cell.hasWater = !interior || (head.flags & CELL_HAS_WATER) != 0;
         cell.noSleep = (head.flags & CELL_NO_SLEEP) != 0;
         if (interior) {
@@ -2369,7 +2424,10 @@ public final class EsmFile {
                     head.waterLevel = esm.getI32();
                 }
                 esm.skipRestOfSub();
-            } else if (esm.isNextSub("RGNN") || esm.isNextSub("NAM5") || esm.isNextSub("NAM0")) {
+            } else if (esm.isNextSub("RGNN")) {
+                // Cell region (loadcell.cpp:164-166 @ f4bec41).
+                head.region = esm.getHString();
+            } else if (esm.isNextSub("NAM5") || esm.isNextSub("NAM0")) {
                 esm.skipHSub();
             } else {
                 cellHeaderDone = true;
@@ -2700,6 +2758,8 @@ public final class EsmFile {
         public boolean hasWater;
         /** DATA flags bit 0x04: the rest gate reads it (waitdialog.cpp:87-116 @ f4bec41). */
         public boolean noSleep;
+        /** RGNN region name (loadcell.cpp:164-166 @ f4bec41); empty when regionless. */
+        public String region = "";
         public boolean hasSpawn;
         /** Every arrival door into this cell, in file order (first is spawnPos). */
         public final List<CellRef> spawnCandidates = new ArrayList<>();
@@ -2742,6 +2802,7 @@ public final class EsmFile {
         public Map<String, EsmLevi> levi = Map.of();
         public Map<String, EsmSpell> spells = Map.of();
         public Map<String, EsmSound> sounds = Map.of();
+        public Map<String, RegionData> regions = Map.of();
         public Map<String, EsmFaction> factions = Map.of();
         public Map<String, EsmEnchantment> enchants = Map.of();
         public Map<String, EsmMagicEffect> magicEffects = Map.of();
@@ -2810,5 +2871,7 @@ public final class EsmFile {
         float fogDensity;
         /** WHGT water level (exterior) or INTV water height (interior). */
         float waterLevel = -1f;
+        /** RGNN region name; empty for regionless cells. */
+        String region = "";
     }
 }

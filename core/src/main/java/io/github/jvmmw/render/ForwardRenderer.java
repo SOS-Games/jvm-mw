@@ -340,6 +340,8 @@ public final class ForwardRenderer {
     }
     /** Clear-day hour: sky color, sun position, land lighting. HUD slider drives this. */
     public final ClearCycle cycle = new ClearCycle();
+    /** Persistent rain streaks (batch next30 slice 2); own storage, never the burst slots. */
+    private final RainEmitter rain = new RainEmitter();
     public FrameProfiler profiler;
     /** Last frame's eye Y and the two underwater flags, for the F3 line. */
     public float surfaceEyeY;
@@ -683,7 +685,9 @@ public final class ForwardRenderer {
         pipeline.recordDraws(FramePasses.SKY, 0);
         pipeline.recordDraws(FramePasses.WATER, 0);
         MeshGpu.drawClock++;
-        waterTime += Gdx.graphics.getDeltaTime();
+        float frameDt = Gdx.graphics.getDeltaTime();
+        waterTime += frameDt;
+        cycle.tickWeather(frameDt);
         cycle.evaluate();
         if (lighting != null && lighting.exterior) {
             cycle.applyLighting(lighting);
@@ -734,6 +738,15 @@ public final class ForwardRenderer {
             shaderUnder = WaterMesh.eyeBelow(cam.position.y);
             boolean underwater = water && shaderUnder;
             fogUnder = underwater;
+            // Rain streaks ride the normal alpha pool (batch next30
+            // slice 2): exterior main view only, never reflection
+            // (node.actor), never underwater/interior.
+            rain.attach(root);
+            rain.step(frameDt,
+                    cam.position.x, -cam.position.z, cam.position.y,
+                    cam.direction.x, -cam.direction.z, cam.direction.y,
+                    cycle.precipRow, cycle.precipAlpha, cycle.windSpeed, cycle.precipGravity,
+                    lighting != null && lighting.exterior && !underwater);
             occlusion.advanceFrame();
             PerfTrace.begin("water.query");
             try {
@@ -2176,7 +2189,7 @@ public final class ForwardRenderer {
         }
         if (haveStars) {
             Gdx.gl.glUniform1i(uSkyPass, SkyStars.PASS);
-            Gdx.gl.glUniform1f(uSkyOpacity, cycle.nightFade);
+            Gdx.gl.glUniform1f(uSkyOpacity, cycle.nightFade * cycle.glareView);
             drawSkyNode(stars.root, reflection);
         }
         if (haveMasser) {
@@ -2187,14 +2200,14 @@ public final class ForwardRenderer {
         }
         if (haveSun) {
             Gdx.gl.glUniform1i(uSkyPass, SkySun.PASS);
-            Gdx.gl.glUniform1f(uSkyOpacity, cycle.sunAlpha);
+            Gdx.gl.glUniform1f(uSkyOpacity, cycle.sunAlpha * cycle.glareView);
             drawSkyNode(sun.root, reflection);
         }
         if (haveClouds) {
             Gdx.gl.glUniform1i(uSkyPass, SkyClouds.PASS);
             Gdx.gl.glUniform3f(uSkyEmission, cycle.cloudEmission[0], cycle.cloudEmission[1], cycle.cloudEmission[2]);
             Gdx.gl.glUniform3f(uSkyFog, cycle.fog[0], cycle.fog[1], cycle.fog[2]);
-            Gdx.gl.glUniform1f(uSkyOpacity, 1f);
+            Gdx.gl.glUniform1f(uSkyOpacity, cycle.cloudOpacity);
             Gdx.gl.glUniform1f(uSkyScroll, clouds.timer);
             drawSkyNode(clouds.root, reflection);
         }
@@ -2209,7 +2222,7 @@ public final class ForwardRenderer {
      *  is assigned, never accumulated (skyutil.cpp:897-900 adjustTransparency). */
     private void drawMoon(SkyMoon moon, boolean red, boolean reflection) {
         MoonModel.MoonState state = moon.state;
-        float effectiveAlpha = state.moonAlpha;
+        float effectiveAlpha = state.moonAlpha * cycle.glareView;
         float sb = state.shadowBlend;
         Gdx.gl.glUniform1i(uSkyPass, SkyMoon.PASS);
         Gdx.gl.glUniform3f(uSkyEmission, cycle.sky[0], cycle.sky[1], cycle.sky[2]);
@@ -2446,6 +2459,7 @@ public final class ForwardRenderer {
             clouds.dispose();
             clouds = null;
         }
+        rain.dispose();
         gpuTimer.dispose();
         occlusion.dispose();
         Gdx.gl.glDeleteProgram(solid.program);

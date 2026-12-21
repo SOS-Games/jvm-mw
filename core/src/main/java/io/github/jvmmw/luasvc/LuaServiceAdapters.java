@@ -626,6 +626,9 @@ public final class LuaServiceAdapters {
             @Override
             public void advanceTime(double hours) {
                 io.github.jvmmw.world.CalendarGlobals.advance(calendar, cycle, scriptGlobals, hours);
+                if (cycle != null) {
+                    cycle.fastForwardWeather();
+                }
             }
 
             @Override

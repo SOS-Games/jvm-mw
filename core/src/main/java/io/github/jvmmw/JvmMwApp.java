@@ -226,6 +226,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private io.github.jvmmw.esm.GroundcoverStore groundcoverStore;
     private ForwardRenderer renderer;
     private AudioBox audio;
+    /** Last cell the weather region hook saw (batch next30 slice 4). */
+    private io.github.jvmmw.esm.EsmFile.LoadedCell weatherCellSeen;
+    /** 0 walk, 1 teleport snap, 2 save load (consumed by the region hook). */
+    private int pendingWeatherMode;
     /** Lua script host (luamanagerimp.cpp @ f4bec41); bindings live with service adapters for core/settings/cell/world/magic, other callbacks default until their services are wired. */
     private io.github.jvmmw.lua.LuaGameHost luaHost;
     /** Lua cell/ref handles for the service adapters; cleared on cell change so stale script userdata cannot alias a new cell. */
@@ -902,6 +906,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             // doorArrival itself is cleared by the initial requestLoad, so
             // frameCellCamera keys off tpMode and clears it once applied.
             tpMode = true;
+            pendingWeatherMode = 1;
         } catch (NumberFormatException e) {
             Gdx.app.log("JVM-MW", "bad tp args, ignoring teleport");
         }
@@ -1318,6 +1323,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                         Gdx.app.log("JVM-MW", msg == null ? "activate none in range" : msg);
                         DoorSwing.InteriorTeleport dest = cellBuilder.doors.consumeInteriorTeleport();
                         if (dest != null) {
+                            pendingWeatherMode = 1;
                             if (dest.destCell.isEmpty()) {
                                 startExteriorTeleport(dest);
                             } else {
@@ -4123,6 +4129,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             .witnesses(crimeWitnessRecords())
             .scriptLocals(collectScriptLocals())
             .globalScripts(collectGlobalScripts())
+            .weather(collectWeather())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4546,6 +4553,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             mwGlobals.loadValues(scriptGlobals, loadedCell == null ? null : loadedCell.globalTypes);
         }
         applyScriptState(s);
+        applyWeather(s);
         if (luaHost != null) {
             luaHost.gameLoaded();
         }
@@ -6749,7 +6757,51 @@ public final class JvmMwApp extends ApplicationAdapter {
                         renderer.setSecundaRed(red);
                     }
                 }
+
+                // SkyExtensions weather opcodes (batch next30 slice 4,
+                // skyextensions.cpp:69-116 @ f4bec41): script id is the
+                // weather index (weather.cpp:1091-1100 @ f4bec41).
+                @Override
+                public int getCurrentWeatherScriptId() {
+                    return renderer == null ? 0 : renderer.cycle.weather().current();
+                }
+
+                @Override
+                public boolean regionExists(String regionId) {
+                    return renderer != null && renderer.cycle.regions().knowsRegion(regionId);
+                }
+
+                @Override
+                public void changeWeather(String regionId, int id) {
+                    if (renderer != null) {
+                        renderer.cycle.changeWeather(regionId, id);
+                    }
+                }
+
+                @Override
+                public void modRegion(String regionId, java.util.List<Integer> chances) {
+                    if (renderer != null) {
+                        renderer.cycle.modRegion(regionId, chances);
+                    }
+                }
             };
+            // Thunder strikes (weather.cpp:287 @ f4bec41, vol/pitch 1.0):
+            // resolve the SOUN record like the trap sink above.
+            if (renderer != null) {
+                renderer.cycle.weather().setThunderListener(soundId -> {
+                    if (audio == null || loadedCell == null || soundId == null) {
+                        return;
+                    }
+                    io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+                        soundId.toLowerCase(java.util.Locale.ROOT));
+                    if (sound == null) {
+                        return;
+                    }
+                    audio.playOneShot(
+                        io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+                        sound.decodedVolume());
+                });
+            }
             scriptCallbacks.stats = new io.github.jvmmw.mwscript.StatsExtensions.Callbacks() {
                 // PcCrimeLevel opcodes (statsextensions.cpp:452-494 @ f4bec41).
                 @Override
@@ -8321,6 +8373,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     gmstFloat("ffatiguereturnbase", 0f), gmstFloat("ffatiguereturnmult", 0f),
                     gmstFloat("fendfatiguemult", 0f), pendingSleeping, restoreHours);
                 io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, 1.0);
+                renderer.cycle.fastForwardWeather();
                 if (playerVitals.dead()) {
                     waitDialog.stopWaiting();
                     popWaitDialog();
@@ -10138,6 +10191,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 creditServiceMerchant(destination.price());
                 if (renderer != null && renderer.cycle != null) {
                     io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, destination.hours());
+                    renderer.cycle.fastForwardWeather();
+                    pendingWeatherMode = 1;
                 }
                 EsmNpc.TransportDest dest = pendingTravelDests.get(index);
                 String key = dest.cellName != null && !dest.cellName.isEmpty()
@@ -10249,6 +10304,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // the progress animation is applied instantly here.
                 if (renderer != null && renderer.cycle != null) {
                     io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, 2.0);
+                    renderer.cycle.fastForwardWeather();
                 }
                 training.setProgress(1f);
                 training.finishTraining();
@@ -11108,6 +11164,57 @@ public final class JvmMwApp extends ApplicationAdapter {
     // Save v10 script state (localscripts/globalscripts persistence @ f4bec41):
     // per-ref locals by takeKey + the global registry, converted row-wise.
 
+    // Save v11 weather state (batch next30 slice 4; weather.cpp:1022-1077
+    // @ f4bec41): transition slots, wind walks, flashes, regions, timer.
+    private io.github.jvmmw.save.WeatherSection.Tail collectWeather() {
+        if (renderer == null || renderer.cycle == null) {
+            return io.github.jvmmw.save.WeatherSection.Tail.defaults();
+        }
+        io.github.jvmmw.render.WeatherState w = renderer.cycle.weather();
+        io.github.jvmmw.render.WeatherRegions regions = renderer.cycle.regions();
+        float[] flashes = new float[io.github.jvmmw.render.WeatherState.WEATHER_COUNT];
+        for (int i = 0; i < flashes.length; i++) {
+            flashes[i] = w.thunderFlash(i);
+        }
+        java.util.List<io.github.jvmmw.save.WeatherSection.RegionRow> rows = new java.util.ArrayList<>();
+        for (io.github.jvmmw.render.WeatherRegions.Entry e : regions.snapshot()) {
+            java.util.List<Integer> chances = new java.util.ArrayList<>(e.chances().length);
+            for (int c : e.chances()) {
+                chances.add(c);
+            }
+            rows.add(new io.github.jvmmw.save.WeatherSection.RegionRow(e.id(), e.weather(), chances));
+        }
+        return new io.github.jvmmw.save.WeatherSection.Tail(
+                w.current(), w.next(), w.queued(), w.factor(),
+                w.currentWindWalk(), w.nextWindWalk(),
+                io.github.jvmmw.save.WeatherSection.flashList(flashes),
+                regions.currentRegion(), regions.updateTimerHours(), rows);
+    }
+
+    private void applyWeather(SaveSnapshot s) {
+        if (renderer == null || renderer.cycle == null || s.weather() == null) {
+            return;
+        }
+        io.github.jvmmw.save.WeatherSection.Tail tail = s.weather();
+        io.github.jvmmw.render.WeatherState w = renderer.cycle.weather();
+        w.restoreState(tail.current(), tail.next(), tail.queued(), tail.factor());
+        w.setWindState(tail.currentWind(), tail.nextWind());
+        java.util.List<Float> flashes = tail.thunderFlash();
+        for (int i = 0; i < Math.min(flashes.size(), io.github.jvmmw.render.WeatherState.WEATHER_COUNT); i++) {
+            w.setThunderFlash(i, flashes.get(i) == null ? 0f : flashes.get(i));
+        }
+        java.util.List<io.github.jvmmw.render.WeatherRegions.Entry> entries = new java.util.ArrayList<>();
+        for (io.github.jvmmw.save.WeatherSection.RegionRow row : tail.regions()) {
+            int[] chances = new int[row.chances().size()];
+            for (int i = 0; i < chances.length; i++) {
+                chances[i] = row.chances().get(i) == null ? 0 : row.chances().get(i);
+            }
+            entries.add(new io.github.jvmmw.render.WeatherRegions.Entry(row.id(), row.weather(), chances));
+        }
+        renderer.cycle.regions().restore(tail.currentRegion(), tail.updateTimerHours(), entries);
+        pendingWeatherMode = 2;
+    }
+
     private java.util.List<io.github.jvmmw.save.ScriptStateSection.ScriptLocals> collectScriptLocals() {
         if (mwHost == null) {
             return java.util.List.of();
@@ -11606,6 +11713,27 @@ public final class JvmMwApp extends ApplicationAdapter {
             hud.setActiveEffects(activeEffectIcons());
             updateCellNameToast();
             hud.tickCellName(Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime());
+        }
+        // Regional weather cell hook (batch next30 slice 4): seed REGN
+        // chances once per loaded cell, then walk/teleport/load the
+        // cell region into the weather table.
+        if (renderer != null && loadedCell != null && loadedCell != weatherCellSeen) {
+            weatherCellSeen = loadedCell;
+            if (loadedCell.regions != null && !loadedCell.regions.isEmpty()) {
+                java.util.Map<String, int[]> chances = new java.util.HashMap<>();
+                for (io.github.jvmmw.esm.RegionData region : loadedCell.regions.values()) {
+                    chances.put(region.id, java.util.Arrays.copyOf(region.chances, region.chances.length));
+                }
+                renderer.cycle.seedRegions(chances);
+            }
+            if (pendingWeatherMode == 1) {
+                renderer.cycle.onTeleportRegion(loadedCell.region);
+            } else if (pendingWeatherMode == 2) {
+                renderer.cycle.onLoadRegion(loadedCell.region);
+            } else {
+                renderer.cycle.onEnterRegion(loadedCell.region);
+            }
+            pendingWeatherMode = 0;
         }
         if (root != null) {
             renderer.render(camera, root, mood);

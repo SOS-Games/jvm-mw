@@ -1,14 +1,16 @@
 package io.github.jvmmw.render;
 
-import io.github.jvmmw.fallback.FallbackMap;
+import io.github.jvmmw.debug.DebugVars;
 
 /**
- * Clear-weather hour: sky, fog, sun color, sun in the sky, night flag.
- * No other weathers yet. The HUD slider, [ ], and Play scrub the hour
- * (stars after sunset). hoursPassed counts hours moved forward by Play,
- * ], or dragging the slider later. Dragging earlier does not add.
- * Colors come from the fallback defaults (files/openmw.cfg:268-283
- * @ f4bec41), overridable in jvmmw.cfg.
+ * Weather hour: sky, fog, sun color, sun in the sky, night flag.
+ * Clear/Overcast/Rain/Thunderstorm blends plus REGN regional picks
+ * (batch next30); the HUD slider, [ ], and Play scrub the hour
+ * (stars after sunset).
+ * hoursPassed counts hours moved forward by Play, ], or dragging the
+ * slider later. Dragging earlier does not add. Colors come from the
+ * fallback defaults (files/openmw.cfg Weather blocks @ f4bec41),
+ * overridable in jvmmw.cfg.
  */
 public final class ClearCycle {
     public static final float SUNRISE = 6f;
@@ -67,46 +69,130 @@ public final class ClearCycle {
     /** {@code Glare_View * glareFade}; water specular alpha. Clear glare is 1. */
     public float sunVis;
     public boolean night;
+    /** Blended Glare_View of the active weathers (sun disc, stars, moons, water). */
+    public float glareView = 1f;
+    /**
+     * Cloud-layer opacity. Slice 1 keeps one cloud layer, so this stays
+     * 1 and the emission colour carries the blend; the two-layer
+     * crossfade arrives with the cloud-texture swap slice.
+     */
+    public float cloudOpacity = 1f;
+    /** Blended exterior fog depth 0..1 (drives CellLighting fog per frame). */
+    public float fogDensity;
+    /** Precipitation amount 0..1 (weather.cpp:1272,1376-1412 @ f4bec41). */
+    public float precipAlpha;
+    /** Row supplying precipitation parameters right now. */
+    public WeatherTable.Row precipRow;
+    /** Blended wind speed after the per-frame walk (weather.cpp:772-786 @ f4bec41). */
+    public float windSpeed;
+    /** Summed thunder flash added to fog/ambient/sun this frame. */
+    public float thunderFlash;
+    /** Real seconds of the current frame (set by tickWeather). */
+    private float frameDt;
+    /** Rain fall speed (Weather_Precip_Gravity via the table). */
+    public float precipGravity = 575f;
 
-    // Lazily filled on first evaluate(): the app seeds the fallback map in
+    // Lazily built on first evaluate(): the app seeds the fallback map in
     // buildUi, which may run after this cycle is constructed.
-    private float[] skyRise;
-    private float[] skyDay;
-    private float[] skySet;
-    private float[] skyNight;
-    private float[] fogRise;
-    private float[] fogDay;
-    private float[] fogSet;
-    private float[] fogNight;
-    private float[] ambRise;
-    private float[] ambDay;
-    private float[] ambSet;
-    private float[] ambNight;
-    private float[] sunRise;
-    private float[] sunDay;
-    private float[] sunSet;
-    private float[] sunNight;
+    private WeatherTable table;
+    private WeatherState weather;
+    private final float[][] curScratch = new float[4][3];
+    private final float[][] nxtScratch = new float[4][3];
 
-    private void ensureColors() {
-        if (skyRise != null) {
-            return;
+    private void ensureTable() {
+        if (table == null) {
+            table = WeatherTable.fromFallback();
+            weather = new WeatherState(table);
         }
-        skyRise = FallbackMap.color256("Weather_Clear_Sky_Sunrise_Color", rgb(117, 141, 164));
-        skyDay = FallbackMap.color256("Weather_Clear_Sky_Day_Color", rgb(95, 135, 203));
-        skySet = FallbackMap.color256("Weather_Clear_Sky_Sunset_Color", rgb(56, 89, 129));
-        skyNight = FallbackMap.color256("Weather_Clear_Sky_Night_Color", rgb(9, 10, 11));
-        fogRise = FallbackMap.color256("Weather_Clear_Fog_Sunrise_Color", rgb(255, 189, 157));
-        fogDay = FallbackMap.color256("Weather_Clear_Fog_Day_Color", rgb(206, 227, 255));
-        fogSet = FallbackMap.color256("Weather_Clear_Fog_Sunset_Color", rgb(255, 189, 157));
-        fogNight = FallbackMap.color256("Weather_Clear_Fog_Night_Color", rgb(9, 10, 11));
-        ambRise = FallbackMap.color256("Weather_Clear_Ambient_Sunrise_Color", rgb(47, 66, 96));
-        ambDay = FallbackMap.color256("Weather_Clear_Ambient_Day_Color", rgb(137, 140, 160));
-        ambSet = FallbackMap.color256("Weather_Clear_Ambient_Sunset_Color", rgb(68, 75, 96));
-        ambNight = FallbackMap.color256("Weather_Clear_Ambient_Night_Color", rgb(32, 35, 42));
-        sunRise = FallbackMap.color256("Weather_Clear_Sun_Sunrise_Color", rgb(242, 159, 119));
-        sunDay = FallbackMap.color256("Weather_Clear_Sun_Day_Color", rgb(255, 252, 238));
-        sunSet = FallbackMap.color256("Weather_Clear_Sun_Sunset_Color", rgb(255, 114, 79));
-        sunNight = FallbackMap.color256("Weather_Clear_Sun_Night_Color", rgb(59, 97, 176));
+    }
+
+    /** The weather transition state (built on first use). */
+    public WeatherState weather() {
+        ensureTable();
+        return weather;
+    }
+
+    /**
+     * Per-frame weather tick (batch next30 slice 1): the debug force
+     * queues its target through the normal transition, then real
+     * seconds advance the blend.
+     */
+    private WeatherRegions regions;
+    private float lastHoursPassed;
+
+    /** Regional weather table (built on first use, batch next30 slice 4). */
+    public WeatherRegions regions() {
+        ensureTable();
+        if (regions == null) {
+            lastHoursPassed = hoursPassed;
+            regions = new WeatherRegions(weather, weather.rng(),
+                    io.github.jvmmw.fallback.FallbackMap.f(
+                            "Weather_Hours_Between_Weather_Changes",
+                            WeatherRegions.DEFAULT_HOURS_BETWEEN));
+        }
+        return regions;
+    }
+
+    /** Seeds region chances from ESM REGN rows (cell-enter hook). */
+    public void seedRegions(java.util.Map<String, int[]> chancesByRegion) {
+        regions().seed(chancesByRegion);
+    }
+
+    /** Walking cell entered a region (weather.cpp:1144-1154 @ f4bec41). */
+    public void onEnterRegion(String regionId) {
+        if (regions != null) {
+            regions.onPlayerRegion(regionId);
+        }
+    }
+
+    /** Teleport into a region: snap weather (weather.cpp:758-770 @ f4bec41). */
+    public void onTeleportRegion(String regionId) {
+        if (regions != null) {
+            regions.playerTeleported(regionId);
+        }
+    }
+
+    /** Save-load region tracking without a transition. */
+    public void onLoadRegion(String regionId) {
+        if (regions != null) {
+            regions.setCurrentRegionQuiet(regionId);
+        }
+    }
+
+    // OpenMW apps/openmw/mwworld/weather.cpp:718-756 @ f4bec41 (script surface)
+    public void changeWeather(String regionId, int weatherId) {
+        regions().changeWeather(regionId, weatherId);
+    }
+
+    public void modRegion(String regionId, java.util.List<Integer> chances) {
+        regions().modRegion(regionId, chances);
+    }
+
+    /** Wait/rest/travel promotion (weather.cpp:1184-1198 @ f4bec41). */
+    public void fastForwardWeather() {
+        ensureTable();
+        weather.fastForward();
+    }
+
+    public void tickWeather(float dt) {
+        ensureTable();
+        frameDt = dt;
+        int forced = DebugVars.weatherForce;
+        if (forced >= 0 && forced < WeatherState.WEATHER_COUNT
+                && forced != weather.current() && forced != weather.next()) {
+            weather.queueWeather(forced);
+        }
+        weather.update(dt);
+        weather.stepWind();
+        // Game-clock expiry (weather.cpp:1123-1142 @ f4bec41), fed by
+        // the forward hour flow (rest/wait/travel/Play all land here).
+        if (regions != null) {
+            float dh = hoursPassed - lastHoursPassed;
+            lastHoursPassed = hoursPassed;
+            if (dh > 0f) {
+                regions.advanceGameHours(dh);
+            }
+        }
     }
 
     private static final float[] SKY_T = {0.5f, 1f, 1.5f, 0.5f};
@@ -133,20 +219,76 @@ public final class ClearCycle {
     }
 
     public void evaluate() {
-        ensureColors();
+        ensureTable();
         wrapHour();
-        colorAt(hour, SKY_T, skyRise, skyDay, skySet, skyNight, sky);
-        colorAt(hour, FOG_T, fogRise, fogDay, fogSet, fogNight, fog);
-        colorAt(hour, AMB_T, ambRise, ambDay, ambSet, ambNight, ambient);
-        colorAt(hour, SUN_T, sunRise, sunDay, sunSet, sunNight, sun);
+        sunAlpha = sunPercentage(hour);
+        WeatherTable.Row cur = table.row(weather.current());
+        sampleRow(cur, curScratch);
+        float blend = weather.blendFactor();
+        if (weather.next() >= 0 && blend > 0f) {
+            WeatherTable.Row nxt = table.row(weather.next());
+            sampleRow(nxt, nxtScratch);
+            mix3(curScratch[0], nxtScratch[0], blend, sky);
+            mix3(curScratch[1], nxtScratch[1], blend, fog);
+            mix3(curScratch[2], nxtScratch[2], blend, ambient);
+            mix3(curScratch[3], nxtScratch[3], blend, sun);
+            glareView = cur.glareView + (nxt.glareView - cur.glareView) * blend;
+            fogDensity = depthOf(cur) + (depthOf(nxt) - depthOf(cur)) * blend;
+        } else {
+            copy3(curScratch[0], sky);
+            copy3(curScratch[1], fog);
+            copy3(curScratch[2], ambient);
+            copy3(curScratch[3], sun);
+            glareView = cur.glareView;
+            fogDensity = depthOf(cur);
+        }
+        // Thunder flash added to fog+ambient+sun after the colour mix
+        // (weather.cpp:1250-1254 @ f4bec41); cloud emission below reads
+        // the flashed fog, as upstream sky emission does.
+        thunderFlash = weather.updateThunder(frameDt);
+        for (int i = 0; i < 3; i++) {
+            fog[i] += thunderFlash;
+            ambient[i] += thunderFlash;
+            sun[i] += thunderFlash;
+        }
+        precipAlpha = weather.precipitationAlpha();
+        precipRow = table.row(weather.precipSource());
+        precipGravity = table.precipGravity();
+        windSpeed = weather.windSpeed();
         nightFade = floatAt(hour, STAR_T, 0f, 0f, 0f, 1f);
         night = hour < SUNRISE || hour > NIGHT_START + STARS_POST_SUNSET - STARS_FADING;
-        sunAlpha = sunPercentage(hour);
-        sunVis = glareFade(hour);
+        sunVis = glareFade(hour) * glareView;
+        cloudOpacity = 1f;
+        // Upstream sky cloud emission is fog color lifted by 0.13 (sky.cpp:237 @ f4bec41).
         cloudEmission[0] = fog[0] + 0.13f;
         cloudEmission[1] = fog[1] + 0.13f;
         cloudEmission[2] = fog[2] + 0.13f;
         orbit(hour, sunPosTes, lightDirGl);
+    }
+
+    /** Samples one weather row's four channels at the current hour. */
+    private void sampleRow(WeatherTable.Row row, float[][] out) {
+        colorAt(hour, SKY_T, row.colors[0][0], row.colors[0][1], row.colors[0][2], row.colors[0][3], out[0]);
+        colorAt(hour, FOG_T, row.colors[1][0], row.colors[1][1], row.colors[1][2], row.colors[1][3], out[1]);
+        colorAt(hour, AMB_T, row.colors[2][0], row.colors[2][1], row.colors[2][2], row.colors[2][3], out[2]);
+        colorAt(hour, SUN_T, row.colors[3][0], row.colors[3][1], row.colors[3][2], row.colors[3][3], out[3]);
+    }
+
+    /** Fog depth for the row at this hour: night depth raised toward day by sunPercentage. */
+    private float depthOf(WeatherTable.Row row) {
+        return row.fogDepthNight + (row.fogDepthDay - row.fogDepthNight) * sunAlpha;
+    }
+
+    private static void mix3(float[] a, float[] b, float t, float[] out) {
+        for (int i = 0; i < 3; i++) {
+            out[i] = a[i] + (b[i] - a[i]) * t;
+        }
+    }
+
+    private static void copy3(float[] a, float[] out) {
+        out[0] = a[0];
+        out[1] = a[1];
+        out[2] = a[2];
     }
 
     public void applyLighting(CellLighting lighting) {
@@ -159,6 +301,10 @@ public final class ClearCycle {
         lighting.fogColor[0] = fog[0];
         lighting.fogColor[1] = fog[1];
         lighting.fogColor[2] = fog[2];
+        // Exterior fog follows the weather blend every frame (batch
+        // next30); Clear carries depth 0, so the shipped clear look is
+        // unchanged until a foggier weather blends in.
+        lighting.configureFog(fog, fogDensity);
         lighting.sunDir[0] = lightDirGl[0];
         lighting.sunDir[1] = lightDirGl[1];
         lighting.sunDir[2] = lightDirGl[2];

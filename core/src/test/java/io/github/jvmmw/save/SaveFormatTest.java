@@ -261,13 +261,13 @@ class SaveFormatTest {
     }
 
     // Version gate mirrors statemanagerimp.cpp:462-466 @ f4bec41.
-    // CURRENT is 10 (batch-next29), so 11 is too new.
+    // CURRENT is 11 (batch-next30), so 12 is too new.
     @Test
     void versionGateRejectsNewOldAndBadMagic() {
-        byte[] tooNew = preambleBytes(11);
+        byte[] tooNew = preambleBytes(12);
         SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
                 () -> SaveFormat.deserialize(tooNew));
-        assertEquals(11, newer.version);
+        assertEquals(12, newer.version);
         assertTrue(newer.getMessage().contains("too new"));
 
         SaveFormat.TooOldException older = assertThrows(SaveFormat.TooOldException.class,
@@ -442,14 +442,14 @@ class SaveFormatTest {
     void playerReputationV4RoundTripAndV3Default() throws IOException {
         // CURRENT is 10 (batch-next29); this v4-tail case still
         // round-trips through the v10 body (empty v5-v10 tails).
-        assertEquals(10, SaveFormat.CURRENT_FORMAT_VERSION);
+        assertEquals(11, SaveFormat.CURRENT_FORMAT_VERSION);
         SaveSnapshot original = SaveSnapshot.builder(header("V4Rep", 9))
                 .actorReputations(Map.of("npc_a", 55))
                 .playerReputation(37)
                 .build();
         byte[] bytes = SaveFormat.serialize(original);
         // Version int big-endian at bytes 4-7; LSB at index 7.
-        assertEquals(10, bytes[7]);
+        assertEquals(11, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(37, restored.playerReputation());
         assertEquals(Map.of("npc_a", 55), restored.actorReputations());
@@ -552,7 +552,7 @@ class SaveFormatTest {
                     List.of(), Map.of(), Map.of(), Map.of(), 0f, 0f, 0f, 0f, 0f,
                     false, 0f, null, List.of(), null, Map.of(), List.of(), Map.of(), 0, Map.of(),
                     Map.of(), java.util.Set.of(), List.of(), List.of(), List.of(),
-                    0, 0, -1, List.of(), List.of(), List.of());
+                    0, 0, -1, List.of(), List.of(), List.of(), null);
             store.updateSlot(slot, broken);
         });
         assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(slot.path())));

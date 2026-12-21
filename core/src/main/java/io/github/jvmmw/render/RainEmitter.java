@@ -1,0 +1,294 @@
+package io.github.jvmmw.render;
+
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.GL20;
+
+import java.util.Random;
+
+/**
+ * Persistent rain streaks (batch next30 slice 2), modelled on
+ * OpenMW's procedural rain (apps/openmw/mwrender/sky.cpp:374-461,
+ * 604-621 @ f4bec41) rather than the vanilla 20-drop NIF
+ * (sky.cpp:424-427 @ f4bec41). Dedicated storage: the 16 one-shot
+ * {@link ParticleBursts} slots are never touched. Drops live in a
+ * box around the camera (TES coordinates, under the scene root),
+ * fall with the RainShooter velocity, wrap around the camera, and
+ * die after the 1 s template life (sky.cpp:409-412 @ f4bec41).
+ * One dynamic mesh, one node: node.actor skips the reflection pass.
+ */
+public final class RainEmitter {
+    /** Rain template life (sky.cpp:412 @ f4bec41). */
+    public static final float LIFE = 1f;
+    /** Per-frame dt cap (skyutil.cpp dt cap via contract @ f4bec41). */
+    public static final float DT_CAP = 0.2f;
+    /**
+     * Pool covers the fastest emission: Thunderstorm
+     * 650/5*20 = 2600/s at 1 s life (openmw.cfg Rain blocks @ f4bec41).
+     */
+    public static final int MAX_DROPS = 2600;
+    private static final float HALF_WIDTH = 1.1f;
+    private static final float HALF_HEIGHT = 8f;
+
+    private final float[] px = new float[MAX_DROPS];
+    private final float[] py = new float[MAX_DROPS];
+    private final float[] pz = new float[MAX_DROPS];
+    private final float[] age = new float[MAX_DROPS];
+    private final float[] verts = new float[MAX_DROPS * 4 * MeshGpu.STRIDE_FLOATS];
+    private final Random rng;
+    private int nextSlot;
+    private float emitAcc;
+    private float prevCamX;
+    private float prevCamY;
+    private float prevCamZ;
+    private boolean hasPrevCam;
+    private int liveCount;
+
+    private SceneNode node;
+    private MeshGpu mesh;
+
+    public RainEmitter() {
+        this(new Random());
+    }
+
+    public RainEmitter(Random rng) {
+        this.rng = rng;
+        java.util.Arrays.fill(age, LIFE + 1f);
+    }
+
+    /** The rain scene node (created lazily), or null before first attach. */
+    public SceneNode node() {
+        return node;
+    }
+
+    public int liveCount() {
+        return liveCount;
+    }
+
+    /** Hangs the rain node under the scene root (TES space, identity local). */
+    public void attach(SceneNode root) {
+        if (root == null) {
+            return;
+        }
+        if (node == null) {
+            node = new SceneNode();
+            node.name = "rain";
+            node.actor = true;
+        }
+        if (node.parent != root) {
+            node.removeFromParent();
+            root.addChild(node);
+        }
+    }
+
+    // OpenMW apps/openmw/mwrender/sky.cpp:608-610 @ f4bec41
+    public static float[] rainVelocity(float windSpeed, float gravity, float[] out) {
+        float angle = -((float) Math.atan(windSpeed / 50f));
+        out[0] = 0f;
+        out[1] = gravity * (float) Math.sin(angle);
+        out[2] = -gravity / (float) Math.cos(angle);
+        return out;
+    }
+
+    // OpenMW apps/openmw/mwrender/sky.cpp:429,618 @ f4bec41
+    public static float emissionRate(WeatherTable.Row row) {
+        return row.maxRaindrops / row.rainEntranceSpeed * 20f;
+    }
+
+    // OpenMW apps/openmw/mwrender/sky.cpp:86-89 @ f4bec41 (relative form)
+    public static float wrapRelative(float rel, float half, float range) {
+        if (rel < -half) {
+            return half + (rel - half) % range;
+        }
+        if (rel > half) {
+            return (rel + half) % range - half;
+        }
+        return rel;
+    }
+
+    /**
+     * Advances the emitter. Camera and forward are TES coordinates
+     * (x, y, z-up). Inactive (interior, underwater, no precip) hides
+     * every drop and respawns fresh on return.
+     */
+    public void step(float dt, float camX, float camY, float camZ,
+                     float fwdX, float fwdY, float fwdZ,
+                     WeatherTable.Row row, float precipAlpha, float windSpeed, float gravity,
+                     boolean active) {
+        if (!active || row == null || !row.usingPrecip || precipAlpha <= 0f || dt <= 0f) {
+            liveCount = 0;
+            hasPrevCam = false;
+            if (node != null) {
+                node.visible = false;
+            }
+            return;
+        }
+        float stepDt = Math.min(dt, DT_CAP);
+        float rangeX = row.rainDiameter;
+        float rangeY = row.rainDiameter;
+        float rangeZ = (row.rainMinHeight + row.rainMaxHeight) / 2f;
+
+        // Box placer around the camera (sky.cpp:417-421 @ f4bec41).
+        emitAcc += emissionRate(row) * stepDt;
+        int spawn = (int) emitAcc;
+        emitAcc -= spawn;
+        for (int i = 0; i < spawn; i++) {
+            int s = nextSlot;
+            nextSlot = (nextSlot + 1) % MAX_DROPS;
+            px[s] = camX + (rng.nextFloat() - 0.5f) * rangeX;
+            py[s] = camY + (rng.nextFloat() - 0.5f) * rangeY;
+            pz[s] = camZ + (rng.nextFloat() - 0.5f) * rangeZ;
+            age[s] = 0f;
+        }
+
+        float[] vel = rainVelocity(windSpeed, gravity, new float[3]);
+        float dx = hasPrevCam ? camX - prevCamX : 0f;
+        float dy = hasPrevCam ? camY - prevCamY : 0f;
+        float dz = hasPrevCam ? camZ - prevCamZ : 0f;
+        liveCount = 0;
+        for (int s = 0; s < MAX_DROPS; s++) {
+            if (age[s] > LIFE) {
+                continue;
+            }
+            liveCount++;
+            age[s] += stepDt;
+            float x = px[s] + vel[0] * stepDt - dx;
+            float y = py[s] + vel[1] * stepDt - dy;
+            float z = pz[s] + vel[2] * stepDt - dz;
+            x = camX + wrapRelative(x - camX, rangeX / 2f, rangeX);
+            y = camY + wrapRelative(y - camY, rangeY / 2f, rangeY);
+            z = camZ + wrapRelative(z - camZ, rangeZ / 2f, rangeZ);
+            px[s] = x;
+            py[s] = y;
+            pz[s] = z;
+        }
+        prevCamX = camX;
+        prevCamY = camY;
+        prevCamZ = camZ;
+        hasPrevCam = true;
+
+        rebuildMesh(row, precipAlpha, vel, fwdX, fwdY, fwdZ, camX, camY, camZ);
+    }
+
+    private void rebuildMesh(WeatherTable.Row row, float precipAlpha, float[] vel,
+                             float fwdX, float fwdY, float fwdZ, float camX, float camY, float camZ) {
+        if (Gdx.gl == null) {
+            return;
+        }
+        // Cylindrical billboard around the fall axis.
+        float vLen = (float) Math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+        float ax = 1f;
+        float ay = 0f;
+        float az = 0f;
+        float vx = 0f;
+        float vy = 0f;
+        float vz = -1f;
+        if (vLen > 1e-6f) {
+            vx = vel[0] / vLen;
+            vy = vel[1] / vLen;
+            vz = vel[2] / vLen;
+            ax = vy * fwdZ - vz * fwdY;
+            ay = vz * fwdX - vx * fwdZ;
+            az = vx * fwdY - vy * fwdX;
+            float aLen = (float) Math.sqrt(ax * ax + ay * ay + az * az);
+            if (aLen > 1e-6f) {
+                ax /= aLen;
+                ay /= aLen;
+                az /= aLen;
+            } else {
+                ax = 1f;
+                ay = 0f;
+                az = 0f;
+            }
+        }
+        int out = 0;
+        for (int s = 0; s < MAX_DROPS; s++) {
+            if (age[s] > LIFE) {
+                continue;
+            }
+            float cx = px[s];
+            float cy = py[s];
+            float cz = pz[s];
+            putVert(out++, cx - ax * HALF_WIDTH + vx * HALF_HEIGHT, cy - ay * HALF_WIDTH + vy * HALF_HEIGHT,
+                    cz - az * HALF_WIDTH + vz * HALF_HEIGHT, 0.12f);
+            putVert(out++, cx + ax * HALF_WIDTH + vx * HALF_HEIGHT, cy + ay * HALF_WIDTH + vy * HALF_HEIGHT,
+                    cz + az * HALF_WIDTH + vz * HALF_HEIGHT, 0.12f);
+            putVert(out++, cx + ax * HALF_WIDTH - vx * HALF_HEIGHT, cy + ay * HALF_WIDTH - vy * HALF_HEIGHT,
+                    cz + az * HALF_WIDTH - vz * HALF_HEIGHT, 0.85f);
+            putVert(out++, cx - ax * HALF_WIDTH - vx * HALF_HEIGHT, cy - ay * HALF_WIDTH - vy * HALF_HEIGHT,
+                    cz - az * HALF_WIDTH - vz * HALF_HEIGHT, 0.85f);
+        }
+        // Degenerate remainder at the camera (zero area, keeps bounds local).
+        for (int s = liveCount; s < MAX_DROPS; s++) {
+            for (int v = 0; v < 4; v++) {
+                putVert(out++, camX, camY, camZ, 0f);
+            }
+        }
+        ensureMesh();
+        mesh.matAlpha = precipAlpha * 0.6f;
+        mesh.updateVertices(verts);
+        if (node != null) {
+            float radius = Math.max(row.rainDiameter, (row.rainMinHeight + row.rainMaxHeight) / 2f) * 0.75f + 50f;
+            node.boundAround(camX, camY, camZ, radius);
+            node.visible = liveCount > 0;
+            node.moved = true;
+        }
+    }
+
+    private void putVert(int vertex, float x, float y, float z, float alpha) {
+        int o = vertex * MeshGpu.STRIDE_FLOATS;
+        verts[o] = x;
+        verts[o + 1] = y;
+        verts[o + 2] = z;
+        verts[o + 5] = 1f;
+        verts[o + 8] = 0.72f;
+        verts[o + 9] = 0.80f;
+        verts[o + 10] = 0.90f;
+        verts[o + 11] = alpha;
+    }
+
+    private void ensureMesh() {
+        if (mesh != null || node == null) {
+            return;
+        }
+        short[] idx = new short[MAX_DROPS * 6];
+        for (int s = 0; s < MAX_DROPS; s++) {
+            int b = s * 4;
+            int o = s * 6;
+            idx[o] = (short) b;
+            idx[o + 1] = (short) (b + 1);
+            idx[o + 2] = (short) (b + 2);
+            idx[o + 3] = (short) b;
+            idx[o + 4] = (short) (b + 2);
+            idx[o + 5] = (short) (b + 3);
+        }
+        mesh = new MeshGpu(new float[MAX_DROPS * 4 * MeshGpu.STRIDE_FLOATS], idx, true);
+        int white = GpuCache.whiteId();
+        mesh.baseTex = white;
+        mesh.darkTex = white;
+        mesh.detailTex = white;
+        mesh.glowTex = white;
+        mesh.textureId = white;
+        mesh.colorMode = MeshGpu.COLOR_EMISSION;
+        mesh.ambient[0] = mesh.ambient[1] = mesh.ambient[2] = 0f;
+        mesh.diffuse[0] = mesh.diffuse[1] = mesh.diffuse[2] = 0f;
+        mesh.alphaBlend = true;
+        mesh.blendSrc = GL20.GL_SRC_ALPHA;
+        mesh.blendDst = GL20.GL_ONE_MINUS_SRC_ALPHA;
+        mesh.depthWrite = false;
+        mesh.cull = false;
+        mesh.noSorter = true;
+        node.meshes.clear();
+        node.meshes.add(new MeshInstance(mesh));
+    }
+
+    public void dispose() {
+        if (mesh != null) {
+            mesh.dispose();
+            mesh = null;
+        }
+        if (node != null) {
+            node.removeFromParent();
+            node = null;
+        }
+    }
+}
