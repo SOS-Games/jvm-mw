@@ -76,6 +76,8 @@ public final class PlayerStats {
     private final int[] skillIncreasesForAttribute = new int[8];
     /** Skill increases per specialization; these keep accumulating across levels. */
     private final int[] skillIncreasesForSpecialization = new int[3];
+    /** Book record ids already read for their skill (npcstats hasBeenUsed, actionread.cpp:51-56 @ f4bec41), lowercase. */
+    private final java.util.Set<String> usedBooks = new java.util.HashSet<>();
     /** Player reputation (npcstats.cpp:315-324 @ f4bec41). */
     private int reputation;
     /** Player faction ranks by lowercase faction id (mwmechanics/npcstats.cpp:86-153 @ f4bec41). */
@@ -336,6 +338,33 @@ public final class PlayerStats {
         }
     }
 
+    /** Book already read for its skill (actionread.cpp:51 @ f4bec41). */
+    public boolean hasBeenUsed(String bookId) {
+        return bookId != null && usedBooks.contains(bookId.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** Marks a book read for its skill (actionread.cpp:55 @ f4bec41). */
+    public void flagAsUsed(String bookId) {
+        if (bookId != null && !bookId.isEmpty()) {
+            usedBooks.add(bookId.toLowerCase(java.util.Locale.ROOT));
+        }
+    }
+
+    /** Save snapshot of read book ids (save v12 tail). */
+    public java.util.List<String> usedBooksSnapshot() {
+        return new java.util.ArrayList<>(usedBooks);
+    }
+
+    /** Save-load restore of read book ids (replaces, never appends). */
+    public void restoreUsedBooks(java.util.List<String> books) {
+        usedBooks.clear();
+        if (books != null) {
+            for (String book : books) {
+                flagAsUsed(book);
+            }
+        }
+    }
+
     /**
      * Save-load restore of player reputation: upstream readState
      * assigns mReputation unclamped (npcstats.cpp:505 @ f4bec41),
@@ -430,6 +459,20 @@ public final class PlayerStats {
     // playerskillhandlers.lua:70-117 (usage source) @ f4bec41. A skill at
     // the cap refuses the raise and keeps its progress.
     private boolean skillLevelUp(int skillIdx, EsmSkill skill, boolean major, boolean minor) {
+        return skillLevelUpFromSource(skillIdx, skill, major, minor, true);
+    }
+
+    /**
+     * One skill raise from training or a book
+     * (playerskillhandlers.lua:70-116 @ f4bec41): same caps and
+     * counters as usage, but the use-progress pool only resets for
+     * the usage source (:115), so trainer/book pass false.
+     */
+    public boolean skillLevelUpFromSource(int skillIdx, EsmSkill skill, boolean major, boolean minor,
+                                          boolean resetProgress) {
+        if (skillIdx < 0 || skillIdx >= stats.skills.length || skill == null) {
+            return false;
+        }
         SkillValue pool = stats.skills[skillIdx];
         if (pool.getBase() >= 100) {
             return false;
@@ -443,20 +486,30 @@ public final class PlayerStats {
         if (skill.specialization >= 0 && skill.specialization < skillIncreasesForSpecialization.length) {
             skillIncreasesForSpecialization[skill.specialization] += SkillRules.LEVEL_UP_SPECIALIZATION;
         }
-        pool.setProgress(0);
+        if (resetProgress) {
+            pool.setProgress(0);
+        }
         return true;
     }
 
     // npcstats.cpp:222-244 @ f4bec41. Attribute gains themselves are
-    // applied by the level-up dialog in OpenMW; Java has none yet, so
-    // this only banks the health gain and clears the counters.
+    // applied by the level-up dialog first (applyBases in the app);
+    // this banks the health gain and clears the counters.
     public void levelUp(ActorVitals vitals) {
-        levelProgress = Math.max(0, levelProgress - SkillRules.LEVEL_UP_TOTAL);
+        levelUp(vitals, SkillRules.LEVEL_UP_TOTAL);
+    }
+
+    // OpenMW apps/openmw/mwmechanics/npcstats.cpp:222-244 @ f4bec41:
+    // progress pays the GMST total (iLevelUpTotal), not a hardcoded 10.
+    public void levelUp(ActorVitals vitals, int levelUpTotal) {
+        levelProgress = Math.max(0, levelProgress - levelUpTotal);
         Arrays.fill(skillIncreasesForAttribute, 0);
         float healthGain = stats.attributes[ATTRIBUTE_ENDURANCE].getBase()
             * SkillRules.LEVEL_UP_HEALTH_END_MULT;
         vitals.baseHealth += healthGain;
-        vitals.health = Math.max(1f, vitals.health + healthGain);
+        // npcstats.cpp:240 @ f4bec41: setCurrent(max(1, current+gain))
+        // caps at the (raised) modified maximum, preserving above-max.
+        vitals.setCurrentHealth(Math.max(1f, vitals.health + healthGain));
         level++;
     }
 

@@ -385,6 +385,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private io.github.jvmmw.ui.LevelUpScreen levelUpScreen;
     /** Whether the open rest dialog is sleeping (bed/can-sleep) vs waiting. */
     private boolean pendingSleeping;
+    /** WindowManager mRestAllowed (windowmanagerimp.cpp:201,1701 @ f4bec41); EnableRest sets it. */
+    private boolean restAllowed = true;
     /** GMST reads over the retained ESM records (loadgmst.cpp @ f4bec41). */
     private io.github.jvmmw.luasvc.GmstLookup gmstLookup;
     /** Dialogue BNAM VM runner (dialoguemanagerimp.cpp:199-269 @ f4bec41); null until the script host exists. */
@@ -3005,7 +3007,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (playerStats.skillUsed(skillIdx, skill, useType, scale, major, minor, sameSpec)) {
             Gdx.app.log("JVM-MW", "skill increased " + PlayerStats.SKILL_NAMES[skillIdx]
                 + " to " + playerStats.skill(skillIdx));
-            if (playerStats.levelProgress() >= SkillRules.LEVEL_UP_TOTAL) {
+            if (playerStats.levelProgress() >= (int) gmstFloat("iLevelUpTotal", SkillRules.LEVEL_UP_TOTAL)) {
                 Gdx.app.log("JVM-MW", "level up ready");
             }
         }
@@ -3950,6 +3952,11 @@ public final class JvmMwApp extends ApplicationAdapter {
      * summary ("-" when none); OpenMW's in-combat predicate is broader
      * (recent attackers too), noted in the ledger.
      */
+    /** OpenMW getEnemiesNearby(player) (actors.cpp:2273-2295 @ f4bec41) via the mannequin. */
+    private boolean enemiesNearby() {
+        return cellBuilder != null && cellBuilder.enemiesNearby();
+    }
+
     private boolean playerInCombat() {
         if (cellBuilder == null) {
             return false;
@@ -4130,6 +4137,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             .scriptLocals(collectScriptLocals())
             .globalScripts(collectGlobalScripts())
             .weather(collectWeather())
+            .usedBooks(playerStats.usedBooksSnapshot())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4554,6 +4562,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         applyScriptState(s);
         applyWeather(s);
+        playerStats.restoreUsedBooks(s.usedBooks());
         if (luaHost != null) {
             luaHost.gameLoaded();
         }
@@ -6096,11 +6105,16 @@ public final class JvmMwApp extends ApplicationAdapter {
             scriptCallbacks.gui = new io.github.jvmmw.mwscript.GuiExtensions.Callbacks() {
                 @Override
                 public boolean sleepInBed(String bedId) {
-                    // mechanicsmanagerimp.cpp:937-962 @ f4bec41: an owned
-                    // bed commits SLEEPING_IN_OWNED_BED; seen blocks rest.
-                    // Werewolf/enemies-nearby gates have no Java state.
+                    // mechanicsmanagerimp.cpp:937-962 @ f4bec41: enemies
+                    // near blocks first; an owned bed commits
+                    // SLEEPING_IN_OWNED_BED; seen blocks rest. Werewolf
+                    // refusal has no Java state yet.
                     if (!DebugVars.crime) {
                         return false;
+                    }
+                    if (enemiesNearby()) {
+                        messages.messageBox("#{sNotifyMessage2}", java.util.List.of());
+                        return true;
                     }
                     Object resolved = world.resolveExplicit(bedId, false);
                     if (!(resolved instanceof io.github.jvmmw.esm.CellRef bed)
@@ -6120,6 +6134,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                 @Override
                 public void pushRestMenu(String bedId) {
                     openWaitDialog(bedId);
+                }
+
+                @Override
+                public void enableRest() {
+                    restAllowed = true;
+                }
+
+                @Override
+                public void pushGuiMode(String mode) {
+                    if ("GM_Levelup".equals(mode)) {
+                        openLevelUpMenu();
+                    }
                 }
             };
             // BNAM stage 2: dialogue opcodes bridge onto the DialogueManager
@@ -6340,6 +6366,16 @@ public final class JvmMwApp extends ApplicationAdapter {
             // null container store upstream (getContainerStore), so the
             // CONT-record check is deliberately not used here.
             scriptCallbacks.misc = new io.github.jvmmw.mwscript.MiscExtensions.Callbacks() {
+                @Override
+                public boolean getPlayerSleeping() {
+                    return playerSleepingNow();
+                }
+
+                @Override
+                public void wakeUpPlayer() {
+                    JvmMwApp.this.wakeUpPlayer();
+                }
+
                 // PayFine/PayFineThief/GoToJail/GetPcInJail bodies
                 // (miscextensions.cpp:1388-1421 @ f4bec41); opcode call
                 // order stays literal in MiscExtensions.
@@ -7640,6 +7676,15 @@ public final class JvmMwApp extends ApplicationAdapter {
         io.github.jvmmw.ui.WaitDialogScreen.Listener rest = newWaitDialogListener();
         for (int hour = 0; hour < days * 24; hour++) {
             rest.onHourTick(hour + 1, days * 24);
+            // The synthetic loop never sees frame ticks, so burn one
+            // game hour of effect time by hand (bulk rest path,
+            // actors.cpp:1876-1919 @ f4bec41).
+            if (cellBuilder != null) {
+                cellBuilder.tickPlayerEffects(3600f, playerVitals, playerStats.stats());
+            }
+        }
+        if (cellBuilder != null) {
+            cellBuilder.tickActorEffects(days * 24 * 3600f);
         }
         pendingSleeping = wasSleeping;
         // skipWorsenings(days * 24): no worsening timers exist yet.
@@ -8264,16 +8309,68 @@ public final class JvmMwApp extends ApplicationAdapter {
         return value instanceof Number n ? n.floatValue() : dflt;
     }
 
+    /** OpenMW WindowManager::getRestEnabled (windowmanagerimp.cpp:1813-1820 @ f4bec41). */
+    private boolean restEnabled() {
+        if (!restAllowed && !chargenActive) {
+            restAllowed = true;
+        }
+        return restAllowed;
+    }
+
+    /** OpenMW WindowManager::getPlayerSleeping (windowmanagerimp.cpp:1822-1825 @ f4bec41). */
+    private boolean playerSleepingNow() {
+        return pendingSleeping && uiStack != null && "wait".equals(uiStack.currentName());
+    }
+
+    /** OpenMW WaitDialog::wakeUp (waitdialog.cpp:387-395 @ f4bec41). */
+    private void wakeUpPlayer() {
+        if (waitDialog == null || uiStack == null || !"wait".equals(uiStack.currentName())) {
+            return;
+        }
+        pendingSleeping = false;
+        if (waitDialog.interruptArmed()) {
+            waitDialog.fireInterrupted();
+        } else {
+            waitDialog.stopWaiting();
+            popWaitDialog();
+        }
+    }
+
+    /** Opens the level-up menu (waitdialog.cpp:286-289 / EnableLevelupMenu @ f4bec41). */
+    private void openLevelUpMenu() {
+        if (levelUpScreen == null || uiStack == null || uiStack.containsMode("levelup")) {
+            return;
+        }
+        int[] multipliers = new int[8];
+        for (int i = 0; i < multipliers.length; i++) {
+            multipliers[i] = SkillRules.levelUpAttributeMultiplier(
+                playerStats.skillIncreasesForAttribute(i));
+        }
+        levelUpScreen.show(PlayerStats.ATTRIBUTE_NAMES,
+            playerStats.attributes.clone(), multipliers);
+        pushService(levelUpScreen);
+    }
+
     // OpenMW waitdialog.cpp:87-116 @ f4bec41 (setPtr gate).
     private void openWaitDialog(String bedId) {
-        if (waitDialog == null || uiStack == null || isLoading()) {
+        if (waitDialog == null || uiStack == null || isLoading() || !restEnabled()) {
             return;
         }
         boolean hasBed = bedId != null && !bedId.isEmpty();
-        // enemiesNearby: any living hostile (narrower than upstream's
-        // range/follower split). Werewolf state does not exist yet (false).
+        // World::canRest components (worldimp.cpp:2264-2293 @ f4bec41):
+        // underwater or walking on water; not on solid ground or
+        // flying; enemies nearby; cell allows sleep and not werewolf
+        // (no werewolf state yet, so false).
+        boolean walkingOnWater = loadedCell != null && loadedCell.hasWater
+            && cellBuilder != null
+            && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_WATER_WALKING) > 0
+            && !playerSwimmingFeet();
+        boolean underwater = WaterMesh.eyeBelow(eye.y) || walkingOnWater;
+        boolean levitating = cellBuilder != null
+            && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_LEVITATE) > 0;
+        boolean inAir = !BulletWorld.onGround || levitating;
         io.github.jvmmw.actor.RestGate.Decision decision = io.github.jvmmw.actor.RestGate.decide(
-            WaterMesh.eyeBelow(eye.y), !BulletWorld.onGround, hasBed, playerInCombat(),
+            underwater, inAir, hasBed, enemiesNearby(),
             loadedCell == null || !loadedCell.noSleep);
         if (!decision.allowed()) {
             for (String message : decision.messages()) {
@@ -8304,16 +8401,78 @@ public final class JvmMwApp extends ApplicationAdapter {
         return s.day() + "/" + (s.month() + 1) + "/" + s.year() + " " + (int) s.gameHour() + ":00";
     }
 
-    // OpenMW waitdialog.cpp:204-229 @ f4bec41. No region sleep list exists
-    // in Java yet, so the interrupt roll never fires (hasSleepList false).
+    /** Creature list armed by the current sleep roll (waitdialog.cpp:224 @ f4bec41). */
+    private String interruptCreatureList = "";
+
+    // OpenMW waitdialog.cpp:201-229 @ f4bec41: exterior sleeping in a
+    // region with a sleep list rolls rollDice(hours) < fSleepRandMod *
+    // hours; the wake lands at hours - int(fSleepRestMod * hours).
     private int restInterruptAt(int hours) {
-        return io.github.jvmmw.actor.RestRules.interruptAtFor(hours, 0,
-            gmstFloat("fsleeprandmod", 0f), gmstFloat("fsleeprestmod", 0f), false);
+        interruptCreatureList = "";
+        if (!pendingSleeping || loadedCell == null || loadedCell.interior
+                || loadedCell.region == null || loadedCell.region.isEmpty()
+                || renderer == null || hours <= 0) {
+            return -1;
+        }
+        String list = renderer.cycle.regions().sleepListFor(loadedCell.region);
+        if (list.isEmpty()) {
+            return -1;
+        }
+        int roll = renderer.cycle.weather().rng().nextInt(hours);
+        int at = io.github.jvmmw.actor.RestRules.interruptAtFor(hours, roll,
+            gmstFloat("fSleepRandMod", 0f), gmstFloat("fSleepRestMod", 0f), true);
+        if (at >= 0) {
+            interruptCreatureList = list;
+        }
+        return at;
     }
 
     private void popWaitDialog() {
         if (uiStack != null && "wait".equals(uiStack.currentName())) {
             uiStack.forcePop();
+        }
+    }
+
+    /**
+     * One hour of player rest restore (actors.cpp:843-911 @ f4bec41):
+     * health/magicka only when sleeping, fatigue either way. Shared
+     * by the wait tick and the trainer's rest(2, false).
+     */
+    private void restorePlayerRestHour(boolean sleeping) {
+        float endurance = playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_ENDURANCE);
+        float intelligence = playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_INTELLIGENCE);
+        float enc = 0f;
+        if (cellBuilder != null) {
+            float carried = playerStore.getWeight();
+            float burdened = MovementRules.encumbrance(carried,
+                cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FEATHER),
+                cellBuilder.playerEffectAggregate(MagicRules.EFFECT_BURDEN));
+            float capacity = MovementRules.capacity(
+                playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
+            enc = MovementRules.normalizedEncumbrance(burdened, capacity);
+        }
+        // Stunted magicka: rate from the live effect duration at the
+        // game time scale (actors.cpp:860-879 @ f4bec41).
+        float stuntedMagnitude = cellBuilder == null ? 0f
+            : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_STUNTED_MAGICKA);
+        double restoreHours = io.github.jvmmw.actor.StuntedMagickaDuration.magickaRestoreHours(
+            stuntedMagnitude,
+            io.github.jvmmw.actor.StuntedMagickaDuration.stuntedDuration(
+                cellBuilder == null ? java.util.List.of() : cellBuilder.playerEffectsLive()),
+            calendar.getGameTimeScale());
+        io.github.jvmmw.actor.RestRules.restoreOneHour(playerVitals, endurance, intelligence,
+            gmstFloat("frestmagicmult", 0f), enc,
+            gmstFloat("ffatiguereturnbase", 0f), gmstFloat("ffatiguereturnmult", 0f),
+            gmstFloat("fendfatiguemult", 0f), sleeping, restoreHours);
+    }
+
+    /** Bulk rest for every loaded actor (batch next31 slice 7). */
+    private void restLoadedActors(float hours, boolean sleep) {
+        if (cellBuilder != null) {
+            cellBuilder.restLoadedActors(hours, sleep,
+                    gmstFloat("frestmagicmult", 0f), gmstFloat("ffatiguereturnbase", 0f),
+                    gmstFloat("ffatiguereturnmult", 0f), gmstFloat("fendfatiguemult", 0f),
+                    calendar.getGameTimeScale());
         }
     }
 
@@ -8324,10 +8483,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // OpenMW waitdialog.cpp:189-195 @ f4bec41: autosave first,
                 // before the advancer starts; never in the per-hour tick.
                 autosaveNow();
-                int interruptAt = restInterruptAt(hours);
-                if (interruptAt >= 0) {
-                    waitDialog.startWaiting(hours, interruptAt);
-                }
+                waitDialog.startWaiting(hours, restInterruptAt(hours));
             }
 
             @Override
@@ -8348,30 +8504,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             // OpenMW waitdialog.cpp:258-267 @ f4bec41: rest(1) then advanceTime(1) per hour.
             @Override
             public void onHourTick(int currentHour, int totalHours) {
-                float endurance = playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_ENDURANCE);
-                float intelligence = playerStats.attribute(io.github.jvmmw.actor.PlayerStats.ATTRIBUTE_INTELLIGENCE);
-                float enc = 0f;
-                if (cellBuilder != null) {
-                    float carried = playerStore.getWeight();
-                    float burdened = MovementRules.encumbrance(carried,
-                        cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FEATHER),
-                        cellBuilder.playerEffectAggregate(MagicRules.EFFECT_BURDEN));
-                    float capacity = MovementRules.capacity(
-                        playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
-                    enc = MovementRules.normalizedEncumbrance(burdened, capacity);
-                }
-                // Stunted magicka: rate from the live effect duration
-                // (actors.cpp:860-879 @ f4bec41; time scale 1.0, no Java source).
-                float stuntedMagnitude = cellBuilder == null ? 0f
-                    : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_STUNTED_MAGICKA);
-                double restoreHours = io.github.jvmmw.actor.StuntedMagickaDuration.magickaRestoreHours(
-                    stuntedMagnitude,
-                    io.github.jvmmw.actor.StuntedMagickaDuration.stuntedDuration(
-                        cellBuilder == null ? java.util.List.of() : cellBuilder.playerEffectsLive()), 1.0);
-                io.github.jvmmw.actor.RestRules.restoreOneHour(playerVitals, endurance, intelligence,
-                    gmstFloat("frestmagicmult", 0f), enc,
-                    gmstFloat("ffatiguereturnbase", 0f), gmstFloat("ffatiguereturnmult", 0f),
-                    gmstFloat("fendfatiguemult", 0f), pendingSleeping, restoreHours);
+                restorePlayerRestHour(pendingSleeping);
+                restLoadedActors(1f, pendingSleeping);
                 io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, 1.0);
                 renderer.cycle.fastForwardWeather();
                 if (playerVitals.dead()) {
@@ -8390,21 +8524,36 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiStack.pop();
                 }
                 int levelUpTotal = (int) gmstFloat("iLevelUpTotal", SkillRules.LEVEL_UP_TOTAL);
-                if (levelUpScreen != null && uiStack != null && !uiStack.containsMode("levelup")
-                        && playerStats.levelProgress() >= levelUpTotal) {
-                    int[] multipliers = new int[8];
-                    for (int i = 0; i < multipliers.length; i++) {
-                        multipliers[i] = playerStats.skillIncreasesForAttribute(i);
-                    }
-                    levelUpScreen.show(PlayerStats.ATTRIBUTE_NAMES,
-                        playerStats.attributes.clone(), multipliers);
-                    pushService(levelUpScreen);
+                if (pendingSleeping && playerStats.levelProgress() >= levelUpTotal) {
+                    openLevelUpMenu();
                 }
             }
 
             @Override
             public void onInterrupted() {
                 queueMessage("#{sSleepInterrupt}");
+                // OpenMW waitdialog.cpp:269-274 @ f4bec41: the creature
+                // comes 220 units ahead (worldimp.cpp:3579-3595), count
+                // 1 + rollDice(iNumberCreatures).
+                if (cellBuilder != null && !interruptCreatureList.isEmpty()) {
+                    java.util.Random rng = renderer.cycle.weather().rng();
+                    int maxCreatures = Math.max(1, (int) gmstFloat("iNumberCreatures", 1f));
+                    int count = 1 + rng.nextInt(maxCreatures);
+                    float dirX = lookDir.x;
+                    float dirY = -lookDir.z;
+                    float len = (float) Math.sqrt(dirX * dirX + dirY * dirY);
+                    if (len < 1e-4f) {
+                        dirX = 0f;
+                        dirY = 1f;
+                    } else {
+                        dirX /= len;
+                        dirY /= len;
+                    }
+                    cellBuilder.spawnRandomCreature(interruptCreatureList, count,
+                            eye.x, -eye.z, eye.y - EYE_HEIGHT, dirX, dirY,
+                            playerStats.level(), rng);
+                    interruptCreatureList = "";
+                }
                 popWaitDialog();
             }
         };
@@ -8806,6 +8955,27 @@ public final class JvmMwApp extends ApplicationAdapter {
         refreshInventoryPane();
     }
 
+    /**
+     * First-read skill gain (actionread.cpp:49-56 @ f4bec41): the
+     * book's BKDT skill rises once per book record, then the book is
+     * flagged used either way.
+     */
+    private void applyBookSkillGain(io.github.jvmmw.esm.EsmObject obj) {
+        if (obj == null || loadedCell == null || playerStats.hasBeenUsed(obj.id)) {
+            return;
+        }
+        int idx = obj.bookSkillId;
+        if (idx >= 0 && idx < loadedCell.skillsByIndex.length) {
+            io.github.jvmmw.esm.EsmSkill skill = loadedCell.skillsByIndex[idx];
+            if (skill != null && playerStats.skillLevelUpFromSource(idx, skill,
+                    playerIdentity.isMajor(idx), playerIdentity.isMinor(idx), false)) {
+                Gdx.app.log("JVM-MW", "skill increased " + PlayerStats.SKILL_NAMES[idx]
+                    + " to " + playerStats.skill(idx));
+            }
+        }
+        playerStats.flagAsUsed(obj.id);
+    }
+
     /** World/container book read (bookwindow.cpp:96 @ f4bec41): Take shown outside the inventory. */
     private void openWorldBook(ItemTake.Placed placed) {
         if (loadedCell == null || book == null || uiStack == null || placed == null) {
@@ -8816,6 +8986,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         pendingBookPlaced = placed;
+        applyBookSkillGain(obj);
         book.showMarkup(barterItemName(placed.refId), obj.bookText == null ? "" : obj.bookText, true, false);
         uiStack.push(book);
         book.onResize(stage.getWidth(), stage.getHeight());
@@ -8826,6 +8997,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (obj == null || book == null || uiStack == null) {
             return;
         }
+        // OpenMW actionread.cpp:30-38 @ f4bec41: no reading from your
+        // own inventory while enemies are near (world reads still open).
+        if (enemiesNearby()) {
+            queueMessage("#{sInventoryMessage4}");
+            return;
+        }
+        applyBookSkillGain(obj);
         book.showMarkup(barterItemName(itemId), obj.bookText == null ? "" : obj.bookText, false, false);
         uiStack.push(book);
         book.onResize(stage.getWidth(), stage.getHeight());
@@ -10193,6 +10371,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                     io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, destination.hours());
                     renderer.cycle.fastForwardWeather();
                     pendingWeatherMode = 1;
+                    // Travel rests loaded actors only in the exterior
+                    // (worldimp.cpp:1871-1884 @ f4bec41).
+                    if (loadedCell != null && !loadedCell.interior) {
+                        restLoadedActors((float) destination.hours(), true);
+                        cellBuilder.tickActorEffects((float) destination.hours() * 3600f);
+                    }
                 }
                 EsmNpc.TransportDest dest = pendingTravelDests.get(index);
                 String key = dest.cellName != null && !dest.cellName.isEmpty()
@@ -10295,13 +10479,36 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onTrainSelected(int skillIndex, int price) {
-                if (skillIndex < 0 || skillIndex >= playerStats.skills.length || !spendGold(price)) {
+                if (skillIndex < 0 || skillIndex >= playerStats.skills.length) {
                     return;
                 }
-                playerStats.setSkill(skillIndex, playerStats.skills[skillIndex] + 1);
+                // OpenMW trainingwindow.cpp:186-195 @ f4bec41: a skill
+                // cannot train above its governing attribute (modified),
+                // then the raise lands before gold moves.
+                io.github.jvmmw.esm.EsmSkill skill = loadedCell == null || skillIndex >= loadedCell.skillsByIndex.length ? null
+                    : loadedCell.skillsByIndex[skillIndex];
+                if (skill != null && skill.attribute >= 0 && skill.attribute < 8
+                        && playerStats.skill(skillIndex) >= playerStats.attribute(skill.attribute)) {
+                    queueMessage("#{sNotifyMessage17}");
+                    return;
+                }
+                if (skill == null || playerGoldNow() < price
+                        || !playerStats.skillLevelUpFromSource(skillIndex, skill,
+                        playerIdentity.isMajor(skillIndex), playerIdentity.isMinor(skillIndex), false)
+                        || !spendGold(price)) {
+                    return;
+                }
                 creditServiceMerchant(price);
-                // Training takes two hours (trainingwindow.cpp @ f4bec41);
+                // Training takes two hours: rest(2, false) then
+                // advanceTime(2) (trainingwindow.cpp:223-224 @ f4bec41);
                 // the progress animation is applied instantly here.
+                restorePlayerRestHour(false);
+                restorePlayerRestHour(false);
+                restLoadedActors(2f, false);
+                if (cellBuilder != null) {
+                    cellBuilder.tickPlayerEffects(7200f, playerVitals, playerStats.stats());
+                    cellBuilder.tickActorEffects(7200f);
+                }
                 if (renderer != null && renderer.cycle != null) {
                     io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, 2.0);
                     renderer.cycle.fastForwardWeather();
@@ -10951,7 +11158,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             // BEFORE levelUp() reads the Endurance base for the health gain;
             // the screen never pops itself, removeMode closes it (:263).
             playerStats.applyBases(appliedBases, null);
-            playerStats.levelUp(playerVitals);
+            playerStats.levelUp(playerVitals,
+                (int) gmstFloat("iLevelUpTotal", SkillRules.LEVEL_UP_TOTAL));
             if (uiStack != null) {
                 uiStack.removeMode("levelup");
             }
@@ -11721,10 +11929,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             weatherCellSeen = loadedCell;
             if (loadedCell.regions != null && !loadedCell.regions.isEmpty()) {
                 java.util.Map<String, int[]> chances = new java.util.HashMap<>();
+                java.util.Map<String, String> sleepLists = new java.util.HashMap<>();
                 for (io.github.jvmmw.esm.RegionData region : loadedCell.regions.values()) {
                     chances.put(region.id, java.util.Arrays.copyOf(region.chances, region.chances.length));
+                    if (region.sleepList != null && !region.sleepList.isEmpty()) {
+                        sleepLists.put(region.id, region.sleepList);
+                    }
                 }
                 renderer.cycle.seedRegions(chances);
+                renderer.cycle.regions().seedSleepLists(sleepLists);
             }
             if (pendingWeatherMode == 1) {
                 renderer.cycle.onTeleportRegion(loadedCell.region);

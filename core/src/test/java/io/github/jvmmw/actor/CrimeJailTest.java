@@ -74,9 +74,11 @@ class CrimeJailTest {
 
     @Test
     void jailSkillLossRules() {
-        // Lua :57: security (18) and sneak (19) spared; :72-74: no drop at base <= 0.
-        assertEquals(0, JailFlow.jailSkillDelta(18, 50));
-        assertEquals(0, JailFlow.jailSkillDelta(19, 50));
+        // Lua :57: security (18) and sneak (19) gain +1; :72-74: no
+        // drop at base <= 0, no gain at the 100 cap.
+        assertEquals(1, JailFlow.jailSkillDelta(18, 50));
+        assertEquals(1, JailFlow.jailSkillDelta(19, 50));
+        assertEquals(0, JailFlow.jailSkillDelta(18, 100));
         assertEquals(0, JailFlow.jailSkillDelta(0, 0));
         assertEquals(-1, JailFlow.jailSkillDelta(0, 50));
 
@@ -89,6 +91,7 @@ class CrimeJailTest {
         int[] expected = bases.clone();
         expected[0] = 9;
         expected[1] = 9;
+        expected[18] = 11;
         assertArrayEquals(expected, out);
         assertArrayEquals(new int[27], new int[27]);
         assertEquals(10, bases[0]);

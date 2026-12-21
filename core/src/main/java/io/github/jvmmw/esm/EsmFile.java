@@ -871,7 +871,7 @@ public final class EsmFile {
                                 obj.isScroll = esm.getI32() != 0;
                             }
                             if (esm.leftSub() >= 4) {
-                                esm.skip(4);
+                                obj.bookSkillId = esm.getI32();
                             }
                             if (esm.leftSub() >= 4) {
                                 obj.enchantPoints = esm.getI32();
@@ -1505,6 +1505,7 @@ public final class EsmFile {
             switch (sub) {
                 case "NAME" -> region.id = esm.getHString();
                 case "FNAM" -> region.name = esm.getHString();
+                case "BNAM" -> region.sleepList = esm.getHString();
                 case "WEAT" -> {
                     esm.getSubHeader();
                     int size = esm.leftSub();

@@ -105,6 +105,22 @@ public final class TimeAdvancer {
         }
     }
 
+    /** Armed interrupt hour, or -1 (waitdialog wakeUp check, waitdialog.cpp:387-395 @ f4bec41). */
+    public int getInterruptAt() {
+        return interruptAt;
+    }
+
+    /** Fires the armed interrupt now (WaitDialog::wakeUp path @ f4bec41). */
+    public void fireInterrupted() {
+        if (!running) {
+            return;
+        }
+        stop();
+        for (Listener listener : List.copyOf(listeners)) {
+            listener.onInterrupted();
+        }
+    }
+
     // timeadvancer.cpp:65-68 @ f4bec41.
     public int getHours() {
         return hours;

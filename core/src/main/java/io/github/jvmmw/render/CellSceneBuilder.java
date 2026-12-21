@@ -1761,6 +1761,80 @@ public final class CellSceneBuilder {
     }
 
     /** TEMP chase diagnostic for the F3 dump. */
+    /** Synthetic frmr counter for dynamically spawned refs (sleep interrupt). */
+    private int spawnFrmr = -1000000;
+
+    /**
+     * OpenMW World::spawnRandomCreature (worldimp.cpp:3579-3595 @
+     * f4bec41): roll {@code count} creatures from the sleep list and
+     * place each 220 units ahead of the player, 30 up (safePlaceObject
+     * direction 0 before its ground snap; the raycast direction
+     * fallbacks are not mirrored). Returns how many landed.
+     */
+    public int spawnRandomCreature(String listId, int count, float tesX, float tesY, float tesZ,
+                                   float dirX, float dirY, int playerLevel, java.util.Random rng) {
+        if (cell == null || mannequin == null || listId == null || listId.isEmpty() || rng == null) {
+            return 0;
+        }
+        EsmLevc list = cell.levc.get(listId.toLowerCase(java.util.Locale.ROOT));
+        if (list == null) {
+            return 0;
+        }
+        int spawned = 0;
+        for (int i = 0; i < count; i++) {
+            String pick = LevelledCreatures.pick(list, playerLevel, rng, cell.levc, cell.creatures);
+            if (pick == null || pick.isEmpty()) {
+                continue;
+            }
+            EsmCreature crea = cell.creatures.get(pick.toLowerCase(java.util.Locale.ROOT));
+            if (crea == null) {
+                continue;
+            }
+            io.github.jvmmw.esm.CellRef ref = new io.github.jvmmw.esm.CellRef();
+            ref.refId = crea.id;
+            ref.frmr = spawnFrmr--;
+            ref.pos[0] = tesX + dirX * 220f;
+            ref.pos[1] = tesY + dirY * 220f;
+            ref.pos[2] = tesZ + 30f;
+            System.arraycopy(ref.pos, 0, ref.startPos, 0, 3);
+            ref.rot[2] = (float) Math.atan2(-(tesX - ref.pos[0]), tesY - ref.pos[1]);
+            ref.startRot[2] = ref.rot[2];
+            try {
+                SceneNode inst = mannequin.buildCreature(crea, ref, cell);
+                int gx = (int) Math.floor(ref.pos[0] / 8192f);
+                int gy = (int) Math.floor(ref.pos[1] / 8192f);
+                tileNodes.getOrDefault(gridKeyOf(gx, gy), buildingRoot).addChild(inst);
+                nodeByRef.put(ref, inst);
+                spawned++;
+            } catch (Exception e) {
+                log.append("sleep spawn fail ").append(crea.id).append(' ').append(e.getMessage()).append('\n');
+            }
+        }
+        return spawned;
+    }
+
+    /** Bulk rest for every loaded actor (batch next31 slice 7). */
+    public void restLoadedActors(float hours, boolean sleep, float fRestMagicMult,
+                                 float fFatigueReturnBase, float fFatigueReturnMult, float fEndFatigueMult,
+                                 double timeScale) {
+        if (mannequin != null) {
+            mannequin.restLoadedActors(hours, sleep, fRestMagicMult,
+                    fFatigueReturnBase, fFatigueReturnMult, fEndFatigueMult, timeScale);
+        }
+    }
+
+    /** Bulk effect ageing for the instant rest paths (batch next31 slice 7). */
+    public void tickActorEffects(float seconds) {
+        if (mannequin != null) {
+            mannequin.tickActorEffects(seconds);
+        }
+    }
+
+    /** OpenMW Actors::getEnemiesNearby(player) delegate (actors.cpp:2273-2295 @ f4bec41). */
+    public boolean enemiesNearby() {
+        return mannequin != null && mannequin.enemiesNearby();
+    }
+
     public String hostileSummary() {
         return mannequin == null ? "-" : mannequin.hostileSummary();
     }

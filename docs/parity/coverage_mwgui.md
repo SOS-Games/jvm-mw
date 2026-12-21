@@ -1,4 +1,4 @@
-﻿# Coverage: apps/openmw/mwgui
+# Coverage: apps/openmw/mwgui
 
 
 
@@ -184,7 +184,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | videowidget.cpp | Movie/Bink playback widget | none found | MISSING | No video playback found in Java tree. |
 
-| waitdialog.cpp | Rest/wait picker + rest resolution | ui/WaitDialogScreen.java | PARTIAL | No wait/rest dialog; spec only (docs/rest-waiting.md). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. Batch-next4 (Dec 2026): wired in JvmMwApp (T key + bed ShowRestMenu path, RestGate gate, per-hour restore+calendar advance, until-healed); enemies/noSleep/werewolf inputs fixed false, no region sleep list, level-up screen absent. Batch-next5 (Dec 2026): enemies (any-hostile), no-sleep cell flag, and stunted-magicka duration wired; shift+double-click maximize wired on Map/Inventory/Spells; level-up screen still unwired. Batch-next6 (Dec 2026): wait button notifies the listener before any startWaiting (screen no longer self-starts; the app owns autosave + start); autosave "Autosave" (single slot, [Saves] autosave bool) fires in onWait/onWaitUntilHealed before startWaiting, never in the hour tick; level-up screen wired on finish. |
+| waitdialog.cpp | Rest/wait picker + rest resolution | ui/WaitDialogScreen.java | PARTIAL | No wait/rest dialog; spec only (docs/rest-waiting.md). Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. Batch-next4 (Dec 2026): wired in JvmMwApp (T key + bed ShowRestMenu path, RestGate gate, per-hour restore+calendar advance, until-healed); enemies/noSleep/werewolf inputs fixed false, no region sleep list, level-up screen absent. Batch-next5 (Dec 2026): enemies (any-hostile), no-sleep cell flag, and stunted-magicka duration wired; shift+double-click maximize wired on Map/Inventory/Spells; level-up screen still unwired. Batch-next6 (Dec 2026): wait button notifies the listener before any startWaiting (screen no longer self-starts; the app owns autosave + start); autosave "Autosave" (single slot, [Saves] autosave bool) fires in onWait/onWaitUntilHealed before startWaiting, never in the hour tick; level-up screen wired on finish. Batch-next31 (Dec 2026): level-up opens only after sleeping (not plain waiting), attribute coins use the real multiplier table (SkillRules.levelUpAttributeMultiplier), EnableLevelupMenu wired. |
 
 | widgets.cpp | MWAttribute/DynamicStat/EffectList widgets | ui/HudScreen bars; ui/CharacterScreen lines | PARTIAL | Bars/text lines substitute; no reusable stat/effect widgets. StatRow/DynamicStatBar/EffectLine actors landed unwired (HUD rebuild deferred). ||
 

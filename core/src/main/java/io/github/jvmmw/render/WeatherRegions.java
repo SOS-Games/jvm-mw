@@ -27,6 +27,7 @@ public final class WeatherRegions {
     private final float hoursBetween;
     private final Map<String, RegionWeather> regions = new LinkedHashMap<>();
     private String currentRegion = "";
+    private final Map<String, String> sleepLists = new LinkedHashMap<>();
     private float updateTimerHours;
     private float timePassedHours;
 
@@ -49,6 +50,24 @@ public final class WeatherRegions {
         for (Map.Entry<String, int[]> e : chancesByRegion.entrySet()) {
             regions.putIfAbsent(key(e.getKey()), new RegionWeather(e.getValue(), rng));
         }
+    }
+
+    /** Adds region sleep-list ids (BNAM); existing entries win. */
+    public void seedSleepLists(Map<String, String> sleepListByRegion) {
+        if (sleepListByRegion == null) {
+            return;
+        }
+        for (Map.Entry<String, String> e : sleepListByRegion.entrySet()) {
+            if (e.getValue() != null && !e.getValue().isEmpty()) {
+                sleepLists.putIfAbsent(key(e.getKey()), e.getValue());
+            }
+        }
+    }
+
+    /** Sleep creature-list id for a region, or "" when it has none. */
+    public String sleepListFor(String regionId) {
+        String list = sleepLists.get(key(regionId));
+        return list == null ? "" : list;
     }
 
     public boolean knowsRegion(String regionId) {

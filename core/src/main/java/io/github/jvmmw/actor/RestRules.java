@@ -29,18 +29,27 @@ public final class RestRules {
                                       float fRestMagicMult, float normalizedEncumbrance,
                                       float fFatigueReturnBase, float fFatigueReturnMult, float fEndFatigueMult,
                                       boolean sleep, double magickaRestoreHours) {
+        restoreBulk(vitals, endurance, intelligence, fRestMagicMult, normalizedEncumbrance,
+                fFatigueReturnBase, fFatigueReturnMult, fEndFatigueMult, sleep, 1f, magickaRestoreHours);
+    }
+
+    /** Bulk form of {@link #restoreOneHour} for whole travels (actors.cpp:843-911 @ f4bec41). */
+    public static void restoreBulk(ActorVitals vitals, float endurance, float intelligence,
+                                   float fRestMagicMult, float normalizedEncumbrance,
+                                   float fFatigueReturnBase, float fFatigueReturnMult, float fEndFatigueMult,
+                                   boolean sleep, float hours, double magickaRestoreHours) {
         if (vitals.dead()) {
             return;
         }
 
         if (sleep) {
             float[] rates = restorationPerHour(endurance, intelligence, fRestMagicMult);
-            vitals.health += rates[0];
+            // DynamicStat.setCurrent (stat.cpp:69-91 @ f4bec41): cap at
+            // the modified pool, preserving a pool already above it.
+            vitals.setCurrentHealth(vitals.health + rates[0] * hours);
             if (magickaRestoreHours > 0) {
-                vitals.magicka += (float) (rates[1] * magickaRestoreHours);
+                vitals.setCurrentMagicka(vitals.magicka + (float) (rates[1] * magickaRestoreHours));
             }
-            // DynamicStat.setCurrent caps each increase at the modified pool.
-            vitals.clampPools();
         }
 
         // Current fatigue can be above base value due to a fortify effect.
@@ -56,8 +65,7 @@ public final class RestRules {
         float x = (fFatigueReturnBase + fFatigueReturnMult * (1 - normalizedEncumbrance))
             * (fEndFatigueMult * endurance);
 
-        vitals.fatigue += 3600 * x;
-        vitals.clampPools();
+        vitals.setCurrentFatigue(vitals.fatigue + 3600 * x * hours);
     }
 
     // OpenMW apps/openmw/mwmechanics/actors.cpp:1997-2012 @ f4bec41

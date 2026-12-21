@@ -11,4 +11,6 @@ public final class RegionData {
     public String name = "";
     /** Weather probabilities per index 0..9; vanilla rows sum to 100. */
     public final int[] chances = new int[10];
+    /** BNAM sleep creature-list id (loadregn.cpp:46-48 @ f4bec41); empty when none. */
+    public String sleepList = "";
 }

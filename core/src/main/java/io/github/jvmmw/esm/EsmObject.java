@@ -100,6 +100,8 @@ public final class EsmObject {
     public int miscFlags;
     /** BOOK scroll flag from BKDT mIsScroll (loadbook.hpp:29 @ f4bec41). */
     public boolean isScroll;
+    /** BOOK skill taught on first read, BKDT mSkillId index (loadbook.hpp:26-30 @ f4bec41); -1 none. */
+    public int bookSkillId = -1;
     /** CONT flags from CNDT; bit 0 {@link #CONT_ORGANIC} (loadcont.hpp:46-56 @ f4bec41). */
     public int containerFlags;
     /** CONT maximum carried weight from CNDT mWeight (loadcont.hpp:55 @ f4bec41). */
@@ -186,6 +188,7 @@ public final class EsmObject {
         o.toolUses = toolUses;
         o.miscFlags = miscFlags;
         o.isScroll = isScroll;
+        o.bookSkillId = bookSkillId;
         o.containerFlags = containerFlags;
         o.containerMaxWeight = containerMaxWeight;
         o.lightUsageTime = lightUsageTime;

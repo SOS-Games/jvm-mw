@@ -769,14 +769,16 @@ systems do not exist yet.
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
 | Character class skill factors | playerskillhandlers.lua:20-38 | Every skill counts as misc | Character creation pass |
-| Level-up application | npcstats.cpp:222-244 | Batch-next6: levelUp() called from the level-up screen OK (after applyBases) | In-game check |
+| Level-up application | npcstats.cpp:222-244 | Batch-next6: levelUp() called from the level-up screen OK (after applyBases); batch-next31: GMST total passed in, sleeping-only trigger, real multiplier table | In-game check |
 | Level-up attribute gains | levelupdialog.cpp:117,205,254 | Batch-next6: spent coins applied through LevelUpRules.appliedBases on OK | In-game check |
 | Skill-up sounds and messages | playerskillhandlers.lua:96-116 | Log lines only | UI message pass |
 | Armor-hit training per hit | combat/local.lua:178-188 | Done: landed melee and ranged hits counted per hit; blocked and fully absorbed hits still skip | Blocked-hit damage events |
 | Enchant UseMagicItem activation | spellcasting.cpp:338-342 | Missing for the player (NPC WhenUsed spends charge; CastOnStrike wired both ways) | Player WhenUsed item activation site |
 | Alchemy CreatePotion training | alchemy.cpp:336 | Alchemy screen wired (spell-service pass); brews land potions, skill-gain site missing | Skill-gain counter on the stats use-skill path |
 | Security, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Dialogue services wired (training payment, repair, recharge, enchanting apply); skill-gain sites missing; lockpick UI still absent (sneak avoid-notice training landed with awareness; Acrobatics fall training landed with fall damage) | Skill-gain counter; lockpick/probe use flow already routes to equip |
-| Jail skill changes | playerskillhandlers.lua:119-152 | Done app-side (batch-next27): jail rest plus per-day skill loss in JailFlow/JvmMwApp; the Lua handler itself remains unported | Lua player-handler port (app-side DIFFERS in the skillhandlers ledger) |
+| Jail skill changes | playerskillhandlers.lua:119-152 | Done app-side (batch-next27): jail rest plus per-day skill loss in JailFlow/JvmMwApp; batch-next31: sneak/security gain +1 per pick (was 0), effect timers burn per jail hour; the Lua handler itself remains unported | Lua player-handler port (app-side DIFFERS in the skillhandlers ledger) |
+| Outdoor sleep interrupt | waitdialog.cpp:201-229,269-274 | Batch-next31: BNAM sleep lists parsed, roll/timing wired, creature spawn 220 ahead on wake | In-game check (creature placement has no raycast fallback) |
+| Bulk actor rest | actors.cpp:843-911,1876-1919 | Batch-next31: every loaded actor rests on wait (per hour), jail, training, and exterior travel; actor encumbrance reads 0 | In-game check |
 | Health from attributes at creation | npcstats.cpp:246-252 | ESM pools | Character creation pass |
 | God-mode cast arm | spellcasting.cpp:392 | No god mode in Java | Add with a god-mode debug flag |
 

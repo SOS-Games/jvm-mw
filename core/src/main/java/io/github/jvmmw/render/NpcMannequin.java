@@ -534,6 +534,92 @@ public final class NpcMannequin {
         }
     }
 
+    /**
+     * OpenMW Actors::getEnemiesNearby(player) (actors.cpp:2273-2295
+     * @ f4bec41): any living actor within the processing range that
+     * is in combat with the player, or aggressive toward the player
+     * without being a follower. Pure-water creatures never count.
+     * Range is the settings default (settings-default.cfg:273,
+     * actors processing range = 7168).
+     */
+    public boolean enemiesNearby() {
+        final float range = 7168f;
+        for (NpcActor actor : actors) {
+            if (actor.dead || actor.vitals.dead()) {
+                continue;
+            }
+            if (actor.creature && actor.creaRecord != null && actor.creaRecord.pureWater()) {
+                continue;
+            }
+            float dx = actor.tesPos[0] - playerX;
+            float dy = actor.tesPos[1] - playerY;
+            float dz = actor.tesPos[2] - playerZ;
+            float dist = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > range) {
+                continue;
+            }
+            if (actor.hostile) {
+                return true;
+            }
+            if (!isPlayerFollower(actor) && actorIsAggressive(actor, dist)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * OpenMW Actors::rest for every loaded actor (cellstore.cpp:99-106,
+     * actors.cpp:843-911, 1876-1892 @ f4bec41): vitals restore only;
+     * effect ageing rides {@link #tickActorEffects} on the instant
+     * paths. Normalized encumbrance reads 0 (actors carry no tracked
+     * inventory weight here yet).
+     */
+    public void restLoadedActors(float hours, boolean sleep, float fRestMagicMult,
+                                 float fFatigueReturnBase, float fFatigueReturnMult, float fEndFatigueMult,
+                                 double timeScale) {
+        if (hours <= 0f) {
+            return;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.dead || actor.vitals.dead()) {
+                continue;
+            }
+            float endurance = actor.stats.modifiedAttribute(5);
+            float intelligence = actor.stats.modifiedAttribute(1);
+            float stuntedMag = effectAggregate(actor.effects, MagicRules.EFFECT_STUNTED_MAGICKA);
+            double magickaHours = io.github.jvmmw.actor.StuntedMagickaDuration.magickaRestoreHoursBulk(
+                    stuntedMag,
+                    io.github.jvmmw.actor.StuntedMagickaDuration.stuntedDuration(actor.effects),
+                    timeScale, hours);
+            io.github.jvmmw.actor.RestRules.restoreBulk(actor.vitals, endurance, intelligence,
+                    fRestMagicMult, 0f, fFatigueReturnBase, fFatigueReturnMult, fEndFatigueMult,
+                    sleep, hours, magickaHours);
+        }
+    }
+
+    /**
+     * Bulk effect ageing for the instant rest paths (travel, training,
+     * jail), mirroring Actors::rest's adjustMagicEffects call
+     * (actors.cpp:1876-1919 @ f4bec41). Dead actors still age out
+     * upstream only via their own corpse handling; skip them here.
+     */
+    public void tickActorEffects(float seconds) {
+        if (seconds <= 0f) {
+            return;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.dead) {
+                continue;
+            }
+            EffectInstances.tick(actor.effects, actor.vitals, actor.stats, seconds,
+                    DebugVars.combat, combatRng, spellTypeOf, sunDamageScale());
+            if (actor.stats != null) {
+                actor.stats.tickKnockdown(seconds);
+            }
+        }
+    }
+
     /** TEMP chase diagnostic for the F3 dump: every hostile actor's sight and walk state. */
     public String hostileSummary() {
         StringBuilder out = new StringBuilder();

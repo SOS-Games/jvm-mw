@@ -18,10 +18,10 @@ state on `PlayerStats`, and the trigger points in `JvmMwApp` and
 | skillLevelUp (dispatch) | skillhandlers.lua:76-83 | PlayerStats.skillLevelUp | PORTED |
 | getSkillProgressRequirement | playerskillhandlers.lua:20-38; npcstats.cpp:170-210 | SkillRules.progressRequirement | DIFFERS: formula matches, but Java has no character class yet, so every skill takes the misc factor and never the specialization factor |
 | skillUsedHandler | playerskillhandlers.lua:154-171 | PlayerStats.skillUsed | PORTED (the werewolf early return has no counterpart; Java has no werewolf system) |
-| skillLevelUpHandler | playerskillhandlers.lua:70-117 | PlayerStats.skillLevelUp | DIFFERS: base, counters, and progress reset match; the raise sound and messages are only a log line in Java |
+| skillLevelUpHandler | playerskillhandlers.lua:70-117 | PlayerStats.skillLevelUp + skillLevelUpFromSource | DIFFERS: base, counters, and progress reset match (usage resets the pool, trainer/book do not; batch-next31); the raise sound and messages are only a log line in Java |
 | getSkillLevelUpOptions | playerskillhandlers.lua:40-68 | SkillRules.levelUpProgress, levelUpAttributeIncrease; jail branch in actor/JailFlow.jailSkillDelta | PORTED (the jail branch is implemented app-side since batch-next27; the Lua handler itself remains unported) |
-| NpcStats::levelUp | npcstats.cpp:222-244 | PlayerStats.levelUp | DIFFERS: math matches, but nothing calls it; Java has no rest or level-up dialog |
-| getLevelupAttributeMultiplier | npcstats.cpp:254-266 | SkillRules.levelUpAttributeMultiplier | PORTED (OpenMW applies it in the level-up dialog; Java has no dialog) |
+| NpcStats::levelUp | npcstats.cpp:222-244 | PlayerStats.levelUp(vitals, total) | PORTED (batch-next31): called from the level-up screen OK with the GMST total; counters clear and Endurance-base health gain match |
+| getLevelupAttributeMultiplier | npcstats.cpp:254-266 | SkillRules.levelUpAttributeMultiplier | PORTED (batch-next31: the app converts raw counts through it when opening the dialog; was passing counts through) |
 | get/setLevelProgress, skill-increase counters | npcstats.cpp:212-220, 268-293 | PlayerStats levelProgress and increase arrays | PORTED |
 | updateHealth | npcstats.cpp:246-252 | None | MISSING: character creation does not exist in Java yet, so health still comes from the ESM pools |
 | SKIL record data (SKDT use values) | loadskil.hpp:82-89; loadskil.cpp:47-81 | EsmSkill.useValue; EsmFile.readSkill | PORTED |

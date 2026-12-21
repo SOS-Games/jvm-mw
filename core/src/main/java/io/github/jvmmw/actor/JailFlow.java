@@ -99,13 +99,14 @@ public final class JailFlow {
     }
 
     /**
-     * One jail skill-change step (playerskillhandlers.lua:57,72-79
-     * @ f4bec41): −1 for every skill except security/sneak, and no
-     * change at base &le; 0 going down (the handler returns false).
+     * One jail skill-change step (playerskillhandlers.lua:56-66,72-79
+     * @ f4bec41): −1 for every skill except security/sneak at +1, and
+     * no change at the caps (the handler returns false at base
+     * &le; 0 going down or &ge; 100 going up).
      */
     public static int jailSkillDelta(int skillIndex, int base) {
         if (skillIndex == SKILL_SECURITY || skillIndex == SKILL_SNEAK) {
-            return 0;
+            return base >= 100 ? 0 : 1;
         }
         if (base <= 0) {
             return 0;

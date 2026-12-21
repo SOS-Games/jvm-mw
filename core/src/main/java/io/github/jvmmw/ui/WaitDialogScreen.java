@@ -167,6 +167,16 @@ public final class WaitDialogScreen extends UiScreen {
         advancer.run(span, interruptAt);
     }
 
+    /** True while an interrupt hour is armed (WaitDialog::wakeUp, waitdialog.cpp:387-395 @ f4bec41). */
+    public boolean interruptArmed() {
+        return advancer.isRunning() && advancer.getInterruptAt() >= 0;
+    }
+
+    /** Fires the armed interrupt (script WakeUpPc while interrupted sleeping). */
+    public void fireInterrupted() {
+        advancer.fireInterrupted();
+    }
+
     /** Stop the ticker without finishing (death mid-wait, waitdialog.cpp:265-266 @ f4bec41). */
     public void stopWaiting() {
         advancer.stop();

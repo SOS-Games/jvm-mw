@@ -41,10 +41,10 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **Kinematic moving objects** | Scripted platforms and lifts shipped (batch next26) the upstream way: static bodies teleported by script, rider carried explicitly, player only. Kinematic bodies remain a future mod/Lua feature. Spec: [kinematic-objects.md](kinematic-objects.md). |
 | **Swimming** | Underwater fog exists. No swim move, drown, or water current. |
 | **Crime and factions** | Bounty, witness memory, guard arrest, and two-phase jail shipped (batch-next27); pickpocket activation and loot-pane theft crimes remain. Spec: [crime-factions.md](crime-factions.md). |
-| **Rest and waiting** | No bed rest or wait menu, and no time passing on demand. Spec: [rest-waiting.md](rest-waiting.md). |
+| **Rest and waiting** | Shipped (next4/next6), corrected in batch-next31: plain Wait always starts, full enemies-nearby gate, outdoor sleep interrupt with spawn, every loaded actor rests on wait/jail/travel/training, EnableRest/GetPcSleep/WakeUpPc wired. Werewolf rest rules remain with werewolf itself. Spec: [rest-waiting.md](rest-waiting.md). |
 | **Alchemy, spellmaking and enchanting stations** | No brewing, spellmaking, or enchanting stations. Spec: [alchemy-spellmaking.md](alchemy-spellmaking.md). Combat half: [combat-magic.md](combat-magic.md). |
 | **Attributes and skills** | NPC stats and skill/class records parsed; player store feeds barter prices and the character sheet. No training, leveling, or autocalc derivation yet. Spec: [attributes-skills.md](attributes-skills.md). |
-| **Level-up** | No level-up, and no rest to advance one. Spec: [level-up.md](level-up.md). |
+| **Level-up** | Shipped (next6), corrected in batch-next31: sleeping-only trigger, real multiplier table, GMST total, trainer/book counter gains, EnableLevelupMenu wired. Spec: [level-up.md](level-up.md). |
 | **New game and character creation** | The player always starts at the census boat. No race, class, or birthsign choice. Spec: [character-creation.md](character-creation.md). |
 | **Fast travel** | No world map travel. |
 

@@ -35,6 +35,22 @@ public final class StuntedMagickaDuration {
         return remainingTime;
     }
 
+    /** Bulk form for a multi-hour rest: hours - remaining*ts/3600, floored at 0. */
+    public static double magickaRestoreHoursBulk(float stuntedMagnitude, float durationSeconds,
+                                                 double timeScale, double hours) {
+        if (stuntedMagnitude <= 0) {
+            return hours;
+        }
+        if (durationSeconds > 0) {
+            double ts = timeScale == 0.0 ? 1 : timeScale;
+            return Math.max(0.0, hours - durationSeconds * ts / 3600.0);
+        }
+        if (durationSeconds == -1f) {
+            return 0;
+        }
+        return hours;
+    }
+
     // OpenMW apps/openmw/mwmechanics/actors.cpp:860-879 @ f4bec41
     public static double magickaRestoreHours(float stuntedMagnitude, float durationSeconds, double timeScale) {
         double restoreHours = 1.0;

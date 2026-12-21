@@ -106,6 +106,35 @@ class EsmRegionParseTest {
     }
 
     @Test
+    void sleepListFromBnam() {
+        // loadregn.cpp:46-48 @ f4bec41: BNAM is the sleep creature list.
+        ByteArrayOutputStream subs = new ByteArrayOutputStream();
+        sub(subs, "NAME", str("Ascadian Isles"));
+        sub(subs, "BNAM", str("Ascadian Creatures"));
+        sub(subs, "WEAT", new byte[] {100, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        EsmFile file = load(record("REGN", subs.toByteArray()));
+        RegionData region = file.regions.get("ascadian isles");
+        assertNotNull(region);
+        assertEquals("Ascadian Creatures", region.sleepList);
+    }
+
+    @Test
+    void bookSkillIdFromBkdt() {
+        // loadbook.hpp:26-30 @ f4bec41: BKDT carries weight, value,
+        // isScroll, skillId, enchant in order (Java BKDT read).
+        ByteBuffer data = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
+        data.putFloat(1.0f).putInt(25).putInt(0).putInt(5).putInt(0);
+        ByteArrayOutputStream subs = new ByteArrayOutputStream();
+        sub(subs, "NAME", str("BookSkillTest"));
+        sub(subs, "BKDT", data.array());
+        EsmFile file = load(record("BOOK", subs.toByteArray()));
+        EsmObject book = file.objects.get("bookskilltest");
+        assertNotNull(book);
+        assertEquals(5, book.bookSkillId);
+        assertEquals(false, book.isScroll);
+    }
+
+    @Test
     void deletedRegionRemovesEntry() {
         byte[] weat = {100, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         EsmFile file = load(

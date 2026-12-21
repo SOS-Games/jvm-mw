@@ -38,7 +38,7 @@ public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
     /** Java v10 format written by this class (v1–v9 bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 11;
+    public static final int CURRENT_FORMAT_VERSION = 12;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -525,6 +525,9 @@ public final class SaveFormat {
         // v11 tail (weather transition state + regional picks) after
         // v10, so v1-v10 bodies stay byte-identical prefixes.
         WeatherSection.write(out, s.weather());
+        // v12 tail (book ids already read for their skill) after v11,
+        // so v1-v11 bodies stay byte-identical prefixes.
+        UsedBooksSection.write(out, s.usedBooks());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -662,6 +665,8 @@ public final class SaveFormat {
                 ? ScriptStateSection.read(in) : ScriptStateSection.Tail.defaults();
         WeatherSection.Tail weatherTail = version >= 11
                 ? WeatherSection.read(in) : WeatherSection.Tail.defaults();
+        java.util.List<String> usedBooks = version >= 12
+                ? UsedBooksSection.read(in) : java.util.List.of();
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -673,7 +678,7 @@ public final class SaveFormat {
                 factionReputations, expelledFactions, placedEnabled, placedEnabledByCell,
                 placedLocksByCell, crimeTail.bounty(), crimeTail.currentCrimeId(),
                 crimeTail.paidCrimeId(), crimeTail.witnesses(),
-                scriptTail.locals(), scriptTail.globals(), weatherTail);
+                scriptTail.locals(), scriptTail.globals(), weatherTail, usedBooks);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

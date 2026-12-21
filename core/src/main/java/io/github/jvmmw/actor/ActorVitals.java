@@ -100,6 +100,38 @@ public final class ActorVitals {
         return baseFatigue + bonusFatigue;
     }
 
+    /**
+     * OpenMW DynamicStat::setCurrent (stat.cpp:69-91 @ f4bec41) with
+     * the defaults (no decrease below zero, no increase above the
+     * modified maximum): an increase past the maximum caps at the
+     * maximum, unless the pool already sits above it, in which case
+     * the above-maximum value is preserved untouched.
+     */
+    private static float setCurrentValue(float current, float value, float modified) {
+        if (value > current) {
+            if (value <= modified) {
+                return value;
+            }
+            return current > modified ? current : modified;
+        }
+        if (value > 0f) {
+            return value;
+        }
+        return current > 0f ? 0f : current;
+    }
+
+    public void setCurrentHealth(float value) {
+        health = setCurrentValue(health, value, maxHealth());
+    }
+
+    public void setCurrentMagicka(float value) {
+        magicka = setCurrentValue(magicka, value, maxMagicka());
+    }
+
+    public void setCurrentFatigue(float value) {
+        fatigue = setCurrentValue(fatigue, value, maxFatigue());
+    }
+
     /** Pulls each current pool down to its fortified maximum. */
     public void clampPools() {
         health = Math.max(0f, Math.min(health, maxHealth()));
