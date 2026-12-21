@@ -142,6 +142,7 @@ public final class SpellListScreen extends UiScreen {
     private final Drawable pinUpArt;
     private final Drawable pinDownArt;
     private Runnable pinToggleCallback;
+    private Runnable hiddenToggleCallback;
 
     private Listener listener;
     private SpellListProvider provider;
@@ -350,6 +351,11 @@ public final class SpellListScreen extends UiScreen {
     /** App hook after every pin toggle (flush settings, drop retention when unpinned). */
     public void setPinToggleCallback(Runnable callback) {
         this.pinToggleCallback = callback;
+    }
+
+    /** App hook after every hidden toggle (flush settings). */
+    public void setHiddenToggleCallback(Runnable callback) {
+        this.hiddenToggleCallback = callback;
     }
 
     private void refreshPinSkin() {
@@ -605,6 +611,9 @@ public final class SpellListScreen extends UiScreen {
                 setHidden(!isHidden());
                 io.github.jvmmw.settings.WindowRectSettings.saveHidden(store,
                     io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, isHidden());
+                if (hiddenToggleCallback != null) {
+                    hiddenToggleCallback.run();
+                }
             }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,

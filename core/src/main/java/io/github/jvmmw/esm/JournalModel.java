@@ -371,6 +371,20 @@ public final class JournalModel {
     }
 
     /**
+     * Even spread starts {@code 0,2,4,...} below pageCount (batch
+     * next23 slice 3): closure of the onOpen fast-forward
+     * (journalwindow.cpp:253-260 @ f4bec41) and the ±2 stepping
+     * below. Empty for {@code pageCount <= 0}.
+     */
+    public static List<Integer> spreadStarts(int pageCount) {
+        List<Integer> starts = new ArrayList<>();
+        for (int page = 0; page < pageCount; page += 2) {
+            starts.add(page);
+        }
+        return starts;
+    }
+
+    /**
      * OpenMW journalwindow.cpp:253-260 @ f4bec41 (onOpen
      * fast-forward): last page, stepped back to an even page for
      * the two-page spread. OpenMW underflows this to size_t max

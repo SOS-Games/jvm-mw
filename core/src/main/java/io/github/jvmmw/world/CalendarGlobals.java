@@ -111,6 +111,7 @@ public final class CalendarGlobals {
                     cycle.hoursPassed += (float) hours;
                 }
                 cycle.hour = m.getGameHour();
+                cycle.day = m.getDaysPassed();
             }
             writeToMap(m, globals);
         } else if (cycle != null) {

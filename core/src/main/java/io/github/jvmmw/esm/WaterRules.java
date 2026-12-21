@@ -44,6 +44,24 @@ public final class WaterRules {
         return isUnderwaterAt(feetZ, halfZ, WADING_RATIO, waterLevel, hasWater);
     }
 
+    /**
+     * Shore-exit boost condition (batch next24 slice 3). DIFFERS:
+     * upstream has no boost (generic stepper only,
+     * mwphysics/stepper.cpp:31-184 @ f4bec41); this reproduces its
+     * effect inside the CharacterMotor ledge pre-check band
+     * (stepUp + groundOffset + 4) for a surface swimmer only. The
+     * upper bound refuses cliff faces above the waterline.
+     */
+    public static boolean shouldWaterExitBoost(float feetY, float halfZ, float waterLevel,
+            boolean hasWater, float destFloorY, float moveX, float moveZ,
+            float stepUp, float groundOffset) {
+        return hasWater && Float.isFinite(destFloorY)
+            && isSwimming(feetY, halfZ, waterLevel, hasWater)
+            && (moveX != 0f || moveZ != 0f)
+            && destFloorY > feetY + stepUp + groundOffset + 4f
+            && destFloorY <= waterLevel + stepUp;
+    }
+
     /** OpenMW worldimp.cpp:2095-2098 @ f4bec41: ratio 1/fSwimHeightScale (the head). */
     public static boolean isSubmerged(float feetZ, float halfZ, float waterLevel, boolean hasWater) {
         return isUnderwaterAt(feetZ, halfZ, 1.0f / SWIM_HEIGHT_SCALE, waterLevel, hasWater);

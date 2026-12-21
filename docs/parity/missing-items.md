@@ -1,7 +1,8 @@
 # Parity missing items and blockers
 
 Rollup of every MISSING and DIFFERS item from the per-file ledgers in this
-folder. OpenMW pin for the current pass: `f4bec41444214a7903bebd178389ca22ca13f646`
+folder. For the plain-language version grouped by system, see
+[missing-systems.md](../missing-systems.md). OpenMW pin for the current pass: `f4bec41444214a7903bebd178389ca22ca13f646`
 (tag openmw-0.51.0). Update this file in the same change whenever a ledger
 status changes, and keep the counts honest.
 
@@ -343,16 +344,18 @@ rolled up in this file). The shape of the remaining work:
   first with the self-to-player divergence flagged, non-player-owned
   trap bolts via spawnTrapBolt), and the quickload picker
   (SaveStore.pickQuickLoadSlot newest-overall description-blind +
-  JvmMwApp.quickLoadNow into the deferred load consumer; key still
-  unbound, owner decision U-8, and chargen/isLoading guards are a
+  JvmMwApp.quickLoadNow into the deferred load consumer; key
+  since bound by owner decision U-8 (F9 quickload, F5 quicksave;
+  debug toggles moved to the F11 debug window), and
+  chargen/isLoading guards are a
   documented DIFFERS from upstream's modal-only guard). Still deferred:
   player faction-membership and player-reputation state, a true
   isEnabled disabled state, creature ForceGreeting, FillJournal INFO
   chain order and topic attribution, actorReputations save persistence,
   telekinesis trap branch, literal trap bolt origin, trap sound
   playback, fallback BNAM run-to-completion (tier-1 recipe ready,
-  next-batch first candidate), werewolf state, window pin, quickload
-  key. Details: `coverage_mwworld.md`, `coverage_mwgui.md`,
+  next-batch first candidate), werewolf state, window pin.
+  Details: `coverage_mwworld.md`, `coverage_mwgui.md`,
   `coverage_mwscript_state_input_sound.md`.
 - Batch-next8 wiring landed (Dec 2026, staged on top): fallback BNAM
   tier-1 (DialogueScripts no longer pauses at Choice; execution runs to
@@ -587,13 +590,31 @@ rolled up in this file). The shape of the remaining work:
   shows while you play; it only stays out of the way next to
   the inventory, and double-clicking an open pane brings it
   back). The character pane can also be maximized now like
-  the other panes. Saves unchanged at v8.
-  Still deferred: quickload key (your pick of key still
-  needed), flushing a hidden toggle to disk immediately
-  instead of at Settings OK, per-frame pick cost check (needs
-  the F3 numbers), werewolf state, controller-menus pin rule,
-  shipped-skeleton Bounding Box confirmation. Details:
-  `coverage_mwworld.md`, `coverage_mwgui.md`.
+  the other panes. The quickload key was decided and wired
+  (original layout: F5 quicksave, F9 quickload; the debug
+  toggles moved to an F11 debug window). Batch next23 then
+  built four missing pieces: hiding a pane now saves to disk
+  at once; the two moons (Masser and Secunda) hang in the sky
+  with the right phase, shadow, and fading, and show in water
+  reflections like the original; the journal sits as an open
+  book with the page numbers in the bottom row; and sacks in
+  the animated-containers pack now open by morphing their top
+  open (their shape is stored as a changeable form, which the
+  game can now read and play). The skeleton size question is
+  settled too: your installed skeletons carry the size, so
+  the shooting aim really uses it. Batch next24 then built
+  swimming: you float at the surface instead of sinking, aim
+  up and down to rise and sink (Space and Ctrl go back to jump
+  and sneak), climb out onto shores, and breath only drains
+  with your head under (never with Water Breathing). People
+  and fish in the water hold their depth and swim at swim
+  speed instead of crawling the lakebed, with the swim stroke
+  when the model has it. Saves unchanged at v8.
+  Still deferred: per-frame pick cost check (needs the F3
+  numbers), werewolf state, controller-menus pin rule, sun
+  glare, full 3D steering for swimmers. Details:
+  `coverage_mwworld.md`, `coverage_mwgui.md`,
+  `coverage_mwrender.md`, `coverage_mwclass_physics_dialogue.md`.
 - The renderer is a partial counterpart: 27 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.

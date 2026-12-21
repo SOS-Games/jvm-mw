@@ -41,6 +41,7 @@ import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.MovementRules;
 import io.github.jvmmw.esm.PathgridGraph;
 import io.github.jvmmw.esm.UseRules;
+import io.github.jvmmw.esm.SwimRules;
 import io.github.jvmmw.esm.WaterRules;
 import io.github.jvmmw.nif.KfFile;
 import io.github.jvmmw.nif.NifFile;
@@ -646,7 +647,7 @@ public final class NpcMannequin {
             dst.vitals.fatigue = src.vitals.fatigue;
             dst.corpse = src.corpse;
             dst.graph = src.graph == PathgridGraph.NONE ? PathgridGraph.NONE : graphFor(cell, dst.tesPos);
-            stickLand(dst);
+            placeActorOnFloor(dst);
             EsmTransforms.setActorLocal(dst.placed.local, dst.tesPos, dst.yaw, dst.sx, dst.sy, dst.sz);
             if (dst.walking) {
                 if (playGroup(dst, "walkforward")) {
@@ -1125,7 +1126,7 @@ public final class NpcMannequin {
         }
         // Stationary sneak pose (idlesneak). Directional sneak walk clips
         // need a move direction this call does not carry yet.
-        if (playerSneakingPose && !playerAirborne && !moving && !actor.specialIdle
+        if (playerSneakingPose && !playerAirborne && !moving && !actor.specialIdle && !playerSwimming
             && (actor.idle == null || !"idlesneak".equals(actor.idle.group))) {
             playGroup(actor, "idlesneak");
         }
@@ -1478,7 +1479,7 @@ public final class NpcMannequin {
                     wander(actor, dt, wanderScale(actor), cell);
                 }
                 if (needsFloor(actor, index, actorInView(actor, cam))) {
-                    stickLand(actor);
+                    placeActorOnFloor(actor);
                 }
                 EsmTransforms.setActorLocal(actor.placed.local, actor.tesPos, actor.yaw, actor.sx, actor.sy, actor.sz);
             } else {
@@ -5044,8 +5045,9 @@ public final class NpcMannequin {
     }
 
     // actorutil.cpp:26-30 @ f4bec41: (canSwim and swimming) or flying.
-    // Java actors do not swim-locomote, so the medium is computed
-    // per frame; flight reads the creature flag or levitation.
+    // Actors hold depth in water (batch next24 slice 4, XY-only
+    // locomotion), so the medium is computed per frame; flight
+    // reads the creature flag or levitation.
     private boolean actorCanMoveByZ(NpcActor actor) {
         boolean canSwim = !actor.creature
             || (actor.creaRecord != null && actor.creaRecord.canSwimFlag());
@@ -6166,6 +6168,38 @@ public final class NpcMannequin {
         return a;
     }
 
+    /**
+     * Gated swim test for placement/speed (actorutil.cpp:26-30
+     * @ f4bec41): canSwim flag plus geometric term. The animation
+     * predicate ({@code actorSwimmingForAnim}) is deliberately ungated.
+     */
+    private boolean actorSwimmingCan(NpcActor actor) {
+        boolean canSwim = !actor.creature
+            || (actor.creaRecord != null && actor.creaRecord.canSwimFlag());
+        float waterLevel = currentCell != null ? currentCell.waterLevel : -1f;
+        boolean hasWater = currentCell != null && currentCell.hasWater;
+        return canSwim && WaterRules.isSwimming(actor.tesPos[2], actor.halfZ, waterLevel, hasWater);
+    }
+
+    /**
+     * Swim-aware placement (batch next24 slice 4): a swimming actor
+     * holds its depth (upstream wander keeps spawn Z,
+     * aiwander.cpp:424 @ f4bec41) with only the surface cap applied;
+     * everyone else sticks to land as before.
+     */
+    private void placeActorOnFloor(NpcActor actor) {
+        if (actorSwimmingCan(actor)) {
+            float waterLevel = currentCell != null ? currentCell.waterLevel : -1f;
+            boolean hasWater = currentCell != null && currentCell.hasWater;
+            if (hasWater) {
+                actor.tesPos[2] = Math.min(actor.tesPos[2],
+                    SwimRules.swimLevelFeet(waterLevel, actor.halfZ));
+            }
+            return;
+        }
+        stickLand(actor);
+    }
+
     private static void stickLand(NpcActor actor) {
         if (!BulletWorld.readyAt(actor.tesPos[0], actor.tesPos[1])) {
             return;
@@ -6182,13 +6216,26 @@ public final class NpcMannequin {
             if (actor.noWalk) {
                 return;
             }
-            if (playGroup(actor, "walkforward")) {
+            // Swim-aware candidates (character.cpp:658-666,697-701 @ f4bec41):
+            // first success wins; noWalk latches only on full failure.
+            boolean started = false;
+            for (String group : swimAwareGroups(actorSwimmingForAnim(actor), true, false)) {
+                if (playGroup(actor, group)) {
+                    started = true;
+                    break;
+                }
+            }
+            if (started) {
                 actor.playingWalk = true;
             } else {
                 actor.noWalk = true;
             }
         } else if (!actor.walking && actor.playingWalk && !actor.specialIdle) {
-            playGroup(actor, "idle");
+            for (String group : swimAwareGroups(actorSwimmingForAnim(actor), false, false)) {
+                if (playGroup(actor, group)) {
+                    break;
+                }
+            }
             actor.playingWalk = false;
         }
         if (needsBaseClip(actor)) {
@@ -6206,6 +6253,44 @@ public final class NpcMannequin {
      * and no one-shot owns the pose anymore, so a base clip must take
      * over before the stale time runs into later groups.
      */
+    /**
+     * Swim-aware animation candidates in upstream fallback order
+     * (character.cpp:2296-2329,2374-2388 @ f4bec41; batch next24
+     * slice 2). Running is plumbed false at both call sites today.
+     */
+    static String[] swimAwareGroups(boolean swimming, boolean moving, boolean running) {
+        if (swimming && moving && running) {
+            return new String[] {"swimrunforward", "runforward", "walkforward", "idle"};
+        }
+        if (swimming && moving) {
+            return new String[] {"swimwalkforward", "walkforward", "idle"};
+        }
+        if (swimming) {
+            return new String[] {"idleswim", "idle"};
+        }
+        if (moving && running) {
+            return new String[] {"runforward", "walkforward", "idle"};
+        }
+        if (moving) {
+            return new String[] {"walkforward", "idle"};
+        }
+        return new String[] {"idle"};
+    }
+
+    /**
+     * Geometric swim test for animation (worldimp.cpp:2100-2103
+     * @ f4bec41, ungated); the player flag wins for the avatar.
+     * Slice 4 placement keeps the canSwim gate separately.
+     */
+    private boolean actorSwimmingForAnim(NpcActor actor) {
+        if (actor == playerAvatar) {
+            return playerSwimming;
+        }
+        float waterLevel = currentCell != null ? currentCell.waterLevel : -1f;
+        boolean hasWater = currentCell != null && currentCell.hasWater;
+        return WaterRules.isSwimming(actor.tesPos[2], actor.halfZ, waterLevel, hasWater);
+    }
+
     static boolean needsBaseClip(NpcActor actor) {
         return !actor.specialIdle && actor.idle != null && idleFinished(actor)
             && actor.idle.loopStop >= Float.MAX_VALUE / 2;
@@ -6217,7 +6302,8 @@ public final class NpcMannequin {
      * @ f4bec41) over the walk clip speed, times the debug wander
      * knob relative to its default 3.0. NPC encumbrance reads the
      * actor's inventory weight (actor.cpp:50-58 @ f4bec41); swimming
-     * still reads false (no swim locomotion).
+     * actors read the MovementRules swim branches (batch next24
+     * slice 4, hold-depth placement only).
      */
     private float actorSpeedScale(NpcActor actor, boolean running) {
         float raw = actor.creature ? DebugVars.creaWanderSpeed : DebugVars.wanderSpeed;
@@ -6234,7 +6320,8 @@ public final class NpcMannequin {
             EsmCreature crea = actor.creaRecord;
             int speedAttr = crea != null ? (int) actor.stats.modifiedAttribute(4) : 40;
             boolean canFly = crea != null && crea.flies();
-            speedU = MovementRules.creatureMaxSpeed(speedAttr, 0, 0f, canFly, false,
+            speedU = MovementRules.creatureMaxSpeed(speedAttr, 0, 0f, canFly,
+                actorSwimmingCan(actor),
                 levitate, swift, running, paralyzed, false, actor.vitals.dead());
         } else {
             EsmNpc npc = actor.npcRecord;
@@ -6243,7 +6330,8 @@ public final class NpcMannequin {
             int athletics = auto ? 0 : (int) actor.stats.modifiedSkill(PlayerStats.SKILL_ATHLETICS);
             float enc = MovementRules.normalizedEncumbrance(actorEncumbranceWeight(actor),
                 MovementRules.capacity((int) actor.stats.modifiedAttribute(CombatRules.ATTRIBUTE_STRENGTH)));
-            speedU = MovementRules.npcMaxSpeed(speedAttr, athletics, enc, false, running, false,
+            speedU = MovementRules.npcMaxSpeed(speedAttr, athletics, enc, false, running,
+                actorSwimmingCan(actor),
                 levitate, swift, paralyzed, false, actor.vitals.dead());
         }
         return speedU / clip * knob;
@@ -6783,7 +6871,11 @@ public final class NpcMannequin {
     }
 
     private void playIdle(NpcActor actor) {
-        playGroup(actor, "idle");
+        for (String group : swimAwareGroups(actorSwimmingForAnim(actor), false, false)) {
+            if (playGroup(actor, group)) {
+                break;
+            }
+        }
         actor.playingWalk = false;
     }
 
@@ -6867,7 +6959,8 @@ public final class NpcMannequin {
         // Any new clip replaces a hit flinch; playHitAnim re-arms the
         // flag after its playOneShot succeeds.
         actor.hitClip = false;
-        actor.walkClipSpeed = "walkforward".equals(group) ? measureWalkClip(actor) : 0f;
+        actor.walkClipSpeed = "walkforward".equals(group) || "swimwalkforward".equals(group)
+            || "swimrunforward".equals(group) ? measureWalkClip(actor) : 0f;
         return true;
     }
 

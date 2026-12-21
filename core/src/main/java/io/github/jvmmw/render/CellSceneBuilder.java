@@ -3324,6 +3324,7 @@ public final class CellSceneBuilder {
                 doors.add(inst, ref);
             }
             if ("CONT".equals(obj.rec)) {
+                ContainerOpen.makeMorphDynamic(inst);
                 containers.add(inst, ref.refId, obj.model, obj.contents).cellRef = ref;
             }
             if ("ACTI".equals(obj.rec)) {

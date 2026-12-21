@@ -104,11 +104,13 @@ public final class NifFile {
                  "NiBinaryExtraData", "NiIntegerExtraData", "NiBooleanExtraData", "NiFloatExtraData",
                  "NiStringsExtraData" -> new ExtraStub(rec);
             case "NiVisController", "NiUVController", "NiAlphaController",
-                 "NiMaterialColorController", "NiGeomMorpherController", "NiPathController",
+                 "NiMaterialColorController", "NiPathController",
                  "NiLookAtController", "NiRollController", "NiParticleSystemController",
                  "NiBSPArrayController" -> new ControllerStub(rec);
-            case "NiVisData", "NiUVData", "NiFloatData", "NiPosData", "NiColorData",
-                 "NiMorphData" -> new ControllerDataStub(rec);
+            case "NiGeomMorpherController" -> new MorpherControllerStub(rec);
+            case "NiVisData", "NiUVData", "NiFloatData", "NiPosData", "NiColorData" ->
+                new ControllerDataStub(rec);
+            case "NiMorphData" -> new MorphData(rec);
             case "NiRotatingParticles", "NiParticles", "NiAutoNormalParticles" -> {
                 NiTriBasedGeom g = new NiTriBasedGeom();
                 g.skipMeshes = true;
@@ -319,6 +321,14 @@ public final class NifFile {
         }
         if (r instanceof ControllerDataStub data) {
             readControllerDataStub(nif, data);
+            return;
+        }
+        if (r instanceof MorphData data) {
+            readMorphData(nif, data);
+            return;
+        }
+        if (r instanceof MorpherControllerStub stub) {
+            readMorpherController(nif, stub);
             return;
         }
         if (r instanceof ExtraStub extra) {
@@ -611,10 +621,6 @@ public final class NifFile {
                 nif.getU16();
                 nif.getI32();
             }
-            case "NiGeomMorpherController" -> {
-                nif.getI32();
-                nif.getI8();
-            }
             case "NiLookAtController" -> nif.getI32();
             case "NiParticleSystemController", "NiBSPArrayController" -> readParticleSystemController(nif);
             case "NiPathController" -> {
@@ -693,16 +699,35 @@ public final class NifFile {
             case "NiPosData" -> skipKeyMap(nif, 3, true, false);
             case "NiColorData" -> skipKeyMap(nif, 4, true, false);
             case "NiMorphData" -> {
-                int numMorphs = nif.getI32();
-                int numVerts = nif.getI32();
-                nif.getI8(); // relative targets (uint8, not NIF bool)
-                for (int i = 0; i < numMorphs; i++) {
-                    skipKeyMap(nif, 1, true, true);
-                    nif.skip(numVerts * 12);
-                }
+                // Real parse lives in readMorphData; this stub arm is
+                // unreachable (own record kind now).
+                throw new IllegalArgumentException("NiMorphData dispatched to stub");
             }
             default -> throw new IllegalArgumentException("Controller data stub " + data.kind);
         }
+    }
+
+    // OpenMW components/nif/data.cpp:524-532 @ f4bec41 (NiMorphData::read).
+    private static void readMorphData(NifStream nif, MorphData data) {
+        data.numMorphs = nif.getI32();
+        data.numVerts = nif.getI32();
+        data.relativeTargets = nif.getI8() != 0; // uint8, not NIF bool
+        for (int i = 0; i < data.numMorphs; i++) {
+            data.keyFrames.add(NifKeyMap.readMorph(nif));
+            float[] verts = new float[data.numVerts * 3];
+            for (int k = 0; k < verts.length; k++) {
+                verts[k] = nif.getF32();
+            }
+            data.vertices.add(verts);
+        }
+    }
+
+    // OpenMW components/nif/controller.cpp:389-421 @ f4bec41 (4.0.0.2
+    // takes the mData path only; no interpolators/weights).
+    private static void readMorpherController(NifStream nif, MorpherControllerStub stub) {
+        skipTimeController(nif);
+        stub.dataIndex = nif.getI32();
+        nif.getI8();
     }
 
     private static void readExtraStub(NifStream nif, ExtraStub extra) {
@@ -886,6 +911,31 @@ public final class NifFile {
 
         ControllerDataStub(String kind) {
             this.kind = kind;
+        }
+    }
+
+    /**
+     * NiMorphData (data.cpp:524-532 @ f4bec41): per-morph weight
+     * keyframes and vertex targets, retained for sack containers
+     * (batch next23 slice 4). Vertices are {@code numVerts * 3}
+     * floats per morph, absolute or relative per {@link #relativeTargets}.
+     */
+    public static final class MorphData extends NifRecord {
+        public int numMorphs;
+        public int numVerts;
+        public boolean relativeTargets;
+        public final java.util.List<NifKeyMap> keyFrames = new java.util.ArrayList<>();
+        public final java.util.List<float[]> vertices = new java.util.ArrayList<>();
+
+        MorphData(String kind) {
+        }
+    }
+
+    /** NiGeomMorpherController (controller.cpp:389-421 @ f4bec41): keeps its data link. */
+    public static final class MorpherControllerStub extends NifRecord {
+        public int dataIndex = -1;
+
+        MorpherControllerStub(String kind) {
         }
     }
 

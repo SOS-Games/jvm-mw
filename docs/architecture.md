@@ -227,7 +227,7 @@ Dressed skeleton, not `NPC_.MODL`. Creatures use `CREA.MODL` (x-prefix when that
 | `653–801` | `wander`, `travel`, shared `stepPath`. |
 | `814–977` | `follow`, `escort`, follower test. |
 | `990–1270` | Arm a walk, pathgrid dest, straight dest, `followDetour`, turn. |
-| `1285` | `stickLand` (Bullet down hit). |
+| `1285` | `stickLand` (Bullet down hit); swimming actors hold depth instead (`placeActorOnFloor`, batch next24). |
 | `1341–1368` | Skeleton path. |
 | `1370–1491` | R escort, E package text, crosshair name. |
 | `1493–1730` | `describe` / `describeCreature` (CLI text), auto-equip, racial skin. |

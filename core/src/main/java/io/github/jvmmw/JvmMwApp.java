@@ -68,6 +68,7 @@ import io.github.jvmmw.ui.RechargeScreen;
 import io.github.jvmmw.ui.SoulGemScreen;
 import io.github.jvmmw.ui.ItemSelectionDialog;
 import io.github.jvmmw.ui.SpellListScreen;
+import io.github.jvmmw.ui.DebugTogglesScreen;
 import io.github.jvmmw.ui.MapScreen;
 import io.github.jvmmw.ui.LocalMapView;
 import io.github.jvmmw.ui.ChargenNameScreen;
@@ -148,6 +149,8 @@ import io.github.jvmmw.esm.EsmReader;
 import io.github.jvmmw.esm.EsmSpell;
 import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.MovementRules;
+import io.github.jvmmw.esm.SwimRules;
+import io.github.jvmmw.esm.WaterRules;
 import io.github.jvmmw.esm.SkillRules;
 import io.github.jvmmw.esm.EsmEnchantment;
 import io.github.jvmmw.esm.EsmCreature;
@@ -202,8 +205,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * activate. Scene2D is only the overlay Ã¢â‚¬â€ the 3D pass is ForwardRenderer.
  *
  * Town is Seyda Neen. Walking recenters nearby cells in the background.
- * F3 dumps a snapshot; F4 toggles the fps overlay; F5 toggles pathgrid;
- * F6 toggles the Recast carpet; F7 toggles Bullet World colliders.
+ * F3 dumps a snapshot; F5 quicksaves; F9 quickloads; F11 opens the
+ * debug window with the overlay toggles.
  */
 public final class JvmMwApp extends ApplicationAdapter {
     private static final String CELL_PREFIX = "cell:";
@@ -275,6 +278,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private ItemSelectionDialog namePicker;
     private SpellListScreen spellList;
     private MapScreen mapScreen;
+    private DebugTogglesScreen debugToggles;
     private final CustomMarkers customMarkers = new CustomMarkers();
     // Chargen boot gate (Phase 7): menu-before-world new game.
     private boolean chargenBoot;
@@ -1158,53 +1162,20 @@ public final class JvmMwApp extends ApplicationAdapter {
                     debugSnapshot();
                     return true;
                 }
-                if (keycode == Input.Keys.F4) {
-                    perfHudOn = !perfHudOn;
-                    if (perfHud != null) {
-                        perfHud.setVisible(perfHudOn);
-                    }
-                    return true;
-                }
                 if (keycode == Input.Keys.F5) {
-                    boolean on = PathgridDebug.toggleVisible();
-                    Gdx.app.log("JVM-MW", on ? "pathgrid on" : "pathgrid off");
-                    return true;
-                }
-                if (keycode == Input.Keys.F6) {
-                    boolean on = NavmeshDebug.toggleVisible();
-                    Gdx.app.log("JVM-MW", on ? "navmesh on" : "navmesh off");
-                    return true;
-                }
-                if (keycode == Input.Keys.F7) {
-                    boolean on = BulletColliderDebug.toggleVisible();
-                    Gdx.app.log("JVM-MW", on ? "colliders on" : "colliders off");
-                    return true;
-                }
-                if (keycode == Input.Keys.F8) {
-                    boolean on = io.github.jvmmw.render.ActorsPathsGlDebug.toggleVisible();
-                    if (on) {
-                        publishDebugOverlays();
-                        actorsPathsGl.attach(root);
-                    } else {
-                        actorsPathsGl.detach();
-                    }
-                    Gdx.app.log("JVM-MW", on ? "actor paths on" : "actor paths off");
-                    return true;
-                }
-                if (keycode == Input.Keys.F10) {
-                    boolean on = io.github.jvmmw.render.RecastMeshGlDebug.toggleVisible();
-                    if (on) {
-                        publishDebugOverlays();
-                        recastMeshGl.attach(root);
-                    } else {
-                        recastMeshGl.detach();
-                    }
-                    Gdx.app.log("JVM-MW", on ? "recast mesh on" : "recast mesh off");
+                    // Owner decision U-8 (docs/open-decisions.md): F5
+                    // quicksaves like the original game; the debug
+                    // toggles moved to the F11 debug window.
+                    quickSaveNow();
                     return true;
                 }
                 if (keycode == Input.Keys.F9) {
-                    // Slice-1 quicksave binding; F5 stays pathgrid (owner choice pending, U-8).
-                    quickSaveNow();
+                    // Owner decision U-8: F9 quickloads like the original.
+                    quickLoadNow();
+                    return true;
+                }
+                if (keycode == Input.Keys.F11) {
+                    toggleDebugWindow();
                     return true;
                 }
                 if (keycode == Input.Keys.R) {
@@ -2573,8 +2544,13 @@ public final class JvmMwApp extends ApplicationAdapter {
      * (3/s) applies; out of water it refills instantly to full.
      */
     private void tickBreath() {
+        // Submerged test is feet-based (worldimp.cpp:2095-2098 @ f4bec41);
+        // Water Breathing exempts (actors.cpp:984-1023 @ f4bec41).
         boolean underwater = loadedCell != null && !loadedCell.interior && renderer != null
-            && WaterMesh.eyeBelow(eye.y);
+            && !(cellBuilder != null
+                && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_WATER_BREATHING) > 0)
+            && WaterRules.isSubmerged(eye.y - EYE_HEIGHT, BulletWorld.HEIGHT * 0.5f,
+                loadedCell.waterLevel, loadedCell.hasWater);
         float dt = Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime();
         if (underwater) {
             breathTime -= dt;
@@ -2624,6 +2600,15 @@ public final class JvmMwApp extends ApplicationAdapter {
      * @ f4bec41, getMaxSpeed). Travel mode keeps the old debug scale.
      * Sneaking rides the Ctrl stance toggle (character.cpp isSneaking).
      */
+    /** Feet-level swim test (worldimp.cpp:2100-2103 @ f4bec41; batch next24 slice 1). */
+    private boolean playerSwimmingFeet() {
+        if (loadedCell == null) {
+            return false;
+        }
+        return SwimRules.isSwimmingFeet(eye.y - EYE_HEIGHT, BulletWorld.HEIGHT * 0.5f,
+            loadedCell.waterLevel, loadedCell.hasWater);
+    }
+
     private float playerMoveSpeed(boolean running) {
         float enc = playerNormalizedEncumbrance();
         playerEncumbrance = enc;
@@ -2642,7 +2627,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         return MovementRules.npcMaxSpeed(playerStats.attribute(CombatRules.ATTRIBUTE_SPEED),
             playerStats.skill(PlayerStats.SKILL_ATHLETICS), enc,
-            playerSneaking, running, WaterMesh.eyeBelow(eye.y), levitate, swift,
+            playerSneaking, running, playerSwimmingFeet(), levitate, swift,
             paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead());
     }
 
@@ -4232,6 +4217,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             camDist = s.cameraDistance();
         }
         renderer.cycle.hour = s.header().gameHour();
+        renderer.cycle.day = s.header().currentDay();
         timePlayedSeconds = s.header().timePlayedSeconds();
         // Identity (class record resolved against the loaded cell).
         playerIdentity.name = s.header().playerName();
@@ -4334,6 +4320,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         io.github.jvmmw.world.CalendarGlobals.writeToMap(calendar, scriptGlobals);
         if (renderer != null && renderer.cycle != null) {
             renderer.cycle.hour = calendar.getGameHour();
+            renderer.cycle.day = calendar.getDaysPassed();
         }
         if (mwGlobals != null) {
             mwGlobals.loadValues(scriptGlobals, loadedCell == null ? null : loadedCell.globalTypes);
@@ -4383,7 +4370,67 @@ public final class JvmMwApp extends ApplicationAdapter {
         return null;
     }
 
-    /** F9 quicksave (F5 stays the pathgrid toggle; see slice note). */
+    /** F11 debug window toggle (owner decision U-8). */
+    private void toggleDebugWindow() {
+        if (debugToggles == null || uiStack == null || isLoading()) {
+            return;
+        }
+        if ("debugtoggles".equals(uiStack.currentName())) {
+            uiStack.pop();
+        } else if ("-".equals(uiStack.currentName())) {
+            debugToggles.refresh();
+            uiStack.push(debugToggles);
+            if (stage != null) {
+                debugToggles.onResize(stage.getWidth(), stage.getHeight());
+            }
+        }
+    }
+
+    private void togglePerfHud() {
+        perfHudOn = !perfHudOn;
+        if (perfHud != null) {
+            perfHud.setVisible(perfHudOn);
+        }
+    }
+
+    private void togglePathgridDebug() {
+        boolean on = PathgridDebug.toggleVisible();
+        Gdx.app.log("JVM-MW", on ? "pathgrid on" : "pathgrid off");
+    }
+
+    private void toggleNavmeshDebug() {
+        boolean on = NavmeshDebug.toggleVisible();
+        Gdx.app.log("JVM-MW", on ? "navmesh on" : "navmesh off");
+    }
+
+    private void toggleCollidersDebug() {
+        boolean on = BulletColliderDebug.toggleVisible();
+        Gdx.app.log("JVM-MW", on ? "colliders on" : "colliders off");
+    }
+
+    private void toggleActorPathsDebug() {
+        boolean on = io.github.jvmmw.render.ActorsPathsGlDebug.toggleVisible();
+        if (on) {
+            publishDebugOverlays();
+            actorsPathsGl.attach(root);
+        } else {
+            actorsPathsGl.detach();
+        }
+        Gdx.app.log("JVM-MW", on ? "actor paths on" : "actor paths off");
+    }
+
+    private void toggleRecastMeshDebug() {
+        boolean on = io.github.jvmmw.render.RecastMeshGlDebug.toggleVisible();
+        if (on) {
+            publishDebugOverlays();
+            recastMeshGl.attach(root);
+        } else {
+            recastMeshGl.detach();
+        }
+        Gdx.app.log("JVM-MW", on ? "recast mesh on" : "recast mesh off");
+    }
+
+    /** F5 quicksave (owner decision U-8: original-game keys). */
     private void quickSaveNow() {
         int maxSaves = 3;
         try {
@@ -4426,8 +4473,8 @@ public final class JvmMwApp extends ApplicationAdapter {
      * consumer, mirroring upstream's deferred requestLoad. Guard
      * parity note: upstream ActionManager adds only the modal guard
      * (actionmanager.cpp:205-215); the chargen/isLoading guards copy
-     * quickSaveByName's Java-side safety (DIFFERS). Key binding is
-     * owner-pending (U-8: upstream F5/F9 literals are taken here).
+     * quickSaveByName's Java-side safety (DIFFERS). Key binding
+     * decided (U-8): F9 quickloads, F5 quicksaves.
      */
     private void quickLoadNow() {
         if (saveStore == null || chargenActive || isLoading() || uiStack == null || uiStack.modalOpen()) {
@@ -6106,6 +6153,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             };
             // Disposition opcodes (statsextensions.cpp:741-789 @ f4bec41):
             // every access gates on the current conversation speaker.
+            // Moon script colour (skyextensions.cpp:38,47 @ f4bec41).
+            scriptCallbacks.sky = new io.github.jvmmw.mwscript.SkyExtensions.Callbacks() {
+                @Override
+                public void setMoonColour(boolean red) {
+                    if (renderer != null) {
+                        renderer.setSecundaRed(red);
+                    }
+                }
+            };
             scriptCallbacks.stats = new io.github.jvmmw.mwscript.StatsExtensions.Callbacks() {
                 private DialogueManager.ActorState speaker() {
                     return dialogueManager == null ? null : dialogueManager.actorState();
@@ -9305,6 +9361,22 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         });
         mapScreen = new MapScreen(skin, menuTextures);
+        debugToggles = new DebugTogglesScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        debugToggles.setCloseAction(() -> {
+            if (uiStack != null) {
+                uiStack.pop();
+            }
+        });
+        debugToggles.setToggles(java.util.List.of(
+            new DebugTogglesScreen.Toggle("Perf HUD", () -> perfHudOn, this::togglePerfHud),
+            new DebugTogglesScreen.Toggle("Pathgrid", () -> PathgridDebug.visible, this::togglePathgridDebug),
+            new DebugTogglesScreen.Toggle("Recast carpet", () -> NavmeshDebug.visible, this::toggleNavmeshDebug),
+            new DebugTogglesScreen.Toggle("Bullet colliders", () -> BulletColliderDebug.visible, this::toggleCollidersDebug),
+            new DebugTogglesScreen.Toggle("Actor paths",
+                () -> io.github.jvmmw.render.ActorsPathsGlDebug.visible, this::toggleActorPathsDebug),
+            new DebugTogglesScreen.Toggle("Recast mesh",
+                () -> io.github.jvmmw.render.RecastMeshGlDebug.visible, this::toggleRecastMeshDebug)));
         mapScreen.setListener(new MapScreen.Listener() {
             @Override
             public void onEditMarker(CustomMarkers.Marker marker) {
@@ -9438,6 +9510,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 uiStack.removePinned("inventory");
             }
         });
+        // Hidden toggles flush settings at once like pin toggles (batch next23 slice 1).
+        mapScreen.setHiddenToggleCallback(() -> saveSettingsUser());
+        character.setHiddenToggleCallback(() -> saveSettingsUser());
+        spellList.setHiddenToggleCallback(() -> saveSettingsUser());
+        inventory.setHiddenToggleCallback(() -> saveSettingsUser());
         settingsScreen.setSettingsStore(settingsStore);
         waitDialog = new io.github.jvmmw.ui.WaitDialogScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
@@ -10081,7 +10158,23 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(" fogEnabled=").append(fog.fogEnabled)
                 .append(" underwater=").append(renderer.fogUnder ? 1 : 0)
                 .append(" lights=").append(fog.lights.size())
-                .append(" hour=").append(renderer.cycle.hour).append('\n');
+                .append(" hour=").append(renderer.cycle.hour)
+                .append(" day=").append(renderer.cycle.day)
+                .append(" glareFade=").append(renderer.cycle.sunVis).append('\n');
+            if (renderer.masserState != null) {
+                io.github.jvmmw.render.MoonModel.MoonState ms = renderer.masserState;
+                snapshotBuf.append(String.format(java.util.Locale.US,
+                    "masserPhase=%s phaseInt=%d angle=%.2f alpha=%.3f shadow=%.3f%n",
+                    ms.phase, io.github.jvmmw.render.MoonModel.phaseInt(ms.phase),
+                    ms.rotationFromHorizon, ms.moonAlpha, ms.shadowBlend));
+            }
+            if (renderer.secundaState != null) {
+                io.github.jvmmw.render.MoonModel.MoonState ss = renderer.secundaState;
+                snapshotBuf.append(String.format(java.util.Locale.US,
+                    "secundaPhase=%s phaseInt=%d angle=%.2f alpha=%.3f shadow=%.3f%n",
+                    ss.phase, io.github.jvmmw.render.MoonModel.phaseInt(ss.phase),
+                    ss.rotationFromHorizon, ss.moonAlpha, ss.shadowBlend));
+            }
             snapshotBuf.append(String.format(java.util.Locale.US,
                 "eyeY=%.3f waterY=%.3f fogUnder=%d shaderUnder=%d%n",
                 renderer.surfaceEyeY, WaterMesh.HEIGHT,
@@ -10293,6 +10386,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         // travel mode keeps the old debug scale inside playerMoveSpeed.
         float speed = playerMoveSpeed(shift) * dt;
         float radYaw = (float) Math.toRadians(yaw);
+        float radPitch = (float) Math.toRadians(pitch);
         float sin = (float) Math.sin(radYaw);
         float cos = (float) Math.cos(radYaw);
         float dx = lookDir.x * scroll;
@@ -10320,12 +10414,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         boolean levitating = !DebugVars.travelMode && cellBuilder != null
             && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_LEVITATE) > 0;
-        boolean swimmingNow = !DebugVars.travelMode && WaterMesh.eyeBelow(eye.y);
+        boolean swimmingNow = !DebugVars.travelMode && playerSwimmingFeet();
+        // Pitch steers vertical swim (movementsolver.cpp:161-165 @ f4bec41):
+        // horizontal keeps cos(pitch) of the WASD speed, dy gains sin(pitch).
+        if (swimmingNow && (forward || back)) {
+            float fwd = (forward ? speed : 0f) - (back ? speed : 0f);
+            float cosP = (float) Math.cos(radPitch);
+            dx -= sin * fwd * (1f - cosP);
+            dz -= cos * fwd * (1f - cosP);
+            dy += SwimRules.pitchVertical(fwd, radPitch);
+        }
         boolean spaceDown = !modal && Gdx.input.isKeyPressed(Input.Keys.SPACE);
-        boolean verticalFree = DebugVars.travelMode || levitating || swimmingNow;
+        boolean verticalFree = DebugVars.travelMode || levitating;
         if (spaceDown && verticalFree) {
             dy += speed;
-        } else if (spaceDown && !jumpKeyWasDown && BulletWorld.onGround) {
+        } else if (spaceDown && !jumpKeyWasDown && BulletWorld.onGround && !swimmingNow) {
             // OpenMW npc.cpp:962-998 @ f4bec41 (getJump) plus
             // physicssystem.cpp:61-90 @ f4bec41 (handleJump fatigue).
             float jumpMag = cellBuilder == null ? 0
@@ -10361,7 +10464,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         // flip the stance outside free-vertical modes, where Ctrl descends.
         boolean sneakKeyDown = !modal && (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
             || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT));
-        if (sneakKeyDown && !sneakKeyWasDown && !verticalFree && !playerVitals.dead()) {
+        if (sneakKeyDown && !sneakKeyWasDown && !verticalFree && !swimmingNow && !playerVitals.dead()) {
             playerSneaking = !playerSneaking;
         }
         sneakKeyWasDown = sneakKeyDown;
@@ -10390,6 +10493,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         lastMoveLabel = MOVE_LABELS[moveMask];
         lastMoveDx = dx;
         lastMoveDz = dz;
+        // Surface breach clamp (movementsolver.cpp:208-214 @ f4bec41):
+        // a non-flier below the swim level never rises past it.
+        if (swimmingNow && !shotMode) {
+            float feetNow = eye.y - EYE_HEIGHT;
+            float swimLevelForClamp = loadedCell != null ? loadedCell.waterLevel : -1f;
+            boolean clampFlying = levitating || DebugVars.travelMode;
+            dy = SwimRules.clampNextFeetZ(feetNow, feetNow + dy,
+                SwimRules.swimLevelFeet(swimLevelForClamp, BulletWorld.HEIGHT * 0.5f),
+                clampFlying) - feetNow;
+        }
         if (!shotMode && cellBuilder != null && !isLoading()) {
             if (BulletWorld.readyAtGl(eye.x, eye.z)) {
                 if ((dx != 0f || dz != 0f) && !BulletWorld.readyAtGl(eye.x + dx, eye.z + dz)) {
@@ -10397,8 +10510,22 @@ public final class JvmMwApp extends ApplicationAdapter {
                     dx = 0f;
                     dz = 0f;
                 }
+                // Shore exit (batch next24 slice 3, DIFFERS): a surface
+                // swimmer in the ledge band gains the old Space swim-up
+                // term so the motor step/slide can take over. Guarded
+                // off when Space already adds the same term.
+                if (dx != 0f || dz != 0f) {
+                    float destFloorY = BulletWorld.hitY(eye.x + dx, eye.y + 512f, eye.z + dz);
+                    float exitWater = loadedCell != null ? loadedCell.waterLevel : -1f;
+                    boolean exitHasWater = loadedCell != null && loadedCell.hasWater;
+                    if (!spaceDown && WaterRules.shouldWaterExitBoost(eye.y - EYE_HEIGHT,
+                            BulletWorld.HEIGHT * 0.5f, exitWater, exitHasWater, destFloorY,
+                            dx, dz, BulletWorld.STEP_UP, BulletWorld.GROUND_OFFSET)) {
+                        dy += speed;
+                    }
+                }
                 PerfTrace.begin("player.move");
-                BulletWorld.move(eye, dx, dy, dz, dt);
+                BulletWorld.move(eye, dx, dy, dz, dt, swimmingNow ? 0f : 1f);
                 PerfTrace.end();
             }
         } else {

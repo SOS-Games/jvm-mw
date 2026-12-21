@@ -26,6 +26,12 @@ public final class ClearCycle {
     public static final float STARS_FADING = 2f;
 
     public float hour = DEFAULT_HOUR;
+    /**
+     * Days passed, for moon phase (batch next23 slice 2). Synced
+     * from DateTimeManager when present; otherwise counted here on
+     * forward midnight wraps. Session-derived only, never saved.
+     */
+    public int day;
     /** Clear hours moved forward. Wander duration spends this, not real seconds. */
     public float hoursPassed;
     public boolean playing;
@@ -110,6 +116,9 @@ public final class ClearCycle {
     private static final float[] STAR_T = {2f, 0f, 1f, 1f};
 
     public void wrapHour() {
+        if (hour >= 24f) {
+            day++;
+        }
         hour = hour % 24f;
         if (hour < 0f) {
             hour += 24f;

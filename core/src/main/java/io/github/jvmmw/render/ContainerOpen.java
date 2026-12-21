@@ -61,6 +61,8 @@ public final class ContainerOpen {
         public String title = "";
         final Map<String, SceneNode> bones = new HashMap<>();
         final List<Bind> bindings = new ArrayList<>();
+        /** Morph meshes on the dynamic per-placement copies (batch next23 slice 4). */
+        final List<MorphMesh> morphMeshes = new ArrayList<>();
         KfFile.IdleLoop playing;
         boolean moving;
         boolean opened;
@@ -123,9 +125,36 @@ public final class ContainerOpen {
             if (n.name != null && !n.name.isEmpty()) {
                 bones.putIfAbsent(n.name.toLowerCase(Locale.ROOT), n);
             }
+            for (MeshInstance inst : n.meshes) {
+                MeshGpu gpu = inst.mesh;
+                if (gpu.morphTargets != null && gpu.morphKeyFrames != null
+                        && gpu.morphTargets.size() == gpu.morphKeyFrames.size()) {
+                    morphMeshes.add(new MorphMesh(gpu));
+                }
+            }
             for (SceneNode child : n.children) {
                 index(child);
             }
+        }
+    }
+
+    /** One morphing mesh on a placement: its dynamic copy plus rest positions. */
+    static final class MorphMesh {
+        final MeshGpu mesh;
+        final float[] base;
+        final float[] weights;
+
+        MorphMesh(MeshGpu mesh) {
+            this.mesh = mesh;
+            int n = mesh.verts.length / MeshGpu.STRIDE_FLOATS;
+            base = new float[n * 3];
+            for (int i = 0; i < n; i++) {
+                int o = i * MeshGpu.STRIDE_FLOATS;
+                base[i * 3] = mesh.verts[o];
+                base[i * 3 + 1] = mesh.verts[o + 1];
+                base[i * 3 + 2] = mesh.verts[o + 2];
+            }
+            weights = new float[mesh.morphTargets.size()];
         }
     }
 
@@ -154,7 +183,76 @@ public final class ContainerOpen {
     private final Quaternion tmpQ3 = new Quaternion();
 
     public void clear() {
+        for (Placed c : containers) {
+            for (MorphMesh mm : c.morphMeshes) {
+                mm.mesh.dispose();
+            }
+        }
         containers.clear();
+    }
+
+    /**
+     * Give every morph mesh under {@code root} its own dynamic copy
+     * before placement (template sharing would morph every clone).
+     * Call before {@link #add}.
+     */
+    public static void makeMorphDynamic(SceneNode root) {
+        if (root == null) {
+            return;
+        }
+        for (int i = root.meshes.size() - 1; i >= 0; i--) {
+            MeshInstance inst = root.meshes.get(i);
+            if (inst.mesh.morphTargets != null) {
+                MeshInstance copy = new MeshInstance(inst.mesh.dynamicCopy());
+                copy.frontClockwise = inst.frontClockwise;
+                root.meshes.set(i, copy);
+            }
+        }
+        for (SceneNode child : root.children) {
+            makeMorphDynamic(child);
+        }
+    }
+
+    /**
+     * Morph vertex blend (nifosg/controller.cpp:259-286 @ f4bec41):
+     * absolute targets {@code out = base + sum w*(t-base)}, relative
+     * targets {@code out = base + sum w*t}. Any gate mismatch
+     * returns a copy of base unchanged (batch next23 slice 4 test
+     * contract); null base returns null.
+     */
+    public static float[] blendMorph(float[] base, List<float[]> targets, float[] weights,
+            boolean relative) {
+        if (base == null) {
+            return null;
+        }
+        if (targets == null || weights == null || targets.isEmpty()
+                || weights.length != targets.size()) {
+            return base.clone();
+        }
+        for (float[] target : targets) {
+            if (target == null || target.length != base.length) {
+                return base.clone();
+            }
+        }
+        float[] out = new float[base.length];
+        System.arraycopy(base, 0, out, 0, base.length);
+        for (int m = 0; m < targets.size(); m++) {
+            float w = weights[m];
+            if (w == 0f) {
+                continue;
+            }
+            float[] target = targets.get(m);
+            if (relative) {
+                for (int v = 0; v < out.length; v++) {
+                    out[v] += w * target[v];
+                }
+            } else {
+                for (int v = 0; v < out.length; v++) {
+                    out[v] += w * (target[v] - base[v]);
+                }
+            }
+        }
+        return out;
     }
 
     public Placed add(SceneNode node, String refId, String model,
@@ -435,6 +533,28 @@ public final class ContainerOpen {
                 tmpS.set(sc, sc, sc);
             }
             bind.node.local.set(tmp, tmpQ, tmpS);
+        }
+        // Morph weights (controller.cpp:263-275 @ f4bec41): morph 0
+        // is the base shape and is skipped; weights 1.. sample the
+        // kf timeline. Sacks open by morphing, chests by lid node.
+        for (MorphMesh mm : c.morphMeshes) {
+            java.util.Arrays.fill(mm.weights, 0f);
+            for (int i = 1; i < mm.weights.length; i++) {
+                mm.weights[i] = mm.mesh.morphKeyFrames.get(i).interpFloat(animTime);
+            }
+            float[] blended = blendMorph(mm.base, mm.mesh.morphTargets, mm.weights,
+                mm.mesh.morphRelative);
+            if (blended == null) {
+                continue;
+            }
+            int n = mm.base.length / 3;
+            for (int v = 0; v < n; v++) {
+                int o = v * MeshGpu.STRIDE_FLOATS;
+                mm.mesh.verts[o] = blended[v * 3];
+                mm.mesh.verts[o + 1] = blended[v * 3 + 1];
+                mm.mesh.verts[o + 2] = blended[v * 3 + 2];
+            }
+            mm.mesh.updateVertices(mm.mesh.verts);
         }
         c.node.moved = true;
     }

@@ -332,5 +332,139 @@ class JournalModelTest {
         assertEquals("quest and got an initial", joinedLineTexts(section.lines.get(4)));
         assertEquals("quest.", joinedLineTexts(section.lines.get(5)));
     }
+
+    // ---- Batch next23 Slice 3: JournalModel.spreadStarts ----
+    // Parent edit 1 adds exactly:
+    //   public static java.util.List<Integer> spreadStarts(int pageCount)
+    // returning even starts 0,2,4,... < pageCount (empty list for
+    // pageCount <= 0). Written against that contract before the
+    // parent edit lands; these rows do not compile until it does.
+    // Upstream analogue: journalwindow.cpp:253-260 (fast-forward
+    // to last even spread), :667-684 notifyNextPage (page += 2 iff
+    // page + 2 < pageCount :676), :686-702 notifyPrevPage
+    // (page -= 2 iff page >= 2 :694), :363-413 updateShowingPages
+    // (relPages = pageCount - page :373; next iff relPages > 2
+    // :385, prev iff page > 0 :387) @ f4bec41. No upstream
+    // function enumerates spread starts; the list is the
+    // even-step closure of those rules.
+    // GL-only (not pinned here): parchment fit, gutter shadow,
+    // button art states, Cyrillic 3-column case, real-measurer
+    // pagination. Regression parent-run only (untouched):
+    // UiScreensTest.journalShowsQuestAndClose,
+    // UiScreensTest.journalTopicsOpenEntry.
+    // Convention pc <= 0: spreadStarts is [] (no last element)
+    // while lastPageStart returns 0 (pageCount <= 0 branch;
+    // OpenMW underflows to size_t max there, journalwindow.cpp
+    // :257). Last-element parity below is therefore stated for
+    // pc >= 1 only; pc == 0 is asserted empty separately and
+    // never forced to last == 0.
+
+    @Test
+    void spreadStartsPageCounts() {
+        // Rule: evens s with 0 <= s < pageCount, step 2.
+        // Size = (pageCount + 1) / 2 for pageCount > 0.
+        assertEquals(List.<Integer>of(), JournalModel.spreadStarts(0));
+        assertEquals(List.of(0), JournalModel.spreadStarts(1));
+        assertEquals(List.of(0), JournalModel.spreadStarts(2));
+        assertEquals(List.of(0, 2), JournalModel.spreadStarts(3));
+        assertEquals(List.of(0, 2), JournalModel.spreadStarts(4));
+        assertEquals(List.of(0, 2, 4), JournalModel.spreadStarts(5));
+        assertEquals(List.of(0, 2, 4), JournalModel.spreadStarts(6));
+        assertEquals(List.of(0, 2, 4, 6), JournalModel.spreadStarts(7));
+        assertEquals(List.<Integer>of(), JournalModel.spreadStarts(-1));
+        assertEquals(List.<Integer>of(), JournalModel.spreadStarts(-3));
+        // Index selection: starts[i] == 2 * i for every i.
+        // pc=7 above: i=0->0, 1->2, 2->4, 3->6.
+        List<Integer> seven = JournalModel.spreadStarts(7);
+        for (int i = 0; i < seven.size(); i++) {
+            assertEquals(Integer.valueOf(2 * i), seven.get(i));
+        }
+    }
+
+    @Test
+    void spreadStartsLastMatchesLastPageStart() {
+        // lastPageStart rule (journalwindow.cpp:257-259): page =
+        // pageCount - 1, minus 1 if odd (largest even < pageCount;
+        // 0 when pageCount <= 0 in Java).
+        // pc: 0->0, 1->0 (0 even), 2->0 (1 odd - 1), 3->2,
+        //     4->2 (3 odd - 1), 5->4, 6->4 (5 odd - 1), 7->6.
+        // Odd pc leaves a lone last page (relPages = 1 at last:
+        // e.g. pc=5, last=4, 5-4=1); even pc fills both pages
+        // (relPages = 2: e.g. pc=4, last=2, 4-2=2). Both
+        // remainders land on the same last spread start.
+        assertEquals(0, JournalModel.lastPageStart(0));
+        assertEquals(0, JournalModel.lastPageStart(1));
+        assertEquals(0, JournalModel.lastPageStart(2));
+        assertEquals(2, JournalModel.lastPageStart(3));
+        assertEquals(2, JournalModel.lastPageStart(4));
+        assertEquals(4, JournalModel.lastPageStart(5));
+        assertEquals(4, JournalModel.lastPageStart(6));
+        assertEquals(6, JournalModel.lastPageStart(7));
+        for (int pageCount = 1; pageCount <= 7; pageCount++) {
+            List<Integer> starts = JournalModel.spreadStarts(pageCount);
+            assertEquals(Integer.valueOf(JournalModel.lastPageStart(pageCount)),
+                    starts.get(starts.size() - 1));
+            // Selecting the last spread by index returns
+            // lastPageStart: indexOf(last) == size - 1.
+            assertEquals(starts.size() - 1,
+                    starts.indexOf(JournalModel.lastPageStart(pageCount)));
+        }
+        assertEquals(List.<Integer>of(), JournalModel.spreadStarts(0));
+    }
+
+    @Test
+    void spreadStartsNextPageHopsVisitInOrder() {
+        // nextPage rule (journalwindow.cpp:676 in :667-684):
+        // page + 2 iff page + 2 < pageCount, else stay. From 0
+        // the visited sequence is 0,2,4,... stopping at the
+        // largest even < pageCount, i.e. spreadStarts(pageCount).
+        // pc=1: 0+2<1 false, stay 0 -> [0]
+        // pc=2: 0+2<2 false, stay 0 -> [0]
+        // pc=3: 0->2 (2<3), 2+2<3 false -> [0,2]
+        // pc=4: 0->2, 2+2<4 false -> [0,2]
+        // pc=5: 0->2->4, 4+2<5 false -> [0,2,4]
+        // pc=6: 0->2->4, 4+2<6 false -> [0,2,4]
+        // pc=7: 0->2->4->6, 6+2<7 false -> [0,2,4,6]
+        for (int pageCount = 1; pageCount <= 7; pageCount++) {
+            List<Integer> visited = new ArrayList<>();
+            visited.add(0);
+            for (int hop = 0; hop < 8; hop++) {
+                int current = visited.get(visited.size() - 1);
+                int next = JournalModel.nextPage(current, pageCount);
+                if (next == current) {
+                    break;
+                }
+                visited.add(next);
+            }
+            assertEquals(JournalModel.spreadStarts(pageCount), visited);
+            int last = visited.get(visited.size() - 1);
+            assertEquals(last, JournalModel.nextPage(last, pageCount));
+            // Reverse index walk: prevPage (page >= 2 -> page - 2,
+            // journalwindow.cpp:694 in :686-702) from last visits
+            // the same starts in reverse index order down to 0.
+            List<Integer> reversed = new ArrayList<>();
+            int page = last;
+            reversed.add(page);
+            for (int hop = 0; hop < 8; hop++) {
+                int prev = JournalModel.prevPage(page);
+                if (prev == page) {
+                    break;
+                }
+                reversed.add(prev);
+                page = prev;
+            }
+            List<Integer> starts = JournalModel.spreadStarts(pageCount);
+            assertEquals(starts.size(), reversed.size());
+            for (int i = 0; i < starts.size(); i++) {
+                assertEquals(starts.get(starts.size() - 1 - i), reversed.get(i));
+            }
+            assertEquals(0, page);
+        }
+        // pc=0: no spreads. nextPage from 0 stays 0, but 0 is not
+        // a spread start (empty book; updateShowingPages
+        // relPages == 0 branch, journalwindow.cpp:403-407).
+        assertEquals(0, JournalModel.nextPage(0, 0));
+        assertEquals(List.<Integer>of(), JournalModel.spreadStarts(0));
+    }
 }
 

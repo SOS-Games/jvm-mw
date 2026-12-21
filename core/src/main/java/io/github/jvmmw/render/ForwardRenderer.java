@@ -317,10 +317,27 @@ public final class ForwardRenderer {
     private final int uSkyOpacity;
     private final int uSkyFog;
     private final int uSkyScroll;
+    private final int uSkyMask;
+    private final int uSkyMoonBlend;
+    private final int uSkyAtmoFade;
     private SkyAtmosphere sky;
     private SkySun sun;
     private SkyClouds clouds;
     private SkyStars stars;
+    private SkyMoon masser;
+    private SkyMoon secunda;
+    private MoonModel masserModel;
+    private MoonModel secundaModel;
+    /** Script moon colour (skyextensions turnmoonred); Secunda only. */
+    private boolean secundaRed;
+    /** Last computed moon states, for the F3 dump. */
+    public MoonModel.MoonState masserState;
+    public MoonModel.MoonState secundaState;
+
+    /** Script hook: Secunda script colour on/off (sky.cpp:597-602 @ f4bec41). */
+    public void setSecundaRed(boolean red) {
+        secundaRed = red;
+    }
     /** Clear-day hour: sky color, sun position, land lighting. HUD slider drives this. */
     public final ClearCycle cycle = new ClearCycle();
     public FrameProfiler profiler;
@@ -577,6 +594,9 @@ public final class ForwardRenderer {
         uSkyOpacity = Gdx.gl.glGetUniformLocation(skyProgram, "u_opacity");
         uSkyFog = Gdx.gl.glGetUniformLocation(skyProgram, "u_fogColor");
         uSkyScroll = Gdx.gl.glGetUniformLocation(skyProgram, "u_scroll");
+        uSkyMask = Gdx.gl.glGetUniformLocation(skyProgram, "u_mask");
+        uSkyMoonBlend = Gdx.gl.glGetUniformLocation(skyProgram, "u_moonBlend");
+        uSkyAtmoFade = Gdx.gl.glGetUniformLocation(skyProgram, "u_atmoFade");
         try {
             sky = new SkyAtmosphere();
             sky.load();
@@ -617,6 +637,26 @@ public final class ForwardRenderer {
                 stars = null;
             }
         }
+        try {
+            masser = new SkyMoon(true);
+            masser.load(MoonModel.Phase.Full);
+        } catch (Exception e) {
+            Gdx.app.error("ForwardRenderer", "sky masser", e);
+            if (masser != null) {
+                masser.dispose();
+                masser = null;
+            }
+        }
+        try {
+            secunda = new SkyMoon(false);
+            secunda.load(MoonModel.Phase.Full);
+        } catch (Exception e) {
+            Gdx.app.error("ForwardRenderer", "sky secunda", e);
+            if (secunda != null) {
+                secunda.dispose();
+                secunda = null;
+            }
+        }
         initClipControl();
         setClearDepthZero();
     }
@@ -649,6 +689,22 @@ public final class ForwardRenderer {
         }
         if (clouds != null) {
             clouds.setFromHour(cycle.hour);
+        }
+        // Moons: lazy models (fallback map seeds after construction),
+        // states recomputed from day/hour every frame (batch next23 slice 2).
+        if (masserModel == null) {
+            masserModel = MoonModel.fromFallback("Masser");
+        }
+        if (secundaModel == null) {
+            secundaModel = MoonModel.fromFallback("Secunda");
+        }
+        masserState = masserModel.calculateState(cycle.day, cycle.hour);
+        secundaState = secundaModel.calculateState(cycle.day, cycle.hour);
+        if (masser != null) {
+            masser.place(masserState);
+        }
+        if (secunda != null) {
+            secunda.place(secundaState);
         }
         // Shadow program set for this frame. Interiors, night, and a black sun skip the pass
         // and keep the plain programs. ensureShadowPrograms runs last so it stays lazy.
@@ -2051,8 +2107,12 @@ public final class ForwardRenderer {
             && cycle.sunAlpha > 0.01f;
         boolean haveStars = underwater == null && stars != null && stars.root != null
             && cycle.night && cycle.nightFade > 0.01f;
+        boolean haveMasser = underwater == null && masser != null && masser.root != null && masser.available
+            && masser.state != null && masser.state.moonAlpha > 0.01f;
+        boolean haveSecunda = underwater == null && secunda != null && secunda.root != null && secunda.available
+            && secunda.state != null && secunda.state.moonAlpha > 0.01f;
         skyDraws = 0;
-        if (!haveSky && !haveClouds && !haveSun && !haveStars) {
+        if (!haveSky && !haveClouds && !haveSun && !haveStars && !haveMasser && !haveSecunda) {
             pipeline.recordDraws(reflection ? FramePasses.REFLECTION_SKY : FramePasses.SKY, 0);
             return;
         }
@@ -2067,6 +2127,7 @@ public final class ForwardRenderer {
         upload(uSkyView, skyView);
         Gdx.gl.glUniform1f(uSkyFar, clipZeroToOne ? 0f : -1f);
         Gdx.gl.glUniform1i(uSkyDiffuse, 0);
+        Gdx.gl.glUniform1i(uSkyMask, 1);
         Gdx.gl.glEnable(GL20.GL_BLEND);
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
@@ -2088,6 +2149,12 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform1f(uSkyOpacity, cycle.nightFade);
             drawSkyNode(stars.root, reflection);
         }
+        if (haveMasser) {
+            drawMoon(masser, false, reflection);
+        }
+        if (haveSecunda) {
+            drawMoon(secunda, secundaRed, reflection);
+        }
         if (haveSun) {
             Gdx.gl.glUniform1i(uSkyPass, SkySun.PASS);
             Gdx.gl.glUniform1f(uSkyOpacity, cycle.sunAlpha);
@@ -2108,6 +2175,24 @@ public final class ForwardRenderer {
         pipeline.recordDraws(reflection ? FramePasses.REFLECTION_SKY : FramePasses.SKY, skyDraws);
     }
 
+    /** Moon pass 3 uniforms (sky.frag paintMoon @ f4bec41). Effective alpha
+     *  is assigned, never accumulated (skyutil.cpp:897-900 adjustTransparency). */
+    private void drawMoon(SkyMoon moon, boolean red, boolean reflection) {
+        MoonModel.MoonState state = moon.state;
+        float effectiveAlpha = state.moonAlpha;
+        float sb = state.shadowBlend;
+        Gdx.gl.glUniform1i(uSkyPass, SkyMoon.PASS);
+        Gdx.gl.glUniform3f(uSkyEmission, cycle.sky[0], cycle.sky[1], cycle.sky[2]);
+        Gdx.gl.glUniform1f(uSkyOpacity, effectiveAlpha);
+        Gdx.gl.glUniform4f(uSkyAtmoFade, cycle.sky[0], cycle.sky[1], cycle.sky[2], effectiveAlpha);
+        if (red) {
+            Gdx.gl.glUniform4f(uSkyMoonBlend, sb, 20f / 255f * sb, 20f / 255f * sb, 1f);
+        } else {
+            Gdx.gl.glUniform4f(uSkyMoonBlend, sb, sb, sb, 1f);
+        }
+        drawSkyNode(moon.root, reflection);
+    }
+
     private void drawSkyNode(SceneNode node, boolean reflection) {
         if (!node.skipMeshes) {
             for (MeshInstance inst : node.meshes) {
@@ -2116,8 +2201,11 @@ public final class ForwardRenderer {
                     continue;
                 }
                 if (mesh.skyPass == SkyClouds.PASS || mesh.skyPass == SkySun.PASS
-                    || mesh.skyPass == SkyStars.PASS) {
+                    || mesh.skyPass == SkyStars.PASS || mesh.skyPass == SkyMoon.PASS) {
                     bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
+                }
+                if (mesh.skyPass == SkyMoon.PASS) {
+                    bindUnit(GL20.GL_TEXTURE1, mesh.baseTex2, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
                 }
                 mvp.set(skyCombined).mul(node.world);
                 upload(uSkyMvp, mvp);
@@ -2243,6 +2331,14 @@ public final class ForwardRenderer {
         if (stars != null) {
             stars.dispose();
             stars = null;
+        }
+        if (masser != null) {
+            masser.dispose();
+            masser = null;
+        }
+        if (secunda != null) {
+            secunda.dispose();
+            secunda = null;
         }
         if (clouds != null) {
             clouds.dispose();
@@ -3151,12 +3247,25 @@ public final class ForwardRenderer {
         uniform float u_opacity;
         uniform int u_pass;
         uniform sampler2D u_diffuse;
+        uniform sampler2D u_mask;
+        uniform vec4 u_moonBlend;
+        uniform vec4 u_atmoFade;
         out vec4 frag;
         void main() {
             vec4 color;
-            // 0 atmosphere, 1 stars, 2 clouds, 4 sun disc.
+            // 0 atmosphere, 1 stars, 2 clouds, 3 moon, 4 sun disc.
             if (u_pass == 0) {
                 color = vec4(u_emission, v_alpha);
+            } else if (u_pass == 3) {
+                // paintMoon (sky.frag:37-61 @ f4bec41), premultiplied form.
+                vec4 phase = texture(u_diffuse, v_uv);
+                vec4 mask = texture(u_mask, v_uv);
+                vec3 maskTinted = mask.rgb * u_atmoFade.rgb;
+                float maskAlpha = mask.a * u_atmoFade.a;
+                vec3 phaseTinted = phase.rgb * u_moonBlend.rgb;
+                float phaseAlpha = phase.a * u_atmoFade.a;
+                color.rgb = maskTinted * maskAlpha + phaseTinted * phaseAlpha;
+                color.a = maskAlpha;
             } else if (u_pass == 1) {
                 color = texture(u_diffuse, v_uv);
                 color.a *= v_alpha * u_opacity;

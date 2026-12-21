@@ -54,4 +54,33 @@ class WaterRulesTest {
         assertFalse(WaterRules.isSwimming(400f, 64f, 500f, true));
         assertTrue(WaterRules.isSwimming(300f, 64f, 500f, true));
     }
+
+    // Slice 3 exit boost (Java DIFFERS: no upstream boost; reproduces the
+    // stepper effect at the ledge band only). Defaults below: halfZ 64,
+    // water -1, hasWater true, stepUp 34, groundOffset 1. Swim cap:
+    // feet + 0.9*128 = feet + 115.2 < -1, i.e. feet < -116.2. Ledge band:
+    // dest > feet + 34 + 1 + 4 = feet + 39, and dest <= water + 34 = 33.
+    @Test
+    void waterExitBoostCases() {
+        // R1: feet -120 swimming (-120 + 115.2 = -4.8 < -1);
+        // dest -60 > -120 + 39 = -81 and -60 <= 33.
+        assertTrue(WaterRules.shouldWaterExitBoost(-120f, 64f, -1f, true, -60f, 10f, 0f, 34f, 1f));
+        // R2: dest -90 not > -81: inside the tryStep band, no boost.
+        assertFalse(WaterRules.shouldWaterExitBoost(-120f, 64f, -1f, true, -90f, 10f, 0f, 34f, 1f));
+        // R3: dest 200 > 33: cliff top above the waterline, refused.
+        assertFalse(WaterRules.shouldWaterExitBoost(-120f, 64f, -1f, true, 200f, 10f, 0f, 34f, 1f));
+        // R4: dest -500 not > -81: seabed below the feet.
+        assertFalse(WaterRules.shouldWaterExitBoost(-120f, 64f, -1f, true, -500f, 10f, 0f, 34f, 1f));
+        // R5: feet -110 above the swim cap (-110 + 115.2 = 5.2, not < -1).
+        assertFalse(WaterRules.shouldWaterExitBoost(-110f, 64f, -1f, true, -60f, 10f, 0f, 34f, 1f));
+        // R6: dry cell, non-finite dest, and zero horizontal move each refuse.
+        assertFalse(WaterRules.shouldWaterExitBoost(-120f, 64f, -1f, false, -60f, 10f, 0f, 34f, 1f));
+        assertFalse(WaterRules.shouldWaterExitBoost(-120f, 64f, -1f, true, Float.NaN, 10f, 0f, 34f, 1f));
+        assertFalse(WaterRules.shouldWaterExitBoost(-120f, 64f, -1f, true, -60f, 0f, 0f, 34f, 1f));
+        // R7: dest = feet + 39 = -81 exactly; strict > fails (motor threshold).
+        assertFalse(WaterRules.shouldWaterExitBoost(-120f, 64f, -1f, true, -81f, 10f, 0f, 34f, 1f));
+        // R8: interior water 100: feet -30 swimming (-30 + 115.2 = 85.2 < 100);
+        // dest 110 > -30 + 39 = 9 and 110 <= 100 + 34 = 134.
+        assertTrue(WaterRules.shouldWaterExitBoost(-30f, 64f, 100f, true, 110f, 10f, 0f, 34f, 1f));
+    }
 }

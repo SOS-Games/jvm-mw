@@ -596,12 +596,18 @@ public final class BulletWorld {
      * The capsule is not added as a body.
      */
     public static void move(Vector3 eye, float dx, float dy, float dz, float dt) {
+        move(eye, dx, dy, dz, dt, 1f);
+    }
+
+    /** Move with a gravity multiplier (0 while swimming; batch next24 slice 1). */
+    public static void move(Vector3 eye, float dx, float dy, float dz, float dt, float gravityScale) {
         if (!hasPhysics()) {
             if (motor != null) {
                 motor.setVertical(0f);
             }
             return;
         }
+        motor.settings().setGravityScale(gravityScale);
         motor.move(eye, dx, dy, dz, dt);
         lastVx = motor.lastVx();
         lastVz = motor.lastVz();

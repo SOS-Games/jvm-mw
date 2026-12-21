@@ -31,10 +31,34 @@ public final class NifKeyMap {
     }
 
     public static NifKeyMap read(NifStream nif, int valueFloats, boolean quat) {
+        return readInternal(nif, valueFloats, quat, false);
+    }
+
+    /**
+     * Morph weight map (nifkey.hpp:62-85 @ f4bec41, morph=true):
+     * the interpolation type is read even when the key count is 0.
+     * MW files are 4.0.0.2, so only the count/interp/keys branch
+     * applies; newer-version frame-name/legacy-weight branches are
+     * version-guarded below and never read for MW files.
+     */
+    public static NifKeyMap readMorph(NifStream nif) {
+        NifKeyMap map = new NifKeyMap();
+        map.stride = 1;
+        if (nif.getVersion() >= NifStream.generateVersion(10, 1, 0, 106)) {
+            nif.getSizedString(); // frame name; not retained (MW never reaches)
+            return map;
+        }
+        if (nif.getVersion() > NifStream.generateVersion(10, 1, 0, 0)) {
+            return map; // legacy weight branch; not retained (MW never reaches)
+        }
+        return readInternal(nif, 1, false, true);
+    }
+
+    private static NifKeyMap readInternal(NifStream nif, int valueFloats, boolean quat, boolean morph) {
         NifKeyMap map = new NifKeyMap();
         map.stride = valueFloats;
         int count = nif.getI32();
-        if (count == 0) {
+        if (count == 0 && !morph) {
             return map;
         }
         map.interpolation = nif.getI32();

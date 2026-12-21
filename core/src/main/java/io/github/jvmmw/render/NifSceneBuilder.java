@@ -287,6 +287,7 @@ public final class NifSceneBuilder {
             NifRecord dataRec = nif.get(geom.data);
             if (dataRec instanceof NiTriShapeData data && data.vertices.length > 0 && data.triangles.length >= 3) {
                 MeshGpu gpu = upload(data, path);
+                attachMorphData(geom, data, gpu);
                 node.meshes.add(new MeshInstance(gpu));
             }
         }
@@ -299,6 +300,31 @@ public final class NifSceneBuilder {
             }
         }
         return node;
+    }
+
+    /**
+     * Retain NiMorphData on the gpu when the morpher controller's
+     * first morph matches the base vertex count (nifloader.cpp:
+     * 1646-1650 gate @ f4bec41; batch next23 slice 4).
+     */
+    private void attachMorphData(NiTriBasedGeom geom, NiTriShapeData data, MeshGpu gpu) {
+        if (geom.controller < 0) {
+            return;
+        }
+        NifRecord ctrlRec = nif.get(geom.controller);
+        if (!(ctrlRec instanceof NifFile.MorpherControllerStub ctrl) || ctrl.dataIndex < 0) {
+            return;
+        }
+        NifRecord dataRec = nif.get(ctrl.dataIndex);
+        if (!(dataRec instanceof NifFile.MorphData morph) || morph.vertices.isEmpty()) {
+            return;
+        }
+        if (morph.vertices.get(0).length != data.numVertices * 3) {
+            return;
+        }
+        gpu.morphTargets = morph.vertices;
+        gpu.morphKeyFrames = morph.keyFrames;
+        gpu.morphRelative = morph.relativeTargets;
     }
 
     private MeshGpu upload(NiTriShapeData data, List<NiAvObject> path) {

@@ -157,7 +157,19 @@ Extra-data chest lid bones still have no hull. Next is **4**.
 
 ### 8. Swim / water move
 
-- [ ] Stays [Swimming](big-topics.md). Underwater fog already exists. Bullet walk must not treat the water plane as a floor (already true in **1.4**).
+- [x] Swimming landed (batch next24). The swim tests are feet-based
+  (feet below water level − 1.8×half-height), pitch steers the
+  vertical swim (no more Space/Ctrl swimming; Space jumps and Ctrl
+  sneaks again on land and in water), gravity is switched off
+  while swimming (a `gravityScale` on the engine character motor),
+  and a surface clamp stops you breaching. Breath drains only when
+  the head is under, and not at all with Water Breathing. Actors
+  hold their depth in water instead of sinking to the lakebed.
+  Bullet walk does not treat the water plane as a floor (true
+  since **1.4**). Still deferred: true 3D steering for actors
+  (they hold depth and swim at swim speed, XY only), corpse
+  float-up, and interior water levels (the plane stays at the
+  exterior height).
 
 `mtphysics` (OpenMW’s worker-thread step) is not a slice until Bullet is on the main thread and Dump shows physics as the hitch.
 

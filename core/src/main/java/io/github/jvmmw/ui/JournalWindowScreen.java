@@ -165,24 +165,26 @@ public final class JournalWindowScreen extends UiScreen {
         closeButton = navButton("Close", this::notifyClose);
         journalButton = navButton("Journal", this::notifyJournal);
 
+        // Batch-next23 slice 3: open-book chrome at the upstream
+        // layout anchors (openmw_journal.layout: LeftBookPage 30 22,
+        // RightBookPage 295 22, bottom row y=350). Presentation
+        // only; handlers and visibility logic are byte-identical.
         Table pages = new Table(skin);
-        pages.add(leftContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT).padRight(8f);
+        pages.add(leftContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT).padRight(25f);
         pages.add(rightContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT);
-        Table numbers = new Table(skin);
-        numbers.add(pageOneNum).width(BOOK_PAGE_WIDTH).align(Align.center);
-        numbers.add(pageTwoNum).width(BOOK_PAGE_WIDTH).align(Align.center).padLeft(8f);
         Table bookButtons = new Table(skin);
-        bookButtons.add(optionsButton).padRight(6f);
+        bookButtons.add(optionsButton).padLeft(40f).padRight(6f);
         bookButtons.add(bookTopicsButton).padRight(6f);
+        bookButtons.add(pageOneNum).width(55f).align(Align.center);
         bookButtons.add(prevButton).padRight(6f);
+        bookButtons.add(nextButton).padRight(6f);
+        bookButtons.add(pageTwoNum).width(50f).align(Align.center);
         bookButtons.add(closeButton).padRight(6f);
-        bookButtons.add(journalButton).padRight(6f);
-        bookButtons.add(nextButton);
+        bookButtons.add(journalButton);
 
         bookPane = new Table(skin);
-        bookPane.add(pages).padBottom(4f).row();
-        bookPane.add(numbers).fillX().padBottom(6f).row();
-        bookPane.add(bookButtons).align(Align.center);
+        bookPane.add(pages).padLeft(30f).padBottom(4f).row();
+        bookPane.add(bookButtons).padBottom(6f);
 
         showAllButton = navButton("Show All", this::notifyShowAll);
         showActiveButton = navButton("Show Active", this::notifyShowActive);

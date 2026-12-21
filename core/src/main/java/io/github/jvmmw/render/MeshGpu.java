@@ -36,6 +36,8 @@ public final class MeshGpu {
     private final int vertexBytes;
 
     public int baseTex;
+    /** Second texture slot (sky moon circle mask on unit 1). */
+    public int baseTex2;
     public int darkTex;
     public int detailTex;
     public int glowTex;
@@ -103,6 +105,18 @@ public final class MeshGpu {
     public int skyPass;
 
     public int textureId;
+
+    /**
+     * Morph targets retained from NiMorphData (batch next23
+     * slice 4), or null when this mesh never morphs. Each entry is
+     * one morph's vertex positions (3 floats per vertex: absolute
+     * positions, or deltas when {@link #morphRelative}). Keyframe
+     * weights come from the container kf tracks, sampled per frame.
+     */
+    public java.util.List<float[]> morphTargets;
+    /** Per-morph weight keyframes, parallel to {@link #morphTargets}. */
+    public java.util.List<io.github.jvmmw.nif.NifKeyMap> morphKeyFrames;
+    public boolean morphRelative;
 
     public final float[] localMin = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
     public final float[] localMax = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
@@ -248,6 +262,62 @@ public final class MeshGpu {
             localMax[1] = Math.max(localMax[1], interleaved[i + 1]);
             localMax[2] = Math.max(localMax[2], interleaved[i + 2]);
         }
+    }
+
+    /**
+     * Per-placement dynamic copy for morph containers (batch next23
+     * slice 4): own vertex buffer (template verts copied), shared
+     * index buffer and morph target arrays (read-only after build).
+     * Caller disposes.
+     */
+    public MeshGpu dynamicCopy() {
+        MeshGpu copy = new MeshGpu(java.util.Arrays.copyOf(verts, verts.length), indices, true);
+        copy.baseTex = baseTex;
+        copy.baseTex2 = baseTex2;
+        copy.baseWrapS = baseWrapS;
+        copy.baseWrapT = baseWrapT;
+        copy.darkTex = darkTex;
+        copy.darkWrapS = darkWrapS;
+        copy.darkWrapT = darkWrapT;
+        copy.detailTex = detailTex;
+        copy.detailWrapS = detailWrapS;
+        copy.detailWrapT = detailWrapT;
+        copy.glowTex = glowTex;
+        copy.glowWrapS = glowWrapS;
+        copy.glowWrapT = glowWrapT;
+        copy.useDark = useDark;
+        copy.useDetail = useDetail;
+        copy.useGlow = useGlow;
+        System.arraycopy(ambient, 0, copy.ambient, 0, 3);
+        System.arraycopy(diffuse, 0, copy.diffuse, 0, 3);
+        System.arraycopy(emissive, 0, copy.emissive, 0, 3);
+        copy.matAlpha = matAlpha;
+        copy.colorMode = colorMode;
+        copy.alphaBlend = alphaBlend;
+        copy.alphaTest = alphaTest;
+        copy.useBlendMap = useBlendMap;
+        copy.blendMapTex = blendMapTex;
+        copy.landLayerTex = landLayerTex;
+        copy.landWeight0 = landWeight0;
+        copy.landWeight1 = landWeight1;
+        copy.blendMapWrapS = blendMapWrapS;
+        copy.blendMapWrapT = blendMapWrapT;
+        copy.uvScale = uvScale;
+        copy.noSorter = noSorter;
+        copy.blendSrc = blendSrc;
+        copy.blendDst = blendDst;
+        copy.alphaFunc = alphaFunc;
+        copy.alphaRef = alphaRef;
+        copy.depthTest = depthTest;
+        copy.depthWrite = depthWrite;
+        copy.depthFunc = depthFunc;
+        copy.cull = cull;
+        copy.primitive = primitive;
+        copy.textureId = textureId;
+        copy.morphTargets = morphTargets;
+        copy.morphKeyFrames = morphKeyFrames;
+        copy.morphRelative = morphRelative;
+        return copy;
     }
 
     public void expandWorldAabb(Matrix4 world, BoundingBox box) {
