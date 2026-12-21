@@ -147,8 +147,9 @@ public final class AppWorld implements InterpreterContextImpl.World {
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:47-63 @ f4bec41 (Class::getScript at :57)
-    // Ref-attached script wins; else the record script (objects/npcs by lowered ref id;
-    // creatures carry no script field); empty is safe (MwScriptHost checks it).
+    // Ref-attached script wins; else the record script (objects/npcs/creatures by
+    // lowered ref id; batch-next21 slice 1 added the creature SCRI field);
+    // empty is safe (MwScriptHost checks it).
     @Override
     public String scriptOf(Object ptr) {
         if (!(ptr instanceof CellRef ref)) {
@@ -172,6 +173,13 @@ public final class AppWorld implements InterpreterContextImpl.World {
             EsmNpc npc = cell.npcs.get(key);
             if (npc != null && npc.scriptId != null && !npc.scriptId.isEmpty()) {
                 return npc.scriptId;
+            }
+        }
+        // Batch-next21 slice 1 (B9): creature record script (loadcrea.cpp:54 SCRI @ f4bec41).
+        if (cell.creatures != null) {
+            io.github.jvmmw.esm.EsmCreature crea = cell.creatures.get(key);
+            if (crea != null && crea.scriptId != null && !crea.scriptId.isEmpty()) {
+                return crea.scriptId;
             }
         }
         return "";

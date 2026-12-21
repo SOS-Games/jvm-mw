@@ -1251,29 +1251,26 @@ public final class JvmMwApp extends ApplicationAdapter {
                         uiStack.pop();
                         return true;
                     }
+                    // Batch-next20 slice 1: one scanE pass drives the whole
+                    // E chain (worldimp.cpp:1703-1727 @ f4bec41 single
+                    // nearest focus). Batch-next21 slice 1: corpse loot
+                    // joins the winners 1-5 scripted precedent — order is
+                    // dialogue/book, scripted, corpse loot, default
+                    // (player.cpp:207 queue + worldbindings.cpp:256-266
+                    // gate @ f4bec41: activation queues OnActivate only,
+                    // the standard loot action runs through the gate).
                     if (cellBuilder != null && !isLoading()) {
-                        ContainerOpen.Placed corpse = cellBuilder.corpseLootLooking(eye, lookDir);
-                        if (corpse != null) {
-                            openLootPane(corpse);
+                        io.github.jvmmw.render.CellSceneBuilder.EPick pick =
+                            cellBuilder.scanE(eye, lookDir);
+                        if (DebugVars.dialogue && pick.winner == 1 && pick.npc != null) {
+                            openDialogue(pick.npc);
                             return true;
                         }
-                    }
-                    if (cellBuilder != null && !isLoading() && DebugVars.dialogue) {
-                        EsmNpc npc = cellBuilder.lookedNpc(eye, lookDir);
-                        if (npc != null) {
-                            openDialogue(npc);
+                        if (pick.winner == 4 && pick.book != null) {
+                            openWorldBook(pick.book);
                             return true;
                         }
-                    }
-                    if (cellBuilder != null && !isLoading()) {
-                        ItemTake.Placed worldBook = cellBuilder.lookedBookItem(eye, lookDir);
-                        if (worldBook != null) {
-                            openWorldBook(worldBook);
-                            return true;
-                        }
-                    }
-                    if (cellBuilder != null && !isLoading()) {
-                        io.github.jvmmw.esm.CellRef looked = cellBuilder.lookedRef(eye, lookDir);
+                        io.github.jvmmw.esm.CellRef looked = pick.ref;
                         // OpenMW refdata.cpp:284-295 @ f4bec41: a suppressed ref
                         // buffers the activation (OnActivate|Buffered set) and
                         // only the script runs; the standard action never fires.
@@ -1281,15 +1278,31 @@ public final class JvmMwApp extends ApplicationAdapter {
                             if (mwActivation != null) {
                                 mwActivation.tryScriptedActivation(looked);
                             }
+                            // Batch-next21 slice 1 (A4 completion): a
+                            // scripted Activate re-enters the standard
+                            // action via activateRef's lastOpenedContainer;
+                            // open that pane instead of dropping it.
+                            ContainerOpen.Placed scriptOpened =
+                                cellBuilder.consumeOpenedContainer();
+                            if (scriptOpened != null) {
+                                openLootPane(scriptOpened);
+                            }
                             return true;
                         }
                         if (looked != null && mwActivation != null
                                 && mwActivation.tryScriptedActivation(looked)) {
+                            ContainerOpen.Placed scriptOpened =
+                                cellBuilder.consumeOpenedContainer();
+                            if (scriptOpened != null) {
+                                openLootPane(scriptOpened);
+                            }
                             return true;
                         }
-                    }
-                    if (cellBuilder != null && !isLoading()) {
-                        String msg = cellBuilder.activateLooking(eye, lookDir);
+                        if (pick.winner == 6 && pick.corpsePlaced != null) {
+                            openLootPane(pick.corpsePlaced);
+                            return true;
+                        }
+                        String msg = cellBuilder.activateFromEPick(pick);
                         Gdx.app.log("JVM-MW", msg == null ? "activate none in range" : msg);
                         DoorSwing.InteriorTeleport dest = cellBuilder.doors.consumeInteriorTeleport();
                         if (dest != null) {
@@ -7538,7 +7551,11 @@ public final class JvmMwApp extends ApplicationAdapter {
      * also converges through the action-driven refresh.
      */
     private void feedRetainedWindows(float dt) {
-        if (uiStack == null || uiStack.modalOpen()) {
+        // Batch-next20 slice 3: pinned windows stay visible beside
+        // the inventory modal (UiStack.onFrame derive), so the feed
+        // keeps running under it instead of freezing their data.
+        if (uiStack == null || (uiStack.modalOpen()
+                && !"inventory".equals(uiStack.currentName()))) {
             return;
         }
         if (loadedCell == null || isLoading()) {

@@ -234,8 +234,10 @@ public final class AssetPrep {
             if (pnd == null || pnd.mesh == null || pnd.mesh.isEmpty() || pnd.node == null) {
                 continue;
             }
+            // Batch-next20 slice 2: tag with the placing ref so a later
+            // disable can remove exactly this placement's chunks.
             snaps.add(new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world),
-                    ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL)));
+                    ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL), pnd.ref));
         }
         return snaps;
     }

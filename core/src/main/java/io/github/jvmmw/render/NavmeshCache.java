@@ -39,6 +39,8 @@ public final class NavmeshCache {
         = new ConcurrentHashMap<>();
     private static final Set<String> interiorsDone = ConcurrentHashMap.newKeySet();
     private static final Set<String> patching = ConcurrentHashMap.newKeySet();
+    /** Batch-next20 slice 2: tiles re-dirtied while their rebake was in flight; drained in the task finally. */
+    private static final Set<String> dirtyLive = ConcurrentHashMap.newKeySet();
     private static final Set<String> bakedReady = ConcurrentHashMap.newKeySet();
     private static final float GEN_LIFT = 12f;
     private static final float GEN_STEP = 128f;
@@ -234,6 +236,11 @@ public final class NavmeshCache {
         String id = world + "/" + key;
         PATCH.execute(() -> {
             if (!patching.add(id)) {
+                // Batch-next20 slice 2: a bake for this tile is in
+                // flight; re-mark dirty so the finally block below
+                // re-runs against the newest triangles instead of
+                // dropping this rebake.
+                dirtyLive.add(id);
                 return;
             }
             try {
@@ -259,6 +266,12 @@ public final class NavmeshCache {
                 com.badlogic.gdx.Gdx.app.error("JVM-MW", "navmesh-patch", e);
             } finally {
                 patching.remove(id);
+                // Batch-next20 slice 2: requeue once per dirty mark
+                // (loops only while re-marked; null-bake and
+                // gate-return paths never mark, so they terminate).
+                if (dirtyLive.remove(id)) {
+                    rebakeTileLive(world, cell, collision, tx, ty);
+                }
             }
             try {
                 Thread.sleep(2);

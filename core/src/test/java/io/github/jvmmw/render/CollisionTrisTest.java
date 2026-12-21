@@ -1,6 +1,7 @@
 package io.github.jvmmw.render;
 
 import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.collision.BoundingBox;
 
 import java.util.List;
 import java.util.Set;
@@ -43,12 +44,46 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * calls node.updateWorld(parent.world) first, then appendSnap once
  * per new pending with the AssetPrep.java:237-238 snapshot shape,
  * then enqueues one NavmeshCache.rebakeTileLive per overlapped
- * tile; the stash-enable path gains no append call. This test
- * therefore does not compile until the parent lands appendSnap.
- * The bakeRecastTile rows compile against today's
- * NavmeshBaker.java:159-222.
+ * tile; the stash-enable path gains no append call. appendSnap
+ * has since landed (next18); the R1-R9 rows below do not compile
+ * until the parent lands the next20 owner tagging described in
+ * the next20 paragraph below. The bakeRecastTile rows compile
+ * against today's NavmeshBaker.java:159-222.
  *
- * <p>Limitation: this suite calls only appendSnap (planned) read
+ * <p>Slice 2 of batch-next20: recast-disable removal via
+ * owner-tagged chunks. Upstream anchors @ f4bec41:
+ * apps/openmw/mwworld/worldimp.cpp:758-785 (World::disable) -&gt;
+ * apps/openmw/mwworld/scene.cpp:1056-1079 (removeObjectFromScene)
+ * -&gt; navigator/tilecache removeObject (identity erase +
+ * changed-tile, tilecachedrecastmeshmanager.cpp:240-255 per
+ * research); enable re-add is worldimp.cpp:718-729, already the
+ * next18 append anchor above.
+ *
+ * <p>Parent-owned wiring (this file mirrors it, never claims it
+ * exists): CollisionTris.Snap gains final Object owner with a
+ * 4-arg (tris, world, tileKey, owner) ctor, the 3-arg delegating
+ * owner = null so the next18 rows above compile unchanged;
+ * Chunk gains final Object owner (null, set in addChunk from
+ * snap.owner); new public synchronized
+ * List&lt;BoundingBox&gt; removeSnapsByOwner(Object) after appendSnap
+ * -- null owner -&gt; empty, otherwise removeIf(chunk.owner ==
+ * owner) identity collecting new BoundingBox(chunk.aabb) copies.
+ * The owner token is the CellRef instance by identity. Both
+ * populations are tagged: the load bake (AssetPrep.snapshot
+ * passes CollisionMesh.Pending.ref, itself threaded from
+ * CellSceneBuilder.place) and the live drain (drainLivePlace
+ * passes its ref); legacy bake(List&lt;Pending&gt;) chunks stay
+ * owner-null and are never owner-removable. CellSceneBuilder
+ * setRefEnabled (disable-success branch only, exterior +
+ * navBakeDone gate), the recastRemoved re-append guard on the
+ * stash-enable path, commitKeptTiles transfer,
+ * NavmeshCache dirty-requeue, and every rebake enqueue stay
+ * parent-owned GL-manual; the R1-R9 rows below pin only the
+ * CollisionTris seam (removeSnapsByOwner bookkeeping against
+ * the existing appendObjectTris/bakeSnaps/copyRetainedFrom read
+ * paths).
+ *
+ * <p>Limitation: this suite calls only appendSnap read
  * back through the existing appendObjectTris (:126-134), the
  * existing bakeSnaps clear/retain entry points, and the existing
  * NavmeshBaker.bakeRecastTile(float[], int, int) over synthetic TES
@@ -57,9 +92,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * natives, no CellSceneBuilder or NavmeshCache instance, no
  * executor/latch: drainLivePlace glue, the !live Bullet cook,
  * rebakeTileLive latch ordering and tile-range enqueue stay
- * GL-manual. Disable-side ghost chunks and interior
- * (tesSpace=false) rebakes stay deferred and are not pinned here
- * beyond the retain-drop rows below.
+ * GL-manual. Disable-side removal is pinned only at the
+ * CollisionTris seam by the next20 R1-R9 rows (setRefEnabled /
+ * drain / rebake-enqueue glue stays GL-manual); interior
+ * (tesSpace=false) rebakes stay deferred as before.
  */
 class CollisionTrisTest {
     private static final float EPS = 1e-4f;
@@ -316,6 +352,204 @@ class CollisionTrisTest {
             assertEquals(h, t[5], 0.01f);
             assertEquals(h, t[8], 0.01f);
         }
+    }
+
+    /** Assert one returned chunk-AABB copy against hand-padded min/max. */
+    private static void assertBox(BoundingBox box, float minX, float minY, float minZ,
+            float maxX, float maxY, float maxZ) {
+        assertNotNull(box);
+        assertEquals(minX, box.min.x, EPS);
+        assertEquals(minY, box.min.y, EPS);
+        assertEquals(minZ, box.min.z, EPS);
+        assertEquals(maxX, box.max.x, EPS);
+        assertEquals(maxY, box.max.y, EPS);
+        assertEquals(maxZ, box.max.z, EPS);
+    }
+
+    // ---- batch-next20 slice 2: removeSnapsByOwner rows R1-R9 ----
+    // Hand arithmetic shared below: tri() verts (0,0,0) (10,0,0)
+    // (0,0,10) have raw AABB min(0,0,0) max(10,0,10); addChunk pads
+    // +-1 (:106-107) -> min(-1,-1,-1) max(11,1,11). The (100,20,300)
+    // translate gives verts (100,20,300) (110,20,300) (100,20,310),
+    // raw min(100,20,300) max(110,20,310), padded min(99,19,299)
+    // max(111,21,311). The (0,0,500) translate pads to
+    // min(-1,-1,499) max(11,1,511).
+
+    @Test
+    void removeSnapsByOwnerR1BasicRemovesOnlyTaggedChunk() {
+        Object tokA = new Object();
+        Object tokB = new Object();
+        CollisionTris collision = new CollisionTris();
+        collision.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tokA));
+        collision.appendSnap(new CollisionTris.Snap(tri(),
+            new Matrix4().setToTranslation(100f, 20f, 300f), 2L, tokB));
+
+        List<BoundingBox> removed = collision.removeSnapsByOwner(tokA);
+        assertEquals(1, removed.size());
+        // A identity: min(-1,-1,-1) max(11,1,11) per header math.
+        assertBox(removed.get(0), -1f, -1f, -1f, 11f, 1f, 11f);
+        // Wide read-back is B only: 9 floats, (100,20,300) translate.
+        float[] onlyB = {100f, 20f, 300f, 110f, 20f, 300f, 100f, 20f, 310f};
+        assertArrayEquals(onlyB, wide(collision), EPS);
+    }
+
+    @Test
+    void removeSnapsByOwnerR2UntaggedImmuneAndNullOwnerEmpty() {
+        Object tokA = new Object();
+        CollisionTris collision = new CollisionTris();
+        // C untagged via the 3-arg ctor (owner null per spec),
+        // (0,0,500) translate; A tagged identity.
+        collision.appendSnap(new CollisionTris.Snap(tri(),
+            new Matrix4().setToTranslation(0f, 0f, 500f), 3L));
+        collision.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tokA));
+
+        List<BoundingBox> removed = collision.removeSnapsByOwner(tokA);
+        assertEquals(1, removed.size());
+        assertBox(removed.get(0), -1f, -1f, -1f, 11f, 1f, 11f);
+        float[] onlyC = {0f, 0f, 500f, 10f, 0f, 500f, 0f, 0f, 510f};
+        assertArrayEquals(onlyC, wide(collision), EPS);
+
+        // Null owner -> empty, store unchanged (C still there).
+        assertEquals(0, collision.removeSnapsByOwner(null).size());
+        assertArrayEquals(onlyC, wide(collision), EPS);
+    }
+
+    @Test
+    void removeSnapsByOwnerR3UnknownOwnerRemovesNothing() {
+        Object tokA = new Object();
+        CollisionTris collision = new CollisionTris();
+        collision.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tokA));
+
+        assertEquals(0, collision.removeSnapsByOwner(new Object()).size());
+        assertArrayEquals(tri(), wide(collision), EPS);
+    }
+
+    @Test
+    void removeSnapsByOwnerR4IdempotentSecondRemoveEmpty() {
+        Object tokA = new Object();
+        Object tokB = new Object();
+        CollisionTris collision = new CollisionTris();
+        collision.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tokA));
+        collision.appendSnap(new CollisionTris.Snap(tri(),
+            new Matrix4().setToTranslation(100f, 20f, 300f), 2L, tokB));
+        float[] onlyB = {100f, 20f, 300f, 110f, 20f, 300f, 100f, 20f, 310f};
+
+        assertEquals(1, collision.removeSnapsByOwner(tokA).size());
+        assertArrayEquals(onlyB, wide(collision), EPS);
+        // Second remove of the same owner: nothing left to take.
+        assertEquals(0, collision.removeSnapsByOwner(tokA).size());
+        assertArrayEquals(onlyB, wide(collision), EPS);
+    }
+
+    @Test
+    void removeSnapsByOwnerR5MultiChunkOwnerInsertionOrder() {
+        Object tok = new Object();
+        CollisionTris collision = new CollisionTris();
+        collision.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tok));
+        collision.appendSnap(new CollisionTris.Snap(tri(),
+            new Matrix4().setToTranslation(100f, 20f, 300f), 2L, tok));
+
+        List<BoundingBox> removed = collision.removeSnapsByOwner(tok);
+        assertEquals(2, removed.size());
+        // Insertion order: identity box first, translated box second
+        // (min(99,19,299) max(111,21,311) per header math).
+        assertBox(removed.get(0), -1f, -1f, -1f, 11f, 1f, 11f);
+        assertBox(removed.get(1), 99f, 19f, 299f, 111f, 21f, 311f);
+        assertEquals(0, wide(collision).length);
+    }
+
+    @Test
+    void removeSnapsByOwnerR6RetainInterplayBothOrders() {
+        Object tokA = new Object();
+        Object tokB = new Object();
+
+        // Order 1: retain-bake first. bakeSnaps(List.of(), {k1})
+        // (:47-50) drops B (key 2 not retained), keeps A; removing
+        // tokA then takes A: 1 box, wide empty.
+        CollisionTris first = new CollisionTris();
+        first.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tokA));
+        first.appendSnap(new CollisionTris.Snap(tri(),
+            new Matrix4().setToTranslation(100f, 20f, 300f), 2L, tokB));
+        first.bakeSnaps(List.of(), Set.of(1L));
+        assertArrayEquals(tri(), wide(first), EPS);
+        List<BoundingBox> removedFirst = first.removeSnapsByOwner(tokA);
+        assertEquals(1, removedFirst.size());
+        assertBox(removedFirst.get(0), -1f, -1f, -1f, 11f, 1f, 11f);
+        assertEquals(0, wide(first).length);
+
+        // Order 2: remove first, then retain-bake. Removing tokA
+        // takes A leaving B; the retain-bake {k1} then drops B
+        // (key 2) and adds nothing, so A is not resurrected.
+        CollisionTris second = new CollisionTris();
+        second.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tokA));
+        second.appendSnap(new CollisionTris.Snap(tri(),
+            new Matrix4().setToTranslation(100f, 20f, 300f), 2L, tokB));
+        assertEquals(1, second.removeSnapsByOwner(tokA).size());
+        float[] onlyB = {100f, 20f, 300f, 110f, 20f, 300f, 100f, 20f, 310f};
+        assertArrayEquals(onlyB, wide(second), EPS);
+        second.bakeSnaps(List.of(), Set.of(1L));
+        assertEquals(0, wide(second).length);
+    }
+
+    @Test
+    void removeSnapsByOwnerR7CopyRetainedFromIndependence() {
+        Object tokA = new Object();
+        Object tokB = new Object();
+        CollisionTris src = new CollisionTris();
+        src.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tokA));
+        src.appendSnap(new CollisionTris.Snap(tri(),
+            new Matrix4().setToTranslation(100f, 20f, 300f), 2L, tokB));
+        float[] both = {0f, 0f, 0f, 10f, 0f, 0f, 0f, 0f, 10f,
+            100f, 20f, 300f, 110f, 20f, 300f, 100f, 20f, 310f};
+        assertArrayEquals(both, wide(src), EPS);
+
+        // copyRetainedFrom ({k1}) shares the A Chunk instance into
+        // dst (:53-62); removal is list-level in dst only and never
+        // mutates the shared chunk, so src keeps both chunks.
+        CollisionTris dst = new CollisionTris();
+        dst.copyRetainedFrom(src, Set.of(1L));
+        assertArrayEquals(tri(), wide(dst), EPS);
+        List<BoundingBox> removed = dst.removeSnapsByOwner(tokA);
+        assertEquals(1, removed.size());
+        assertBox(removed.get(0), -1f, -1f, -1f, 11f, 1f, 11f);
+        assertEquals(0, wide(dst).length);
+        assertArrayEquals(both, wide(src), EPS);
+    }
+
+    @Test
+    void removeSnapsByOwnerR8ReappendAfterRemoveNoDuplicate() {
+        Object tok = new Object();
+        CollisionTris collision = new CollisionTris();
+        collision.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tok));
+        assertEquals(1, collision.removeSnapsByOwner(tok).size());
+        assertEquals(0, wide(collision).length);
+
+        // Stash-enable simulation: append the same snap again.
+        // Wide must be A exactly once: 9 floats, not 18.
+        collision.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tok));
+        assertEquals(9, wide(collision).length);
+        assertArrayEquals(tri(), wide(collision), EPS);
+    }
+
+    @Test
+    void removeSnapsByOwnerR9ClearInterplayAndRejectedAppend() {
+        Object tok = new Object();
+        CollisionTris collision = new CollisionTris();
+        collision.appendSnap(new CollisionTris.Snap(tri(), new Matrix4(), 1L, tok));
+
+        // bakeSnaps(List.of()) clears first (:41-44): wide 0, and
+        // the later owner-remove finds nothing.
+        collision.bakeSnaps(List.of());
+        assertEquals(0, wide(collision).length);
+        assertEquals(0, collision.removeSnapsByOwner(tok).size());
+
+        // Guard row: rejected 8-float append with tok (addChunk
+        // guard tris.length < 9, CollisionTris.java:86) appends
+        // no chunk, so remove(tok) stays empty.
+        collision.appendSnap(new CollisionTris.Snap(
+            new float[] {0f, 0f, 0f, 10f, 0f, 0f, 0f, 0f}, new Matrix4(), 1L, tok));
+        assertEquals(0, wide(collision).length);
+        assertEquals(0, collision.removeSnapsByOwner(tok).size());
     }
 }
 

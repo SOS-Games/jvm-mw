@@ -49,12 +49,89 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * no Stage, GL, DDS art, Skin, or concrete screen instance. Cursor
  * state at boot, actual layer hiding on screen, the per-frame map
  * feed, and chargen/main-menu suppression stay GL-manual.
+ *
+ * <p>Slice 3 (R3 Slice A) of batch-next20, appended: inventory-mode
+ * co-visibility of pinned windows. Upstream anchors @ f4bec41:
+ * apps/openmw/mwgui/windowmanagerimp.cpp:677-683 (pinned windows
+ * shown in game mode), :694-702 (map/stats/spells force-hidden
+ * while any GUI mode is open), :708-718 (inventory-mode eff
+ * exception co-shows them beside the inventory).
+ * // OpenMW apps/openmw/mwgui/windowmanagerimp.cpp:708-718 @ f4bec41
+ *
+ * <p>Parent-owned wiring (these rows mirror it, never claim it
+ * exists in the tree as read at 37875c6): UiStack.onFrame
+ * (ui/UiStack.java:242-243 today, pinnedLayer.setVisible(
+ * modal.isEmpty())) derives visible iff no modal OR the top modal
+ * (peek, the getMode() analogue) is named "inventory"; and
+ * JvmMwApp.feedRetainedWindows (JvmMwApp.java:7540-7541 today,
+ * uiStack.modalOpen() early-return) allows the retained feed when
+ * the top modal is inventory. The new rows below compile today but
+ * fail until the parent lands the onFrame derive; the feed guard
+ * is parent-owned GL-manual, not exercised here. Known top-only
+ * divergence: pushing map above inventory makes the top "map", so
+ * siblings hide, whereas upstream eff would co-show -- inherent
+ * to Java's non-composite per-window modal model. [Windows] hidden
+ * parity (Slice B) and retained-pane interactivity in inventory
+ * mode stay deferred/GL-manual: Slice A is layer visibility only,
+ * retained roots stay touchable-disabled beside the modal.
+ *
+ * <p>Slice 3 (R3 Slice B hidden parity) of batch-next21, appended:
+ * per-screen hidden derive + toggle, seeding last and gated.
+ * Upstream anchors @ f4bec41:
+ * apps/openmw/mwgui/windowmanagerimp.cpp:677-683 (pinned windows
+ * shown in game mode), :708-718 (inventory-mode exception);
+ * components/settings/categories/windows.hpp:29,40,51,62 ([Windows]
+ * pin/hidden keys, Java cites at WindowRectSettings.java:197-198).
+ * // OpenMW apps/openmw/mwgui/windowmanagerimp.cpp:677-683 @ f4bec41
+ *
+ * <p>Parent-owned wiring (these rows mirror it, never claim it
+ * exists in the tree as read at 37875c6+next20): UiScreen hidden
+ * state (isHidden/setHidden beside isPinned, UiScreen.java:59-62
+ * today); UiStack.onFrame per-retained-root derive
+ * root.setVisible(!invTop || !screen.isHidden()) beside the
+ * existing layer derive (UiStack.java:249-259 today), plus new
+ * UiStack.toggleVisible(screen) flipping hidden only (null
+ * no-op); the four screens' setSettingsStore saveHidden writer
+ * (ungated by pin) in the parent edits, with loadHidden seeding
+ * gated on the GL unhide loop and droppable as a deferred half.
+ * These rows do not compile until the parent adds the hidden
+ * accessors and toggleVisible, and fail until the derive lands.
+ * Existing rows stay green because default hidden=false makes
+ * the derive setVisible(true) for every retained root. The
+ * [Windows] hidden settings round-trip is already pinned by
+ * WindowRectSettingsTest:147-156; the screens' writer/seeding
+ * wiring is parent-owned GL-manual, not exercised here.
+ *
+ * <p>Slice 2 (R3 boot seeding) of batch-next22, appended: one
+ * combo row composing the seams above (hidden + pinned ->
+ * retainRestored -> game-mode derive -> beside-inventory
+ * derive -> own-modal push). Upstream anchors @ f4bec41:
+ * apps/openmw/mwgui/windowmanagerimp.cpp:2214-2241
+ * updatePinnedWindows (boot seeding: setPinned + hidden XOR
+ * mShown per window; ctor call :534-537), :677-683 (game mode
+ * shows pinned regardless of hidden), :708-718 (inventory-mode
+ * co-show honoring hidden).
+ * // OpenMW apps/openmw/mwgui/windowmanagerimp.cpp:2214-2241 @ f4bec41
+ *
+ * <p>Parent-owned wiring (not exercised here, never claimed
+ * present in the tree as read at 37875c6+next20/next21): the
+ * four screens' setSettingsStore seeding lines
+ * setHidden(WindowRectSettings.loadHidden(store, Window.*))
+ * after each pin load, needing skin/stage construction; same
+ * GL-manual status as the next21 writer above. The combo row
+ * compiles and passes on today's seams (UiScreen hidden
+ * accessors, UiStack.retainRestored, the onFrame derive at
+ * UiStack.java:257/:262, the push bypass); it proves the
+ * brick-relevant derive composition a seeded hidden=true
+ * depends on, not the seeding itself. The [Windows] hidden
+ * round-trip stays pinned by WindowRectSettingsTest:147-156.
  */
 class PinnedWindowFeedTest {
 
     /** Pinned-flag screen recording onEnter/onExit and onFrame dt sums. */
     private static final class FrameScreen extends UiScreen {
         boolean pinned;
+        boolean hidden;
         int enters;
         int exits;
         int frames;
@@ -68,6 +145,20 @@ class PinnedWindowFeedTest {
         @Override
         public boolean isPinned() {
             return pinned;
+        }
+
+        // Batch-next21 slice 3: hidden overrides both accessors so
+        // UiStack.toggleVisible's setHidden lands in the same field
+        // isHidden reads (the pinned-field pattern above, plus the
+        // parent-owned setter).
+        @Override
+        public boolean isHidden() {
+            return hidden;
+        }
+
+        @Override
+        public void setHidden(boolean hidden) {
+            this.hidden = hidden;
         }
 
         @Override
@@ -283,6 +374,275 @@ class PinnedWindowFeedTest {
         assertEquals(2, dispatched.size());
         assertEquals(1, stack.depth());
         assertTrue(stack.modalOpen());
+    }
+
+    @Test
+    void pinnedLayerStaysVisibleBesideInventoryHidesUnderDialogAbove() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        FrameScreen map = new FrameScreen("map", true);
+        stack.push(map);
+        assertEquals("map", stack.pop());
+        FrameScreen character = new FrameScreen("character", true);
+        stack.push(character);
+        assertEquals("character", stack.pop());
+        assertTrue(stack.isRetained("map"));
+        assertTrue(stack.isRetained("character"));
+        Group layer = (Group) map.root().getParent();
+        assertNotNull(layer);
+        assertNotSame(container, layer);
+        assertSame(layer, character.root().getParent());
+
+        // Top modal is inventory: the exception keeps the pinned
+        // layer visible beside it.
+        FrameScreen inventory = new FrameScreen("inventory", true);
+        stack.push(inventory);
+        stack.onFrame(0f);
+        assertTrue(layer.isVisible());
+
+        // Dialog pushed above inventory: top is dialog, so hidden.
+        FrameScreen dialog = new FrameScreen("dialog", false);
+        stack.push(dialog);
+        stack.onFrame(0f);
+        assertFalse(layer.isVisible());
+
+        // Dialog popped: inventory is top again, visible beside it.
+        assertEquals("dialog", stack.pop());
+        stack.onFrame(0f);
+        assertTrue(layer.isVisible());
+
+        // Inventory popped (pinned, so it retains; no modal): still visible.
+        assertEquals("inventory", stack.pop());
+        assertTrue(stack.isRetained("inventory"));
+        stack.onFrame(0f);
+        assertTrue(layer.isVisible());
+    }
+
+    @Test
+    void retainedInventoryRepushKeepsLayerVisibleBesideModalInventory() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        FrameScreen inventory = new FrameScreen("inventory", true);
+        stack.push(inventory);
+        assertEquals("inventory", stack.pop());
+        FrameScreen map = new FrameScreen("map", true);
+        stack.push(map);
+        assertEquals("map", stack.pop());
+        assertTrue(stack.isRetained("inventory"));
+        assertTrue(stack.isRetained("map"));
+        Group layer = (Group) map.root().getParent();
+        assertNotNull(layer);
+        assertNotSame(container, layer);
+
+        // Re-push moves the retained inventory root back to the
+        // container and clears retention (the precedent row above).
+        stack.push(inventory);
+        assertFalse(stack.isRetained("inventory"));
+        assertSame(container, inventory.root().getParent());
+
+        // Layer holds only the map sibling now; top is inventory,
+        // so it stays visible beside the modal inventory.
+        stack.onFrame(0f);
+        assertTrue(layer.isVisible());
+
+        // Pop retains it again, back in the pinned layer.
+        assertEquals("inventory", stack.pop());
+        assertTrue(stack.isRetained("inventory"));
+        assertSame(layer, inventory.root().getParent());
+    }
+
+    // Batch-next21 slice 3 row (i): retained hidden pane beside
+    // inventory. invTop=true, so the per-root derive is
+    // setVisible(!true || !isHidden): hidden map -> false,
+    // unhidden character -> true. The layer itself stays visible
+    // under the inventory top (next20 derive, unchanged).
+    @Test
+    void hiddenRetainedInvisibleBesideInventoryLayerStillVisible() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        FrameScreen map = new FrameScreen("map", true);
+        map.setHidden(true);
+        stack.push(map);
+        assertEquals("map", stack.pop());
+        FrameScreen character = new FrameScreen("character", true);
+        stack.push(character);
+        assertEquals("character", stack.pop());
+        assertTrue(stack.isRetained("map"));
+        assertTrue(stack.isRetained("character"));
+        Group layer = (Group) map.root().getParent();
+        assertNotNull(layer);
+        assertNotSame(container, layer);
+        assertSame(layer, character.root().getParent());
+
+        FrameScreen inventory = new FrameScreen("inventory", true);
+        stack.push(inventory);
+        stack.onFrame(0f);
+
+        assertFalse(map.root().isVisible());
+        assertTrue(character.root().isVisible());
+        assertTrue(layer.isVisible());
+        assertTrue(stack.isRetained("map"));
+        assertSame(layer, map.root().getParent());
+    }
+
+    // Batch-next21 slice 3 row (ii), the anti-brick row: popping
+    // inventory leaves no modal, so invTop=false and the derive is
+    // setVisible(!false || !isHidden) = true even for a hidden
+    // retained root. Game mode never hides a retained pane for
+    // hidden alone (windowmanagerimp.cpp:677-683 @ f4bec41).
+    @Test
+    void hiddenRetainedVisibleInGameModeAfterInventoryPop() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        FrameScreen map = new FrameScreen("map", true);
+        map.setHidden(true);
+        stack.push(map);
+        assertEquals("map", stack.pop());
+        assertTrue(stack.isRetained("map"));
+        Group layer = (Group) map.root().getParent();
+        assertNotNull(layer);
+
+        FrameScreen inventory = new FrameScreen("inventory", true);
+        stack.push(inventory);
+        stack.onFrame(0f);
+        assertFalse(map.root().isVisible());
+
+        // Pinned pop retains inventory; no modal remains.
+        assertEquals("inventory", stack.pop());
+        assertTrue(stack.isRetained("map"));
+        stack.onFrame(0f);
+
+        assertTrue(map.root().isVisible());
+        assertTrue(layer.isVisible());
+        assertSame(layer, map.root().getParent());
+    }
+
+    // Batch-next21 slice 3 row (iii): hidden retained pane under a
+    // non-inventory modal. Layer derive (modal empty OR invTop)
+    // is false, so the layer hides. The per-root derive
+    // setVisible(!invTop || !isHidden) with invTop=false and
+    // isHidden=true evaluates !false || !true = true: the root flag
+    // stays visible and the layer invisibility carries the hiding
+    // (root flag moot under a non-inventory modal). Parent fix per
+    // adversarial critic: the assertion follows the contract formula.
+    @Test
+    void hiddenRetainedLayerHiddenUnderNonInventoryModal() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        FrameScreen map = new FrameScreen("map", true);
+        map.setHidden(true);
+        stack.push(map);
+        assertEquals("map", stack.pop());
+        assertTrue(stack.isRetained("map"));
+        Group layer = (Group) map.root().getParent();
+        assertNotNull(layer);
+
+        FrameScreen dialog = new FrameScreen("dialog", false);
+        stack.push(dialog);
+        stack.onFrame(0f);
+
+        assertFalse(layer.isVisible());
+        assertTrue(map.root().isVisible());
+        assertTrue(stack.isRetained("map"));
+        assertSame(layer, map.root().getParent());
+    }
+
+    // Batch-next21 slice 3 row (iv): modal bypass. push sets the
+    // root visible (UiStack.java:67, untouched by the slice) and
+    // the onFrame derive loops retained screens only, so a hidden
+    // screen pushed as a modal stays visible after a frame.
+    @Test
+    void pushHiddenScreenShowsRootAsModalBypass() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        FrameScreen map = new FrameScreen("map", true);
+        map.setHidden(true);
+
+        stack.push(map);
+        assertTrue(map.root().isVisible());
+        assertSame(container, map.root().getParent());
+        assertFalse(stack.isRetained("map"));
+        assertEquals(1, stack.depth());
+
+        stack.onFrame(0f);
+        assertTrue(map.root().isVisible());
+        assertSame(container, map.root().getParent());
+    }
+
+    // Batch-next21 slice 3 row (v): toggleVisible flips hidden
+    // only, both ways, and the next derive follows beside
+    // inventory (invTop=true): hidden -> root invisible;
+    // toggle -> isHidden false -> setVisible(!true || !false)
+    // = true; toggle again -> isHidden true -> false. Retained
+    // and pinned state are untouched; null is a no-op.
+    @Test
+    void toggleVisibleFlipsHiddenDeriveBothWaysBesideInventory() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        FrameScreen map = new FrameScreen("map", true);
+        map.setHidden(true);
+        stack.push(map);
+        assertEquals("map", stack.pop());
+        FrameScreen inventory = new FrameScreen("inventory", true);
+        stack.push(inventory);
+        stack.onFrame(0f);
+        assertFalse(map.root().isVisible());
+
+        stack.toggleVisible(map);
+        assertFalse(map.isHidden());
+        assertTrue(map.isPinned());
+        assertTrue(stack.isRetained("map"));
+        stack.onFrame(0f);
+        assertTrue(map.root().isVisible());
+
+        stack.toggleVisible(map);
+        assertTrue(map.isHidden());
+        assertTrue(map.isPinned());
+        assertTrue(stack.isRetained("map"));
+        stack.onFrame(0f);
+        assertFalse(map.root().isVisible());
+
+        stack.toggleVisible(null);
+        stack.onFrame(0f);
+        assertTrue(map.isHidden());
+        assertFalse(map.root().isVisible());
+        assertTrue(stack.isRetained("map"));
+    }
+
+    // Batch-next22 slice 2 combo row: a seeded hidden+pinned
+    // pane (FrameScreen.setHidden(true) stands in for the
+    // parent-owned loadHidden seeding line, not exercised here)
+    // composes retainRestored + the onFrame derive + the push
+    // bypass. Game mode: invTop=false, so the per-root derive
+    // setVisible(!false || !isHidden) = true even hidden
+    // (windowmanagerimp.cpp:677-683 @ f4bec41) -- not a brick.
+    // Beside inventory: invTop=true and isHidden=true, so
+    // setVisible(!true || !true) = false -- the hidden state.
+    // Own-modal push (map): push sets the root visible
+    // (UiStack.java:67) and the derive loops retained screens
+    // only, so the pane shows again as a modal.
+    @Test
+    void seededHiddenPinnedGameVisibleBesideInventoryInvisibleModalVisible() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        FrameScreen map = new FrameScreen("map", true);
+        map.setHidden(true);
+
+        stack.retainRestored(map);
+        assertTrue(stack.isRetained("map"));
+        stack.onFrame(0f);
+        assertTrue(map.root().isVisible());
+
+        FrameScreen inventory = new FrameScreen("inventory", true);
+        stack.push(inventory);
+        stack.onFrame(0f);
+        assertFalse(map.root().isVisible());
+
+        assertEquals("inventory", stack.pop());
+        stack.push(map);
+        assertTrue(map.root().isVisible());
+        assertSame(container, map.root().getParent());
+        assertFalse(stack.isRetained("map"));
     }
 }
 

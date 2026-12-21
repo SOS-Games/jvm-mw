@@ -1021,6 +1021,8 @@ public final class EsmFile {
                 case "NAME" -> crea.id = esm.getHString();
                 case "FNAM" -> crea.name = esm.getHString();
                 case "MODL" -> crea.model = esm.getHString();
+                // OpenMW components/esm3/loadcrea.cpp:54 @ f4bec41 (SCRI, mirroring NPC).
+                case "SCRI" -> crea.scriptId = esm.getHString();
                 case "FLAG" -> {
                     esm.getSubHeader();
                     crea.flags = esm.getI32() & 0xFF;
@@ -1119,6 +1121,19 @@ public final class EsmFile {
                     }
                 }
                 case "CNDT" -> readPackageCell(esm, crea.id, crea.packages);
+                case "NPCO" -> {
+                    // OpenMW components/esm3/loadcrea.cpp:71-73 @ f4bec41
+                    // (mirroring the NPC parse minus the inventory list:
+                    // EsmCreature carries counts only).
+                    esm.getSubHeader();
+                    int count = esm.getI32();
+                    int n = Math.min(esm.leftSub(), 32);
+                    String item = n > 0 ? esm.takeString(n) : "";
+                    esm.skipRestOfSub();
+                    if (!item.isEmpty()) {
+                        crea.inventoryCounts.merge(item.trim().toLowerCase(Locale.ROOT), count, Integer::sum);
+                    }
+                }
                 default -> esm.skipHSub();
             }
         }

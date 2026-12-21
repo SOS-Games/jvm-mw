@@ -92,6 +92,59 @@ public final class WindowMaximizeGesture {
         return true;
     }
 
+    /**
+     * Batch-next21 slice 3: plain-double-click half, mirroring
+     * {@link #touchDown} with the shift gate inverted. Fires (true,
+     * count reset) only on a second tap inside the window with shift
+     * NOT down; a shift second tap returns false so the maximize
+     * half keeps precedence; a first tap returns false so a drag
+     * can start. Each screen uses its OWN gesture instance for the
+     * toggle listener, attached after the maximize listener and
+     * before the drag listener.
+     */
+    public boolean touchDownPlainDoubleTap(int pointer, int button) {
+        if (pointer != 0 || button != 0) {
+            return false;
+        }
+        long now = nanoClock.getAsLong();
+        if (tapCount == 0 || now - lastTapNanos > DOUBLE_TAP_NANOS) {
+            tapCount = 1;
+            lastTapNanos = now;
+            return false;
+        }
+        lastTapNanos = now;
+        if (shiftDown.getAsBoolean()) {
+            // Shift second tap belongs to the maximize half; restart
+            // the plain count from this tap.
+            tapCount = 1;
+            return false;
+        }
+        tapCount = 0;
+        return true;
+    }
+
+    /**
+     * Batch-next21 slice 3: plain-double-click adapter mirroring
+     * {@link #maximizeListener}; runs onToggle once when
+     * {@link #touchDownPlainDoubleTap} fires and consumes the event.
+     * Every non-firing press returns false so the title drag
+     * listener can still start.
+     */
+    public static InputListener toggleListener(WindowMaximizeGesture gesture, Runnable onToggle) {
+        Objects.requireNonNull(gesture, "gesture");
+        Objects.requireNonNull(onToggle, "onToggle");
+        return new InputListener() {
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                if (!gesture.touchDownPlainDoubleTap(pointer, button)) {
+                    return false;
+                }
+                onToggle.run();
+                return true;
+            }
+        };
+    }
+
     // OpenMW mwgui/windowbase.cpp:53-62 @ f4bec41 (SupportDoubleClick
     // button wiring to onDoubleClick) and :71-74 (onDoubleClick ->
     // onTitleDoubleClicked) @ f4bec41. libGDX adapter: forwards

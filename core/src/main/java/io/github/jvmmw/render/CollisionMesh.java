@@ -214,6 +214,12 @@ public final class CollisionMesh {
         final int gridX;
         final int gridY;
         final boolean live;
+        /**
+         * Batch-next20 slice 2: placing ref, threaded through as the
+         * recast owner token (AssetPrep.snapshot). Null on legacy
+         * construction paths.
+         */
+        final io.github.jvmmw.esm.CellRef ref;
 
         public Pending(CollisionMesh mesh, SceneNode node) {
             this(mesh, node, 0, 0, false);
@@ -224,11 +230,17 @@ public final class CollisionMesh {
         }
 
         public Pending(CollisionMesh mesh, SceneNode node, int gridX, int gridY, boolean live) {
+            this(mesh, node, gridX, gridY, live, null);
+        }
+
+        public Pending(CollisionMesh mesh, SceneNode node, int gridX, int gridY, boolean live,
+                io.github.jvmmw.esm.CellRef ref) {
             this.mesh = mesh;
             this.node = node;
             this.gridX = gridX;
             this.gridY = gridY;
             this.live = live;
+            this.ref = ref;
         }
     }
 }

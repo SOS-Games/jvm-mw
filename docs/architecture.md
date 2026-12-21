@@ -325,7 +325,7 @@ Keys and the HUD are `JvmMwApp`, not a separate input class. Polling of WASD is 
 
 Hour: `ClearCycle` (`render/ClearCycle.java`). Slider, `[` `]`, and Play. `hoursPassed` counts hours moved forward only. Exteriors copy the cycle into `CellLighting` via `applyExteriorCycle`. Stars after sunset. No other weather. Sunglare is not drawn (`SkySun` class comment: “No sunglare flash yet”).
 
-Aim name: `syncAimName` (`1162`) → `CellSceneBuilder.aimName` → `NpcMannequin.lookName` (`1433`). The look ray hits an actor AABB, then `BulletWorld.blockedSegment` (`770`) hides the name when a world or heightfield triangle sits between the eye and that hit. `nearestPackages` (`1416`, the E key) does not call `blockedSegment`. Whether the harbor mirror runs is an occlusion query of the water plane, not this ray.
+Aim name: `syncAimName` → `CellSceneBuilder.scanE` (the single E arbitration pass) → the winning pick's caption. The old per-frame `lookName` scan was deleted in batch next22; the caption now comes from the same pick the E key uses, and `scanE` does not call `blockedSegment`, so a name can show through a wall. Whether the harbor mirror runs is an occlusion query of the water plane, not this ray.
 
 ## Debug
 

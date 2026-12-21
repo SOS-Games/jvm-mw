@@ -589,6 +589,23 @@ public final class SpellListScreen extends UiScreen {
                     onResize(window.getStage().getWidth(), window.getStage().getHeight());
                 }
             }));
+        // Batch-next21 slice 3: plain double-click toggles [Windows]
+        // hidden (windowmanagerimp.cpp:1709-1719 @ f4bec41), attached
+        // after maximize and before drag so tap 2 never starts a drag.
+        // Batch-next22 slice 2: boot seeding from cfg below mirrors
+        // updatePinnedWindows (windowmanagerimp.cpp:2214-2241 @ f4bec41;
+        // assignment equals the hidden XOR mShown given the default-false
+        // field). The writer stays unconditional (no !pinned gate) so a
+        // seeded pinned-hidden pane recovers in-session.
+        window.addListener(WindowMaximizeGesture.toggleListener(
+            new WindowMaximizeGesture(() -> System.nanoTime(),
+                () -> com.badlogic.gdx.Gdx.input.isKeyPressed(com.badlogic.gdx.Input.Keys.SHIFT_LEFT)
+                    || com.badlogic.gdx.Gdx.input.isKeyPressed(com.badlogic.gdx.Input.Keys.SHIFT_RIGHT)),
+            () -> {
+                setHidden(!isHidden());
+                io.github.jvmmw.settings.WindowRectSettings.saveHidden(store,
+                    io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, isHidden());
+            }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
             io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, store, () -> winSettings,
@@ -606,6 +623,7 @@ public final class SpellListScreen extends UiScreen {
         });
         pinState.setPinned(io.github.jvmmw.settings.WindowRectSettings.loadPin(store,
             io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS));
+        setHidden(io.github.jvmmw.settings.WindowRectSettings.loadHidden(store, io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS));
     }
 
     private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {

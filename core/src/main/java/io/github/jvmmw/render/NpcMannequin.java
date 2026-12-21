@@ -382,6 +382,28 @@ public final class NpcMannequin {
      * iterator-remove, skipping {@code exclude} (the player avatar). Null on
      * miss. Pure over the given list so tests pin it headless.
      */
+    /**
+     * Batch-next21 slice 1 (A4): corpse loot holder for a scripted
+     * {@code Activate} on a corpse ref (interpretercontext.cpp:440-453
+     * @ f4bec41 re-enters the standard loot action). Identity scan
+     * for the dead actor placed from {@code ref}, lazy corpse build
+     * like {@link #nearestCorpse}. Null on miss.
+     */
+    ContainerOpen.Placed corpseForRef(CellRef ref, EsmFile.LoadedCell cell) {
+        if (ref == null) {
+            return null;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.dead && actor.cellRef == ref) {
+                if (actor.corpse == null) {
+                    actor.corpse = buildCorpse(actor, cell);
+                }
+                return actor.corpse;
+            }
+        }
+        return null;
+    }
+
     static NpcActor takeActorByRef(List<NpcActor> actors, CellRef ref, NpcActor exclude) {
         if (actors == null || ref == null) {
             return null;
@@ -4736,13 +4758,16 @@ public final class NpcMannequin {
     }
 
     /** Corpse pick for E: nearest dead NPC in door range, loot holder built once. */
-    public CorpsePick nearestCorpse(Vector3 origin, Vector3 direction, EsmFile.LoadedCell cell) {
+    public CorpsePick nearestCorpse(Vector3 origin, Vector3 direction, EsmFile.LoadedCell cell, float maxDist) {
         pickRay.set(origin, direction);
         NpcActor best = null;
-        float bestDist = DoorSwing.maxActivateDistance(DebugVars.activateDist,
-            cell == null ? null : cell.gmsts.get("imaxactivatedist"));
+        float bestDist = maxDist;
         for (NpcActor actor : actors) {
-            if (!actor.dead || actor.creature) {
+            // Batch-next21 slice 1 (B): dead creatures are lootable
+            // too (mwclass/creature.cpp:475-483 @ f4bec41); the old
+            // creature skip is dropped. Their contents come from the
+            // NPCO projection in corpseContents.
+            if (!actor.dead) {
                 continue;
             }
             pickBox.inf();
@@ -4763,7 +4788,9 @@ public final class NpcMannequin {
         if (best.corpse == null) {
             best.corpse = buildCorpse(best, cell);
         }
-        return new CorpsePick(best.corpse, bestDist);
+        CorpsePick pick = new CorpsePick(best.corpse, bestDist);
+        pick.cellRef = best.cellRef;
+        return pick;
     }
 
     /**
@@ -4807,8 +4834,18 @@ public final class NpcMannequin {
             }
             return contents;
         }
+        // Batch-next21 slice 1 (B8): keyed on npcRecord == null —
+        // creatures project their NPCO counts (creature.cpp:172
+        // @ f4bec41); the gold pool is barter money, never loot here.
         EsmNpc npc = actor.npcRecord;
-        Map<String, Integer> counts = npc == null ? Map.of() : npc.inventoryCounts;
+        Map<String, Integer> counts;
+        if (npc != null) {
+            counts = npc.inventoryCounts;
+        } else if (actor.creaRecord != null) {
+            counts = actor.creaRecord.inventoryCounts;
+        } else {
+            counts = Map.of();
+        }
         for (Map.Entry<String, Integer> entry : counts.entrySet()) {
             String id = entry.getKey();
             int count = entry.getValue() == null ? 0 : entry.getValue();
@@ -4833,6 +4870,13 @@ public final class NpcMannequin {
     public static final class CorpsePick {
         public final ContainerOpen.Placed placed;
         public final float dist;
+        /**
+         * Batch-next21 slice 1: the dead actor's placement ref,
+         * stamped at the pick site (mirrors ActorPick.cellRef) so the
+         * E dispatch can offer the corpse to scripted activation.
+         * Null when unstamped (tests only).
+         */
+        public io.github.jvmmw.esm.CellRef cellRef;
 
         CorpsePick(ContainerOpen.Placed placed, float dist) {
             this.placed = placed;
@@ -6383,12 +6427,11 @@ public final class NpcMannequin {
      * Closest NPC or creature within the door use range. Closer than a door,
      * chest, or item wins; a tie leaves those alone. The text is the package list.
      */
-    public ActorPick nearestPackages(Vector3 origin, Vector3 direction, EsmFile.LoadedCell cell) {
+    public ActorPick nearestPackages(Vector3 origin, Vector3 direction, EsmFile.LoadedCell cell, float maxDist) {
         if (cell == null) {
             return null;
         }
-        NpcActor actor = closestHit(origin, direction,
-            DoorSwing.maxActivateDistance(DebugVars.activateDist, cell.gmsts.get("imaxactivatedist")));
+        NpcActor actor = closestHit(origin, direction, maxDist);
         if (actor == null) {
             return null;
         }
@@ -6397,29 +6440,10 @@ public final class NpcMannequin {
         EsmNpc npc = actor.creature ? null : cell.npcs.get(id.toLowerCase(java.util.Locale.ROOT));
         ActorPick pick = new ActorPick(origin.dst(aimPoint), AiPackage.format(id, name, actor.packages), npc);
         pick.cellRef = actor.cellRef;
+        // Batch-next21 slice 2: stamp the caption name beside the
+        // ref stamp, falling back to the placed name when empty.
+        pick.displayName = name.isEmpty() ? id : name;
         return pick;
-    }
-
-    /**
-     * Display name when the look ray hits an NPC or creature and no wall is
-     * in front of them. Empty when the crosshair is on the ground or a building.
-     */
-    public String lookName(Vector3 origin, Vector3 direction, EsmFile.LoadedCell cell) {
-        if (cell == null) {
-            return "";
-        }
-        NpcActor actor = closestHit(origin, direction, Float.POSITIVE_INFINITY);
-        if (actor == null) {
-            return "";
-        }
-        if (BulletWorld.blockedSegment(origin.x, origin.y, origin.z, aimPoint.x, aimPoint.y, aimPoint.z)) {
-            return "";
-        }
-        String name = displayName(actor, cell);
-        if (name.isEmpty()) {
-            name = actor.placed.name == null ? "" : actor.placed.name;
-        }
-        return name;
     }
 
     private NpcActor closestHit(Vector3 origin, Vector3 direction, float maxDist) {
@@ -6464,6 +6488,13 @@ public final class NpcMannequin {
         public final EsmNpc npc;
         /** Retained placement identity for scripted activation; null when unknown. */
         public io.github.jvmmw.esm.CellRef cellRef;
+        /**
+         * Batch-next21 slice 2: caption name for the aim tooltip,
+         * stamped at the pick site ({@link #displayName} with a
+         * placed-name fallback). {@code text} stays the package
+         * log, never the caption.
+         */
+        public String displayName = "";
 
         ActorPick(float dist, String text, EsmNpc npc) {
             this.dist = dist;

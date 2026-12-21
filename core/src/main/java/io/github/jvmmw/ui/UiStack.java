@@ -236,17 +236,42 @@ public final class UiStack {
      * every retained screen. Batch-next19 slice 2: also derive the
      * pinned layer's visibility here — pinned windows show in game
      * mode only and hide under any GUI mode (windowmanagerimp.cpp:
-     * 677-683 pinned shown, :694-702 force-hidden @ f4bec41). The
-     * inventory-mode co-show exception (:708-718) stays deferred.
+     * 677-683 pinned shown, :694-702 force-hidden @ f4bec41). Batch
+     * next20 slice 3: inventory mode co-shows them beside the
+     * inventory (eff gate, :708-718); the top-only check is faithful
+     * (upstream getMode() is the mode-stack back), with the known
+     * divergence that a window pushed above inventory hides siblings
+     * where upstream would co-show (non-composite Java model).
+     * Retained roots stay touchable-disabled beside the modal —
+     * visibility parity only; interactivity belongs to the deferred
+     * shown/allowed model. Batch-next21 slice 3: per-pane [Windows]
+     * hidden derive beside the inventory only — game mode ignores
+     * hidden (:677-683), so a hidden pane can never brick out of
+     * sight; under a non-inventory modal the layer hides and the
+     * root flag is moot. Boot seeding from cfg landed in batch
+     * next22 slice 2 (each screen seeds beside its pin load).
      */
     public void onFrame(float dt) {
-        pinnedLayer.setVisible(modal.isEmpty());
         UiScreen top = modal.peek();
+        boolean invTop = top != null && "inventory".equals(top.name());
+        pinnedLayer.setVisible(modal.isEmpty() || invTop);
         if (top != null) {
             top.onFrame(dt);
         }
         for (UiScreen screen : retained.values()) {
+            screen.root().setVisible(!invTop || !screen.isHidden());
             screen.onFrame(dt);
+        }
+    }
+
+    /**
+     * Batch-next21 slice 3: flip one screen's [Windows] hidden flag
+     * (windowmanagerimp.cpp:1709-1719 @ f4bec41); the onFrame derive
+     * applies it next frame. Null is a no-op.
+     */
+    public void toggleVisible(UiScreen screen) {
+        if (screen != null) {
+            screen.setHidden(!screen.isHidden());
         }
     }
 

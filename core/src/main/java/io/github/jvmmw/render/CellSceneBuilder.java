@@ -115,6 +115,94 @@ public final class CellSceneBuilder {
         }
     }
 
+    /**
+     * One E-press arbitration pass (worldimp.cpp:1703-1727 @ f4bec41:
+     * a single center raycast, the nearest hit is the focus). Batch
+     * next20 slice 1: every E consumer reads this one scan instead of
+     * re-scanning per site; living NPCs and corpses are both Actor
+     * hits there, so the corpse is a distinct 6th candidate here
+     * instead of reusing the actor slot. Dists are {@code +INF} for
+     * absent picks.
+     */
+    public static final class EPick {
+        public final int winner;
+        public final DoorSwing.Hit door;
+        public final ContainerOpen.Hit cont;
+        public final ItemTake.Hit item;
+        public final NpcMannequin.ActorPick actor;
+        public final NpcMannequin.CorpsePick corpse;
+        public final ActiPlaced acti;
+        public final float doorDist;
+        public final float contDist;
+        public final float itemDist;
+        public final float actorDist;
+        public final float actiDist;
+        public final float corpseDist;
+        /**
+         * Scripted-activation offer ref (winner's CellRef): null on
+         * winner 0, an unstamped corpse (winner 6), or the beyond-base
+         * door reject (worldimp.cpp:918-920 @ f4bec41). Batch-next21
+         * slice 1: winner 6 yields the corpse ref so corpses join the
+         * winners 1-5 scripted offer; loot-after-scripted is the E
+         * dispatch's job. The door reject applies ONLY here — the
+         * stored door hit keeps its post-gate re-read in
+         * {@link #activateFromEPick}.
+         */
+        public final io.github.jvmmw.esm.CellRef ref;
+        /** Winning living NPC record (winner 1), or null; creatures yield null. */
+        public final EsmNpc npc;
+        /** Winning book placement (winner 4 with the book flag only), or null. */
+        public final ItemTake.Placed book;
+        /** Winning corpse loot placement (winner 6 only), or null. */
+        public final ContainerOpen.Placed corpsePlaced;
+
+        EPick(DoorSwing.Hit door, ContainerOpen.Hit cont, ItemTake.Hit item,
+                NpcMannequin.ActorPick actor, NpcMannequin.CorpsePick corpse,
+                ActiPlaced acti, float baseDist) {
+            this.door = door;
+            this.cont = cont;
+            this.item = item;
+            this.actor = actor;
+            this.corpse = corpse;
+            this.acti = acti;
+            this.doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
+            this.contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
+            this.itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
+            this.actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
+            this.actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
+            this.corpseDist = corpse == null ? Float.POSITIVE_INFINITY : corpse.dist;
+            int w = pickWinner(doorDist, contDist, itemDist, actorDist, actiDist, corpseDist);
+            // OpenMW worldimp.cpp:918-920 @ f4bec41: a beyond-base
+            // actor/corpse focus is rejected outright (no re-pick);
+            // actors never allow telekinesis (actor.cpp:60-63).
+            if ((w == 1 && actorDist > baseDist && !DoorSwing.allowTelekinesisActor())
+                    || (w == 6 && corpseDist > baseDist && !DoorSwing.allowTelekinesisActor())) {
+                w = 0;
+            }
+            this.winner = w;
+            io.github.jvmmw.esm.CellRef r = null;
+            switch (winner) {
+                case 1 -> r = actor.cellRef;
+                case 2 -> {
+                    if (!(doorDist > baseDist && door.door.cellRef != null
+                            && !DoorSwing.allowTelekinesisDoor(door.door.teleport,
+                                door.door.cellRef.locked, door.door.cellRef.trap))) {
+                        r = door.door.cellRef;
+                    }
+                }
+                case 3 -> r = cont.container.cellRef;
+                case 4 -> r = item.item.cellRef;
+                case 5 -> r = acti.cellRef;
+                case 6 -> r = corpse.cellRef;
+                default -> r = null;
+            }
+            this.ref = r;
+            this.npc = winner == 1 && actor != null ? actor.npc : null;
+            this.book = winner == 4 && item != null && item.item.book ? item.item : null;
+            this.corpsePlaced = winner == 6 && corpse != null ? corpse.placed : null;
+        }
+    }
+
     public final java.util.List<ActiPlaced> activators = new java.util.ArrayList<>();
     /** App-supplied lock context: key presence by key id. Null = ungated. */
     public java.util.function.Predicate<String> lockKeyProvider;
@@ -202,6 +290,14 @@ public final class CellSceneBuilder {
     private final IdentityHashMap<CellRef, SceneNode> nodeByRef = new IdentityHashMap<>();
     /** Removed placements by ref identity; stash presence is the disable source of truth. */
     private final IdentityHashMap<CellRef, Object> disabledStash = new IdentityHashMap<>();
+    /**
+     * Batch-next20 slice 2: refs whose recast chunks a disable
+     * actually removed. Stash-enable re-appends exactly for these
+     * (consumed on use, so it cannot double-append); cleared in
+     * {@link #begin} and transferred in {@link #commitKeptTiles}.
+     */
+    private final java.util.Set<CellRef> recastRemoved =
+        java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     /** Stage 1.5: never-placed refs queued by a live Enable; drained at update() head. */
     private final ArrayDeque<CellRef> pendingLivePlace = new ArrayDeque<>();
     private final Vector3 tmpPos = new Vector3();
@@ -310,6 +406,7 @@ public final class CellSceneBuilder {
         pendingCol.clear();
         nodeByRef.clear();
         disabledStash.clear();
+        recastRemoved.clear();
         pendingLivePlace.clear();
         pathgridDebug.dispose();
         colliderDebug.dispose();
@@ -463,6 +560,17 @@ public final class CellSceneBuilder {
             if (nodeByRef.containsKey(r)) {
                 disabledStash.put(r, keepFrom.disabledStash.get(r));
                 sit.remove();
+            }
+        }
+        // Batch-next20 slice 2: the recast-removed guard rides along
+        // with the stash, so disable -> walk-swap -> enable still
+        // re-appends exactly once on the new builder.
+        Iterator<CellRef> rit = keepFrom.recastRemoved.iterator();
+        while (rit.hasNext()) {
+            CellRef r = rit.next();
+            if (nodeByRef.containsKey(r)) {
+                recastRemoved.add(r);
+                rit.remove();
             }
         }
     }
@@ -1173,24 +1281,43 @@ public final class CellSceneBuilder {
         return best;
     }
 
-    public String activateLooking(Vector3 origin, Vector3 direction) {
+    /**
+     * Batch next20 slice 1: the single E arbitration pass
+     * (worldimp.cpp:1703-1727 @ f4bec41). All six scans take the
+     * telekinesis cap (batch next22 slice 1); the EPick constructor
+     * rejects beyond-base actor/corpse winners outright.
+     */
+    public EPick scanE(Vector3 origin, Vector3 direction) {
         float maxDist = activationMaxDistance();
-        float baseDist = activationBaseDistance();
         DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
         ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
         ItemTake.Hit item = items.nearest(origin, direction, maxDist);
-        NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
+        NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell, maxDist);
+        NpcMannequin.CorpsePick corpse = mannequin.nearestCorpse(origin, direction, cell, maxDist);
         ActiPlaced acti = nearestActi(origin, direction, maxDist);
-        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
-        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
-        float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
-        float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
-        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
+        return new EPick(door, cont, item, actor, corpse, acti, activationBaseDistance());
+    }
+
+    public String activateLooking(Vector3 origin, Vector3 direction) {
+        return activateFromEPick(scanE(origin, direction));
+    }
+
+    /** Default activation dispatch over one {@link #scanE} pass (batch next20 slice 1). */
+    public String activateFromEPick(EPick pick) {
+        float baseDist = activationBaseDistance();
+        DoorSwing.Hit door = pick.door;
+        ContainerOpen.Hit cont = pick.cont;
+        ItemTake.Hit item = pick.item;
+        float doorDist = pick.doorDist;
+        float contDist = pick.contDist;
         // Batch-next18 slice 1: one arbitration (worldimp.cpp:1703-1727
         // single-nearest analogue). A winning activator is NullAction
         // (activator.cpp:116-131 @ f4bec41) and blocks fallback: "".
-        return switch (pickWinner(doorDist, contDist, itemDist, actorDist, actiDist)) {
-            case 1 -> actor.text;
+        // Case 6 (corpse) also yields "": batch-next21 slice 1 moved
+        // the E dispatch's loot arm below the scripted offer, so this
+        // is unreachable via E (the loot arm returns first).
+        return switch (pick.winner) {
+            case 1 -> pick.actor.text;
             case 2 -> {
                 String gated = applyLockGate(door.door.cellRef, "LockedDoor",
                     doorDist > baseDist);
@@ -1228,6 +1355,7 @@ public final class CellSceneBuilder {
                 yield msg;
             }
             case 5 -> "";
+            case 6 -> "";
             default -> null;
         };
     }
@@ -1251,9 +1379,26 @@ public final class CellSceneBuilder {
         return itemId;
     }
 
-    /** Name under the crosshair, or empty when it is not on an NPC or creature. */
+    /**
+     * Name under the crosshair, or empty when the pick has no
+     * caption. Batch-next21 slice 2: rides the same single
+     * {@link #scanE} pass as activation (worldimp.cpp:893-922
+     * @ f4bec41), so a nearer door/container/item/activator/corpse
+     * captions (or blanks, for an unnamed activator) instead of the
+     * NPC name behind it. Full scan per frame, matching upstream's
+     * once-per-frame focus update (engine.cpp:345-349 @ f4bec41).
+     */
     public String aimName(Vector3 origin, Vector3 direction) {
-        return mannequin.lookName(origin, direction, cell);
+        return tooltipText(scanE(origin, direction), this::fnamOf);
+    }
+
+    /** FNAM lookup for captions: empty when the cell or record is absent. */
+    private String fnamOf(String id) {
+        if (id == null || cell == null) {
+            return "";
+        }
+        EsmObject obj = cell.objects.get(id.toLowerCase(Locale.ROOT));
+        return obj != null && !obj.name.isEmpty() ? obj.name : "";
     }
 
     /**
@@ -1262,26 +1407,11 @@ public final class CellSceneBuilder {
      * Creatures pick as null so their package log still wins.
      */
     public EsmNpc lookedNpc(Vector3 origin, Vector3 direction) {
-        float maxDist = activationMaxDistance();
-        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
-        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
-        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
-        NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
-        if (actor == null || actor.npc == null) {
-            return null;
-        }
-        ActiPlaced acti = nearestActi(origin, direction, maxDist);
-        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
-        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
-        float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
-        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
-        // Batch-next16 slice 3: the old inline strict-< chain is exactly
-        // pickWinner == 1 (worldimp.cpp:1703-1727 single-nearest
-        // analogue); scan dists are bounded finite. Batch-next19 slice 3:
-        // finite actiDist now too, so a nearer (or tied) ACTI suppresses
-        // dialogue and the E chain offers it to scripted activation.
-        return pickWinner(doorDist, contDist, itemDist, actor.dist, actiDist) == 1
-            ? actor.npc : null;
+        // Batch-next20 slice 1: wrapper over the single scanE pass.
+        // The creature fall-through is preserved: a creature winner
+        // has npc == null, so its package log still wins downstream.
+        EPick pick = scanE(origin, direction);
+        return pick.winner == 1 && pick.npc != null ? pick.npc : null;
     }
 
     /**
@@ -1291,26 +1421,11 @@ public final class CellSceneBuilder {
      * of being taken silently (bookwindow.cpp take button @ f4bec41).
      */
     public ItemTake.Placed lookedBookItem(Vector3 origin, Vector3 direction) {
-        float maxDist = activationMaxDistance();
-        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
-        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
-        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
-        if (item == null || !item.item.book) {
-            return null;
-        }
-        NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
-        ActiPlaced acti = nearestActi(origin, direction, maxDist);
-        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
-        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
-        float itemDist = item.dist;
-        float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
-        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
-        // Batch-next18 slice 1: pickWinner order (book loses door/cont
-        // ties, keeps actor ties). Batch-next19 slice 3: finite
-        // actiDist (a strictly nearer ACTI suppresses the book; an
-        // exact tie keeps it, item <= acti branch).
-        return pickWinner(doorDist, contDist, itemDist, actorDist, actiDist) == 4
-            ? item.item : null;
+        // Batch-next20 slice 1: wrapper over the single scanE pass.
+        // EPick.book is set only on a winner-4 book-flagged item, so
+        // the old item/book guards are subsumed by the derivation.
+        EPick pick = scanE(origin, direction);
+        return pick.winner == 4 ? pick.book : null;
     }
 
     /**
@@ -1318,28 +1433,86 @@ public final class CellSceneBuilder {
      * &lt;, then door &lt;= container &lt;= item &lt;= acti), extracted as
      * a pure helper so it is headless-testable. Absent picks arrive as
      * {@code +INF}: 0 = none, 1 = actor, 2 = door, 3 = container,
-     * 4 = item, 5 = activator.
+     * 4 = item, 5 = activator. The 5-arg form delegates with
+     * {@code corpseDist = +INF} (batch next20 slice 1), so every
+     * pre-existing row is unchanged.
      */
     static int pickWinner(float doorDist, float contDist, float itemDist,
             float actorDist, float actiDist) {
+        return pickWinner(doorDist, contDist, itemDist, actorDist, actiDist,
+            Float.POSITIVE_INFINITY);
+    }
+
+    /**
+     * Six-candidate form (batch next20 slice 1): corpse is 6. The
+     * cascade extends the 5-arg order — actor strict {@code <} all
+     * five rivals, door/cont/item {@code <= corpse}, acti finite
+     * {@code <= corpse}, then finite corpse — so every current tie
+     * is preserved and exactly one new tie appears: living
+     * {@code ==} corpse goes to the corpse (actor strict
+     * {@code < corpse} fails; practically unreachable).
+     * OpenMW apps/openmw/mwworld/worldimp.cpp:1703-1727 @ f4bec41.
+     */
+    static int pickWinner(float doorDist, float contDist, float itemDist,
+            float actorDist, float actiDist, float corpseDist) {
         if (Float.isFinite(actorDist) && actorDist < doorDist && actorDist < contDist
-                && actorDist < itemDist && actorDist < actiDist) {
+                && actorDist < itemDist && actorDist < actiDist && actorDist < corpseDist) {
             return 1;
         }
         if (Float.isFinite(doorDist) && doorDist <= contDist && doorDist <= itemDist
-                && doorDist <= actiDist) {
+                && doorDist <= actiDist && doorDist <= corpseDist) {
             return 2;
         }
-        if (Float.isFinite(contDist) && contDist <= itemDist && contDist <= actiDist) {
+        if (Float.isFinite(contDist) && contDist <= itemDist && contDist <= actiDist
+                && contDist <= corpseDist) {
             return 3;
         }
-        if (Float.isFinite(itemDist) && itemDist <= actiDist) {
+        if (Float.isFinite(itemDist) && itemDist <= actiDist && itemDist <= corpseDist) {
             return 4;
         }
-        if (Float.isFinite(actiDist)) {
+        if (Float.isFinite(actiDist) && actiDist <= corpseDist) {
             return 5;
         }
+        if (Float.isFinite(corpseDist)) {
+            return 6;
+        }
         return 0;
+    }
+
+    /**
+     * Batch-next21 slice 2: crosshair caption for one pick pass —
+     * the same single focus drives activation and tooltip upstream
+     * (worldimp.cpp:893-922 @ f4bec41; mwgui/tooltips.cpp:353-383:
+     * no tooltip hides the whole caption). Doors/containers/items
+     * caption by FNAM-or-id (nameorid.hpp:14-22 @ f4bec41), actors by
+     * their stamped display name, corpses by their loot title, and
+     * activators by FNAM-or-nothing with NO id fallback (mwclass/
+     * activator.cpp:80-114, gate :94-97 @ f4bec41).
+     */
+    static String tooltipText(EPick pick, java.util.function.Function<String, String> fnam) {
+        return switch (pick.winner) {
+            case 1 -> pick.actor == null || pick.actor.displayName == null
+                ? "" : pick.actor.displayName;
+            case 2 -> pick.door == null ? "" : nameOrId(pick.door.door.refId, fnam);
+            case 3 -> pick.cont == null ? "" : nameOrId(pick.cont.container.refId, fnam);
+            case 4 -> pick.item == null ? "" : nameOrId(pick.item.item.refId, fnam);
+            case 5 -> {
+                if (pick.acti == null || pick.acti.cellRef == null) {
+                    yield "";
+                }
+                String named = fnam.apply(pick.acti.cellRef.refId);
+                yield named == null ? "" : named;
+            }
+            case 6 -> pick.corpse == null || pick.corpse.placed == null
+                || pick.corpse.placed.title == null ? "" : pick.corpse.placed.title;
+            default -> "";
+        };
+    }
+
+    /** FNAM-or-id caption fallback (nameorid.hpp:14-22 @ f4bec41). */
+    private static String nameOrId(String refId, java.util.function.Function<String, String> fnam) {
+        String named = fnam == null ? null : fnam.apply(refId);
+        return named == null || named.isEmpty() ? refId : named;
     }
 
     /**
@@ -1350,34 +1523,12 @@ public final class CellSceneBuilder {
      * included via {@link #nearestActi}.
      */
     public io.github.jvmmw.esm.CellRef lookedRef(Vector3 origin, Vector3 direction) {
-        float maxDist = activationMaxDistance();
-        float baseDist = activationBaseDistance();
-        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
-        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
-        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
-        NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
-        ActiPlaced acti = nearestActi(origin, direction, maxDist);
-        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
-        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
-        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
-        float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
-        float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
-        int winner = pickWinner(doorDist, contDist, itemDist, actorDist, actiDist);
-        // OpenMW worldimp.cpp:918-920 @ f4bec41: beyond-base hits the door
-        // class rejects for telekinesis are dropped, never re-picked.
-        if (winner == 2 && doorDist > baseDist && door.door.cellRef != null
-                && !DoorSwing.allowTelekinesisDoor(door.door.teleport,
-                    door.door.cellRef.locked, door.door.cellRef.trap)) {
-            return null;
-        }
-        return switch (winner) {
-            case 1 -> actor.cellRef;
-            case 2 -> door.door.cellRef;
-            case 3 -> cont.container.cellRef;
-            case 4 -> item.item.cellRef;
-            case 5 -> acti.cellRef;
-            default -> null;
-        };
+        // Batch-next20 slice 1: wrapper over the single scanE pass.
+        // EPick.ref carries the winner's ref with the beyond-base door
+        // reject applied (worldimp.cpp:918-920 @ f4bec41). Batch
+        // next21 slice 1: winner 6 (corpse) yields its ref too;
+        // loot-after-scripted ordering is the E dispatch's job.
+        return scanE(origin, direction).ref;
     }
 
     /**
@@ -1429,6 +1580,17 @@ public final class CellSceneBuilder {
                 return "";
             }
         }
+        // Batch-next21 slice 1 (A4): scripted Activate on a corpse
+        // re-enters the standard loot action (interpretercontext.cpp:
+        // 440-453 @ f4bec41); the app opens the pane from
+        // lastOpenedContainer like the container arm above.
+        if (mannequin != null) {
+            ContainerOpen.Placed corpse = mannequin.corpseForRef(ref, cell);
+            if (corpse != null) {
+                lastOpenedContainer = corpse;
+                return "";
+            }
+        }
         return null;
     }
 
@@ -1451,29 +1613,14 @@ public final class CellSceneBuilder {
 
     /**
      * Dead NPC corpse under the crosshair when it wins the usual E arbitration
-     * (a nearer door, container, or item still beats it), else null. Checked
-     * before dialogue so the dead do not talk.
+     * (a nearer door, container, living actor, or item still beats it), else
+     * null. Checked before dialogue so the dead do not talk. Batch-next20
+     * slice 1: wrapper over the single scanE pass — the corpse is now a
+     * distinct 6th candidate, so a nearer living NPC beats a farther corpse
+     * (before, the corpse reused the actor slot and always won).
      */
     public ContainerOpen.Placed corpseLootLooking(Vector3 origin, Vector3 direction) {
-        NpcMannequin.CorpsePick corpse = mannequin.nearestCorpse(origin, direction, cell);
-        if (corpse == null) {
-            return null;
-        }
-        float maxDist = activationMaxDistance();
-        DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
-        ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
-        ItemTake.Hit item = items.nearest(origin, direction, maxDist);
-        ActiPlaced acti = nearestActi(origin, direction, maxDist);
-        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
-        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
-        float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
-        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
-        // Batch-next16 slice 3: the old <= veto chain is exactly
-        // pickWinner == 1; scan dists are bounded finite. Batch-next19
-        // slice 3: finite actiDist, so a nearer (or tied) ACTI blocks
-        // the loot pane and takes the E chain instead.
-        return pickWinner(doorDist, contDist, itemDist, corpse.dist, actiDist) == 1
-            ? corpse.placed : null;
+        return scanE(origin, direction).corpsePlaced;
     }
 
     /** Nearest living actor inside the swing's reach and front arc, or null for an air swing. */
@@ -2329,6 +2476,22 @@ public final class CellSceneBuilder {
                 detachPlaced(placed);
                 setLightsEnabled(lighting.lights, ref, false);
                 BulletWorld.remove(node);
+                // Batch-next20 slice 2: drop the ref's recast chunks
+                // so NPC paths stop detouring around the invisible
+                // geometry (worldimp.cpp:758-785 -> scene.cpp:
+                // 1056-1079 @ f4bec41). Gate mirrors drainLivePlace's
+                // liveAppend; interior/pre-bakeDone converge on reload.
+                if (navBakeDone && cell != null && !cell.interior) {
+                    String navWorld = NavmeshDb.worldspace(cell);
+                    java.util.List<com.badlogic.gdx.math.collision.BoundingBox> boxes =
+                        recastTris.removeSnapsByOwner(ref);
+                    for (com.badlogic.gdx.math.collision.BoundingBox box : boxes) {
+                        enqueueLiveRebake(navWorld, box);
+                    }
+                    if (!boxes.isEmpty()) {
+                        recastRemoved.add(ref);
+                    }
+                }
             }
             return;
         }
@@ -2348,6 +2511,23 @@ public final class CellSceneBuilder {
                 if (pnd.node == node) {
                     BulletWorld.adopt(BulletWorld.cookObject(pnd));
                     break;
+                }
+            }
+            // Batch-next20 slice 2: re-append the recast tris only
+            // when the disable actually removed them (consumed here,
+            // so a second enable cannot double-append; when removal
+            // was gated off the chunks are still present).
+            if (recastRemoved.remove(ref) && navBakeDone && cell != null && !cell.interior) {
+                String navWorld = NavmeshDb.worldspace(cell);
+                boolean refreshed = false;
+                for (CollisionMesh.Pending pnd : pendingCol) {
+                    if (pnd.node == node) {
+                        if (!refreshed && node.parent != null) {
+                            node.updateWorld(node.parent.world);
+                            refreshed = true;
+                        }
+                        appendRecastForPending(ref, pnd, navWorld);
+                    }
                 }
             }
             node.moved = true;
@@ -2472,8 +2652,10 @@ public final class CellSceneBuilder {
      * whose tile is not live drops flag-only and converges on
      * rebuild; a taken/unknown ref converges silently. Live tris
      * append to the recast snapshot and rebake their db tiles
-     * (enable-side parity, worldimp.cpp:718-729 @ f4bec41); disabling
-     * again leaves a ghost there until the next load (accepted).
+     * (enable-side parity, worldimp.cpp:718-729 @ f4bec41). Batch
+     * next20 slice 2: appends are owner-tagged with the ref, and
+     * setRefEnabled's disable branch removes them again, so the
+     * ghost-until-reload asymmetry is gone.
      */
     private void drainLivePlace() {
         if (!finished || cell == null || buildingRoot == null) {
@@ -2511,17 +2693,33 @@ public final class CellSceneBuilder {
             for (int i = colBefore; i < pendingCol.size(); i++) {
                 CollisionMesh.Pending pnd = pendingCol.get(i);
                 BulletWorld.adopt(BulletWorld.cookObject(pnd));
-                if (liveAppend && pnd.mesh != null && pnd.node != null) {
-                    com.badlogic.gdx.math.collision.BoundingBox box = recastTris.appendSnap(
-                        new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world),
-                            ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL)));
-                    enqueueLiveRebake(navWorld, box);
+                if (liveAppend) {
+                    appendRecastForPending(ref, pnd, navWorld);
                 }
             }
             for (int i = pendingLights.size() - 1; i >= lightBefore; i--) {
                 finishLight(pendingLights.remove(i));
             }
         }
+    }
+
+    /**
+     * Batch-next20 slice 2: append one pending collider's tris to the
+     * recast store owner-tagged with its placing ref, then enqueue
+     * rebakes for the overlapped tiles. Shared by the live drain and
+     * the stash-enable re-append. Null-safe; returns the appended
+     * chunk AABB copy or null.
+     */
+    private com.badlogic.gdx.math.collision.BoundingBox appendRecastForPending(
+            CellRef ref, CollisionMesh.Pending pnd, String navWorld) {
+        if (pnd == null || pnd.mesh == null || pnd.node == null) {
+            return null;
+        }
+        com.badlogic.gdx.math.collision.BoundingBox box = recastTris.appendSnap(
+            new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world),
+                ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL), ref));
+        enqueueLiveRebake(navWorld, box);
+        return box;
     }
 
     /** Enqueue live-enable rebakes for recast tiles overlapped by one appended chunk AABB. */
@@ -3116,7 +3314,7 @@ public final class CellSceneBuilder {
             if (!col.isEmpty()) {
                 int gx = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[0]);
                 int gy = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[1]);
-                pendingCol.add(new CollisionMesh.Pending(col, inst, gx, gy, livePose(obj)));
+                pendingCol.add(new CollisionMesh.Pending(col, inst, gx, gy, livePose(obj), ref));
             }
             placed++;
             if ("STAT".equals(obj.rec)) {

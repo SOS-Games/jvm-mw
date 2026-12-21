@@ -65,6 +65,13 @@ public final class DoorSwing {
         return !(teleport && !locked && (trap == null || trap.isEmpty()));
     }
 
+    // OpenMW mwclass/actor.cpp:60-63 @ f4bec41: Actor::allowTelekinesis
+    // returns false unconditionally (actor.hpp:19,55 declaration; NPCs
+    // and creatures register through Actor, corpses included).
+    public static boolean allowTelekinesisActor() {
+        return false;
+    }
+
     static final float RAD_PER_SEC = (float) Math.toRadians(90);
 
     public enum State {

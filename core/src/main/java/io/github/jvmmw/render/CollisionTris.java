@@ -26,15 +26,27 @@ public final class CollisionTris {
         public final float[] tris;
         public final Matrix4 world;
         public final long tileKey;
+        /**
+         * Batch-next20 slice 2: owner identity token (the placing
+         * CellRef instance) so a later disable can find and remove
+         * exactly this placement's chunks. Null = untagged, never
+         * owner-removable.
+         */
+        public final Object owner;
 
         public Snap(float[] tris, Matrix4 world) {
             this(tris, world, Long.MIN_VALUE);
         }
 
         public Snap(float[] tris, Matrix4 world, long tileKey) {
+            this(tris, world, tileKey, null);
+        }
+
+        public Snap(float[] tris, Matrix4 world, long tileKey, Object owner) {
             this.tris = tris;
             this.world = world;
             this.tileKey = tileKey;
+            this.owner = owner;
         }
     }
 
@@ -81,6 +93,30 @@ public final class CollisionTris {
         return chunk == null ? null : new BoundingBox(chunk.aabb);
     }
 
+    /**
+     * Batch-next20 slice 2: remove every chunk owned by {@code owner}
+     * (identity) and return copies of their padded AABBs in insertion
+     * order for tile-range rebake enqueue (worldimp.cpp:758-785 ->
+     * scene.cpp:1056-1079 @ f4bec41). Null owner removes nothing:
+     * untagged chunks are never owner-removable. Removal is
+     * list-level only; shared chunk instances (copyRetainedFrom)
+     * are never mutated.
+     */
+    public synchronized List<BoundingBox> removeSnapsByOwner(Object owner) {
+        List<BoundingBox> removed = new ArrayList<>();
+        if (owner == null) {
+            return removed;
+        }
+        chunks.removeIf(chunk -> {
+            if (chunk.owner == owner) {
+                removed.add(new BoundingBox(chunk.aabb));
+                return true;
+            }
+            return false;
+        });
+        return removed;
+    }
+
     /** Transform one snap into a chunk and append it; null when guarded out or empty. */
     private Chunk addChunk(Snap snap) {
         if (snap == null || snap.tris == null || snap.tris.length < 9 || snap.world == null) {
@@ -100,6 +136,7 @@ public final class CollisionTris {
         }
         chunk.tris = dst;
         chunk.tileKey = snap.tileKey;
+        chunk.owner = snap.owner;
         if (!chunk.aabb.isValid()) {
             return null;
         }
@@ -155,5 +192,7 @@ public final class CollisionTris {
         final BoundingBox aabb = new BoundingBox();
         float[] tris = new float[0];
         long tileKey = Long.MIN_VALUE;
+        /** Batch-next20 slice 2: placing-ref identity token; null = untagged. */
+        Object owner;
     }
 }

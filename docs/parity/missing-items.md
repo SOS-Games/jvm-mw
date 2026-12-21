@@ -549,6 +549,51 @@ rolled up in this file). The shape of the remaining work:
   the hidden-key parity, werewolf state, quickload key,
   shipped-skeleton Bounding Box confirmation. Details:
   `coverage_mwgui.md`, `coverage_mwworld.md`.
+- Batch-next20 wiring landed (Dec 2026, staged on top): pressing
+  E now makes one combined pick instead of asking five times,
+  and a living person closer than a corpse on the same spot now
+  wins over the corpse (before, the corpse always won, so you
+  looted instead of talking). Turning a statue-like prop off by
+  script now also clears it from the walking paths right away,
+  and turning it back on puts it back exactly once. Pinned
+  windows stay visible next to the inventory screen instead of
+  hiding under it, and the pinned map keeps tracking you while
+  the inventory is open. Saves unchanged at v8. Still deferred:
+  the actor half of spell reject-nearest (next batch, on the new
+  single pick), the aim tooltip ignoring activators (next batch,
+  on the same pick), scripted activation on corpses, looting
+  dead creatures, tie asymmetry, the [Windows] hidden keys
+  behind a shown/allowed-model decision, werewolf state,
+  quickload key, shipped-skeleton Bounding Box confirmation.
+  Details: `coverage_mwworld.md`, `coverage_mwgui.md`.
+- Batch-next21 wiring landed (Dec 2026, staged on top): corpses
+  now behave like everyone else when you press E — a corpse with
+  a script runs its script first, and a script that calls
+  Activate opens the loot pane for you, while a script that
+  holds back keeps the pane closed; unscripted corpses loot
+  exactly as before. Dead creatures can be looted too, with
+  whatever the creature record carries. The name under the
+  crosshair now names whatever is actually in front: a nearer
+  door, chest, item, activator or corpse shows its name (or
+  nothing for an unnamed activator) instead of the person
+  behind it. Pinned windows gained the hidden switch: plain
+  double-click on a pane title hides that pane next to the
+  inventory only (it still shows while you play), and
+  double-click again brings it back. The spell-range actor
+  half landed next (batch next22): a person or corpse past
+  normal reach but inside spell reach now blocks the door or
+  chest behind them instead of letting it win, and the saved
+  hidden values are read at boot (a pane saved hidden still
+  shows while you play; it only stays out of the way next to
+  the inventory, and double-clicking an open pane brings it
+  back). The character pane can also be maximized now like
+  the other panes. Saves unchanged at v8.
+  Still deferred: quickload key (your pick of key still
+  needed), flushing a hidden toggle to disk immediately
+  instead of at Settings OK, per-frame pick cost check (needs
+  the F3 numbers), werewolf state, controller-menus pin rule,
+  shipped-skeleton Bounding Box confirmation. Details:
+  `coverage_mwworld.md`, `coverage_mwgui.md`.
 - The renderer is a partial counterpart: 27 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.

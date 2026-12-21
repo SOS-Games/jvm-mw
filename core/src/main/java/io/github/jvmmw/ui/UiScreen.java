@@ -61,6 +61,23 @@ public class UiScreen {
         return false;
     }
 
+    /**
+     * Batch-next21 slice 3: per-pane [Windows] hidden flag
+     * (categories/windows.hpp @ f4bec41). Retained panes keep
+     * showing in game mode regardless (windowmanagerimp.cpp:677-683);
+     * hidden only hides beside the inventory
+     * (windowmanagerimp.cpp:708-718). Default false everywhere.
+     */
+    private boolean hidden;
+
+    public boolean isHidden() {
+        return hidden;
+    }
+
+    public void setHidden(boolean hidden) {
+        this.hidden = hidden;
+    }
+
     /** Per-frame tick while this screen is the top modal screen. */
     public void onFrame(float dt) {
     }

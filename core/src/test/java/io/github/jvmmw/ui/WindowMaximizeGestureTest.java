@@ -24,6 +24,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * window is the libGDX ClickListener convention (LocalMapView
  * precedent), not an OpenMW constant. "Fires" = touchDown returns
  * true (the maximizeListener then runs its toggle action).
+ *
+ * <p>Batch-next21 slice 3 appended rows (plain-double-click half,
+ * hand-computed the same way): parent-owned wiring mirrored here,
+ * never claimed present in the tree as read at 37875c6+next20 --
+ * WindowMaximizeGesture.touchDownPlainDoubleTap(pointer, button)
+ * and toggleListener(gesture, onToggle) mirroring touchDown /
+ * maximizeListener (WindowMaximizeGesture.java:76-117 today), each
+ * screen attaching the toggle listener on its OWN gesture instance
+ * after the maximize listener, and the four screens'
+ * setSettingsStore saveHidden writer (loadHidden seeding gated on
+ * the GL unhide loop, droppable as a deferred half). These rows do
+ * not compile until the parent adds the plain half. Upstream
+ * anchors @ f4bec41: mwgui/windowmanagerimp.cpp:677-683,708-718
+ * (hidden derive in UiStack rows); mwgui/mapwindow.cpp:1274-1282
+ * (plain title double-click toggle; exact path per contract).
+ * // OpenMW apps/openmw/mwgui/windowmanagerimp.cpp:677-683 @ f4bec41
+ * The [Windows] hidden settings round-trip is already pinned by
+ * WindowRectSettingsTest:147-156; screen writer/seeding wiring is
+ * parent-owned GL-manual, not exercised here.
  */
 class WindowMaximizeGestureTest {
 
@@ -37,12 +56,24 @@ class WindowMaximizeGestureTest {
         final AtomicLong now = new AtomicLong();
         final AtomicBoolean shift = new AtomicBoolean();
         final WindowMaximizeGesture gesture = new WindowMaximizeGesture(now::get, shift::get);
+        // Batch-next21 slice 3: the parent wires each screen's
+        // toggle listener on its OWN gesture instance (contract
+        // step 3) sharing the clock/shift suppliers, so plain rows
+        // drive this second instance and precedence rows feed both.
+        final WindowMaximizeGesture toggleGesture = new WindowMaximizeGesture(now::get, shift::get);
 
         /** Primary-pointer press at {@code atNanos} with the given shift state. */
         boolean tap(long atNanos, boolean shiftDown) {
             now.set(atNanos);
             shift.set(shiftDown);
             return gesture.touchDown(0, 0);
+        }
+
+        /** Plain-double-click press on the toggle gesture instance. */
+        boolean plainTap(long atNanos, boolean shiftDown) {
+            now.set(atNanos);
+            shift.set(shiftDown);
+            return toggleGesture.touchDownPlainDoubleTap(0, 0);
         }
     }
 
@@ -201,5 +232,117 @@ class WindowMaximizeGestureTest {
                 () -> WindowMaximizeGesture.maximizeListener(null, () -> { }));
         assertThrows(NullPointerException.class,
                 () -> WindowMaximizeGesture.maximizeListener(gesture, null));
+    }
+
+    // j. Plain second tap fires once (batch-next21 slice 3): tap1
+    // at 0ms records only and returns false (drag can start);
+    // tap2 at 100ms (100ms - 0ms = 100ms <= 400ms) with shift NOT
+    // down returns true and resets the count; tap3 at 150ms is a
+    // new tap1 (false); tap4 at 200ms (200-150 = 100ms <= 400ms)
+    // pairs with tap3 and fires again -- exactly two fires.
+    @Test
+    void plainSecondTapWithoutShiftFiresOnceAndResets() {
+        Fixture f = new Fixture();
+        assertFalse(f.plainTap(0L, false));
+        assertTrue(f.plainTap(100_000_000L, false));
+        assertFalse(f.plainTap(150_000_000L, false));
+        assertTrue(f.plainTap(200_000_000L, false));
+    }
+
+    // k. Toggle listener adapter, mirroring row h: tap1 returns
+    // false and runs nothing; tap2 plain (100ms - 0ms <= 400ms,
+    // no shift) returns true (consumed) and runs the toggle
+    // exactly once; the next press is a fresh tap1 (reset), the
+    // one after (200-150 = 50ms <= 400ms) fires again.
+    @Test
+    void toggleListenerRunsToggleOncePerPlainDoubleClick() {
+        Fixture f = new Fixture();
+        AtomicInteger toggles = new AtomicInteger();
+        InputListener listener = WindowMaximizeGesture.toggleListener(
+                f.toggleGesture, toggles::incrementAndGet);
+        InputEvent event = new InputEvent();
+
+        f.now.set(0L);
+        f.shift.set(false);
+        assertFalse(listener.touchDown(event, 10f, 10f, 0, 0));
+        assertEquals(0, toggles.get());
+
+        f.now.set(100_000_000L);
+        assertTrue(listener.touchDown(event, 10f, 10f, 0, 0));
+        assertEquals(1, toggles.get());
+
+        f.now.set(150_000_000L);
+        assertFalse(listener.touchDown(event, 10f, 10f, 0, 0));
+        assertEquals(1, toggles.get());
+
+        f.now.set(200_000_000L);
+        assertTrue(listener.touchDown(event, 10f, 10f, 0, 0));
+        assertEquals(2, toggles.get());
+    }
+
+    // l. Shift precedence (batch-next21 slice 3): both gesture
+    // instances see every tap (the screen's own-instance wiring).
+    // Tap1 at 0ms records on both, neither fires. Tap2 at 100ms
+    // (100ms - 0ms <= 400ms) with shift down: the maximize half
+    // fires (returns true, runs once) and the plain half returns
+    // false with its toggle silent, so maximize keeps precedence.
+    @Test
+    void shiftSecondTapFiresMaximizeOnlyToggleSilent() {
+        Fixture f = new Fixture();
+        AtomicInteger maximizes = new AtomicInteger();
+        AtomicInteger toggles = new AtomicInteger();
+        InputListener maximize = WindowMaximizeGesture.maximizeListener(
+                f.gesture, maximizes::incrementAndGet);
+        InputListener toggle = WindowMaximizeGesture.toggleListener(
+                f.toggleGesture, toggles::incrementAndGet);
+        InputEvent event = new InputEvent();
+
+        f.now.set(0L);
+        f.shift.set(false);
+        assertFalse(maximize.touchDown(event, 10f, 10f, 0, 0));
+        assertFalse(toggle.touchDown(event, 10f, 10f, 0, 0));
+        assertEquals(0, maximizes.get());
+        assertEquals(0, toggles.get());
+
+        f.now.set(100_000_000L);
+        f.shift.set(true);
+        assertTrue(maximize.touchDown(event, 10f, 10f, 0, 0));
+        assertEquals(1, maximizes.get());
+        assertFalse(toggle.touchDown(event, 10f, 10f, 0, 0));
+        assertEquals(0, toggles.get());
+
+        // Direct half as well: a shift second tap on the plain
+        // detector alone returns false (100ms - 0ms <= 400ms, but
+        // the shift gate withholds the fire).
+        Fixture g = new Fixture();
+        assertFalse(g.plainTap(0L, false));
+        assertFalse(g.plainTap(100_000_000L, true));
+    }
+
+    // m. First tap never fires either half: both instances start
+    // at tapCount 0, so the press at 0ms only records tap1 and
+    // returns false regardless of shift, leaving drag free to
+    // start (contract step 3: first tap returns false).
+    @Test
+    void firstTapNeverFiresEitherHalf() {
+        Fixture f = new Fixture();
+        assertFalse(f.tap(0L, true));
+        assertFalse(f.plainTap(0L, true));
+
+        Fixture g = new Fixture();
+        assertFalse(g.plainTap(0L, false));
+        assertFalse(g.tap(0L, false));
+    }
+
+    // n. Late plain second tap restarts the count: tap2 at 500ms
+    // is 500ms - 0ms = 500ms > 400ms, so it records a fresh tap1
+    // instead of firing; tap3 at 600ms (600-500 = 100ms <= 400ms)
+    // with no shift is the new second tap and fires.
+    @Test
+    void plainTapAfterWindowRestartsCount() {
+        Fixture f = new Fixture();
+        assertFalse(f.plainTap(0L, false));
+        assertFalse(f.plainTap(500_000_000L, false));
+        assertTrue(f.plainTap(600_000_000L, false));
     }
 }

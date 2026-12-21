@@ -536,6 +536,38 @@ public final class CharacterScreen extends UiScreen {
     /** Load this window's rects once; never reloaded on resize. */
     public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
         winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.STATS);
+        // Batch-next22 slice 3: shift+double-click toggles maximize
+        // (windowbase.cpp:65-69 @ f4bec41; statswindow.cpp:724-736
+        // @ f4bec41), attached before the toggle and drag listeners
+        // so tap 2 never starts a drag.
+        window.addListener(WindowMaximizeGesture.maximizeListener(
+            new WindowMaximizeGesture(() -> System.nanoTime(),
+                () -> com.badlogic.gdx.Gdx.input.isKeyPressed(com.badlogic.gdx.Input.Keys.SHIFT_LEFT)
+                    || com.badlogic.gdx.Gdx.input.isKeyPressed(com.badlogic.gdx.Input.Keys.SHIFT_RIGHT)),
+            () -> {
+                winSettings = io.github.jvmmw.settings.WindowRectSettings.toggleMaximized(store,
+                    io.github.jvmmw.settings.WindowRectSettings.Window.STATS, winSettings);
+                if (window.getStage() != null) {
+                    onResize(window.getStage().getWidth(), window.getStage().getHeight());
+                }
+            }));
+        // Batch-next21 slice 3: plain double-click toggles [Windows]
+        // hidden (windowmanagerimp.cpp:1709-1719 @ f4bec41) before the
+        // drag listener so tap 2 never starts a drag. Batch-next22
+        // slice 2: boot seeding from cfg below mirrors
+        // updatePinnedWindows (windowmanagerimp.cpp:2214-2241 @ f4bec41;
+        // assignment equals the hidden XOR mShown given the default-false
+        // field). The writer stays unconditional (no !pinned gate) so a
+        // seeded pinned-hidden pane recovers in-session.
+        window.addListener(WindowMaximizeGesture.toggleListener(
+            new WindowMaximizeGesture(() -> System.nanoTime(),
+                () -> com.badlogic.gdx.Gdx.input.isKeyPressed(com.badlogic.gdx.Input.Keys.SHIFT_LEFT)
+                    || com.badlogic.gdx.Gdx.input.isKeyPressed(com.badlogic.gdx.Input.Keys.SHIFT_RIGHT)),
+            () -> {
+                setHidden(!isHidden());
+                io.github.jvmmw.settings.WindowRectSettings.saveHidden(store,
+                    io.github.jvmmw.settings.WindowRectSettings.Window.STATS, isHidden());
+            }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
             io.github.jvmmw.settings.WindowRectSettings.Window.STATS, store, () -> winSettings,
@@ -553,6 +585,7 @@ public final class CharacterScreen extends UiScreen {
         });
         pinState.setPinned(io.github.jvmmw.settings.WindowRectSettings.loadPin(store,
             io.github.jvmmw.settings.WindowRectSettings.Window.STATS));
+        setHidden(io.github.jvmmw.settings.WindowRectSettings.loadHidden(store, io.github.jvmmw.settings.WindowRectSettings.Window.STATS));
     }
 
     private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {

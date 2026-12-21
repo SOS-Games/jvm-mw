@@ -54,6 +54,15 @@ public final class EsmCreature {
     public final List<String> spells = new ArrayList<>();
     /** Travel destinations (DODT/DNAM pairs), in file order. Empty when this actor offers no travel. */
     public final List<TransportDest> transport = new ArrayList<>();
+    /**
+     * Batch-next21 slice 1 (B6): NPCO template inventory counts
+     * (lowercase item id -> count), mirroring EsmNpc. Dead-creature
+     * corpse contents project from these (creature.cpp:172 @ f4bec41);
+     * the NPDT gold pool is barter money, never loot.
+     */
+    public final java.util.Map<String, Integer> inventoryCounts = new java.util.LinkedHashMap<>();
+    /** Batch-next21 slice 1 (B6): SCRI record script id, mirroring EsmNpc. */
+    public String scriptId = "";
 
     /** One travel destination: landing position and rotation, plus the destination cell name. */
     public static final class TransportDest {
