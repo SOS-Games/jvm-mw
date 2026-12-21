@@ -231,6 +231,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float guiScaleFactor = 1f;
     private int guiDpiRatio = 1;
     private UiStack uiStack;
+    // Batch-next19 slice 2: persisted-pin boot-restore latch (in-memory;
+    // the pins themselves live in [Windows] settings) and the retained
+    // character-sheet feed accumulator, primed so a boot-restored sheet
+    // feeds on the first pass.
+    private boolean pinnedRestored;
+    private float retainedFeedAccumulator = 0.5f;
     private HudScreen hud;
     private ContainerWindow loot;
     private InventoryWindow inventory;
@@ -7475,6 +7481,22 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (mapScreen == null || uiStack == null || loadedCell == null) {
             return;
         }
+        java.util.List<CustomMarkers.Marker> cellMarkers = feedMapData();
+        mapScreen.show(cellMarkers, false);
+        uiStack.push(mapScreen);
+        mapScreen.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /**
+     * Batch-next19 slice 2: the data half of openMapPane, extracted so
+     * the per-frame retained feed can refresh the map without show()
+     * (which would reset mode/zoom; setMapData redraws the canvas via
+     * refreshMap). Returns the in-grid custom markers for show() on
+     * open; the per-frame feed ignores them, so plotted markers
+     * refresh only on reopen (deferred half).
+     * OpenMW windowmanagerimp.cpp:865-890 @ f4bec41 (updateMap).
+     */
+    private java.util.List<CustomMarkers.Marker> feedMapData() {
         float tesX = eye.x;
         float tesY = -eye.z;
         int gx = LandRecord.cellGrid(tesX);
@@ -7503,9 +7525,62 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         mapScreen.setMapData(grid, gx, gy, nx, ny, -1);
         mapScreen.setTitleText(title);
-        mapScreen.show(cellMarkers, false);
-        uiStack.push(mapScreen);
-        mapScreen.onResize(stage.getWidth(), stage.getHeight());
+        return cellMarkers;
+    }
+
+    /**
+     * Batch-next19 slice 2: per-frame feed for retained (pinned)
+     * windows while no modal is open. The map tracks the player every
+     * frame (updateMap, windowmanagerimp.cpp:865-890 @ f4bec41); the
+     * character sheet rebuilds at the 0.5s cadence SpellListScreen's
+     * REFRESH_SECONDS uses. Retained spells/inventory need nothing
+     * here: UiStack.onFrame forwards their ticks, and the inventory
+     * also converges through the action-driven refresh.
+     */
+    private void feedRetainedWindows(float dt) {
+        if (uiStack == null || uiStack.modalOpen()) {
+            return;
+        }
+        if (loadedCell == null || isLoading()) {
+            return;
+        }
+        if (uiStack.isRetained("map") && mapScreen != null) {
+            feedMapData();
+        }
+        if (uiStack.isRetained("character") && character != null) {
+            retainedFeedAccumulator += dt;
+            if (retainedFeedAccumulator >= 0.5f) {
+                retainedFeedAccumulator = 0f;
+                // Mirror openCharacterPane's open-time ritual (minus push).
+                pruneWorn();
+                character.show(characterSheetInput(), skin);
+            }
+        }
+    }
+
+    /**
+     * Batch-next19 slice 2: apply persisted pins once the first cell is
+     * playable (updatePinnedWindows, windowmanagerimp.cpp:2214-2241
+     * @ f4bec41). One render site covers fresh boot (chargen clears
+     * chargenActive) and deferred save loads alike.
+     */
+    private void restorePinnedWindows() {
+        if (uiStack == null) {
+            return;
+        }
+        if (mapScreen != null && mapScreen.isPinned()) {
+            uiStack.retainRestored(mapScreen);
+        }
+        if (character != null && character.isPinned()) {
+            uiStack.retainRestored(character);
+        }
+        if (spellList != null && spellList.isPinned()) {
+            uiStack.retainRestored(spellList);
+        }
+        if (inventory != null && inventory.isPinned()) {
+            uiStack.retainRestored(inventory);
+        }
+        feedRetainedWindows(0f);
     }
 
     /**
@@ -8316,7 +8391,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         loot.setMessageCallback(key -> queueMessage(key));
         character = new CharacterScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider(),
-            menuTextures == null ? null : menuTextures.titlePlate());
+            menuTextures == null ? null : menuTextures.titlePlate(),
+            menuTextures == null ? null : menuTextures.pinUp(),
+            menuTextures == null ? null : menuTextures.pinDown());
         character.setListener(new CharacterScreen.Listener() {
             @Override
             public void onCloseRequest() {
@@ -8327,7 +8404,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         });
         inventory = new InventoryWindow(skin, panel,
             menuTextures == null ? null : menuTextures.divider(),
-            menuTextures == null ? null : menuTextures.titlePlate(), dragAndDrop);
+            menuTextures == null ? null : menuTextures.titlePlate(), dragAndDrop,
+            menuTextures == null ? null : menuTextures.pinUp(),
+            menuTextures == null ? null : menuTextures.pinDown());
         inventory.setListener(new InventoryWindow.Listener() {
             @Override
             public void onCloseRequest() {
@@ -9080,7 +9159,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         });
         spellList = new SpellListScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider(),
-            menuTextures == null ? null : menuTextures.titlePlate());
+            menuTextures == null ? null : menuTextures.titlePlate(),
+            menuTextures == null ? null : menuTextures.pinUp(),
+            menuTextures == null ? null : menuTextures.pinDown());
         spellList.setProvider(new SpellListScreen.SpellListProvider() {
             @Override
             public java.util.List<io.github.jvmmw.actor.SpellListModel.SpellInput> spells() {
@@ -9320,6 +9401,24 @@ public final class JvmMwApp extends ApplicationAdapter {
             saveSettingsUser();
             if (!mapScreen.isPinned()) {
                 uiStack.removePinned("map");
+            }
+        });
+        character.setPinToggleCallback(() -> {
+            saveSettingsUser();
+            if (!character.isPinned()) {
+                uiStack.removePinned("character");
+            }
+        });
+        spellList.setPinToggleCallback(() -> {
+            saveSettingsUser();
+            if (!spellList.isPinned()) {
+                uiStack.removePinned("spelllist");
+            }
+        });
+        inventory.setPinToggleCallback(() -> {
+            saveSettingsUser();
+            if (!inventory.isPinned()) {
+                uiStack.removePinned("inventory");
             }
         });
         settingsScreen.setSettingsStore(settingsStore);
@@ -9630,6 +9729,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell != null && !isLoading() && !chargenActive) {
             timePlayedSeconds += Gdx.graphics.getDeltaTime();
         }
+        // Batch-next19 slice 2: apply persisted window pins once (fresh
+        // boot and deferred save loads share this gate; chargenActive
+        // keeps pinned windows out from under the chargen screens).
+        if (!pinnedRestored && loadedCell != null && !isLoading() && !chargenActive
+                && uiStack != null) {
+            pinnedRestored = true;
+            restorePinnedWindows();
+        }
         if (pendingApplySnapshot != null && !isLoading()
                 && descriptorMatches(pendingApplySnapshot.cell())) {
             SaveSnapshot applying = pendingApplySnapshot;
@@ -9823,6 +9930,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (uiStack != null) {
             uiStack.onFrame(frameDt);
         }
+        feedRetainedWindows(frameDt);
         if (messageBoxLayer != null) {
             messageBoxLayer.onFrame(frameDt);
         }

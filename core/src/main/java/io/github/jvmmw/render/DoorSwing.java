@@ -59,6 +59,12 @@ public final class DoorSwing {
         return baseDistance + telekinesisMagnitude * 22f;
     }
 
+    // OpenMW mwclass/door.cpp:247-253 @ f4bec41: a door allows telekinesis
+    // unless it is an unlocked, untrapped teleport door.
+    public static boolean allowTelekinesisDoor(boolean teleport, boolean locked, String trap) {
+        return !(teleport && !locked && (trap == null || trap.isEmpty()));
+    }
+
     static final float RAD_PER_SEC = (float) Math.toRadians(90);
 
     public enum State {

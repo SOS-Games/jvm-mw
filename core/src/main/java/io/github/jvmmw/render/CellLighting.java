@@ -181,6 +181,9 @@ public final class CellLighting {
         float ticksAdvance = (simTime - startTime - lastTime) * 15f * 0.25f;
         lastTime = simTime - startTime;
         for (CellLight light : lights) {
+            if (!light.enabled) {
+                continue;
+            }
             if (light.type == CellLight.TYPE_NORMAL) {
                 System.arraycopy(light.baseDiffuse, 0, light.diffuse, 0, 3);
                 continue;

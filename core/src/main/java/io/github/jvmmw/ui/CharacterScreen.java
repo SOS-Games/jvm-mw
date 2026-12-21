@@ -6,8 +6,10 @@ import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
@@ -78,6 +80,12 @@ public final class CharacterScreen extends UiScreen {
     private final Drawable background;
     private final Drawable divider;
     private final TitlePlate titlePlate;
+    // WindowPinnableBase pin (windowpinnablebase.cpp @ f4bec41), mirroring MapScreen.
+    private final PinState pinState = new PinState();
+    private final Image pinButton;
+    private final Drawable pinUpArt;
+    private final Drawable pinDownArt;
+    private Runnable pinToggleCallback;
     private Listener listener;
     private Texture whiteTexture;
     private TextureRegion whiteRegion;
@@ -95,7 +103,7 @@ public final class CharacterScreen extends UiScreen {
     }
 
     public CharacterScreen(Skin skin, Drawable background, Drawable divider) {
-        this(skin, background, divider, null);
+        this(skin, background, divider, null, null, null);
     }
 
     /**
@@ -104,19 +112,60 @@ public final class CharacterScreen extends UiScreen {
      */
     public CharacterScreen(Skin skin, Drawable background, Drawable divider,
         Drawable titlePlateBackground) {
+        this(skin, background, divider, titlePlateBackground, null, null);
+    }
+
+    /**
+     * Layout ctor with pin-button art (MenuTextures.pinUp()/pinDown(),
+     * or null for an artless pin button).
+     */
+    public CharacterScreen(Skin skin, Drawable background, Drawable divider,
+        Drawable titlePlateBackground, Drawable pinUpArt, Drawable pinDownArt) {
         super("character", new Group());
         this.skin = skin;
         this.background = background;
         this.divider = divider;
+        this.pinUpArt = pinUpArt;
+        this.pinDownArt = pinDownArt;
         window = new Table(skin);
         window.setBackground(background);
         titlePlate = new TitlePlate(skin, titlePlateBackground);
+        // Pin button at the window top-right (windowpinnablebase.cpp
+        // @ f4bec41), mirroring MapScreen; show() rebuilds the window
+        // children, so placeTitlePlate re-attaches it after every show.
+        pinButton = new Image(pinUpArt);
+        pinButton.setSize(19f, 19f);
+        pinButton.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                // Left button only toggles (windowpinnablebase.cpp:17-30 @ f4bec41).
+                if (pinState.onPinButtonPressed(event.getButton() == 0)) {
+                    refreshPinSkin();
+                }
+            }
+        });
+        window.addActor(pinButton);
         ((Group) root()).addActor(window);
         ((Group) root()).addActor(titlePlate);
     }
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    // OpenMW mwgui/windowpinnablebase.cpp:17-36 @ f4bec41 (pin toggle).
+    @Override
+    public boolean isPinned() {
+        return pinState.pinned();
+    }
+
+    /** App hook after every pin toggle (flush settings, drop retention when unpinned). */
+    public void setPinToggleCallback(Runnable callback) {
+        this.pinToggleCallback = callback;
+    }
+
+    private void refreshPinSkin() {
+        pinButton.setDrawable(pinState.pinned() ? pinDownArt : pinUpArt);
     }
 
     /** Fallback plain-lines sheet. Rebuilt on open only. */
@@ -473,6 +522,12 @@ public final class CharacterScreen extends UiScreen {
         titlePlate.setSize(plateW, plateH);
         titlePlate.setPosition(window.getX() + (window.getWidth() - plateW) * 0.5f,
             window.getY() + window.getHeight() - plateH * 0.5f);
+        // Pin button at the window top-right. show() clears the window
+        // children (both paths), so re-attach after every rebuild.
+        if (pinButton.getParent() != window) {
+            window.addActor(pinButton);
+        }
+        pinButton.setPosition(window.getWidth() - 24f, window.getHeight() - 23f);
     }
 
     // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
@@ -486,6 +541,18 @@ public final class CharacterScreen extends UiScreen {
             io.github.jvmmw.settings.WindowRectSettings.Window.STATS, store, () -> winSettings,
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+        // Pin state from [Windows] (windowmanagerimp.cpp:2226-2240 @ f4bec41):
+        // listener first so a restored true also refreshes the skin.
+        pinState.setListener(() -> {
+            io.github.jvmmw.settings.WindowRectSettings.savePin(store,
+                io.github.jvmmw.settings.WindowRectSettings.Window.STATS, pinState.pinned());
+            refreshPinSkin();
+            if (pinToggleCallback != null) {
+                pinToggleCallback.run();
+            }
+        });
+        pinState.setPinned(io.github.jvmmw.settings.WindowRectSettings.loadPin(store,
+            io.github.jvmmw.settings.WindowRectSettings.Window.STATS));
     }
 
     private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {

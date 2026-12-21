@@ -516,6 +516,39 @@ rolled up in this file). The shape of the remaining work:
   three windows, the far-rebuild hitch measurement, werewolf
   state, quickload key, shipped-skeleton Bounding Box
   confirmation. Details: `coverage_mwworld.md`, `coverage_mwgui.md`.
+- Batch-next18 wiring landed (Dec 2026, staged on top): three
+  crosshair-pick defects fixed (activators now count in the main
+  activation pick, a book tied with a door loses the pick, and
+  far-away teleport doors under a spell no longer teleport you —
+  including the locked-and-trapped case that slipped through),
+  things enabled live by script now join the pathfinding mesh in
+  outdoor cells, and a thing's own lights go dark when it is
+  disabled and relight when enabled. Saves unchanged at v8. Still
+  deferred: activators at the book/NPC/corpse picks, the actor half
+  of spell reject-nearest, corpse-versus-living arbitration, tie
+  asymmetry, the disable-side pathfinding ghost, pins for the
+  other three windows plus pin polish, werewolf state, quickload
+  key, shipped-skeleton Bounding Box confirmation. Details:
+  `coverage_mwworld.md`.
+- Batch-next19 wiring landed (Dec 2026, staged on top): the other
+  three HUD windows can pin like the map (stats, spells and
+  inventory now stay on screen while you play, with the pin saved
+  to settings), pinned windows hide while any other screen is open
+  and come back when it closes, pinned windows keep updating while
+  you play (the map tracks you, the character sheet refreshes
+  twice a second, the spells strip and inventory tick along), pins
+  restore on their own after a restart or a save load, and a
+  retained window no longer steals clicks or typing while you
+  play. Crosshair picks finished: a closer activator now blocks
+  dialogue, book reading and corpse looting instead of being
+  ignored (a book exactly as far away as the activator still
+  opens). Saves unchanged at v8. Still deferred: the actor half
+  of spell reject-nearest, corpse-versus-living arbitration, tie
+  asymmetry, the disable-side pathfinding ghost, full single-pick
+  activation-chain unification, inventory-mode co-visibility with
+  the hidden-key parity, werewolf state, quickload key,
+  shipped-skeleton Bounding Box confirmation. Details:
+  `coverage_mwgui.md`, `coverage_mwworld.md`.
 - The renderer is a partial counterpart: 27 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.

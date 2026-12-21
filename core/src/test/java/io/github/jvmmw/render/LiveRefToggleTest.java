@@ -95,8 +95,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * deferred as a whole. Still deferred, not covered here: the far-tile
  * rebuild drain/strip itself (FarPlacements discarded at flush today; the
  * next17 append below pins only its retention/filter/toggle statics), true
- * detach/kept-tile stash transfer, non-item CellLight back-link (stays
- * lit), navmesh recast
+ * detach/kept-tile stash transfer, navmesh recast
  * divergence, dangling lastOpenedContainer on disable, corpse-loot edge
  * for disabled dead actors, and the Slice-1 locks-harvest miss for
  * stashed Placed refs. The instance methods setRefEnabled,
@@ -151,6 +150,46 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * setRefEnabled far branch stay GL-manual (no builder instance exists in
  * tests, above); a far toggle is no longer deferred as a whole, only its
  * GL half is.
+ *
+ * <p>Batch-next18 Slice 3 (Area D, same file appended): light back-link
+ * so disabling a ref goes dark. Parent-owned wiring this append
+ * mirrors, never claims exists: CellLight gains
+ * {@code public CellRef cellRef;} and {@code public boolean
+ * enabled = true;} after {@code ticks} (render/CellLight.java:16-26
+ * today); the PendingLight record (render/CellSceneBuilder.java:3171)
+ * swaps its String refId for the CellRef at the three construction
+ * sites (:3015, :3053, :3066, each today passing ref.refId),
+ * finishLight (:3127-3156) sets {@code light.cellRef = pending.ref}
+ * beside {@code new CellLight()} (:3133), and setRefEnabled
+ * (:2246-2298) calls the new pure package-private static
+ * {@code static int setLightsEnabled(List<CellLight> lights,
+ * CellRef ref, boolean enable)} beside stashRefForDisable
+ * (:2103-2115) with false after detachPlaced (:2274) in the disable
+ * block and true after reattachPlaced (:2287) in the enable block;
+ * the far branch (:2250-2263) and the live-place queue path
+ * (:2280-2285) stay untouched (no light exists there yet). Identity
+ * match {@code l.cellRef == ref} only, sets {@code l.enabled},
+ * returns the changed count (already-in-state lights count 0); null
+ * list/ref and null-cellRef entries are no-ops. List
+ * membership/order is never touched -- item-light removal/re-add
+ * stays detach/reattach's job. Upstream anchors @ f4bec41:
+ * apps/openmw/mwworld/worldimp.cpp:758-785 (disable:
+ * RefData::disable at :770, removeObjectFromScene at :779-784) and
+ * :718-738 (enable: early-out at :723, flag at :725,
+ * addObjectToScene at :727-729); apps/openmw/mwworld/scene.cpp:
+ * 1056-1079 (removeObjectFromScene cleanup, rendering removal at
+ * :1075). No literal upstream analogue exists for the Java flag
+ * itself (upstream removes the node); the flag is the bounded
+ * in-memory equivalent preserving list identity. This test
+ * therefore does not compile until the parent lands the CellLight
+ * fields and the setLightsEnabled static. Limitation for this
+ * append: only the pure static plus the enabled default are
+ * pinned, over plain List<CellLight> + bare CellRef fixtures (no
+ * GL, no builder instance). The finishLight back-link assignment,
+ * the setRefEnabled wiring, the CellLighting.updateFlicker freeze
+ * (render/CellLighting.java:183 loop head) and the
+ * ForwardRenderer.fillEngineLights enabled-only copy
+ * (render/ForwardRenderer.java:2141-2157) stay GL-manual.
  */
 class LiveRefToggleTest {
 
@@ -837,5 +876,173 @@ class LiveRefToggleTest {
         assertEquals(1, byRef.size());
         assertSame(p, byRef.get(ref));
         assertEquals(1, byTile.get(42L).size());
+    }
+
+    // ---- setLightsEnabled (batch-next18 Slice 3, Area D: light back-link) ----
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:718-738 @ f4bec41 (enable:
+    // early-out :723, flag :725, addObjectToScene :727-729) and :758-785
+    // (disable: RefData::disable :770, removeObjectFromScene :779-784);
+    // apps/openmw/mwworld/scene.cpp:1056-1079 @ f4bec41 (cleanup incl.
+    // rendering removal :1075). No literal upstream analogue for the
+    // Java flag (upstream removes the node); the flag is the bounded
+    // equivalent. Hand counts per test: return = lights with
+    // cellRef == ref (identity) whose enabled actually changes;
+    // identity misses and already-in-state lights contribute 0.
+
+    private static CellLight lightWith(CellRef ref) {
+        CellLight light = new CellLight();
+        light.cellRef = ref;
+        return light;
+    }
+
+    @Test
+    void freshCellLightEnabledDefaultsTrue() {
+        // Planned field `public boolean enabled = true` on CellLight:
+        // a fresh light starts enabled (1), and its back-link is unset
+        // (null) until finishLight binds pending.ref. Unbound lights
+        // therefore behave exactly as today.
+        CellLight light = new CellLight();
+        assertTrue(light.enabled);
+        assertNull(light.cellRef);
+    }
+
+    @Test
+    void setLightsEnabledFlipsOnlySameRefIdentity() {
+        // Disable refA over [a1, twinLight, a2, unbound]: a1 changes
+        // true->false (1), twinLight misses (twin != refA, 0), a2 changes
+        // (1), unbound misses (null != refA, 0): changed = 1+0+1+0 = 2.
+        // Twin is distinct (twin != refA) with equal takeKey() (frmr 7 +
+        // same refId + same pos copies via twinOf): identity, never
+        // takeKey equality, decides the match.
+        CellRef refA = ref("light_de_lamp_01");
+        CellRef twin = twinOf(refA);
+        assertNotSame(refA, twin);
+        assertEquals(refA.takeKey(), twin.takeKey());
+        CellLight a1 = lightWith(refA);
+        CellLight a2 = lightWith(refA);
+        CellLight twinLight = lightWith(twin);
+        CellLight unbound = new CellLight();
+        List<CellLight> lights = new ArrayList<>(List.of(a1, twinLight, a2, unbound));
+
+        assertEquals(2, CellSceneBuilder.setLightsEnabled(lights, refA, false));
+
+        assertFalse(a1.enabled);
+        assertFalse(a2.enabled);
+        // Twin and unbound never flip, and membership/order is untouched:
+        // 4 lights before, 4 after, same identities at the same indices.
+        assertTrue(twinLight.enabled);
+        assertTrue(unbound.enabled);
+        assertEquals(4, lights.size());
+        assertSame(a1, lights.get(0));
+        assertSame(twinLight, lights.get(1));
+        assertSame(a2, lights.get(2));
+        assertSame(unbound, lights.get(3));
+    }
+
+    @Test
+    void setLightsEnabledCountsOnlyChanges() {
+        // Two lights bound to ref, both start enabled=true:
+        // enable: changes 0+0 = 0 (already enabled, nothing changes);
+        // disable: 1+1 = 2; disable again: 0+0 = 0; enable: 1+1 = 2
+        // (false->true restores enabled=true); enable again: 0+0 = 0.
+        // The return counts changes, not matches.
+        CellRef ref = ref("light_de_lamp_01");
+        CellLight l1 = lightWith(ref);
+        CellLight l2 = lightWith(ref);
+        List<CellLight> lights = new ArrayList<>(List.of(l1, l2));
+
+        assertEquals(0, CellSceneBuilder.setLightsEnabled(lights, ref, true));
+        assertTrue(l1.enabled);
+        assertTrue(l2.enabled);
+
+        assertEquals(2, CellSceneBuilder.setLightsEnabled(lights, ref, false));
+        assertFalse(l1.enabled);
+        assertFalse(l2.enabled);
+
+        assertEquals(0, CellSceneBuilder.setLightsEnabled(lights, ref, false));
+        assertFalse(l1.enabled);
+        assertFalse(l2.enabled);
+
+        assertEquals(2, CellSceneBuilder.setLightsEnabled(lights, ref, true));
+        assertTrue(l1.enabled);
+        assertTrue(l2.enabled);
+
+        assertEquals(0, CellSceneBuilder.setLightsEnabled(lights, ref, true));
+        assertTrue(l1.enabled);
+        assertTrue(l2.enabled);
+        assertEquals(2, lights.size());
+    }
+
+    @Test
+    void setLightsEnabledNullListOrRefIsNoOp() {
+        // Null list or null ref: changed = 0 by the stash-statics
+        // null-guard shape, no mutation, no throw. Empty list: no
+        // lights to match, 0. Hand count for the valid call afterwards:
+        // only light (cellRef == ref, true->false) contributes 1,
+        // otherLight misses (0), so changed = 1+0 = 1.
+        CellRef ref = ref("light_de_lamp_01");
+        CellRef other = ref("light_de_lamp_02");
+        CellLight light = lightWith(ref);
+        CellLight otherLight = lightWith(other);
+        List<CellLight> lights = new ArrayList<>(List.of(light, otherLight));
+
+        assertEquals(0, CellSceneBuilder.setLightsEnabled(null, ref, false));
+        assertEquals(0, CellSceneBuilder.setLightsEnabled(lights, null, false));
+        assertEquals(0, CellSceneBuilder.setLightsEnabled(lights, null, true));
+        assertEquals(0, CellSceneBuilder.setLightsEnabled(null, null, false));
+        assertEquals(0, CellSceneBuilder.setLightsEnabled(List.of(), ref, false));
+        assertTrue(light.enabled);
+        assertTrue(otherLight.enabled);
+        assertEquals(2, lights.size());
+        assertSame(light, lights.get(0));
+        assertSame(otherLight, lights.get(1));
+
+        assertEquals(1, CellSceneBuilder.setLightsEnabled(lights, ref, false));
+        assertFalse(light.enabled);
+        assertTrue(otherLight.enabled);
+    }
+
+    @Test
+    void setLightsEnabledRefsFlipIndependentlyAndStayListed() {
+        // [a1, b1, a2, unbound], a* bound to refA, b1 bound to refB:
+        // disable A: a1 1 + b1 0 + a2 1 + unbound 0 = 2;
+        // disable B: 0+1+0+0 = 1; enable A: 1+0+1+0 = 2;
+        // enable B: 0+1+0+0 = 1. Size stays 4 and order is identical
+        // after every call -- the flag flips in place (item-light-
+        // shaped entries stay listed; membership remains
+        // detach/reattach's job) and neither ref's toggle touches
+        // the other's lights.
+        CellRef refA = ref("light_de_lamp_01");
+        CellRef refB = ref("light_de_lamp_02");
+        CellLight a1 = lightWith(refA);
+        CellLight b1 = lightWith(refB);
+        CellLight a2 = lightWith(refA);
+        CellLight unbound = new CellLight();
+        List<CellLight> lights = new ArrayList<>(List.of(a1, b1, a2, unbound));
+
+        assertEquals(2, CellSceneBuilder.setLightsEnabled(lights, refA, false));
+        assertFalse(a1.enabled);
+        assertFalse(a2.enabled);
+        assertTrue(b1.enabled);
+        assertTrue(unbound.enabled);
+
+        assertEquals(1, CellSceneBuilder.setLightsEnabled(lights, refB, false));
+        assertFalse(b1.enabled);
+        assertTrue(unbound.enabled);
+
+        assertEquals(2, CellSceneBuilder.setLightsEnabled(lights, refA, true));
+        assertTrue(a1.enabled);
+        assertTrue(a2.enabled);
+        assertFalse(b1.enabled);
+
+        assertEquals(1, CellSceneBuilder.setLightsEnabled(lights, refB, true));
+        assertTrue(b1.enabled);
+        assertTrue(unbound.enabled);
+
+        assertEquals(4, lights.size());
+        assertSame(a1, lights.get(0));
+        assertSame(b1, lights.get(1));
+        assertSame(a2, lights.get(2));
+        assertSame(unbound, lights.get(3));
     }
 }

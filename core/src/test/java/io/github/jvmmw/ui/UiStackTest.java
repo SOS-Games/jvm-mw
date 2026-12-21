@@ -1,6 +1,7 @@
 package io.github.jvmmw.ui;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.Touchable;
 
 import org.junit.jupiter.api.Test;
 
@@ -45,6 +46,41 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * headless (Gdx.input null-guarded at ui/UiStack.java:189-207) and stays
  * GL-manual with the pin button skin flip, window drag, settings flush,
  * and the frozen retained-map data feed.
+ *
+ * <p>Slice 1 (Area A) of batch-next19, appended: retained inertness --
+ * a pinned pop makes the retained root non-interactive, and a re-push
+ * restores interactivity. Upstream anchors @ f4bec41:
+ * apps/openmw/mwgui/windowmanagerimp.cpp:651-663 (game mode at :651;
+ * InputBlocker visible in game mode at :655; cursor hidden at :660;
+ * setKeyFocusWidget(nullptr) at :662-663) and :674-683 (in game mode
+ * pinned windows stay visible at :677-683, behind the blocker);
+ * apps/openmw/mwgui/windowpinnablebase.cpp:11-36 (pin button skin
+ * widget at :11-14, left-press toggle at :17-30, setPinned through
+ * the press path at :32-36). Java has no InputBlocker analogue.
+ *
+ * <p>Parent-owned wiring (this append mirrors it, never claims it
+ * exists): UiStack.retain (ui/UiStack.java:92-98 today) gains, after
+ * retained.put, root().setTouchable(Touchable.disabled) plus release
+ * of keyboard focus held inside the retained root (savedFocus +
+ * stage.setKeyboardFocus(null), mirroring saveFocus at
+ * ui/UiStack.java:190-195 and upstream :662-663); the catchCursor()
+ * call when the modal empties stays byte-identical. UiStack.push
+ * (:56-71 today) gains root().setTouchable(Touchable.enabled) beside
+ * the retained removal at :60. detach (:126-136 today) is untouched.
+ * The CharacterScreen/SpellListScreen/InventoryWindow pin wiring and
+ * the three JvmMwApp ctor/callback sites are parent-owned GL-manual
+ * halves, not exercised here; PinState toggle/listener/skin semantics
+ * are already pinned in PinStateTest. This append does not pass
+ * until the parent lands the two touchable lines (pop/push calls
+ * themselves already exist, so it compiles and fails the disabled
+ * assertion before landing).
+ *
+ * <p>Limitation: bare-Group construction only, no Stage/GL. Cursor
+ * catch/release, keyboard-focus release (needs a Stage holding a
+ * focus actor inside the root), subtree hit propagation of the
+ * disabled root (Group.hit), and all three screens' button/relayout
+ * wiring (needs a Skin plus textures) stay GL-manual, as in the
+ * next17 paragraph above.
  */
 class UiStackTest {
     @Test
@@ -337,5 +373,87 @@ class UiStackTest {
         assertFalse(stack.modalOpen());
         assertEquals("-", stack.currentName());
         assertNull(stack.pop());
+    }
+
+    // --- Slice 1 (batch-next19) retained inertness, appended. ---
+    // Parent-owned wiring mirrored here (see class header): retain()
+    // disables touchability on the retained root, push() re-enables
+    // it, detach() is untouched. Parentage/onEnter/onExit counters
+    // for these same sequences are already pinned by the next17
+    // rows above and are cited, not duplicated, where they overlap.
+
+    @Test
+    void pinnedPopMakesRetainedRootNonInteractive() {
+        Group container = new Group();
+        Group base = new Group();
+        UiStack stack = new UiStack(container, base);
+        CountingScreen map = new CountingScreen("map", true);
+        stack.push(map);
+        // Depth after one push: 0 + 1 = 1. A fresh Group root starts
+        // touchable-enabled, and push does not change that.
+        assertEquals(1, stack.depth());
+        assertEquals(Touchable.enabled, map.root().getTouchable());
+
+        assertEquals("map", stack.pop());
+        // Depth after the poll: 1 - 1 = 0. Retention keeps the root
+        // parented in the pinned layer (not container, not base),
+        // visible, with onExit skipped: enters 1, exits 0.
+        assertEquals(0, stack.depth());
+        assertFalse(stack.modalOpen());
+        assertTrue(stack.isRetained("map"));
+        assertNotNull(map.root().getParent());
+        assertNotSame(container, map.root().getParent());
+        assertNotSame(base, map.root().getParent());
+        assertTrue(map.root().isVisible());
+        assertEquals(1, map.enters);
+        assertEquals(0, map.exits);
+        // The Slice 1 pin: the retained root is non-interactive.
+        assertEquals(Touchable.disabled, map.root().getTouchable());
+    }
+
+    @Test
+    void rePushRetainedScreenRestoresInteractivity() {
+        Group container = new Group();
+        UiStack stack = new UiStack(container, new Group());
+        CountingScreen map = new CountingScreen("map", true);
+        stack.push(map);
+        assertEquals("map", stack.pop());
+        // After the pinned pop: retained and disabled (previous row);
+        // depth 1 - 1 = 0, enters 1, exits 0.
+        assertTrue(stack.isRetained("map"));
+        assertEquals(Touchable.disabled, map.root().getTouchable());
+
+        // Re-push reparenting/counters are pinned by
+        // rePushRetainedScreenReparentsToContainer above (cited, not
+        // duplicated); this row pins only the touchability restore:
+        // enters 1 + 1 = 2, exits still 0, depth 0 + 1 = 1.
+        stack.push(map);
+        assertEquals(Touchable.enabled, map.root().getTouchable());
+        assertEquals(container, map.root().getParent());
+        assertFalse(stack.isRetained("map"));
+        assertEquals(2, map.enters);
+        assertEquals(0, map.exits);
+        assertEquals(1, stack.depth());
+    }
+
+    @Test
+    void unpinnedPopLeavesTouchableEnabled() {
+        UiStack stack = new UiStack(new Group(), new Group());
+        CountingScreen screen = new CountingScreen("plain", false);
+        stack.push(screen);
+        // Depth after one push: 0 + 1 = 1; fresh root is enabled.
+        assertEquals(1, stack.depth());
+        assertEquals(Touchable.enabled, screen.root().getTouchable());
+
+        assertEquals("plain", stack.pop());
+        // Unpinned pop takes detach() (ui/UiStack.java:126-136,
+        // untouched by Slice 1): root removed, onExit fired once
+        // (0 + 1 = 1), depth 1 - 1 = 0, nothing retained, and the
+        // touchable flag is left exactly as it was: still enabled.
+        assertNull(screen.root().getParent());
+        assertEquals(1, screen.exits);
+        assertEquals(0, stack.depth());
+        assertFalse(stack.isRetained("plain"));
+        assertEquals(Touchable.enabled, screen.root().getTouchable());
     }
 }

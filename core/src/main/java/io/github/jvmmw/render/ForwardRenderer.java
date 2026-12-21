@@ -2146,14 +2146,19 @@ public final class ForwardRenderer {
             }
             engineLights = grown;
         }
-        engineLightsCount = lights.size();
+        int count = 0;
         for (int i = 0; i < lights.size(); i++) {
             CellLight l = lights.get(i);
-            engineLights[i].set(l.pos[0], l.pos[1], l.pos[2],
+            if (!l.enabled) {
+                continue;
+            }
+            engineLights[count].set(l.pos[0], l.pos[1], l.pos[2],
                 l.diffuse[0], l.diffuse[1], l.diffuse[2],
                 l.radius, l.constant, l.linear, l.quadratic);
+            count++;
         }
-        LightProbe.setCellLights(lights.size());
+        engineLightsCount = count;
+        LightProbe.setCellLights(count);
     }
 
     /** Up to eight lights whose radius reaches this mesh. The shader fades out to twice that radius. */

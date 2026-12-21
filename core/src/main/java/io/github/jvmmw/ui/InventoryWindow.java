@@ -10,7 +10,9 @@ import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
@@ -19,6 +21,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 import com.badlogic.gdx.utils.Align;
 
@@ -35,8 +38,9 @@ import java.util.List;
  * Hand, windowmanagerimp.cpp:1576); there is no Close button in the
  * OpenMW window and no worn-item list: the Avatar box holds the
  * (absent) RTT preview and the armor rating, and equipped items
- * are unequipped from the grid. Preview, window rects/pin/maximize
- * and controller branches are SKIPPED glue. Actions report through
+ * are unequipped from the grid. Preview and controller branches
+ * are SKIPPED glue; window rects, pin and maximize have landed.
+ * Actions report through
  * {@link Listener}; count>1 picks route through the owned
  * {@link CountDialog} (:339-378). Live-store effects (equip/use
  * scripts, merchant services checks, attacking-weapon guard
@@ -140,6 +144,12 @@ public final class InventoryWindow extends UiScreen {
     private Cell spacerCell;
     private final CountDialog countDialog;
     private final DragAndDrop dragAndDrop;
+    // WindowPinnableBase pin (windowpinnablebase.cpp @ f4bec41), mirroring MapScreen.
+    private final PinState pinState = new PinState();
+    private final Image pinButton;
+    private final Drawable pinUpArt;
+    private final Drawable pinDownArt;
+    private Runnable pinToggleCallback;
     // Caption fallback (windowmanagerimp.cpp:1576 @ f4bec41): carried-right
     // weapon name, else GMST sHandToHand. Slot "16" is SLOT_CARRIED_RIGHT
     // (EquipRules.java:51).
@@ -160,9 +170,21 @@ public final class InventoryWindow extends UiScreen {
     // readied weapon (updateTitle).
     public InventoryWindow(Skin skin, Drawable background, Drawable divider,
                            Drawable titlePlateBackground, DragAndDrop dragAndDrop) {
+        this(skin, background, divider, titlePlateBackground, dragAndDrop, null, null);
+    }
+
+    /**
+     * Layout ctor with pin-button art (MenuTextures.pinUp()/pinDown(),
+     * or null for an artless pin button).
+     */
+    public InventoryWindow(Skin skin, Drawable background, Drawable divider,
+                           Drawable titlePlateBackground, DragAndDrop dragAndDrop,
+                           Drawable pinUpArt, Drawable pinDownArt) {
         super("inventory", new Group());
         this.skin = skin;
         this.dragAndDrop = dragAndDrop;
+        this.pinUpArt = pinUpArt;
+        this.pinDownArt = pinDownArt;
         float inL = background == null ? 0f : background.getLeftWidth();
         float inR = background == null ? 0f : background.getRightWidth();
         float inT = background == null ? 0f : background.getTopHeight();
@@ -278,6 +300,21 @@ public final class InventoryWindow extends UiScreen {
         window.row();
         window.pack();
         window.setSize(WINDOW_W, WINDOW_H);
+        // Pin button at the window top-right (windowpinnablebase.cpp
+        // @ f4bec41), mirroring MapScreen; exact spot in relayout.
+        pinButton = new Image(pinUpArt);
+        pinButton.setSize(19f, 19f);
+        pinButton.setPosition(WINDOW_W - 24f, WINDOW_H - 23f);
+        pinButton.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                // Left button only toggles (windowpinnablebase.cpp:17-30 @ f4bec41).
+                if (pinState.onPinButtonPressed(event.getButton() == 0)) {
+                    refreshPinSkin();
+                }
+            }
+        });
+        window.addActor(pinButton);
         ((Group) root()).addActor(window);
         ((Group) root()).addActor(titlePlate);
         layoutTitlePlate();
@@ -301,6 +338,21 @@ public final class InventoryWindow extends UiScreen {
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    // OpenMW mwgui/windowpinnablebase.cpp:17-36 @ f4bec41 (pin toggle).
+    @Override
+    public boolean isPinned() {
+        return pinState.pinned();
+    }
+
+    /** App hook after every pin toggle (flush settings, drop retention when unpinned). */
+    public void setPinToggleCallback(Runnable callback) {
+        this.pinToggleCallback = callback;
+    }
+
+    private void refreshPinSkin() {
+        pinButton.setDrawable(pinState.pinned() ? pinDownArt : pinUpArt);
     }
 
     public void setMessageCallback(MessageCallback callback) {
@@ -693,6 +745,18 @@ public final class InventoryWindow extends UiScreen {
             io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY, store, () -> winSettings,
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+        // Pin state from [Windows] (windowmanagerimp.cpp:2226-2240 @ f4bec41):
+        // listener first so a restored true also refreshes the skin.
+        pinState.setListener(() -> {
+            io.github.jvmmw.settings.WindowRectSettings.savePin(store,
+                io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY, pinState.pinned());
+            refreshPinSkin();
+            if (pinToggleCallback != null) {
+                pinToggleCallback.run();
+            }
+        });
+        pinState.setPinned(io.github.jvmmw.settings.WindowRectSettings.loadPin(store,
+            io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY));
     }
 
     private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
@@ -755,6 +819,7 @@ public final class InventoryWindow extends UiScreen {
         rightPaneCell.width(rightW).height(paneH);
         bodyCell.width(contentW).height(paneH).padRight(0f);
         spacerCell.height(0f);
+        pinButton.setPosition(w - 24f, h - 23f);
         window.invalidateHierarchy();
     }
 }

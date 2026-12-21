@@ -1180,49 +1180,56 @@ public final class CellSceneBuilder {
         ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
         ItemTake.Hit item = items.nearest(origin, direction, maxDist);
         NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
+        ActiPlaced acti = nearestActi(origin, direction, maxDist);
         float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
         float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
         float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
-        if (actor != null && actorDist < doorDist && actorDist < contDist && actorDist < itemDist) {
-            return actor.text;
-        }
-        if (door == null && cont == null && item == null) {
-            return null;
-        }
-        if (doorDist <= contDist && doorDist <= itemDist) {
-            boolean trappedBefore = door.door.cellRef != null
-                && door.door.cellRef.trap != null && !door.door.cellRef.trap.isEmpty();
-            String gated = applyLockGate(door.door.cellRef, "LockedDoor",
-                doorDist > baseDist);
-            if (gated != null) {
-                return gated;
-            }
-            // OpenMW mwclass/door.cpp:186-192,247-253 @ f4bec41: an
-            // untrapped beyond-range teleport door must not teleport.
-            if (doorDist > baseDist && door.door.teleport && !trappedBefore) {
-                return "";
-            }
-            return doors.activate(door);
-        }
-        if (contDist <= itemDist) {
-            if (!cont.container.opened && !cont.container.moving) {
-                String gated = applyLockGate(cont.container.cellRef, "LockedChest",
-                    contDist > baseDist);
+        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
+        // Batch-next18 slice 1: one arbitration (worldimp.cpp:1703-1727
+        // single-nearest analogue). A winning activator is NullAction
+        // (activator.cpp:116-131 @ f4bec41) and blocks fallback: "".
+        return switch (pickWinner(doorDist, contDist, itemDist, actorDist, actiDist)) {
+            case 1 -> actor.text;
+            case 2 -> {
+                String gated = applyLockGate(door.door.cellRef, "LockedDoor",
+                    doorDist > baseDist);
                 if (gated != null) {
-                    return gated;
+                    yield gated;
                 }
+                // OpenMW mwclass/door.cpp:186-192,247-253 @ f4bec41: an
+                // unlocked untrapped beyond-range teleport door must not
+                // teleport. Re-read POST-gate (the gate unlocks/disarms).
+                if (doorDist > baseDist && door.door.cellRef != null
+                        && !DoorSwing.allowTelekinesisDoor(door.door.teleport,
+                            door.door.cellRef.locked, door.door.cellRef.trap)) {
+                    yield "";
+                }
+                yield doors.activate(door);
             }
-            lastOpenedContainer = cont.container;
-            return containers.activate(cont);
-        }
-        String msg = items.activate(item, lighting);
-        if (!item.item.book && item.item.takeKey != null) {
-            takenKeys.add(item.item.takeKey);
-            lastTakenItem = item.item.refId;
-            lastTakenUnit = item.item.unit;
-        }
-        return msg;
+            case 3 -> {
+                if (!cont.container.opened && !cont.container.moving) {
+                    String gated = applyLockGate(cont.container.cellRef, "LockedChest",
+                        contDist > baseDist);
+                    if (gated != null) {
+                        yield gated;
+                    }
+                }
+                lastOpenedContainer = cont.container;
+                yield containers.activate(cont);
+            }
+            case 4 -> {
+                String msg = items.activate(item, lighting);
+                if (!item.item.book && item.item.takeKey != null) {
+                    takenKeys.add(item.item.takeKey);
+                    lastTakenItem = item.item.refId;
+                    lastTakenUnit = item.item.unit;
+                }
+                yield msg;
+            }
+            case 5 -> "";
+            default -> null;
+        };
     }
 
     /** R: the NPC under the crosshair leads the player. Same pick as E. */
@@ -1263,13 +1270,17 @@ public final class CellSceneBuilder {
         if (actor == null || actor.npc == null) {
             return null;
         }
+        ActiPlaced acti = nearestActi(origin, direction, maxDist);
         float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
         float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
+        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
         // Batch-next16 slice 3: the old inline strict-< chain is exactly
-        // pickWinner == 1 with ACTI excluded (worldimp.cpp:1703-1727
-        // single-nearest analogue); scan dists are bounded finite.
-        return pickWinner(doorDist, contDist, itemDist, actor.dist, Float.POSITIVE_INFINITY) == 1
+        // pickWinner == 1 (worldimp.cpp:1703-1727 single-nearest
+        // analogue); scan dists are bounded finite. Batch-next19 slice 3:
+        // finite actiDist now too, so a nearer (or tied) ACTI suppresses
+        // dialogue and the E chain offers it to scripted activation.
+        return pickWinner(doorDist, contDist, itemDist, actor.dist, actiDist) == 1
             ? actor.npc : null;
     }
 
@@ -1288,10 +1299,17 @@ public final class CellSceneBuilder {
             return null;
         }
         NpcMannequin.ActorPick actor = mannequin.nearestPackages(origin, direction, cell);
+        ActiPlaced acti = nearestActi(origin, direction, maxDist);
         float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
+        float itemDist = item.dist;
         float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
-        return item.dist <= doorDist && item.dist <= contDist && item.dist <= actorDist
+        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
+        // Batch-next18 slice 1: pickWinner order (book loses door/cont
+        // ties, keeps actor ties). Batch-next19 slice 3: finite
+        // actiDist (a strictly nearer ACTI suppresses the book; an
+        // exact tie keeps it, item <= acti branch).
+        return pickWinner(doorDist, contDist, itemDist, actorDist, actiDist) == 4
             ? item.item : null;
     }
 
@@ -1333,6 +1351,7 @@ public final class CellSceneBuilder {
      */
     public io.github.jvmmw.esm.CellRef lookedRef(Vector3 origin, Vector3 direction) {
         float maxDist = activationMaxDistance();
+        float baseDist = activationBaseDistance();
         DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
         ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
         ItemTake.Hit item = items.nearest(origin, direction, maxDist);
@@ -1343,7 +1362,15 @@ public final class CellSceneBuilder {
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
         float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
         float actorDist = actor == null ? Float.POSITIVE_INFINITY : actor.dist;
-        return switch (pickWinner(doorDist, contDist, itemDist, actorDist, actiDist)) {
+        int winner = pickWinner(doorDist, contDist, itemDist, actorDist, actiDist);
+        // OpenMW worldimp.cpp:918-920 @ f4bec41: beyond-base hits the door
+        // class rejects for telekinesis are dropped, never re-picked.
+        if (winner == 2 && doorDist > baseDist && door.door.cellRef != null
+                && !DoorSwing.allowTelekinesisDoor(door.door.teleport,
+                    door.door.cellRef.locked, door.door.cellRef.trap)) {
+            return null;
+        }
+        return switch (winner) {
             case 1 -> actor.cellRef;
             case 2 -> door.door.cellRef;
             case 3 -> cont.container.cellRef;
@@ -1436,12 +1463,16 @@ public final class CellSceneBuilder {
         DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
         ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
         ItemTake.Hit item = items.nearest(origin, direction, maxDist);
+        ActiPlaced acti = nearestActi(origin, direction, maxDist);
         float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
         float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
+        float actiDist = acti == null ? Float.POSITIVE_INFINITY : acti.dist;
         // Batch-next16 slice 3: the old <= veto chain is exactly
-        // pickWinner == 1 with ACTI excluded; scan dists are bounded finite.
-        return pickWinner(doorDist, contDist, itemDist, corpse.dist, Float.POSITIVE_INFINITY) == 1
+        // pickWinner == 1; scan dists are bounded finite. Batch-next19
+        // slice 3: finite actiDist, so a nearer (or tied) ACTI blocks
+        // the loot pane and takes the E chain instead.
+        return pickWinner(doorDist, contDist, itemDist, corpse.dist, actiDist) == 1
             ? corpse.placed : null;
     }
 
@@ -2131,6 +2162,29 @@ public final class CellSceneBuilder {
         return placed;
     }
 
+    /**
+     * Flip the enabled flag on every light bound to {@code ref}
+     * (identity match; list membership untouched), returning the
+     * changed count. Null list/ref -> 0 with no mutation, mirroring
+     * the stash-statics guard contract. In-memory analogue of the
+     * worldimp.cpp:758-785/718-738 @ f4bec41 scene removal/re-add:
+     * membership is detach/reattach's job (item lights); the flag
+     * covers lights that stay listed.
+     */
+    static int setLightsEnabled(List<CellLight> lights, CellRef ref, boolean enable) {
+        if (lights == null || ref == null) {
+            return 0;
+        }
+        int changed = 0;
+        for (CellLight light : lights) {
+            if (light != null && light.cellRef == ref && light.enabled != enable) {
+                light.enabled = enable;
+                changed++;
+            }
+        }
+        return changed;
+    }
+
     // OpenMW apps/openmw/mwworld/worldimp.cpp:718-738 @ f4bec41
     // (World::enable): a never-placed ref (disabled at load) queues
     // for live placement instead of consuming a stash. Pure
@@ -2240,8 +2294,9 @@ public final class CellSceneBuilder {
      * addObjectToScene analogue). Far refs (stage 2) flip retained
      * chunk membership and queue a one-tile rebuild instead; marker
      * refs stay flag-only until rebuild. Double-disable and enable
-     * with neither stash nor queue hit are no-ops. Non-item
-     * CellLights stay lit (no back-link).
+     * with neither stash nor queue hit are no-ops. The ref's own
+     * CellLights flip their enabled flag with the toggle (dark on
+     * disable, lit on enable; flicker frozen while disabled).
      */
     public void setRefEnabled(CellRef ref, boolean enable) {
         if (ref == null) {
@@ -2272,6 +2327,7 @@ public final class CellSceneBuilder {
             Object placed = findStashable(ref, node);
             if (stashRefForDisable(nodeByRef, disabledStash, ref, placed)) {
                 detachPlaced(placed);
+                setLightsEnabled(lighting.lights, ref, false);
                 BulletWorld.remove(node);
             }
             return;
@@ -2285,6 +2341,7 @@ public final class CellSceneBuilder {
             return;
         }
         reattachPlaced(placed);
+        setLightsEnabled(lighting.lights, ref, true);
         SceneNode node = nodeByRef.get(ref);
         if (node != null) {
             for (CollisionMesh.Pending pnd : pendingCol) {
@@ -2413,8 +2470,10 @@ public final class CellSceneBuilder {
      * refs, one mesh-wait retry per frame. Only the finished live
      * builder drains; walk/snapshot builders never update(). A ref
      * whose tile is not live drops flag-only and converges on
-     * rebuild; a taken/unknown ref converges silently. Divergence:
-     * the recast bake snapshot misses live tris until the next load.
+     * rebuild; a taken/unknown ref converges silently. Live tris
+     * append to the recast snapshot and rebake their db tiles
+     * (enable-side parity, worldimp.cpp:718-729 @ f4bec41); disabling
+     * again leaves a ghost there until the next load (accepted).
      */
     private void drainLivePlace() {
         if (!finished || cell == null || buildingRoot == null) {
@@ -2446,11 +2505,38 @@ public final class CellSceneBuilder {
             }
             node.moved = true;
             parent.rebuildChunkBounds();
+            node.updateWorld(parent.world);
+            boolean liveAppend = navBakeDone && !cell.interior;
+            String navWorld = liveAppend ? NavmeshDb.worldspace(cell) : null;
             for (int i = colBefore; i < pendingCol.size(); i++) {
-                BulletWorld.adopt(BulletWorld.cookObject(pendingCol.get(i)));
+                CollisionMesh.Pending pnd = pendingCol.get(i);
+                BulletWorld.adopt(BulletWorld.cookObject(pnd));
+                if (liveAppend && pnd.mesh != null && pnd.node != null) {
+                    com.badlogic.gdx.math.collision.BoundingBox box = recastTris.appendSnap(
+                        new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world),
+                            ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL)));
+                    enqueueLiveRebake(navWorld, box);
+                }
             }
             for (int i = pendingLights.size() - 1; i >= lightBefore; i--) {
                 finishLight(pendingLights.remove(i));
+            }
+        }
+    }
+
+    /** Enqueue live-enable rebakes for recast tiles overlapped by one appended chunk AABB. */
+    private void enqueueLiveRebake(String world, com.badlogic.gdx.math.collision.BoundingBox box) {
+        if (box == null || !box.isValid()) {
+            return;
+        }
+        // GL (x, z) -> TES (x, -z), mirroring gatherTesRecast's query box.
+        int tx0 = Math.min(NavmeshDb.recastTile(box.min.x), NavmeshDb.recastTile(box.max.x));
+        int tx1 = Math.max(NavmeshDb.recastTile(box.min.x), NavmeshDb.recastTile(box.max.x));
+        int ty0 = Math.min(NavmeshDb.recastTile(-box.max.z), NavmeshDb.recastTile(-box.min.z));
+        int ty1 = Math.max(NavmeshDb.recastTile(-box.max.z), NavmeshDb.recastTile(-box.min.z));
+        for (int tx = tx0; tx <= tx1; tx++) {
+            for (int ty = ty0; ty <= ty1; ty++) {
+                NavmeshCache.rebakeTileLive(world, cell, recastTris, tx, ty);
             }
         }
     }
@@ -3012,7 +3098,7 @@ public final class CellSceneBuilder {
                 EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
                 placeParent.addChild(inst);
                 nodeByRef.put(ref, inst);
-                pendingLights.add(new PendingLight(inst, obj, ref.refId));
+                pendingLights.add(new PendingLight(inst, obj, ref));
             }
             return true;
         }
@@ -3050,7 +3136,7 @@ public final class CellSceneBuilder {
             }
             byRec.merge(obj.rec, 1, Integer::sum);
             if (isEmittingLight(obj)) {
-                pendingLights.add(new PendingLight(inst, obj, ref.refId));
+                pendingLights.add(new PendingLight(inst, obj, ref));
             }
         } catch (Exception e) {
             skippedNif++;
@@ -3063,7 +3149,7 @@ public final class CellSceneBuilder {
                 EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
                 placeParent.addChild(inst);
                 nodeByRef.put(ref, inst);
-                pendingLights.add(new PendingLight(inst, obj, ref.refId));
+                pendingLights.add(new PendingLight(inst, obj, ref));
             }
         }
         return true;
@@ -3131,6 +3217,7 @@ public final class CellSceneBuilder {
             }
             attach.world.getTranslation(tmpPos);
             CellLight light = new CellLight();
+            light.cellRef = pending.ref();
             light.pos[0] = tmpPos.x;
             light.pos[1] = tmpPos.y;
             light.pos[2] = tmpPos.z;
@@ -3168,7 +3255,7 @@ public final class CellSceneBuilder {
         return null;
     }
 
-    private record PendingLight(SceneNode node, EsmObject obj, String refId) {
+    private record PendingLight(SceneNode node, EsmObject obj, CellRef ref) {
     }
 
     /** F5 and F7 meshes exist only while those overlays are on. */

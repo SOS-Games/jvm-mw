@@ -3,6 +3,7 @@ package io.github.jvmmw.ui;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 
 import java.util.ArrayDeque;
@@ -58,6 +59,9 @@ public final class UiStack {
             return;
         }
         retained.values().removeIf(s -> s == screen);
+        // Batch-next19 slice 1: a re-pushed retained screen is a modal
+        // again, so undo the game-mode inertness retain() applied.
+        screen.root().setTouchable(Touchable.enabled);
         saveFocus(screen);
         modal.push(screen);
         screen.root().setVisible(true);
@@ -92,14 +96,68 @@ public final class UiStack {
     private void retain(UiScreen screen) {
         pinnedLayer.addActor(screen.root());
         retained.put(screen.name(), screen);
+        // Batch-next19 slice 1: in game mode pinned windows stay visible
+        // but non-interactive behind the InputBlocker
+        // (windowmanagerimp.cpp:655, :677-683 @ f4bec41) with the cursor
+        // hidden (:660) and key focus cleared (:662-663). Java has no
+        // InputBlocker, so disable hit-testing on the retained root and
+        // release keyboard focus held inside it; push re-enables both.
+        // The catchCursor below stays: mouse-look owns the caught cursor.
+        screen.root().setTouchable(Touchable.disabled);
+        releaseRetainedFocus(screen);
         if (modal.isEmpty()) {
             catchCursor();
+        }
+    }
+
+    /** Release keyboard focus held inside a just-retained root (saved for detach). */
+    private void releaseRetainedFocus(UiScreen screen) {
+        var stage = screen.root().getStage();
+        if (stage == null) {
+            return;
+        }
+        Actor focus = stage.getKeyboardFocus();
+        if (focus == null) {
+            return;
+        }
+        for (Actor a = focus; a != null; a = a.getParent()) {
+            if (a == screen.root()) {
+                savedFocus.put(screen, focus);
+                stage.setKeyboardFocus(null);
+                return;
+            }
         }
     }
 
     /** Whether a screen is currently retained in the pinned layer. */
     public boolean isRetained(String name) {
         return name != null && retained.containsKey(name);
+    }
+
+    /**
+     * Batch-next19 slice 2: retain a never-pushed screen at boot from a
+     * persisted pin (updatePinnedWindows, windowmanagerimp.cpp:2214-2241
+     * @ f4bec41). No onEnter (the screen was never opened) and no cursor
+     * catch (the load/chargen flow owns cursor state); the root starts
+     * visible but touchable-disabled like a popped-retained screen, and
+     * the resize dispatch lays it out once. Null screen/root, an
+     * already-retained same instance, and a currently-modal screen are
+     * no-ops.
+     */
+    public void retainRestored(UiScreen screen) {
+        if (screen == null || screen.root() == null) {
+            return;
+        }
+        if (retained.get(screen.name()) == screen || modal.contains(screen)) {
+            return;
+        }
+        pinnedLayer.addActor(screen.root());
+        screen.root().setVisible(true);
+        screen.root().setTouchable(Touchable.disabled);
+        retained.put(screen.name(), screen);
+        if (resizeDispatch != null) {
+            resizeDispatch.accept(screen);
+        }
     }
 
     /** Detach a retained screen (unpin cleanup); unknown/null names are no-ops. */
@@ -173,11 +231,22 @@ public final class UiStack {
         return modal.peek();
     }
 
-    /** Forward one frame tick to the top modal screen, if any. */
+    /**
+     * Forward one frame tick to the top modal screen, if any, and to
+     * every retained screen. Batch-next19 slice 2: also derive the
+     * pinned layer's visibility here — pinned windows show in game
+     * mode only and hide under any GUI mode (windowmanagerimp.cpp:
+     * 677-683 pinned shown, :694-702 force-hidden @ f4bec41). The
+     * inventory-mode co-show exception (:708-718) stays deferred.
+     */
     public void onFrame(float dt) {
+        pinnedLayer.setVisible(modal.isEmpty());
         UiScreen top = modal.peek();
         if (top != null) {
             top.onFrame(dt);
+        }
+        for (UiScreen screen : retained.values()) {
+            screen.onFrame(dt);
         }
     }
 

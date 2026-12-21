@@ -217,6 +217,57 @@ public final class NavmeshCache {
         }
     }
 
+    /**
+     * Live-enable rebake (worldimp.cpp:718-729 @ f4bec41): re-gather and
+     * rebake ONE stored db tile on the PATCH thread so a stage-1.5
+     * placement enters the navmesh without a cell reload. The stored
+     * tile must exist and be TES-space (runtime GL worlds reject here);
+     * the bakedReady latch is dropped before the bake and re-added after
+     * so runPatch neither swallows the tile forever nor double-bakes it.
+     * Queries serve the stale tile until replace swaps it (benign).
+     */
+    static void rebakeTileLive(String world, EsmFile.LoadedCell cell, CollisionTris collision, int tx, int ty) {
+        if (world == null || cell == null || collision == null) {
+            return;
+        }
+        long key = key(tx, ty);
+        String id = world + "/" + key;
+        PATCH.execute(() -> {
+            if (!patching.add(id)) {
+                return;
+            }
+            try {
+                Tile stored = null;
+                for (Tile t : snapshot(world)) {
+                    if (t.x == tx && t.y == ty) {
+                        stored = t;
+                        break;
+                    }
+                }
+                if (stored == null || !stored.tesSpace || !landCoversTile(cell, tx, ty)) {
+                    return;
+                }
+                bakedReady.remove(id);
+                float[] geom = NavmeshBaker.gatherTesRecast(collision, cell, tx, ty);
+                Tile baked = NavmeshBaker.bakeRecastTile(geom, tx, ty);
+                if (baked != null) {
+                    replace(world, baked);
+                    markPatched(world, key);
+                    bakedReady.add(id);
+                }
+            } catch (Exception e) {
+                com.badlogic.gdx.Gdx.app.error("JVM-MW", "navmesh-patch", e);
+            } finally {
+                patching.remove(id);
+            }
+            try {
+                Thread.sleep(2);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
     private static boolean landCoversTile(EsmFile.LoadedCell cell, int tx, int ty) {
         if (cell == null) {
             return false;

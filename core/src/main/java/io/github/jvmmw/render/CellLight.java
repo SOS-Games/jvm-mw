@@ -1,5 +1,6 @@
 package io.github.jvmmw.render;
 
+import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmObject;
 
 /**
@@ -24,6 +25,10 @@ public final class CellLight {
     public float phase;
     public float brightness = 1f;
     public float ticks;
+    /** Owning placement (live-toggle back-link); null until finishLight binds it. */
+    public CellRef cellRef;
+    /** Live-toggle flag: disabled lights flicker-freeze and skip upload. */
+    public boolean enabled = true;
 
     public static int typeFromFlags(int flags) {
         int type = TYPE_NORMAL;

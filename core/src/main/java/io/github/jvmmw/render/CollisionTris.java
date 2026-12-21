@@ -66,29 +66,47 @@ public final class CollisionTris {
             return;
         }
         for (Snap snap : snaps) {
-            if (snap == null || snap.tris == null || snap.tris.length < 9 || snap.world == null) {
-                continue;
-            }
-            world.set(snap.world);
-            float[] src = snap.tris;
-            float[] dst = new float[src.length];
-            Chunk chunk = new Chunk();
-            chunk.aabb.inf();
-            for (int i = 0; i + 2 < src.length; i += 3) {
-                v.set(src[i], src[i + 1], src[i + 2]).mul(world);
-                dst[i] = v.x;
-                dst[i + 1] = v.y;
-                dst[i + 2] = v.z;
-                chunk.aabb.ext(v);
-            }
-            chunk.tris = dst;
-            chunk.tileKey = snap.tileKey;
-            if (chunk.aabb.isValid()) {
-                chunk.aabb.min.add(-1f, -1f, -1f);
-                chunk.aabb.max.add(1f, 1f, 1f);
-                chunks.add(chunk);
-            }
+            addChunk(snap);
         }
+    }
+
+    /**
+     * Append one live snapshot without clearing (stage 1.5 live-enable,
+     * worldimp.cpp:718-729 @ f4bec41): GL verts stored as-is (the TES
+     * conversion happens at gather time). Returns a copy of the padded
+     * chunk AABB for tile-range enqueue, or null when nothing appended.
+     */
+    public synchronized BoundingBox appendSnap(Snap snap) {
+        Chunk chunk = addChunk(snap);
+        return chunk == null ? null : new BoundingBox(chunk.aabb);
+    }
+
+    /** Transform one snap into a chunk and append it; null when guarded out or empty. */
+    private Chunk addChunk(Snap snap) {
+        if (snap == null || snap.tris == null || snap.tris.length < 9 || snap.world == null) {
+            return null;
+        }
+        world.set(snap.world);
+        float[] src = snap.tris;
+        float[] dst = new float[src.length];
+        Chunk chunk = new Chunk();
+        chunk.aabb.inf();
+        for (int i = 0; i + 2 < src.length; i += 3) {
+            v.set(src[i], src[i + 1], src[i + 2]).mul(world);
+            dst[i] = v.x;
+            dst[i + 1] = v.y;
+            dst[i + 2] = v.z;
+            chunk.aabb.ext(v);
+        }
+        chunk.tris = dst;
+        chunk.tileKey = snap.tileKey;
+        if (!chunk.aabb.isValid()) {
+            return null;
+        }
+        chunk.aabb.min.add(-1f, -1f, -1f);
+        chunk.aabb.max.add(1f, 1f, 1f);
+        chunks.add(chunk);
+        return chunk;
     }
 
     public synchronized void bake(List<CollisionMesh.Pending> pending) {

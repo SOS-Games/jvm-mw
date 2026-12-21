@@ -22,6 +22,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
@@ -135,6 +136,12 @@ public final class SpellListScreen extends UiScreen {
     private final TextButton deleteButton;
     private final ActiveEffectsStrip effectsStrip;
     private final TitlePlate titlePlate;
+    // WindowPinnableBase pin (windowpinnablebase.cpp @ f4bec41), mirroring MapScreen.
+    private final PinState pinState = new PinState();
+    private final Image pinButton;
+    private final Drawable pinUpArt;
+    private final Drawable pinDownArt;
+    private Runnable pinToggleCallback;
 
     private Listener listener;
     private SpellListProvider provider;
@@ -145,7 +152,7 @@ public final class SpellListScreen extends UiScreen {
 
     /** Legacy constructor kept for existing call sites; no title-plate art. */
     public SpellListScreen(Skin skin, Drawable background, Drawable divider) {
-        this(skin, background, divider, null);
+        this(skin, background, divider, null, null, null);
     }
 
     /**
@@ -155,9 +162,21 @@ public final class SpellListScreen extends UiScreen {
      */
     public SpellListScreen(Skin skin, Drawable background, Drawable divider,
                            Drawable titlePlateBackground) {
+        this(skin, background, divider, titlePlateBackground, null, null);
+    }
+
+    /**
+     * Layout ctor with pin-button art (MenuTextures.pinUp()/pinDown(),
+     * or null for an artless pin button).
+     */
+    public SpellListScreen(Skin skin, Drawable background, Drawable divider,
+                           Drawable titlePlateBackground, Drawable pinUpArt,
+                           Drawable pinDownArt) {
         super("spelllist", new Group());
         this.skin = skin;
         this.divider = divider;
+        this.pinUpArt = pinUpArt;
+        this.pinDownArt = pinDownArt;
         inL = background == null ? 0f : background.getLeftWidth();
         inR = background == null ? 0f : background.getRightWidth();
         inT = background == null ? 0f : background.getTopHeight();
@@ -226,6 +245,21 @@ public final class SpellListScreen extends UiScreen {
             .padTop(GAP);
         window.row();
         window.setSize(WIN_W, WIN_H);
+        // Pin button at the window top-right (windowpinnablebase.cpp
+        // @ f4bec41), mirroring MapScreen; exact spot in relayout.
+        pinButton = new Image(pinUpArt);
+        pinButton.setSize(19f, 19f);
+        pinButton.setPosition(WIN_W - 24f, WIN_H - 23f);
+        pinButton.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                // Left button only toggles (windowpinnablebase.cpp:17-30 @ f4bec41).
+                if (pinState.onPinButtonPressed(event.getButton() == 0)) {
+                    refreshPinSkin();
+                }
+            }
+        });
+        window.addActor(pinButton);
         ((Group) root()).addActor(window);
         // Sibling after the window so it draws over the top border.
         ((Group) root()).addActor(titlePlate);
@@ -305,6 +339,21 @@ public final class SpellListScreen extends UiScreen {
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    // OpenMW mwgui/windowpinnablebase.cpp:17-36 @ f4bec41 (pin toggle).
+    @Override
+    public boolean isPinned() {
+        return pinState.pinned();
+    }
+
+    /** App hook after every pin toggle (flush settings, drop retention when unpinned). */
+    public void setPinToggleCallback(Runnable callback) {
+        this.pinToggleCallback = callback;
+    }
+
+    private void refreshPinSkin() {
+        pinButton.setDrawable(pinState.pinned() ? pinDownArt : pinUpArt);
     }
 
     public void setProvider(SpellListProvider spellListProvider) {
@@ -545,6 +594,18 @@ public final class SpellListScreen extends UiScreen {
             io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, store, () -> winSettings,
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+        // Pin state from [Windows] (windowmanagerimp.cpp:2226-2240 @ f4bec41):
+        // listener first so a restored true also refreshes the skin.
+        pinState.setListener(() -> {
+            io.github.jvmmw.settings.WindowRectSettings.savePin(store,
+                io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, pinState.pinned());
+            refreshPinSkin();
+            if (pinToggleCallback != null) {
+                pinToggleCallback.run();
+            }
+        });
+        pinState.setPinned(io.github.jvmmw.settings.WindowRectSettings.loadPin(store,
+            io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS));
     }
 
     private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
@@ -584,6 +645,7 @@ public final class SpellListScreen extends UiScreen {
         schoolRowCell.width(contentW);
         listCell.width(contentW).height(Math.max(40f, viewH - SCHOOL_ROW_H));
         bottomCell.width(contentW);
+        pinButton.setPosition(w - 24f, h - 23f);
         window.invalidateHierarchy();
     }
 }
