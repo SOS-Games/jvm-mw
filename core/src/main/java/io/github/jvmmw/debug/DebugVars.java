@@ -62,6 +62,14 @@ public final class DebugVars {
     public static float exteriorViewDistance = f("exteriorViewDistance", 7168f);
 
     /**
+     * Water-reflection range in TES units: land tiles farther than this
+     * from the eye are skipped in the mirror pass (half-res + wavy normal
+     * map hides them). The main view is unaffected. Raise toward
+     * {@link #exteriorViewDistance} for exact far-shore reflections.
+     */
+    public static float reflectionDistance = f("reflectionDistance", 49152f);
+
+    /**
      * Groundcover (grass from plugin files) on/off. Off by default
      * (Groundcover/enabled, settings-default.cfg:1155-1180 @ f4bec41).
      * Read at store build on cell load; toggling takes effect on the
@@ -219,6 +227,8 @@ public final class DebugVars {
         shared.register("dumpDiagnostics", () -> dumpDiagnostics ? "1" : "0", null);
         shared.register("exteriorViewDistance", () -> Float.toString(exteriorViewDistance),
                 DebugVars::writeExteriorViewDistance);
+        shared.register("reflectionDistance", () -> Float.toString(reflectionDistance),
+                DebugVars::writeReflectionDistance);
         shared.register("groundcover", () -> groundcover ? "1" : "0", DebugVars::writeGroundcover);
         shared.register("groundcoverDensity", () -> Float.toString(groundcoverDensity),
                 DebugVars::writeGroundcoverDensity);
@@ -258,6 +268,17 @@ public final class DebugVars {
             float value = Float.parseFloat(raw.trim());
             if (Float.isFinite(value)) {
                 exteriorViewDistance = Math.max(4096f, Math.min(163840f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeReflectionDistance(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                reflectionDistance = Math.max(4096f, Math.min(163840f, value));
             }
         } catch (RuntimeException ignored) {
             // Keep the current value.
@@ -458,6 +479,7 @@ public final class DebugVars {
             .append(" idleDuration=").append(idleDuration)
             .append(" gpuTimers=").append(gpuTimers ? 1 : 0)
             .append(" exteriorViewDistance=").append(exteriorViewDistance)
+            .append(" reflectionDistance=").append(reflectionDistance)
             .append(" groundcover=").append(groundcover ? 1 : 0)
             .append(" groundcoverDensity=").append(groundcoverDensity)
             .append(" groundcoverRenderingDistance=").append(groundcoverRenderingDistance)

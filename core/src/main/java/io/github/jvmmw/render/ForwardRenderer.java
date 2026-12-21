@@ -394,6 +394,10 @@ public final class ForwardRenderer {
     private final LightSelector lightSelector = new LightSelector(MAX_LIGHTS);
     private Light[] engineLights = new Light[16];
     private int engineLightsCount;
+    /** Bounds of this frame's light positions + longest reach (2x radius); far-mesh pick shortcut. */
+    private final float[] lightBoundsMin = new float[3];
+    private final float[] lightBoundsMax = new float[3];
+    private float lightMaxReach;
     private final float[] pointPosArr = new float[MAX_LIGHTS * 3];
     private final float[] pointDiffArr = new float[MAX_LIGHTS * 3];
     private final float[] pointAttenArr = new float[MAX_LIGHTS * 4];
@@ -1730,6 +1734,11 @@ public final class ForwardRenderer {
         // default 6144, settings-default.cfg:1165 @ f4bec41): no landmark
         // exemption, and never in the mirrored reflection pass.
         boolean grassFar = mesh.groundcover && !reflection && beyondGroundcoverDistance(cam);
+        // Reflection range cap (long-view speed): far land in the mirror is
+        // half-res and wobble-distorted, so tiles past reflectionDistance
+        // from the eye skip the mirror pass only. Main view unaffected.
+        boolean reflFar = reflection && mesh.terrainPass
+            && beyondDistance(cam, DebugVars.reflectionDistance);
         if (reflection) {
             reflectCullBoxOverWater();
         }
@@ -1747,10 +1756,10 @@ public final class ForwardRenderer {
             }
             return true;
         }
-        if ((tiny || tooFar || grassFar) && profiler != null) {
+        if ((tiny || tooFar || grassFar || reflFar) && profiler != null) {
             profiler.addCulledFeature();
         }
-        boolean skip = tiny || tooFar || grassFar;
+        boolean skip = tiny || tooFar || grassFar || reflFar;
         return skip;
     }
 
@@ -2256,6 +2265,13 @@ public final class ForwardRenderer {
             engineLights = grown;
         }
         int count = 0;
+        float minX = Float.POSITIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY;
+        float minZ = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+        float maxZ = Float.NEGATIVE_INFINITY;
+        float maxReach = 0f;
         for (int i = 0; i < lights.size(); i++) {
             CellLight l = lights.get(i);
             if (!l.enabled) {
@@ -2264,10 +2280,50 @@ public final class ForwardRenderer {
             engineLights[count].set(l.pos[0], l.pos[1], l.pos[2],
                 l.diffuse[0], l.diffuse[1], l.diffuse[2],
                 l.radius, l.constant, l.linear, l.quadratic);
+            minX = Math.min(minX, l.pos[0]);
+            minY = Math.min(minY, l.pos[1]);
+            minZ = Math.min(minZ, l.pos[2]);
+            maxX = Math.max(maxX, l.pos[0]);
+            maxY = Math.max(maxY, l.pos[1]);
+            maxZ = Math.max(maxZ, l.pos[2]);
+            maxReach = Math.max(maxReach, l.radius * 2f);
             count++;
         }
         engineLightsCount = count;
+        lightBoundsMin[0] = minX;
+        lightBoundsMin[1] = minY;
+        lightBoundsMin[2] = minZ;
+        lightBoundsMax[0] = maxX;
+        lightBoundsMax[1] = maxY;
+        lightBoundsMax[2] = maxZ;
+        lightMaxReach = maxReach;
         LightProbe.setCellLights(count);
+    }
+
+    /** Squared gap between two AABBs; 0 when they overlap or touch. */
+    static float boxSeparationSq(float aMinX, float aMinY, float aMinZ,
+                                 float aMaxX, float aMaxY, float aMaxZ,
+                                 float bMinX, float bMinY, float bMinZ,
+                                 float bMaxX, float bMaxY, float bMaxZ) {
+        float dx = 0f;
+        if (aMaxX < bMinX) {
+            dx = bMinX - aMaxX;
+        } else if (bMaxX < aMinX) {
+            dx = aMinX - bMaxX;
+        }
+        float dy = 0f;
+        if (aMaxY < bMinY) {
+            dy = bMinY - aMaxY;
+        } else if (bMaxY < aMinY) {
+            dy = aMinY - bMaxY;
+        }
+        float dz = 0f;
+        if (aMaxZ < bMinZ) {
+            dz = bMinZ - aMaxZ;
+        } else if (bMaxZ < aMinZ) {
+            dz = aMinZ - bMaxZ;
+        }
+        return dx * dx + dy * dy + dz * dz;
     }
 
     /** Up to eight lights whose radius reaches this mesh. The shader fades out to twice that radius. */
@@ -2277,13 +2333,38 @@ public final class ForwardRenderer {
         if (haveBox) {
             lightBox.inf();
             mesh.expandWorldAabb(node.world, lightBox);
-            changed = lightSelector.select(engineLights, engineLightsCount, true,
-                lightBox.min.x, lightBox.min.y, lightBox.min.z,
-                lightBox.max.x, lightBox.max.y, lightBox.max.z, 0f, 0f, 0f);
+            if (engineLightsCount > 0 && lightMaxReach > 0 && boxSeparationSq(
+                    lightBox.min.x, lightBox.min.y, lightBox.min.z,
+                    lightBox.max.x, lightBox.max.y, lightBox.max.z,
+                    lightBoundsMin[0], lightBoundsMin[1], lightBoundsMin[2],
+                    lightBoundsMax[0], lightBoundsMax[1], lightBoundsMax[2])
+                > lightMaxReach * lightMaxReach) {
+                // No light reaches this box: every reach is at most
+                // lightMaxReach and every light sits inside the bounds
+                // box, past that gap. The empty pick is exactly what the
+                // full loop returns, without looping over all lights
+                // (the long-view terrain case: hundreds of far tiles).
+                changed = lightSelector.select(engineLights, 0, true,
+                    0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
+            } else {
+                changed = lightSelector.select(engineLights, engineLightsCount, true,
+                    lightBox.min.x, lightBox.min.y, lightBox.min.z,
+                    lightBox.max.x, lightBox.max.y, lightBox.max.z, 0f, 0f, 0f);
+            }
         } else {
             node.world.getTranslation(meshCenter);
-            changed = lightSelector.select(engineLights, engineLightsCount,
-                meshCenter.x, meshCenter.y, meshCenter.z);
+            if (engineLightsCount > 0 && lightMaxReach > 0 && boxSeparationSq(
+                    meshCenter.x, meshCenter.y, meshCenter.z,
+                    meshCenter.x, meshCenter.y, meshCenter.z,
+                    lightBoundsMin[0], lightBoundsMin[1], lightBoundsMin[2],
+                    lightBoundsMax[0], lightBoundsMax[1], lightBoundsMax[2])
+                > lightMaxReach * lightMaxReach) {
+                changed = lightSelector.select(engineLights, 0,
+                    meshCenter.x, meshCenter.y, meshCenter.z);
+            } else {
+                changed = lightSelector.select(engineLights, engineLightsCount,
+                    meshCenter.x, meshCenter.y, meshCenter.z);
+            }
         }
         if (!changed) {
             return;
