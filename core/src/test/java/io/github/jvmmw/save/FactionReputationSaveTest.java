@@ -72,7 +72,7 @@ class FactionReputationSaveTest {
             "mages guild", 300);
         Set<String> expelled = Set.of("thieves guild", "fighters guild");
         byte[] bytes = SaveFormat.serialize(snapshot(ranks, reputations, expelled));
-        assertEquals(8, bytes[7]);
+        assertEquals(9, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(ranks, restored.factionRanks());
         assertEquals(reputations, restored.factionReputations());
@@ -109,7 +109,7 @@ class FactionReputationSaveTest {
         Map<String, Integer> reputations = Map.of("fighters guild", 10);
         Set<String> expelled = Set.of("thieves guild");
         byte[] v6 = SaveFormat.serialize(snapshot(ranks, reputations, expelled));
-        byte[] v5 = Arrays.copyOf(v6, v6.length - 51);
+        byte[] v5 = Arrays.copyOf(v6, v6.length - 67);
         v5[7] = 5;
         SaveSnapshot restored = SaveFormat.deserialize(v5);
         assertEquals(ranks, restored.factionRanks());
@@ -125,7 +125,7 @@ class FactionReputationSaveTest {
         // v5; ranks still read back, rep/expelled default empty.
         Map<String, Integer> ranks = Map.of("fighters guild", 2);
         byte[] v6 = SaveFormat.serialize(snapshot(ranks, Map.of(), Set.of()));
-        byte[] v5 = Arrays.copyOf(v6, v6.length - 12);
+        byte[] v5 = Arrays.copyOf(v6, v6.length - 28);
         v5[7] = 5;
         SaveSnapshot restored = SaveFormat.deserialize(v5);
         assertEquals(ranks, restored.factionRanks());
@@ -134,8 +134,8 @@ class FactionReputationSaveTest {
     }
 
     @Test
-    void currentVersionIsEight() {
-        assertEquals(8, SaveFormat.CURRENT_FORMAT_VERSION);
+    void currentVersionIsNine() {
+        assertEquals(9, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
     }
 }

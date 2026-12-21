@@ -1620,6 +1620,35 @@ public final class CellSceneBuilder {
         return mannequin.playerDetectedBy(npc);
     }
 
+    /** Crime witness snapshots near the player (mechanicsmanagerimp.cpp:1164-1170 @ f4bec41). */
+    public java.util.List<NpcMannequin.CrimeView> crimeWitnessViews(float radius) {
+        return mannequin.crimeWitnessViews(radius);
+    }
+
+    /** Crime listener wiring (assault/murder commits), set once per builder. */
+    public void setCrimeListener(NpcMannequin.CrimeListener listener) {
+        mannequin.setCrimeListener(listener);
+    }
+
+    /** Crime guard-reaction supplies (bounty, witness stamp, arrest dialogue). */
+    public void setCrimeGuardSeams(java.util.function.IntSupplier bounty,
+            java.util.function.Consumer<String> assign,
+            java.util.function.Consumer<String> arrest) {
+        mannequin.setCrimeBountySupplier(bounty);
+        mannequin.setCrimeAssignFn(assign);
+        mannequin.setCrimeArrestFn(arrest);
+    }
+
+    /** Turns the named NPC hostile (crime fight-engage). */
+    public void setActorHostileById(String npcId) {
+        mannequin.setActorHostileById(npcId);
+    }
+
+    /** Clears crime-driven hostility for the named NPC (paid-calm tick). */
+    public void calmActorById(String npcId) {
+        mannequin.calmActorById(npcId);
+    }
+
     /**
      * Dead NPC corpse under the crosshair when it wins the usual E arbitration
      * (a nearer door, container, living actor, or item still beats it), else

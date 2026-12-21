@@ -292,10 +292,34 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
         }
     }
 
-    // OpenMW dialoguemanagerimp.cpp:339-342 @ f4bec41. Java reads
-    // globals live through Conditions, so there is no snapshot to
-    // refresh; the call sites stay literal.
+    // Crime dialogue globals (mwworld/worldimp.cpp:3445-3472 @
+    // f4bec41), fed by injected suppliers: bounty and player gold in,
+    // the five globals written through the sink. Unwired (tests
+    // without suppliers) updateGlobals stays a no-op.
+    private IntSupplier crimeBountySupplier;
+    private IntSupplier crimeGoldSupplier;
+    private java.util.function.BiConsumer<String, Float> crimeGlobalsSink;
+
+    public void setCrimeGlobals(IntSupplier bounty, IntSupplier gold,
+                                java.util.function.BiConsumer<String, Float> sink) {
+        crimeBountySupplier = bounty;
+        crimeGoldSupplier = gold;
+        crimeGlobalsSink = sink;
+    }
+
+    // OpenMW dialoguemanagerimp.cpp:339-342 @ f4bec41 (call sites).
     private void updateGlobals() {
+        if (crimeBountySupplier == null || crimeGoldSupplier == null
+                || crimeGlobalsSink == null) {
+            return;
+        }
+        int[] values = io.github.jvmmw.actor.CrimeRules.dialogueGlobals(
+            crimeBountySupplier.getAsInt(), crimeGoldSupplier.getAsInt());
+        String[] names = {"pchascrimegold", "pchasgolddiscount", "crimegolddiscount",
+            "crimegoldturnin", "pchasturnin"};
+        for (int i = 0; i < names.length; i++) {
+            crimeGlobalsSink.accept(names[i], (float) values[i]);
+        }
     }
 
     // OpenMW dialoguemanagerimp.cpp:142-197 @ f4bec41.

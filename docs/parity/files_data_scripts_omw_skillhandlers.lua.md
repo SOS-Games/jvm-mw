@@ -19,7 +19,7 @@ state on `PlayerStats`, and the trigger points in `JvmMwApp` and
 | getSkillProgressRequirement | playerskillhandlers.lua:20-38; npcstats.cpp:170-210 | SkillRules.progressRequirement | DIFFERS: formula matches, but Java has no character class yet, so every skill takes the misc factor and never the specialization factor |
 | skillUsedHandler | playerskillhandlers.lua:154-171 | PlayerStats.skillUsed | PORTED (the werewolf early return has no counterpart; Java has no werewolf system) |
 | skillLevelUpHandler | playerskillhandlers.lua:70-117 | PlayerStats.skillLevelUp | DIFFERS: base, counters, and progress reset match; the raise sound and messages are only a log line in Java |
-| getSkillLevelUpOptions | playerskillhandlers.lua:40-68 | SkillRules.levelUpProgress, levelUpAttributeIncrease | PORTED (the jail branch is MISSING with jailTimeServed below) |
+| getSkillLevelUpOptions | playerskillhandlers.lua:40-68 | SkillRules.levelUpProgress, levelUpAttributeIncrease; jail branch in actor/JailFlow.jailSkillDelta | PORTED (the jail branch is implemented app-side since batch-next27; the Lua handler itself remains unported) |
 | NpcStats::levelUp | npcstats.cpp:222-244 | PlayerStats.levelUp | DIFFERS: math matches, but nothing calls it; Java has no rest or level-up dialog |
 | getLevelupAttributeMultiplier | npcstats.cpp:254-266 | SkillRules.levelUpAttributeMultiplier | PORTED (OpenMW applies it in the level-up dialog; Java has no dialog) |
 | get/setLevelProgress, skill-increase counters | npcstats.cpp:212-220, 268-293 | PlayerStats levelProgress and increase arrays | PORTED |
@@ -36,10 +36,10 @@ state on `PlayerStats`, and the trigger points in `JvmMwApp` and
 | Alchemy triggers (CreatePotion, UseIngredient) | alchemy.cpp:336; actioneat.cpp:14 | UseIngredient wired at the Java ingredient eat site | DIFFERS: CreatePotion has no site; Java has no alchemy crafting UI |
 | Mercantile_Success trigger | tradewindow.cpp:99-113 | JvmMwApp offerBarter acceptance | DIFFERS: wired with the haggle percent as scale, but Java offers at list prices, so the scale is 0 until a gold haggle input exists |
 | Security, Sneak, Speechcraft, Armorer, Recharge, CreateMagicItem triggers | security.cpp:68,119; actors.cpp:1987; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | None | MISSING: Java has a sneak stance but no sneak-avoid-notice training trigger, and no lockpick or trap UI, no dialogue service actions, and no repair, recharge, or enchanting UI |
-| jailTimeServed | playerskillhandlers.lua:119-152 | None | MISSING: no jail system in Java |
+| jailTimeServed | playerskillhandlers.lua:119-152 | JvmMwApp.crimeJailTimeServed + actor/JailFlow (batch-next27) | DIFFERS: the app-side core shipped (rest days*24, one random skill loss per day with security/sneak spared, release message); the Lua handler stays unported and the message text approximates the l10n strings |
 | NPC skill progression | npcstats.hpp:27 | None | SKIPPED: OpenMW only advances the player; NPC skillUsageSucceeded events have no handlers |
 
-Counts for this file (24 rows): PORTED 13, DIFFERS 7, SKIPPED 1, MISSING 3.
+Counts for this file (24 rows): PORTED 13, DIFFERS 8, SKIPPED 1, MISSING 2.
 
 ## GMSTs and constants
 

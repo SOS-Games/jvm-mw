@@ -38,7 +38,7 @@ public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
     /** Java v8 format written by this class (v1–v7 bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 8;
+    public static final int CURRENT_FORMAT_VERSION = 9;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -515,6 +515,10 @@ public final class SaveFormat {
         // PlacedLockByCellSection count + cellKey/takeKey records
         // after v7, so v1–v7 bodies stay byte-identical prefixes.
         PlacedLockByCellSection.write(out, s.placedLocksByCell());
+        // v9 tail (bounty + crime ids + witness memory) after v8, so
+        // v1-v8 bodies stay byte-identical prefixes.
+        WitnessSection.write(out, s.bounty(), s.currentCrimeId(), s.paidCrimeId(),
+                s.witnesses());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -646,6 +650,8 @@ public final class SaveFormat {
                 version >= 7 ? PlacedEnabledByCellSection.read(in) : java.util.List.of();
         java.util.List<PlacedLockByCellSection.PlacedLockByCell> placedLocksByCell =
                 version >= 8 ? PlacedLockByCellSection.read(in) : java.util.List.of();
+        WitnessSection.Tail crimeTail = version >= 9
+                ? WitnessSection.read(in) : WitnessSection.Tail.defaults();
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -655,7 +661,8 @@ public final class SaveFormat {
                 new InventoryStateCodec.InventoryData(invItems, selectedEnchant),
                 wornLinks, placedLocks, reputations, playerReputation, factionRanks,
                 factionReputations, expelledFactions, placedEnabled, placedEnabledByCell,
-                placedLocksByCell);
+                placedLocksByCell, crimeTail.bounty(), crimeTail.currentCrimeId(),
+                crimeTail.paidCrimeId(), crimeTail.witnesses());
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

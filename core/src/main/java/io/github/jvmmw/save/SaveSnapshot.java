@@ -79,7 +79,11 @@ public record SaveSnapshot(
         Set<String> expelledFactions,
         List<PlacedEnabledSection.PlacedEnabled> placedEnabled,
         List<PlacedEnabledByCellSection.PlacedEnabledByCell> placedEnabledByCell,
-        List<PlacedLockByCellSection.PlacedLockByCell> placedLocksByCell) {
+        List<PlacedLockByCellSection.PlacedLockByCell> placedLocksByCell,
+        int bounty,
+        int currentCrimeId,
+        int paidCrimeId,
+        List<WitnessSection.Witness> witnesses) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -160,6 +164,7 @@ public record SaveSnapshot(
         placedEnabled = placedEnabled == null ? List.of() : List.copyOf(placedEnabled);
         placedEnabledByCell = placedEnabledByCell == null ? List.of() : List.copyOf(placedEnabledByCell);
         placedLocksByCell = placedLocksByCell == null ? List.of() : List.copyOf(placedLocksByCell);
+        witnesses = witnesses == null ? List.of() : List.copyOf(witnesses);
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -210,6 +215,10 @@ public record SaveSnapshot(
         private List<PlacedEnabledSection.PlacedEnabled> placedEnabled = List.of();
         private List<PlacedEnabledByCellSection.PlacedEnabledByCell> placedEnabledByCell = List.of();
         private List<PlacedLockByCellSection.PlacedLockByCell> placedLocksByCell = List.of();
+        private int bounty;
+        private int currentCrimeId;
+        private int paidCrimeId = -1;
+        private List<WitnessSection.Witness> witnesses = List.of();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -276,6 +285,12 @@ public record SaveSnapshot(
         public Builder placedLocksByCell(List<PlacedLockByCellSection.PlacedLockByCell> value) {
             placedLocksByCell = value; return this;
         }
+        public Builder bounty(int value) { bounty = value; return this; }
+        public Builder currentCrimeId(int value) { currentCrimeId = value; return this; }
+        public Builder paidCrimeId(int value) { paidCrimeId = value; return this; }
+        public Builder witnesses(List<WitnessSection.Witness> value) {
+            witnesses = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -285,7 +300,8 @@ public record SaveSnapshot(
                     yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys,
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
                     playerReputation, factionRanks, factionReputations,
-                    expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell);
+                    expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
+                    bounty, currentCrimeId, paidCrimeId, witnesses);
         }
     }
 

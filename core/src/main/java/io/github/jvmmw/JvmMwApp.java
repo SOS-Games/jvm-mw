@@ -437,6 +437,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (builder == null) {
             return;
         }
+        builder.setCrimeListener(
+            (npcId, wasHostile, killed) -> crimeOnPlayerHit(npcId, wasHostile, killed));
+        builder.setCrimeGuardSeams(() -> playerStats.getBounty(),
+            id -> crimeStampWitness(id), id -> crimeArrestDialogue(id));
         builder.lockKeyProvider = key -> findPlayerUnit(key) != null;
         builder.lockKeyName = key -> barterItemName(key);
         builder.lockMessageSink = text -> queueMessage(text);
@@ -578,6 +582,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final Map<String, Integer> actorDispositions = new HashMap<>();
     /** Live per-actor reputation overrides (dialogueextensions.cpp:201-239 @ f4bec41); seeded from EsmNpc.reputation on read; persisted since save format v3. */
     private final Map<String, Integer> actorReputations = new HashMap<>();
+    /** Per-NPC witness crime memory by lowercase record id: {crimeId, crimeDispMod} (npcstats.cpp:326-334 @ f4bec41; saved v9). */
+    private final Map<String, int[]> crimeWitnesses = new HashMap<>();
+    /** Stolen-item registry: itemId -> ownerId -> count (mechanicsmanagerimp.cpp:1089-1145 @ f4bec41). Transient: not saved (documented DIFFERS). */
+    private final Map<String, Map<String, Integer>> stolenRegistry = new LinkedHashMap<>();
+    /** Two-phase jail state (worldimp.cpp:3499-3533 @ f4bec41). */
+    private final io.github.jvmmw.actor.JailFlow jailFlow = new io.github.jvmmw.actor.JailFlow();
+    private io.github.jvmmw.ui.JailScreen jailScreen;
     private ContainerOpen.Placed lootPlaced;
     /** Player inventory: one entry per stack, per-unit state on the entry. */
     private final ContainerStore playerStore = new ContainerStore(true);
@@ -1294,6 +1305,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                         }
                         ItemUnit takenUnit = cellBuilder.consumeTakenItemUnit();
                         if (takenUnit != null) {
+                            crimeRecordGroundTake(takenUnit);
                             playerStore.add(takenUnit, takenUnit.getCount(), playerMaxCharge());
                         }
                     }
@@ -2411,6 +2423,15 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         if (!attempt.attempted()) {
             return;
+        }
+        // unlockAttempted (mechanicsmanagerimp.cpp:964-975 @ f4bec41):
+        // pick and probe alike report trespassing on an owned,
+        // locked/trapped target.
+        if ((target.lockLevel != 0 || target.locked
+                || (target.trap != null && !target.trap.isEmpty()))
+                && !crimeAllowedToUse(target)) {
+            commitCrime(io.github.jvmmw.actor.CrimeRules.TRESPASSING,
+                crimeNpcRecord(target.owner), target.faction, 0, false);
         }
         playerAttackCooldownLeft = 1f;
         unit.setCharge(attempt.usesAfter());
@@ -4014,6 +4035,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             .placedEnabled(placedEnabledRecords())
             .placedEnabledByCell(placedEnabledByCellRecords())
             .placedLocksByCell(placedLocksByCellRecords())
+            .bounty(playerStats.getBounty())
+            .currentCrimeId(playerStats.getCurrentCrimeId())
+            .paidCrimeId(playerStats.getPaidCrimeId())
+            .witnesses(crimeWitnessRecords())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4441,6 +4466,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         actorReputations.clear();
         actorReputations.putAll(s.actorReputations());
         playerStats.restoreReputation(s.playerReputation());
+        playerStats.setBounty(s.bounty());
+        playerStats.restoreCrimeIds(s.currentCrimeId(), s.paidCrimeId());
+        crimeWitnesses.clear();
+        for (io.github.jvmmw.save.WitnessSection.Witness w : s.witnesses()) {
+            crimeWitnesses.put(crimeKey(w.actorId()),
+                new int[] {w.crimeId(), w.crimeDispMod()});
+        }
         playerStats.restoreFactionRanks(s.factionRanks());
         playerStats.restoreFactionReputation(s.factionReputations());
         playerStats.restoreExpelled(s.expelledFactions());
@@ -5832,7 +5864,65 @@ public final class JvmMwApp extends ApplicationAdapter {
                 io.github.jvmmw.lua.UiBindings.withSettingsStore(settingsStore, null),
                 new io.github.jvmmw.lua.UtilBindings(),
                 new io.github.jvmmw.lua.ObjectBindings(),
-                new io.github.jvmmw.lua.PlayerBindings(),
+                new io.github.jvmmw.lua.PlayerBindings(
+                    new io.github.jvmmw.lua.PlayerBindings.Callbacks() {
+                        // player.cpp:425-470 @ f4bec41. The player
+                        // userdata handle is not in the ref/cell
+                        // registry, so unregistered handles read as
+                        // the player (documented proxy).
+                        @Override
+                        public boolean isPlayer(long handle) {
+                            return luaHandles == null
+                                || (!luaHandles.isRefHandle(handle)
+                                    && !luaHandles.isCellHandle(handle));
+                        }
+
+                        @Override
+                        public int crimeLevel(long handle) {
+                            return playerStats.getBounty();
+                        }
+
+                        @Override
+                        public void setCrimeLevel(long handle, int amount) {
+                            playerStats.setBounty(amount);
+                            if (amount == 0) {
+                                playerStats.recordCrimeId();
+                            }
+                        }
+
+                        @Override
+                        public void recordCrimeId(long handle) {
+                            playerStats.recordCrimeId();
+                        }
+
+                        @Override
+                        public boolean isNpc(long handle) {
+                            io.github.jvmmw.esm.CellRef ref =
+                                luaHandles == null ? null : luaHandles.refOf(handle);
+                            return ref != null && crimeNpcRecord(ref.refId) != null;
+                        }
+
+                        @Override
+                        public boolean factionExists(String factionId) {
+                            return factionRecord(factionId) != null;
+                        }
+
+                        @Override
+                        public boolean commitCrime(long handle, Long victimHandle,
+                                                   int type, String faction, int arg,
+                                                   boolean victimAware) {
+                            EsmNpc victim = null;
+                            if (victimHandle != null && luaHandles != null) {
+                                io.github.jvmmw.esm.CellRef ref =
+                                    luaHandles.refOf(victimHandle);
+                                if (ref != null) {
+                                    victim = crimeNpcRecord(ref.refId);
+                                }
+                            }
+                            return JvmMwApp.this.commitCrime(
+                                type, victim, faction, arg, victimAware);
+                        }
+                    }),
                 new io.github.jvmmw.lua.CellBindings(
                     io.github.jvmmw.luasvc.LuaServiceAdapters.cellCallbacks(cellNow, handles, luaEsm)),
                 new io.github.jvmmw.lua.WorldBindings(
@@ -5910,8 +6000,24 @@ public final class JvmMwApp extends ApplicationAdapter {
             scriptCallbacks.gui = new io.github.jvmmw.mwscript.GuiExtensions.Callbacks() {
                 @Override
                 public boolean sleepInBed(String bedId) {
-                    // mechanicsmanagerimp.cpp:937-962 @ f4bec41 degrades to
-                    // allowed: werewolf/enemy/owned-bed gates have no source yet.
+                    // mechanicsmanagerimp.cpp:937-962 @ f4bec41: an owned
+                    // bed commits SLEEPING_IN_OWNED_BED; seen blocks rest.
+                    // Werewolf/enemies-nearby gates have no Java state.
+                    if (!DebugVars.crime) {
+                        return false;
+                    }
+                    Object resolved = world.resolveExplicit(bedId, false);
+                    if (!(resolved instanceof io.github.jvmmw.esm.CellRef bed)
+                            || crimeAllowedToUse(bed)) {
+                        return false;
+                    }
+                    boolean seen = commitCrime(
+                        io.github.jvmmw.actor.CrimeRules.SLEEPING_IN_OWNED_BED,
+                        crimeNpcRecord(bed.owner), bed.faction, 0, false);
+                    if (seen) {
+                        messages.messageBox("#{sNotifyMessage64}", java.util.List.of());
+                        return true;
+                    }
                     return false;
                 }
 
@@ -6138,6 +6244,39 @@ public final class JvmMwApp extends ApplicationAdapter {
             // null container store upstream (getContainerStore), so the
             // CONT-record check is deliberately not used here.
             scriptCallbacks.misc = new io.github.jvmmw.mwscript.MiscExtensions.Callbacks() {
+                // PayFine/PayFineThief/GoToJail/GetPcInJail bodies
+                // (miscextensions.cpp:1388-1421 @ f4bec41); opcode call
+                // order stays literal in MiscExtensions.
+                @Override
+                public void setPlayerBounty(int value) {
+                    playerStats.setBounty(value);
+                }
+
+                @Override
+                public void confiscateStolenItems() {
+                    crimeConfiscate();
+                }
+
+                @Override
+                public void recordCrimeId() {
+                    playerStats.recordCrimeId();
+                }
+
+                @Override
+                public void setPlayerDrawStateNothing() {
+                    // No player draw-state seam in Java yet (documented no-op).
+                }
+
+                @Override
+                public void goToJail() {
+                    crimeGoToJail();
+                }
+
+                @Override
+                public boolean isPlayerInJail() {
+                    return jailFlow.isPlayerInJail();
+                }
+
                 @Override
                 public boolean onActivate(String id) {
                     Object ptr = world.resolveExplicit(id, false);
@@ -6472,6 +6611,22 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             };
             scriptCallbacks.stats = new io.github.jvmmw.mwscript.StatsExtensions.Callbacks() {
+                // PcCrimeLevel opcodes (statsextensions.cpp:452-494 @ f4bec41).
+                @Override
+                public int getBounty() {
+                    return playerStats.getBounty();
+                }
+
+                @Override
+                public void setBounty(int value) {
+                    playerStats.setBounty(value);
+                }
+
+                @Override
+                public void recordCrimeId() {
+                    playerStats.recordCrimeId();
+                }
+
                 private DialogueManager.ActorState speaker() {
                     return dialogueManager == null ? null : dialogueManager.actorState();
                 }
@@ -6606,6 +6761,504 @@ public final class JvmMwApp extends ApplicationAdapter {
             : cellBuilder.npcFatigueTerm(npc.id.toLowerCase(java.util.Locale.ROOT));
     }
 
+    // ---- Crime service (mechanicsmanagerimp.cpp:1147-1610 @ f4bec41) ----
+
+    private static String crimeKey(String id) {
+        return id == null ? "" : id.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Witness store entry, created on first write ({crimeId=-1, mod=0}). */
+    private int[] crimeWitnessEntry(String npcId) {
+        return crimeWitnesses.computeIfAbsent(crimeKey(npcId), k -> new int[] {-1, 0});
+    }
+
+    /** Stamps a fresh crime id on a witness (guard sighting, reportCrime). */
+    private void crimeStampWitness(String npcId) {
+        if (npcId == null || npcId.isEmpty()) {
+            return;
+        }
+        crimeWitnessEntry(npcId)[0] = playerStats.getNewCrimeId();
+    }
+
+    /** Derived alarmed flag (dialogue Alarmed condition): a stamped, uncalmed witness. */
+    private boolean crimeWitnessAlarmed(EsmNpc npc) {
+        if (npc == null || npc.id == null) {
+            return false;
+        }
+        int[] w = crimeWitnesses.get(crimeKey(npc.id));
+        return w != null && w[0] != -1
+            && !io.github.jvmmw.actor.CrimeRules.witnessCalmed(w[0],
+                playerStats.getPaidCrimeId());
+    }
+
+    /** Live witness crime modifier; the dialogue-time calm zeroes the mod only. */
+    private int crimeModFor(EsmNpc npc) {
+        if (npc == null || npc.id == null) {
+            return 0;
+        }
+        int[] w = crimeWitnesses.get(crimeKey(npc.id));
+        if (w == null) {
+            return 0;
+        }
+        if (io.github.jvmmw.actor.CrimeRules.witnessCalmed(w[0],
+                playerStats.getPaidCrimeId())) {
+            w[1] = 0;
+            return 0;
+        }
+        return w[1];
+    }
+
+    private EsmNpc crimeNpcRecord(String npcId) {
+        if (npcId == null || loadedCell == null) {
+            return null;
+        }
+        return loadedCell.npcs.get(crimeKey(npcId));
+    }
+
+    /**
+     * isAllowedToUse proxy (mechanicsmanagerimp.cpp:896-935 @
+     * f4bec41) for the door/container/bed/item refs the crime hooks
+     * see: unlocked untrapped doors pass; the tooltip/activator/
+     * NPC-state arms have no Java equivalent for these targets;
+     * owned and stolen_goods refs fail.
+     */
+    private boolean crimeAllowedToUse(io.github.jvmmw.esm.CellRef ref) {
+        if (ref == null) {
+            return true;
+        }
+        boolean isDoor = false;
+        if (cellBuilder != null) {
+            for (io.github.jvmmw.render.DoorSwing.Placed p : cellBuilder.doors.doors) {
+                if (p.cellRef == ref) {
+                    isDoor = true;
+                    break;
+                }
+            }
+        }
+        if (isDoor && !ref.locked && (ref.trap == null || ref.trap.isEmpty())) {
+            return true;
+        }
+        if (crimeOwned(ref.owner, ref.faction, ref.factionRank, ref.globalVariable)) {
+            return false;
+        }
+        return !"stolen_goods".equalsIgnoreCase(ref.refId == null ? "" : ref.refId);
+    }
+
+    /** isOwned (mechanicsmanagerimp.cpp:88-116 @ f4bec41) over owner/faction fields. */
+    private boolean crimeOwned(String owner, String faction, int factionRank,
+                               String globalVariable) {
+        boolean owned = owner != null && !owner.isEmpty()
+            && !"player".equalsIgnoreCase(owner);
+        boolean factionOwned = false;
+        if (faction != null && !faction.isEmpty()) {
+            factionOwned = !playerStats.isInFaction(faction)
+                || playerStats.getFactionRank(faction) < factionRank;
+        }
+        if (globalVariable != null && !globalVariable.isEmpty()) {
+            float value = scriptGlobals.getOrDefault(
+                crimeKey(globalVariable), 0f);
+            if (value == 0f && loadedCell != null) {
+                value = loadedCell.globals.getOrDefault(crimeKey(globalVariable), 0f);
+            }
+            if (value != 0f) {
+                owned = false;
+                factionOwned = false;
+            }
+        }
+        return owned || factionOwned;
+    }
+
+    /**
+     * commitCrime/reportCrime glue (mechanicsmanagerimp.cpp:1147-1517
+     * @ f4bec41): gathers witness snapshots around the player (the
+     * victim appended beyond the alarm radius), runs the pure
+     * outcome, then applies bounty, expulsion, disposition writes,
+     * hostility engages, and the assault-victim block. Returns the
+     * seen verdict (sleepInBed's gate). Say lines/thief-intruder
+     * dialogue have no app seam yet (outcome flags only).
+     */
+    private boolean commitCrime(int type, EsmNpc victim, String factionId, int arg,
+                                boolean victimAware) {
+        if (!DebugVars.crime) {
+            return false;
+        }
+        String victimId = victim == null || victim.id == null ? null : crimeKey(victim.id);
+        java.util.List<io.github.jvmmw.render.NpcMannequin.CrimeView> views =
+            cellBuilder == null ? java.util.List.of()
+                : cellBuilder.crimeWitnessViews(io.github.jvmmw.actor.CrimeRules.alarmRadius());
+        java.util.List<io.github.jvmmw.actor.CrimeRules.WitnessSnap> snaps =
+            new java.util.ArrayList<>(views.size() + 1);
+        java.util.List<io.github.jvmmw.render.NpcMannequin.CrimeView> aligned =
+            new java.util.ArrayList<>(views.size() + 1);
+        io.github.jvmmw.render.NpcMannequin.CrimeView victimView = null;
+        for (io.github.jvmmw.render.NpcMannequin.CrimeView view : views) {
+            boolean isVictim = victimId != null && victimId.equals(view.id());
+            if (isVictim) {
+                victimView = view;
+            }
+            boolean canReport = io.github.jvmmw.actor.CrimeRules.canReportCrime(
+                false, !view.creature(), view.dead(), view.hostile(),
+                view.knockedDown(), view.follower());
+            snaps.add(new io.github.jvmmw.actor.CrimeRules.WitnessSnap(
+                canReport, isVictim, view.guard(), view.alarm(), view.los(),
+                view.awarenessOk(), view.disp(), view.rating(), view.dist()));
+            aligned.add(view);
+        }
+        if (victim != null && victimView == null) {
+            snaps.add(new io.github.jvmmw.actor.CrimeRules.WitnessSnap(
+                false, true, "guard".equalsIgnoreCase(
+                    victim.classId == null ? "" : victim.classId),
+                victim.aiAlarm >= 0 ? victim.aiAlarm : 0, false, false,
+                dispositionBase(victim), victim.aiFight >= 0 ? victim.aiFight : 0,
+                Float.MAX_VALUE));
+            aligned.add(null);
+        }
+        boolean victimIsGuard = victimView != null ? victimView.guard()
+            : victim != null && "guard".equalsIgnoreCase(
+                victim.classId == null ? "" : victim.classId);
+        boolean victimInPursuit = victimView != null && victimView.arrestPending();
+        io.github.jvmmw.actor.CrimeRules.ReportOutcome outcome =
+            io.github.jvmmw.actor.CrimeRules.reportOutcome(
+                type, arg, victimAware, victimIsGuard, victimInPursuit, snaps);
+        boolean reportRan = outcome.seen()
+            || outcome.assaultFallback()
+                == io.github.jvmmw.actor.CrimeRules.AssaultFallback.REPORT;
+        int reportId = reportRan ? playerStats.getNewCrimeId() : -1;
+        if (outcome.reported()) {
+            playerStats.setBounty(io.github.jvmmw.actor.CrimeRules.addBounty(
+                playerStats.getBounty(), outcome.bountyDelta()));
+        }
+        if (reportRan) {
+            for (int i = 0; i < outcome.witnesses().size() && i < aligned.size(); i++) {
+                io.github.jvmmw.actor.CrimeRules.WitnessOutcome wo =
+                    outcome.witnesses().get(i);
+                io.github.jvmmw.render.NpcMannequin.CrimeView view = aligned.get(i);
+                String wid = view != null ? view.id() : victimId;
+                if (wid == null) {
+                    continue;
+                }
+                int curDisp = snaps.get(i).disp();
+                int clamped = io.github.jvmmw.actor.CrimeRules.clampDisposition(
+                    curDisp, wo.rawMod());
+                if (wo.branch() == io.github.jvmmw.actor.CrimeRules.DispBranch.PERMANENT
+                        && wo.rawMod() != 0) {
+                    EsmNpc npc = view != null && view.npc() != null ? view.npc() : victim;
+                    actorDispositions.put(wid, dispositionBase(npc) + clamped);
+                } else if (wo.branch() == io.github.jvmmw.actor.CrimeRules.DispBranch.MOD
+                        && wo.rawMod() != 0) {
+                    crimeWitnessEntry(wid)[1] += clamped;
+                } else if (wo.branch()
+                        == io.github.jvmmw.actor.CrimeRules.DispBranch.ONLY_IF_HOSTILE
+                        && wo.engages() && wo.rawMod() != 0) {
+                    crimeWitnessEntry(wid)[1] += clamped;
+                }
+                if (wo.calmApplies()) {
+                    crimeWitnessEntry(wid)[0] = reportId;
+                }
+                if (wo.engages() && cellBuilder != null) {
+                    cellBuilder.setActorHostileById(wid);
+                }
+            }
+        }
+        // Assault victim block (:1501-1513): inside the reported gate,
+        // a victim not already fighting/pursuing starts combat and
+        // takes this report's crime id.
+        if (outcome.reported() && type == io.github.jvmmw.actor.CrimeRules.ASSAULT
+                && victimView != null && !victimView.hostile()
+                && !victimView.arrestPending() && victimId != null) {
+            if (cellBuilder != null) {
+                cellBuilder.setActorHostileById(victimId);
+            }
+            crimeWitnessEntry(victimId)[0] = reportId;
+        }
+        if (outcome.reported()) {
+            String faction = victim != null && victim.factionId != null
+                && !victim.factionId.isEmpty() ? victim.factionId : factionId;
+            if (faction != null && !faction.isEmpty()
+                    && playerStats.isInFaction(faction)) {
+                playerStats.expell(faction);
+            }
+        }
+        if (outcome.assaultFallback()
+                == io.github.jvmmw.actor.CrimeRules.AssaultFallback.COMBAT
+                && victimId != null && cellBuilder != null) {
+            cellBuilder.setActorHostileById(victimId);
+        }
+        return outcome.seen();
+    }
+
+    /** Strike listener (actorAttacked/actorKilled :1519-1610 @ f4bec41). */
+    private void crimeOnPlayerHit(String npcId, boolean wasHostile, boolean killed) {
+        if (!DebugVars.crime) {
+            return;
+        }
+        EsmNpc victim = crimeNpcRecord(npcId);
+        if (victim == null) {
+            return;
+        }
+        if (killed) {
+            boolean canCommit = io.github.jvmmw.actor.CrimeRules.canCommitCrimeAgainst(
+                true, true, wasHostile, wasHostile, false, false, 0);
+            int[] w = crimeWitnesses.get(crimeKey(npcId));
+            boolean crimeIdArm = w != null && w[0] != -1;
+            if (canCommit || crimeIdArm) {
+                commitCrime(io.github.jvmmw.actor.CrimeRules.MURDER, victim, "", 0,
+                    !wasHostile);
+            }
+            return;
+        }
+        boolean canCommit = io.github.jvmmw.actor.CrimeRules.canCommitCrimeAgainst(
+            true, true, wasHostile, wasHostile, false, false, 0);
+        if (canCommit) {
+            commitCrime(io.github.jvmmw.actor.CrimeRules.ASSAULT, victim, "", 0, true);
+        }
+    }
+
+    /** Records a ground-take theft (itemTaken :1133-1144 @ f4bec41, empty-victim arm). */
+    private void crimeRecordGroundTake(ItemUnit unit) {
+        if (!DebugVars.crime || unit == null || unit.obj == null) {
+            return;
+        }
+        if (!crimeOwned(unit.owner, unit.faction, unit.factionRank, "")) {
+            return;
+        }
+        int count = Math.abs(unit.getCount());
+        if (count <= 0) {
+            return;
+        }
+        String ownerId = unit.owner == null ? "" : crimeKey(unit.owner);
+        stolenRegistry.computeIfAbsent(unit.recordId, k -> new LinkedHashMap<>())
+            .merge(ownerId, count, Integer::sum);
+        commitCrime(io.github.jvmmw.actor.CrimeRules.THEFT,
+            crimeNpcRecord(unit.owner), unit.faction, count * unit.obj.value, false);
+    }
+
+    /** Arrest dialogue: the guard reaches the player, conversation opens. */
+    private void crimeArrestDialogue(String guardId) {
+        if (!DebugVars.crime) {
+            return;
+        }
+        EsmNpc guard = crimeNpcRecord(guardId);
+        if (guard != null) {
+            openDialogue(guard);
+        }
+    }
+
+    /**
+     * Paid-calm tick (actors.cpp:1176-1196 @ f4bec41) plus the jail
+     * phase-2 handoff (worldimp.cpp:1555-1565). Sole owner of calm
+     * clearing: store reset and mannequin calm in the same tick.
+     */
+    private void tickCrime() {
+        int paid = playerStats.getPaidCrimeId();
+        for (Map.Entry<String, int[]> entry : crimeWitnesses.entrySet()) {
+            int[] w = entry.getValue();
+            if (io.github.jvmmw.actor.CrimeRules.witnessCalmed(w[0], paid)) {
+                w[1] = 0;
+                w[0] = -1;
+                if (cellBuilder != null) {
+                    cellBuilder.calmActorById(entry.getKey());
+                }
+            }
+        }
+        if (jailFlow.nextFrame()) {
+            crimeStartJailScreen();
+        }
+        io.github.jvmmw.debug.CrimeProbe.bind(
+            new io.github.jvmmw.debug.CrimeProbe.Snapshot(playerStats.getBounty(),
+            playerStats.getCurrentCrimeId(), playerStats.getPaidCrimeId(),
+            (int) crimeWitnesses.values().stream().filter(w -> w[0] != -1).count(),
+            stolenRegistry.size()));
+    }
+
+    /** Jail phase 2 (jailscreen.cpp:36-67 @ f4bec41): next frame after GoToJail. */
+    private void crimeStartJailScreen() {
+        playerAttackCooldownLeft = 0f;
+        // setPlayerDrawStateNothing has no player draw-state seam in
+        // Java yet (documented no-op, Slice 3 decision).
+        if (uiStack != null && "dialogue".equals(uiStack.currentName())) {
+            uiStack.forcePop();
+        }
+        crimeTeleportToPrison();
+        if (jailScreen != null && uiStack != null) {
+            if (!"jail".equals(uiStack.currentName())) {
+                uiStack.push(jailScreen);
+                if (stage != null) {
+                    jailScreen.onResize(stage.getWidth(), stage.getHeight());
+                }
+            }
+            jailScreen.run(100);
+        }
+    }
+
+    /** Closest prisonmarker ref in the loaded cell (worldimp.cpp:3474-3497 @ f4bec41). */
+    private io.github.jvmmw.esm.CellRef crimeClosestPrisonMarker() {
+        if (loadedCell == null) {
+            return null;
+        }
+        io.github.jvmmw.esm.CellRef best = null;
+        double bestD = Double.MAX_VALUE;
+        for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+            if (ref == null || !"prisonmarker".equalsIgnoreCase(
+                    ref.refId == null ? "" : ref.refId)) {
+                continue;
+            }
+            double dx = ref.pos[0] - eye.x;
+            double dy = ref.pos[1] - (-eye.z);
+            double d = dx * dx + dy * dy;
+            if (d < bestD) {
+                bestD = d;
+                best = ref;
+            }
+        }
+        return best;
+    }
+
+    /** Teleports the player to the closest marker's destination (no fade: documented DIFFERS). */
+    private void crimeTeleportToPrison() {
+        io.github.jvmmw.esm.CellRef marker = crimeClosestPrisonMarker();
+        if (marker == null || marker.destCell == null || marker.destCell.isEmpty()) {
+            Gdx.app.log("JVM-MW", "jail: no usable prisonmarker in this cell");
+            return;
+        }
+        if (loadedCell != null && marker.destCell.equalsIgnoreCase(loadedCell.name)) {
+            placeEye(marker.destPos, marker.destRot[2]);
+            updateLookDir();
+        } else {
+            System.arraycopy(marker.destPos, 0, doorArrivalPos, 0, 3);
+            doorArrivalYaw = marker.destRot[2];
+            requestLoad(CELL_PREFIX + marker.destCell, false);
+            doorArrival = true;
+        }
+    }
+
+    /**
+     * Confiscates stolen goods to the stolen_goods chest in the
+     * closest prisonmarker's destination cell, lock 50
+     * (mechanicsmanagerimp.cpp:1058-1087 @ f4bec41). Cross-cell
+     * destination deferred with a log line (items stay registered,
+     * never silently dropped).
+     */
+    private void crimeConfiscate() {
+        if (!DebugVars.crime || stolenRegistry.isEmpty()) {
+            return;
+        }
+        io.github.jvmmw.esm.CellRef marker = crimeClosestPrisonMarker();
+        if (marker == null || marker.destCell == null || marker.destCell.isEmpty()) {
+            Gdx.app.log("JVM-MW", "confiscate: no usable prisonmarker in this cell");
+            return;
+        }
+        if (loadedCell == null || !marker.destCell.equalsIgnoreCase(loadedCell.name)) {
+            Gdx.app.log("JVM-MW", "confiscate: destination cell not loaded; deferred");
+            return;
+        }
+        ContainerOpen.Placed chest = null;
+        if (cellBuilder != null) {
+            for (ContainerOpen.Placed p : cellBuilder.containers.containers) {
+                if (p.cellRef != null && "stolen_goods".equalsIgnoreCase(
+                        p.cellRef.refId == null ? "" : p.cellRef.refId)) {
+                    chest = p;
+                    break;
+                }
+            }
+        }
+        if (chest == null) {
+            Gdx.app.log("JVM-MW", "confiscate: no stolen_goods chest in destination cell");
+            return;
+        }
+        Map<String, Integer> moves = io.github.jvmmw.actor.JailFlow.confiscatePlan(
+            stolenRegistry);
+        for (Map.Entry<String, Integer> move : moves.entrySet()) {
+            EsmObject obj = barterObject(move.getKey());
+            if (obj == null) {
+                continue;
+            }
+            chest.store.add(new ItemUnit(move.getKey(), obj, move.getValue()),
+                move.getValue(), playerMaxCharge());
+            stolenRegistry.remove(move.getKey());
+        }
+        if (chest.cellRef != null) {
+            chest.cellRef.lockLevel = 50;
+            chest.cellRef.locked = true;
+        }
+    }
+
+    /** GoToJail phase 1 (worldimp.cpp:3499-3533 @ f4bec41), IN dialogue. */
+    private void crimeGoToJail() {
+        if (!DebugVars.crime) {
+            return;
+        }
+        jailFlow.phase1(playerStats.getBounty());
+        playerStats.setBounty(0);
+        playerStats.recordCrimeId();
+        crimeConfiscate();
+    }
+
+    /**
+     * Sentence served (jailscreen.cpp:78-91 @ f4bec41): rest
+     * days*24 one-hour ticks, then the jail skill loss and release.
+     * skipWorsenings is an explicit no-op: Java has no
+     * worsening/disease-timer seam yet (documented DIFFERS).
+     */
+    private void crimeServeSentence() {
+        int days = jailFlow.days();
+        boolean wasSleeping = pendingSleeping;
+        pendingSleeping = true;
+        io.github.jvmmw.ui.WaitDialogScreen.Listener rest = newWaitDialogListener();
+        for (int hour = 0; hour < days * 24; hour++) {
+            rest.onHourTick(hour + 1, days * 24);
+        }
+        pendingSleeping = wasSleeping;
+        // skipWorsenings(days * 24): no worsening timers exist yet.
+        crimeJailTimeServed(days);
+        jailFlow.finished();
+        if (uiStack != null && "jail".equals(uiStack.currentName())) {
+            uiStack.forcePop();
+        }
+    }
+
+    /**
+     * Jail skill loss + release lines
+     * (playerskillhandlers.lua:57,119-152 @ f4bec41): one random
+     * skill per day loses 1 (security/sneak spared). Message text
+     * approximates the l10n strings (documented DIFFERS).
+     */
+    private void crimeJailTimeServed(int days) {
+        if (days <= 0) {
+            return;
+        }
+        int[] before = playerStats.skills.clone();
+        int[] after = io.github.jvmmw.actor.JailFlow.applyJailSkillLoss(
+            before, days, () -> combatRng.nextInt(before.length));
+        StringBuilder text = new StringBuilder(
+            "You have been released from prison after serving " + days + " day(s).");
+        for (int i = 0; i < after.length && i < before.length; i++) {
+            if (after[i] != before[i]) {
+                playerStats.setSkill(i, after[i]);
+                text.append('\n').append(PlayerStats.SKILL_NAMES[i])
+                    .append(after[i] < before[i] ? " decreased to " : " increased to ")
+                    .append(after[i]);
+            }
+        }
+        queueMessage(text.toString());
+    }
+
+    /** Witness records for the v9 save tail (stamped entries only, sorted by id). */
+    private java.util.List<io.github.jvmmw.save.WitnessSection.Witness>
+            crimeWitnessRecords() {
+        java.util.List<io.github.jvmmw.save.WitnessSection.Witness> records =
+            new java.util.ArrayList<>();
+        for (Map.Entry<String, int[]> entry : crimeWitnesses.entrySet()) {
+            if (entry.getValue()[0] != -1) {
+                records.add(new io.github.jvmmw.save.WitnessSection.Witness(
+                    entry.getKey(), entry.getValue()[0], entry.getValue()[1]));
+            }
+        }
+        records.sort(java.util.Comparator.comparing(
+            io.github.jvmmw.save.WitnessSection.Witness::actorId));
+        return records;
+    }
+
     /**
      * OpenMW mechanicsmanagerimp.cpp:486-572 @ f4bec41
      * (getDerivedDisposition). Java supplies personality, disease
@@ -6640,10 +7293,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             other -> dialogueManager == null ? 0
                 : dialogueManager.getFactionReaction(npcFaction, other));
         return clamp
-            ? BarterRules.derivedDisposition(dispositionBase(npc), 0, sameRace(npc),
-                playerStats.personality(), terms.reaction(), terms.rank(), 0, diseased, weaponDrawn, charm)
-            : BarterRules.derivedDispositionUnclamped(dispositionBase(npc), 0, sameRace(npc),
-                playerStats.personality(), terms.reaction(), terms.rank(), 0, diseased, weaponDrawn, charm);
+            ? BarterRules.derivedDisposition(dispositionBase(npc), crimeModFor(npc), sameRace(npc),
+                playerStats.personality(), terms.reaction(), terms.rank(), playerStats.getBounty(), diseased, weaponDrawn, charm)
+            : BarterRules.derivedDispositionUnclamped(dispositionBase(npc), crimeModFor(npc), sameRace(npc),
+                playerStats.personality(), terms.reaction(), terms.rank(), playerStats.getBounty(), diseased, weaponDrawn, charm);
     }
 
     // OpenMW mechanicsmanagerimp.cpp:499 @ f4bec41: RefId equality of
@@ -6759,6 +7412,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             new FactionReactionStore(factionReactionBase()), translationStorage, null, null, null, dialogueVmRunner,
             dialogueEffects, dialogueJournal, dialoguePersuasion,
             () -> combatRng.nextInt(100), () -> false, null);
+        dialogueManager.setCrimeGlobals(() -> playerStats.getBounty(), this::playerGoldNow,
+            (name, value) -> {
+                scriptGlobals.put(name, value);
+                if (mwGlobals != null) {
+                    mwGlobals.loadValues(java.util.Map.of(name, value), null);
+                }
+            });
         dialogueDialsFor = loadedCell.dials;
         dialogue.setProvider(dialogueManager);
     }
@@ -6856,6 +7516,16 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public int playerReputation() {
                 return playerStats.getReputation();
+            }
+
+            @Override
+            public int playerBounty() {
+                return playerStats.getBounty();
+            }
+
+            @Override
+            public boolean alarmed() {
+                return crimeWitnessAlarmed(npc);
             }
 
             @Override
@@ -7022,6 +7692,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public String getNPCFaction() {
                 return npc.factionId == null ? "" : npc.factionId;
+            }
+
+            @Override
+            public int getPCBounty() {
+                return playerStats.getBounty();
             }
 
             @Override
@@ -7776,6 +8451,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         input.levelProgress = playerStats.levelProgress();
         input.level = playerStats.level();
         input.reputation = playerStats.getReputation();
+        input.bounty = playerStats.getBounty();
         java.util.List<String> majorIds = new java.util.ArrayList<>();
         java.util.List<String> minorIds = new java.util.ArrayList<>();
         java.util.List<String> miscIds = new java.util.ArrayList<>();
@@ -9828,6 +10504,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         waitDialog = new io.github.jvmmw.ui.WaitDialogScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
         waitDialog.setListener(newWaitDialogListener());
+        jailScreen = new io.github.jvmmw.ui.JailScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        jailScreen.setListener(this::crimeServeSentence);
         levelUpScreen = new io.github.jvmmw.ui.LevelUpScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
         levelUpScreen.setListener((spentAttributes, appliedBases) -> {
@@ -10154,6 +10833,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             chargenController.closeHiddenPicker();
         }
         handleCamera();
+        tickCrime();
         tickShot();
         maybeRecenterGrid();
         camera.viewportWidth = Gdx.graphics.getWidth();
@@ -10441,6 +11121,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .append(",").append((int) playerVitals.magicka).append("/").append((int) playerVitals.baseMagicka)
                 .append(",").append((int) playerVitals.fatigue).append("/").append((int) playerVitals.baseFatigue);
             snapshotBuf.append(" spell=").append(knownSpells.getSelectedSpell());
+            String bountyToken = io.github.jvmmw.actor.CrimeRules.bountyLine(
+                playerStats.getBounty());
+            if (!bountyToken.isEmpty()) {
+                snapshotBuf.append(' ').append(bountyToken);
+            }
             snapshotBuf.append(" enc=").append(playerNormalizedEncumbrance())
                 .append(" spd=").append(playerMoveSpeed(false))
                 .append(playerSneaking ? " sneak=1" : " sneak=0");

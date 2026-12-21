@@ -40,7 +40,7 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **Full physics** | Player WASD, NPC floors, and live doors are Bullet. Leftover: actor capsules. Recast/Detour stay. Work order: [physics.md](physics.md). |
 | **Kinematic moving objects** | Scripted platforms and lifts shipped (batch next26) the upstream way: static bodies teleported by script, rider carried explicitly, player only. Kinematic bodies remain a future mod/Lua feature. Spec: [kinematic-objects.md](kinematic-objects.md). |
 | **Swimming** | Underwater fog exists. No swim move, drown, or water current. |
-| **Crime and factions** | No bounty, jail, or faction standing. Spec: [crime-factions.md](crime-factions.md). |
+| **Crime and factions** | Bounty, witness memory, guard arrest, and two-phase jail shipped (batch-next27); pickpocket activation and loot-pane theft crimes remain. Spec: [crime-factions.md](crime-factions.md). |
 | **Rest and waiting** | No bed rest or wait menu, and no time passing on demand. Spec: [rest-waiting.md](rest-waiting.md). |
 | **Alchemy, spellmaking and enchanting stations** | No brewing, spellmaking, or enchanting stations. Spec: [alchemy-spellmaking.md](alchemy-spellmaking.md). Combat half: [combat-magic.md](combat-magic.md). |
 | **Attributes and skills** | NPC stats and skill/class records parsed; player store feeds barter prices and the character sheet. No training, leveling, or autocalc derivation yet. Spec: [attributes-skills.md](attributes-skills.md). |

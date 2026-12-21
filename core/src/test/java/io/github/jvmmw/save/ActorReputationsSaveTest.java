@@ -133,15 +133,15 @@ class ActorReputationsSaveTest {
     // SaveFormatTest's gate.
     // Gate: // OpenMW apps/openmw/mwstate/statemanagerimp.cpp:462-466 @ f4bec41
     @Test
-    void version9RejectedTooNewAndCurrentIs8() throws IOException {
-        assertEquals(8, SaveFormat.CURRENT_FORMAT_VERSION);
+    void version10RejectedTooNewAndCurrentIs9() throws IOException {
+        assertEquals(9, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
         byte[] v6 = SaveFormat.serialize(SaveSnapshot.headerOnly(header("V6", 1)));
-        assertEquals(8, v6[7]);
+        assertEquals(9, v6[7]);
 
         SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
-                () -> SaveFormat.deserialize(preambleBytes(9)));
-        assertEquals(9, newer.version);
+                () -> SaveFormat.deserialize(preambleBytes(10)));
+        assertEquals(10, newer.version);
         assertTrue(newer.getMessage().contains("too new"));
     }
 

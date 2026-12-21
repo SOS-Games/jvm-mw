@@ -355,10 +355,10 @@ public final class AppWorld implements InterpreterContextImpl.World {
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:428-433 @ f4bec41
-    // No bounty state exists in the app, so 0 is truthful, not invented.
     @Override
     public int getPCBounty() {
-        return 0;
+        PlayerStats stats = playerStats();
+        return stats == null ? 0 : stats.getBounty();
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:435-438 @ f4bec41

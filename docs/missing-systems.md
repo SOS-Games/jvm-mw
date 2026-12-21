@@ -81,8 +81,11 @@ it must wait for data or another system first.
   and there is no first-person weapon view.
 - **Thrown weapons. Parallel candidate (small-medium).** The damage
   numbers are ready, but throwing is not wired up.
-- **Crime consequences. Large single project.** Bounty, jail, and
-  witness memory exist only in part; the full crime system is thin.
+- **Crime consequences. Mostly landed (batch-next27).** Bounty,
+  witness memory with paid-only calm, guard arrest, and jail now
+  work upstream-style. Left: pickpocket activation, loot-pane
+  theft crimes, sell-back confiscation, the full AiPursue package
+  driver, and stolen-registry persistence across saves.
 
 ## Small queued items
 

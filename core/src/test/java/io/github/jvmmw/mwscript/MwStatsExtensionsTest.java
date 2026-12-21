@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Stats extension keywords/ids from extensions0.cpp:371-508 and opcodes.hpp:371-500 @ f4bec41. */
@@ -149,6 +150,48 @@ class MwStatsExtensionsTest {
         assertEquals(0, stats.bounty);
         assertTrue(stats.crimeRecorded);
         assertEquals(0, runtime.getStackSize());
+    }
+
+    @Test
+    void setPcCrimeLevelTruncatesAndRecordsAtZero() {
+        // statsextensions.cpp:463-478: (int)50.9f = 50, no record;
+        // setting 0 records; -5 stores unclamped with no record.
+        FakeStats stats = new FakeStats();
+        MwRuntime runtime = runtime();
+        runtime.push(50.9f);
+        new StatsExtensions.OpSetPcCrimeLevel(stats).execute(runtime);
+        assertEquals(50, stats.bounty);
+        assertFalse(stats.crimeRecorded);
+
+        runtime.push(0f);
+        new StatsExtensions.OpSetPcCrimeLevel(stats).execute(runtime);
+        assertEquals(0, stats.bounty);
+        assertTrue(stats.crimeRecorded);
+
+        stats.crimeRecorded = false;
+        runtime.push(-5f);
+        new StatsExtensions.OpSetPcCrimeLevel(stats).execute(runtime);
+        assertEquals(-5, stats.bounty);
+        assertFalse(stats.crimeRecorded);
+    }
+
+    @Test
+    void modPcCrimeLevelTruncatesDeltaBeforeAdd() {
+        // statsextensions.cpp:480-494: delta truncates before the add:
+        // 10 + (int)-3.7f = 7; 10 + (int)-20f floors at 0 and records.
+        FakeStats stats = new FakeStats();
+        stats.bounty = 10;
+        MwRuntime runtime = runtime();
+        runtime.push(-3.7f);
+        new StatsExtensions.OpModPcCrimeLevel(stats).execute(runtime);
+        assertEquals(7, stats.bounty);
+        assertFalse(stats.crimeRecorded);
+
+        stats.bounty = 10;
+        runtime.push(-20f);
+        new StatsExtensions.OpModPcCrimeLevel(stats).execute(runtime);
+        assertEquals(0, stats.bounty);
+        assertTrue(stats.crimeRecorded);
     }
 
     @Test

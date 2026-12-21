@@ -73,6 +73,7 @@ public final class EngineConsole {
         registry.register(new SkillProgressionCommand());
         registry.register(new CombatContactCommand());
         registry.register(new MovementSpeedsCommand());
+        registry.register(new CrimeCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
     }
@@ -105,6 +106,37 @@ public final class EngineConsole {
                 .put("chunks", snapshot == null ? 0 : snapshot.chunks())
                 .put("draws", snapshot == null ? 0 : snapshot.draws())
                 .put("tris", snapshot == null ? 0 : snapshot.tris());
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Live player crime state (mechanicsmanagerimp.cpp @ f4bec41):
+     * bounty, crime-id counters, and witness/stolen memory sizes.
+     * Unbound outside the viewer (zeros, bound=false).
+     */
+    private static final class CrimeCommand implements Command {
+        @Override
+        public String name() {
+            return "crime";
+        }
+
+        @Override
+        public String description() {
+            return "Player bounty, crime ids, witness and stolen counts (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            CrimeProbe.Snapshot snapshot = CrimeProbe.snapshot();
+            Json.Obj data = Json.obj()
+                .put("bound", snapshot != null)
+                .put("enabled", DebugVars.crime)
+                .put("bounty", snapshot == null ? 0 : snapshot.bounty())
+                .put("currentCrimeId", snapshot == null ? 0 : snapshot.currentCrimeId())
+                .put("paidCrimeId", snapshot == null ? 0 : snapshot.paidCrimeId())
+                .put("witnesses", snapshot == null ? 0 : snapshot.witnesses())
+                .put("stolenItems", snapshot == null ? 0 : snapshot.stolenItems());
             return CommandResult.ok(data);
         }
     }

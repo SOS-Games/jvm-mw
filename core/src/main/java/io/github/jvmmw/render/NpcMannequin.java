@@ -1475,6 +1475,8 @@ public final class NpcMannequin {
                 updateHostility(actor, dt);
                 if (actor.hostile) {
                     combatStep(actor, dt, runScale(actor));
+                } else if (actor.arrestPending) {
+                    arrestStep(actor, dt, runScale(actor));
                 } else {
                     wander(actor, dt, wanderScale(actor), cell);
                 }
@@ -2090,6 +2092,172 @@ public final class NpcMannequin {
         return true;
     }
 
+    // ---- Crime seams (mechanicsmanagerimp.cpp @ f4bec41) ----
+
+    /** Player-caused hit notification for assault/murder crime commits. */
+    public interface CrimeListener {
+        void onPlayerHit(String npcId, boolean wasHostile, boolean killed);
+    }
+
+    private CrimeListener crimeListener;
+    private IntSupplier crimeBountySupplier = () -> 0;
+    private java.util.function.Consumer<String> crimeAssignFn = id -> { };
+    private java.util.function.Predicate<String> crimeCalmedFn = id -> false;
+    private java.util.function.Consumer<String> crimeArrestFn = id -> { };
+
+    public void setCrimeListener(CrimeListener listener) {
+        crimeListener = listener;
+    }
+
+    public void setCrimeBountySupplier(IntSupplier supplier) {
+        crimeBountySupplier = supplier == null ? () -> 0 : supplier;
+    }
+
+    /** Assigns a fresh crime id to a witness record (app witness store). */
+    public void setCrimeAssignFn(java.util.function.Consumer<String> fn) {
+        crimeAssignFn = fn == null ? id -> { } : fn;
+    }
+
+    /** True when the witness's crime memory has calmed (paid). */
+    public void setCrimeCalmedFn(java.util.function.Predicate<String> fn) {
+        crimeCalmedFn = fn == null ? id -> false : fn;
+    }
+
+    /** Fired when an arrest-pending guard reaches the player with line of sight. */
+    public void setCrimeArrestFn(java.util.function.Consumer<String> fn) {
+        crimeArrestFn = fn == null ? id -> { } : fn;
+    }
+
+    /** One live actor's crime-relevant snapshot for the app commitCrime adapter. */
+    public record CrimeView(String id, EsmNpc npc, boolean creature, boolean dead,
+                            boolean hostile, boolean follower, boolean knockedDown,
+                            boolean guard, boolean arrestPending, int alarm, int disp,
+                            int rating, float dist, boolean los, boolean awarenessOk) {
+    }
+
+    /**
+     * Snapshots of actors within {@code radius} (3D centre distance)
+     * of the player, for the crime witness gather
+     * (mechanicsmanagerimp.cpp:1164-1170 @ f4bec41).
+     */
+    public java.util.List<CrimeView> crimeWitnessViews(float radius) {
+        java.util.List<CrimeView> views = new java.util.ArrayList<>();
+        if (!playerKnown) {
+            return views;
+        }
+        for (NpcActor actor : actors) {
+            float dx = actor.tesPos[0] - playerX;
+            float dy = actor.tesPos[1] - playerY;
+            float dz = actor.tesPos[2] - playerZ;
+            float dist = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > radius) {
+                continue;
+            }
+            EsmNpc npc = actor.creature ? null : actor.npcRecord;
+            int disp = 50;
+            if (npc != null) {
+                Integer derived = derivedDispositionFn == null ? null
+                    : derivedDispositionFn.apply(npc);
+                disp = derived != null ? derived
+                    : npc.disposition >= 0 ? npc.disposition : 50;
+            }
+            float chestZ = actor.tesPos[2] + 64f * actor.sz;
+            views.add(new CrimeView(
+                npc == null || npc.id == null ? "" : npc.id.toLowerCase(Locale.ROOT),
+                npc, actor.creature, actor.dead || actor.vitals.dead(), actor.hostile,
+                isPlayerFollower(actor),
+                actor.stats != null && actor.stats.getKnockedDown(),
+                npc != null && "guard".equalsIgnoreCase(npc.classId == null ? "" : npc.classId),
+                actor.arrestPending,
+                npc != null && npc.aiAlarm >= 0 ? npc.aiAlarm : 0,
+                disp,
+                npc != null && npc.aiFight >= 0 ? npc.aiFight : 0,
+                dist, !losBlockedNow(actor, chestZ), awarenessOfPlayer(actor, true)));
+        }
+        return views;
+    }
+
+    /** Turns the named NPC hostile (crime fight-engage / assault fallback). */
+    public void setActorHostileById(String npcId) {
+        NpcActor actor = crimeActor(npcId);
+        if (actor != null) {
+            actor.hostile = true;
+            actor.arrestPending = false;
+        }
+    }
+
+    /** Clears crime-driven hostility for the named NPC (paid-calm tick). */
+    public void calmActorById(String npcId) {
+        NpcActor actor = crimeActor(npcId);
+        if (actor != null) {
+            actor.hostile = false;
+            actor.arrestPending = false;
+            stopAttack(actor);
+            actor.attackCooldownLeft = 0f;
+        }
+    }
+
+    private NpcActor crimeActor(String npcId) {
+        if (npcId == null) {
+            return null;
+        }
+        for (NpcActor actor : actors) {
+            if (!actor.creature && actor.npcRecord != null
+                    && npcId.equalsIgnoreCase(actor.npcRecord.id)) {
+                return actor;
+            }
+        }
+        return null;
+    }
+
+    private void fireCrimeHit(NpcActor actor, boolean wasHostile) {
+        if (crimeListener == null || actor.creature || actor.npcRecord == null
+                || actor.npcRecord.id == null) {
+            return;
+        }
+        crimeListener.onPlayerHit(actor.npcRecord.id, wasHostile, actor.vitals.dead());
+    }
+
+    /**
+     * Bounded arrest chase (actors.cpp:1154-1169 pursuit half):
+     * walk to the player through the follow pathing, strikes
+     * suppressed; at AiPursue destTolerance range (100) with line
+     * of sight, hand off to the arrest callback (dialogue). Stops
+     * when the bounty is paid/zero or the player is gone.
+     */
+    private void arrestStep(NpcActor actor, float dt, float scale) {
+        actor.moving = false;
+        actor.moved = 0f;
+        if (!playerKnown || crimeBountySupplier.getAsInt() <= 0) {
+            actor.arrestPending = false;
+            if (actor.walking) {
+                beginStand(actor);
+            }
+            return;
+        }
+        float dx = playerX - actor.tesPos[0];
+        float dy = playerY - actor.tesPos[1];
+        float chestZ = actor.tesPos[2] + 64f * actor.sz;
+        if (dx * dx + dy * dy <= 100f * 100f && !losBlockedNow(actor, chestZ)) {
+            actor.arrestPending = false;
+            if (actor.walking) {
+                beginStand(actor);
+            }
+            crimeArrestFn.accept(actor.npcRecord == null ? "" : actor.npcRecord.id);
+            return;
+        }
+        float adx = playerX - actor.followAimX;
+        float ady = playerY - actor.followAimY;
+        if (!actor.walking || adx * adx + ady * ady > 128f * 128f) {
+            actor.followAimX = playerX;
+            actor.followAimY = playerY;
+            armWalkTo(actor, playerX, playerY, playerZ);
+        }
+        if (actor.walking) {
+            stepPath(actor, dt, scale);
+        }
+    }
+
     /**
      * OpenMW mechanicsmanagerimp.cpp:1864-1909 @ f4bec41
      * (isAggressive) for the player target. When wired, derived
@@ -2210,6 +2378,36 @@ public final class NpcMannequin {
         }
         if (playerHidden()) {
             return;
+        }
+        // Guard crime reaction (actors.cpp:1145-1172 @ f4bec41): a
+        // guard who sees the player with a bounty either pursues to
+        // arrest or attacks outright, and either sighting stamps a
+        // fresh witness crime id (a previously calmed witness gets
+        // the fresh id here, as upstream's calm-then-react order
+        // leaves it). Calm-humanoid/werewolf terms have no Java
+        // state here (calm aggregate absent, werewolf false); the
+        // paid-calm tick owns clearing.
+        if (DebugVars.crime && !actor.creature && !actor.arrestPending
+                && actor.npcRecord != null
+                && "guard".equalsIgnoreCase(
+                    actor.npcRecord.classId == null ? "" : actor.npcRecord.classId)
+                && crimeBountySupplier.getAsInt() >= 1000) {
+            String guardId = actor.npcRecord.id;
+            float guardChestZ = actor.tesPos[2] + 64f * actor.sz;
+            boolean seen = !losBlockedNow(actor, guardChestZ)
+                && awarenessOfPlayer(actor, true);
+            io.github.jvmmw.actor.CrimeRules.GuardReaction reaction =
+                io.github.jvmmw.actor.CrimeRules.guardReaction(
+                    crimeBountySupplier.getAsInt(), seen);
+            if (reaction == io.github.jvmmw.actor.CrimeRules.GuardReaction.COMBAT) {
+                actor.hostile = true;
+                crimeAssignFn.accept(guardId);
+                return;
+            }
+            if (reaction == io.github.jvmmw.actor.CrimeRules.GuardReaction.PURSUE) {
+                crimeAssignFn.accept(guardId);
+                actor.arrestPending = true;
+            }
         }
         float dz = playerZ - actor.tesPos[2];
         float aggroDist = actorCanMoveByZ(actor) ? (float) Math.sqrt(d2)
@@ -3905,12 +4103,17 @@ public final class NpcMannequin {
                     return strike;
                 }
             }
+            boolean wasHostile = actor.hostile;
             if (strike.damage > 0) {
                 actor.vitals.damage((float) strike.damage);
             }
             if (!actor.creature) {
                 actor.hostile = true;
             }
+            // Assault/murder crime (actorAttacked/actorKilled): after
+            // the friendlyHit absorb above, with the pre-hit hostile
+            // snapshot (npc.cpp:720-728 @ f4bec41 order).
+            fireCrimeHit(actor, wasHostile);
             if (actor.vitals.dead()) {
                 kill(actor);
             } else if (strike.damage > 0) {
@@ -4003,11 +4206,15 @@ public final class NpcMannequin {
             wearActorArmor(actor, resisted, CombatRules.adjustDamageForArmor(resisted, defender.armorRating));
         }
         if (strike.hit) {
+            boolean wasHostile = actor.hostile;
             if (strike.damage > 0) {
                 actor.vitals.damage((float) strike.damage);
             }
             if (byPlayer && !actor.creature) {
                 actor.hostile = true;
+            }
+            if (byPlayer) {
+                fireCrimeHit(actor, wasHostile);
             }
             if (strike.damage > 0) {
                 if (shooterActor != null && shooterActor != actor && !shooterActor.dead) {
@@ -7263,6 +7470,8 @@ public final class NpcMannequin {
         /** Combat: dead actors freeze (NPC) or sweep out (creature). Hostile chases the player. */
         boolean dead;
         boolean hostile;
+        /** Guard arrest pursuit pending (actors.cpp:1154-1169 @ f4bec41): chase to dialogue, no strikes. */
+        boolean arrestPending;
         /** Player hits absorbed as a follower before turning hostile (OpenMW friendlyHit, combat.cpp:712-733 @ f4bec41). */
         int friendlyHits;
         float attackCooldownLeft;

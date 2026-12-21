@@ -481,8 +481,8 @@ rolled up in this file). The shape of the remaining work:
   locks (the app harvests live ref flags at cell swap, dispose, and
   save; saves unchanged at v8), the aggro check now pulls the same
   derived disposition the barter screens use (stored base, race,
-  faction terms; crime modifier and bounty still neutral, no Java
-  state), and script Enable/Disable now toggles the live scene for
+  faction terms; crime modifier and bounty read neutral then,
+  real since batch-next27), and script Enable/Disable now toggles the live scene for
   near refs in-session (hidden in place, unregistered, body
   removed; enable restores the same placement). Still deferred:
   enabling a ref that was disabled at load (needs a live placement
@@ -741,8 +741,8 @@ remains a stated divergence risk to measure.
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
 | Gold haggle input | tradewindow.cpp:48-116, 381-386 | List-price piles only; Mercantile gain wired but scale 0 | Add a gold offer input to the barter window, then the roll engages |
-| Stolen-item confiscation on sell-back | tradewindow.cpp:428-445 | No ownership tracking | Lands with item ownership |
-| Derived disposition formula | mechanicsmanagerimp.cpp:486-572 | Derivation ported and wired into barter prices and the haggle roll; same-race, faction reaction and rank, and bounty inputs read neutral | Player race, faction standing, and bounty state |
+| Stolen-item confiscation on sell-back | tradewindow.cpp:428-445 | Ground-take stolen registry landed (batch-next27); sell-back move not wired | Merchant/enchant transfer sites (deferred half named in docs/crime-factions.md) |
+| Derived disposition formula | mechanicsmanagerimp.cpp:486-572 | Derivation ported and wired into barter prices and the haggle roll; same-race, faction reaction and rank, crime modifier, and bounty all read real state since batch-next27 | Charm reads first record-id match (accepted divergence in the mechanicsmanagerimp ledger) |
 | Item health in effective value | tradewindow.cpp:38-46 | Done: normalized health scales the price (per-unit player entries); exact-entry transfer landed in Phase 8 | — |
 | Exact-entry transfer and gold restock | tradeitemmodel.cpp:146-166; dialogue.cpp:525-541 | Done: items then gold between player and per-merchant stores; gold resets to base after fBarterGoldResetDelay at dialogue open; negative stacks restock as copies | Merchant gold held as gold_001 entries (upstream: CreatureStats pool) |
 
@@ -762,7 +762,7 @@ systems do not exist yet.
 | Enchant UseMagicItem activation | spellcasting.cpp:338-342 | Missing for the player (NPC WhenUsed spends charge; CastOnStrike wired both ways) | Player WhenUsed item activation site |
 | Alchemy CreatePotion training | alchemy.cpp:336 | Alchemy screen wired (spell-service pass); brews land potions, skill-gain site missing | Skill-gain counter on the stats use-skill path |
 | Security, Speechcraft, Armorer, Recharge, CreateMagicItem training | security.cpp:68,119; pickpocketitemmodel.cpp:132; dialoguemanagerimp.cpp:547; repair.cpp:73; recharge.cpp:87; enchanting.cpp:87 | Dialogue services wired (training payment, repair, recharge, enchanting apply); skill-gain sites missing; lockpick UI still absent (sneak avoid-notice training landed with awareness; Acrobatics fall training landed with fall damage) | Skill-gain counter; lockpick/probe use flow already routes to equip |
-| Jail skill changes | playerskillhandlers.lua:119-152 | Missing | Jail system |
+| Jail skill changes | playerskillhandlers.lua:119-152 | Done app-side (batch-next27): jail rest plus per-day skill loss in JailFlow/JvmMwApp; the Lua handler itself remains unported | Lua player-handler port (app-side DIFFERS in the skillhandlers ledger) |
 | Health from attributes at creation | npcstats.cpp:246-252 | ESM pools | Character creation pass |
 | God-mode cast arm | spellcasting.cpp:392 | No god mode in Java | Add with a god-mode debug flag |
 

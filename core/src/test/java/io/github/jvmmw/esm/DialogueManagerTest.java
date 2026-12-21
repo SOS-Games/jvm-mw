@@ -23,10 +23,12 @@ class DialogueManagerTest {
     private static final class FakeConditions implements DialogueFilter.Conditions {
         int derived = 50;
         boolean detected;
+        int bounty;
         Map<String, EsmDial> dials = Map.of();
         @Override public String actorId() { return "Aldred"; }
         @Override public int derivedDisposition() { return derived; }
         @Override public boolean detected() { return detected; }
+        @Override public int playerBounty() { return bounty; }
         @Override public EsmDial findDialogue(String id) { return dials.get(id); }
     }
 
@@ -378,5 +380,67 @@ class DialogueManagerTest {
         assertEquals(Boolean.TRUE, persuasion.skillSuccess);
         assertEquals("Your bribe is appreciated", sink.titles.get(1));
         assertEquals("Pleasure doing business", sink.texts.get(1));
+    }
+
+    // PayFine callback order (miscextensions.cpp:1398-1421 @ f4bec41):
+    // [setBounty0, confiscate, recordCrimeId, drawNothing]; the thief
+    // variant drops confiscate and draw.
+    private static final class RecordingCrime implements
+            io.github.jvmmw.mwscript.MiscExtensions.Callbacks {
+        final List<String> order = new ArrayList<>();
+        @Override public void setPlayerBounty(int value) { order.add("setBounty" + value); }
+        @Override public void confiscateStolenItems() { order.add("confiscate"); }
+        @Override public void recordCrimeId() { order.add("recordCrimeId"); }
+        @Override public void setPlayerDrawStateNothing() { order.add("drawNothing"); }
+    }
+
+    @Test
+    void payFineOpcodeOrder() {
+        RecordingCrime callbacks = new RecordingCrime();
+        new io.github.jvmmw.mwscript.MiscExtensions.OpPayFine(callbacks)
+            .execute(new io.github.jvmmw.mwscript.MwRuntime());
+        assertEquals(List.of("setBounty0", "confiscate", "recordCrimeId", "drawNothing"),
+            callbacks.order);
+
+        RecordingCrime thief = new RecordingCrime();
+        new io.github.jvmmw.mwscript.MiscExtensions.OpPayFineThief(thief)
+            .execute(new io.github.jvmmw.mwscript.MwRuntime());
+        assertEquals(List.of("setBounty0", "recordCrimeId"), thief.order);
+    }
+
+    // Dialogue crime globals (worldimp.cpp:3445-3472 @ f4bec41),
+    // written on startDialogue through the injected suppliers.
+    @Test
+    void crimeGlobalsWrittenOnDialogueStart() {
+        Map<String, Float> globals = new LinkedHashMap<>();
+        DialogueManager manager = manager(
+            dialMap(greetingDial("Hello")), new FakeJournal(), new FakePersuasion());
+        manager.setCrimeGlobals(() -> 1000, () -> 500, globals::put);
+        assertTrue(manager.startDialogue(new FakeActor(), new RecordingSink()));
+        assertEquals(Map.of(
+            "pchascrimegold", 0f,
+            "pchasgolddiscount", 1f,
+            "crimegolddiscount", 500f,
+            "crimegoldturnin", 900f,
+            "pchasturnin", 0f), globals);
+
+        Map<String, Float> zero = new LinkedHashMap<>();
+        DialogueManager manager2 = manager(
+            dialMap(greetingDial("Hello")), new FakeJournal(), new FakePersuasion());
+        manager2.setCrimeGlobals(() -> 0, () -> 0, zero::put);
+        assertTrue(manager2.startDialogue(new FakeActor(), new RecordingSink()));
+        assertEquals(Map.of(
+            "pchascrimegold", 1f,
+            "pchasgolddiscount", 1f,
+            "crimegolddiscount", 0f,
+            "crimegoldturnin", 0f,
+            "pchasturnin", 1f), zero);
+    }
+
+    @Test
+    void conditionsPlayerBountyFeedsFilter() {
+        FakeConditions conditions = new FakeConditions();
+        conditions.bounty = 250;
+        assertEquals(250, conditions.playerBounty());
     }
 }

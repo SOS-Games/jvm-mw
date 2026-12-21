@@ -84,8 +84,49 @@ public final class PlayerStats {
     private final Map<String, Integer> factionReputation = new LinkedHashMap<>();
     /** Expelled faction ids, lowercase (npcstats.cpp:126-148 @ f4bec41). */
     private final java.util.Set<String> expelled = new java.util.LinkedHashSet<>();
+    // mechanicsmanagerimp.cpp:481-540 @ f4bec41: player bounty, current
+    // crime id handed to witnesses, and the last crime id paid for.
+    private int bounty;
+    private int currentCrimeId;
+    private int paidCrimeId = -1;
 
     public PlayerStats() {
+    }
+
+    /** Player bounty in gold (mechanicsmanagerimp.cpp:481-495 @ f4bec41). */
+    public int getBounty() {
+        return bounty;
+    }
+
+    /** Unclamped setter (setBounty :491-495); commitCrime clamps on add. */
+    public void setBounty(int bounty) {
+        this.bounty = bounty;
+    }
+
+    /** Current crime id handed to witnesses (getNewCrimeId :497-501). */
+    public int getCurrentCrimeId() {
+        return currentCrimeId;
+    }
+
+    /** Increments and returns the current crime id (:497-501). */
+    public int getNewCrimeId() {
+        return ++currentCrimeId;
+    }
+
+    /** Last paid crime id (getPaidCrimeId :503-506). */
+    public int getPaidCrimeId() {
+        return paidCrimeId;
+    }
+
+    /** Pins paid = current (recordCrimeId :508-511). */
+    public void recordCrimeId() {
+        paidCrimeId = currentCrimeId;
+    }
+
+    /** Save-rehydration seam for the two saved ids. */
+    public void restoreCrimeIds(int current, int paid) {
+        this.currentCrimeId = current;
+        this.paidCrimeId = paid;
     }
 
     /**

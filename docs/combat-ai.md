@@ -59,10 +59,12 @@ in [big-topics.md](big-topics.md). Depends on
 - **Flee.** Below the flee threshold of current health, a creature
   or person turns and runs from the threat, using the same path
   following as wander. Reaching safety or regaining health ends it.
-- **Alarm and crime.** An alarm value above the watcher threshold
-  while a crime is witnessed is recorded as a hook for the
-  [Crime / factions / rest](big-topics.md) row. Combat AI raises the
-  alarm; bounty and guards are that row's problem.
+- **Alarm and crime.** Since batch-next27 the crime row owns this:
+  guards with a bounty of 1000 or more pursue to arrest dialogue
+  on sight (10000 attacks), and crime reports can turn witnesses
+  hostile through this spec's engage path. The full AiPursue
+  package driver remains deferred; the bounded chase lives in
+  the mannequin beside hostility.
 - **Creatures** use natural attacks from their data and the same
   fight and flee shell. Flying and swimming creatures keep their
   movement kinds; detection ranges shrink in water.
@@ -103,5 +105,6 @@ in [big-topics.md](big-topics.md). Depends on
 
 Surrender and yielding, tactics packs and formation fighting,
 mounted combat, stealth detection states, and any dialogue greeting
-behavior. Those wait on their own rows. Guards, bounty, and jail
-are the crime row, not this spec.
+behavior. Those wait on their own rows. The guard arrest chase
+is the crime row's bounded seam; guards, bounty, and jail stay
+there, not in this spec.
