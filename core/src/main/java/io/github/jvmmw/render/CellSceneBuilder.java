@@ -262,6 +262,13 @@ public final class CellSceneBuilder {
     private final NpcMannequin mannequin = new NpcMannequin(TestData.testdataRoot());
     /** Arrows and bolts in flight for this cell; stepped beside the mannequin update. */
     private final ProjectilePool projectiles = new ProjectilePool();
+    /** Spell-hit burst pool (batch-next28); stepped and drawn beside the projectiles. */
+    private final ParticleBursts bursts = new ParticleBursts();
+
+    /** Live particle count for the F3 dump. */
+    public int liveParticles() {
+        return bursts.liveParticleCount();
+    }
     /** App combat rolls handed in before each update; projectile impacts roll from it. */
     private Random shotRng;
     private EsmFile.LoadedCell cell;
@@ -375,9 +382,13 @@ public final class CellSceneBuilder {
         buildingRoot.name = "cell-root:" + cell.name;
         buildingRoot.local.setToRotation(1, 0, 0, -90);
         projectiles.clear();
+        bursts.clear();
         mannequin.clearPlayerEffects();
         mannequin.pendingShotCount = 0;
         projectiles.attach(buildingRoot);
+        projectiles.setBursts(bursts);
+        mannequin.setParticleBursts(bursts);
+        bursts.attach(projectiles.holderNode());
         tileNodes.clear();
         tileByKey.clear();
         placeTileIndex = 0;
@@ -829,6 +840,7 @@ public final class CellSceneBuilder {
         if (shotRng != null) {
             projectiles.step(dt, mannequin, shotRng);
         }
+        bursts.step(dt);
         PerfTrace.end();
         navPath = NavmeshQuery.lastPath(navWorld);
         waterMesh.follow(eye);
@@ -1937,6 +1949,56 @@ public final class CellSceneBuilder {
         } catch (Exception e) {
             log.append("player avatar identity rebuild fail ").append(e.getMessage()).append('\n');
         }
+    }
+
+    private boolean fpAvatarTried;
+
+    /** First-person body at the feet (TES), facing yaw. Built once per cell on first call while FP is on. */
+    public void updateFirstPersonAvatar(float dt, float feetX, float feetY, float feetZ,
+                                        float yaw, float speed, boolean visible) {
+        if (mannequin == null) {
+            return;
+        }
+        if (!fpAvatarTried && visible) {
+            fpAvatarTried = true;
+            try {
+                SceneNode node = mannequin.buildFirstPersonAvatar(cell);
+                if (node != null) {
+                    buildingRoot.addChild(node);
+                }
+            } catch (Exception e) {
+                log.append("player fp avatar fail ").append(e.getMessage()).append('\n');
+            }
+        }
+        mannequin.updateFirstPersonAvatar(dt, feetX, feetY, feetZ, yaw, speed, visible);
+    }
+
+    /** Re-dresses the first-person body from the worn item ids. */
+    public void rebuildFirstPersonAvatar(java.util.Collection<String> wornIds) {
+        if (mannequin == null) {
+            return;
+        }
+        try {
+            SceneNode node = mannequin.rebuildFirstPersonAvatar(cell, wornIds);
+            if (node != null && node.parent == null) {
+                buildingRoot.addChild(node);
+            }
+            fpAvatarTried = true;
+        } catch (Exception e) {
+            log.append("player fp avatar rebuild fail ").append(e.getMessage()).append('\n');
+        }
+    }
+
+    /** Turns FP animation routing on or off (camera mode lives in the app). */
+    public void setFirstPersonActive(boolean active) {
+        if (mannequin != null) {
+            mannequin.setFirstPersonActive(active);
+        }
+    }
+
+    /** FP camera anchor in GL space (Camera bone else Head); false when unavailable. */
+    public boolean firstPersonCameraAnchor(float[] out) {
+        return mannequin != null && mannequin.firstPersonCameraAnchor(out);
     }
 
     /** True once the player body has been built in this builder. */

@@ -180,6 +180,62 @@ public final class NpcMannequin {
     };
 
     private static final String XBASE = "meshes/xbase_anim.nif";
+    // OpenMW files/settings-default.cfg:1093,1123 @ f4bec41: the
+    // first-person base animation skeleton and its kf.
+    private static final String XBASE_1ST = "meshes/xbase_anim.1st.nif";
+
+    /**
+     * First-person skeleton path by race/sex, mirroring
+     * {@code getActorSkeleton} (actorutil.cpp:8-32 @ f4bec41) with
+     * the settings-default.cfg literals (:1093 male, :1099 beast,
+     * :1108 female). Werewolf ({@code wolf/skin.1st.nif}, :1114) has
+     * no Java signal yet and stays deferred.
+     */
+    public static String firstPersonSkeletonPath(EsmNpc npc, EsmFile.LoadedCell cell) {
+        EsmRace race = npc == null || cell == null || npc.race == null ? null
+            : cell.races.get(npc.race.toLowerCase(Locale.ROOT));
+        if (race != null && race.beast()) {
+            return "meshes/base_animkna.1st.nif";
+        }
+        if (npc != null && npc.female()) {
+            return "meshes/base_anim_female.1st.nif";
+        }
+        return XBASE_1ST;
+    }
+
+    /**
+     * Weapon attach bone by weapon type (weapontype.cpp @ f4bec41):
+     * bows (type 9) hang on {@code Weapon Bone Left} (:262); melee,
+     * crossbow, and thrown use {@code Weapon Bone}.
+     */
+    public static String weaponAttachBone(int weaponType) {
+        return weaponType == 9 ? "Weapon Bone Left" : "Weapon Bone";
+    }
+
+    /** Arm parts that keep a third-person fallback in first person. */
+    static boolean isArmPart(int prt) {
+        return prt == PRT_RHAND || prt == PRT_LHAND || prt == PRT_RWRIST
+            || prt == PRT_LWRIST || prt == PRT_RFOREARM || prt == PRT_LFOREARM
+            || prt == PRT_RUPPERARM || prt == PRT_LUPPERARM;
+    }
+
+    /**
+     * First-person worn candidate for a bodypart id: the
+     * {@code ".1st"} variant when it exists (npcanimation.cpp:872,
+     * :878, :894 @ f4bec41 — dot included), else the plain id for
+     * arm parts only, else null (part dropped in FP).
+     */
+    static String firstPersonWornCandidate(String wornId, int prt,
+                                           Map<String, EsmBodyPart> bodies) {
+        if (wornId == null || wornId.isEmpty()) {
+            return null;
+        }
+        String key = wornId.toLowerCase(Locale.ROOT);
+        if (bodies != null && bodies.containsKey(key + ".1st")) {
+            return key + ".1st";
+        }
+        return isArmPart(prt) ? key : null;
+    }
     /** Walk TES units/s when the .kf has no Bip01 travel. */
     private static final float WALK_CLIP_FALLBACK = 154.064f;
     private static final float WALK_ANIM_MAX = 10f;
@@ -283,6 +339,12 @@ public final class NpcMannequin {
     int pendingFlashCount;
     final float[] pendingFlashPos = new float[PENDING_FLASHES * 3];
     final int[] pendingFlashKind = new int[PENDING_FLASHES];
+    /** Spell-hit bursts owner wired by the cell builder (batch-next28); null until then. */
+    private ParticleBursts particleBursts;
+
+    public void setParticleBursts(ParticleBursts bursts) {
+        particleBursts = bursts;
+    }
     /** Last landed player bolt waiting for the app enemy-bar drain. */
     private boolean hasPendingSpell;
     private SceneNode pendingSpellTarget;
@@ -659,10 +721,27 @@ public final class NpcMannequin {
     }
 
     public SceneNode build(EsmNpc npc, CellRef ref, EsmFile.LoadedCell cell) throws Exception {
+        return build(npc, ref, cell, false);
+    }
+
+    /**
+     * Build with an optional first-person variant: the {@code .1st}
+     * skeleton (custom npc.model ignored, npcanimation.cpp:511-516
+     * @ f4bec41), no head/hair, first-person skins and worn arm
+     * parts, weapon on its attach bone. Falls back to the
+     * third-person skeleton when the {@code .1st} mesh is absent.
+     */
+    private SceneNode build(EsmNpc npc, CellRef ref, EsmFile.LoadedCell cell,
+                            boolean firstPerson) throws Exception {
         String defaultSkel = defaultSkeletonPath(npc, cell);
         String smodel = defaultSkel;
         boolean custom = false;
-        if (!npc.model.isEmpty()) {
+        if (firstPerson) {
+            String fp = firstPersonSkeletonPath(npc, cell);
+            if (TestData.vfsExists(fp)) {
+                smodel = fp;
+            }
+        } else if (!npc.model.isEmpty()) {
             String mesh = TexturePaths.normalizeMeshPath(npc.model);
             if (!isDefaultSkeleton(mesh)) {
                 smodel = TexturePaths.correctActorModelPath(mesh, TestData::vfsExists);
@@ -687,7 +766,8 @@ public final class NpcMannequin {
                 continue;
             }
             int prio = ((slot[1] + 1) << 1) + ("ARMO".equals(item.rec) ? 1 : 0);
-            addPartGroup(npc, cell, item, prio, priority, placed, boneWorld, boneNodes);
+            addPartGroup(npc, cell, item, prio, priority, placed, boneWorld, boneNodes,
+                firstPerson);
             if (slot[0] == SLOT_ROBE) {
                 for (int p : ROBE_RESERVE) {
                     if (prio > priority[p]) {
@@ -706,8 +786,8 @@ public final class NpcMannequin {
                 }
             }
         }
-        String headMesh = bodyModel(cell, npc.head);
-        String hairMesh = bodyModel(cell, npc.hair);
+        String headMesh = firstPerson ? "" : bodyModel(cell, npc.head);
+        String hairMesh = firstPerson ? "" : bodyModel(cell, npc.hair);
         if (priority[PRT_HEAD] < 1 && !headMesh.isEmpty()) {
             attachPart(PRT_HEAD, headMesh, placed, boneWorld, boneNodes);
             priority[PRT_HEAD] = 1;
@@ -716,7 +796,7 @@ public final class NpcMannequin {
             attachPart(PRT_HAIR, hairMesh, placed, boneWorld, boneNodes);
             priority[PRT_HAIR] = 1;
         }
-        EsmBodyPart[] skins = racialSkin(npc, cell);
+        EsmBodyPart[] skins = racialSkin(npc, cell, firstPerson);
         for (int part = PRT_NECK; part < PRT_COUNT; part++) {
             if (priority[part] < 1 && skins[part] != null && !skins[part].model.isEmpty()) {
                 attachPart(part, TexturePaths.normalizeMeshPath(skins[part].model), placed, boneWorld, boneNodes);
@@ -735,8 +815,18 @@ public final class NpcMannequin {
         cacheNpcGear(actor, cell, inv);
         if (actor.rangedWeaponObj != null && actor.rangedWeaponObj.model != null
             && !actor.rangedWeaponObj.model.isEmpty()) {
-            actor.heldRangedWrap = attachPart(PRT_LHAND,
-                TexturePaths.normalizeMeshPath(actor.rangedWeaponObj.model), placed, boneWorld, boneNodes);
+            if (firstPerson) {
+                // FP: every weapon through PRT_Weapon on its attach
+                // bone (npcanimation.cpp:959-960 @ f4bec41); bows
+                // hang on Weapon Bone Left (weapontype.cpp:262).
+                actor.heldRangedWrap = attachPart(PRT_WEAPON,
+                    TexturePaths.normalizeMeshPath(actor.rangedWeaponObj.model),
+                    weaponAttachBone(actor.rangedWeaponObj.weaponType),
+                    placed, boneWorld, boneNodes);
+            } else {
+                actor.heldRangedWrap = attachPart(PRT_LHAND,
+                    TexturePaths.normalizeMeshPath(actor.rangedWeaponObj.model), placed, boneWorld, boneNodes);
+            }
         }
         if (actor.weaponObj != null && actor.weaponObj.model != null && !actor.weaponObj.model.isEmpty()) {
             actor.heldMeleeWrap = attachPart(PRT_WEAPON,
@@ -745,12 +835,18 @@ public final class NpcMannequin {
         actor.heldRangedShown = actor.weaponObj == null;
         applyHeldStance(actor);
         collectSkins(placed, actor.skins);
-        addAnimSource(actor, XBASE);
-        if (!defaultSkel.equals(XBASE)) {
-            addAnimSource(actor, defaultSkel);
-        }
-        if (custom) {
-            addAnimSource(actor, smodel);
+        if (firstPerson) {
+            // FP base anim is xbase_anim.1st (npcanimation.cpp:499-502
+            // @ f4bec41); its kf is meshes/xbase_anim.1st.kf.
+            addAnimSource(actor, XBASE_1ST);
+        } else {
+            addAnimSource(actor, XBASE);
+            if (!defaultSkel.equals(XBASE)) {
+                addAnimSource(actor, defaultSkel);
+            }
+            if (custom) {
+                addAnimSource(actor, smodel);
+            }
         }
         EsmRace race = cell.races.get(npc.race.toLowerCase(Locale.ROOT));
         float weight = 1f;
@@ -979,7 +1075,101 @@ public final class NpcMannequin {
         }
     }
 
+    /** First-person viewmodel body (batch-next28), built like the third-person avatar but on the .1st skeleton. */
+    private NpcActor firstPersonAvatar;
+    private boolean firstPersonActive;
+
+    public void setFirstPersonActive(boolean active) {
+        firstPersonActive = active;
+    }
+
+    public boolean firstPersonAvatarBuilt() {
+        return firstPersonAvatar != null;
+    }
+
+    /** Builds the first-person avatar once; returns its placed node or null. */
+    public SceneNode buildFirstPersonAvatar(EsmFile.LoadedCell cell) throws Exception {
+        if (firstPersonAvatar != null) {
+            return firstPersonAvatar.placed;
+        }
+        EsmNpc template = pickAvatarTemplate(cell.npcs.values());
+        if (template == null) {
+            return null;
+        }
+        if (avatarSeedIds == null) {
+            avatarSeedIds = new ArrayList<>();
+            for (EsmObject item : autoEquip(template, cell)) {
+                if (item != null && item.id != null && !item.id.isEmpty()) {
+                    avatarSeedIds.add(item.id.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return buildAvatar(cell, template, null, true);
+    }
+
+    /** Re-dresses the first-person body from the worn set (equip/unequip in FP). */
+    public SceneNode rebuildFirstPersonAvatar(EsmFile.LoadedCell cell,
+                                              java.util.Collection<String> wornIds)
+        throws Exception {
+        EsmNpc template = pickAvatarTemplate(cell.npcs.values());
+        if (template == null) {
+            return firstPersonAvatar != null ? firstPersonAvatar.placed : null;
+        }
+        if (avatarSeedIds == null) {
+            avatarSeedIds = new ArrayList<>();
+            for (EsmObject item : autoEquip(template, cell)) {
+                if (item != null && item.id != null && !item.id.isEmpty()) {
+                    avatarSeedIds.add(item.id.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        disposeFirstPersonAvatar();
+        return buildAvatar(cell, template, avatarDressingIds(wornIds), true);
+    }
+
+    private void disposeFirstPersonAvatar() {
+        if (firstPersonAvatar == null) {
+            return;
+        }
+        firstPersonAvatar.placed.removeFromParent();
+        for (MeshInstance skin : firstPersonAvatar.skins) {
+            if (ownedGpus.remove(skin.mesh)) {
+                skin.mesh.dispose();
+            }
+        }
+        firstPersonAvatar.skins.clear();
+        firstPersonAvatar = null;
+    }
+
+    /**
+     * FP camera anchor in GL space: the {@code Camera} bone world
+     * position, else {@code Head} (camera.cpp:346-369 @ f4bec41).
+     * False when no FP avatar or bone exists yet.
+     */
+    public boolean firstPersonCameraAnchor(float[] out) {
+        if (firstPersonAvatar == null || out == null || out.length < 3) {
+            return false;
+        }
+        SceneNode node = firstPersonAvatar.boneNodes.get("camera");
+        if (node == null) {
+            node = firstPersonAvatar.boneNodes.get("head");
+        }
+        if (node == null) {
+            return false;
+        }
+        out[0] = node.world.val[12];
+        out[1] = node.world.val[13];
+        out[2] = node.world.val[14];
+        return true;
+    }
+
     private SceneNode buildAvatar(EsmFile.LoadedCell cell, EsmNpc template, List<String> inventoryOverride)
+        throws Exception {
+        return buildAvatar(cell, template, inventoryOverride, false);
+    }
+
+    private SceneNode buildAvatar(EsmFile.LoadedCell cell, EsmNpc template, List<String> inventoryOverride,
+                                  boolean firstPerson)
         throws Exception {
         EsmNpc npc = new EsmNpc();
         npc.id = "player";
@@ -997,16 +1187,25 @@ public final class NpcMannequin {
         }
         CellRef ref = new CellRef();
         ref.refId = "player";
-        SceneNode placed = build(npc, ref, cell);
+        SceneNode placed = build(npc, ref, cell, firstPerson);
         for (int i = actors.size() - 1; i >= 0; i--) {
             if (actors.get(i).placed == placed) {
-                playerAvatar = actors.remove(i);
+                NpcActor built = actors.remove(i);
+                if (firstPerson) {
+                    firstPersonAvatar = built;
+                } else {
+                    playerAvatar = built;
+                }
                 break;
             }
         }
         if (playerAvatar != null) {
             playerAvatar.hostile = false;
             playerAvatar.dead = false;
+        }
+        if (firstPersonAvatar != null) {
+            firstPersonAvatar.hostile = false;
+            firstPersonAvatar.dead = false;
         }
         return placed;
     }
@@ -1095,7 +1294,22 @@ public final class NpcMannequin {
     /** Drive the player body: feet in TES, facing yaw, walk or idle pose, one-shot swings. Hidden in first person. */
     public void updatePlayerAvatar(float dt, float feetX, float feetY, float feetZ,
                                    float yaw, float speed, boolean visible) {
-        NpcActor actor = playerAvatar;
+        driveAvatar(playerAvatar, dt, feetX, feetY, feetZ, yaw, speed, visible);
+    }
+
+    /** Drive the first-person body with the same pose rules; only posed while FP is active. */
+    public void updateFirstPersonAvatar(float dt, float feetX, float feetY, float feetZ,
+                                        float yaw, float speed, boolean visible) {
+        if (firstPersonAvatar != null && firstPersonActive) {
+            driveAvatar(firstPersonAvatar, dt, feetX, feetY, feetZ, yaw, speed, visible);
+        } else if (firstPersonAvatar != null && firstPersonAvatar.placed.visible) {
+            firstPersonAvatar.placed.visible = false;
+            firstPersonAvatar.placed.moved = true;
+        }
+    }
+
+    private void driveAvatar(NpcActor actor, float dt, float feetX, float feetY, float feetZ,
+                             float yaw, float speed, boolean visible) {
         if (actor == null) {
             return;
         }
@@ -1163,13 +1377,19 @@ public final class NpcMannequin {
     /** Last player swing as weapon id:type:played group, for the F3 dump. */
     public String lastSwing = "-";
 
+    /** Avatar that receives player animations: the FP body while FP is active, else the third-person body. */
+    private NpcActor animAvatar() {
+        return firstPersonActive && firstPersonAvatar != null ? firstPersonAvatar : playerAvatar;
+    }
+
     /** Player swing clip on the avatar body. A null weapon means fists. */
     public void playerSwingAnim(EsmObject weapon, int attackType) {
-        if (playerAvatar != null) {
-            playerAvatar.weaponObj = weapon;
-            playAttackAnim(playerAvatar, attackType);
-            String played = playerAvatar.idle != null && playerAvatar.idle.group != null
-                ? playerAvatar.idle.group : "-";
+        NpcActor actor = animAvatar();
+        if (actor != null) {
+            actor.weaponObj = weapon;
+            playAttackAnim(actor, attackType);
+            String played = actor.idle != null && actor.idle.group != null
+                ? actor.idle.group : "-";
             lastSwing = (weapon != null ? weapon.id : "-") + ":"
                 + (weapon != null ? weapon.weaponType : -99) + ":" + played;
         }
@@ -1177,16 +1397,18 @@ public final class NpcMannequin {
 
     /** Player bow or crossbow clip on the avatar body: draw on begin, follow-through on release. */
     public void playerRangedAnim(EsmObject weapon, boolean release) {
-        if (playerAvatar != null) {
-            playerAvatar.weaponObj = weapon;
-            playRangedAnim(playerAvatar, weapon, release);
+        NpcActor actor = animAvatar();
+        if (actor != null) {
+            actor.weaponObj = weapon;
+            playRangedAnim(actor, weapon, release);
         }
     }
 
     /** Player cast clip on the avatar body, by the spell's first line range name. */
     public void playerCastAnim(String firstRange) {
-        if (playerAvatar != null) {
-            playCastAnim(playerAvatar, firstRange);
+        NpcActor actor = animAvatar();
+        if (actor != null) {
+            playCastAnim(actor, firstRange);
         }
     }
 
@@ -4642,8 +4864,16 @@ public final class NpcMannequin {
             float z = pendingFlashPos[i * 3 + 2];
             if (pendingFlashKind[i] < 0) {
                 pool.spawnFizzle(x, y, z);
+                if (particleBursts != null) {
+                    particleBursts.spawnBurst(x, y, z, ProjectilePool.FIZZLE_KIND,
+                        0f, 0f, 0f, 6f);
+                }
             } else {
                 pool.spawnFlash(x, y, z, pendingFlashKind[i]);
+                if (particleBursts != null) {
+                    particleBursts.spawnBurst(x, y, z, pendingFlashKind[i],
+                        0f, 0f, 0f, 10f);
+                }
             }
         }
         pendingFlashCount = 0;
@@ -6908,6 +7138,12 @@ public final class NpcMannequin {
 
     private void addPartGroup(EsmNpc npc, EsmFile.LoadedCell cell, EsmObject item, int prio, int[] priority,
         SceneNode actor, Map<String, Matrix4> boneWorld, Map<String, SceneNode> boneNodes) throws Exception {
+        addPartGroup(npc, cell, item, prio, priority, actor, boneWorld, boneNodes, false);
+    }
+
+    private void addPartGroup(EsmNpc npc, EsmFile.LoadedCell cell, EsmObject item, int prio, int[] priority,
+        SceneNode actor, Map<String, Matrix4> boneWorld, Map<String, SceneNode> boneNodes,
+        boolean firstPerson) throws Exception {
         boolean female = npc.female();
         for (EsmPartRef ref : item.parts) {
             if (ref.part < 0 || ref.part >= PRT_COUNT) {
@@ -6920,6 +7156,15 @@ public final class NpcMannequin {
             if (bodyId.isEmpty() && !ref.male.isEmpty()) {
                 bodyId = ref.male;
             }
+            if (firstPerson) {
+                // OpenMW npcanimation.cpp:866-916 @ f4bec41: try the
+                // ".1st" bodypart first; plain fallback is arm-only.
+                bodyId = firstPersonWornCandidate(bodyId, ref.part, cell.bodies);
+                if (bodyId == null) {
+                    priority[ref.part] = prio;
+                    continue;
+                }
+            }
             EsmBodyPart body = cell.bodies.get(bodyId.toLowerCase(Locale.ROOT));
             priority[ref.part] = prio;
             if (body == null || body.model.isEmpty()) {
@@ -6931,10 +7176,15 @@ public final class NpcMannequin {
 
     private SceneNode attachPart(int type, String mesh, SceneNode actor, Map<String, Matrix4> boneWorld,
         Map<String, SceneNode> boneNodes) throws Exception {
+        return attachPart(type, mesh, PART_BONE[type], actor, boneWorld, boneNodes);
+    }
+
+    /** Attach under an explicit bone (FP weapon attach-bone override). */
+    private SceneNode attachPart(int type, String mesh, String bone, SceneNode actor,
+        Map<String, Matrix4> boneWorld, Map<String, SceneNode> boneNodes) throws Exception {
         if (mesh == null || mesh.isEmpty() || !TestData.vfsExists(mesh)) {
             return null;
         }
-        String bone = PART_BONE[type];
         String filter = type == PRT_HAIR ? "hair" : bone;
         PartNif part = partNif(mesh);
         if (part.builder.isSkeleton()) {
@@ -6984,31 +7234,56 @@ public final class NpcMannequin {
     }
 
     private static EsmBodyPart[] racialSkin(EsmNpc npc, EsmFile.LoadedCell cell) {
+        return racialSkin(npc, cell, false);
+    }
+
+    /**
+     * Racial skins, optionally first-person: FP prefers
+     * {@code firstPerson()} parts (npcanimation.cpp:673-683,
+     * :1210-1253 @ f4bec41), arm parts fall back to the third-person
+     * skin, and non-arm parts with no 1st variant are dropped.
+     */
+    static EsmBodyPart[] racialSkin(EsmNpc npc, EsmFile.LoadedCell cell, boolean firstPerson) {
         EsmBodyPart[] parts = new EsmBodyPart[PRT_COUNT];
         String race = npc.race.toLowerCase(Locale.ROOT);
         boolean female = npc.female();
-        for (EsmBodyPart body : cell.bodies.values()) {
-            if (body.notPlayable() || body.type != EsmBodyPart.MT_SKIN || body.vampire != 0) {
-                continue;
-            }
-            if (!body.race.toLowerCase(Locale.ROOT).equals(race)) {
-                continue;
-            }
-            if (body.firstPerson()) {
-                continue;
-            }
-            boolean sameGender = body.female() == female;
-            if (!sameGender && !(female && !body.female())) {
-                continue;
-            }
-            for (int[] map : SKIN_MAP) {
-                if (map[0] != body.part) {
+        for (int pass = 0; pass < 2; pass++) {
+            for (EsmBodyPart body : cell.bodies.values()) {
+                if (body.notPlayable() || body.type != EsmBodyPart.MT_SKIN || body.vampire != 0) {
                     continue;
                 }
-                int prt = map[1];
-                if (parts[prt] == null || (sameGender && parts[prt].female() != female)) {
-                    parts[prt] = body;
+                if (!body.race.toLowerCase(Locale.ROOT).equals(race)) {
+                    continue;
                 }
+                boolean fpPart = body.firstPerson();
+                if (!firstPerson && fpPart) {
+                    continue;
+                }
+                if (firstPerson && pass == 0 && !fpPart) {
+                    continue;
+                }
+                if (firstPerson && pass == 1 && fpPart) {
+                    continue;
+                }
+                boolean sameGender = body.female() == female;
+                if (!sameGender && !(female && !body.female())) {
+                    continue;
+                }
+                for (int[] map : SKIN_MAP) {
+                    if (map[0] != body.part) {
+                        continue;
+                    }
+                    int prt = map[1];
+                    if (firstPerson && pass == 1 && !isArmPart(prt)) {
+                        continue;
+                    }
+                    if (parts[prt] == null || (sameGender && parts[prt].female() != female)) {
+                        parts[prt] = body;
+                    }
+                }
+            }
+            if (!firstPerson) {
+                break;
             }
         }
         return parts;

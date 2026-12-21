@@ -158,6 +158,66 @@ class MagicParseTest {
         assertEquals(2, file.magicEffects.size());
     }
 
+    // OpenMW loadmgef.cpp:190-246,793-799 @ f4bec41: VFX subrecords
+    // and the MEDT glow colour int32/255 conversion, inverted by
+    // NegativeLight (0x800).
+    @Test
+    void mgefVfxFieldsAndGlowColorParsed() {
+        ByteArrayOutputStream subs = new ByteArrayOutputStream();
+        sub(subs, "INDX", ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0, 14).array());
+        sub(subs, "NAME", str("FireDamage"));
+        sub(subs, "PTEX", str("tx_fire.dds"));
+        sub(subs, "CVFX", str("VFX_Cast"));
+        sub(subs, "HVFX", str("VFX_Hit"));
+        sub(subs, "AVFX", str("VFX_Area"));
+        sub(subs, "BVFX", str("VFX_Bolt"));
+        sub(subs, "CSND", str("cast_snd"));
+        sub(subs, "HSND", str("hit_snd"));
+        ByteBuffer medt = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN);
+        medt.putInt(0, 2);
+        medt.putFloat(4, 3.0f);
+        medt.putInt(8, 0);
+        medt.putInt(12, 255);
+        medt.putInt(16, 128);
+        medt.putInt(20, 0);
+        medt.putFloat(24, 7.5f);
+        medt.putFloat(28, 1.5f);
+        medt.putFloat(32, 9.25f);
+        subs.write(subBytes("MEDT", medt.array()), 0, 44);
+        EsmFile file = load(record("MGEF", subs.toByteArray()));
+        EsmMagicEffect fire = file.magicEffectsByIndex[14];
+        assertNotNull(fire);
+        assertEquals("tx_fire.dds", fire.particle);
+        assertEquals("VFX_Cast", fire.casting);
+        assertEquals("VFX_Hit", fire.hit);
+        assertEquals("VFX_Area", fire.area);
+        assertEquals("VFX_Bolt", fire.bolt);
+        assertEquals("cast_snd", fire.castSound);
+        assertEquals("hit_snd", fire.hitSound);
+        assertEquals(1.0f, fire.red, 1e-6f);
+        assertEquals(128f / 255f, fire.green, 1e-6f);
+        assertEquals(0f, fire.blue, 1e-6f);
+        assertEquals(7.5f, fire.sizeX, 0f);
+        assertEquals(9.25f, fire.sizeCap, 0f);
+
+        ByteArrayOutputStream subs2 = new ByteArrayOutputStream();
+        sub(subs2, "INDX", ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0, 15).array());
+        sub(subs2, "NAME", str("FrostDamage"));
+        ByteBuffer medt2 = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN);
+        medt2.putInt(8, 0x800);
+        medt2.putInt(12, 255);
+        medt2.putInt(16, 128);
+        subs2.write(subBytes("MEDT", medt2.array()), 0, 44);
+        EsmFile file2 = load(record("MGEF", subs2.toByteArray()));
+        EsmMagicEffect frost = file2.magicEffectsByIndex[15];
+        assertNotNull(frost);
+        assertEquals(0f, frost.red, 1e-6f);
+        assertEquals(1f - 128f / 255f, frost.green, 1e-6f);
+        assertEquals(1f, frost.blue, 1e-6f);
+    }
+
     @Test
     void mgefIconParsed() {
         EsmFile file = load(mgefRecordIcon(14, "FireDamage", "s\\Tx_S_fire_damage.tga"));

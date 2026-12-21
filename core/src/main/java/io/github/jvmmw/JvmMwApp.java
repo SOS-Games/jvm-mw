@@ -648,6 +648,23 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Third-person view (V): camera behind the player body. Wheel zooms. Starts on. */
     private boolean thirdPerson = true;
+
+    // OpenMW mwworld/worldimp.cpp:2161-2169 @ f4bec41 (togglePOV):
+    // flips first/third person and routes avatar animation to the
+    // FP body while active. Vanilla FP offset is {0,0,0}
+    // (mwrender/camera.hpp:148) and FP field of view 60.0
+    // (settings-default.cfg:27); the FOV applies only inside the
+    // deferred depth-clear FP pass, so v1 keeps the world FOV.
+    private static final float[] FP_OFFSET = {0f, 0f, 0f};
+    private final float[] fpAnchor = new float[3];
+
+    private void togglePov() {
+        thirdPerson = !thirdPerson;
+        if (cellBuilder != null) {
+            cellBuilder.setFirstPersonActive(!thirdPerson);
+        }
+        Gdx.app.log("JVM-MW", thirdPerson ? "third person on" : "third person off");
+    }
     private float camDist = 256f;
     private final Vector3 tmpCamPos = new Vector3();
     private final Vector3 tmpHead = new Vector3();
@@ -1222,8 +1239,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     return true;
                 }
                 if (keycode == Input.Keys.V) {
-                    thirdPerson = !thirdPerson;
-                    Gdx.app.log("JVM-MW", thirdPerson ? "third person on" : "third person off");
+                    togglePov();
                     return true;
                 }
                 if (keycode == Input.Keys.E) {
@@ -2489,6 +2505,14 @@ public final class JvmMwApp extends ApplicationAdapter {
             beginDraw(ranged);
             return;
         }
+        // OpenMW apps/openmw/mwclass/weapon.cpp:97-105 @ f4bec41:
+        // thrown goes to CarriedRight as a stack; thrown weapons are
+        // the weapon and the ammo, so they draw like ranged weapons.
+        EsmObject thrown = thrownWeapon();
+        if (thrown != null) {
+            beginDraw(thrown);
+            return;
+        }
         EsmObject weapon = meleeWeapon();
         boolean hasWeapon = weapon != null;
         double speed = hasWeapon ? weapon.weaponSpeed : 1.0;
@@ -2896,7 +2920,19 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (drawingRanged) {
             return;
         }
-        String ammoId = findAmmoId(weapon);
+        // OpenMW apps/openmw/mwmechanics/character.cpp:1325-1331 @
+        // f4bec41: the ammo gate applies only when ammoType != None;
+        // thrown weapons (ammoType None) are their own ammo, but the
+        // stack must still be non-empty (empty-stack idle upstream).
+        String ammoId;
+        if (CombatRules.isThrownWeaponType(weapon.weaponType)) {
+            if (thrownLiveCount(weapon) <= 0) {
+                return;
+            }
+            ammoId = weapon.id.toLowerCase(Locale.ROOT);
+        } else {
+            ammoId = findAmmoId(weapon);
+        }
         if (ammoId == null) {
             if (!drawNoAmmoLogged) {
                 drawNoAmmoLogged = true;
@@ -2992,9 +3028,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (DebugVars.balancedCombat) {
             fighter.strength += Math.min(20, fighter.skill / 5);
         }
-        double raw = CombatRules.rangedDamage(weapon, ammo, draw, fighter.strength,
-            playerNormalizedHealth(weapon));
-        double speed = CombatRules.projectileSpeed(draw, false);
+        // OpenMW apps/openmw/mwrender/weaponanimation.cpp:102-143 @
+        // f4bec41: thrown uses the weapon as its own projectile
+        // (double chop, thrown speed band, one unit consumed);
+        // combat.cpp:224-261 @ f4bec41.
+        boolean thrown = CombatRules.isThrownWeaponType(weapon.weaponType);
+        double raw = thrown
+            ? CombatRules.thrownDamage(weapon, draw, fighter.strength)
+            : CombatRules.rangedDamage(weapon, ammo, draw, fighter.strength,
+                playerNormalizedHealth(weapon));
+        double speed = CombatRules.projectileSpeed(draw, thrown);
         float vel = (float) speed;
         boolean spawned = cellBuilder.spawnPlayerShot(
             eye.x + lookDir.x * 48f, eye.y + lookDir.y * 48f, eye.z + lookDir.z * 48f,
@@ -3010,6 +3053,29 @@ public final class JvmMwApp extends ApplicationAdapter {
             playerVitals.fatigue - (float) CombatRules.attackFatigueCost(fighter));
         playerAttackCooldownLeft = (float) (maxSeconds / Math.max(0.05f, DebugVars.rangedSpeedMult));
         cellBuilder.playerRangedAnim(weapon, true);
+    }
+
+    // OpenMW components/esm3/loadweap.hpp:44 @ f4bec41 (type 11,
+    // MarksmanThrown). The live-count gate mirrors findAmmoId's
+    // counts>0 check for bows: a bow refuses without ammo, so an
+    // exhausted thrown stack must refuse here rather than throw
+    // forever (releaseShot's consume leaves a zero-count entry).
+    private EsmObject thrownWeapon() {
+        EsmObject obj = wornObject(EquipRules.SLOT_CARRIED_RIGHT);
+        if (obj == null || !"WEAP".equals(obj.rec)
+                || !CombatRules.isThrownWeaponType(obj.weaponType)) {
+            return null;
+        }
+        return thrownLiveCount(obj) > 0 ? obj : null;
+    }
+
+    /** Live units of a thrown stack: the worn unit, else carried counts. */
+    private int thrownLiveCount(EsmObject weapon) {
+        ItemUnit worn = wornUnits.get(EquipRules.SLOT_CARRIED_RIGHT);
+        if (worn != null && weapon.id.equalsIgnoreCase(worn.recordId)) {
+            return Math.abs(worn.getCount());
+        }
+        return playerCounts().getOrDefault(weapon.id.toLowerCase(Locale.ROOT), 0);
     }
 
     /** Bow or crossbow in CarriedRight (types 9 and 10), or null. */
@@ -4346,6 +4412,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         yaw = s.yaw();
         pitch = s.pitch();
         thirdPerson = s.thirdPerson();
+        if (cellBuilder != null) {
+            cellBuilder.setFirstPersonActive(!thirdPerson);
+        }
         if (s.cameraDistance() > 0f) {
             camDist = s.cameraDistance();
         }
@@ -6275,6 +6344,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                 @Override
                 public boolean isPlayerInJail() {
                     return jailFlow.isPlayerInJail();
+                }
+
+                // OpenMW miscextensions.cpp:542-552,561 @ f4bec41
+                // (World::isFirstPerson/togglePOV).
+                @Override
+                public boolean isFirstPerson() {
+                    return !thirdPerson;
+                }
+
+                @Override
+                public void togglePOV() {
+                    togglePov();
                 }
 
                 @Override
@@ -10855,7 +10936,20 @@ public final class JvmMwApp extends ApplicationAdapter {
             camera.lookAt(tmpHead.x + lookDir.x * 128f, tmpHead.y + lookDir.y * 128f,
                 tmpHead.z + lookDir.z * 128f);
         } else {
-            camera.position.set(eye);
+            // OpenMW mwrender/camera.cpp:87-99,149-170,346-369 @
+            // f4bec41: FP camera sits on the tracked Camera (else
+            // Head) bone plus the yaw-rotated first-person offset.
+            // Vanilla offset is zero, so the anchor alone applies.
+            if (cellBuilder != null && cellBuilder.firstPersonCameraAnchor(fpAnchor)) {
+                double cos = Math.cos(yaw);
+                double sin = Math.sin(yaw);
+                float ox = (float) (FP_OFFSET[0] * cos - FP_OFFSET[1] * sin);
+                float oy = FP_OFFSET[2];
+                float oz = (float) (FP_OFFSET[0] * sin + FP_OFFSET[1] * cos);
+                camera.position.set(fpAnchor[0] + ox, fpAnchor[1] + oy, fpAnchor[2] + oz);
+            } else {
+                camera.position.set(eye);
+            }
             camera.direction.set(lookDir);
         }
         camera.up.set(0, 1, 0);
@@ -10930,10 +11024,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             float avatarSpeed = (float) Math.hypot(BulletWorld.lastVx, BulletWorld.lastVz);
             cellBuilder.updatePlayerAvatar(Gdx.graphics.getDeltaTime(), eye.x, -eye.z,
                 eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, thirdPerson);
+            cellBuilder.updateFirstPersonAvatar(Gdx.graphics.getDeltaTime(), eye.x, -eye.z,
+                eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, !thirdPerson);
             drainCombatResults();
             if (cellBuilder.consumePlayerWornChanged()) {
                 pruneWorn();
                 cellBuilder.rebuildPlayerAvatar(wornIdList());
+                if (!thirdPerson) {
+                    cellBuilder.rebuildFirstPersonAvatar(wornIdList());
+                }
             }
             // OpenMW recharge.cpp:23-37 @ f4bec41: timed recharge tick.
             if (loadedCell != null) {
@@ -11083,6 +11182,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             snapshotBuf.append("bullet=").append(BulletWorld.alive() ? 1 : 0)
                 .append(" bodies=").append(BulletWorld.bodyCount())
                 .append(" shots=").append(cellBuilder.activeShots())
+                .append(" particles=").append(cellBuilder.liveParticles())
                 .append(" lastCast=").append(lastCastInfo)
                 .append(" land=").append(BulletWorld.landCount())
                 .append(" world=").append(BulletWorld.worldCount())

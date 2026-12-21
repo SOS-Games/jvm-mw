@@ -1303,12 +1303,25 @@ public final class EsmFile {
     private void readMagicEffect(EsmReader esm) {
         EsmMagicEffect effect = new EsmMagicEffect();
         int storedFlags = 0;
+        int rawRed = 0;
+        int rawGreen = 0;
+        int rawBlue = 0;
         boolean hasIndex = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
                 case "NAME" -> effect.id = esm.getHString();
                 case "ITEX" -> effect.icon = esm.getHString();
+                // OpenMW components/esm3/loadmgef.cpp:217-246 @ f4bec41.
+                case "PTEX" -> effect.particle = esm.getHString();
+                case "CVFX" -> effect.casting = esm.getHString();
+                case "HVFX" -> effect.hit = esm.getHString();
+                case "AVFX" -> effect.area = esm.getHString();
+                case "BVFX" -> effect.bolt = esm.getHString();
+                case "CSND" -> effect.castSound = esm.getHString();
+                case "BSND" -> effect.boltSound = esm.getHString();
+                case "HSND" -> effect.hitSound = esm.getHString();
+                case "ASND" -> effect.areaSound = esm.getHString();
                 case "INDX" -> {
                     esm.getSubHeader();
                     if (esm.leftSub() >= 4) {
@@ -1318,9 +1331,10 @@ public final class EsmFile {
                     esm.skipRestOfSub();
                 }
                 case "MEDT" -> {
-                    // School (i32), base cost (f32), flags (i32), three
-                    // color ints, size X (f32), speed (f32), size cap
-                    // (f32); 36 bytes in all. Colors and sizes are skipped.
+                    // School (i32), base cost (f32), flags (i32), red/
+                    // green/blue (i32 each), size X (f32), speed (f32),
+                    // size cap (f32); 36 bytes in all.
+                    // OpenMW loadmgef.cpp:190-200 @ f4bec41.
                     esm.getSubHeader();
                     if (esm.leftSub() >= 4) {
                         effect.school = esm.getI32();
@@ -1331,14 +1345,23 @@ public final class EsmFile {
                     if (esm.leftSub() >= 4) {
                         storedFlags = esm.getI32();
                     }
-                    if (esm.leftSub() >= 12) {
-                        esm.skip(12);
+                    if (esm.leftSub() >= 4) {
+                        rawRed = esm.getI32();
                     }
                     if (esm.leftSub() >= 4) {
-                        esm.skip(4);
+                        rawGreen = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        rawBlue = esm.getI32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        effect.sizeX = esm.getF32();
                     }
                     if (esm.leftSub() >= 4) {
                         effect.speed = esm.getF32();
+                    }
+                    if (esm.leftSub() >= 4) {
+                        effect.sizeCap = esm.getF32();
                     }
                     esm.skipRestOfSub();
                 }
@@ -1352,6 +1375,16 @@ public final class EsmFile {
         // the rest is the fixed per-effect table.
         effect.flags = (storedFlags & MagicRules.FLAG_MODIFIABLE_MASK)
             | MagicRules.HARDCODED_FLAGS[effect.index];
+        // OpenMW loadmgef.cpp:793-799 @ f4bec41 (getColor): int32
+        // channels over 255; NegativeLight (0x800) inverts.
+        effect.red = rawRed / 255f;
+        effect.green = rawGreen / 255f;
+        effect.blue = rawBlue / 255f;
+        if ((effect.flags & 0x800) != 0) {
+            effect.red = 1f - effect.red;
+            effect.green = 1f - effect.green;
+            effect.blue = 1f - effect.blue;
+        }
         if (effect.id.isEmpty()) {
             String canonical = MagicRules.effectName(effect.index);
             if (canonical != null) {

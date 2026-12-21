@@ -654,7 +654,7 @@ rate functions are ported. What remains is input state, listed here.
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
 | getBestActionRating | aicombataction.cpp:251-299 | Not ported as a function; single-target selector subsumes it | Multi-target selection only |
-| prepareNextAction divergences | aicombataction.cpp:162-249 | Selector wired; melee availability-driven, thrown swings as melee, creatures rate weapons only | Thrown execution; creature spells |
+| prepareNextAction divergences | aicombataction.cpp:162-249 | Selector wired; melee availability-driven, creatures rate weapons only; player thrown shipped batch-next28 (hold/draw/release, doubled damage, speed band) | NPC thrown execution (deferred half named in docs/missing-systems.md); creature spells |
 | ActionEnchantedItem execution | aicombataction.cpp:70-85 | Selection and cast-branch execution (NPC pooled charge spend) | Player WhenUsed activation surface |
 | ActionSpell prepare and range | aicombataction.cpp:50-68 | Done: selected spell, draw state, range-typed stand-off | — |
 | ActionWeapon prepare | aicombataction.cpp:99-118 | Done: gear repoint on selection | Visual equip pass |

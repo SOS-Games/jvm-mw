@@ -106,6 +106,33 @@ public final class ProjectilePool {
 
     private final Slot[] slots = new Slot[CAPACITY];
     private SceneNode holder;
+    /** Spell-hit bursts owner (batch-next28); null until the cell builder wires it. */
+    private ParticleBursts bursts;
+
+    public void setBursts(ParticleBursts bursts) {
+        this.bursts = bursts;
+    }
+
+    /** First firing effect's glow tint, or 0,0,0 (element table) when none. */
+    private float[] slotTint(Slot slot) {
+        if (slot.mgefs != null) {
+            for (EsmMagicEffect mgef : slot.mgefs) {
+                if (mgef != null && (mgef.red != 0f || mgef.green != 0f || mgef.blue != 0f)) {
+                    return new float[] {mgef.red, mgef.green, mgef.blue};
+                }
+            }
+        }
+        return new float[] {0f, 0f, 0f};
+    }
+
+    private void forwardBurst(Slot slot) {
+        if (bursts == null) {
+            return;
+        }
+        float[] tint = slotTint(slot);
+        bursts.spawnBurst(slot.px, slot.py, slot.pz, slot.element,
+            tint[0], tint[1], tint[2], 10f);
+    }
     private int activeCount;
     private final BoundingBox box = new BoundingBox();
     private final Vector3 fwd = new Vector3();
@@ -132,6 +159,11 @@ public final class ProjectilePool {
      * pose, so slot locals are plain GL poses. Re-attach moves the holder
      * to a new cell root.
      */
+    /** The visual holder node (bursts hang under it with plain GL locals). */
+    public SceneNode holderNode() {
+        return holder;
+    }
+
     public void attach(SceneNode cellRoot) {
         if (cellRoot == null) {
             return;
@@ -384,6 +416,7 @@ public final class ProjectilePool {
                 resolveActorHit(slot, mannequin, rng, hitPlaced, hitPlayer);
                 if (slot.bolt) {
                     spawnFlash(slot.px, slot.py, slot.pz, slot.element);
+                    forwardBurst(slot);
                 }
                 despawn(slot);
             } else if (hasWorld) {
@@ -399,6 +432,7 @@ public final class ProjectilePool {
                     mannequin.spellExplodeAt(slot.px, slot.py, slot.pz, slot.spell, slot.mgefs,
                         boltCaster, slot.shooterPlaced == null, slot.shooterPlaced);
                     spawnFlash(slot.px, slot.py, slot.pz, slot.element);
+                    forwardBurst(slot);
                 } else {
                     // OpenMW combat.cpp:265 @ f4bec41: no valid victim, bow still wears.
                     mannequin.projectileWorldWear(slot.shooterPlaced == null, slot.shooterPlaced, slot.weapon);

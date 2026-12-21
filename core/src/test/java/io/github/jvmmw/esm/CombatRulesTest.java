@@ -1549,4 +1549,29 @@ class CombatRulesTest {
         }
         assertEquals(DeviatingPeriodicTimer.Status.ELAPSED, timer.update(0.0625f, fixed));
     }
+
+    // OpenMW components/esm3/loadweap.hpp:44 @ f4bec41 (MarksmanThrown
+    // = 11) and mwmechanics/combat.cpp:224-261: thrown counts as
+    // weapon and projectile, speed band 300..1000.
+    @Test
+    void thrownWeaponTypeDamageAndSpeed() {
+        assertTrue(CombatRules.isThrownWeaponType(11));
+        assertFalse(CombatRules.isThrownWeaponType(9));
+        assertFalse(CombatRules.isThrownWeaponType(10));
+        assertFalse(CombatRules.isThrownWeaponType(0));
+
+        EsmObject thrown = rangedWeapon(3, 9);
+        // draw 0.5 -> interp 6, doubled 12; strength 50 -> x(0.5+0.5)=12.
+        assertEquals(12.0, CombatRules.thrownDamage(thrown, 0.5, 50.0), 1e-9);
+        // strength 40 -> x(0.5+0.4)=10.8.
+        assertEquals(10.8, CombatRules.thrownDamage(thrown, 0.5, 40.0), 1e-9);
+        // Full draw: interp 9, doubled 18, strength 50 -> 18.
+        assertEquals(18.0, CombatRules.thrownDamage(thrown, 1.0, 50.0), 1e-9);
+
+        assertEquals(300.0, CombatRules.projectileSpeed(0.0, true), 1e-9);
+        assertEquals(650.0, CombatRules.projectileSpeed(0.5, true), 1e-9);
+        assertEquals(1000.0, CombatRules.projectileSpeed(1.0, true), 1e-9);
+        assertEquals(400.0, CombatRules.projectileSpeed(0.0, false), 1e-9);
+        assertEquals(3000.0, CombatRules.projectileSpeed(1.0, false), 1e-9);
+    }
 }

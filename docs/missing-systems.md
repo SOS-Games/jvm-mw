@@ -45,9 +45,10 @@ it must wait for data or another system first.
   (`jvmmw.data.groundcover` + `jvmmw.debug.groundcover=1`) and merges
   the grass into far chunks. Still missing: instanced paging, wind,
   stomp, and fade.
-- **Particles and spell-hit effects. Parallel candidate (medium).**
-  Spell hits, rain, and dust have no particle visuals wired in (the
-  effect system exists but nothing calls it).
+- **Particles and spell-hit effects. Mostly landed (batch-next28).**
+  Spell impacts now burst with pooled particles. Left: rain and
+  dust (weather precipitation source first), real NIF emitters,
+  and shaped sprites.
 - **Post-processing. Large single project.** No anti-aliasing or
   ambient-occlusion pass like the original's shader chain (the
   renderer deliberately differs).
@@ -76,11 +77,16 @@ it must wait for data or another system first.
 - **Map extras. Large single project.** Terrain tiles, fog of war, a
   world map you can travel from, and editing marker notes are not
   there; the local map and plotted markers work.
-- **First-person hands and worn looks. Parallel candidate (medium).**
-  The third-person body does not show worn clothing or armour yet,
-  and there is no first-person weapon view.
-- **Thrown weapons. Parallel candidate (small-medium).** The damage
-  numbers are ready, but throwing is not wired up.
+- **First-person hands and worn looks. Landed v1 (batch-next28).**
+  First person now shows the first-person arm body (first-person
+  skeleton and arm parts, weapons on their attach bones, camera
+  on the skeleton). Left: the depth-cleared first-person pass
+  with its own field of view, third-person arms without a
+  first-person variant, and werewolf first person.
+- **Thrown weapons. Player done (batch-next28).** You can throw
+  thrown-type weapons like arrows, spending one per throw. Left:
+  enemies throwing, and the carried-ammo display for thrown
+  stacks.
 - **Crime consequences. Mostly landed (batch-next27).** Bounty,
   witness memory with paid-only calm, guard arrest, and jail now
   work upstream-style. Left: pickpocket activation, loot-pane

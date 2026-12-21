@@ -7,8 +7,17 @@ the system itself stays generic so each consumer brings one emitter.
 
 ## Where things stand
 
-- No particle system exists in any form. Nothing emits, updates, or
-  draws points or billboards outside the sky and weather meshes.
+- Slice 1 landed (batch-next28): pooled spell-hit bursts fire at
+  every existing impact point, with the upstream emitter maths
+  (cone shooter, grow/fade sizing, gravity) and a hard pool cap.
+  Bursts use the shipped glow-flash octahedra scaled per particle
+  instead of billboard quads — a written deviation from the
+  billboard sketch below, kept until a consumer needs sprites.
+- Spell effect records now parse their VFX fields (hit/cast/area
+  statics, sounds, glow colour); the burst tint reads the glow
+  colour. Cast/area/bolt NIF playback and full NIF particle
+  emitters remain deferred, as does rain (no weather precipitation
+  amount exists to drive it yet).
 - The combat magic spec applies effects with no visuals and lists
   particles as out of scope there. This spec is that scope.
 - Water already has its own shader motion and reflection targets.

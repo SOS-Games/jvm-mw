@@ -126,6 +126,9 @@ public final class DebugVars {
     /** Crime system (bounty, witness memory, guard arrest, jail) on/off. Off records nothing. */
     public static boolean crime = b("crime", true);
 
+    /** Spell-hit particle bursts on/off. Off hides bursts; glow flashes stay. */
+    public static boolean particles = b("particles", true);
+
     /**
      * Better Balanced Combat mode (Nexus 46596): every swing connects
      * unless blocked, +20 Speed as a stat only (walk speed does not
@@ -236,6 +239,7 @@ public final class DebugVars {
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
         shared.register("crime", () -> crime ? "1" : "0", DebugVars::writeCrime);
+        shared.register("particles", () -> particles ? "1" : "0", DebugVars::writeParticles);
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
         shared.register("combat", () -> combat ? "1" : "0", DebugVars::writeCombat);
         shared.register("travelMode", () -> travelMode ? "1" : "0", DebugVars::writeTravelMode);
@@ -388,6 +392,11 @@ public final class DebugVars {
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
+    private static void writeParticles(String raw) {
+        particles = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
     private static void writeHud(String raw) {
         hud = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
@@ -467,6 +476,7 @@ public final class DebugVars {
             .append(" hud=").append(hud ? 1 : 0)
             .append(" dialogue=").append(dialogue ? 1 : 0)
             .append(" crime=").append(crime ? 1 : 0)
+            .append(" particles=").append(particles ? 1 : 0)
             .append(" balancedCombat=").append(balancedCombat ? 1 : 0)
             .append(" combat=").append(combat ? 1 : 0)
             .append(" travelMode=").append(travelMode ? 1 : 0)
