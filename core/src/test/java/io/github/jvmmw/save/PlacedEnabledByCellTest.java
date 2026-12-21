@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -408,5 +409,73 @@ class PlacedEnabledByCellTest {
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         out.writeInt(bytes.length);
         out.write(bytes);
+    }
+
+    // ---- refreshRetainedDisabled (batch-next15 slice 1) ----
+
+    @Test
+    void refreshReplacesOnlyItsCellGroup() {
+        CellRef k1 = ref(1, "door");
+        k1.enabled = false;
+        CellRef k2 = ref(2, "door");
+        Map<String, Set<String>> retained = Map.of(
+            "I:cell_a", Set.of(k1.takeKey(), k2.takeKey()),
+            "I:cell_b", Set.of("9:other:0.0:0.0:0.0"));
+        Map<String, Set<String>> refreshed =
+            PlacedEnabledByCellSection.refreshRetainedDisabled(
+                retained, "I:cell_a", List.of(k1, k2));
+        assertEquals(Set.of(k1.takeKey()), refreshed.get("I:cell_a"));
+        assertEquals(Set.of("9:other:0.0:0.0:0.0"), refreshed.get("I:cell_b"));
+    }
+
+    @Test
+    void refreshDropsAllEnabledGroup() {
+        Map<String, Set<String>> refreshed =
+            PlacedEnabledByCellSection.refreshRetainedDisabled(
+                Map.of("I:cell_a", Set.of("1:door:0.0:0.0:0.0")),
+                "I:cell_a", List.of(ref(1, "door")));
+        assertTrue(refreshed.isEmpty());
+    }
+
+    @Test
+    void refreshNullLiveRefsCopiesUnchangedAndPure() {
+        Map<String, Set<String>> retained =
+            new java.util.HashMap<>(Map.of("I:cell_a", Set.of("1:door:0.0:0.0:0.0")));
+        Map<String, Set<String>> refreshed =
+            PlacedEnabledByCellSection.refreshRetainedDisabled(retained, "I:cell_a", null);
+        assertEquals(retained, refreshed);
+        refreshed.get("I:cell_a").add("junk");
+        refreshed.put("I:junk", Set.of());
+        assertEquals(Set.of("1:door:0.0:0.0:0.0"), retained.get("I:cell_a"));
+        assertFalse(retained.containsKey("I:junk"));
+    }
+
+    @Test
+    void refreshNullRetainedAndNullCellKey() {
+        CellRef off = ref(3, "door");
+        off.enabled = false;
+        Map<String, Set<String>> refreshed =
+            PlacedEnabledByCellSection.refreshRetainedDisabled(
+                null, null, java.util.Arrays.asList(off, null));
+        assertEquals(Set.of(off.takeKey()), refreshed.get(""));
+    }
+
+    @Test
+    void refreshSequentialExteriorGroupsAndIdempotence() {
+        Map<String, Set<String>> retained = Map.of(
+            "E:0,0", Set.of("1:a:0.0:0.0:0.0"),
+            "E:1,0", Set.of("2:b:0.0:0.0:0.0"));
+        Map<String, Set<String>> once =
+            PlacedEnabledByCellSection.refreshRetainedDisabled(
+                retained, "E:0,0", List.of(ref(1, "a")));
+        once = PlacedEnabledByCellSection.refreshRetainedDisabled(
+            once, "E:1,0", List.of(ref(2, "b")));
+        assertTrue(once.isEmpty());
+        CellRef off = ref(5, "c");
+        off.enabled = false;
+        Map<String, Set<String>> first =
+            PlacedEnabledByCellSection.refreshRetainedDisabled(null, "E:2,0", List.of(off));
+        assertEquals(first, PlacedEnabledByCellSection.refreshRetainedDisabled(
+            first, "E:2,0", List.of(off)));
     }
 }

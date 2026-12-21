@@ -1640,6 +1640,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void disposeScene() {
+        harvestRetainedFromLive();
         PerfTrace.begin("load.dispose");
         try {
             if (builder != null) {
@@ -1719,6 +1720,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder = new CellSceneBuilder();
             wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
+            cellBuilder.setDerivedDispositionFn(this::derivedDisposition);
             cellBuilder.takenKeys = takenKeys;
             applyPlacedDisabledByCell(loadedCell);
             applyPlacedLocksByCell(loadedCell);
@@ -1757,6 +1759,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder = new CellSceneBuilder();
             wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
+            cellBuilder.setDerivedDispositionFn(this::derivedDisposition);
             cellBuilder.takenKeys = takenKeys;
             applyPlacedDisabledByCell(loadedCell);
             applyPlacedLocksByCell(loadedCell);
@@ -1915,6 +1918,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 long gpuStart = System.nanoTime();
                 walkBuilder = new CellSceneBuilder();
                 walkBuilder.setDifficultySupplier(this::difficultySetting);
+                walkBuilder.setDerivedDispositionFn(this::derivedDisposition);
                 walkBuilder.takenKeys = takenKeys;
                 walkBuilder.deferBullet = true;
                 if (cellBuilder != null && loadedCell != null && !loadedCell.interior && !cell.interior) {
@@ -1954,6 +1958,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                     walkBuilder.keepTilesFrom(cellBuilder, kept, leaving, landKept);
                 }
+                harvestRetainedFromLive();
                 applyPlacedDisabledByCell(cell);
                 applyPlacedLocksByCell(cell);
                 walkBuilder.begin(cell);
@@ -3935,32 +3940,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     // refreshed from its live refs (a re-enabled ref drops out).
     private java.util.List<io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell>
             placedEnabledByCellRecords() {
-        Map<String, Set<String>> merged = new HashMap<>();
-        for (Map.Entry<String, Set<String>> e : placedDisabledByCell.entrySet()) {
-            merged.put(e.getKey(), new HashSet<>(e.getValue()));
-        }
-        if (loadedCell != null && loadedCell.refs != null) {
-            Set<String> currentKeys = new HashSet<>();
-            for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
-                String key = refCellKey(loadedCell, ref);
-                if (key != null) {
-                    currentKeys.add(key);
-                }
-            }
-            merged.keySet().removeAll(currentKeys);
-            for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
-                if (ref == null || ref.enabled) {
-                    continue;
-                }
-                String key = refCellKey(loadedCell, ref);
-                if (key != null) {
-                    merged.computeIfAbsent(key, k -> new HashSet<>()).add(ref.takeKey());
-                }
-            }
-        }
+        refreshPlacedDisabledFromLive();
         java.util.List<io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell> records =
             new java.util.ArrayList<>();
-        for (Map.Entry<String, Set<String>> e : merged.entrySet()) {
+        for (Map.Entry<String, Set<String>> e : placedDisabledByCell.entrySet()) {
             for (String takeKey : e.getValue()) {
                 records.add(new io.github.jvmmw.save.PlacedEnabledByCellSection.PlacedEnabledByCell(
                     e.getKey(), takeKey));
@@ -4026,48 +4009,81 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
+    // Refresh the retained disabled set from the live cell (the
+    // snapshot merge of batch-next12, now also the write-back and
+    // harvest core): each ref's cell group is replaced wholesale.
+    private void refreshPlacedDisabledFromLive() {
+        if (loadedCell == null || loadedCell.refs == null) {
+            return;
+        }
+        Map<String, java.util.List<io.github.jvmmw.esm.CellRef>> byKey = new HashMap<>();
+        for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+            String key = refCellKey(loadedCell, ref);
+            if (key != null) {
+                byKey.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(ref);
+            }
+        }
+        for (Map.Entry<String, java.util.List<io.github.jvmmw.esm.CellRef>> e : byKey.entrySet()) {
+            Map<String, Set<String>> refreshed =
+                io.github.jvmmw.save.PlacedEnabledByCellSection.refreshRetainedDisabled(
+                    placedDisabledByCell, e.getKey(), e.getValue());
+            placedDisabledByCell.clear();
+            placedDisabledByCell.putAll(refreshed);
+        }
+    }
+
+    // Refresh the retained lock set per live placed ref (blank refs
+    // drop their record; unplaced refs stale-survive in the helper).
+    private void refreshPlacedLocksFromLive() {
+        if (loadedCell == null || cellBuilder == null) {
+            return;
+        }
+        java.util.List<io.github.jvmmw.esm.CellRef> live = new java.util.ArrayList<>();
+        for (io.github.jvmmw.render.DoorSwing.Placed p : cellBuilder.doors.doors) {
+            live.add(p.cellRef);
+        }
+        for (io.github.jvmmw.render.ContainerOpen.Placed p : cellBuilder.containers.containers) {
+            live.add(p.cellRef);
+        }
+        live.addAll(cellBuilder.stashedLockRefs());
+        Map<String, java.util.List<io.github.jvmmw.esm.CellRef>> byKey = new HashMap<>();
+        for (io.github.jvmmw.esm.CellRef ref : live) {
+            String key = refCellKey(loadedCell, ref);
+            if (key != null) {
+                byKey.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(ref);
+            }
+        }
+        Map<String, Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>> refreshed =
+            io.github.jvmmw.save.PlacedLockByCellSection.refreshRetainedLocks(
+                placedLocksByCell, byKey);
+        placedLocksByCell.clear();
+        placedLocksByCell.putAll(refreshed);
+    }
+
+    // CellStore retention analogue (cellstore.cpp:721-732 State_Loaded
+    // no-op @ f4bec41): harvest the outgoing cell's live disabled/
+    // lock state into the retained accumulators before a swap, so
+    // within-session revisits keep it. Suppressed while a snapshot
+    // load is pending — the snapshot seed is the authority there.
+    private void harvestRetainedFromLive() {
+        if (pendingApplySnapshot != null || loadedCell == null) {
+            return;
+        }
+        refreshPlacedDisabledFromLive();
+        refreshPlacedLocksFromLive();
+    }
+
     // v8 scope (components/esm3/cellref.cpp:231-245 @ f4bec41): the
     // retained per-cell lock set, with the current cell's placed
     // door/container refs refreshed per (cellKey,takeKey) — a ref
     // back at blank drops its retained record.
     private java.util.List<io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>
             placedLocksByCellRecords() {
-        Map<String, Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>> merged =
-            new HashMap<>();
-        for (Map.Entry<String, Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>> e
-                : placedLocksByCell.entrySet()) {
-            merged.put(e.getKey(), new HashMap<>(e.getValue()));
-        }
-        if (loadedCell != null && cellBuilder != null) {
-            java.util.List<io.github.jvmmw.esm.CellRef> live = new java.util.ArrayList<>();
-            for (io.github.jvmmw.render.DoorSwing.Placed p : cellBuilder.doors.doors) {
-                live.add(p.cellRef);
-            }
-            for (io.github.jvmmw.render.ContainerOpen.Placed p : cellBuilder.containers.containers) {
-                live.add(p.cellRef);
-            }
-            for (io.github.jvmmw.esm.CellRef ref : live) {
-                if (ref == null) {
-                    continue;
-                }
-                String key = refCellKey(loadedCell, ref);
-                if (key == null) {
-                    continue;
-                }
-                Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell> cellLocks =
-                    merged.computeIfAbsent(key, k -> new HashMap<>());
-                cellLocks.remove(ref.takeKey());
-                for (io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell record
-                        : io.github.jvmmw.save.PlacedLockByCellSection.collect(
-                                key, java.util.List.of(ref))) {
-                    cellLocks.put(record.takeKey(), record);
-                }
-            }
-        }
+        refreshPlacedLocksFromLive();
         java.util.List<io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell> records =
             new java.util.ArrayList<>();
         for (Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell> cellLocks
-                : merged.values()) {
+                : placedLocksByCell.values()) {
             records.addAll(cellLocks.values());
         }
         records.sort(java.util.Comparator
@@ -4155,6 +4171,21 @@ public final class JvmMwApp extends ApplicationAdapter {
                 : snapshot.placedEnabled()) {
             placedDisabledByCell.computeIfAbsent(descKey, k -> new HashSet<>())
                 .add(entry.takeKey());
+        }
+        // Mirror for locks (v8 by-cell superset + v2 current-cell under
+        // the descriptor key) so pre-begin lock apply sees snapshot state.
+        placedLocksByCell.clear();
+        for (io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell entry
+                : snapshot.placedLocksByCell()) {
+            placedLocksByCell.computeIfAbsent(entry.cellKey(), k -> new HashMap<>())
+                .put(entry.takeKey(), entry);
+        }
+        for (io.github.jvmmw.save.PlacedLockSection.PlacedLock entry
+                : snapshot.placedLocks()) {
+            placedLocksByCell.computeIfAbsent(descKey, k -> new HashMap<>())
+                .put(entry.takeKey(), new io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell(
+                    descKey, entry.takeKey(), entry.lockLevelForSave(), entry.locked(),
+                    entry.key(), entry.trap(), entry.referenceBlocked()));
         }
         requestLoad(key, false);
     }
@@ -5965,14 +5996,21 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // ambiguous); the upstream player-disable throw
                 // (worldimp.cpp:767-768) is unreachable (no player
                 // CellRef). The retained map tracks live toggles so
-                // reloads honor them; in-session scene removal on
-                // toggle stays deferred (refs render until reload).
+                // reloads honor them, and stage 1 also toggles the
+                // live scene now (near parented refs: hidden,
+                // unregistered, uncooked on disable; restored on
+                // enable). Stage 1.5 also live-places a never-placed
+                // (load-disabled) near ref on enable; stage 2 toggles
+                // far-tile chunk membership the same way.
                 @Override
                 public void enableObject(String id) {
                     Object ptr = world.resolveExplicit(id, false);
                     if (ptr instanceof io.github.jvmmw.esm.CellRef ref) {
                         ref.enabled = true;
                         retainPlacedDisabled(ref);
+                        if (cellBuilder != null) {
+                            cellBuilder.setRefEnabled(ref, ref.enabled);
+                        }
                     }
                 }
 
@@ -5982,6 +6020,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (ptr instanceof io.github.jvmmw.esm.CellRef ref) {
                         ref.enabled = false;
                         retainPlacedDisabled(ref);
+                        if (cellBuilder != null) {
+                            cellBuilder.setRefEnabled(ref, ref.enabled);
+                        }
                     }
                 }
 
@@ -6187,7 +6228,7 @@ public final class JvmMwApp extends ApplicationAdapter {
      * (spell-store instances), drawn weapon (a wielded weapon),
      * charm, and the faction reaction/rank selection
      * (BarterRules.factionTerms over live ranks, expulsion and the
-     * FACT-fed reaction store); race and bounty still read neutral.
+     * FACT-fed reaction store); bounty still reads neutral.
      */
     private int derivedDisposition(EsmNpc npc) {
         return derivedDispositionCalc(npc, true, true);
@@ -6215,10 +6256,20 @@ public final class JvmMwApp extends ApplicationAdapter {
             other -> dialogueManager == null ? 0
                 : dialogueManager.getFactionReaction(npcFaction, other));
         return clamp
-            ? BarterRules.derivedDisposition(dispositionBase(npc), 0, false,
+            ? BarterRules.derivedDisposition(dispositionBase(npc), 0, sameRace(npc),
                 playerStats.personality(), terms.reaction(), terms.rank(), 0, diseased, weaponDrawn, charm)
-            : BarterRules.derivedDispositionUnclamped(dispositionBase(npc), 0, false,
+            : BarterRules.derivedDispositionUnclamped(dispositionBase(npc), 0, sameRace(npc),
                 playerStats.personality(), terms.reaction(), terms.rank(), 0, diseased, weaponDrawn, charm);
+    }
+
+    // OpenMW mechanicsmanagerimp.cpp:499 @ f4bec41: RefId equality of
+    // player and NPC races. The non-empty guard deviates only
+    // pre-chargen, when the player race is unset (upstream would
+    // compare two empty RefIds as equal).
+    private boolean sameRace(EsmNpc npc) {
+        return npc != null && npc.race != null && !npc.race.isEmpty()
+            && playerIdentity.raceId != null && !playerIdentity.raceId.isEmpty()
+            && playerIdentity.raceId.equalsIgnoreCase(npc.race);
     }
 
     private boolean playerCommonDisease() {
@@ -9265,6 +9316,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         barter.setSettingsStore(settingsStore);
         spellList.setSettingsStore(settingsStore);
         mapScreen.setSettingsStore(settingsStore);
+        mapScreen.setPinToggleCallback(() -> {
+            saveSettingsUser();
+            if (!mapScreen.isPinned()) {
+                uiStack.removePinned("map");
+            }
+        });
         settingsScreen.setSettingsStore(settingsStore);
         waitDialog = new io.github.jvmmw.ui.WaitDialogScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
@@ -9633,31 +9690,6 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
                 properSwimming || DebugVars.travelMode);
             cellBuilder.setPlayerSwimming(properSwimming);
-            boolean playerDiseased = false;
-            if (loadedCell != null) {
-                for (io.github.jvmmw.actor.EffectInstance inst : cellBuilder.playerEffectsLive()) {
-                    if (inst != null && inst.spellStore) {
-                        EsmSpell diseaseSpell = loadedCell.spells.get(inst.sourceId);
-                        if (diseaseSpell != null && (diseaseSpell.type == EsmSpell.TYPE_DISEASE
-                            || diseaseSpell.type == EsmSpell.TYPE_BLIGHT)) {
-                            playerDiseased = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            boolean playerWeaponDrawn = false;
-            for (ItemUnit wornUnit : wornUnits.values()) {
-                if (wornUnit == null || wornUnit.obj == null) {
-                    continue;
-                }
-                if (wornUnit.obj.weaponType >= 0) {
-                    playerWeaponDrawn = true;
-                    break;
-                }
-            }
-            cellBuilder.setPlayerDispositionInputs(playerStats.personality(),
-                playerDiseased, playerWeaponDrawn);
             if (loadedCell != null) {
                 float carriedWeight = playerStore.getWeight();
                 float playerEnc = MovementRules.encumbrance(carriedWeight,

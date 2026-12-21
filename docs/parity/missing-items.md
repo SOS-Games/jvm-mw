@@ -473,6 +473,49 @@ rolled up in this file). The shape of the remaining work:
   quickload key. Details:
   `coverage_mwworld.md`, `coverage_mwmechanics.md`,
   `coverage_mwscript_state_input_sound.md`, `coverage_components.md`.
+- Batch-next15 wiring landed (Dec 2026, staged on top): the
+  within-session cell-revisit reset hole is closed for enabled and
+  locks (the app harvests live ref flags at cell swap, dispose, and
+  save; saves unchanged at v8), the aggro check now pulls the same
+  derived disposition the barter screens use (stored base, race,
+  faction terms; crime modifier and bounty still neutral, no Java
+  state), and script Enable/Disable now toggles the live scene for
+  near refs in-session (hidden in place, unregistered, body
+  removed; enable restores the same placement). Still deferred:
+  enabling a ref that was disabled at load (needs a live placement
+  call), far-tile toggles (chunk rebuild), the pickWinner ACTI
+  variant, the window pin, quickload key, shipped-skeleton
+  Bounding Box confirmation, werewolf state. Details:
+  `coverage_mwworld.md`, `apps_openmw_mwmechanics_mechanicsmanagerimp.cpp.md`.
+- Batch-next16 wiring landed (Dec 2026, staged on top): enabling a
+  thing that was disabled when the cell loaded now spawns it live
+  next frame (near refs; far-off things still wait for a rebuild),
+  unlocking a door or chest and then disabling it keeps the
+  unlocked state across cell revisits and saves, and the NPC and
+  corpse crosshair picks now share the one arbitration helper with
+  zero behaviour change. Saves unchanged at v8. Still deferred:
+  far-tile live toggling (researched feasible: retain per-tile far
+  placements and rebuild one tile's chunk; hitch unmeasured), the
+  remaining pick decisions (activator inclusion, book ties,
+  corpse-versus-living arbitration, spell reject-nearest, tie
+  asymmetry), the map window pin (art and settings ready, no
+  blocker), recast rebake for live-placed things, the light
+  back-link, werewolf state, quickload key, shipped-skeleton
+  Bounding Box confirmation. Details: `coverage_mwworld.md`.
+- Batch-next17 wiring landed (Dec 2026, staged on top): far-off
+  scenery and doors now toggle live too (disabling removes them
+  from the merged distant chunk next frame, enabling brings them
+  back, including things disabled at load), the map window can be
+  pinned so it stays on screen while you play (pin state saves to
+  settings and survives restart), and a dead duplicate input path
+  behind the mood numbers was deleted with no behaviour change.
+  Saves unchanged at v8. Still deferred: the pick decisions
+  (activator inclusion, book ties, corpse-versus-living,
+  spell reject-nearest, tie asymmetry), live pathfinding rebake
+  for spawned things, the light back-link, pins for the other
+  three windows, the far-rebuild hitch measurement, werewolf
+  state, quickload key, shipped-skeleton Bounding Box
+  confirmation. Details: `coverage_mwworld.md`, `coverage_mwgui.md`.
 - The renderer is a partial counterpart: 27 of 42 mwrender rows are
   partial because our forward renderer deliberately differs from
   OpenMW's scene-graph design.

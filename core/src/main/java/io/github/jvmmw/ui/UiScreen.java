@@ -56,6 +56,11 @@ public class UiScreen {
         return true;
     }
 
+    /** Pinnable windows stay shown after pop instead of detaching (windowpinnablebase.cpp @ f4bec41). */
+    public boolean isPinned() {
+        return false;
+    }
+
     /** Per-frame tick while this screen is the top modal screen. */
     public void onFrame(float dt) {
     }

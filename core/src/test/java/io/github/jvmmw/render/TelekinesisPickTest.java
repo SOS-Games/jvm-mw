@@ -57,13 +57,42 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * :918-920; {@code MAX_ACTIVATE} there becomes the GMST base via the new
  * helper in the parent edit.
  *
+ * <p>Batch next16 slice 3 — {@code lookedNpc} and {@code corpseLootLooking}
+ * migrate onto {@code pickWinner} (parent-owned wiring; this file pins the
+ * float arithmetic only): {@code lookedNpc} (CellSceneBuilder.java:1243-1257)
+ * becomes {@code pickWinner(doorDist, contDist, itemDist, actorDist,
+ * Float.POSITIVE_INFINITY) == 1 ? actor.npc : null} with the {@code actor ==
+ * null || actor.npc == null} guard kept outside; {@code corpseLootLooking}
+ * (CellSceneBuilder.java:1413-1432) becomes {@code pickWinner(doorDist,
+ * contDist, itemDist, corpse.dist, Float.POSITIVE_INFINITY) == 1 ?
+ * corpse.placed : null} with the corpse-first early return kept outside.
+ * {@code pickWinner} itself (CellSceneBuilder.java:1288-1308) is unchanged,
+ * so these rows compile against today's helper; they pin the migrated
+ * sites' arithmetic, not yet their rewired bodies. Upstream anchors
+ * @ f4bec41: {@code getFocusObject(maxDist)} is one
+ * {@code castCameraToViewportRay(0.5, 0.5, ...)} (worldimp.cpp:1717)
+ * returning the nearest hit (worldimp.cpp:1719), no per-type chain
+ * (worldimp.cpp:1703-1727); the telekinesis-extended cap and beyond-base
+ * reject (worldimp.cpp:893-922 @ f4bec41, cap at :916, reject at
+ * :918-920) stay deferred context. Limitation: the AABB {@code nearest}
+ * scans, the {@code actor.npc} guard, and the corpse null early return
+ * need live scene state and stay GL-manual; headless rows below pin only
+ * the {@code actiDist = +INF} float equivalence. GL-manual half:
+ * crosshair NPC tied with a door edge-on still gates dialogue exactly as
+ * before (actor loses ties); dead-NPC corpse tied with door/container/
+ * item at the same marked distance still refuses loot; an activator
+ * nearer than the NPC/corpse still does not suppress dialogue/loot in
+ * these two sites (ACTI excluded).
+ *
  * <p>Stated limitations / deferred halves (contract slice 1): no
  * {@code activate-dist} CLI/config override (upstream worldimp.cpp:885-886,
  * no Java config surface verified); no GUI-mode focus paths
- * ({@code iMaxInfoDist}, console ×50 at worldimp.cpp:900-905); the other
- * four duplicated arbitration sites ({@code activateLooking},
- * {@code lookedNpc}, {@code lookedBookItem}, {@code corpseLootLooking})
- * are not refactored onto {@code pickWinner}; the 1-arg {@code nearest}
+ * ({@code iMaxInfoDist}, console ×50 at worldimp.cpp:900-905); of the
+ * four duplicated arbitration sites, {@code lookedNpc} and
+ * {@code corpseLootLooking} migrate onto {@code pickWinner} in batch
+ * next16 slice 3 (see above); {@code activateLooking} (ACTI inclusion)
+ * and {@code lookedBookItem} (book wins ties) stay unrefactored pending
+ * explicit parity decisions; the 1-arg {@code nearest}
  * overloads defaulting to {@code MAX_ACTIVATE} keep their caller trace
  * incomplete; exterior far-tile cells may carry no {@code gmsts} (assigned
  * only to the center cell), which the 192 fallback covers. GL-manual half,
@@ -234,5 +263,138 @@ class TelekinesisPickTest {
         assertEquals(192f, DoorSwing.telekinesisMaxDistance(192f, 0f), 1e-6f);
         assertEquals(412f, DoorSwing.telekinesisMaxDistance(192f, 10f), 1e-6f);
         assertEquals(DoorSwing.MAX_ACTIVATE, DoorSwing.telekinesisMaxDistance(192f, 0f), 1e-6f);
+    }
+
+    // ---- (i) Batch next16 slice 3: lookedNpc shape, actiDist = +INF ----
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:1703-1727 @ f4bec41: one
+    // center raycast, nearest hit returned (:1717/:1719), no per-type
+    // chain; the rows below pin the Java float equivalence only.
+    // Pre-migration lookedNpc (CellSceneBuilder.java:1243-1257) returned
+    // actor.npc iff actor != null && actor.npc != null (guard :1249-1251,
+    // kept outside pickWinner) and actor.dist < doorDist && actor.dist <
+    // contDist && actor.dist < itemDist (:1255-1256), with +INF for null
+    // picks (:1252-1254). pickWinner(door, cont, item, actor, +INF) == 1
+    // adds only actor finite (true for any scanned dist) and actor < +INF,
+    // so the two forms agree; every row asserts the exact winner code.
+
+    @Test
+    void lookedNpcShapeActorStrictWinWithActiExcluded() {
+        // Actor 50 vs door/cont/item 100, acti +INF: branch 1 needs
+        // 50 finite && 50 < 100 && 50 < 100 && 50 < 100 && 50 < INF,
+        // all true => 1. Old form: 50 < 100 x3 => npc. Same outcome.
+        assertEquals(ACTOR, CellSceneBuilder.pickWinner(100f, 100f, 100f, 50f, INF));
+        // Actor 80 vs door 120 alone: 80 < 120 && 80 < INF x3 => 1.
+        assertEquals(ACTOR, CellSceneBuilder.pickWinner(120f, INF, INF, 80f, INF));
+    }
+
+    @Test
+    void lookedNpcShapeActorAloneWins() {
+        // Actor 80, every rival absent (+INF): 80 < INF x4 => 1.
+        // Old form: 80 < INF x3 => npc. Same outcome.
+        assertEquals(ACTOR, CellSceneBuilder.pickWinner(INF, INF, INF, 80f, INF));
+    }
+
+    @Test
+    void lookedNpcShapeActorTieLossesWithActiExcluded() {
+        // Door tie at 50: branch 1 fails (50 < 50 is false); branch 2:
+        // 50 finite && 50 <= INF && 50 <= INF && 50 <= INF => 2 (!= 1).
+        // Old form: 50 < 50 false => null. Same outcome.
+        assertEquals(DOOR, CellSceneBuilder.pickWinner(50f, INF, INF, 50f, INF));
+        // Cont tie at 50: branch 1 fails (50 < 50 cont); branch 2 skipped
+        // (door INF not finite); branch 3: 50 <= INF && 50 <= INF => 3.
+        assertEquals(CONT, CellSceneBuilder.pickWinner(INF, 50f, INF, 50f, INF));
+        // Item tie at 50: branch 1 fails (50 < 50 item); branches 2-3
+        // skipped (INF not finite); branch 4: 50 <= INF => 4 (!= 1).
+        assertEquals(ITEM, CellSceneBuilder.pickWinner(INF, INF, 50f, 50f, INF));
+    }
+
+    @Test
+    void lookedNpcShapeNearerRivalBeatsActor() {
+        // Actor 80 vs door 30: branch 1 fails (80 < 30 false); branch 2:
+        // 30 <= INF x3 => 2. Old form: 80 < 30 false => null.
+        assertEquals(DOOR, CellSceneBuilder.pickWinner(30f, INF, INF, 80f, INF));
+        // Actor 80 vs cont 30: branch 3: 30 <= INF && 30 <= INF => 3.
+        assertEquals(CONT, CellSceneBuilder.pickWinner(INF, 30f, INF, 80f, INF));
+        // Actor 80 vs item 30: branch 4: 30 <= INF => 4.
+        assertEquals(ITEM, CellSceneBuilder.pickWinner(INF, INF, 30f, 80f, INF));
+    }
+
+    // ---- (j) Batch next16 slice 3: corpseLootLooking shape ----
+    // Corpse dist sits in the actor slot, actiDist = +INF, no living
+    // actor candidate. Pre-migration corpseLootLooking
+    // (CellSceneBuilder.java:1413-1432) vetoed the corpse when any of
+    // door/cont/item was <= corpse.dist (:1420-1430, corpse null early
+    // return :1414-1417 kept outside), i.e. it returned the corpse iff
+    // door > corpse && cont > corpse && item > corpse with +INF for
+    // null picks. pickWinner(door, cont, item, corpse, +INF) == 1 iff
+    // corpse finite && corpse < door && corpse < cont && corpse < item
+    // && corpse < INF: the same strict-greater form read backwards
+    // (finite holds for any scanned corpse dist), so zero flips.
+
+    @Test
+    void corpseShapeStrictWin() {
+        // Corpse slot 40 vs door/cont/item 90, acti +INF: branch 1:
+        // 40 < 90 && 40 < 90 && 40 < 90 && 40 < INF => 1.
+        // Old vetoes: 90 <= 40 false x3 => corpse. Same outcome.
+        assertEquals(ACTOR, CellSceneBuilder.pickWinner(90f, 90f, 90f, 40f, INF));
+    }
+
+    @Test
+    void corpseShapeAloneWins() {
+        // Corpse slot 60, every rival absent (+INF): 60 < INF x4 => 1.
+        // Old form: no veto fires => corpse. Same outcome.
+        assertEquals(ACTOR, CellSceneBuilder.pickWinner(INF, INF, INF, 60f, INF));
+    }
+
+    @Test
+    void corpseShapeExactTieVetoes() {
+        // Door at exactly corpse 60: branch 1 fails (60 < 60 door false);
+        // branch 2: 60 <= INF x3 => 2 (!= 1). Old form: door 60 <= 60
+        // vetoes => null. Same outcome.
+        assertEquals(DOOR, CellSceneBuilder.pickWinner(60f, INF, INF, 60f, INF));
+        // Cont tie: branch 3: 60 <= INF && 60 <= INF => 3 (!= 1);
+        // old form: cont 60 <= 60 vetoes => null.
+        assertEquals(CONT, CellSceneBuilder.pickWinner(INF, 60f, INF, 60f, INF));
+        // Item tie: branch 4: 60 <= INF => 4 (!= 1); old form: item
+        // 60 <= 60 vetoes => null.
+        assertEquals(ITEM, CellSceneBuilder.pickWinner(INF, INF, 60f, 60f, INF));
+    }
+
+    @Test
+    void corpseShapeNearerRivalVetoes() {
+        // Corpse slot 60 vs door 30: branch 1 fails (60 < 30 false);
+        // branch 2: 30 <= INF x3 => 2. Old form: 30 <= 60 vetoes => null.
+        assertEquals(DOOR, CellSceneBuilder.pickWinner(30f, INF, INF, 60f, INF));
+        // Corpse slot 60 vs cont 30: branch 3: 30 <= INF x2 => 3.
+        assertEquals(CONT, CellSceneBuilder.pickWinner(INF, 30f, INF, 60f, INF));
+        // Corpse slot 60 vs item 30: branch 4: 30 <= INF => 4.
+        assertEquals(ITEM, CellSceneBuilder.pickWinner(INF, INF, 30f, 60f, INF));
+    }
+
+    @Test
+    void corpseShapeAllInfPicksNone() {
+        // Every slot +INF (corpse slot = no corpse): branch 1 needs a
+        // finite actor slot (INF fails); branches 2-4 need a finite
+        // door/cont/item (all INF fails); branch 5 needs finite acti
+        // (INF fails) => 0. The corpse == null early return stays
+        // outside pickWinner; this row pins absent-everything only.
+        assertEquals(NONE, CellSceneBuilder.pickWinner(INF, INF, INF, INF, INF));
+    }
+
+    // ---- (k) Why the migrated sites must pass actiDist = +INF ----
+    // Neither pre-migration site scanned an activator, so ACTI stays
+    // excluded by construction. This contrast row pins that passing a
+    // finite actiDist instead would flip the winner away from the
+    // actor slot, i.e. the +INF argument is load-bearing, not cosmetic.
+
+    @Test
+    void finiteActiNearerThanActorSlotWouldWinSoMigratedSitesPassInf() {
+        // Door/cont/item 100, actor slot 50, acti 30: branch 1 fails
+        // (50 < 30 acti false); branch 2 fails (100 <= 30 acti false);
+        // branch 3 fails (100 <= 100 item true but 100 <= 30 acti
+        // false); branch 4 fails (100 <= 30 false); branch 5: acti 30
+        // finite => 5 (!= 1). With actiDist = +INF the same first four
+        // dists give 1 (see lookedNpcShapeActorStrictWinWithActiExcluded).
+        assertEquals(ACTI, CellSceneBuilder.pickWinner(100f, 100f, 100f, 50f, 30f));
     }
 }

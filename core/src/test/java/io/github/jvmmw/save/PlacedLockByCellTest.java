@@ -594,5 +594,90 @@ class PlacedLockByCellTest {
         out.writeInt(25);
         out.writeBoolean(true);
     }
+
+    // ---- refreshRetainedLocks (batch-next15 slice 1) ----
+
+    private static void makeUnlocked(CellRef ref) {
+        ref.lockLevel = -30;
+        ref.locked = false;
+    }
+
+    @Test
+    void refreshDropsBlankKeepsUnplacedStaleAndOtherCell() {
+        CellRef k1 = ref(1, "door"); // blank live: drops its record
+        CellRef k2 = ref(2, "door"); // not placed live: stale-survives
+        PlacedLockByCellSection.PlacedLockByCell old = new PlacedLockByCellSection.PlacedLockByCell(
+            "I:cell_a", k1.takeKey(), 25, true, "iron_key", "fire_trap", 0);
+        PlacedLockByCellSection.PlacedLockByCell keep = new PlacedLockByCellSection.PlacedLockByCell(
+            "I:cell_a", k2.takeKey(), 7, true, "", "", 0);
+        PlacedLockByCellSection.PlacedLockByCell other = new PlacedLockByCellSection.PlacedLockByCell(
+            "I:cell_b", "3:x:0.0:0.0:0.0", 1, true, "", "", 0);
+        Map<String, Map<String, PlacedLockByCellSection.PlacedLockByCell>> retained = Map.of(
+            "I:cell_a", Map.of(k1.takeKey(), old, k2.takeKey(), keep),
+            "I:cell_b", Map.of("3:x:0.0:0.0:0.0", other));
+        Map<String, Map<String, PlacedLockByCellSection.PlacedLockByCell>> refreshed =
+            PlacedLockByCellSection.refreshRetainedLocks(
+                retained, Map.of("I:cell_a", List.of(k1)));
+        assertEquals(Map.of(k2.takeKey(), keep), refreshed.get("I:cell_a"));
+        assertEquals(Map.of("3:x:0.0:0.0:0.0", other), refreshed.get("I:cell_b"));
+    }
+
+    @Test
+    void refreshReplacesRecordForUnlockedRef() {
+        CellRef k1 = ref(1, "door");
+        makeUnlocked(k1);
+        PlacedLockByCellSection.PlacedLockByCell old = new PlacedLockByCellSection.PlacedLockByCell(
+            "I:cell_a", k1.takeKey(), 25, true, "iron_key", "fire_trap", 0);
+        Map<String, Map<String, PlacedLockByCellSection.PlacedLockByCell>> refreshed =
+            PlacedLockByCellSection.refreshRetainedLocks(
+                Map.of("I:cell_a", Map.of(k1.takeKey(), old)),
+                Map.of("I:cell_a", List.of(k1)));
+        PlacedLockByCellSection.PlacedLockByCell replaced = refreshed.get("I:cell_a").get(k1.takeKey());
+        assertEquals(-30, replaced.lockLevelForSave());
+        assertFalse(replaced.locked());
+        assertEquals("", replaced.key());
+        assertEquals("", replaced.trap());
+    }
+
+    @Test
+    void refreshBlankLiveWithEmptyRetainedCreatesNoEntry() {
+        Map<String, Map<String, PlacedLockByCellSection.PlacedLockByCell>> refreshed =
+            PlacedLockByCellSection.refreshRetainedLocks(
+                Map.of(), Map.of("I:cell_a", List.of(ref(1, "door"))));
+        assertTrue(refreshed.isEmpty());
+    }
+
+    @Test
+    void refreshNullToleranceAndPurity() {
+        assertEquals(Map.of(), PlacedLockByCellSection.refreshRetainedLocks(null, null));
+        PlacedLockByCellSection.PlacedLockByCell rec =
+            new PlacedLockByCellSection.PlacedLockByCell("I:cell_a", "1:d:0.0:0.0:0.0", 3, true, "", "", 0);
+        Map<String, Map<String, PlacedLockByCellSection.PlacedLockByCell>> retained =
+            new java.util.HashMap<>(Map.of("I:cell_a", new java.util.HashMap<>(Map.of(rec.takeKey(), rec))));
+        Map<String, Map<String, PlacedLockByCellSection.PlacedLockByCell>> identical =
+            PlacedLockByCellSection.refreshRetainedLocks(retained, null);
+        assertEquals(retained, identical);
+        identical.get("I:cell_a").clear();
+        assertEquals(Map.of(rec.takeKey(), rec), retained.get("I:cell_a"));
+        // Null element in a live group is skipped, record survives.
+        Map<String, Map<String, PlacedLockByCellSection.PlacedLockByCell>> withNull =
+            PlacedLockByCellSection.refreshRetainedLocks(retained,
+                Map.of("I:cell_a", java.util.Arrays.asList((CellRef) null)));
+        assertEquals(Map.of(rec.takeKey(), rec), withNull.get("I:cell_a"));
+    }
+
+    @Test
+    void refreshZeroLockEncodesMaxValueAndIdempotence() {
+        CellRef zero = ref(1, "door");
+        zero.locked = true;
+        zero.lockLevel = 0;
+        Map<String, Map<String, PlacedLockByCellSection.PlacedLockByCell>> first =
+            PlacedLockByCellSection.refreshRetainedLocks(
+                Map.of(), Map.of("I:cell_a", List.of(zero)));
+        assertEquals(Integer.MAX_VALUE,
+            first.get("I:cell_a").get(zero.takeKey()).lockLevelForSave());
+        assertEquals(first, PlacedLockByCellSection.refreshRetainedLocks(
+            first, Map.of("I:cell_a", List.of(zero))));
+    }
 }
 

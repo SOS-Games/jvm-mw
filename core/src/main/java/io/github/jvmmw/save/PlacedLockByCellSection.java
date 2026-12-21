@@ -32,10 +32,10 @@ import java.util.Objects;
  * and read for back-compat; on a v8 read this section is the
  * superset for visited cells.
  *
- * <p>Known cloned limitations: within-session cell revisit
- * without save/load still resets locks (the app accumulator is
- * seeded only on snapshot load, same hole as v7 enabled);
- * unplaced refs are neither collected nor refreshed.
+ * <p>Known cloned limitations: unplaced refs are neither
+ * collected nor refreshed (their retained records stale-survive);
+ * the app harvests the outgoing cell at swap time so within-session
+ * revisits keep lock state (batch-next15).
  */
 public final class PlacedLockByCellSection {
 
@@ -156,6 +156,54 @@ public final class PlacedLockByCellSection {
                 ref.referenceBlocked = lock.referenceBlocked();
             }
         }
+    }
+
+    /**
+     * Returns a refreshed copy of the retained lock set: for each
+     * live cell group, each live ref's takeKey is removed first,
+     * then the group's collected records are put (per-takeKey
+     * refresh, NOT blanket replace — records for refs that were
+     * not placed stale-survive, as in the app's snapshot merge).
+     * Pure: inputs are never mutated. Null-tolerant like
+     * {@link #collect}/{@link #apply}: a null retained map starts
+     * empty, a null live map returns the copy unchanged, null
+     * group refs are skipped.
+     */
+    public static Map<String, Map<String, PlacedLockByCell>> refreshRetainedLocks(
+            Map<String, Map<String, PlacedLockByCell>> retained,
+            Map<String, ? extends Iterable<CellRef>> liveByCellKey) {
+        Map<String, Map<String, PlacedLockByCell>> copy = new HashMap<>();
+        if (retained != null) {
+            for (Map.Entry<String, Map<String, PlacedLockByCell>> entry : retained.entrySet()) {
+                copy.put(entry.getKey(),
+                    entry.getValue() == null ? new HashMap<>() : new HashMap<>(entry.getValue()));
+            }
+        }
+        if (liveByCellKey == null) {
+            return copy;
+        }
+        for (Map.Entry<String, ? extends Iterable<CellRef>> group : liveByCellKey.entrySet()) {
+            if (group.getValue() == null) {
+                continue;
+            }
+            String cell = group.getKey() == null ? "" : group.getKey();
+            Map<String, PlacedLockByCell> inner =
+                copy.computeIfAbsent(cell, k -> new HashMap<>());
+            for (CellRef ref : group.getValue()) {
+                if (ref != null) {
+                    inner.remove(ref.takeKey());
+                }
+            }
+            for (PlacedLockByCell record : collect(cell, group.getValue())) {
+                inner.put(record.takeKey(), record);
+            }
+            if (inner.isEmpty()) {
+                copy.remove(cell);
+            } else {
+                copy.put(cell, inner);
+            }
+        }
+        return copy;
     }
 
     // Byte-identical to SaveFormat.writeString (int32 UTF-8 byte

@@ -127,6 +127,40 @@ public final class PlacedEnabledByCellSection {
         }
     }
 
+    /**
+     * Returns a refreshed copy of the retained disabled set for one
+     * cell: the cell's entry is replaced by the currently-disabled
+     * live refs (exactly what the app's snapshot merge computed),
+     * other cells pass through untouched. Pure: inputs are never
+     * mutated. {@code retained == null} starts empty;
+     * {@code liveRefs == null} leaves the copy unchanged;
+     * {@code cellKey == null} groups under {@code ""}.
+     */
+    public static java.util.Map<String, java.util.Set<String>> refreshRetainedDisabled(
+            java.util.Map<String, java.util.Set<String>> retained, String cellKey,
+            Iterable<CellRef> liveRefs) {
+        java.util.Map<String, java.util.Set<String>> copy = new java.util.HashMap<>();
+        if (retained != null) {
+            for (java.util.Map.Entry<String, java.util.Set<String>> entry : retained.entrySet()) {
+                copy.put(entry.getKey(),
+                    entry.getValue() == null ? new HashSet<>() : new HashSet<>(entry.getValue()));
+            }
+        }
+        if (liveRefs == null) {
+            return copy;
+        }
+        String key = cellKey == null ? "" : cellKey;
+        copy.remove(key);
+        java.util.Set<String> disabled = new HashSet<>();
+        for (PlacedEnabledByCell entry : collect(key, liveRefs)) {
+            disabled.add(entry.takeKey());
+        }
+        if (!disabled.isEmpty()) {
+            copy.put(key, disabled);
+        }
+        return copy;
+    }
+
     // Byte-identical to SaveFormat.writeString (int32 UTF-8 byte
     // length + bytes), as in PlacedEnabledSection.
     private static void writeString(DataOutput out, String value) throws IOException {

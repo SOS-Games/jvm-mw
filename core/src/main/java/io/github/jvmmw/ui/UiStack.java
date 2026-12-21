@@ -7,6 +7,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -23,6 +24,10 @@ public final class UiStack {
     private final Deque<UiScreen> modal = new ArrayDeque<>();
     /** Always-on-top layer for drag ghosts and tooltips (above every modal). */
     private final Group topLayer = new Group();
+    /** Layer holding retained (pinnable) screens below every modal. */
+    private final Group pinnedLayer = new Group();
+    /** Retained screens by name, shown in the pinned layer after pop. */
+    private final Map<String, UiScreen> retained = new HashMap<>();
     /** Keyboard focus to restore when each screen leaves the stack. */
     private final Map<UiScreen, Actor> savedFocus = new IdentityHashMap<>();
     /** Optional per-push resize dispatch (concrete onResize lives on screens). */
@@ -34,6 +39,7 @@ public final class UiStack {
         if (base != null && base.getParent() != container) {
             container.addActor(base);
         }
+        container.addActor(pinnedLayer);
         container.addActor(topLayer);
     }
 
@@ -51,6 +57,7 @@ public final class UiStack {
         if (screen == null || screen.root() == null) {
             return;
         }
+        retained.values().removeIf(s -> s == screen);
         saveFocus(screen);
         modal.push(screen);
         screen.root().setVisible(true);
@@ -73,8 +80,37 @@ public final class UiStack {
             return null;
         }
         modal.poll();
-        detach(top);
+        if (top.isPinned()) {
+            retain(top);
+        } else {
+            detach(top);
+        }
         return top.name();
+    }
+
+    /** Keep a pinned screen shown in the pinned layer instead of detaching (no onExit). */
+    private void retain(UiScreen screen) {
+        pinnedLayer.addActor(screen.root());
+        retained.put(screen.name(), screen);
+        if (modal.isEmpty()) {
+            catchCursor();
+        }
+    }
+
+    /** Whether a screen is currently retained in the pinned layer. */
+    public boolean isRetained(String name) {
+        return name != null && retained.containsKey(name);
+    }
+
+    /** Detach a retained screen (unpin cleanup); unknown/null names are no-ops. */
+    public void removePinned(String name) {
+        if (name == null) {
+            return;
+        }
+        UiScreen screen = retained.remove(name);
+        if (screen != null) {
+            detach(screen);
+        }
     }
 
     /** Pop the top modal screen ignoring its exit veto. */
@@ -88,6 +124,9 @@ public final class UiStack {
     }
 
     private void detach(UiScreen screen) {
+        if (retained.get(screen.name()) == screen) {
+            retained.remove(screen.name());
+        }
         screen.root().remove();
         screen.onExit();
         restoreFocus(screen);

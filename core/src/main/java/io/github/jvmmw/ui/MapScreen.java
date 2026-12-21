@@ -1,11 +1,14 @@
 package io.github.jvmmw.ui;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
+import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 
 import java.util.ArrayList;
@@ -74,6 +77,11 @@ public final class MapScreen extends UiScreen {
     private int lastTiles = -1;
     private final TitlePlate titlePlate;
     private final TextButton modeButton;
+    private final PinState pinState = new PinState();
+    private final Image pinButton;
+    private final Drawable pinUpArt;
+    private final Drawable pinDownArt;
+    private Runnable pinToggleCallback;
     private Listener listener;
     private boolean worldMode;
     private float zoom = 1f;
@@ -91,7 +99,7 @@ public final class MapScreen extends UiScreen {
     }
 
     public MapScreen(Skin skin, Drawable background, Drawable divider) {
-        this(skin, background, null, Ctor.LAYOUT);
+        this(skin, background, null, null, null, Ctor.LAYOUT);
     }
 
     /**
@@ -101,14 +109,19 @@ public final class MapScreen extends UiScreen {
      */
     public MapScreen(Skin skin, MenuTextures textures) {
         this(skin, textures == null ? null : textures.panel(),
-            textures == null ? null : textures.titlePlate(), Ctor.LAYOUT);
+            textures == null ? null : textures.titlePlate(),
+            textures == null ? null : textures.pinUp(),
+            textures == null ? null : textures.pinDown(), Ctor.LAYOUT);
     }
 
     // OpenMW mwgui/mapwindow.cpp:816-860 @ f4bec41 (LocalMap/GlobalMap
     // widgets, WorldButton caption = other mode at :838, EventBoxLocal
     // double-click at :853).
-    private MapScreen(Skin skin, Drawable background, Drawable plateBackground, Ctor ctor) {
+    private MapScreen(Skin skin, Drawable background, Drawable plateBackground,
+            Drawable pinUpArt, Drawable pinDownArt, Ctor ctor) {
         super("map", new Group());
+        this.pinUpArt = pinUpArt;
+        this.pinDownArt = pinDownArt;
         window = new Table(skin);
         window.setBackground(background);
         window.setSize(WINDOW_W, WINDOW_H);
@@ -161,12 +174,42 @@ public final class MapScreen extends UiScreen {
         titlePlate = new TitlePlate(skin, plateBackground);
         window.addActor(titlePlate);
         positionTitlePlate();
+        // Pin button, sibling of the caption plate at the top-right
+        // (windowpinnablebase.cpp @ f4bec41); exact spot in relayout.
+        pinButton = new Image(pinUpArt);
+        pinButton.setSize(19f, 19f);
+        pinButton.setPosition(WINDOW_W - 24f, WINDOW_H - 23f);
+        pinButton.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                // Left button only toggles (windowpinnablebase.cpp:17-30 @ f4bec41).
+                if (pinState.onPinButtonPressed(event.getButton() == 0)) {
+                    refreshPinSkin();
+                }
+            }
+        });
+        window.addActor(pinButton);
         ((Group) root()).addActor(window);
         root().setVisible(false);
     }
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    // OpenMW mwgui/windowpinnablebase.cpp:17-36 @ f4bec41 (pin toggle).
+    @Override
+    public boolean isPinned() {
+        return pinState.pinned();
+    }
+
+    /** App hook after every pin toggle (flush settings, drop retention when unpinned). */
+    public void setPinToggleCallback(Runnable callback) {
+        this.pinToggleCallback = callback;
+    }
+
+    private void refreshPinSkin() {
+        pinButton.setDrawable(pinState.pinned() ? pinDownArt : pinUpArt);
     }
 
     /** The embedded local-map actor (also the HUD minimap shape). */
@@ -290,6 +333,18 @@ public final class MapScreen extends UiScreen {
             io.github.jvmmw.settings.WindowRectSettings.Window.MAP, store, () -> winSettings,
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
+        // Pin state from [Windows] (mapwindow.cpp:1267-1272 @ f4bec41):
+        // listener first so a restored true also refreshes the skin.
+        pinState.setListener(() -> {
+            io.github.jvmmw.settings.WindowRectSettings.savePin(store,
+                io.github.jvmmw.settings.WindowRectSettings.Window.MAP, pinState.pinned());
+            refreshPinSkin();
+            if (pinToggleCallback != null) {
+                pinToggleCallback.run();
+            }
+        });
+        pinState.setPinned(io.github.jvmmw.settings.WindowRectSettings.loadPin(store,
+            io.github.jvmmw.settings.WindowRectSettings.Window.MAP));
     }
 
     private io.github.jvmmw.settings.WindowRectSettings.WindowRect windowRect() {
@@ -323,6 +378,7 @@ public final class MapScreen extends UiScreen {
         content.setSize(contentW, contentH);
         localView.setSize(contentW, contentH);
         modeButton.setPosition(contentW - BUTTON_W - 10f, 9f);
+        pinButton.setPosition(w - 24f, h - 23f);
         refreshMap();
     }
 }

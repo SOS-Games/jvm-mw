@@ -26,8 +26,10 @@ import com.badlogic.gdx.math.Vector3;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -86,6 +88,11 @@ public final class CellSceneBuilder {
     private long farPendingTileKey = Long.MIN_VALUE;
     private SceneNode farPendingNode;
     private final List<MeshGpu> farChunkMeshes = new ArrayList<>();
+    /** Stage 2 retained far records by tile key and by ref identity (no GL held). */
+    private final Map<Long, List<FarPlacement>> farRetainedByTile = new HashMap<>();
+    private final IdentityHashMap<CellRef, FarPlacement> farRetainedByRef = new IdentityHashMap<>();
+    /** Tile keys awaiting a far rebuild, drained at the update() head. */
+    private final ArrayDeque<Long> pendingFarRebuild = new ArrayDeque<>();
     public int navPolys;
     public int navTiles;
     public String navSource = "none";
@@ -191,6 +198,12 @@ public final class CellSceneBuilder {
     private Random levcRng;
     private final List<PendingLight> pendingLights = new ArrayList<>();
     private final List<CollisionMesh.Pending> pendingCol = new ArrayList<>();
+    /** Live toggle stage 1 (worldimp.cpp:718-738/758-785 @ f4bec41): placed node by ref identity. */
+    private final IdentityHashMap<CellRef, SceneNode> nodeByRef = new IdentityHashMap<>();
+    /** Removed placements by ref identity; stash presence is the disable source of truth. */
+    private final IdentityHashMap<CellRef, Object> disabledStash = new IdentityHashMap<>();
+    /** Stage 1.5: never-placed refs queued by a live Enable; drained at update() head. */
+    private final ArrayDeque<CellRef> pendingLivePlace = new ArrayDeque<>();
     private final Vector3 tmpPos = new Vector3();
 
     /** Walk swap only: previous builder whose kept tile subtrees move into this one. */
@@ -250,6 +263,9 @@ public final class CellSceneBuilder {
         farPending.clear();
         farPendingTileKey = Long.MIN_VALUE;
         farPendingNode = null;
+        farRetainedByTile.clear();
+        farRetainedByRef.clear();
+        pendingFarRebuild.clear();
         levcRng = new Random();
         log.setLength(0);
         byRec = new TreeMap<>();
@@ -292,6 +308,9 @@ public final class CellSceneBuilder {
         activators.clear();
         items.clear();
         pendingCol.clear();
+        nodeByRef.clear();
+        disabledStash.clear();
+        pendingLivePlace.clear();
         pathgridDebug.dispose();
         colliderDebug.dispose();
         recastTris.clear();
@@ -427,6 +446,25 @@ public final class CellSceneBuilder {
         }
         landMesh.takeTilesFrom(keepFrom.landMesh, landKeptTileKeys);
         mannequin.takeActorsFrom(keepFrom.mannequin, keptTileKeys);
+        // Live-toggle maps follow kept tiles by node tileKey, like moveKept:
+        // a stashed (disabled) node's placement rides along untouched
+        // because it never left its registry-stripped subtree.
+        Iterator<Map.Entry<CellRef, SceneNode>> nit = keepFrom.nodeByRef.entrySet().iterator();
+        while (nit.hasNext()) {
+            Map.Entry<CellRef, SceneNode> e = nit.next();
+            if (e.getValue() != null && keptTileKeys.contains(e.getValue().tileKey())) {
+                nodeByRef.put(e.getKey(), e.getValue());
+                nit.remove();
+            }
+        }
+        Iterator<CellRef> sit = keepFrom.disabledStash.keySet().iterator();
+        while (sit.hasNext()) {
+            CellRef r = sit.next();
+            if (nodeByRef.containsKey(r)) {
+                disabledStash.put(r, keepFrom.disabledStash.get(r));
+                sit.remove();
+            }
+        }
     }
 
     private <T> void moveKept(List<T> from, List<T> to, java.util.function.Function<T, SceneNode> nodeOf) {
@@ -652,6 +690,8 @@ public final class CellSceneBuilder {
 
     public void update(float dt, Vector3 eye, float hoursPassed, PerspectiveCamera cam) {
         pollNav();
+        drainLivePlace();
+        drainFarRebuild();
         if (deferBullet && finished && !bulletLive) {
             attachLiveCollision();
         }
@@ -1226,7 +1266,10 @@ public final class CellSceneBuilder {
         float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
         float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
         float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
-        return actor.dist < doorDist && actor.dist < contDist && actor.dist < itemDist
+        // Batch-next16 slice 3: the old inline strict-< chain is exactly
+        // pickWinner == 1 with ACTI excluded (worldimp.cpp:1703-1727
+        // single-nearest analogue); scan dists are bounded finite.
+        return pickWinner(doorDist, contDist, itemDist, actor.dist, Float.POSITIVE_INFINITY) == 1
             ? actor.npc : null;
     }
 
@@ -1391,18 +1434,15 @@ public final class CellSceneBuilder {
         }
         float maxDist = activationMaxDistance();
         DoorSwing.Hit door = doors.nearest(origin, direction, maxDist);
-        if (door != null && door.dist <= corpse.dist) {
-            return null;
-        }
         ContainerOpen.Hit cont = containers.nearest(origin, direction, maxDist);
-        if (cont != null && cont.dist <= corpse.dist) {
-            return null;
-        }
         ItemTake.Hit item = items.nearest(origin, direction, maxDist);
-        if (item != null && item.dist <= corpse.dist) {
-            return null;
-        }
-        return corpse.placed;
+        float doorDist = door == null ? Float.POSITIVE_INFINITY : door.dist;
+        float contDist = cont == null ? Float.POSITIVE_INFINITY : cont.dist;
+        float itemDist = item == null ? Float.POSITIVE_INFINITY : item.dist;
+        // Batch-next16 slice 3: the old <= veto chain is exactly
+        // pickWinner == 1 with ACTI excluded; scan dists are bounded finite.
+        return pickWinner(doorDist, contDist, itemDist, corpse.dist, Float.POSITIVE_INFINITY) == 1
+            ? corpse.placed : null;
     }
 
     /** Nearest living actor inside the swing's reach and front arc, or null for an air swing. */
@@ -1439,6 +1479,14 @@ public final class CellSceneBuilder {
     public void setDifficultySupplier(java.util.function.IntSupplier supplier) {
         if (mannequin != null) {
             mannequin.setDifficultySupplier(supplier);
+        }
+    }
+
+    /** Derived-disposition source for aggro (mechanicsmanagerimp.cpp:1890 @ f4bec41). */
+    public void setDerivedDispositionFn(
+            java.util.function.Function<io.github.jvmmw.esm.EsmNpc, Integer> fn) {
+        if (mannequin != null) {
+            mannequin.setDerivedDispositionFn(fn);
         }
     }
 
@@ -1758,13 +1806,6 @@ public final class CellSceneBuilder {
         return playerWornUnits;
     }
 
-    /** Player disposition inputs for derived disposition, handed in per frame. */
-    public void setPlayerDispositionInputs(int personality, boolean diseased, boolean weaponDrawn) {
-        if (mannequin != null) {
-            mannequin.setPlayerDispositionInputs(personality, diseased, weaponDrawn);
-        }
-    }
-
     /** True once when a worn-slot break changed the app's worn map. */
     public boolean consumePlayerWornChanged() {
         return mannequin != null && mannequin.consumePlayerWornChanged();
@@ -2055,6 +2096,421 @@ public final class CellSceneBuilder {
             && !EsmFile.isHiddenMarker(ref.refId);
     }
 
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:758-785 @ f4bec41
+    // (World::disable): stash the removed placement and hide its
+    // node. False with no mutation on null ref/placed/maps, map
+    // miss, or already stashed (double-disable guard).
+    static boolean stashRefForDisable(IdentityHashMap<CellRef, SceneNode> nodeByRef,
+            IdentityHashMap<CellRef, Object> disabledStash, CellRef ref, Object placed) {
+        if (ref == null || placed == null || nodeByRef == null || disabledStash == null) {
+            return false;
+        }
+        SceneNode node = nodeByRef.get(ref);
+        if (node == null || disabledStash.containsKey(ref)) {
+            return false;
+        }
+        disabledStash.put(ref, placed);
+        node.visible = false;
+        return true;
+    }
+
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:718-738 @ f4bec41
+    // (World::enable): consume the stash, show the node, hand back
+    // the stashed placement. Null with no mutation on miss.
+    static Object consumeRefForEnable(IdentityHashMap<CellRef, SceneNode> nodeByRef,
+            IdentityHashMap<CellRef, Object> disabledStash, CellRef ref) {
+        if (ref == null || nodeByRef == null || disabledStash == null
+                || !disabledStash.containsKey(ref)) {
+            return null;
+        }
+        Object placed = disabledStash.remove(ref);
+        SceneNode node = nodeByRef.get(ref);
+        if (node != null) {
+            node.visible = true;
+        }
+        return placed;
+    }
+
+    // OpenMW apps/openmw/mwworld/worldimp.cpp:718-738 @ f4bec41
+    // (World::enable): a never-placed ref (disabled at load) queues
+    // for live placement instead of consuming a stash. Pure
+    // predicate mirroring the stash statics: false with no mutation
+    // on nulls, on placed/stashed/queued identity hits, or when any
+    // shouldPlace factor fails. The caller enqueues; this never does.
+    static boolean shouldQueueLivePlace(IdentityHashMap<CellRef, SceneNode> nodeByRef,
+            IdentityHashMap<CellRef, Object> disabledStash, Collection<CellRef> queue, CellRef ref) {
+        if (ref == null || nodeByRef == null || disabledStash == null || queue == null) {
+            return false;
+        }
+        if (!shouldPlace(ref) || nodeByRef.containsKey(ref) || disabledStash.containsKey(ref)) {
+            return false;
+        }
+        for (CellRef queued : queue) {
+            if (queued == ref) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Stash keys whose placement is a door or container: the lock
+     * harvest reads these CellRefs directly because a stashed
+     * placement has left its registry, and the key is the identical
+     * loaded ref whose lock fields unlock mutates. Keys are the
+     * source of truth, never {@code value.cellRef}. Fresh mutable
+     * copy; empty on null/empty stash.
+     */
+    static List<CellRef> stashedLockRefs(IdentityHashMap<CellRef, Object> stash) {
+        List<CellRef> refs = new ArrayList<>();
+        if (stash == null) {
+            return refs;
+        }
+        for (Map.Entry<CellRef, Object> e : stash.entrySet()) {
+            if (e.getValue() instanceof DoorSwing.Placed
+                    || e.getValue() instanceof ContainerOpen.Placed) {
+                refs.add(e.getKey());
+            }
+        }
+        return refs;
+    }
+
+    /** Stashed door/container refs for the lock harvest (read-only snapshot). */
+    public List<CellRef> stashedLockRefs() {
+        return stashedLockRefs(disabledStash);
+    }
+
+    // OpenMW apps/openmw/mwrender/objectpaging.cpp:1040-1043 @ f4bec41
+    // (enableObject known-state miss -> no rebuild): a far toggle
+    // needs a rebuild only when chunk membership and the live flag differ.
+    static boolean farToggleNeedsRebuild(boolean visualEnabled, boolean enabledNow) {
+        return visualEnabled != enabledNow;
+    }
+
+    /**
+     * Retained far records that render now: in-chunk truth AND
+     * live-enabled, in retained order. Null-safe (null list or
+     * predicate -> empty; null element or null ref skipped).
+     */
+    static List<FarPlacement> farRebuildFilter(List<FarPlacement> retained,
+            java.util.function.Predicate<CellRef> enabledNow) {
+        List<FarPlacement> kept = new ArrayList<>();
+        if (retained == null || enabledNow == null) {
+            return kept;
+        }
+        for (FarPlacement p : retained) {
+            if (p != null && p.ref != null && p.visualEnabled && enabledNow.test(p.ref)) {
+                kept.add(p);
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * Retain one far record in both maps; the same ref identity
+     * replaces its tile-list record (step() mesh-wait retries).
+     * False with no mutation on nulls (either map, placement, ref).
+     */
+    static boolean retainFarPlacement(Map<Long, List<FarPlacement>> byTile,
+            IdentityHashMap<CellRef, FarPlacement> byRef, long tileKey, FarPlacement placement) {
+        if (byTile == null || byRef == null || placement == null || placement.ref == null) {
+            return false;
+        }
+        FarPlacement previous = byRef.put(placement.ref, placement);
+        if (previous == placement) {
+            return true;
+        }
+        List<FarPlacement> tile = byTile.computeIfAbsent(tileKey, k -> new ArrayList<>());
+        if (previous != null) {
+            tile.remove(previous);
+        }
+        tile.add(placement);
+        return true;
+    }
+
+    /**
+     * Live in-session Enable/Disable for near (parented-node) refs
+     * (worldimp.cpp:718-738/758-785 @ f4bec41; scene.cpp:1056-1079
+     * mechanics/physics/render cleanup). Stage 1: the node stays
+     * parented with visible=false instead of ItemTake's detach, so
+     * kept-tile transfer keeps working; the placement identity-leaves
+     * its registry and its Bullet body, and returns on enable.
+     * Enable of a never-placed (load-disabled) near ref queues a
+     * stage-1.5 live placement drained in update() (worldimp.cpp
+     * addObjectToScene analogue). Far refs (stage 2) flip retained
+     * chunk membership and queue a one-tile rebuild instead; marker
+     * refs stay flag-only until rebuild. Double-disable and enable
+     * with neither stash nor queue hit are no-ops. Non-item
+     * CellLights stay lit (no back-link).
+     */
+    public void setRefEnabled(CellRef ref, boolean enable) {
+        if (ref == null) {
+            return;
+        }
+        FarPlacement far = farRetainedByRef.get(ref);
+        if (far != null) {
+            // Stage 2 (objectpaging.cpp:1040-1043 @ f4bec41): far refs flip
+            // chunk membership only; never the near stash/queue paths.
+            // Culled/taken/failed records stay out of every rebuild.
+            if (farToggleNeedsRebuild(far.visualEnabled, enable)) {
+                far.visualEnabled = enable && !far.culled;
+                long tileKey = gridKeyOf(LandRecord.cellGrid(ref.pos[0]), LandRecord.cellGrid(ref.pos[1]));
+                if (!pendingFarRebuild.contains(tileKey)) {
+                    pendingFarRebuild.addLast(tileKey);
+                }
+            }
+            return;
+        }
+        if (!enable) {
+            if (disabledStash.containsKey(ref)) {
+                return;
+            }
+            SceneNode node = nodeByRef.get(ref);
+            if (node == null) {
+                return;
+            }
+            Object placed = findStashable(ref, node);
+            if (stashRefForDisable(nodeByRef, disabledStash, ref, placed)) {
+                detachPlaced(placed);
+                BulletWorld.remove(node);
+            }
+            return;
+        }
+        Object placed = consumeRefForEnable(nodeByRef, disabledStash, ref);
+        if (placed == null) {
+            // Stage 1.5: never-placed ref queues for live placement in update().
+            if (shouldQueueLivePlace(nodeByRef, disabledStash, pendingLivePlace, ref)) {
+                pendingLivePlace.addLast(ref);
+            }
+            return;
+        }
+        reattachPlaced(placed);
+        SceneNode node = nodeByRef.get(ref);
+        if (node != null) {
+            for (CollisionMesh.Pending pnd : pendingCol) {
+                if (pnd.node == node) {
+                    BulletWorld.adopt(BulletWorld.cookObject(pnd));
+                    break;
+                }
+            }
+            node.moved = true;
+        }
+    }
+
+    /** The object to stash for a disable: actor, registry placement, or the node itself. */
+    private Object findStashable(CellRef ref, SceneNode node) {
+        NpcMannequin.NpcActor actor = mannequin.removeActorByRef(ref);
+        if (actor != null) {
+            return actor;
+        }
+        for (DoorSwing.Placed d : doors.doors) {
+            if (d.cellRef == ref) {
+                return d;
+            }
+        }
+        for (ContainerOpen.Placed c : containers.containers) {
+            if (c.cellRef == ref) {
+                return c;
+            }
+        }
+        for (ItemTake.Placed i : items.items) {
+            if (i.cellRef == ref) {
+                return i;
+            }
+        }
+        for (ActiPlaced a : activators) {
+            if (a.cellRef == ref) {
+                return a;
+            }
+        }
+        // STAT / light-stub: nothing registered; the node is the sentinel.
+        return node;
+    }
+
+    /** Identity-remove a stashed placement from its registry (actor already removed). */
+    private void detachPlaced(Object placed) {
+        if (placed instanceof DoorSwing.Placed d) {
+            identityRemove(doors.doors, d);
+        } else if (placed instanceof ContainerOpen.Placed c) {
+            identityRemove(containers.containers, c);
+            if (lastOpenedContainer == c) {
+                lastOpenedContainer = null;
+            }
+        } else if (placed instanceof ItemTake.Placed i) {
+            identityRemove(items.items, i);
+            if (i.light != null) {
+                lighting.lights.remove(i.light);
+            }
+        } else if (placed instanceof ActiPlaced a) {
+            identityRemove(activators, a);
+        }
+    }
+
+    /** Identity re-add of the same stashed object to its registry (swing/store/light state kept). */
+    private void reattachPlaced(Object placed) {
+        if (placed instanceof NpcMannequin.NpcActor actor) {
+            mannequin.restoreActor(actor);
+        } else if (placed instanceof DoorSwing.Placed d) {
+            if (!containsIdentity(doors.doors, d)) {
+                doors.doors.add(d);
+            }
+        } else if (placed instanceof ContainerOpen.Placed c) {
+            if (!containsIdentity(containers.containers, c)) {
+                containers.containers.add(c);
+            }
+        } else if (placed instanceof ItemTake.Placed i) {
+            if (!containsIdentity(items.items, i)) {
+                items.items.add(i);
+            }
+            if (i.light != null && !lighting.lights.contains(i.light)) {
+                lighting.lights.add(i.light);
+            }
+        } else if (placed instanceof ActiPlaced a) {
+            if (!containsIdentity(activators, a)) {
+                activators.add(a);
+            }
+        }
+    }
+
+    private static <T> void identityRemove(List<T> list, T entry) {
+        Iterator<T> it = list.iterator();
+        while (it.hasNext()) {
+            if (it.next() == entry) {
+                it.remove();
+                return;
+            }
+        }
+    }
+
+    private static <T> boolean containsIdentity(List<T> list, T entry) {
+        for (T candidate : list) {
+            if (candidate == entry) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Parent for a live placement: building root interior, the ref's tile node exterior; null when the tile is absent or far. Never touches the step() place cursor. */
+    private SceneNode liveTileParentFor(CellRef ref) {
+        if (cell == null) {
+            return null;
+        }
+        if (cell.interior) {
+            return buildingRoot;
+        }
+        long key = gridKeyOf(LandRecord.cellGrid(ref.pos[0]), LandRecord.cellGrid(ref.pos[1]));
+        EsmFile.GridTile tile = tileByKey.get(key);
+        if (tile == null || tile.far) {
+            return null;
+        }
+        return tileNodes.get(key);
+    }
+
+    /**
+     * Drain the stage-1.5 enable queue (worldimp.cpp:718-738 @ f4bec41,
+     * addObjectToScene analogue): replay place() for never-placed
+     * refs, one mesh-wait retry per frame. Only the finished live
+     * builder drains; walk/snapshot builders never update(). A ref
+     * whose tile is not live drops flag-only and converges on
+     * rebuild; a taken/unknown ref converges silently. Divergence:
+     * the recast bake snapshot misses live tris until the next load.
+     */
+    private void drainLivePlace() {
+        if (!finished || cell == null || buildingRoot == null) {
+            return;
+        }
+        while (!pendingLivePlace.isEmpty()) {
+            CellRef ref = pendingLivePlace.pollFirst();
+            if (ref == null || !shouldPlace(ref) || nodeByRef.containsKey(ref)
+                    || disabledStash.containsKey(ref) || !containsIdentity(cell.refs, ref)) {
+                continue;
+            }
+            SceneNode parent = liveTileParentFor(ref);
+            if (parent == null) {
+                continue;
+            }
+            int colBefore = pendingCol.size();
+            int lightBefore = pendingLights.size();
+            SceneNode savedParent = placeParent;
+            placeParent = parent;
+            boolean done = place(ref);
+            placeParent = savedParent;
+            if (!done) {
+                pendingLivePlace.addFirst(ref);
+                return;
+            }
+            SceneNode node = nodeByRef.get(ref);
+            if (node == null) {
+                continue;
+            }
+            node.moved = true;
+            parent.rebuildChunkBounds();
+            for (int i = colBefore; i < pendingCol.size(); i++) {
+                BulletWorld.adopt(BulletWorld.cookObject(pendingCol.get(i)));
+            }
+            for (int i = pendingLights.size() - 1; i >= lightBefore; i--) {
+                finishLight(pendingLights.remove(i));
+            }
+        }
+    }
+
+    /**
+     * Drain queued far-tile rebuilds (objectpaging.cpp:1048-1054 @ f4bec41
+     * evict + reload analogue): strip one tile's merged chunk and reflush
+     * its surviving retained placements. Readiness is checked BEFORE
+     * stripping; a mesh still parsing requeues at the head for next frame.
+     * Visual-only, like placeFarStat; interiors have no far path.
+     */
+    private void drainFarRebuild() {
+        if (!finished) {
+            return;
+        }
+        while (!pendingFarRebuild.isEmpty()) {
+            long tileKey = pendingFarRebuild.pollFirst();
+            List<FarPlacement> retained = farRetainedByTile.get(tileKey);
+            if (retained == null || retained.isEmpty()) {
+                continue;
+            }
+            List<FarPlacement> survivors = farRebuildFilter(retained, r -> r.enabled);
+            boolean ready = true;
+            for (FarPlacement p : survivors) {
+                if (waitForMesh(p.mesh)) {
+                    ready = false;
+                    break;
+                }
+            }
+            if (!ready) {
+                pendingFarRebuild.addFirst(tileKey);
+                return;
+            }
+            SceneNode tileNode = tileNodes.get(tileKey);
+            if (tileNode == null) {
+                continue;
+            }
+            stripFarChunk(tileNode);
+            farPending.clear();
+            farPendingTileKey = tileKey;
+            farPendingNode = tileNode;
+            farPending.addAll(survivors);
+            flushFarChunk();
+            tileNode.rebuildChunkBounds();
+        }
+    }
+
+    /** Remove one tile's merged far chunk instances, unlisting and disposing their meshes. */
+    private void stripFarChunk(SceneNode tileNode) {
+        Iterator<MeshInstance> it = tileNode.meshes.iterator();
+        while (it.hasNext()) {
+            MeshInstance inst = it.next();
+            if (inst.mesh != null && inst.mesh.farChunk) {
+                it.remove();
+                farChunkMeshes.remove(inst.mesh);
+                inst.mesh.dispose();
+            }
+        }
+    }
+
     /**
      * Visual-only far placement (phase 66; STAT/ACTI/DOOR since phase 70). Registers
      * nothing: no collision, lights, doors, containers, or items. Tiny far objects
@@ -2064,20 +2520,32 @@ public final class CellSceneBuilder {
         if (ref.deleted || ref.refId.isEmpty() || EsmFile.isHiddenMarker(ref.refId)) {
             return true;
         }
-        if (!ref.enabled) {
+        boolean wasEnabled = ref.enabled;
+        if (!wasEnabled) {
             skippedDisabled++;
-            return true;
         }
         EsmObject obj = cell.objects.get(ref.refId.toLowerCase(Locale.ROOT));
         if (obj == null || obj.model.isEmpty()
                 || !("STAT".equals(obj.rec) || "ACTI".equals(obj.rec) || "DOOR".equals(obj.rec))) {
             return true;
         }
-        // A taken item must not reappear as a far visual after its tile goes far (phase 70).
-        if ((EsmObject.isTakeable(obj) || EsmObject.isBook(obj)) && takenKeys.contains(ref.takeKey())) {
+        // Stage 2 retention above the enabled gate (objectpaging.cpp:793-795
+        // @ f4bec41): every far ref leaves a record the live toggle can
+        // rebuild from; disabled records parse nothing here.
+        String mesh = placeMesh(obj);
+        Matrix4 local = new Matrix4();
+        EsmTransforms.setLocal(local, ref.pos, ref.rot, ref.scale);
+        FarPlacement rec = new FarPlacement(mesh, local, ref);
+        retainFarPlacement(farRetainedByTile, farRetainedByRef,
+            gridKeyOf(placeParent.tileGx, placeParent.tileGy), rec);
+        if (!wasEnabled) {
             return true;
         }
-        String mesh = placeMesh(obj);
+        // A taken item must not reappear as a far visual after its tile goes far (phase 70).
+        if ((EsmObject.isTakeable(obj) || EsmObject.isBook(obj)) && takenKeys.contains(ref.takeKey())) {
+            rec.culled = true;
+            return true;
+        }
         if (waitForMesh(mesh)) {
             return false;
         }
@@ -2093,6 +2561,7 @@ public final class CellSceneBuilder {
             float dist = (float) Math.sqrt(dx * dx + dy * dy);
             if (!farStatKept(radius, dist)) {
                 farStatCulled++;
+                rec.culled = true;
                 return true;
             }
             long tileKey = gridKeyOf(placeParent.tileGx, placeParent.tileGy);
@@ -2103,11 +2572,11 @@ public final class CellSceneBuilder {
                 farPendingTileKey = tileKey;
                 farPendingNode = placeParent;
             }
-            Matrix4 local = new Matrix4();
-            EsmTransforms.setLocal(local, ref.pos, ref.rot, ref.scale);
-            farPending.add(new FarPlacement(mesh, local));
+            farPending.add(rec);
+            rec.visualEnabled = true;
             farStatPlaced++;
         } catch (Exception e) {
+            rec.culled = true;
             skippedNif++;
             log.append("far stat fail ").append(ref.refId).append(' ').append(e.getMessage()).append('\n');
             Gdx.app.error("CellSceneBuilder", "far STAT " + ref.refId, e);
@@ -2116,13 +2585,24 @@ public final class CellSceneBuilder {
     }
 
     /** One kept far placement awaiting chunk merge (phase 67). */
-    private static final class FarPlacement {
+    static final class FarPlacement {
         final String mesh;
         final Matrix4 local;
+        /** Retained placement identity (stage 2); null on the legacy two-arg shape. */
+        final CellRef ref;
+        /** In the merged chunk now: the live-toggle membership truth. */
+        boolean visualEnabled;
+        /** Size-culled (or taken/failed) at build: never enters any rebuild. */
+        boolean culled;
 
         FarPlacement(String mesh, Matrix4 local) {
+            this(mesh, local, null);
+        }
+
+        FarPlacement(String mesh, Matrix4 local, CellRef ref) {
             this.mesh = mesh;
             this.local = local;
+            this.ref = ref;
         }
     }
 
@@ -2476,6 +2956,7 @@ public final class CellSceneBuilder {
                 try {
                     SceneNode inst = mannequin.build(npc, ref, cell);
                     placeParent.addChild(inst);
+                    nodeByRef.put(ref, inst);
                     placed++;
                     placedNpc++;
                     byRec.merge("NPC_", 1, Integer::sum);
@@ -2499,6 +2980,7 @@ public final class CellSceneBuilder {
             try {
                 SceneNode inst = mannequin.buildCreature(crea, ref, cell);
                 placeParent.addChild(inst);
+                nodeByRef.put(ref, inst);
                 placed++;
                 placedCrea++;
                 byRec.merge("CREA", 1, Integer::sum);
@@ -2529,6 +3011,7 @@ public final class CellSceneBuilder {
                 inst.name = ref.refId;
                 EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
                 placeParent.addChild(inst);
+                nodeByRef.put(ref, inst);
                 pendingLights.add(new PendingLight(inst, obj, ref.refId));
             }
             return true;
@@ -2542,6 +3025,7 @@ public final class CellSceneBuilder {
             EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
             inst.name = ref.refId;
             placeParent.addChild(inst);
+            nodeByRef.put(ref, inst);
             CollisionMesh col = CollisionMesh.intern(mesh);
             if (!col.isEmpty()) {
                 int gx = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[0]);
@@ -2578,6 +3062,7 @@ public final class CellSceneBuilder {
                 inst.name = ref.refId;
                 EsmTransforms.setLocal(inst.local, ref.pos, ref.rot, ref.scale);
                 placeParent.addChild(inst);
+                nodeByRef.put(ref, inst);
                 pendingLights.add(new PendingLight(inst, obj, ref.refId));
             }
         }
@@ -2609,6 +3094,7 @@ public final class CellSceneBuilder {
         try {
             SceneNode inst = mannequin.buildCreature(crea, ref, cell);
             placeParent.addChild(inst);
+            nodeByRef.put(ref, inst);
             placed++;
             placedCrea++;
             placedLevc++;
@@ -2633,6 +3119,12 @@ public final class CellSceneBuilder {
         lighting.sunDir[1] = tmpPos.y;
         lighting.sunDir[2] = tmpPos.z;
         for (PendingLight pending : pendingLights) {
+            finishLight(pending);
+        }
+    }
+
+    /** One pending light finished now (extracted from finishLights for live placement). */
+    private void finishLight(PendingLight pending) {
             SceneNode attach = findAttachLight(pending.node);
             if (attach == null) {
                 attach = pending.node;
@@ -2661,7 +3153,6 @@ public final class CellSceneBuilder {
             }
             lighting.lights.add(light);
             items.bindLight(pending.node, light);
-        }
     }
 
     private static SceneNode findAttachLight(SceneNode node) {
@@ -2718,6 +3209,10 @@ public final class CellSceneBuilder {
     }
 
     public void dispose() {
+        pendingLivePlace.clear();
+        farRetainedByTile.clear();
+        farRetainedByRef.clear();
+        pendingFarRebuild.clear();
         projectiles.clear();
         bakeGen.incrementAndGet();
         cancelNavmesh();

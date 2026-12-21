@@ -213,4 +213,50 @@ class NpcMannequinCombatTest {
         assertEquals(List.of(), NpcMannequin.avatarDressingIds(List.of()));
         assertEquals(List.of(), NpcMannequin.avatarDressingIds(null));
     }
+
+    // Aggro disposition pull (mechanicsmanagerimp.cpp:1864-1909 @
+    // f4bec41): the wired callback replaces the inline derived math.
+    // Distance 0 gives fight-distance bias 20 - 0 = 20; fight 85.
+    // Callback 0: bias (50-0)*0.2 = 10, 85+20+10 = 115 >= 100, aggressive.
+    // Callback 100: bias (50-100)*0.2 = -10, 85+20-10 = 95, not aggressive.
+    @Test
+    void actorIsAggressiveUsesDerivedDispositionCallback() {
+        EsmNpc rec = new EsmNpc();
+        rec.aiFight = 85;
+        rec.disposition = 50;
+        NpcMannequin.NpcActor actor = new NpcMannequin.NpcActor(null, null, Map.of());
+        actor.npcRecord = rec;
+        NpcMannequin m = new NpcMannequin(null);
+        m.setDerivedDispositionFn(n -> 0);
+        assertTrue(m.actorIsAggressive(actor, 0f));
+        m.setDerivedDispositionFn(n -> 100);
+        assertFalse(m.actorIsAggressive(actor, 0f));
+    }
+
+    // Null callback falls back to the inline neutral-terms call:
+    // derived = 50 + 0.5*(personality 40 - 50) = 45, bias
+    // (50-45)*0.2 = 1.0, 85+20+1 = 106 >= 100, aggressive.
+    @Test
+    void actorIsAggressiveNullCallbackFallsBackToInlineMath() {
+        EsmNpc rec = new EsmNpc();
+        rec.aiFight = 85;
+        rec.disposition = 50;
+        NpcMannequin.NpcActor actor = new NpcMannequin.NpcActor(null, null, Map.of());
+        actor.npcRecord = rec;
+        NpcMannequin m = new NpcMannequin(null);
+        assertTrue(m.actorIsAggressive(actor, 0f));
+    }
+
+    // Creatures never consult the callback: fight comes from the
+    // creature record and there is no disposition bias. A null
+    // creature record reads fight 0, so distance bias 20 alone
+    // cannot reach 100.
+    @Test
+    void actorIsAggressiveCreatureIgnoresCallback() {
+        NpcMannequin.NpcActor actor = new NpcMannequin.NpcActor(null, null, Map.of());
+        actor.creature = true;
+        NpcMannequin m = new NpcMannequin(null);
+        m.setDerivedDispositionFn(n -> 0);
+        assertFalse(m.actorIsAggressive(actor, 0f));
+    }
 }

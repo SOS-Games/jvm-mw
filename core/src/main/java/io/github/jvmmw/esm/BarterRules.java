@@ -104,8 +104,9 @@ public final class BarterRules {
 
     /**
      * OpenMW mechanicsmanagerimp.cpp:486-572 @ f4bec41
-     * (getDerivedDisposition). Terms Java cannot supply yet (same
-     * race, bounty) arrive as neutral inputs from the caller;
+     * (getDerivedDisposition). The bounty term Java cannot supply
+     * yet arrives as a neutral input from the caller (same-race
+     * is wired in the app calc);
      * faction reaction and rank come from {@link #factionTerms}.
      */
     public static int derivedDisposition(int baseDisposition, int crimeDispositionModifier,

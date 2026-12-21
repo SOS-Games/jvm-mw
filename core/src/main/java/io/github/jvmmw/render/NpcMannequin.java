@@ -309,10 +309,6 @@ public final class NpcMannequin {
     private java.util.Map<Integer, io.github.jvmmw.esm.ItemUnit> playerWornUnits = new java.util.HashMap<>();
     /** Set when a worn-slot break changed the app's worn map; the app rebuilds the avatar. */
     private boolean playerWornChanged;
-    /** Player disposition inputs for derived disposition (mechanicsmanagerimp.cpp:486-572 @ f4bec41). */
-    private int playerDispositionPersonality = 40;
-    private boolean playerDiseased;
-    private boolean playerWeaponDrawn;
     /** Sneak training timers (actors.cpp:1942-1994 @ f4bec41). */
     private float sneakTimer;
     private float sneakSkillTimer;
@@ -378,6 +374,52 @@ public final class NpcMannequin {
         kfs.clear();
         actors.clear();
         graphs.clear();
+    }
+
+    /**
+     * Live-toggle take (worldimp.cpp:758-785 @ f4bec41, Scene::removeObjectFromScene
+     * mechanics cleanup): identity scan for the actor placed from {@code ref},
+     * iterator-remove, skipping {@code exclude} (the player avatar). Null on
+     * miss. Pure over the given list so tests pin it headless.
+     */
+    static NpcActor takeActorByRef(List<NpcActor> actors, CellRef ref, NpcActor exclude) {
+        if (actors == null || ref == null) {
+            return null;
+        }
+        Iterator<NpcActor> it = actors.iterator();
+        while (it.hasNext()) {
+            NpcActor actor = it.next();
+            if (actor != exclude && actor.cellRef == ref) {
+                it.remove();
+                return actor;
+            }
+        }
+        return null;
+    }
+
+    /** Remove the live actor for {@code ref} (player avatar excluded) and hide it. */
+    NpcActor removeActorByRef(CellRef ref) {
+        NpcActor removed = takeActorByRef(actors, ref, playerAvatar);
+        if (removed != null && removed.placed != null) {
+            removed.placed.visible = false;
+        }
+        return removed;
+    }
+
+    /** Re-add a previously removed actor (worldimp.cpp:718-738 @ f4bec41). */
+    void restoreActor(NpcActor actor) {
+        if (actor == null || actor == playerAvatar) {
+            return;
+        }
+        for (NpcActor live : actors) {
+            if (live == actor) {
+                return;
+            }
+        }
+        actors.add(actor);
+        if (actor.placed != null) {
+            actor.placed.visible = true;
+        }
     }
 
     /** Move actors standing in kept tiles (and their owned GPU meshes) from the old builder. */
@@ -1189,13 +1231,6 @@ public final class NpcMannequin {
         if (store != null && worn != null) {
             store.setWornUnits(worn.values());
         }
-    }
-
-    /** Player disposition inputs for derived disposition, handed in per frame. */
-    public void setPlayerDispositionInputs(int personality, boolean diseased, boolean weaponDrawn) {
-        playerDispositionPersonality = personality;
-        playerDiseased = diseased;
-        playerWeaponDrawn = weaponDrawn;
     }
 
     /** True once when a worn-slot break changed the app's worn map. */
@@ -2034,11 +2069,16 @@ public final class NpcMannequin {
 
     /**
      * OpenMW mechanicsmanagerimp.cpp:1864-1909 @ f4bec41
-     * (isAggressive) for the player target. Derived disposition
-     * reads the record byte with neutral race, faction, and bounty
-     * terms; werewolf terms have no Java state.
+     * (isAggressive) for the player target. When wired, derived
+     * disposition comes from the app callback (stored base,
+     * faction/race/personality/disease/weapon/charm identical to
+     * barter, mechanicsmanagerimp.cpp:486-572 @ f4bec41); the
+     * inline neutral-terms call remains the unwired fallback.
+     * Werewolf/crime/bounty terms have no Java state. Accepted
+     * divergence: the app callback's charm reads the first
+     * record-id match, not this actor's own effects.
      */
-    private boolean actorIsAggressive(NpcActor actor, float aggroDist) {
+    boolean actorIsAggressive(NpcActor actor, float aggroDist) {
         int fight;
         float dispBias = 0f;
         if (actor.creature) {
@@ -2047,9 +2087,17 @@ public final class NpcMannequin {
             fight = actor.npcRecord != null && actor.npcRecord.aiFight >= 0 ? actor.npcRecord.aiFight : 0;
             int base = actor.npcRecord != null && actor.npcRecord.disposition >= 0
                 ? actor.npcRecord.disposition : 50;
-            int derived = BarterRules.derivedDisposition(base, 0, false, playerDispositionPersonality,
-                0f, 0, 0, playerDiseased, playerWeaponDrawn,
-                (float) effectAggregate(actor.effects, MagicRules.EFFECT_CHARM));
+            Integer derived = null;
+            if (derivedDispositionFn != null && actor.npcRecord != null) {
+                derived = derivedDispositionFn.apply(actor.npcRecord);
+            }
+            if (derived == null) {
+                // Unwired fallback: neutral terms at the former push-channel
+                // defaults (batch-next17 slice 3 deleted the dead channel).
+                derived = BarterRules.derivedDisposition(base, 0, false, 40,
+                    0f, 0, 0, false, false,
+                    (float) effectAggregate(actor.effects, MagicRules.EFFECT_CHARM));
+            }
             dispBias = CombatRules.fightDispositionBias(derived);
         }
         boolean calm = effectAggregate(actor.effects,
@@ -3482,6 +3530,14 @@ public final class NpcMannequin {
 
     public void setDifficultySupplier(IntSupplier difficultySupplier) {
         this.difficultySupplier = difficultySupplier == null ? () -> 0 : difficultySupplier;
+    }
+
+    // Derived-disposition pull callback (mechanicsmanagerimp.cpp:1890
+    // recomputes per call upstream — no cache). Null: inline fallback.
+    private java.util.function.Function<EsmNpc, Integer> derivedDispositionFn;
+
+    public void setDerivedDispositionFn(java.util.function.Function<EsmNpc, Integer> fn) {
+        this.derivedDispositionFn = fn;
     }
 
     private int difficultySetting() {

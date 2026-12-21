@@ -28,6 +28,8 @@ public final class MenuTextures {
     private final com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollKnob;
     private final com.badlogic.gdx.scenes.scene2d.utils.Drawable titlePlate;
     private final com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground;
+    private final FrameDrawable pinUp;
+    private final FrameDrawable pinDown;
 
     private MenuTextures(FrameDrawable panel, FrameDrawable buttonUp,
         FrameDrawable buttonDown, FrameDrawable buttonOver,
@@ -35,7 +37,8 @@ public final class MenuTextures {
         com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollTrack,
         com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollKnob,
         com.badlogic.gdx.scenes.scene2d.utils.Drawable titlePlate,
-        com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground) {
+        com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground,
+        FrameDrawable pinUp, FrameDrawable pinDown) {
         this.panel = panel;
         this.buttonUp = buttonUp;
         this.buttonDown = buttonDown;
@@ -45,6 +48,8 @@ public final class MenuTextures {
         this.scrollKnob = scrollKnob;
         this.titlePlate = titlePlate;
         this.bookBackground = bookBackground;
+        this.pinUp = pinUp;
+        this.pinDown = pinDown;
     }
 
     /** Thin rule under window titles. */
@@ -84,6 +89,16 @@ public final class MenuTextures {
 
     public FrameDrawable buttonDown() {
         return buttonDown;
+    }
+
+    /** Pin-up button art (menu_rightbuttonup_* pieces; buttonUp fallback). */
+    public FrameDrawable pinUp() {
+        return pinUp;
+    }
+
+    /** Pin-down (pressed) button art (menu_rightbuttondown_* pieces; buttonDown fallback). */
+    public FrameDrawable pinDown() {
+        return pinDown;
     }
 
     public FrameDrawable buttonOver() {
@@ -144,6 +159,21 @@ public final class MenuTextures {
             } catch (Exception plateError) {
                 titlePlate = new FrameDrawable(buttonPieces, new Color(0f, 0f, 0f, 1f));
             }
+            // Pin button art (openmw_windows.skin.xml PinUp/PinDown @ f4bec41):
+            // menu_rightbuttonup/down_* pieces, guarded like the plate above.
+            FrameDrawable pinUp;
+            FrameDrawable pinDown;
+            try {
+                pinUp = new FrameDrawable(
+                    frame(cache, "menu_rightbuttonup_", "menu_rightbuttonup_center"),
+                    new Color(0.05f, 0.06f, 0.12f, 1f));
+                pinDown = new FrameDrawable(
+                    frame(cache, "menu_rightbuttondown_", "menu_rightbuttondown_center"),
+                    new Color(0.03f, 0.04f, 0.09f, 1f));
+            } catch (Exception pinError) {
+                pinUp = up;
+                pinDown = down;
+            }
             Gdx.app.log("JVM-MW", "menu textures from data");
             com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground;
             try {
@@ -153,7 +183,7 @@ public final class MenuTextures {
                 bookBackground = null;
             }
             return new MenuTextures(panel, up, down, over, divider, track, knob, titlePlate,
-                bookBackground);
+                bookBackground, pinUp, pinDown);
         } catch (Exception e) {
             try {
                 Gdx.app.log("JVM-MW", "menu textures unavailable (" + e.getMessage() + "), using drawn panels");
