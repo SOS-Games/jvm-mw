@@ -3448,7 +3448,7 @@ public final class CellSceneBuilder {
             if (!col.isEmpty()) {
                 int gx = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[0]);
                 int gy = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[1]);
-                pendingCol.add(new CollisionMesh.Pending(col, inst, gx, gy, livePose(obj), ref));
+                pendingCol.add(new CollisionMesh.Pending(col, inst, gx, gy, livePose(obj, ref), ref));
             }
             placed++;
             if ("STAT".equals(obj.rec)) {
@@ -3624,8 +3624,41 @@ public final class CellSceneBuilder {
         staged.clear();
     }
 
-    private static boolean livePose(EsmObject obj) {
-        return "DOOR".equals(obj.rec) || "CONT".equals(obj.rec) || EsmObject.isTakeable(obj);
+    /**
+     * Live/follow collision bodies (batch next26): doors, containers,
+     * takeables — and any scripted ref/record, whose script may Move it;
+     * a baked static body would stay behind while the mesh moves.
+     */
+    static boolean livePose(EsmObject obj, CellRef ref) {
+        return "DOOR".equals(obj.rec) || "CONT".equals(obj.rec) || EsmObject.isTakeable(obj)
+            || (ref != null && ref.scriptId != null && !ref.scriptId.isEmpty())
+            || (obj.scriptId != null && !obj.scriptId.isEmpty());
+    }
+
+    /** Placed node for a ref, or null (far/none yet). */
+    public SceneNode nodeForRef(CellRef ref) {
+        return ref == null ? null : nodeByRef.get(ref);
+    }
+
+    /**
+     * Commit a script-driven ref move (batch next26): rewrite the node
+     * local from live pos/rot/scale, refresh world, and sync followers
+     * now (upstream teleports the body in the same call,
+     * worldimp.cpp:1123-1132 @ f4bec41) — not next frame's
+     * refreshMoved pass. Node-less refs keep their mutated data only.
+     */
+    public void applyScriptedMove(CellRef ref) {
+        SceneNode node = nodeForRef(ref);
+        if (node == null) {
+            return;
+        }
+        EsmTransforms.setLocal(node.local, ref.pos, ref.rot, ref.scale);
+        node.moved = true;
+        if (node.parent != null) {
+            node.parent.rebuildChunkBounds();
+            node.updateWorld(node.parent.world);
+        }
+        BulletWorld.syncFollowers();
     }
 
     public void dispose() {

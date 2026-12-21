@@ -20,6 +20,14 @@ public final class CellRef {
     public String destCell = "";
     public final float[] pos = new float[3];
     public final float[] rot = new float[3];
+    /**
+     * ESM start pose (batch next26): copied from DATA at load and never
+     * mutated by scripts. {@link #takeKey()} keys on these so a moved ref
+     * keeps its save identity; GetStartingPos reads them. Live {@link #pos}
+     * still moves under scripted Move/SetPos.
+     */
+    public final float[] startPos = new float[3];
+    public final float[] startRot = new float[3];
     public final float[] destPos = new float[3];
     public final float[] destRot = new float[3];
     /** Per-unit state from ANAM/BNAM/XSOL/CNAM/INDX/XCHG/INTV/NAM9 (cellref.hpp:29-69 @ f4bec41). */
@@ -75,6 +83,8 @@ public final class CellRef {
     }
 
     public String takeKey() {
-        return frmr + ":" + refId + ":" + pos[0] + ":" + pos[1] + ":" + pos[2];
+        // Start pose, not live pos: scripted Move mutates pos (batch next26)
+        // and must not change save identity. Fresh-load refs have start == pos.
+        return frmr + ":" + refId + ":" + startPos[0] + ":" + startPos[1] + ":" + startPos[2];
     }
 }

@@ -38,7 +38,7 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **MWScript, quests and Lua** | Dialogue result scripts run a subset (phase 72: journal, disposition, player items, known globals, Choice branches). Remaining: general MWScript (attached scripts, locals, full flow), quest logic beyond journal stages, Lua. Spec: [scripting-quests.md](scripting-quests.md). |
 | **Plugins and load order** | Extra data folders only. No ESP load-order UI. Spec: [plugins-load-order.md](plugins-load-order.md). |
 | **Full physics** | Player WASD, NPC floors, and live doors are Bullet. Leftover: actor capsules. Recast/Detour stay. Work order: [physics.md](physics.md). |
-| **Kinematic moving objects** | Doors and taken items are static. No moving platforms or lifts. Spec: [kinematic-objects.md](kinematic-objects.md). |
+| **Kinematic moving objects** | Scripted platforms and lifts shipped (batch next26) the upstream way: static bodies teleported by script, rider carried explicitly, player only. Kinematic bodies remain a future mod/Lua feature. Spec: [kinematic-objects.md](kinematic-objects.md). |
 | **Swimming** | Underwater fog exists. No swim move, drown, or water current. |
 | **Crime and factions** | No bounty, jail, or faction standing. Spec: [crime-factions.md](crime-factions.md). |
 | **Rest and waiting** | No bed rest or wait menu, and no time passing on demand. Spec: [rest-waiting.md](rest-waiting.md). |

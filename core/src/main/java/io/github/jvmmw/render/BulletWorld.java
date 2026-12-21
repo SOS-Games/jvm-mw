@@ -403,6 +403,20 @@ public final class BulletWorld {
         }
     }
 
+    /**
+     * Player standing-on test for script-platform carry (batch next26):
+     * motor grounded on exactly this node's live body. Terrain (id 0)
+     * never matches a node. Upstream standing-on is set only by a
+     * successful ground test (movementsolver.cpp:386-395 @ f4bec41).
+     */
+    public static boolean playerStandingOn(SceneNode groundNode) {
+        if (motor == null || physics == null || groundNode == null || !motor.onGround()) {
+            return false;
+        }
+        Live live = byNode.get(groundNode);
+        return live != null && live.obj != null && physics.object(motor.groundId()) == live.obj;
+    }
+
     public static boolean hitsPlayer(SceneNode node, float eyeX, float eyeY, float eyeZ) {
         Live live = node == null ? null : byNode.get(node);
         if (live == null || physics == null) {

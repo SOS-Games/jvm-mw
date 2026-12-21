@@ -34,6 +34,9 @@ When a topic ships, delete its row here.
 
 ## Future: mod physics objects
 
-Not a small slice. Do not spec it until the engine-physics kinematic bodies are confirmed in-game.
+Not a small slice. Script-driven platforms and lifts shipped in
+batch next26 the upstream way (static bodies teleported by script,
+player carried explicitly) — the kinematic-body variant below is
+only for animated mod objects, NIF controllers, and Lua movers.
 
-Animated mod objects (NIF controllers, Lua-moved platforms, lifts) would create a kinematic body from the triangles `BulletWorld` already cooks, then call `setKinematicTarget` with that node's world matrix each frame. The player motor can ride that body or be pushed out of it. Today's doors and taken items stay static collision objects updated by `syncFollowers`. The player capsule, step, and push impulse stay the OpenMW numbers, with push left off.
+Animated mod objects would create a kinematic body from the triangles `BulletWorld` already cooks, then call `setKinematicTarget` with that node's world matrix each frame. The player motor can ride that body or be pushed out of it. Today's doors, taken items, and scripted platforms stay static collision objects updated by `syncFollowers`. The player capsule, step, and push impulse stay the OpenMW numbers, with push left off.

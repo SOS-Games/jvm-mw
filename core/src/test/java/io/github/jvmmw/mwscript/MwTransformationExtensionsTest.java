@@ -2,7 +2,9 @@ package io.github.jvmmw.mwscript;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +30,13 @@ class MwTransformationExtensionsTest {
         String placedItem;
         int direction = -1;
         int scaleCalls;
+        // Batch next26 Slice 1: platform-carry recording state.
+        boolean baseNode = true;
+        float[] attitude = {0f, 0f, 0f, 1f};
+        List<String> standingOn = new ArrayList<>();
+        final List<String> moveIds = new ArrayList<>();
+        final List<float[]> moveDiffs = new ArrayList<>();
+        float frameDuration = 0.5f;
 
         @Override public String searchPtr(String id) { return "to1".equals(id) ? "to1" : ""; }
         @Override public boolean isInCell(String id) { return inCell; }
@@ -50,8 +59,14 @@ class MwTransformationExtensionsTest {
 
         @Override public String moveObjectBy(String id, float[] diff, boolean adjust) {
             movedDiff = diff.clone();
+            moveIds.add(id);
+            moveDiffs.add(diff.clone());
             return id;
         }
+
+        @Override public boolean hasBaseNode(String id) { return baseNode; }
+        @Override public float[] attitudeOf(String id) { return attitude.clone(); }
+        @Override public List<String> getActorsStandingOn(String id) { return standingOn; }
 
         @Override public String createItem(String itemId) {
             placedItem = itemId;
@@ -65,7 +80,7 @@ class MwTransformationExtensionsTest {
 
         @Override public void scaleObject(String id, float scale) { scaleCalls++; }
         @Override public float scaleOf(String id) { return 2f; }
-        @Override public float getFrameDuration() { return 0.5f; }
+        @Override public float getFrameDuration() { return frameDuration; }
     }
 
     private static TransformationExtensions.Keyword keyword(String name) {
@@ -198,6 +213,155 @@ class MwTransformationExtensionsTest {
         assertEquals(0, fake.direction);
         assertEquals(2, fake.scaleCalls);
         assertEquals("item1", fake.placedItem);
+    }
+
+    // Batch next26 Slice 1 rows. Implicit target in every row is the
+    // FakeContext default "actor1"; the rider is "rider1". Stack for
+    // Move/MoveWorld: speed pushed first, axis literal index on top
+    // (OpMove reads get(0) as axis, pops, then get(0) as speed).
+    // Fake frame duration defaults to 0.5.
+
+    @Test
+    void moveWorldCarriesStandingActorsFirst() {
+        // transformationextensions.cpp:760-793: diff = 4 * 0.5 = 2.0 on z;
+        // standing actors move BEFORE the platform itself.
+        FakeTransform fake = new FakeTransform();
+        fake.standingOn.add("rider1");
+        MwRuntime runtime = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "z");
+        runtime.push(4f);
+        runtime.push(0);
+        new TransformationExtensions.OpMoveWorld(false, fake).execute(runtime);
+        assertEquals(List.of("rider1", "actor1"), fake.moveIds);
+        for (float[] diff : fake.moveDiffs) {
+            assertEquals(0f, diff[0]);
+            assertEquals(0f, diff[1]);
+            assertEquals(2f, diff[2]);
+        }
+    }
+
+    @Test
+    void moveRotatesDiffByAttitudeAndCarriesSameDiff() {
+        // transformationextensions.cpp:714-758: Move diff = attitude * (axis * speed * dt).
+        // Attitude = +90 degrees about Z, axis x, speed 8 * dt 0.5 = 4 -> diff (0, 4, 0);
+        // the standing rider receives the identical rotated diff.
+        FakeTransform fake = new FakeTransform();
+        fake.standingOn.add("rider1");
+        fake.attitude = new float[] {0f, 0f, 0.7071068f, 0.7071068f};
+        MwRuntime runtime = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "x");
+        runtime.push(8f);
+        runtime.push(0);
+        new TransformationExtensions.OpMove(false, fake).execute(runtime);
+        assertEquals(List.of("rider1", "actor1"), fake.moveIds);
+        for (float[] diff : fake.moveDiffs) {
+            assertEquals(0f, diff[0], 1e-4);
+            assertEquals(4f, diff[1], 1e-4);
+            assertEquals(0f, diff[2], 1e-4);
+        }
+    }
+
+    @Test
+    void moveRequiresBaseNodeButMoveWorldDoesNot() {
+        // transformationextensions.cpp:747-748: Move silently no-ops without a base
+        // node; MoveWorld (760-793) has no such gate.
+        FakeTransform fake = new FakeTransform();
+        fake.baseNode = false;
+        MwRuntime runtime = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "z");
+        runtime.push(4f);
+        runtime.push(0);
+        new TransformationExtensions.OpMove(false, fake).execute(runtime);
+        assertEquals(List.of(), fake.moveIds);
+
+        MwRuntime runtime2 = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "z");
+        runtime2.push(4f);
+        runtime2.push(0);
+        new TransformationExtensions.OpMoveWorld(false, fake).execute(runtime2);
+        assertEquals(List.of("actor1"), fake.moveIds);
+    }
+
+    @Test
+    void moveBadAxisDoesNothing() {
+        // Axis "w" matches no branch after both args are popped: no carry, no self move.
+        FakeTransform fake = new FakeTransform();
+        fake.standingOn.add("rider1");
+        MwRuntime runtime = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "w");
+        runtime.push(4f);
+        runtime.push(0);
+        new TransformationExtensions.OpMove(false, fake).execute(runtime);
+        assertEquals(List.of(), fake.moveIds);
+
+        MwRuntime runtime2 = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "w");
+        runtime2.push(4f);
+        runtime2.push(0);
+        new TransformationExtensions.OpMoveWorld(false, fake).execute(runtime2);
+        assertEquals(List.of(), fake.moveIds);
+    }
+
+    @Test
+    void moveWorldEmptyStandingListMovesSelfOnly() {
+        FakeTransform fake = new FakeTransform();
+        MwRuntime runtime = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "z");
+        runtime.push(4f);
+        runtime.push(0);
+        new TransformationExtensions.OpMoveWorld(false, fake).execute(runtime);
+        assertEquals(List.of("actor1"), fake.moveIds);
+        assertEquals(2f, fake.moveDiffs.get(0)[2]);
+    }
+
+    @Test
+    void moveZeroDurationStillCarriesWithZeroDiff() {
+        // movement = speed * 0 = 0; upstream still fires carry + self calls.
+        FakeTransform fake = new FakeTransform();
+        fake.frameDuration = 0f;
+        fake.standingOn.add("rider1");
+        MwRuntime runtime = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "z");
+        runtime.push(4f);
+        runtime.push(0);
+        new TransformationExtensions.OpMoveWorld(false, fake).execute(runtime);
+        assertEquals(List.of("rider1", "actor1"), fake.moveIds);
+        assertEquals(0f, fake.moveDiffs.get(0)[2]);
+    }
+
+    @Test
+    void setPosPlatformDoesNotClamp() {
+        // transformationextensions.cpp:315-329 clamp is actor-only: a platform
+        // (actor=false) set to z=5 from z=30 moves by (0, 0, -25) even though
+        // terrain height 12 would clamp an actor (contrast setPosZClampsActorsToTerrainHeight).
+        FakeTransform fake = new FakeTransform();
+        fake.actor = false;
+        fake.exterior = true;
+        fake.terrain = 12f;
+        fake.fromPos = new float[] {10f, 20f, 30f};
+        MwRuntime runtime = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "z");
+        runtime.push(5f);
+        runtime.push(0);
+        new TransformationExtensions.OpSetPos(false, fake).execute(runtime);
+        assertEquals(0f, fake.movedDiff[0]);
+        assertEquals(0f, fake.movedDiff[1]);
+        assertEquals(-25f, fake.movedDiff[2]);
+    }
+
+    @Test
+    void rotateNonPlayerAppliesToNamedAxis() {
+        // transformationextensions.cpp:646-656: non-player x rotation adds
+        // DegreesToRadians(90 * 0.5) = PI/4 to rot.x; rot.z untouched.
+        FakeTransform fake = new FakeTransform();
+        fake.player = false;
+        MwRuntime runtime = ExtensionOpcodeTestSupport.runtime(
+            new ExtensionOpcodeTestSupport.FakeContext(), "x");
+        runtime.push(90f);
+        runtime.push(0);
+        new TransformationExtensions.OpRotate(false, fake).execute(runtime);
+        assertEquals((float) (Math.PI / 4), fake.rotated[0], 1e-6);
+        assertEquals(0f, fake.rotated[2]);
     }
 
     @Test

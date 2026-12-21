@@ -58,6 +58,26 @@ class PlacedEnabledByCellTest {
         return ref;
     }
 
+    @Test
+    void takeKeyKeysOnStartPoseNotLivePos() {
+        // Batch next26 Slice 2: scripted Move mutates live pos; takeKey must
+        // stay on the ESM start pose so save identity survives platform moves.
+        // Fresh-load refs have start == pos (EsmFile DATA snapshot), so keys
+        // for unmoved refs are byte-identical to the pre-change format.
+        CellRef ref = ref(9, "platform_ref");
+        ref.startPos[0] = 100f;
+        ref.startPos[1] = 200f;
+        ref.startPos[2] = 30f;
+        ref.pos[0] = 100f;
+        ref.pos[1] = 200f;
+        ref.pos[2] = 30f;
+        String fresh = ref.takeKey();
+        assertEquals("9:platform_ref:100.0:200.0:30.0", fresh);
+        ref.pos[0] = 555f;
+        ref.pos[2] = -40f;
+        assertEquals(fresh, ref.takeKey());
+    }
+
     private static byte[] writeBytes(
             List<PlacedEnabledByCellSection.PlacedEnabledByCell> enabled)
             throws IOException {

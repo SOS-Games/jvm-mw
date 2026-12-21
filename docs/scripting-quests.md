@@ -8,9 +8,11 @@ consume it.
 
 ## Where things stand
 
-- No script of any kind runs. Script text in the data is never
-  read; objects never fire events; quests have no stages and the
-  journal has nothing to record.
+- MWScript runs (global scripts and attached per-ref scripts).
+  Scripted movement of placed objects landed in batch next26:
+  platforms and lifts move with their collision and carry the
+  standing player. NPC riders, moved-position save persistence,
+  and full event parity remain open.
 - Dialogue, factions, and crime are specced to need quest state
   later. Combat AI, trading, and doors all currently change state
   from Java rules only.

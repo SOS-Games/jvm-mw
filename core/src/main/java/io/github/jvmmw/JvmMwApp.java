@@ -545,6 +545,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final java.util.List<Object> mwScriptedRefs = new java.util.ArrayList<>();
     private EsmFile.LoadedCell lastMwCell;
     private boolean mwErrorLogged;
+    /** Frame duration shared by all MWScript Move/Rotate opcodes this frame (batch next26). */
+    private float mwFrameDt;
     /** Translation storage for dialogue/journal topics (translation.cpp @ f4bec41). */
     private io.github.jvmmw.translation.TranslationStorage translationStorage;
     /** Debug GL overlays (inert until data feeders publish; F8/F10 toggles). */
@@ -1552,6 +1554,64 @@ public final class JvmMwApp extends ApplicationAdapter {
             return null;
         }
         return groundcoverStore;
+    }
+
+    // Batch next26 Slice 3 helpers for the transformation adapter below.
+    private io.github.jvmmw.esm.CellRef resolveTransformRef(String id) {
+        if (mwWorld == null || id == null) {
+            return null;
+        }
+        Object ptr = mwWorld.resolveExplicit(id, false);
+        return ptr instanceof io.github.jvmmw.esm.CellRef ref ? ref : null;
+    }
+
+    private static boolean isTransformPlayer(String id) {
+        return id != null && "player".equalsIgnoreCase(id);
+    }
+
+    private boolean playerStandingOnRef(String id) {
+        io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+        return ref != null && cellBuilder != null
+            && BulletWorld.playerStandingOn(cellBuilder.nodeForRef(ref));
+    }
+
+    /** OSG attitude quat {x,y,z,w} for TES euler rot: Qz(-rot[2]) * Qy(-rot[1]) * Qx(-rot[0]). */
+    private static float[] transformAttitudeOf(float[] rot) {
+        float[] qx = {-sinHalf(rot[0]), 0f, 0f, cosHalf(rot[0])};
+        float[] qy = {0f, -sinHalf(rot[1]), 0f, cosHalf(rot[1])};
+        float[] qz = {0f, 0f, -sinHalf(rot[2]), cosHalf(rot[2])};
+        return io.github.jvmmw.mwscript.TransformationExtensions.quatMultiply(qz,
+            io.github.jvmmw.mwscript.TransformationExtensions.quatMultiply(qy, qx));
+    }
+
+    private static float sinHalf(float radians) {
+        return (float) Math.sin(radians * 0.5f);
+    }
+
+    private static float cosHalf(float radians) {
+        return (float) Math.cos(radians * 0.5f);
+    }
+
+    /** TES euler XYZ from OSG attitude quat {x,y,z,w} (inverse of transformAttitudeOf). */
+    private static float[] transformEulerOf(float[] quat) {
+        com.badlogic.gdx.math.Quaternion q = new com.badlogic.gdx.math.Quaternion();
+        q.x = quat[0];
+        q.y = quat[1];
+        q.z = quat[2];
+        q.w = quat[3];
+        com.badlogic.gdx.math.Matrix4 m = new com.badlogic.gdx.math.Matrix4().set(q);
+        float[] v = m.val;
+        float ry = (float) Math.asin(Math.max(-1f, Math.min(1f, -v[2])));
+        float rx;
+        float rz;
+        if (Math.abs(Math.cos(ry)) > 1e-6f) {
+            rx = (float) Math.atan2(v[6], v[10]);
+            rz = (float) Math.atan2(v[4], v[0]);
+        } else {
+            rx = 0f;
+            rz = (float) Math.atan2(v[4], v[0]);
+        }
+        return new float[] {rx, ry, rz};
     }
 
     private java.util.Map<String, String> groundcoverRegistry() {
@@ -6154,6 +6214,207 @@ public final class JvmMwApp extends ApplicationAdapter {
                 public String searchPtr(String id) {
                     return world.resolveExplicit(id, false) != null ? id : "";
                 }
+
+                // OpenMW miscextensions.cpp:949,960 @ f4bec41 via
+                // worldimp.cpp:2352-2368: standing-on queries. Player-only seam
+                // (batch next26): NPC riders deferred (Slice 3 Deferred).
+                @Override
+                public boolean getPlayerStandingOn(String id) {
+                    return playerStandingOnRef(id);
+                }
+
+                @Override
+                public boolean getActorStandingOn(String id) {
+                    return playerStandingOnRef(id);
+                }
+            };
+            // Transformation opcodes (transformationextensions.cpp @ f4bec41):
+            // script-driven platform motion + explicit standing carry (batch
+            // next26). Player-only carry this batch; NPC riders and the
+            // Position/COC/PlaceItem callback family stay deferred defaults.
+            // Freeze knob DebugVars.kinematic gates application only.
+            scriptCallbacks.transformation =
+                new io.github.jvmmw.mwscript.TransformationExtensions.Callbacks() {
+                @Override
+                public boolean isInCell(String id) {
+                    return isTransformPlayer(id) ? loadedCell != null
+                        : resolveTransformRef(id) != null;
+                }
+
+                @Override
+                public String worldspaceOf(String id) {
+                    return loadedCell != null && !loadedCell.interior ? "" : null;
+                }
+
+                @Override
+                public float[] positionOf(String id) {
+                    if (isTransformPlayer(id)) {
+                        return new float[] {eye.x, -eye.z, eye.y - EYE_HEIGHT};
+                    }
+                    io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+                    return ref == null ? new float[3] : ref.pos.clone();
+                }
+
+                @Override
+                public float[] startingPositionOf(String id) {
+                    if (isTransformPlayer(id)) {
+                        return positionOf(id);
+                    }
+                    io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+                    return ref == null ? new float[3] : ref.startPos.clone();
+                }
+
+                @Override
+                public float[] rotationOf(String id) {
+                    io.github.jvmmw.esm.CellRef ref = isTransformPlayer(id) ? null
+                        : resolveTransformRef(id);
+                    return ref == null ? new float[3] : ref.rot.clone();
+                }
+
+                @Override
+                public float[] startingRotationOf(String id) {
+                    io.github.jvmmw.esm.CellRef ref = isTransformPlayer(id) ? null
+                        : resolveTransformRef(id);
+                    return ref == null ? new float[3] : ref.startRot.clone();
+                }
+
+                @Override
+                public float scaleOf(String id) {
+                    io.github.jvmmw.esm.CellRef ref = isTransformPlayer(id) ? null
+                        : resolveTransformRef(id);
+                    return ref == null ? 1f : ref.scale;
+                }
+
+                @Override
+                public float[] attitudeOf(String id) {
+                    io.github.jvmmw.esm.CellRef ref = isTransformPlayer(id) ? null
+                        : resolveTransformRef(id);
+                    return ref == null ? new float[] {0f, 0f, 0f, 1f}
+                        : transformAttitudeOf(ref.rot);
+                }
+
+                @Override
+                public boolean hasBaseNode(String id) {
+                    if (isTransformPlayer(id)) {
+                        return true;
+                    }
+                    io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+                    if (ref == null || !ref.enabled || cellBuilder == null) {
+                        return false;
+                    }
+                    SceneNode node = cellBuilder.nodeForRef(ref);
+                    return node != null && node.visible;
+                }
+
+                @Override
+                public java.util.List<String> getActorsStandingOn(String id) {
+                    return playerStandingOnRef(id) ? java.util.List.of("player")
+                        : java.util.List.of();
+                }
+
+                @Override
+                public String moveObjectBy(String id, float[] diff, boolean adjust) {
+                    if (!DebugVars.kinematic) {
+                        return id;
+                    }
+                    if (isTransformPlayer(id)) {
+                        eye.x += diff[0];
+                        eye.y += diff[2];
+                        eye.z -= diff[1];
+                        return id;
+                    }
+                    io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+                    if (ref != null) {
+                        ref.pos[0] += diff[0];
+                        ref.pos[1] += diff[1];
+                        ref.pos[2] += diff[2];
+                        if (cellBuilder != null) {
+                            cellBuilder.applyScriptedMove(ref);
+                        }
+                    }
+                    return id;
+                }
+
+                @Override
+                public void rotateObject(String id, float[] rot, boolean inverseOrder) {
+                    if (!DebugVars.kinematic || isTransformPlayer(id)) {
+                        return;
+                    }
+                    io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+                    if (ref != null) {
+                        System.arraycopy(rot, 0, ref.rot, 0, 3);
+                        if (cellBuilder != null) {
+                            cellBuilder.applyScriptedMove(ref);
+                        }
+                    }
+                }
+
+                @Override
+                public void rotateWorldObject(String id, float[] quaternion) {
+                    if (!DebugVars.kinematic || isTransformPlayer(id)) {
+                        return;
+                    }
+                    io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+                    if (ref != null) {
+                        System.arraycopy(transformEulerOf(quaternion), 0, ref.rot, 0, 3);
+                        if (cellBuilder != null) {
+                            cellBuilder.applyScriptedMove(ref);
+                        }
+                    }
+                }
+
+                @Override
+                public void scaleObject(String id, float scale) {
+                    if (!DebugVars.kinematic || isTransformPlayer(id)) {
+                        return;
+                    }
+                    io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+                    if (ref != null) {
+                        ref.scale = scale;
+                        if (cellBuilder != null) {
+                            cellBuilder.applyScriptedMove(ref);
+                        }
+                    }
+                }
+
+                @Override
+                public boolean isActor(String id) {
+                    if (isTransformPlayer(id)) {
+                        return true;
+                    }
+                    io.github.jvmmw.esm.CellRef ref = resolveTransformRef(id);
+                    if (ref == null || loadedCell == null || loadedCell.objects == null) {
+                        return false;
+                    }
+                    io.github.jvmmw.esm.EsmObject obj = loadedCell.objects.get(
+                        ref.refId.toLowerCase(java.util.Locale.ROOT));
+                    return obj != null && obj.rec != null
+                        && (obj.rec.startsWith("NPC") || obj.rec.equals("CREA"));
+                }
+
+                @Override
+                public boolean isPlayer(String id) {
+                    return isTransformPlayer(id);
+                }
+
+                @Override
+                public boolean isCellExterior(String id) {
+                    return loadedCell != null && !loadedCell.interior;
+                }
+
+                @Override
+                public float terrainHeightAt(float[] pos, String worldspaceId) {
+                    if (loadedCell == null || loadedCell.interior) {
+                        return -Float.MAX_VALUE;
+                    }
+                    float hit = BulletWorld.floorY(pos[0], eye.y, -pos[1]);
+                    return Float.isNaN(hit) ? -Float.MAX_VALUE : hit;
+                }
+
+                @Override
+                public float getFrameDuration() {
+                    return mwFrameDt;
+                }
             };
             // Container opcodes (containerextensions.cpp:84-184 @ f4bec41):
             // player-only parity via the dialogue ScriptEffects; non-player
@@ -9840,6 +10101,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         if (mwHost != null && !isLoading() && !chargenActive) {
+            // OpenMW engine.cpp:196 @ f4bec41: frameDuration set once before any
+            // script runs this frame (globals here, per-ref scripts later).
+            mwFrameDt = Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime();
             try {
                 mwHost.manager().runGlobalScripts();
             } catch (Throwable failure) {

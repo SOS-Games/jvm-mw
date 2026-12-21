@@ -2,11 +2,15 @@ package io.github.jvmmw.render;
 
 import com.badlogic.gdx.math.Vector3;
 
+import io.github.jvmmw.esm.CellRef;
+import io.github.jvmmw.esm.EsmObject;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -112,6 +116,41 @@ class BulletWorldMoveTest {
         }
         assertEquals("", BulletWorld.blockReason());
         assertEquals("wall0", BulletWorld.lastBlockReason());
+    }
+
+    @Test
+    void livePosePredicateRows() {
+        // Batch next26 Slice 2: scripted refs/records cook live/follow bodies so
+        // scripted Move carries collision; DOOR/CONT/takeable unchanged.
+        EsmObject stat = new EsmObject();
+        stat.rec = "STAT";
+        CellRef ref = new CellRef();
+        assertFalse(CellSceneBuilder.livePose(stat, ref));
+        ref.scriptId = "lift_script";
+        assertTrue(CellSceneBuilder.livePose(stat, ref));
+        ref.scriptId = "";
+        stat.scriptId = "record_script";
+        assertTrue(CellSceneBuilder.livePose(stat, ref));
+        stat.scriptId = "";
+        stat.rec = "DOOR";
+        assertTrue(CellSceneBuilder.livePose(stat, ref));
+        stat.rec = "CONT";
+        assertTrue(CellSceneBuilder.livePose(stat, ref));
+    }
+
+    @Test
+    void playerStandingOnUnknownNodeIsFalse() {
+        // No synthetic CollisionMesh factory exists headlessly (built from
+        // NIFs only), so the true standing-on-live-body row is GL-manual
+        // (Slice 3 ride check). Headless floor: terrain stand + no live
+        // body under the queried node -> false.
+        floor();
+        Vector3 eye = stand(0f, 0f);
+        for (int i = 0; i < 3; i++) {
+            BulletWorld.move(eye, 0f, 0f, 0f, DT);
+        }
+        assertFalse(BulletWorld.playerStandingOn(new SceneNode()));
+        assertFalse(BulletWorld.playerStandingOn(null));
     }
 
     private static Vector3 stand(float x, float z) {

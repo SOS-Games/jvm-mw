@@ -24,10 +24,10 @@ it must wait for data or another system first.
   groundwork first.
 - **Controller menus. Large single project.** Menus driven by a game
   controller, including how pinned windows behave under them.
-- **Moving platforms and lifts. Large single project.** Objects that
-  move and carry collision (animated doors are the only moving things
-  today, and they stay static for collision). Needs the moving-object
-  collision bodies confirmed first.
+- **Moving platforms and lifts. Bounded v1 shipped (batch next26).**
+  Script-driven platforms move with their collision and carry the
+  player. Still missing: NPC/creature riders, remembering a moved
+  platform's position in saves, and far-tile movers.
 - **Swimming movement. Mostly done.** You float, steer up and down
   by aiming, climb out on shores, and breathe only drains with
   your head under (batch next24). Still missing: full 3D steering

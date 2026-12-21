@@ -62,6 +62,19 @@ it a big topic with slices.
 - Frame cost measured with several movers live; parked bodies
   cost nothing.
 
+## Batch next26 note (Dec 2026)
+
+Game platforms and lifts shipped **without** kinematic bodies,
+matching upstream: placed objects keep static collision bodies,
+scripts teleport them, and riders standing on a platform are
+moved by the same script diff first (`Move`/`MoveWorld` carry,
+player only in v1). The design above remains the future route
+for animated mod objects, NIF controllers, and Lua movers.
+`jvmmw.debug.kinematic=0` landed as the freeze gate for the
+script route (scripts run, application skipped). The engine
+console count for kinematic bodies is `physics.stats`
+(`data.kinematic`), not `physics.bodies` (the body list).
+
 ## Non-goals
 
 Rigid-body ragdolls, vehicles, hand-carried physics objects, and

@@ -50,8 +50,10 @@ detail lives in the parity ledgers under
   (sky atmosphere is the known one) still uses a hardcoded value.
 - **Navigation extras are not in the data we build.** The walking mesh
   comes from a ready-made database plus a per-cell bake. Data for
-  special links (jump-up ledges, doors the pathfinder must use) and
-  for moving objects is not built.
+  special links (jump-up ledges, doors the pathfinder must use) is
+  not built. Script-driven platforms (batch next26) move without
+  navmesh data; other characters being carried by them is not
+  built yet.
 
 ## Settings and saves that do not keep everything
 

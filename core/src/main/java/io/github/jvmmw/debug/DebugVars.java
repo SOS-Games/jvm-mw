@@ -78,6 +78,14 @@ public final class DebugVars {
      */
     public static float groundcoverRenderingDistance = f("groundcoverRenderingDistance", 6144f);
 
+    /**
+     * Script-driven object motion (Move/Rotate) freeze for A/B checks
+     * (batch next26; docs/kinematic-objects.md promise). Off = scripts
+     * still run but Move/Rotate application is skipped. No upstream
+     * setting exists; debug-only, never saved.
+     */
+    public static boolean kinematic = b("kinematic", true);
+
     /** Sun shadow pass on/off. Off keeps the plain pre-shadow programs. */
     public static boolean shadows = b("shadows", true);
 
@@ -210,6 +218,7 @@ public final class DebugVars {
                 DebugVars::writeGroundcoverDensity);
         shared.register("groundcoverRenderingDistance", () -> Float.toString(groundcoverRenderingDistance),
                 DebugVars::writeGroundcoverRenderingDistance);
+        shared.register("kinematic", () -> kinematic ? "1" : "0", DebugVars::writeKinematic);
         shared.register("shadows", () -> shadows ? "1" : "0", DebugVars::writeShadows);
         shared.register("mercantile", () -> Float.toString(mercantile), DebugVars::writeMercantile);
         shared.register("merchantGold", () -> Float.toString(merchantGold), DebugVars::writeMerchantGold);
@@ -278,6 +287,11 @@ public final class DebugVars {
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
+    }
+
+    private static void writeKinematic(String raw) {
+        kinematic = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
     private static void writeGroundcover(String raw) {
@@ -429,6 +443,7 @@ public final class DebugVars {
             .append(" groundcover=").append(groundcover ? 1 : 0)
             .append(" groundcoverDensity=").append(groundcoverDensity)
             .append(" groundcoverRenderingDistance=").append(groundcoverRenderingDistance)
+            .append(" kinematic=").append(kinematic ? 1 : 0)
             .append(" shadows=").append(shadows ? 1 : 0)
             .append(" mercantile=").append(mercantile)
             .append(" merchantGold=").append(merchantGold)

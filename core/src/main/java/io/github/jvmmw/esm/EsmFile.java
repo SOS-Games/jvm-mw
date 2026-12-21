@@ -2337,6 +2337,10 @@ public final class EsmFile {
                     ref.rot[0] = esm.getF32();
                     ref.rot[1] = esm.getF32();
                     ref.rot[2] = esm.getF32();
+                    // Start pose snapshot (batch next26): live pos/rot may be
+                    // script-mutated later; start* and takeKey() must not move.
+                    System.arraycopy(ref.pos, 0, ref.startPos, 0, 3);
+                    System.arraycopy(ref.rot, 0, ref.startRot, 0, 3);
                 }
                 case "DODT" -> {
                     esm.getSubHeader();
