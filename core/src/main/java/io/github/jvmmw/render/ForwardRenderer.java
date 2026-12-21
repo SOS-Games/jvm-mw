@@ -1047,7 +1047,8 @@ public final class ForwardRenderer {
         if (!node.skipMeshes) {
             for (int i = 0; i < node.meshes.size(); i++) {
                 MeshGpu mesh = node.meshes.get(i).mesh;
-                if (mesh.waterShader || mesh.skyShader) {
+                // Groundcover casts no shadow in v1 (batch next25).
+                if (mesh.waterShader || mesh.skyShader || mesh.groundcover) {
                     continue;
                 }
                 if (mesh.alphaBlend && !mesh.terrainPass) {
@@ -1596,6 +1597,9 @@ public final class ForwardRenderer {
         }
         if (profiler != null) {
             profiler.addDraw(pass, mesh.indexCount, mesh.farChunk);
+            if (mesh.groundcover) {
+                profiler.addGroundcoverDraw(mesh.indexCount);
+            }
         }
     }
 
@@ -1722,6 +1726,10 @@ public final class ForwardRenderer {
             tiny = featureCulled(cam, Gdx.graphics.getHeight(), CAMERA_FEATURE_PIXELS);
         }
         boolean tooFar = !mesh.terrainPass && !landmarkMesh() && beyondViewDistance(cam);
+        // Groundcover rendering-distance cap (batch next25; upstream
+        // default 6144, settings-default.cfg:1165 @ f4bec41): no landmark
+        // exemption, and never in the mirrored reflection pass.
+        boolean grassFar = mesh.groundcover && !reflection && beyondGroundcoverDistance(cam);
         if (reflection) {
             reflectCullBoxOverWater();
         }
@@ -1739,10 +1747,10 @@ public final class ForwardRenderer {
             }
             return true;
         }
-        if ((tiny || tooFar) && profiler != null) {
+        if ((tiny || tooFar || grassFar) && profiler != null) {
             profiler.addCulledFeature();
         }
-        boolean skip = tiny || tooFar;
+        boolean skip = tiny || tooFar || grassFar;
         return skip;
     }
 
@@ -1839,6 +1847,20 @@ public final class ForwardRenderer {
 
     /** Small clutter past OpenMW viewing distance. Landmarks still draw. */
     private boolean beyondViewDistance(PerspectiveCamera cam) {
+        return beyondDistance(cam, DebugVars.exteriorViewDistance);
+    }
+
+    /**
+     * Groundcover cap (batch next25): min(view distance, groundcover
+     * rendering distance) with no landmark exemption; a zero cap hides
+     * grass everywhere.
+     */
+    private boolean beyondGroundcoverDistance(PerspectiveCamera cam) {
+        float limit = Math.min(DebugVars.exteriorViewDistance, DebugVars.groundcoverRenderingDistance);
+        return limit <= 0f || beyondDistance(cam, limit);
+    }
+
+    private boolean beyondDistance(PerspectiveCamera cam, float limit) {
         float d2 = 0f;
         if (cam.position.x < cullBox.min.x) {
             float d = cullBox.min.x - cam.position.x;
@@ -1861,8 +1883,7 @@ public final class ForwardRenderer {
             float d = cam.position.z - cullBox.max.z;
             d2 += d * d;
         }
-        float viewDistance = DebugVars.exteriorViewDistance;
-        return d2 > viewDistance * viewDistance;
+        return d2 > limit * limit;
     }
 
     /**

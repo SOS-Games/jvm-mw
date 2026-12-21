@@ -87,6 +87,10 @@ public final class CellSceneBuilder {
     private final List<FarPlacement> farPending = new ArrayList<>();
     private long farPendingTileKey = Long.MIN_VALUE;
     private SceneNode farPendingNode;
+    /** Groundcover registry (lowercase STAT id -> mesh path); empty keeps the bake off. */
+    private Map<String, String> groundcoverRegistry = Map.of();
+    private int groundcoverTileIndex;
+    private final Map<String, Float> groundcoverRadiusByModel = new HashMap<>();
     private final List<MeshGpu> farChunkMeshes = new ArrayList<>();
     /** Stage 2 retained far records by tile key and by ref identity (no GL held). */
     private final Map<Long, List<FarPlacement>> farRetainedByTile = new HashMap<>();
@@ -362,6 +366,8 @@ public final class CellSceneBuilder {
         farRetainedByTile.clear();
         farRetainedByRef.clear();
         pendingFarRebuild.clear();
+        groundcoverTileIndex = 0;
+        groundcoverRadiusByModel.clear();
         levcRng = new Random();
         log.setLength(0);
         byRec = new TreeMap<>();
@@ -666,6 +672,9 @@ public final class CellSceneBuilder {
                 }
             }
             flushFarChunk();
+            if (!bakeGroundcover(start, budgetNanos)) {
+                return false;
+            }
             gpu = 2;
         }
         if (gpu == 2) {
@@ -1654,6 +1663,11 @@ public final class CellSceneBuilder {
     }
 
     /** Difficulty setting source for elemental-shield scaling (combat.cpp:399 @ f4bec41). */
+    /** Groundcover registry from GroundcoverStore (batch next25); null/empty disables the bake. */
+    public void setGroundcoverRegistry(Map<String, String> registry) {
+        groundcoverRegistry = registry == null ? Map.of() : registry;
+    }
+
     public void setDifficultySupplier(java.util.function.IntSupplier supplier) {
         if (mannequin != null) {
             mannequin.setDifficultySupplier(supplier);
@@ -2260,6 +2274,18 @@ public final class CellSceneBuilder {
         return boundRadius >= 0.01f * dist;
     }
 
+    /**
+     * Relaxed size rule for groundcover tufts (batch next25): the 1% far
+     * rule culls most grass cards beyond ~5k units, so merged grass keeps
+     * at 0.1% of its distance from the center cell instead. The hard
+     * render-distance cap lives in ForwardRenderer.
+     */
+    static boolean groundcoverKeep(float boundRadius, float dist) {
+        // Multiply form: 0.001f * dist rounds just past exact decimal
+        // thresholds at large distances (100f at 100000 breaks >=).
+        return boundRadius * 1000f >= dist;
+    }
+
     // OpenMW apps/openmw/mwworld/cellstore.cpp:286-290 @ f4bec41:
     // a restored disabled ref is removed from the scene at load
     // (the store keeps the ref). Pure predicate; place() gates on it.
@@ -2787,7 +2813,9 @@ public final class CellSceneBuilder {
         Iterator<MeshInstance> it = tileNode.meshes.iterator();
         while (it.hasNext()) {
             MeshInstance inst = it.next();
-            if (inst.mesh != null && inst.mesh.farChunk) {
+            // Groundcover merges survive far rebuilds untouched (batch next25):
+            // they carry no retained placements to reflush.
+            if (inst.mesh != null && inst.mesh.farChunk && !inst.mesh.groundcover) {
                 it.remove();
                 farChunkMeshes.remove(inst.mesh);
                 inst.mesh.dispose();
@@ -2868,6 +2896,88 @@ public final class CellSceneBuilder {
         return true;
     }
 
+    /**
+     * Merge groundcover instances into the far chunks tile by tile (batch
+     * next25; collectInstances port in GroundcoverPlacer). Runs after the
+     * ref loop, near and far tiles alike; groundcover refs never take the
+     * near place() path, so they stay collision-free decoration. Density
+     * was already applied by GroundcoverStore (single owner): collect runs
+     * at density 1.0 here. False means budget spent or a mesh still
+     * parsing; the same tile retries next step with nothing appended.
+     */
+    private boolean bakeGroundcover(long start, long budgetNanos) {
+        if (cell.interior || groundcoverRegistry.isEmpty() || cell.groundcoverByGrid.isEmpty()) {
+            return true;
+        }
+        while (groundcoverTileIndex < cell.tiles.size()) {
+            EsmFile.GridTile tile = cell.tiles.get(groundcoverTileIndex);
+            if (!bakeGroundcoverTile(tile)) {
+                return false;
+            }
+            groundcoverTileIndex++;
+            if (System.nanoTime() - start >= budgetNanos) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean bakeGroundcoverTile(EsmFile.GridTile tile) {
+        // Kept tiles keep their transferred node, grass merges included.
+        if (isKept(tile.gridX, tile.gridY)) {
+            return true;
+        }
+        long tileKey = gridKeyOf(tile.gridX, tile.gridY);
+        List<CellRef> refs = cell.groundcoverByGrid.get(tileKey);
+        if (refs == null || refs.isEmpty()) {
+            return true;
+        }
+        Map<String, List<GroundcoverPlacer.Entry>> byModel = GroundcoverPlacer.collect(
+            groundcoverRegistry, Map.of(tileKey, refs), 1f, tile.gridX + 0.5f, tile.gridY + 0.5f, 1f);
+        if (byModel.isEmpty()) {
+            return true;
+        }
+        for (String mesh : byModel.keySet()) {
+            if (waitForMesh(mesh)) {
+                return false;
+            }
+        }
+        float cx = (cell.gridX + 0.5f) * LandRecord.CELL_SIZE;
+        float cy = (cell.gridY + 0.5f) * LandRecord.CELL_SIZE;
+        boolean started = false;
+        for (Map.Entry<String, List<GroundcoverPlacer.Entry>> modelEntry : byModel.entrySet()) {
+            float baseRadius = groundcoverRadiusByModel.computeIfAbsent(modelEntry.getKey(), mesh -> {
+                try {
+                    return boundRadiusOf(instance(mesh));
+                } catch (Exception e) {
+                    return 0f;
+                }
+            });
+            for (GroundcoverPlacer.Entry entry : modelEntry.getValue()) {
+                float dx = entry.pos[0] - cx;
+                float dy = entry.pos[1] - cy;
+                float dist = (float) Math.sqrt(dx * dx + dy * dy);
+                if (!groundcoverKeep(baseRadius * Math.abs(entry.scale), dist)) {
+                    continue;
+                }
+                // Authored transform verbatim (groundcover.cpp:40-46 @ f4bec41):
+                // no height snap, no slope test.
+                Matrix4 local = new Matrix4();
+                EsmTransforms.setLocal(local, entry.pos, entry.rot, entry.scale);
+                FarPlacement rec = new FarPlacement(modelEntry.getKey(), local, null);
+                rec.groundcover = true;
+                if (!started) {
+                    farPendingTileKey = tileKey;
+                    farPendingNode = tileNodes.getOrDefault(tileKey, buildingRoot);
+                    started = true;
+                }
+                farPending.add(rec);
+            }
+        }
+        flushFarChunk();
+        return true;
+    }
+
     /** One kept far placement awaiting chunk merge (phase 67). */
     static final class FarPlacement {
         final String mesh;
@@ -2878,6 +2988,8 @@ public final class CellSceneBuilder {
         boolean visualEnabled;
         /** Size-culled (or taken/failed) at build: never enters any rebuild. */
         boolean culled;
+        /** Groundcover instance (batch next25): forced cutout material, no retention, no merge with statics. */
+        boolean groundcover;
 
         FarPlacement(String mesh, Matrix4 local) {
             this(mesh, local, null);
@@ -2984,6 +3096,8 @@ public final class CellSceneBuilder {
     private static final class FarGroup {
         final MeshGpu src;
         final FarMerger merger = new FarMerger();
+        /** Groundcover group (batch next25): no decimation, forced cutout material at emit. */
+        boolean groundcover;
 
         FarGroup(MeshGpu src) {
             this.src = src;
@@ -3001,7 +3115,7 @@ public final class CellSceneBuilder {
                 try {
                     SceneNode template = GpuCache.meshTemplate(
                         TexturePaths.normalizeMeshPath(placement.mesh));
-                    appendFarTemplate(groups, template, placement.local, true);
+                    appendFarTemplate(groups, template, placement.local, true, placement.groundcover);
                 } catch (Exception e) {
                     skippedNif++;
                     log.append("far chunk fail ").append(placement.mesh).append(' ')
@@ -3020,25 +3134,32 @@ public final class CellSceneBuilder {
     }
 
     private void appendFarTemplate(Map<String, FarGroup> groups, SceneNode node, Matrix4 parent,
-        boolean root) {
+        boolean root, boolean groundcover) {
         // The instance path overwrites the template root local with the placement
         // transform, so the root local itself never contributes.
         Matrix4 m = root ? new Matrix4(parent) : new Matrix4(parent).mul(node.local);
         if (!node.skipMeshes) {
             for (int i = 0; i < node.meshes.size(); i++) {
-                appendFarMesh(groups, node.meshes.get(i).mesh, m);
+                appendFarMesh(groups, node.meshes.get(i).mesh, m, groundcover);
             }
         }
         for (int i = 0; i < node.children.size(); i++) {
-            appendFarTemplate(groups, node.children.get(i), m, false);
+            appendFarTemplate(groups, node.children.get(i), m, false, groundcover);
         }
     }
 
-    private void appendFarMesh(Map<String, FarGroup> groups, MeshGpu src, Matrix4 m) {
+    private void appendFarMesh(Map<String, FarGroup> groups, MeshGpu src, Matrix4 m, boolean groundcover) {
         if (src.verts == null || src.indices == null) {
             return;
         }
-        FarGroup group = groups.computeIfAbsent(farSignature(src), k -> new FarGroup(src));
+        // Groundcover never merges with statics (batch next25): the prefix
+        // keeps groups apart even when the material signatures match.
+        String key = groundcover ? "gc:" + farSignature(src) : farSignature(src);
+        FarGroup group = groups.computeIfAbsent(key, k -> {
+            FarGroup g = new FarGroup(src);
+            g.groundcover = groundcover;
+            return g;
+        });
         if (group.merger.tryAppend(src.verts, src.indices, m)) {
             return;
         }
@@ -3089,7 +3210,8 @@ public final class CellSceneBuilder {
         }
         float[] verts = group.merger.trimVerts();
         short[] indices = group.merger.trimIndices();
-        float grid = farObjectGrid();
+        // Grid decimation collapses alpha cards (batch next25).
+        float grid = group.groundcover ? 0f : farObjectGrid();
         if (grid > 0f) {
             FarDecimate.Result decimated = FarDecimate.decimate(verts, indices, MeshGpu.STRIDE_FLOATS, grid);
             verts = decimated.verts;
@@ -3102,6 +3224,18 @@ public final class CellSceneBuilder {
         MeshGpu mesh = new MeshGpu(verts, indices);
         mesh.farChunk = true;
         copyFarMaterial(mesh, group.src);
+        if (group.groundcover) {
+            // Forced cutout material regardless of per-NIF props
+            // (groundcover.cpp:357-360 @ f4bec41): GEQUAL 128/255, blend off.
+            mesh.groundcover = true;
+            mesh.alphaTest = true;
+            mesh.alphaBlend = false;
+            mesh.alphaFunc = 6;
+            mesh.alphaRef = 128f / 255f;
+            mesh.cull = false;
+            mesh.depthWrite = true;
+            mesh.depthTest = true;
+        }
         farChunkMeshes.add(mesh);
         farChunks++;
         farPendingNode.meshes.add(new MeshInstance(mesh));

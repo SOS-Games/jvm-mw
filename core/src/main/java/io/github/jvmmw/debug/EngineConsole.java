@@ -34,7 +34,7 @@ import java.util.Map;
 /**
  * Engine console wired into the headless debug CLI. Commands are help,
  * engine.info, debug.vars, gl.timers, profile.sections, render.passes,
- * physics.stats, combat.ai, and barter.prices. No window. gl.timers stays unbound until the viewer has
+ * physics.stats, groundcover.stats, combat.ai, and barter.prices. No window. gl.timers stays unbound until the viewer has
  * created a pass timer. physics.stats stays unbound until a cell has a
  * collision world. render.passes binds a fresh frame pipeline here so the
  * headless CLI reports the pass order; item counts stay zero until the
@@ -62,6 +62,7 @@ public final class EngineConsole {
         new GlConsoleModule().register(registry);
         new RenderConsoleModule().register(registry);
         new PhysicsConsoleModule().register(registry);
+        registry.register(new GroundcoverStatsCommand());
         registry.register(new CombatAiCommand());
         registry.register(new BarterPricesCommand());
         registry.register(new MagicSpellCommand());
@@ -74,6 +75,38 @@ public final class EngineConsole {
         registry.register(new MovementSpeedsCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
+    }
+
+    /**
+     * Live groundcover counts (batch next25): loaded instances/chunks for
+     * the current exterior plus last-frame merged draws. Unbound outside
+     * the viewer, but the DebugVars statics always report.
+     */
+    private static final class GroundcoverStatsCommand implements Command {
+        @Override
+        public String name() {
+            return "groundcover.stats";
+        }
+
+        @Override
+        public String description() {
+            return "Groundcover instances/chunks and last-frame draws (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            GroundcoverProbe.Snapshot snapshot = GroundcoverProbe.snapshot();
+            Json.Obj data = Json.obj()
+                .put("bound", snapshot != null)
+                .put("enabled", DebugVars.groundcover)
+                .put("density", (double) DebugVars.groundcoverDensity)
+                .put("renderingDistance", (double) DebugVars.groundcoverRenderingDistance)
+                .put("instances", snapshot == null ? 0 : snapshot.instances())
+                .put("chunks", snapshot == null ? 0 : snapshot.chunks())
+                .put("draws", snapshot == null ? 0 : snapshot.draws())
+                .put("tris", snapshot == null ? 0 : snapshot.tris());
+            return CommandResult.ok(data);
+        }
     }
 
     /**

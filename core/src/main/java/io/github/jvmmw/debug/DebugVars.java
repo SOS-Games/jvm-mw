@@ -61,6 +61,23 @@ public final class DebugVars {
      */
     public static float exteriorViewDistance = f("exteriorViewDistance", 7168f);
 
+    /**
+     * Groundcover (grass from plugin files) on/off. Off by default
+     * (Groundcover/enabled, settings-default.cfg:1155-1180 @ f4bec41).
+     * Read at store build on cell load; toggling takes effect on the
+     * next exterior load.
+     */
+    public static boolean groundcover = b("groundcover", false);
+
+    /** Groundcover density 0..1 (Groundcover/density @ f4bec41). Applied when the store builds. */
+    public static float groundcoverDensity = f("groundcoverDensity", 1f);
+
+    /**
+     * Groundcover rendering distance in TES units, no upper clamp
+     * (Groundcover/rendering distance @ f4bec41). Read live per frame.
+     */
+    public static float groundcoverRenderingDistance = f("groundcoverRenderingDistance", 6144f);
+
     /** Sun shadow pass on/off. Off keeps the plain pre-shadow programs. */
     public static boolean shadows = b("shadows", true);
 
@@ -188,6 +205,11 @@ public final class DebugVars {
         shared.register("dumpDiagnostics", () -> dumpDiagnostics ? "1" : "0", null);
         shared.register("exteriorViewDistance", () -> Float.toString(exteriorViewDistance),
                 DebugVars::writeExteriorViewDistance);
+        shared.register("groundcover", () -> groundcover ? "1" : "0", DebugVars::writeGroundcover);
+        shared.register("groundcoverDensity", () -> Float.toString(groundcoverDensity),
+                DebugVars::writeGroundcoverDensity);
+        shared.register("groundcoverRenderingDistance", () -> Float.toString(groundcoverRenderingDistance),
+                DebugVars::writeGroundcoverRenderingDistance);
         shared.register("shadows", () -> shadows ? "1" : "0", DebugVars::writeShadows);
         shared.register("mercantile", () -> Float.toString(mercantile), DebugVars::writeMercantile);
         shared.register("merchantGold", () -> Float.toString(merchantGold), DebugVars::writeMerchantGold);
@@ -252,6 +274,35 @@ public final class DebugVars {
             float value = Float.parseFloat(raw.trim());
             if (Float.isFinite(value)) {
                 activateDist = Math.max(-1f, value);
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeGroundcover(String raw) {
+        groundcover = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    /** Groundcover/density clamp [0,1] (categories/groundcover.hpp:22 @ f4bec41). */
+    private static void writeGroundcoverDensity(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                groundcoverDensity = Math.max(0f, Math.min(1f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    /** Groundcover/rendering distance floor 0, no upper clamp (sanitizerimpl.cpp:29 @ f4bec41). */
+    private static void writeGroundcoverRenderingDistance(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                groundcoverRenderingDistance = Math.max(0f, value);
             }
         } catch (RuntimeException ignored) {
             // Keep the current value.
@@ -375,6 +426,9 @@ public final class DebugVars {
             .append(" idleDuration=").append(idleDuration)
             .append(" gpuTimers=").append(gpuTimers ? 1 : 0)
             .append(" exteriorViewDistance=").append(exteriorViewDistance)
+            .append(" groundcover=").append(groundcover ? 1 : 0)
+            .append(" groundcoverDensity=").append(groundcoverDensity)
+            .append(" groundcoverRenderingDistance=").append(groundcoverRenderingDistance)
             .append(" shadows=").append(shadows ? 1 : 0)
             .append(" mercantile=").append(mercantile)
             .append(" merchantGold=").append(merchantGold)

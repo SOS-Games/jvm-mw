@@ -33,8 +33,10 @@ detail lives in the parity ledgers under
   the base files is used; locale bundles have no reader.
 - **Voice lines are not loaded.** There are no voice recordings in the
   game data we use, and no reader for them.
-- **Groundcover data is never loaded.** The plant-carpet files used by
-  groundcover mods are not read at all (see missing-systems).
+- **Groundcover data loads only when configured.** The plant-carpet
+  files used by groundcover mods are read only when listed in
+  `jvmmw.data.groundcover` with `jvmmw.debug.groundcover=1`; they are
+  not part of the default data set (see missing-systems).
 - **Script storage for mods is absent.** Mod scripts have nowhere to
   keep their saved variables between sessions.
 

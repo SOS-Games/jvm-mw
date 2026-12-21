@@ -121,6 +121,7 @@ public final class DebugCli {
             gradlew.bat :core:debugCli --args="engine debug.vars"
             gradlew.bat :core:debugCli --args="engine gl.timers"
             gradlew.bat :core:debugCli --args="engine profile.sections"
+            gradlew.bat :core:debugCli --args="engine groundcover.stats"
 
             nif        Node tree + local transforms. VFS path extracts from BSA into testdata/.
             cell       One interior: fog, spawn, doors, NPCs. Kit STAT lines include world AABB.
@@ -150,8 +151,8 @@ public final class DebugCli {
             navpath    Detour polyline from inbound spawn 512 TES east. Interior name or exterior grid.
                        Prints db= tiles= path= and wp= TES corners. path=0 if the db is missing.
             engine     One JSON object from the engine console. help, engine.info, debug.vars,
-                       gl.timers, profile.sections. No window, so gl.timers is unbound until
-                       the viewer has a pass timer.
+                       gl.timers, profile.sections, groundcover.stats. No window, so gl.timers
+                       and groundcover.stats are unbound until the viewer runs.
 
             Viewer: HUD Dump or F3 copies camera/fog/perf to the clipboard and writes build/debug-snapshot.txt.
             F4 toggles the fps overlay. Wait for overlay n=60 before treating fps as settled. Headless CLI has no fps.

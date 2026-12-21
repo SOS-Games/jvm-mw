@@ -82,4 +82,27 @@ class FrameProfilerTest {
         assertTrue(settled.toString().contains("hitches33=0"));
         assertTrue(profiler.worstFrameMs > 0f);
     }
+
+    // Batch next25 Slice 4 append. Parent wiring under test
+    // (post-edit API, failure until it lands is expected):
+    // FrameProfiler.groundcoverInstances / groundcoverChunks fields
+    // beside landTiles, appended on the appendDump meshes line after
+    // landTiles=. Loaded-count semantics (fillSceneCounts), not
+    // beginFrame/endFrame last* counters. This file lives in debug/
+    // (contract Slice 4 Tests says render/; re-located by content).
+    @Test
+    void dumpShowsGroundcoverCounts() {
+        FrameProfiler profiler = new FrameProfiler();
+        StringBuilder fresh = new StringBuilder();
+        profiler.appendDump(fresh);
+        assertTrue(fresh.toString().contains("groundcover=0 groundcoverChunks=0"),
+            fresh.toString());
+
+        profiler.groundcoverInstances = 123;
+        profiler.groundcoverChunks = 4;
+        StringBuilder loaded = new StringBuilder();
+        profiler.appendDump(loaded);
+        assertTrue(loaded.toString().contains("groundcover=123 groundcoverChunks=4"),
+            loaded.toString());
+    }
 }

@@ -12,7 +12,7 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **Frame rate at long view** | Draw-bound at high viewpoints (about 4200 main draws plus reflection and shadow redraws). Parked plan: [fps-improvement.md](fps-improvement.md). |
 | **Shadows** | Done. Shadow maps shipped; spec: [shadows.md](shadows.md). |
 | **Distant land / object paging** | Done (phases 60–70). Record: [distant-land.md](distant-land.md). Follow-up: [coarse-objects.md](coarse-objects.md). |
-| **Grass / groundcover** | No `grass` / groundcover paging. |
+| **Grass / groundcover** | Bounded v1 shipped (batch next25): plugin `grass/` STAT refs merge into the existing far chunks (no collision, distance-capped), off by default behind `jvmmw.debug.groundcover=1` + `jvmmw.data.groundcover=<esp paths>`. Still missing: instanced draws and quadtree paging, wind/stomp/fade shaders, shadow casting, reflection. |
 | **GPU skinning** | CPU reskin per actor. `ModelBatch` stays forbidden. |
 | **Postprocessing** | No OpenMW shader chain (AA, AO, etc.). |
 | **Particles and effect visuals** | No particle system for spell hits, rain, or dust. Spec: [particles-effects-visuals.md](particles-effects-visuals.md). |

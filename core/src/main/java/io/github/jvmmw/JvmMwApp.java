@@ -124,6 +124,7 @@ import io.github.jvmmw.render.NpcMannequin;
 import io.github.jvmmw.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
+import io.github.jvmmw.debug.GroundcoverProbe;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.CombatRules;
@@ -221,6 +222,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private NifSceneBuilder builder;
     private CellSceneBuilder cellBuilder;
     private EsmFile.LoadedCell loadedCell;
+    /** Groundcover store built lazily on the first exterior load (batch next25); null while disabled/unbuilt. */
+    private io.github.jvmmw.esm.GroundcoverStore groundcoverStore;
     private ForwardRenderer renderer;
     private AudioBox audio;
     /** Lua script host (luamanagerimp.cpp @ f4bec41); bindings live with service adapters for core/settings/cell/world/magic, other callbacks default until their services are wired. */
@@ -1512,7 +1515,48 @@ public final class JvmMwApp extends ApplicationAdapter {
             return EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), names);
         }
         int[] xy = parseGrid(key.substring(EXT_PREFIX.length()));
-        return EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), xy[0], xy[1]);
+        EsmFile.LoadedCell cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), xy[0], xy[1]);
+        attachGroundcover(cell);
+        return cell;
+    }
+
+    /**
+     * Attach the groundcover instance map to a fresh exterior cell (batch
+     * next25). The store builds once, on the first exterior parse, from
+     * {@code jvmmw.data.groundcover} files plus this cell's main-ESM
+     * statics; density is read at build time. Interiors and the disabled
+     * default keep the empty map.
+     */
+    private void attachGroundcover(EsmFile.LoadedCell cell) {
+        if (cell.interior || !DebugVars.groundcover) {
+            return;
+        }
+        io.github.jvmmw.esm.GroundcoverStore store = groundcoverStore(
+            cell.objects == null ? null : cell.objects.values());
+        if (store == null) {
+            return;
+        }
+        cell.groundcoverByGrid = store.groundcoverByGrid;
+    }
+
+    private synchronized io.github.jvmmw.esm.GroundcoverStore groundcoverStore(
+            java.util.Collection<io.github.jvmmw.esm.EsmObject> mainStatics) {
+        if (groundcoverStore != null) {
+            return groundcoverStore;
+        }
+        try {
+            groundcoverStore = io.github.jvmmw.esm.GroundcoverStore.load(
+                TestData.groundcoverFiles(), DebugVars.groundcoverDensity, mainStatics);
+        } catch (Exception e) {
+            Gdx.app.error("JVM-MW", "groundcover load failed", e);
+            return null;
+        }
+        return groundcoverStore;
+    }
+
+    private java.util.Map<String, String> groundcoverRegistry() {
+        io.github.jvmmw.esm.GroundcoverStore store = groundcoverStore;
+        return store == null ? java.util.Map.of() : store.meshByStatId;
     }
 
     private void pumpLoad() {
@@ -1711,6 +1755,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.setDerivedDispositionFn(this::derivedDisposition);
+            cellBuilder.setGroundcoverRegistry(groundcoverRegistry());
             cellBuilder.takenKeys = takenKeys;
             applyPlacedDisabledByCell(loadedCell);
             applyPlacedLocksByCell(loadedCell);
@@ -1750,6 +1795,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.setDerivedDispositionFn(this::derivedDisposition);
+            cellBuilder.setGroundcoverRegistry(groundcoverRegistry());
             cellBuilder.takenKeys = takenKeys;
             applyPlacedDisabledByCell(loadedCell);
             applyPlacedLocksByCell(loadedCell);
@@ -1849,6 +1895,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             try {
                 long parseStart = System.nanoTime();
                 EsmFile.LoadedCell cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
+                attachGroundcover(cell);
                 long parseNs = System.nanoTime() - parseStart;
                 PerfTrace.add("walk.parse", parseNs);
                 AssetPrep.prefetch(cell);
@@ -1909,6 +1956,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 walkBuilder = new CellSceneBuilder();
                 walkBuilder.setDifficultySupplier(this::difficultySetting);
                 walkBuilder.setDerivedDispositionFn(this::derivedDisposition);
+                walkBuilder.setGroundcoverRegistry(groundcoverRegistry());
                 walkBuilder.takenKeys = takenKeys;
                 walkBuilder.deferBullet = true;
                 if (cellBuilder != null && loadedCell != null && !loadedCell.interior && !cell.interior) {
@@ -10305,6 +10353,21 @@ public final class JvmMwApp extends ApplicationAdapter {
             profiler.lights = 0;
         }
         profiler.landTiles = loadedCell != null && !loadedCell.interior ? loadedCell.tiles.size() : 0;
+        profiler.groundcoverInstances = 0;
+        profiler.groundcoverChunks = 0;
+        if (loadedCell != null && !loadedCell.interior && groundcoverStore != null) {
+            // Instances/chunks among the loaded tiles only (batch next25).
+            for (EsmFile.GridTile tile : loadedCell.tiles) {
+                java.util.List<io.github.jvmmw.esm.CellRef> refs = loadedCell.groundcoverByGrid.get(
+                    CellSceneBuilder.gridKeyOf(tile.gridX, tile.gridY));
+                if (refs != null && !refs.isEmpty()) {
+                    profiler.groundcoverChunks++;
+                    profiler.groundcoverInstances += refs.size();
+                }
+            }
+        }
+        GroundcoverProbe.bind(new GroundcoverProbe.Snapshot(profiler.groundcoverInstances,
+            profiler.groundcoverChunks, profiler.lastGroundcoverDraws, profiler.lastGroundcoverTris));
         profiler.texGpu = GpuCache.texGpu();
         profiler.nifGpu = GpuCache.nifGpu();
     }

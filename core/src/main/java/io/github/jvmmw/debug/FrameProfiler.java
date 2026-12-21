@@ -58,6 +58,8 @@ public final class FrameProfiler {
     private int trisAlpha;
     private int trisFar;
     private int trisRtt;
+    private int drawsGroundcover;
+    private int trisGroundcover;
     private int culledFrustum;
     private int culledFeature;
     private int culledHorizon;
@@ -76,6 +78,8 @@ public final class FrameProfiler {
     public int lastTrisAlpha;
     public int lastTrisFar;
     public int lastTrisRtt;
+    public int lastGroundcoverDraws;
+    public int lastGroundcoverTris;
     public int lastCulledFrustum;
     public int lastCulledFeature;
     public int lastCulledHorizon;
@@ -92,6 +96,8 @@ public final class FrameProfiler {
     public int crea;
     public int lights;
     public int landTiles;
+    public int groundcoverInstances;
+    public int groundcoverChunks;
     public int texGpu;
     public int nifGpu;
     public float fps;
@@ -120,6 +126,8 @@ public final class FrameProfiler {
         trisAlpha = 0;
         trisFar = 0;
         trisRtt = 0;
+        drawsGroundcover = 0;
+        trisGroundcover = 0;
         culledFrustum = 0;
         culledFeature = 0;
         culledHorizon = 0;
@@ -144,6 +152,8 @@ public final class FrameProfiler {
         lastTrisAlpha = trisAlpha;
         lastTrisFar = trisFar;
         lastTrisRtt = trisRtt;
+        lastGroundcoverDraws = drawsGroundcover;
+        lastGroundcoverTris = trisGroundcover;
         lastCulledFrustum = culledFrustum;
         lastCulledFeature = culledFeature;
         lastCulledHorizon = culledHorizon;
@@ -235,6 +245,14 @@ public final class FrameProfiler {
         } else if (meshPass == 0) {
             drawsOpaque++;
             trisOpaque += triangles;
+        }
+    }
+
+    /** One merged groundcover draw; RTT draws keep their own counters only. */
+    public void addGroundcoverDraw(int indexCount) {
+        if (!rtt) {
+            drawsGroundcover++;
+            trisGroundcover += indexCount / 3;
         }
     }
 
@@ -408,6 +426,8 @@ public final class FrameProfiler {
             .append(" crea=").append(crea)
             .append(" lights=").append(lights)
             .append(" landTiles=").append(landTiles)
+            .append(" groundcover=").append(groundcoverInstances)
+            .append(" groundcoverChunks=").append(groundcoverChunks)
             .append(" texGpu=").append(texGpu)
             .append(" nifGpu=").append(nifGpu)
             .append('\n');

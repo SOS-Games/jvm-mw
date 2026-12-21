@@ -142,6 +142,107 @@ class EngineConsoleTest {
         });
     }
 
+    // Batch next25 Slice 4 (settings/counts) appends. Parent wiring
+    // under test (post-edit API, failure until it lands is expected):
+    // DebugVars.groundcover / groundcoverDensity /
+    // groundcoverRenderingDistance (defaults false / 1.0 / 6144.0,
+    // settings-default.cfg:1155-1180 @ f4bec41) registered writable
+    // in registerEngine(); writers copy writeShadows (bool overwrite)
+    // / writeMusicVolume (finite-only, clamp [0,1]) /
+    // writeMerchantGold (finite-only, Math.max(0f,v), no upper clamp);
+    // appendDump carries all three. groundcover.stats mirrors
+    // GlConsoleModule unbound zeros but enabled/density/
+    // renderingDistance still read the DebugVars statics; the bound
+    // shape reads GroundcoverProbe.bind(Snapshot) counts.
+    // Static-init -D/env/local.properties parsing has no in-process
+    // precedent (ActivateDistDebugVarsTest limitation) and stays the
+    // GL-manual close-out, not exercised here.
+    @Test
+    void groundcoverDensityClampsAndIgnoresBadValues() {
+        io.github.sosgames.engine.core.DebugVars shared =
+            io.github.sosgames.engine.core.DebugVars.shared();
+        float before = DebugVars.groundcoverDensity;
+        try {
+            shared.set("groundcoverDensity", "0.5");
+            assertEquals(0.5f, DebugVars.groundcoverDensity, 1e-6f);
+            shared.set("groundcoverDensity", "2");
+            assertEquals(1f, DebugVars.groundcoverDensity, 1e-6f);
+            shared.set("groundcoverDensity", "-1");
+            assertEquals(0f, DebugVars.groundcoverDensity, 1e-6f);
+            shared.set("groundcoverDensity", "0.5");
+            shared.set("groundcoverDensity", "junk");
+            assertEquals(0.5f, DebugVars.groundcoverDensity, 1e-6f);
+            shared.set("groundcoverDensity", "NaN");
+            assertEquals(0.5f, DebugVars.groundcoverDensity, 1e-6f);
+            shared.set("groundcoverDensity", "Infinity");
+            assertEquals(0.5f, DebugVars.groundcoverDensity, 1e-6f);
+            shared.set("groundcoverDensity", "-Infinity");
+            assertEquals(0.5f, DebugVars.groundcoverDensity, 1e-6f);
+        } finally {
+            shared.set("groundcoverDensity", Float.toString(before));
+        }
+        assertEquals(before, DebugVars.groundcoverDensity, 1e-6f);
+    }
+
+    @Test
+    void groundcoverRenderingDistanceFloorsAtZeroWithoutAnUpperClamp() {
+        io.github.sosgames.engine.core.DebugVars shared =
+            io.github.sosgames.engine.core.DebugVars.shared();
+        float before = DebugVars.groundcoverRenderingDistance;
+        try {
+            shared.set("groundcoverRenderingDistance", "8192");
+            assertEquals(8192f, DebugVars.groundcoverRenderingDistance, 1e-6f);
+            shared.set("groundcoverRenderingDistance", "-5");
+            assertEquals(0f, DebugVars.groundcoverRenderingDistance, 1e-6f);
+            shared.set("groundcoverRenderingDistance", "999999");
+            assertEquals(999999f, DebugVars.groundcoverRenderingDistance, 1e-6f);
+            shared.set("groundcoverRenderingDistance", "junk");
+            assertEquals(999999f, DebugVars.groundcoverRenderingDistance, 1e-6f);
+            shared.set("groundcoverRenderingDistance", "NaN");
+            assertEquals(999999f, DebugVars.groundcoverRenderingDistance, 1e-6f);
+            shared.set("groundcoverRenderingDistance", "Infinity");
+            assertEquals(999999f, DebugVars.groundcoverRenderingDistance, 1e-6f);
+        } finally {
+            shared.set("groundcoverRenderingDistance", Float.toString(before));
+        }
+        assertEquals(before, DebugVars.groundcoverRenderingDistance, 1e-6f);
+    }
+
+    @Test
+    void groundcoverEnabledOverwritesOnEveryWrite() {
+        io.github.sosgames.engine.core.DebugVars shared =
+            io.github.sosgames.engine.core.DebugVars.shared();
+        boolean before = DebugVars.groundcover;
+        try {
+            shared.set("groundcover", "1");
+            assertTrue(DebugVars.groundcover);
+            shared.set("groundcover", "true");
+            assertTrue(DebugVars.groundcover);
+            shared.set("groundcover", "0");
+            assertFalse(DebugVars.groundcover);
+            shared.set("groundcover", "junk");
+            assertFalse(DebugVars.groundcover);
+        } finally {
+            shared.set("groundcover", before ? "1" : "0");
+        }
+        assertEquals(before, DebugVars.groundcover);
+    }
+
+    @Test
+    void groundcoverVarsListAndDump() {
+        Json.Arr vars = exec("debug.vars").arr("vars");
+        String listed = names(vars);
+        assertTrue(listed.contains("groundcover\n"), listed);
+        assertTrue(listed.contains("groundcoverDensity"), listed);
+        assertTrue(listed.contains("groundcoverRenderingDistance"), listed);
+
+        StringBuilder dump = new StringBuilder();
+        DebugVars.appendDump(dump);
+        assertTrue(dump.toString().contains("groundcover="), dump.toString());
+        assertTrue(dump.toString().contains("groundcoverDensity="), dump.toString());
+        assertTrue(dump.toString().contains("groundcoverRenderingDistance="), dump.toString());
+    }
+
     /** Timer checks opt in. The value they found is put back, including when the process default is off. */
     private static void withGpuTimersOn(Runnable body) {
         boolean before = DebugVars.gpuTimers;
@@ -153,6 +254,59 @@ class EngineConsoleTest {
             io.github.sosgames.engine.core.DebugVars.shared().set("gpuTimers", before ? "1" : "0");
             assertEquals(before, DebugVars.gpuTimers);
         }
+    }
+
+    @Test
+    void groundcoverStatsStayUnboundHeadlessly() {
+        GroundcoverProbe.clear();
+        Json.Obj data = exec("groundcover.stats");
+        assertFalse(data.bool("bound"));
+        assertEquals(0, data.lng("instances"));
+        assertEquals(0, data.lng("chunks"));
+        assertEquals(0, data.lng("draws"));
+        assertEquals(0, data.lng("tris"));
+        // Unbound still reports the DebugVars statics (contract D).
+        assertEquals(DebugVars.groundcover, enabledOf(data));
+        assertEquals((double) DebugVars.groundcoverDensity, num(data, "density"), 1e-6);
+        assertEquals((double) DebugVars.groundcoverRenderingDistance,
+            num(data, "renderingDistance"), 1e-6);
+    }
+
+    @Test
+    void groundcoverStatsReportsTheBoundProbe() {
+        try {
+            GroundcoverProbe.bind(new GroundcoverProbe.Snapshot(123, 4, 5, 678));
+            Json.Obj data = exec("groundcover.stats");
+            assertTrue(data.bool("bound"));
+            assertEquals(123, data.lng("instances"));
+            assertEquals(4, data.lng("chunks"));
+            assertEquals(5, data.lng("draws"));
+            assertEquals(678, data.lng("tris"));
+        } finally {
+            GroundcoverProbe.clear();
+        }
+        assertFalse(exec("groundcover.stats").bool("bound"));
+    }
+
+    @Test
+    void groundcoverStatsIsListedInHelp() {
+        assertTrue(names(exec("help").arr("commands")).contains("groundcover.stats"));
+        assertTrue(DebugCli.help().contains("groundcover.stats"));
+    }
+
+    private static double num(Json.Obj data, String key) {
+        return ((Json.Num) data.get(key)).asDouble();
+    }
+
+    private static boolean enabledOf(Json.Obj data) {
+        Json.Value value = data.get("enabled");
+        if (value instanceof Json.Bool bool) {
+            return bool.value();
+        }
+        if (value instanceof Json.Num num) {
+            return num.asLong() != 0;
+        }
+        throw new AssertionError("enabled is neither bool nor number: " + value);
     }
 
     private static Json.Obj exec(String line) {

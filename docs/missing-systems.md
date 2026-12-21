@@ -40,8 +40,11 @@ it must wait for data or another system first.
   time-of-day slider. No rain, thunder, overcast, or per-region
   climate. (One extra weather type is a small queued slice; see
   next-topics.)
-- **Grass and groundcover. Large single project.** The groundcover
-  mods' plant carpet is not loaded or drawn.
+- **Grass and groundcover. Large single project (bounded v1 shipped).**
+  Batch next25 loads groundcover plugin files when configured
+  (`jvmmw.data.groundcover` + `jvmmw.debug.groundcover=1`) and merges
+  the grass into far chunks. Still missing: instanced paging, wind,
+  stomp, and fade.
 - **Particles and spell-hit effects. Parallel candidate (medium).**
   Spell hits, rain, and dust have no particle visuals wired in (the
   effect system exists but nothing calls it).

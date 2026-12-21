@@ -155,6 +155,33 @@ public final class EsmFile {
         return file;
     }
 
+    /**
+     * Every exterior CELL in the stream, in file order, with no grid-range
+     * filtering (interiors are consumed and dropped). Groundcover content
+     * files carry one CELL per tile across the whole map
+     * (groundcoverstore.cpp:44-50 @ f4bec41), so the viewer loaders'
+     * radius window cannot be used. Leased (MVRF) refs never enter a
+     * returned cell's refs, exactly as in loadExterior.
+     */
+    public static List<LoadedCell> readAllExteriorCells(EsmReader esm) {
+        EsmFile file = new EsmFile();
+        List<LoadedCell> out = new ArrayList<>();
+        while (esm.hasMoreRecs()) {
+            String rec = esm.getRecName();
+            esm.getRecHeader();
+            if ("CELL".equals(rec)) {
+                LoadedCell cell = file.readCell(esm, null, 0, 0,
+                    Integer.MAX_VALUE / 2, Integer.MAX_VALUE / 2);
+                if (cell != null) {
+                    out.add(cell);
+                }
+            } else {
+                esm.skipRecord();
+            }
+        }
+        return out;
+    }
+
     public static LoadedCell loadInterior(EsmReader esm, String... wanted) {
         EsmFile file = new EsmFile();
         LoadedCell[] hits = new LoadedCell[wanted.length];
@@ -468,7 +495,7 @@ public final class EsmFile {
         return radius < 2 || dx != radius || dy != radius;
     }
 
-    private static long gridKey(int x, int y) {
+    static long gridKey(int x, int y) {
         return ((long) x << 32) ^ (y & 0xffffffffL);
     }
 
@@ -2610,6 +2637,12 @@ public final class EsmFile {
         public final List<LandRecord> lands = new ArrayList<>();
         public final List<GridTile> tiles = new ArrayList<>();
         public final List<CellRef> refs = new ArrayList<>();
+        /**
+         * Groundcover instances by grid key, from separate content files
+         * (GroundcoverStore). Empty unless the caller attaches a store;
+         * instances never enter {@link #refs} (no collision/nav/pickup).
+         */
+        public Map<Long, List<CellRef>> groundcoverByGrid = Map.of();
 
         /**
          * Per-ref flags: true when the ref belongs to an active tile (phase 66).

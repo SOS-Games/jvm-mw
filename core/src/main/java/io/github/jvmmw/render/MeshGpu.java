@@ -70,6 +70,8 @@ public final class MeshGpu {
     public boolean landAdditive;
     /** Merged far chunk mesh (phase 67): skipped by the water reflection (phase 69). */
     public boolean farChunk;
+    /** Merged groundcover mesh (batch next25): forced cutout material, no shadow casting, distance-capped in the renderer. */
+    public boolean groundcover;
 
     /** Horizon culling hysteresis state: true while the last test blocked this mesh. */
     public boolean horizonBlocked;
@@ -295,6 +297,7 @@ public final class MeshGpu {
         copy.colorMode = colorMode;
         copy.alphaBlend = alphaBlend;
         copy.alphaTest = alphaTest;
+        copy.groundcover = groundcover;
         copy.useBlendMap = useBlendMap;
         copy.blendMapTex = blendMapTex;
         copy.landLayerTex = landLayerTex;

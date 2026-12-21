@@ -210,6 +210,51 @@ public final class TestData {
         return dirs;
     }
 
+    /**
+     * Groundcover plugin files (batch next25), semicolon-separated in
+     * {@code jvmmw.data.groundcover} / {@code JVMMW_DATA_GROUNDCOVER}.
+     * Entries resolve as given first, then against each extra dir and the
+     * data root. Empty when unset; meshes still arrive via the VFS extra
+     * dirs. Missing entries are reported and skipped.
+     */
+    public static List<Path> groundcoverFiles() {
+        List<Path> out = new ArrayList<>();
+        String raw = configured("JVMMW_DATA_GROUNDCOVER", "jvmmw.data.groundcover");
+        if (raw == null || raw.isBlank()) {
+            return out;
+        }
+        List<Path> roots = new ArrayList<>(extraDirs());
+        roots.add(dataRoot());
+        for (String part : raw.split(";")) {
+            String trimmed = part.trim();
+            if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+                trimmed = trimmed.substring(1, trimmed.length() - 1);
+            }
+            if (trimmed.isBlank()) {
+                continue;
+            }
+            Path direct = Path.of(trimmed);
+            if (Files.isRegularFile(direct)) {
+                out.add(direct);
+                continue;
+            }
+            Path found = null;
+            for (Path root : roots) {
+                Path candidate = root.resolve(trimmed);
+                if (Files.isRegularFile(candidate)) {
+                    found = candidate;
+                    break;
+                }
+            }
+            if (found != null) {
+                out.add(found);
+            } else {
+                System.err.println("groundcover file missing " + trimmed);
+            }
+        }
+        return out;
+    }
+
     private static String configured(String envName, String propName) {
         String env = System.getenv(envName);
         if (env != null && !env.isBlank()) {
