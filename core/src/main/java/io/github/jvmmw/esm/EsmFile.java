@@ -80,6 +80,12 @@ public final class EsmFile {
     public final Map<String, EsmDial> dials = new LinkedHashMap<>();
     /** {@code SCPT} script id (lowercase) → parsed script header/text (loadscpt.cpp @ f4bec41). */
     public final Map<String, EsmScript> scripts = new LinkedHashMap<>();
+    /**
+     * {@code SSCR} start-script ids in file order (loadsscr.cpp:8-42 @ f4bec41:
+     * NAME is the script RefId; DELE removes). Fed to startup registration
+     * (globalscripts.cpp:199-203 @ f4bec41).
+     */
+    public final List<String> startupScripts = new ArrayList<>();
     /** {@code GLOB} name (lowercase) → default value. */
     public final Map<String, Float> globals = new LinkedHashMap<>();
     /** {@code GLOB} name (lowercase) → type letter ('f' FLTV, 's' SHRT, 'l' LNGV), beside {@link #globals}. */
@@ -115,6 +121,8 @@ public final class EsmFile {
                 file.readObject(esm, rec);
             } else if ("SCPT".equals(rec)) {
                 file.readScript(esm);
+            } else if ("SSCR".equals(rec)) {
+                file.readSscr(esm);
             } else if ("DIAL".equals(rec)) {
                 file.readDial(esm);
             } else if ("INFO".equals(rec)) {
@@ -1767,6 +1775,31 @@ public final class EsmFile {
         }
         if (!script.id.isEmpty()) {
             scripts.put(script.lowerId(), script);
+        }
+    }
+
+    // OpenMW components/esm3/loadsscr.cpp:8-42 @ f4bec41 (NAME/DATA/DELE;
+    // DATA is the record payload, unused by startup registration).
+    private void readSscr(EsmReader esm) {
+        String name = "";
+        boolean deleted = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> name = esm.getHString();
+                case "DATA" -> esm.getHString();
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!name.isEmpty()) {
+            startupScripts.removeIf(name::equalsIgnoreCase);
+            if (!deleted) {
+                startupScripts.add(name);
+            }
         }
     }
 

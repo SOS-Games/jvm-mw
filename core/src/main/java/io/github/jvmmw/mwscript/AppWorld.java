@@ -143,7 +143,12 @@ public final class AppWorld implements InterpreterContextImpl.World {
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:136-143 @ f4bec41 (getTarget ref id)
     @Override
     public String idOf(Object ptr) {
-        return ptr instanceof CellRef ref ? ref.refId : null;
+        if (ptr instanceof CellRef ref) {
+            return ref.refId;
+        }
+        // Container-held item Ptrs answer their record id (Class identity,
+        // interpretercontext.cpp:136-143 @ f4bec41).
+        return ptr instanceof io.github.jvmmw.esm.ItemUnit unit ? unit.recordId : null;
     }
 
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:47-63 @ f4bec41 (Class::getScript at :57)

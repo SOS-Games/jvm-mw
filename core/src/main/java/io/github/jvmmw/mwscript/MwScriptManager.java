@@ -262,4 +262,9 @@ public final class MwScriptManager implements GlobalScripts.ScriptRunner {
     public GlobalScripts getGlobalScripts() {
         return mGlobalScripts;
     }
+
+    /** Late-binds targeted-global resolution (globalscripts.cpp:123-126 @ f4bec41). */
+    public void setGlobalScriptPtrResolver(GlobalScripts.PtrResolver resolver) {
+        mGlobalScripts.setPtrResolver(resolver);
+    }
 }

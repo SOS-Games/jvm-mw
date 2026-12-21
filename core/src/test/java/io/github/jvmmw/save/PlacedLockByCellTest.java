@@ -516,7 +516,7 @@ class PlacedLockByCellTest {
         List<PlacedLockByCellSection.PlacedLockByCell> records = byCellRecords();
         byte[] bytes = SaveFormat.serialize(
                 snapshot(v2Records(), v6cRecords(), v7Records(), records));
-        assertEquals(9, bytes[7]);
+        assertEquals(10, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(records, restored.placedLocksByCell());
         assertEquals(v2Records(), restored.placedLocks());
@@ -529,16 +529,17 @@ class PlacedLockByCellTest {
     // Drop the v8 tail to stamp a v7 body: v8 tail is count int
     // (4) + record (cellKey 4+8, takeKey 4+27, lockLevelForSave
     // int 4, locked boolean 1, key 4+8, trap 4+9,
-    // referenceBlocked int 4 = 77). Total drop 4+77 = 81 bytes.
-    // The v2/v6c/v7 tails stay intact; placedLocksByCell reads
+    // referenceBlocked int 4 = 77). Total drop 4+77 = 81 bytes,
+    // plus the empty v9 crime tail (16) and v10 script counts (8):
+    // 105. The v2/v6c/v7 tails stay intact; placedLocksByCell reads
     // empty below the v8 gate.
     @Test
     void v7BodyDefaultsToEmptyByCellLocks() throws IOException {
         byte[] v8 = SaveFormat.serialize(
                 snapshot(v2Records(), v6cRecords(), v7Records(), byCellRecords()));
-        assertEquals(9, v8[7]);
-        int drop = 4 + (4 + 8) + (4 + 27) + 4 + 1 + (4 + 8) + (4 + 9) + 4 + 16;
-        assertEquals(97, drop);
+        assertEquals(10, v8[7]);
+        int drop = 4 + (4 + 8) + (4 + 27) + 4 + 1 + (4 + 8) + (4 + 9) + 4 + 16 + 8;
+        assertEquals(105, drop);
         byte[] v7 = Arrays.copyOf(v8, v8.length - drop);
         v7[7] = 7;
         SaveSnapshot restored = SaveFormat.deserialize(v7);
@@ -552,7 +553,7 @@ class PlacedLockByCellTest {
     @Test
     void emptyByCellLocksSurviveV7Stamp() throws IOException {
         byte[] v8 = SaveFormat.serialize(snapshot(List.of(), List.of(), List.of(), List.of()));
-        assertEquals(9, v8[7]);
+        assertEquals(10, v8[7]);
         byte[] v7 = Arrays.copyOf(v8, v8.length - 20);
         v7[7] = 7;
         SaveSnapshot restored = SaveFormat.deserialize(v7);

@@ -104,4 +104,26 @@ class EsmScriptParseTest {
         assertNotNull(npc);
         assertEquals("companion share test", npc.scriptId);
     }
+
+    @Test
+    void sscrStartupIdsParseInOrderWithDelete() throws Exception {
+        // OpenMW components/esm3/loadsscr.cpp:8-42 @ f4bec41: NAME ids in
+        // file order; a DELE row removes its id from the store.
+        ByteArrayOutputStream first = new ByteArrayOutputStream();
+        sub(first, "NAME", str("boot_one"));
+        sub(first, "DATA", str(""));
+        ByteArrayOutputStream second = new ByteArrayOutputStream();
+        sub(second, "NAME", str("boot_two"));
+        sub(second, "DATA", str("x"));
+        ByteArrayOutputStream deleted = new ByteArrayOutputStream();
+        sub(deleted, "NAME", str("boot_one"));
+        sub(deleted, "DELE", str(""));
+
+        byte[] data = concat(record("TES3", new byte[0]),
+            record("SSCR", first.toByteArray()),
+            record("SSCR", second.toByteArray()),
+            record("SSCR", deleted.toByteArray()));
+        EsmFile file = EsmFile.load(new EsmReader(data));
+        assertEquals(java.util.List.of("boot_two"), file.startupScripts);
+    }
 }

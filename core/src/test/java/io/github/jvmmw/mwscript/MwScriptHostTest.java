@@ -9,11 +9,15 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.atomic.AtomicReference;
+
+import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmScript;
@@ -206,5 +210,264 @@ class MwScriptHostTest {
         MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
         assertThrows(IllegalStateException.class, () -> host.localsForRef(scriptless));
         assertThrows(IllegalArgumentException.class, () -> host.localsForRef(null));
+    }
+
+    /**
+     * StartScript/StopScript/ScriptRunning through the real opcodes
+     * (miscextensions.cpp:180-229 @ f4bec41), with the app-pattern misc
+     * callbacks (record-exists gate + string target resolved to a handle,
+     * as JvmMwApp wires them). Stop flips mRunning only; restart keeps
+     * locals (globalscripts.cpp:156-162,217-220 @ f4bec41).
+     */
+    @Test
+    void startScriptStartsStopsAndRetainsGlobalLocals() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "tickerglobal",
+            "Begin tickerglobal\nlong ticks\nset ticks to ticks + 1\nEnd\n");
+        addScript(esm, "starter", "Begin starter\nStartScript \"tickerglobal\"\nEnd\n");
+        addScript(esm, "exstarter",
+            "Begin exstarter\ntargetref->StartScript \"tickerglobal\"\nEnd\n");
+        addScript(esm, "stopper", "Begin stopper\nStopScript \"tickerglobal\"\nEnd\n");
+        addScript(esm, "checker",
+            "Begin checker\nlong running\nset running to ScriptRunning \"tickerglobal\"\nEnd\n");
+        addScript(esm, "ghoststart",
+            "Begin ghoststart\nStartScript \"ghostscript\"\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        Object runnerRef = new Object();
+        world.register(runnerRef, "runnerref", "starter");
+        Object exRef = new Object();
+        world.register(exRef, "exref", "exstarter");
+        Object stopRef = new Object();
+        world.register(stopRef, "stopref", "stopper");
+        Object checkRef = new Object();
+        world.register(checkRef, "checkref", "checker");
+        Object ghostRef = new Object();
+        world.register(ghostRef, "ghostref", "ghoststart");
+        Object targetRef = new Object();
+        world.register(targetRef, "targetref", "starter");
+        // Bare explicit refs compile only for ids the compiler knows.
+        io.github.jvmmw.esm.EsmObject targetObj = new io.github.jvmmw.esm.EsmObject();
+        targetObj.id = "targetref";
+        esm.objects.put("targetref", targetObj);
+        FakeMessages messages = new FakeMessages();
+        AtomicReference<MwScriptHost> hostRef = new AtomicReference<>();
+        Extensions.Callbacks callbacks = new Extensions.Callbacks();
+        callbacks.misc = new MiscExtensions.Callbacks() {
+            @Override public boolean scriptRecordExists(String name) {
+                return hostRef.get().scriptStore().exists(name);
+            }
+            @Override public void startGlobalScript(String name, String targetId) {
+                Object target = targetId == null || targetId.isEmpty() ? null
+                    : world.resolveExplicit(targetId, false);
+                hostRef.get().manager().getGlobalScripts().addScript(name, target);
+            }
+            @Override public boolean scriptRunning(String name) {
+                return hostRef.get().manager().getGlobalScripts().isRunning(name);
+            }
+            @Override public void stopGlobalScript(String name) {
+                hostRef.get().manager().getGlobalScripts().removeScript(name);
+            }
+            @Override public String searchPtr(String id) {
+                return world.resolveExplicit(id, false) != null ? id : "";
+            }
+        };
+        MwScriptHost host = MwScriptHost.create(esm, new MwGlobalsStore(Map.of(), Map.of()),
+            callbacks, world, (ptr, actor) -> null, messages, null);
+        hostRef.set(host);
+        GlobalScripts globals = host.manager().getGlobalScripts();
+
+        // Implicit start: target is the running script's ref (miscextensions.cpp:186).
+        assertTrue(host.manager().run("starter", host.contextFor(host.localsForRef(runnerRef), runnerRef)));
+        assertTrue(globals.isRunning("tickerglobal"));
+        assertSame(runnerRef, globals.getScriptIfPresent("tickerglobal").getPtrIfPresent());
+        host.manager().runGlobalScripts();
+        host.manager().runGlobalScripts();
+        assertEquals(2, globals.getLocals("tickerglobal").mLongs[0]);
+
+        // ScriptRunning reads 1, StopScript halts without clearing locals.
+        assertTrue(host.manager().run("checker", host.contextFor(host.localsForRef(checkRef), checkRef)));
+        assertEquals(1, host.localsForRef(checkRef).mLongs[0]);
+        assertTrue(host.manager().run("stopper", host.contextFor(host.localsForRef(stopRef), stopRef)));
+        assertFalse(globals.isRunning("tickerglobal"));
+        host.manager().runGlobalScripts();
+        assertEquals(2, globals.getLocals("tickerglobal").mLongs[0]);
+        assertTrue(host.manager().run("checker", host.contextFor(host.localsForRef(checkRef), checkRef)));
+        assertEquals(0, host.localsForRef(checkRef).mLongs[0]);
+
+        // Explicit start retargets; locals continue (ticks 2 -> 3).
+        assertTrue(host.manager().run("exstarter", host.contextFor(host.localsForRef(exRef), exRef)));
+        assertTrue(globals.isRunning("tickerglobal"));
+        assertSame(targetRef, globals.getScriptIfPresent("tickerglobal").getPtrIfPresent());
+        host.manager().runGlobalScripts();
+        assertEquals(3, globals.getLocals("tickerglobal").mLongs[0]);
+
+        // Missing record: gate reports and registers nothing (miscextensions.cpp:190-195).
+        assertTrue(host.manager().run("ghoststart", host.contextFor(host.localsForRef(ghostRef), ghostRef)));
+        assertTrue(messages.reports.stream().anyMatch(m -> m.contains(
+            "Failed to start global script 'ghostscript': script record not found")));
+        assertFalse(globals.isRunning("ghostscript"));
+        assertEquals(1, globals.countSavedGameRecords());
+    }
+
+    /**
+     * CellChanged is a level read, not a poll-consume
+     * (cellextensions.cpp:30-36 @ f4bec41 pushes hasCellChanged(); the flag
+     * clears after both script passes, engine.cpp:257 @ f4bec41 — app-side,
+     * GL-manual). Hand arithmetic: polls see [1,1,0,1], so hit increments
+     * on polls 1, 2 and 4: 1 -> 2 -> 2 -> 3.
+     */
+    @Test
+    void cellChangedReadsLevelFlagUntilCleared() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "cellprobe",
+            "Begin cellprobe\nshort hit\nif ( CellChanged )\nset hit to hit + 1\nendif\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        Object ref = new Object();
+        world.register(ref, "cellref", "cellprobe");
+        boolean[] flag = {false};
+        Extensions.Callbacks callbacks = new Extensions.Callbacks();
+        callbacks.cell = new CellExtensions.Callbacks() {
+            @Override public boolean hasCellChanged() {
+                return flag[0];
+            }
+        };
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, callbacks);
+        int[] polls = {1, 1, 0, 1};
+        int[] expected = {1, 2, 2, 3};
+        for (int i = 0; i < polls.length; i++) {
+            flag[0] = polls[i] == 1;
+            assertTrue(host.manager().run("cellprobe",
+                host.contextFor(host.localsForRef(ref), ref)));
+            assertEquals(expected[i], host.localsForRef(ref).mShorts[0], "poll " + i);
+        }
+    }
+
+    /**
+     * Host-seam half of the collection diff (the JvmMwApp loop itself is
+     * GL-manual): a ref registered after host creation starts zero-init
+     * (locals.cpp:32-60 @ f4bec41); forgetRef restarts it from zero.
+     */
+    @Test
+    void spawnedRefStartsZeroedAndForgottenRefRestarts() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "counter",
+            "Begin counter\nshort x\nset x to x + 1\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+        Object spawned = new Object();
+        world.register(spawned, "spawnedref", "counter");
+        assertEquals(0, host.localsForRef(spawned).mShorts[0]);
+        assertTrue(host.manager().run("counter", host.contextFor(host.localsForRef(spawned), spawned)));
+        assertEquals(1, host.localsForRef(spawned).mShorts[0]);
+        host.forgetRef(spawned);
+        assertEquals(0, host.localsForRef(spawned).mShorts[0]);
+    }
+
+    /**
+     * Cell-ref locals key on takeKey, so a rebuilt CellRef object for the
+     * same placement inherits them (upstream RefData persists across cell
+     * unload, scene.cpp:417 @ f4bec41); a different start pose does not.
+     */
+    @Test
+    void cellRefLocalsSurviveObjectRebuildByTakeKey() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "framed", "Begin framed\nshort x\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        CellRef first = cellRef(7, "door1", 1f, 2f, 3f);
+        CellRef rebuilt = cellRef(7, "door1", 1f, 2f, 3f);
+        CellRef moved = cellRef(7, "door1", 1f, 2f, 4f);
+        world.register(first, "door1", "framed");
+        world.register(rebuilt, "door1", "framed");
+        world.register(moved, "door1", "framed");
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+
+        Locals locals = host.localsForRef(first);
+        locals.mShorts[0] = 9;
+        assertSame(locals, host.localsForRef(rebuilt));
+        assertNotSame(locals, host.localsForRef(moved));
+        host.forgetRef(rebuilt);
+        assertNotSame(locals, host.localsForRef(first));
+    }
+
+    private static CellRef cellRef(int frmr, String refId, float x, float y, float z) {
+        CellRef ref = new CellRef();
+        ref.frmr = frmr;
+        ref.refId = refId;
+        ref.startPos[0] = x;
+        ref.startPos[1] = y;
+        ref.startPos[2] = z;
+        return ref;
+    }
+
+    /**
+     * 3a: per-ref locals survive a save/load-shaped round trip through
+     * the host snapshot/restore seam (locals.cpp:130-181 write,
+     * :183-251 read @ f4bec41). Two refs sharing one base script keep
+     * distinct vectors under distinct takeKeys; a ref with no saved
+     * entry configures zero-init. Hand values: A=(s3,l400,f2.5),
+     * B=(s4,l500,f3.5), C=(0,0,0).
+     */
+    @Test
+    void perRefLocalsSurviveSaveLoadRoundTrip() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "timer", "Begin timer\nshort s\nlong l\nfloat f\nEnd\n");
+        MwScriptHostTest.FakeWorld world = new MwScriptHostTest.FakeWorld();
+        CellRef refA = cellRef(7, "door1", 1f, 2f, 3f);
+        CellRef refB = cellRef(8, "door1", 9f, 9f, 9f);
+        CellRef refC = cellRef(9, "door1", 5f, 5f, 5f);
+        world.register(refA, "door1", "timer");
+        world.register(refB, "door1", "timer");
+        world.register(refC, "door1", "timer");
+        MwScriptHost host1 = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+        Locals a = host1.localsForRef(refA);
+        a.mShorts[0] = 3;
+        a.mLongs[0] = 400;
+        a.mFloats[0] = 2.5f;
+        Locals b = host1.localsForRef(refB);
+        b.mShorts[0] = 4;
+        b.mLongs[0] = 500;
+        b.mFloats[0] = 3.5f;
+
+        java.util.List<MwScriptHost.RefLocalsEntry> snapshot = host1.snapshotRefLocals();
+        assertEquals(2, snapshot.size());
+        assertEquals(refA.takeKey(), snapshot.get(0).key());
+        assertEquals(refB.takeKey(), snapshot.get(1).key());
+
+        MwScriptHost host2 = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+        host2.clearRefLocals();
+        for (MwScriptHost.RefLocalsEntry entry : snapshot) {
+            host2.restoreRefLocals(entry.key(), entry.scriptId(), entry.locals());
+        }
+        Locals restoredA = host2.localsForRef(refA);
+        assertEquals(3, restoredA.mShorts[0]);
+        assertEquals(400, restoredA.mLongs[0]);
+        assertEquals(2.5f, restoredA.mFloats[0], 0.0f);
+        Locals restoredB = host2.localsForRef(refB);
+        assertEquals(4, restoredB.mShorts[0]);
+        assertEquals(500, restoredB.mLongs[0]);
+        assertEquals(3.5f, restoredB.mFloats[0], 0.0f);
+        Locals fresh = host2.localsForRef(refC);
+        assertEquals(0, fresh.mShorts[0]);
+        assertEquals(0, fresh.mLongs[0]);
+        assertEquals(0.0f, fresh.mFloats[0], 0.0f);
+    }
+
+    /**
+     * Ported OpenMW compile pins (compile-only upstream,
+     * apps/openmw_tests/mwscript/testscripts.cpp:778-782,802-806 @ f4bec41):
+     * bare onactivate as a statement, and MessageBox "OnActivate" as a
+     * string literal. Slice 1 adds no event dispatch.
+     */
+    @Test
+    void openmwCompileOnlyPins3725And2991() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "issue3725",
+            "Begin issue3725\n\nonactivate\n\nif onactivate\n    ; do something\nendif\n\nEnd");
+        addScript(esm, "issue2991",
+            "Begin issue2991\n\nMessageBox \"OnActivate\"\nmessagebox \"messagebox\"\n"
+                + "messagebox \"if\"\nmessagebox \"tcl\"\n\nEnd");
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), null, null);
+        assertTrue(host.manager().compile("issue3725"));
+        assertTrue(host.manager().compile("issue2991"));
     }
 }

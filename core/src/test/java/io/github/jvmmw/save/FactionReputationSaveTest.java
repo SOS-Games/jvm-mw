@@ -72,7 +72,7 @@ class FactionReputationSaveTest {
             "mages guild", 300);
         Set<String> expelled = Set.of("thieves guild", "fighters guild");
         byte[] bytes = SaveFormat.serialize(snapshot(ranks, reputations, expelled));
-        assertEquals(9, bytes[7]);
+        assertEquals(10, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(ranks, restored.factionRanks());
         assertEquals(reputations, restored.factionReputations());
@@ -134,8 +134,8 @@ class FactionReputationSaveTest {
     }
 
     @Test
-    void currentVersionIsNine() {
-        assertEquals(9, SaveFormat.CURRENT_FORMAT_VERSION);
+    void currentVersionIsTen() {
+        assertEquals(10, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
     }
 }

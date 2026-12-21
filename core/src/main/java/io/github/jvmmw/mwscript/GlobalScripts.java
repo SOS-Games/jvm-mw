@@ -167,7 +167,7 @@ public final class GlobalScripts implements Locals.Source {
     public static final String REC_GSCR = "GSCR";
 
     private final ScriptSource mScriptSource;
-    private final PtrResolver mPtrResolver;
+    private PtrResolver mPtrResolver;
     private final ErrorSink mErrorSink;
     private final Map<String, GlobalScriptDesc> mScripts = new LinkedHashMap<>();
 
@@ -180,6 +180,16 @@ public final class GlobalScripts implements Locals.Source {
         mScriptSource = scriptSource;
         mPtrResolver = ptrResolver;
         mErrorSink = errorSink;
+    }
+
+    /**
+     * Late-binds the target resolver (upstream passes the World at
+     * construction, globalscripts.cpp:123-126 @ f4bec41; the Java manager
+     * exists before the app world does). Null keeps the unresolved-pair
+     * behavior: resolved targets then save no id/refnum (write :283-313).
+     */
+    public void setPtrResolver(PtrResolver resolver) {
+        mPtrResolver = resolver;
     }
 
     private void logError(String message) {

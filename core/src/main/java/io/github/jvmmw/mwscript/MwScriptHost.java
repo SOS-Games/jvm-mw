@@ -5,10 +5,12 @@
  */
 package io.github.jvmmw.mwscript;
 
-import java.util.IdentityHashMap;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
+import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmScript;
 
@@ -32,7 +34,8 @@ import io.github.jvmmw.esm.EsmScript;
  * declaration lookup) and the manager needs the compiler, so both hold a slot
  * filled immediately after manager construction, before {@link #create} returns.
  * No script can compile before that fill. Per-reference {@link Locals} are cached
- * by handle identity; {@link #forgetRef} evicts.
+ * by {@link #refKey} (identity upstream, the stable takeKey for cell refs here);
+ * {@link #forgetRef} evicts.
  */
 public final class MwScriptHost {
 
@@ -131,7 +134,10 @@ public final class MwScriptHost {
     private final InterpreterContextImpl.DeclarationsLookup mDeclLookup;
     private final Locals.Source mLocalsSource;
     private final CompilerContext mDialogueContext;
-    private final IdentityHashMap<Object, Locals> mRefLocals = new IdentityHashMap<>();
+    // Keyed by refKey: takeKey strings for cell refs, the handle itself otherwise.
+    private final Map<Object, Locals> mRefLocals = new HashMap<>();
+    // Script id each cached locals was configured for (save snapshots key on it).
+    private final Map<Object, String> mRefScriptIds = new HashMap<>();
 
     private MwScriptHost(MwScriptManager manager, Interpreter interpreter, MwGlobalsStore globals,
                          EsmScriptStore scriptStore, InterpreterContextImpl.Messages messages,
@@ -240,12 +246,26 @@ public final class MwScriptHost {
      * (locals.cpp:32-60 @ f4bec41). Null world or script throws
      * {@link IllegalStateException}, never a silent empty locals.
      */
+    /**
+     * Cache key for one reference's locals. Upstream keys on the persistent
+     * Ptr/RefData identity (refdata.hpp:48 @ f4bec41); Java rebuilds CellRef
+     * objects on every cell load, so a cell ref keys on its stable takeKey
+     * (frmr:refId:startPos, CellRef.java:85-89) — the same key the save
+     * layers use. Two placements with identical takeKeys would share locals
+     * (DIFFERS; the placed-lock sections accept the same ambiguity). Other
+     * handles (player identity, item units) key by themselves.
+     */
+    static Object refKey(Object ref) {
+        return ref instanceof CellRef cellRef ? cellRef.takeKey() : ref;
+    }
+
     // OpenMW apps/openmw/mwscript/locals.cpp:32-60 @ f4bec41
     public Locals localsForRef(Object ref) {
         if (ref == null) {
             throw new IllegalArgumentException("ref must not be null");
         }
-        Locals cached = mRefLocals.get(ref);
+        Object key = refKey(ref);
+        Locals cached = mRefLocals.get(key);
         if (cached != null) {
             return cached;
         }
@@ -258,12 +278,95 @@ public final class MwScriptHost {
         }
         Locals locals = new Locals(mLocalsSource);
         locals.configure(scriptId, mManager.getLocals(scriptId));
-        mRefLocals.put(ref, locals);
+        mRefLocals.put(key, locals);
+        mRefScriptIds.put(key, scriptId);
         return locals;
+    }
+
+    /**
+     * Configured locals for one container-held item unit, cached by the
+     * unit itself (upstream item Ptrs carry Class::getScript through their
+     * record, localscripts.cpp:57-62 @ f4bec41; the app resolves the script
+     * id and passes it here because {@link #localsForRef} keys on
+     * World.scriptOf, which answers only for cell refs). Each unit gets its
+     * own instance (D3); {@link #forgetRef} evicts.
+     */
+    public Locals localsForItemUnit(Object unit, String scriptId) {
+        if (unit == null) {
+            throw new IllegalArgumentException("unit must not be null");
+        }
+        if (scriptId == null || scriptId.isEmpty()) {
+            throw new IllegalStateException("item has no attached script");
+        }
+        Object key = refKey(unit);
+        Locals cached = mRefLocals.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Locals locals = new Locals(mLocalsSource);
+        locals.configure(scriptId, mManager.getLocals(scriptId));
+        mRefLocals.put(key, locals);
+        mRefScriptIds.put(key, scriptId);
+        return locals;
+    }
+
+    /** One takeKey-keyed locals snapshot row (save v10 tail). */
+    public record RefLocalsEntry(String key, String scriptId, Locals.SavedLocals locals) {
+    }
+
+    /**
+     * Snapshot of every takeKey-keyed (cell-ref) locals entry, sorted by
+     * key for stable save bytes. Identity-keyed entries (item units) are
+     * not persistable and are skipped (locals.cpp:130-181 @ f4bec41 shape).
+     */
+    public java.util.List<RefLocalsEntry> snapshotRefLocals() {
+        java.util.List<RefLocalsEntry> out = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<Object, Locals> entry : mRefLocals.entrySet()) {
+            if (!(entry.getKey() instanceof String key)) {
+                continue;
+            }
+            String scriptId = mRefScriptIds.get(key);
+            if (scriptId == null) {
+                continue;
+            }
+            Locals.SavedLocals saved = new Locals.SavedLocals();
+            if (entry.getValue().write(saved, scriptId)) {
+                out.add(new RefLocalsEntry(key, scriptId, saved));
+            }
+        }
+        out.sort(java.util.Comparator.comparing(RefLocalsEntry::key));
+        return out;
+    }
+
+    /**
+     * Restores one takeKey-keyed entry: configure (zero/clone-global,
+     * locals.cpp:32-60 @ f4bec41) then read saved values by name
+     * (locals.cpp:183-251 @ f4bec41). The entry sits in the cache until
+     * its ref runs, so restore works before the cell loads.
+     */
+    public void restoreRefLocals(String key, String scriptId, Locals.SavedLocals saved) {
+        Locals locals = new Locals(mLocalsSource);
+        locals.configure(scriptId, mManager.getLocals(scriptId));
+        locals.read(saved, scriptId);
+        mRefLocals.put(key, locals);
+        mRefScriptIds.put(key, scriptId);
+    }
+
+    /** Drops every cached ref locals (save-load replacement). */
+    public void clearRefLocals() {
+        mRefLocals.clear();
+        mRefScriptIds.clear();
     }
 
     /** Evicts the cached locals for ref (next {@link #localsForRef} reconfigures fresh). */
     public void forgetRef(Object ref) {
-        mRefLocals.remove(ref);
+        Object key = refKey(ref);
+        mRefLocals.remove(key);
+        mRefScriptIds.remove(key);
+    }
+
+    /** Late-binds targeted-global resolution (globalscripts.cpp:123-126 @ f4bec41). */
+    public void setGlobalScriptPtrResolver(GlobalScripts.PtrResolver resolver) {
+        mManager.setGlobalScriptPtrResolver(resolver);
     }
 }

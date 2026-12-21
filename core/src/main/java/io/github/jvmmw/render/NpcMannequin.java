@@ -2419,6 +2419,169 @@ public final class NpcMannequin {
         }
     }
 
+    /**
+     * First live actor placed under this ref id (script target string):
+     * the placement ref id, else the NPC record id (unique placements
+     * share it). Null when no such actor is spawned in this cell.
+     */
+    private NpcActor actorByRefId(String refId) {
+        if (refId == null || refId.isEmpty()) {
+            return null;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.cellRef != null && refId.equalsIgnoreCase(actor.cellRef.refId)) {
+                return actor;
+            }
+            if (actor.npcRecord != null && actor.npcRecord.id != null
+                    && refId.equalsIgnoreCase(actor.npcRecord.id)) {
+                return actor;
+            }
+        }
+        return null;
+    }
+
+    /** True when an actor is spawned under this ref id (AI callback isActor). */
+    public boolean hasActorByRefId(String refId) {
+        return actorByRefId(refId) != null;
+    }
+
+    /**
+     * Stacks one script-driven package on the actor's list
+     * (aiextensions.cpp stack calls @ f4bec41; AiSequence::stack appends).
+     * Arming mirrors completeActive when the stack was empty, so a first
+     * scripted package becomes the running front package this frame.
+     */
+    public void stackAiPackageByRefId(String refId, AiPackage pack, EsmFile.LoadedCell cell) {
+        NpcActor actor = actorByRefId(refId);
+        if (actor == null || pack == null || actor.dead) {
+            return;
+        }
+        boolean wasEmpty = actor.packages.isEmpty();
+        actor.packages.add(pack.copy());
+        if (wasEmpty) {
+            int distance = activeDistance(actor);
+            actor.wanderDistance = distance;
+            actor.walking = false;
+            actor.travelWalk = false;
+            actor.travelSettled = false;
+            actor.followHeld = false;
+            actor.escortTight = false;
+            actor.escortWait = false;
+            actor.escortHeld = false;
+            actor.waypoints.clear();
+            float[] spawn = new float[] { actor.spawnX, actor.spawnY, actor.spawnZ };
+            actor.graph = needsWalkGraph(actor, distance) && !actor.water
+                ? graphFor(cell, spawn) : PathgridGraph.NONE;
+            actor.idleLeft = distance > 0 ? pause(0.5f, 1.5f) : 0f;
+            armPackageTimer(actor);
+        }
+    }
+
+    /**
+     * Type id of the front package (GetCurrentAiPackage's last-run id,
+     * aipackagetypeid.hpp:7-25 @ f4bec41), -1 for none. DIFFERS: upstream
+     * records the last executed front package per tick; the front row read
+     * here is that package between updates (scripts poll after update).
+     */
+    public int frontAiPackageTypeId(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        if (actor == null || actor.packages.isEmpty()) {
+            return -1;
+        }
+        return AiPackage.typeIdOf(actor.packages.get(0).kind);
+    }
+
+    /**
+     * AiSequence::isPackageDone (aisequence.cpp:232 @ f4bec41): the mDone
+     * flag reads true once the sequence empties. DIFFERS: an actor that
+     * never had packages also reads done here (upstream starts false).
+     */
+    public boolean aiPackageDoneByRefId(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor != null && actor.packages.isEmpty();
+    }
+
+    /** CreatureStats::isDead over the live actor (aiextensions.cpp:510 guard). */
+    public boolean actorDeadByRefId(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor != null && (actor.dead || actor.vitals.dead());
+    }
+
+    /**
+     * Death-animation-finished probe. DIFFERS: Java plays the death clip
+     * one-shot at kill time with no completion flag, so dead reads
+     * finished (GetCurrentAiPackage returns -1 during the clip).
+     */
+    public boolean actorDeathAnimFinishedByRefId(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor != null && actor.dead;
+    }
+
+    /**
+     * Script combat-engage (mechanicsmanagerimp startCombat,
+     * aiextensions.cpp:511 @ f4bec41). Java combat targets the player
+     * only: a player target turns the actor hostile; an actor target has
+     * no mannequin surface and stays inert (ledger DIFFERS, next29).
+     */
+    public void startCombatByRefIds(String actorId, String targetId) {
+        NpcActor actor = actorByRefId(actorId);
+        if (actor == null || actor.dead || targetId == null) {
+            return;
+        }
+        if ("player".equalsIgnoreCase(targetId)) {
+            actor.hostile = true;
+            actor.arrestPending = false;
+        }
+    }
+
+    /** Script combat-stop (mechanicsmanagerimp stopCombat, aiextensions.cpp:524 @ f4bec41). */
+    public void stopCombatByRefId(String actorId) {
+        NpcActor actor = actorByRefId(actorId);
+        if (actor == null) {
+            return;
+        }
+        actor.hostile = false;
+        actor.arrestPending = false;
+        stopAttack(actor);
+        actor.attackCooldownLeft = 0f;
+        actor.castCooldownLeft = 0f;
+    }
+
+    /** Combat target id for GetCombatTarget: "player" while hostile-vs-player, else "". */
+    public String combatTargetByRefId(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor != null && actor.hostile && !actor.dead ? "player" : "";
+    }
+
+    /** The actor's seeded inventory store by ref id, or null (container opcodes). */
+    public ContainerStore storeForActorRefId(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor != null && actor.storeSeeded ? actor.store : null;
+    }
+
+    /** Scripted item units across live actor inventories (localscripts.cpp @ f4bec41). */
+    public java.util.List<io.github.jvmmw.esm.ItemUnit> scriptedActorItems(EsmFile.LoadedCell cell) {
+        java.util.List<io.github.jvmmw.esm.ItemUnit> out = new java.util.ArrayList<>();
+        for (NpcActor actor : actors) {
+            if (!actor.storeSeeded || actor.store == null) {
+                continue;
+            }
+            for (io.github.jvmmw.esm.ItemUnit unit : actor.store.entries()) {
+                String scriptId = unit.obj != null ? unit.obj.scriptId : null;
+                if ((scriptId == null || scriptId.isEmpty()) && cell != null
+                        && cell.objects != null && unit.recordId != null) {
+                    io.github.jvmmw.esm.EsmObject obj = cell.objects.get(
+                        unit.recordId.toLowerCase(java.util.Locale.ROOT));
+                    scriptId = obj != null ? obj.scriptId : null;
+                }
+                if (scriptId != null && !scriptId.isEmpty()) {
+                    out.add(unit);
+                }
+            }
+        }
+        return out;
+    }
+
     private NpcActor crimeActor(String npcId) {
         if (npcId == null) {
             return null;

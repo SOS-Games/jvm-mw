@@ -545,9 +545,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                 sound.decodedVolume());
         };
     }
-    /** Scripted refs of the current cell, rebuilt on cell identity change. */
+    /** Scripted refs of the current cell, diffed against the live refs each frame. */
     private final java.util.List<Object> mwScriptedRefs = new java.util.ArrayList<>();
+    private final java.util.IdentityHashMap<Object, Boolean> mwScriptedSet = new java.util.IdentityHashMap<>();
+    private final java.util.IdentityHashMap<Object, Boolean> mwScanSet = new java.util.IdentityHashMap<>();
+    /** Container-held scripted item units of the current cell (identity-keyed). */
+    private final java.util.List<Object> mwScriptedItemUnits = new java.util.ArrayList<>();
+    private final java.util.IdentityHashMap<Object, Boolean> mwScriptedItemSet = new java.util.IdentityHashMap<>();
+    private final java.util.IdentityHashMap<Object, Boolean> mwItemScanSet = new java.util.IdentityHashMap<>();
+    private final java.util.List<io.github.jvmmw.esm.ItemUnit> mwItemCandidates = new java.util.ArrayList<>();
     private EsmFile.LoadedCell lastMwCell;
+    /** Level flag read by every CellChanged poll until marked unchanged (scene.cpp:920-923,1023-1026 @ f4bec41). */
+    private boolean mwCellChanged;
     private boolean mwErrorLogged;
     /** Frame duration shared by all MWScript Move/Rotate opcodes this frame (batch next26). */
     private float mwFrameDt;
@@ -1776,10 +1785,17 @@ public final class JvmMwApp extends ApplicationAdapter {
                 effectManager = null;
             }
             if (mwHost != null && loadedCell != null) {
-                for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
-                    mwHost.forgetRef(ref);
-                }
+                // Locals persist by takeKey across cell unload (upstream
+                // clearCell only unregisters, scene.cpp:417 @ f4bec41);
+                // only the running collection resets. Item-unit locals end
+                // with their stores.
                 mwScriptedRefs.clear();
+                mwScriptedSet.clear();
+                for (Object unit : mwScriptedItemUnits) {
+                    mwHost.forgetRef(unit);
+                }
+                mwScriptedItemUnits.clear();
+                mwScriptedItemSet.clear();
                 lastMwCell = null;
             }
             if (cellBuilder != null) {
@@ -4105,6 +4121,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             .currentCrimeId(playerStats.getCurrentCrimeId())
             .paidCrimeId(playerStats.getPaidCrimeId())
             .witnesses(crimeWitnessRecords())
+            .scriptLocals(collectScriptLocals())
+            .globalScripts(collectGlobalScripts())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4527,6 +4545,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (mwGlobals != null) {
             mwGlobals.loadValues(scriptGlobals, loadedCell == null ? null : loadedCell.globalTypes);
         }
+        applyScriptState(s);
         if (luaHost != null) {
             luaHost.gameLoaded();
         }
@@ -6435,6 +6454,34 @@ public final class JvmMwApp extends ApplicationAdapter {
                     return world.resolveExplicit(id, false) != null ? id : "";
                 }
 
+                // OpenMW miscextensions.cpp:190-197,201-210,220-227 @ f4bec41:
+                // the ESM script record gates start/stop; start resolves the
+                // target Ptr first (R()(runtime,false) at :186) and registers
+                // it. Java targets travel as ref-id strings, resolved here.
+                @Override
+                public boolean scriptRecordExists(String name) {
+                    return mwHost != null && mwHost.scriptStore().exists(name);
+                }
+
+                @Override
+                public void startGlobalScript(String name, String targetId) {
+                    if (mwHost != null) {
+                        mwHost.manager().getGlobalScripts().addScript(name, resolveScriptTarget(targetId));
+                    }
+                }
+
+                @Override
+                public boolean scriptRunning(String name) {
+                    return mwHost != null && mwHost.manager().getGlobalScripts().isRunning(name);
+                }
+
+                @Override
+                public void stopGlobalScript(String name) {
+                    if (mwHost != null) {
+                        mwHost.manager().getGlobalScripts().removeScript(name);
+                    }
+                }
+
                 // OpenMW miscextensions.cpp:949,960 @ f4bec41 via
                 // worldimp.cpp:2352-2368: standing-on queries. Player-only seam
                 // (batch next26): NPC riders deferred (Slice 3 Deferred).
@@ -6668,6 +6715,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                 public void storeAdd(String holderId, String item, int count) {
                     if (isPlayer(holderId)) {
                         dialogueEffects.addItem(item, count);
+                        return;
+                    }
+                    // Non-player holders (containerextensions.cpp:84-184
+                    // @ f4bec41): the actor inventory or placed container
+                    // store the builder owns. Unfilled placed stores take
+                    // the item now; the template fill appends on open.
+                    io.github.jvmmw.esm.ContainerStore store = cellBuilder == null ? null
+                        : cellBuilder.containerStoreForHolder(holderId);
+                    if (store != null) {
+                        store.add(item, count, unit -> 0f);
                     }
                 }
 
@@ -6677,7 +6734,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                         dialogueEffects.removeItem(item, count);
                         return count;
                     }
-                    return 0;
+                    io.github.jvmmw.esm.ContainerStore store = cellBuilder == null ? null
+                        : cellBuilder.containerStoreForHolder(holderId);
+                    return store == null ? 0 : store.remove(item, count);
                 }
             };
             // Disposition opcodes (statsextensions.cpp:741-789 @ f4bec41):
@@ -6819,8 +6878,249 @@ public final class JvmMwApp extends ApplicationAdapter {
                     playerStats.clearExpelled(factionId);
                 }
             };
+            // CellChanged reads a level flag (scene.cpp:920-923 @ f4bec41):
+            // set on cell change, cleared after the frame's local+global
+            // runs (engine.cpp:257). Every poll in the entry frame reads 1.
+            scriptCallbacks.cell = new io.github.jvmmw.mwscript.CellExtensions.Callbacks() {
+                @Override
+                public boolean hasCellChanged() {
+                    return mwCellChanged;
+                }
+            };
+            // Scripted AI (aiextensions.cpp @ f4bec41): stack/query/combat
+            // delegate to the mannequin seams. Guards stay literal in the
+            // opcodes (isActor && !player; StartCombat found/not-deleted/
+            // not-dead at :508-511) — these answers make them truthful.
+            // AI settings, detection/LOS, Face and ToggleAI stay inert
+            // (ledger rows, batch next29 slice 2).
+            scriptCallbacks.ai = new io.github.jvmmw.mwscript.AiExtensions.Callbacks() {
+                @Override
+                public boolean isActor(String id) {
+                    return cellBuilder != null && cellBuilder.hasActorByRefId(id);
+                }
+
+                @Override
+                public boolean isPlayer(String id) {
+                    return "player".equalsIgnoreCase(id);
+                }
+
+                @Override
+                public void stackAiActivate(String id, String objectId, boolean repeat) {
+                    io.github.jvmmw.esm.AiPackage pack = new io.github.jvmmw.esm.AiPackage();
+                    pack.kind = io.github.jvmmw.esm.AiPackage.Kind.ACTIVATE;
+                    pack.targetId = objectId;
+                    pack.repeat = repeat;
+                    stackScriptPackage(id, pack);
+                }
+
+                @Override
+                public void stackAiTravel(String id, float x, float y, float z, boolean repeat) {
+                    io.github.jvmmw.esm.AiPackage pack = new io.github.jvmmw.esm.AiPackage();
+                    pack.kind = io.github.jvmmw.esm.AiPackage.Kind.TRAVEL;
+                    pack.x = x;
+                    pack.y = y;
+                    pack.z = z;
+                    pack.repeat = repeat;
+                    stackScriptPackage(id, pack);
+                }
+
+                @Override
+                public void stackAiEscort(String id, String actorId, String cellId, int duration,
+                                          float x, float y, float z, boolean repeat) {
+                    io.github.jvmmw.esm.AiPackage pack = new io.github.jvmmw.esm.AiPackage();
+                    pack.kind = io.github.jvmmw.esm.AiPackage.Kind.ESCORT;
+                    pack.targetId = actorId;
+                    pack.cellName = cellId == null ? "" : cellId;
+                    pack.duration = duration;
+                    pack.x = x;
+                    pack.y = y;
+                    pack.z = z;
+                    pack.repeat = repeat;
+                    stackScriptPackage(id, pack);
+                }
+
+                @Override
+                public void stackAiWander(String id, int range, int duration, int time,
+                                          java.util.List<Integer> idleList, boolean repeat) {
+                    io.github.jvmmw.esm.AiPackage pack = new io.github.jvmmw.esm.AiPackage();
+                    pack.kind = io.github.jvmmw.esm.AiPackage.Kind.WANDER;
+                    pack.distance = Math.max(0, range);
+                    pack.duration = duration;
+                    pack.timeOfDay = time;
+                    pack.repeat = repeat;
+                    if (idleList != null) {
+                        for (int i = 0; i < Math.min(8, idleList.size()); i++) {
+                            pack.idle[i] = idleList.get(i);
+                        }
+                    }
+                    stackScriptPackage(id, pack);
+                }
+
+                @Override
+                public void stackAiFollow(String id, String actorId, String cellId, float duration,
+                                          float x, float y, float z, boolean repeat) {
+                    io.github.jvmmw.esm.AiPackage pack = new io.github.jvmmw.esm.AiPackage();
+                    pack.kind = io.github.jvmmw.esm.AiPackage.Kind.FOLLOW;
+                    pack.targetId = actorId;
+                    pack.cellName = cellId == null ? "" : cellId;
+                    // Upstream stores float hours; the Java package row is
+                    // int hours (ESM shape), truncating here (ledger DIFFERS).
+                    pack.duration = (int) duration;
+                    pack.x = x;
+                    pack.y = y;
+                    pack.z = z;
+                    pack.repeat = repeat;
+                    stackScriptPackage(id, pack);
+                }
+
+                @Override
+                public boolean cellExists(String cellId) {
+                    if (cellId == null || cellId.isEmpty() || loadedCell == null) {
+                        return false;
+                    }
+                    return loadedCell.interior
+                        ? cellId.equalsIgnoreCase(loadedCell.name)
+                        : cellId.equalsIgnoreCase(loadedCell.gridX + "," + loadedCell.gridY);
+                }
+
+                @Override
+                public boolean isAiPackageDone(String id) {
+                    return cellBuilder != null && cellBuilder.aiPackageDone(id);
+                }
+
+                @Override
+                public int getLastRunTypeId(String id) {
+                    return cellBuilder == null ? -1 : cellBuilder.frontAiPackageTypeId(id);
+                }
+
+                @Override
+                public boolean isDead(String id) {
+                    if ("player".equalsIgnoreCase(id)) {
+                        return playerVitals.health <= 0f;
+                    }
+                    return cellBuilder != null && cellBuilder.actorDeadByRefId(id);
+                }
+
+                @Override
+                public boolean isDeathAnimationFinished(String id) {
+                    if ("player".equalsIgnoreCase(id)) {
+                        return playerVitals.health <= 0f;
+                    }
+                    return cellBuilder != null && cellBuilder.actorDeathAnimFinishedByRefId(id);
+                }
+
+                @Override
+                public String searchActor(String id) {
+                    if (id != null && "player".equalsIgnoreCase(id)) {
+                        return "player";
+                    }
+                    return id != null && world.resolveExplicit(id, false) != null ? id : "";
+                }
+
+                @Override
+                public String getCombatTargetId(String id) {
+                    return cellBuilder == null ? "" : cellBuilder.combatTargetId(id);
+                }
+
+                @Override
+                public boolean isDeleted(String id) {
+                    if (loadedCell == null || id == null) {
+                        return false;
+                    }
+                    for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+                        if (ref != null && ref.deleted && id.equalsIgnoreCase(ref.refId)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+
+                @Override
+                public void startCombat(String actorId, String targetId) {
+                    if (cellBuilder != null) {
+                        cellBuilder.startCombatByIds(actorId, targetId);
+                    }
+                }
+
+                @Override
+                public void stopCombat(String actorId) {
+                    if (cellBuilder != null) {
+                        cellBuilder.stopCombatById(actorId);
+                    }
+                }
+            };
+            // PlaySound (soundextensions.cpp @ f4bec41): SOUN record ->
+            // corrected path at decoded volume scaled by the script volume.
+            // Pitch and the 3D/loop/say/music surface stay inert (ledger).
+            scriptCallbacks.sound = new io.github.jvmmw.mwscript.SoundExtensions.Callbacks() {
+                @Override
+                public void playSound(String soundId, float volume, float pitch) {
+                    if (audio == null || loadedCell == null || soundId == null) {
+                        return;
+                    }
+                    io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+                        soundId.toLowerCase(java.util.Locale.ROOT));
+                    if (sound == null) {
+                        return;
+                    }
+                    audio.playOneShot(
+                        io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+                        sound.decodedVolume() * volume);
+                }
+            };
             mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
                 messages, msg -> Gdx.app.error("MWScript", msg));
+            mwHost.setGlobalScriptPtrResolver(new io.github.jvmmw.mwscript.GlobalScripts.PtrResolver() {
+                // OpenMW globalscripts.cpp:57-69,86-96 @ f4bec41 over the live
+                // cell: by frmr (content file ignored — one content set),
+                // by ref id, player identity as the player handle.
+                @Override
+                public Object getPtrByRefNum(io.github.jvmmw.esm.ItemRefNum refNum) {
+                    if (loadedCell == null || refNum == null) {
+                        return null;
+                    }
+                    for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+                        if (ref != null && !ref.deleted && ref.frmr == refNum.index) {
+                            return ref;
+                        }
+                    }
+                    return null;
+                }
+
+                @Override
+                public Object searchPtr(String id, boolean activeOnly) {
+                    if (id != null && "player".equalsIgnoreCase(id)) {
+                        return playerIdentity;
+                    }
+                    return id == null ? null : world.resolveExplicit(id, activeOnly);
+                }
+
+                @Override
+                public boolean isPlayerPtr(Object ptr) {
+                    return ptr == playerIdentity;
+                }
+
+                @Override
+                public String refIdOf(Object ptr) {
+                    if (ptr == playerIdentity) {
+                        return "player";
+                    }
+                    return ptr instanceof io.github.jvmmw.esm.CellRef ref ? ref.refId : "";
+                }
+
+                @Override
+                public io.github.jvmmw.esm.ItemRefNum refNumOf(Object ptr) {
+                    // Java cell refs carry frmr only (no FormId): content
+                    // file 0, the first content file. A zero frmr (dynamic
+                    // placements) saves no refnum — DIFFERS edge.
+                    if (ptr instanceof io.github.jvmmw.esm.CellRef ref && ref.frmr != 0) {
+                        return new io.github.jvmmw.esm.ItemRefNum(ref.frmr, 0);
+                    }
+                    return io.github.jvmmw.esm.ItemRefNum.UNSET;
+                }
+            });
+            // Startup globals: 'main' + SSCR ids (globalscripts.cpp:192-218 @ f4bec41).
+            mwHost.manager().getGlobalScripts().addStartup();
             dialogueVmRunner = new io.github.jvmmw.mwscript.DialogueScriptRunner(mwHost, world,
                 mwHost.dialogueCompilerContext());
             Gdx.app.log("JVM-MW", "MWScript host ready");
@@ -10805,6 +11105,128 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
+    // Save v10 script state (localscripts/globalscripts persistence @ f4bec41):
+    // per-ref locals by takeKey + the global registry, converted row-wise.
+
+    private java.util.List<io.github.jvmmw.save.ScriptStateSection.ScriptLocals> collectScriptLocals() {
+        if (mwHost == null) {
+            return java.util.List.of();
+        }
+        java.util.List<io.github.jvmmw.save.ScriptStateSection.ScriptLocals> rows = new java.util.ArrayList<>();
+        for (io.github.jvmmw.mwscript.MwScriptHost.RefLocalsEntry entry : mwHost.snapshotRefLocals()) {
+            rows.add(new io.github.jvmmw.save.ScriptStateSection.ScriptLocals(
+                entry.key(), entry.scriptId(), toSavedVars(entry.locals())));
+        }
+        return rows;
+    }
+
+    private java.util.List<io.github.jvmmw.save.ScriptStateSection.SavedGlobal> collectGlobalScripts() {
+        if (mwHost == null) {
+            return java.util.List.of();
+        }
+        java.util.List<io.github.jvmmw.save.ScriptStateSection.SavedGlobal> rows = new java.util.ArrayList<>();
+        for (io.github.jvmmw.mwscript.GlobalScripts.SavedGlobalScript saved
+                : mwHost.manager().getGlobalScripts().write()) {
+            rows.add(new io.github.jvmmw.save.ScriptStateSection.SavedGlobal(
+                saved.mId, saved.mRunning, saved.mTargetId,
+                saved.mTargetRef == null ? 0 : saved.mTargetRef.index,
+                saved.mTargetRef == null ? -1 : saved.mTargetRef.contentFile,
+                toSavedVars(saved.mLocals)));
+        }
+        return rows;
+    }
+
+    /**
+     * Restores script state on load (before the first scripted frame:
+     * applySnapshot runs gated on cell-ready). An empty tail (v9 saves)
+     * leaves the boot registry and zero-init locals untouched; a v10
+     * tail replaces both (clear + readRecord, never append).
+     */
+    private void applyScriptState(SaveSnapshot s) {
+        if (mwHost == null || (s.scriptLocals().isEmpty() && s.globalScripts().isEmpty())) {
+            return;
+        }
+        mwHost.clearRefLocals();
+        for (io.github.jvmmw.save.ScriptStateSection.ScriptLocals entry : s.scriptLocals()) {
+            try {
+                mwHost.restoreRefLocals(entry.takeKey(), entry.scriptId(),
+                    toSavedLocals(entry.variables()));
+            } catch (RuntimeException dropped) {
+                // Saved entry whose script no longer resolves: dropped silently.
+            }
+        }
+        io.github.jvmmw.mwscript.GlobalScripts globals = mwHost.manager().getGlobalScripts();
+        globals.clear();
+        for (io.github.jvmmw.save.ScriptStateSection.SavedGlobal saved : s.globalScripts()) {
+            io.github.jvmmw.mwscript.GlobalScripts.SavedGlobalScript record =
+                new io.github.jvmmw.mwscript.GlobalScripts.SavedGlobalScript();
+            record.mId = saved.id();
+            record.mRunning = saved.running();
+            record.mTargetId = saved.targetId();
+            record.mTargetRef = new io.github.jvmmw.esm.ItemRefNum(
+                saved.targetRefIndex(), saved.targetRefContentFile());
+            record.mLocals.mVariables.addAll(toSavedLocals(saved.variables()).mVariables);
+            globals.readRecord(io.github.jvmmw.mwscript.GlobalScripts.REC_GSCR, record);
+        }
+    }
+
+    private static java.util.List<io.github.jvmmw.save.ScriptStateSection.SavedVar> toSavedVars(
+            io.github.jvmmw.mwscript.Locals.SavedLocals saved) {
+        java.util.List<io.github.jvmmw.save.ScriptStateSection.SavedVar> rows = new java.util.ArrayList<>();
+        for (io.github.jvmmw.mwscript.Locals.SavedVariable variable : saved.mVariables) {
+            byte tag = switch (variable.mType) {
+                case VT_Short -> (byte) 0;
+                case VT_Int -> (byte) 1;
+                case VT_Float -> (byte) 2;
+            };
+            rows.add(new io.github.jvmmw.save.ScriptStateSection.SavedVar(
+                variable.mName, tag, variable.getInteger(), variable.getFloat()));
+        }
+        return rows;
+    }
+
+    private static io.github.jvmmw.mwscript.Locals.SavedLocals toSavedLocals(
+            java.util.List<io.github.jvmmw.save.ScriptStateSection.SavedVar> rows) {
+        io.github.jvmmw.mwscript.Locals.SavedLocals saved = new io.github.jvmmw.mwscript.Locals.SavedLocals();
+        for (io.github.jvmmw.save.ScriptStateSection.SavedVar row : rows) {
+            io.github.jvmmw.mwscript.Locals.SavedVariable variable;
+            if (row.type() == 2) {
+                variable = io.github.jvmmw.mwscript.Locals.SavedVariable.ofFloat(row.name(), row.floatValue());
+            } else if (row.type() == 0) {
+                variable = new io.github.jvmmw.mwscript.Locals.SavedVariable(
+                    row.name(), io.github.jvmmw.mwscript.Locals.SavedType.VT_Short);
+                variable.mIntValue = row.intValue();
+            } else {
+                variable = io.github.jvmmw.mwscript.Locals.SavedVariable.ofInt(row.name(), row.intValue());
+            }
+            saved.mVariables.add(variable);
+        }
+        return saved;
+    }
+
+    /** Stacks one script-driven AI package through the builder seam (null-safe). */
+    private void stackScriptPackage(String refId, io.github.jvmmw.esm.AiPackage pack) {
+        if (cellBuilder != null) {
+            cellBuilder.stackAiPackage(refId, pack, loadedCell);
+        }
+    }
+
+    /**
+     * Resolves a script target string to its handle
+     * (miscextensions.cpp:186 R()(runtime,false) @ f4bec41): "" is the
+     * empty Ptr, "player" the player handle, else the first live cell ref
+     * with that id (unresolved stays the empty Ptr).
+     */
+    private Object resolveScriptTarget(String targetId) {
+        if (targetId == null || targetId.isEmpty()) {
+            return null;
+        }
+        if ("player".equalsIgnoreCase(targetId)) {
+            return playerIdentity;
+        }
+        return mwWorld == null ? null : mwWorld.resolveExplicit(targetId, false);
+    }
+
     /** Run this cell's scripted refs (parent wiring; by-ref activation itself deferred). */
     private void runMwScriptedRefs() {
         if (mwHost == null || mwWorld == null || loadedCell == null || chargenActive || isLoading()) {
@@ -10813,22 +11235,129 @@ public final class JvmMwApp extends ApplicationAdapter {
         try {
             if (loadedCell != lastMwCell) {
                 lastMwCell = loadedCell;
+                // scene.cpp:985 @ f4bec41: cell change raises the flag the
+                // entry frame's polls read (cleared in render after runs).
+                mwCellChanged = true;
+                // Unregister without forgetting locals: upstream clearCell
+                // only unregisters (scene.cpp:417 @ f4bec41) and RefData
+                // locals persist by takeKey across unload/reload.
                 mwScriptedRefs.clear();
-                for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
-                    String scriptId = mwWorld.scriptOf(ref);
-                    if (scriptId != null && !scriptId.isEmpty()) {
-                        mwScriptedRefs.add(ref);
-                    }
+                mwScriptedSet.clear();
+                // Item units do not survive a cell rebuild (new store
+                // objects), so their identity-keyed locals end here.
+                for (Object unit : mwScriptedItemUnits) {
+                    mwHost.forgetRef(unit);
+                }
+                mwScriptedItemUnits.clear();
+                mwScriptedItemSet.clear();
+            }
+            // Live diff: spawned refs join, deleted/gone refs leave (their
+            // locals are forgotten, as a deleted RefData is destroyed).
+            // Disabled refs stay listed (D5: matches upstream registration).
+            mwScanSet.clear();
+            for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+                if (ref == null || ref.deleted) {
+                    continue;
+                }
+                String scriptId = mwWorld.scriptOf(ref);
+                if (scriptId == null || scriptId.isEmpty()) {
+                    continue;
+                }
+                mwScanSet.put(ref, Boolean.TRUE);
+                if (!mwScriptedSet.containsKey(ref)) {
+                    mwScriptedSet.put(ref, Boolean.TRUE);
+                    mwScriptedRefs.add(ref);
+                }
+            }
+            for (java.util.Iterator<Object> it = mwScriptedRefs.iterator(); it.hasNext();) {
+                Object ref = it.next();
+                if (!mwScanSet.containsKey(ref)) {
+                    it.remove();
+                    mwScriptedSet.remove(ref);
+                    mwHost.forgetRef(ref);
                 }
             }
             for (Object ref : mwScriptedRefs) {
                 String scriptId = mwWorld.scriptOf(ref);
                 mwHost.manager().run(scriptId, mwHost.contextFor(mwHost.localsForRef(ref), ref));
             }
+            runMwScriptedItems();
         } catch (Throwable failure) {
             if (!mwErrorLogged) {
                 mwErrorLogged = true;
                 Gdx.app.error("JVM-MW", "MWScript ref run failed (logged once)", failure);
+            }
+        }
+    }
+
+    /**
+     * Runs scripted items held in placed containers and actor inventories
+     * of the active cell (localscripts.cpp:39-67,121-130 @ f4bec41: each
+     * contents item is its own instance). DIFFERS: unfilled placed stores
+     * are empty until first opened (lazy template fill), and player-held
+     * items are not collected (inventory half deferred, next29).
+     */
+    private void runMwScriptedItems() {
+        if (cellBuilder == null || loadedCell == null) {
+            return;
+        }
+        mwItemScanSet.clear();
+        mwItemCandidates.clear();
+        for (io.github.jvmmw.render.ContainerOpen.Placed placed : cellBuilder.containers.containers) {
+            mwItemCandidates.addAll(placed.store.entries());
+        }
+        mwItemCandidates.addAll(cellBuilder.scriptedActorItems(loadedCell));
+        for (io.github.jvmmw.esm.ItemUnit unit : mwItemCandidates) {
+            if (unit == null || itemScriptId(unit).isEmpty()) {
+                continue;
+            }
+            mwItemScanSet.put(unit, Boolean.TRUE);
+            if (!mwScriptedItemSet.containsKey(unit)) {
+                mwScriptedItemSet.put(unit, Boolean.TRUE);
+                mwScriptedItemUnits.add(unit);
+            }
+        }
+        for (java.util.Iterator<Object> it = mwScriptedItemUnits.iterator(); it.hasNext();) {
+            Object unit = it.next();
+            if (!mwItemScanSet.containsKey(unit)) {
+                it.remove();
+                mwScriptedItemSet.remove(unit);
+                mwHost.forgetRef(unit);
+            }
+        }
+        for (Object unit : mwScriptedItemUnits) {
+            String scriptId = itemScriptId((io.github.jvmmw.esm.ItemUnit) unit);
+            mwHost.manager().run(scriptId,
+                mwHost.contextFor(mwHost.localsForItemUnit(unit, scriptId), unit));
+        }
+    }
+
+    /** Attached script id for one held item: unit record first, cell record second. */
+    private String itemScriptId(io.github.jvmmw.esm.ItemUnit unit) {
+        if (unit.obj != null && unit.obj.scriptId != null && !unit.obj.scriptId.isEmpty()) {
+            return unit.obj.scriptId;
+        }
+        if (loadedCell != null && loadedCell.objects != null && unit.recordId != null) {
+            io.github.jvmmw.esm.EsmObject obj = loadedCell.objects.get(
+                unit.recordId.toLowerCase(java.util.Locale.ROOT));
+            if (obj != null && obj.scriptId != null && !obj.scriptId.isEmpty()) {
+                return obj.scriptId;
+            }
+        }
+        return "";
+    }
+
+    /** Runs the started global scripts (globalscripts.cpp:174-185 @ f4bec41). */
+    private void runMwGlobalScripts() {
+        if (mwHost == null || isLoading() || chargenActive) {
+            return;
+        }
+        try {
+            mwHost.manager().runGlobalScripts();
+        } catch (Throwable failure) {
+            if (!mwErrorLogged) {
+                mwErrorLogged = true;
+                Gdx.app.error("JVM-MW", "MWScript global run failed (logged once)", failure);
             }
         }
     }
@@ -10862,16 +11391,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         if (mwHost != null && !isLoading() && !chargenActive) {
             // OpenMW engine.cpp:196 @ f4bec41: frameDuration set once before any
-            // script runs this frame (globals here, per-ref scripts later).
+            // script runs this frame. The runs themselves sit after the world
+            // update (locals, then globals, then markCellAsUnchanged:
+            // engine.cpp:250-257 @ f4bec41), by runMwScriptedRefs below.
             mwFrameDt = Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime();
-            try {
-                mwHost.manager().runGlobalScripts();
-            } catch (Throwable failure) {
-                if (!mwErrorLogged) {
-                    mwErrorLogged = true;
-                    Gdx.app.error("JVM-MW", "MWScript global run failed (logged once)", failure);
-                }
-            }
         }
         // Deferred save load (slice 1): parse at the frame top, then
         // request the snapshot cell; state applies once it has loaded.
@@ -11006,7 +11529,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                     wornWeapon ? CombatRules.DRAW_WEAPON : CombatRules.DRAW_NONE, wornArmor, wornWeapon);
             }
             cellBuilder.update(Gdx.graphics.getDeltaTime(), eye, renderer.cycle.hoursPassed, camera);
+            // OpenMW engine.cpp:250-257 @ f4bec41: local scripts, then global
+            // scripts, then markCellAsUnchanged (the CellChanged level flag
+            // stays up for every poll in both passes of the entry frame).
             runMwScriptedRefs();
+            runMwGlobalScripts();
+            mwCellChanged = false;
             if (effectManager != null) {
                 effectManager.update(Gdx.graphics.getDeltaTime());
             }

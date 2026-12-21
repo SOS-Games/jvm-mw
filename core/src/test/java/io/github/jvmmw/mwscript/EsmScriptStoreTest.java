@@ -53,15 +53,18 @@ class EsmScriptStoreTest {
     }
 
     @Test
-    void startupIsMainOnlyWhenPresent() {
-        // EsmScript has no startup flag (verified fields); convention per contract.
-        EsmFile withMain = new EsmFile();
-        addScript(withMain, "main", "");
-        assertEquals(List.of("main"), new EsmScriptStore(withMain).startupScriptIds());
+    void startupIdsComeFromSscrList() {
+        // SSCR ids in file order (loadsscr.cpp:8-42, globalscripts.cpp:199-203
+        // @ f4bec41); 'main' itself is prepended by addStartup, not the store.
+        EsmFile esm = new EsmFile();
+        addScript(esm, "boot1", "");
+        addScript(esm, "boot2", "");
+        esm.startupScripts.addAll(List.of("boot1", "boot2"));
+        assertEquals(List.of("boot1", "boot2"), new EsmScriptStore(esm).startupScriptIds());
 
-        EsmFile withoutMain = new EsmFile();
-        addScript(withoutMain, "other", "");
-        assertEquals(List.of(), new EsmScriptStore(withoutMain).startupScriptIds());
+        EsmFile empty = new EsmFile();
+        addScript(empty, "other", "");
+        assertEquals(List.of(), new EsmScriptStore(empty).startupScriptIds());
     }
 
     @Test

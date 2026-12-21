@@ -261,13 +261,13 @@ class SaveFormatTest {
     }
 
     // Version gate mirrors statemanagerimp.cpp:462-466 @ f4bec41.
-    // CURRENT is 9 (batch-next27), so 10 is too new.
+    // CURRENT is 10 (batch-next29), so 11 is too new.
     @Test
     void versionGateRejectsNewOldAndBadMagic() {
-        byte[] tooNew = preambleBytes(10);
+        byte[] tooNew = preambleBytes(11);
         SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
                 () -> SaveFormat.deserialize(tooNew));
-        assertEquals(10, newer.version);
+        assertEquals(11, newer.version);
         assertTrue(newer.getMessage().contains("too new"));
 
         SaveFormat.TooOldException older = assertThrows(SaveFormat.TooOldException.class,
@@ -440,16 +440,16 @@ class SaveFormatTest {
     // reputations intact (npcstats.cpp:78-113 @ f4bec41).
     @Test
     void playerReputationV4RoundTripAndV3Default() throws IOException {
-        // CURRENT is 9 (batch-next27); this v4-tail case still
-        // round-trips through the v9 body (empty v5-v9 tails).
-        assertEquals(9, SaveFormat.CURRENT_FORMAT_VERSION);
+        // CURRENT is 10 (batch-next29); this v4-tail case still
+        // round-trips through the v10 body (empty v5-v10 tails).
+        assertEquals(10, SaveFormat.CURRENT_FORMAT_VERSION);
         SaveSnapshot original = SaveSnapshot.builder(header("V4Rep", 9))
                 .actorReputations(Map.of("npc_a", 55))
                 .playerReputation(37)
                 .build();
         byte[] bytes = SaveFormat.serialize(original);
         // Version int big-endian at bytes 4-7; LSB at index 7.
-        assertEquals(9, bytes[7]);
+        assertEquals(10, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(37, restored.playerReputation());
         assertEquals(Map.of("npc_a", 55), restored.actorReputations());
@@ -483,17 +483,56 @@ class SaveFormatTest {
         assertEquals(original.witnesses(), restored.witnesses());
         assertTrue(java.util.Arrays.equals(bytes, SaveFormat.serialize(restored)));
 
-        // v8 body = v9 bytes without the 16-byte tail (3 ints +
-        // count 0), version byte stamped 8 (prefix property).
+        // v8 body = v10 bytes without the crime tail (3 ints + count 0,
+        // 16 bytes) and the empty v10 script-state counts (2 ints, 8
+        // bytes), version byte stamped 8 (prefix property).
         SaveSnapshot plain = SaveSnapshot.builder(header("Crime", 3)).build();
         byte[] v9plain = SaveFormat.serialize(plain);
-        byte[] v8 = java.util.Arrays.copyOf(v9plain, v9plain.length - 16);
+        byte[] v8 = java.util.Arrays.copyOf(v9plain, v9plain.length - 24);
         v8[7] = 8;
         SaveSnapshot legacy = SaveFormat.deserialize(v8);
         assertEquals(0, legacy.bounty());
         assertEquals(0, legacy.currentCrimeId());
         assertEquals(-1, legacy.paidCrimeId());
         assertTrue(legacy.witnesses().isEmpty());
+    }
+
+    // v10 tail (batch-next29): per-ref script locals + global-script
+    // registry round-trip; a v9 body (v10 bytes minus the 8-byte empty
+    // script-state counts) reads empty script state, so locals start
+    // zero-init and the boot registry stands (3c). No OpenMW save-format
+    // analogue exists to port (3d): the upstream harness pins
+    // compiler/interpreter only (testutils.hpp @ f4bec41).
+    @Test
+    void scriptStateV10RoundTripAndV9Default() throws IOException {
+        SaveSnapshot original = SaveSnapshot.builder(header("Scripts", 3))
+                .scriptLocals(List.of(
+                    new ScriptStateSection.ScriptLocals("7:door1:1.0:2.0:3.0", "timer", List.of(
+                        new ScriptStateSection.SavedVar("s", (byte) 0, 3, 0f),
+                        new ScriptStateSection.SavedVar("l", (byte) 1, 400, 0f),
+                        new ScriptStateSection.SavedVar("f", (byte) 2, 0, 2.5f)))))
+                .globalScripts(List.of(
+                    new ScriptStateSection.SavedGlobal("ticker", true, "target_obj", 42, 0, List.of(
+                        new ScriptStateSection.SavedVar("ticks", (byte) 1, 777, 0f)))))
+                .build();
+        byte[] bytes = SaveFormat.serialize(original);
+        SaveSnapshot restored = SaveFormat.deserialize(bytes);
+        assertEquals(original.scriptLocals(), restored.scriptLocals());
+        assertEquals(original.globalScripts(), restored.globalScripts());
+        assertTrue(java.util.Arrays.equals(bytes, SaveFormat.serialize(restored)));
+
+        // v9 body = v10 bytes without the 8 script-state bytes (two zero
+        // counts on an empty snapshot), version byte stamped 9.
+        SaveSnapshot plain = SaveSnapshot.builder(header("Scripts", 3))
+                .bounty(120)
+                .build();
+        byte[] v10plain = SaveFormat.serialize(plain);
+        byte[] v9 = java.util.Arrays.copyOf(v10plain, v10plain.length - 8);
+        v9[7] = 9;
+        SaveSnapshot legacy = SaveFormat.deserialize(v9);
+        assertEquals(120, legacy.bounty());
+        assertTrue(legacy.scriptLocals().isEmpty());
+        assertTrue(legacy.globalScripts().isEmpty());
     }
 
     // Failed write leaves the old file intact: serialization runs
@@ -513,7 +552,7 @@ class SaveFormatTest {
                     List.of(), Map.of(), Map.of(), Map.of(), 0f, 0f, 0f, 0f, 0f,
                     false, 0f, null, List.of(), null, Map.of(), List.of(), Map.of(), 0, Map.of(),
                     Map.of(), java.util.Set.of(), List.of(), List.of(), List.of(),
-                    0, 0, -1, List.of());
+                    0, 0, -1, List.of(), List.of(), List.of());
             store.updateSlot(slot, broken);
         });
         assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(slot.path())));

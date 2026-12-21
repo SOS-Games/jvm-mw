@@ -15,6 +15,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.jvmmw.esm.EsmFile;
+import io.github.jvmmw.esm.EsmScript;
 import io.github.jvmmw.esm.ItemRefNum;
 import io.github.jvmmw.mwscript.InterpreterContextImpl.MissingImplicitRefError;
 import io.github.jvmmw.mwscript.Locals.Declarations;
@@ -508,6 +510,49 @@ class MwScriptManagerTest {
         assertTrue(errors.stream().anyMatch(e -> e.contains("missing_boot")));
     }
 
+    /**
+     * addStartup order over the real SSCR-fed store
+     * (globalscripts.cpp:192-218 @ f4bec41): 'main' first, then SSCR ids in
+     * store order; a missing 'main' logs and skips without throwing
+     * (addScript record search, globalscripts.cpp:134-146 @ f4bec41).
+     */
+    @Test
+    void startupIdsAreMainThenSscrInStoreOrder() {
+        EsmFile esm = new EsmFile();
+        addEsmScript(esm, "main");
+        addEsmScript(esm, "boot1");
+        addEsmScript(esm, "boot2");
+        esm.startupScripts.addAll(List.of("boot1", "boot2"));
+        List<String> errors = new ArrayList<>();
+        MwScriptManager manager = new MwScriptManager(new EsmScriptStore(esm),
+            new FakeCompiler(), new FakeRunner(), errors::add, null);
+        manager.getGlobalScripts().addStartup();
+        assertEquals(List.of("main", "boot1", "boot2"),
+            new ArrayList<>(manager.getGlobalScripts().getScripts().keySet()));
+        assertTrue(manager.getGlobalScripts().isRunning("main"));
+        assertTrue(manager.getGlobalScripts().isRunning("boot1"));
+        assertTrue(manager.getGlobalScripts().isRunning("boot2"));
+
+        EsmFile noMain = new EsmFile();
+        addEsmScript(noMain, "boot1");
+        noMain.startupScripts.add("boot1");
+        List<String> errors2 = new ArrayList<>();
+        MwScriptManager manager2 = new MwScriptManager(new EsmScriptStore(noMain),
+            new FakeCompiler(), new FakeRunner(), errors2::add, null);
+        manager2.getGlobalScripts().addStartup();
+        assertEquals(List.of("boot1"),
+            new ArrayList<>(manager2.getGlobalScripts().getScripts().keySet()));
+        assertTrue(manager2.getGlobalScripts().isRunning("boot1"));
+        assertTrue(errors2.stream().anyMatch(e -> e.contains("main")));
+    }
+
+    private static void addEsmScript(EsmFile esm, String id) {
+        EsmScript script = new EsmScript();
+        script.id = id;
+        script.text = "short a\n";
+        esm.scripts.put(script.lowerId(), script);
+    }
+
     @Test
     void globalReadRecordPendingTargetAndWriteRoundTrip() {
         GlobalScripts globals = new GlobalScripts(sourceOf(globalStore()));
@@ -532,6 +577,87 @@ class MwScriptManagerTest {
         assertTrue(written.get(0).mRunning);
         assertEquals("target_obj", written.get(0).mTargetId);
         assertEquals(1234, written.get(0).mLocals.mVariables.get(0).getInteger());
+    }
+
+    /**
+     * 3b: targeted-global save/restore with a wired PtrResolver
+     * (globalscripts.cpp:225-286 @ f4bec41). The resolved-ptr branch of
+     * write() drops the target when no resolver is bound (D7); with one,
+     * id+refnum round-trip and getPtr() re-resolves. A stopped desc keeps
+     * its locals; a desc whose declarations fail to configure on restore
+     * stays unregistered (readRecord catch, globalscripts.cpp:243-286).
+     */
+    @Test
+    void globalScriptRegistrySurvivesRoundTripWithResolver() {
+        Object targetObj = new Object();
+        ItemRefNum targetRef = new ItemRefNum(42, 0);
+        GlobalScripts.PtrResolver resolver = new GlobalScripts.PtrResolver() {
+            @Override public Object getPtrByRefNum(ItemRefNum refNum) {
+                return targetRef.equals(refNum) ? targetObj : null;
+            }
+            @Override public Object searchPtr(String id, boolean activeOnly) {
+                return "target_obj".equals(id) ? targetObj : null;
+            }
+            @Override public boolean isPlayerPtr(Object ptr) {
+                return false;
+            }
+            @Override public String refIdOf(Object ptr) {
+                return ptr == targetObj ? "target_obj" : "";
+            }
+            @Override public ItemRefNum refNumOf(Object ptr) {
+                return ptr == targetObj ? targetRef : ItemRefNum.UNSET;
+            }
+        };
+
+        GlobalScripts source = new GlobalScripts(sourceOf(globalStore()), resolver, null);
+        source.addScript("g1", targetObj);
+        source.getLocals("g1").mLongs[0] = 777;
+        List<GlobalScripts.SavedGlobalScript> written = source.write();
+        assertEquals(1, written.size());
+        assertTrue(written.get(0).mRunning);
+        assertEquals("target_obj", written.get(0).mTargetId);
+        assertEquals(targetRef, written.get(0).mTargetRef);
+
+        GlobalScripts restored = new GlobalScripts(sourceOf(globalStore()), resolver, null);
+        for (GlobalScripts.SavedGlobalScript saved : written) {
+            assertTrue(restored.readRecord("GSCR", saved));
+        }
+        GlobalScripts.GlobalScriptDesc desc = restored.getScriptIfPresent("g1");
+        assertTrue(desc.mRunning);
+        assertSame(targetObj, desc.getPtr());
+        assertEquals(777, desc.mLocals.mLongs[0]);
+
+        // Stopped descriptors retain locals across the round trip
+        // (globalscripts.cpp:156-162 @ f4bec41).
+        source.removeScript("g1");
+        GlobalScripts restoredStopped = new GlobalScripts(sourceOf(globalStore()), resolver, null);
+        for (GlobalScripts.SavedGlobalScript saved : source.write()) {
+            assertTrue(restoredStopped.readRecord("GSCR", saved));
+        }
+        assertFalse(restoredStopped.isRunning("g1"));
+        assertEquals(777, restoredStopped.getLocals("g1").mLongs[0]);
+
+        // Configure failure on restore: logged, nothing registered.
+        List<String> errors = new ArrayList<>();
+        GlobalScripts.ScriptSource badSource = new GlobalScripts.ScriptSource() {
+            @Override public boolean scriptExists(String id) {
+                return true;
+            }
+            @Override public Locals.Declarations declarationsFor(String id) {
+                throw new IllegalStateException("boom");
+            }
+            @Override public List<String> startupScriptIds() {
+                return List.of();
+            }
+        };
+        GlobalScripts badRegistry = new GlobalScripts(badSource, resolver, errors::add);
+        GlobalScripts.SavedGlobalScript badSaved = new GlobalScripts.SavedGlobalScript();
+        badSaved.mId = "bad";
+        badSaved.mRunning = true;
+        assertTrue(badRegistry.readRecord("GSCR", badSaved));
+        assertFalse(badRegistry.isRunning("bad"));
+        assertNull(badRegistry.getScriptIfPresent("bad"));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("bad")));
     }
 
     @Test

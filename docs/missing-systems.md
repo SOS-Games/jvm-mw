@@ -92,6 +92,14 @@ it must wait for data or another system first.
   work upstream-style. Left: pickpocket activation, loot-pane
   theft crimes, sell-back confiscation, the full AiPursue package
   driver, and stolen-registry persistence across saves.
+- **Object scripts. Mostly landed (batch-next29).** Startup scripts,
+  StartScript with targets, cell-change checks, live spawn joining,
+  scripted AI packages and combat pushes, container-item scripts,
+  and script state in saves (door timers, follow state) now work.
+  Left: control-switch and animation script bundles, face commands
+  and AI settings from scripts, fights between two NPCs started by
+  script, scripts on items you carry, and copied state when objects
+  move cells.
 
 ## Small queued items
 

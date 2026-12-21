@@ -11,8 +11,15 @@ consume it.
 - MWScript runs (global scripts and attached per-ref scripts).
   Scripted movement of placed objects landed in batch next26:
   platforms and lifts move with their collision and carry the
-  standing player. NPC riders, moved-position save persistence,
-  and full event parity remain open.
+  standing player. Batch next29 wired the rest of the object-script
+  lifecycle: startup scripts ('main' plus the file's start list) run
+  at boot, StartScript works with its target kept, CellChanged fires
+  once per cell entry in upstream frame order, spawned objects join
+  the run list without a reload, scripted AI packages and combat
+  pushes reach NPCs, container-held item scripts run, and script
+  timers/state survive save and load. Still open: NPC riders,
+  moved-position save persistence, control-switch and animation
+  script bundles, and full event parity.
 - Dialogue, factions, and crime are specced to need quest state
   later. Combat AI, trading, and doors all currently change state
   from Java rules only.

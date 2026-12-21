@@ -290,6 +290,24 @@ public final class AiPackage {
         return sb.toString();
     }
 
+    /**
+     * Upstream AiPackageTypeId for this kind
+     * (mwmechanics/aipackagetypeid.hpp:7-25 @ f4bec41): Wander 0, Travel 1,
+     * Escort 2, Follow 3, Activate 4. Note Escort/Follow swap vs enum order.
+     */
+    public static int typeIdOf(Kind kind) {
+        if (kind == null) {
+            return -1;
+        }
+        return switch (kind) {
+            case WANDER -> 0;
+            case TRAVEL -> 1;
+            case ESCORT -> 2;
+            case FOLLOW -> 3;
+            case ACTIVATE -> 4;
+        };
+    }
+
     public static String activeTag(List<AiPackage> packages) {
         if (packages == null || packages.isEmpty()) {
             return "none";

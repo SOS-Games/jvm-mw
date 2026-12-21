@@ -83,7 +83,9 @@ public record SaveSnapshot(
         int bounty,
         int currentCrimeId,
         int paidCrimeId,
-        List<WitnessSection.Witness> witnesses) {
+        List<WitnessSection.Witness> witnesses,
+        List<ScriptStateSection.ScriptLocals> scriptLocals,
+        List<ScriptStateSection.SavedGlobal> globalScripts) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -165,6 +167,8 @@ public record SaveSnapshot(
         placedEnabledByCell = placedEnabledByCell == null ? List.of() : List.copyOf(placedEnabledByCell);
         placedLocksByCell = placedLocksByCell == null ? List.of() : List.copyOf(placedLocksByCell);
         witnesses = witnesses == null ? List.of() : List.copyOf(witnesses);
+        scriptLocals = scriptLocals == null ? List.of() : List.copyOf(scriptLocals);
+        globalScripts = globalScripts == null ? List.of() : List.copyOf(globalScripts);
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -219,6 +223,8 @@ public record SaveSnapshot(
         private int currentCrimeId;
         private int paidCrimeId = -1;
         private List<WitnessSection.Witness> witnesses = List.of();
+        private List<ScriptStateSection.ScriptLocals> scriptLocals = List.of();
+        private List<ScriptStateSection.SavedGlobal> globalScripts = List.of();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -291,6 +297,12 @@ public record SaveSnapshot(
         public Builder witnesses(List<WitnessSection.Witness> value) {
             witnesses = value; return this;
         }
+        public Builder scriptLocals(List<ScriptStateSection.ScriptLocals> value) {
+            scriptLocals = value; return this;
+        }
+        public Builder globalScripts(List<ScriptStateSection.SavedGlobal> value) {
+            globalScripts = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -301,7 +313,7 @@ public record SaveSnapshot(
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
                     playerReputation, factionRanks, factionReputations,
                     expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
-                    bounty, currentCrimeId, paidCrimeId, witnesses);
+                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts);
         }
     }
 

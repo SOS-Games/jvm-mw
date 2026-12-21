@@ -17,13 +17,13 @@ import io.github.jvmmw.esm.EsmScript;
  * scriptmanagerimp.cpp:44,144,171 @ f4bec41: the ESMStore Script finds the
  * Java {@link MwScriptManager.ScriptStore} callback reads).
  *
- * <p>DIFFERS (startup scripts): upstream {@code GlobalScripts::addStartup}
+ * <p>Startup scripts: upstream {@code GlobalScripts::addStartup}
  * (globalscripts.cpp:192-218 @ f4bec41) starts "main" (:197) plus every
- * {@code Store<StartScript>} id (:199-203). Java has no StartScript store and
- * {@link EsmScript} carries no startup flag (id/text/counts/names only), so
- * {@link #startupScriptIds()} returns ["main"] when a main script exists and
- * nothing otherwise. {@link GlobalScripts#addStartup()} also prepends "main"
- * itself; re-adding a running desc is a no-op there, so the overlap is silent.
+ * {@code Store<StartScript>} id (:199-203). Java keeps the SSCR ids parsed
+ * into {@code EsmFile.startupScripts} (loadsscr.cpp:8-42 @ f4bec41) and
+ * {@link #startupScriptIds()} returns them in file order.
+ * {@link GlobalScripts#addStartup()} prepends "main" itself; a "main" SSCR
+ * row would re-add a running desc, which is a no-op there.
  *
  * <p>Two-phase init: the store must exist before {@link MwScriptManager}, and
  * the manager needs the store, so the {@link Locals.Source} is handed out by
@@ -62,11 +62,11 @@ public final class EsmScriptStore implements MwScriptManager.ScriptStore {
         return new ArrayList<>(mEsmFile.scripts.keySet());
     }
 
-    // OpenMW apps/openmw/mwscript/globalscripts.cpp:192-218 @ f4bec41
-    // ("main" at :197; StartScript iteration at :199-203 has no Java store — DIFFERS above)
+    // OpenMW apps/openmw/mwscript/globalscripts.cpp:199-203 @ f4bec41
+    // (StartScript store iteration; "main" is prepended by addStartup at :197)
     @Override
     public List<String> startupScriptIds() {
-        return mEsmFile.scripts.containsKey("main") ? List.of("main") : List.of();
+        return new ArrayList<>(mEsmFile.startupScripts);
     }
 
     /**

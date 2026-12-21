@@ -50,7 +50,7 @@ class FactionRankSaveTest {
             "mages guild", 0,
             "thieves guild", 7);
         byte[] bytes = SaveFormat.serialize(snapshot(ranks));
-        assertEquals(9, bytes[7]);
+        assertEquals(10, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(ranks, restored.factionRanks());
         assertEquals(17, restored.playerReputation());
@@ -87,10 +87,10 @@ class FactionRankSaveTest {
     }
 
     @Test
-    void currentVersionIsNine() {
+    void currentVersionIsTen() {
         // v8 landed in batch-next13 (placed locks by cell); pins
         // below still read v5 tails.
-        assertEquals(9, SaveFormat.CURRENT_FORMAT_VERSION);
+        assertEquals(10, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
     }
 }

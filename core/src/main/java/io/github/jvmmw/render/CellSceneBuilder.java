@@ -1775,6 +1775,90 @@ public final class CellSceneBuilder {
         return mannequin == null ? null : mannequin.storeForNpc(npcIdLower);
     }
 
+    // Scripted-AI seams (aiextensions.cpp @ f4bec41; batch next29 slice 2):
+    // string ref ids in, mannequin state out. Null-safe throughout.
+
+    /** True when an actor is spawned under this ref id. */
+    public boolean hasActorByRefId(String refId) {
+        return mannequin != null && mannequin.hasActorByRefId(refId);
+    }
+
+    /** Stacks one script package on the named actor (AiSequence::stack appends). */
+    public void stackAiPackage(String refId, io.github.jvmmw.esm.AiPackage pack,
+                               EsmFile.LoadedCell cell) {
+        if (mannequin != null) {
+            mannequin.stackAiPackageByRefId(refId, pack, cell);
+        }
+    }
+
+    /** Front package type id, or -1 (GetCurrentAiPackage). */
+    public int frontAiPackageTypeId(String refId) {
+        return mannequin == null ? -1 : mannequin.frontAiPackageTypeId(refId);
+    }
+
+    /** AiSequence::isPackageDone (GetAIPackageDone). */
+    public boolean aiPackageDone(String refId) {
+        return mannequin != null && mannequin.aiPackageDoneByRefId(refId);
+    }
+
+    /** CreatureStats::isDead over the live actor. */
+    public boolean actorDeadByRefId(String refId) {
+        return mannequin != null && mannequin.actorDeadByRefId(refId);
+    }
+
+    /** Death-animation-finished probe (see mannequin DIFFERS note). */
+    public boolean actorDeathAnimFinishedByRefId(String refId) {
+        return mannequin != null && mannequin.actorDeathAnimFinishedByRefId(refId);
+    }
+
+    /** Script StartCombat engage (player target engages; see mannequin note). */
+    public void startCombatByIds(String actorId, String targetId) {
+        if (mannequin != null) {
+            mannequin.startCombatByRefIds(actorId, targetId);
+        }
+    }
+
+    /** Script StopCombat. */
+    public void stopCombatById(String actorId) {
+        if (mannequin != null) {
+            mannequin.stopCombatByRefId(actorId);
+        }
+    }
+
+    /** Combat target id ("player" while hostile-vs-player, else ""). */
+    public String combatTargetId(String refId) {
+        return mannequin == null ? "" : mannequin.combatTargetByRefId(refId);
+    }
+
+    /**
+     * Live store for a script container holder: the actor inventory when
+     * the id names a spawned actor, else the placed container with that
+     * ref id. Null when neither exists (container opcodes stay inert).
+     */
+    public io.github.jvmmw.esm.ContainerStore containerStoreForHolder(String refId) {
+        if (refId == null || refId.isEmpty()) {
+            return null;
+        }
+        if (mannequin != null) {
+            io.github.jvmmw.esm.ContainerStore store = mannequin.storeForActorRefId(refId);
+            if (store != null) {
+                return store;
+            }
+        }
+        for (ContainerOpen.Placed placed : containers.containers) {
+            if (refId.equalsIgnoreCase(placed.refId)
+                    || placed.cellRef != null && refId.equalsIgnoreCase(placed.cellRef.refId)) {
+                return placed.store;
+            }
+        }
+        return null;
+    }
+
+    /** Scripted item units across live actor inventories. */
+    public java.util.List<io.github.jvmmw.esm.ItemUnit> scriptedActorItems(EsmFile.LoadedCell cell) {
+        return mannequin == null ? java.util.List.of() : mannequin.scriptedActorItems(cell);
+    }
+
     /** TEMP wall hunt: nearest actors, for the F3 dump. */
     public String nearActorsSummary() {
         return mannequin == null ? "-" : mannequin.nearActorsSummary();

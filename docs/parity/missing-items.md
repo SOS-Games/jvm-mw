@@ -200,6 +200,20 @@ rolled up in this file). The shape of the remaining work:
   library-side (`mwscript/MwScriptHost.java`, Batch-next Dec 2026).
   Global and per-ref firing went live in Batch-next2 (Dec 2026);
   by-ref activation and the BNAM switch stay deferred.
+- Batch-next29 object scripts landed (Dec 2026): startup globals run
+  ('main' + SSCR ids parsed at load), StartScript/StopScript/
+  ScriptRunning are live with resolved targets, CellChanged reads a
+  level flag in upstream frame order (locals, globals, clear),
+  scripted refs join/leave the run list live and their locals survive
+  cell reloads by takeKey, AI stack/query/combat opcodes reach the
+  mannequin package stacks (player-target combat only), non-player
+  container stores and container-held item scripts run, PlaySound
+  plays, and per-ref locals plus the global registry persist in save
+  v10 (v9 loads zero-init). Still deferred: control-switch and
+  animation script bundles (no seams), Face and AI settings,
+  actor-vs-actor scripted combat, player-held item scripts, corpse
+  one-shot runs, cross-cell move locals copy, and per-opcode fidelity
+  audit. Details: `coverage_mwscript_state_input_sound.md`.
 - The Lua surface now exists as a library (Batch 3, Dec 2026):
   `lua/LuaGameHost.java` plus twelve binding classes port the
   `openmw.*` tables and the global lifecycle over `engine-lua`,

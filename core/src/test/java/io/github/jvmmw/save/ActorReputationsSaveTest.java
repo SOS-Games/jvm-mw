@@ -126,28 +126,27 @@ class ActorReputationsSaveTest {
         assertEquals("V2Body", loaded.header().description());
     }
 
-    // Pin 4: version gate. CURRENT is 8 post-parent (MIN stays 1;
-    // batch-next13 added the v8 tail), the serialized version int
-    // ends in byte 8 at index 7 (writeInt(8) = 00 00 00 08 at
-    // bytes 4-7), and preamble version 9 is too new, mirroring
-    // SaveFormatTest's gate.
+    // Pin 4: version gate. CURRENT is 10 (batch-next29; MIN stays 1),
+    // the serialized version int ends in byte 10 at index 7
+    // (writeInt(10) = 00 00 00 0A at bytes 4-7), and preamble
+    // version 11 is too new, mirroring SaveFormatTest's gate.
     // Gate: // OpenMW apps/openmw/mwstate/statemanagerimp.cpp:462-466 @ f4bec41
     @Test
-    void version10RejectedTooNewAndCurrentIs9() throws IOException {
-        assertEquals(9, SaveFormat.CURRENT_FORMAT_VERSION);
+    void version11RejectedTooNewAndCurrentIs10() throws IOException {
+        assertEquals(10, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
         byte[] v6 = SaveFormat.serialize(SaveSnapshot.headerOnly(header("V6", 1)));
-        assertEquals(9, v6[7]);
+        assertEquals(10, v6[7]);
 
         SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
-                () -> SaveFormat.deserialize(preambleBytes(10)));
-        assertEquals(10, newer.version);
+                () -> SaveFormat.deserialize(preambleBytes(11)));
+        assertEquals(11, newer.version);
         assertTrue(newer.getMessage().contains("too new"));
     }
 
-    // Pin 5: truncated v8 body (valid bytes minus the last byte)
+    // Pin 5: truncated body (valid bytes minus the last byte)
     // throws IOException. Hand-computed: the final int written is
-    // the v8 placed-locks-by-cell count (default 0, 00 00 00 00); dropping
+    // the v10 global-scripts count (default 0, 00 00 00 00); dropping
     // the last byte leaves 3 bytes for that readInt, which fails
     // with EOFException, an IOException, matching SaveFormatTest's
     // truncated style (SaveFormatTest.java:280).
