@@ -1663,6 +1663,20 @@ public final class NpcMannequin {
         return null;
     }
 
+    /** Vitals of the spawned actor built from this NPC record id, or null when untracked. */
+    public io.github.jvmmw.actor.ActorVitals vitalsByNpcId(String npcId) {
+        if (npcId == null) {
+            return null;
+        }
+        for (NpcActor actor : actors) {
+            if (!actor.creature && actor.npcRecord != null && actor.npcRecord.id != null
+                    && npcId.equalsIgnoreCase(actor.npcRecord.id)) {
+                return actor.vitals;
+            }
+        }
+        return null;
+    }
+
     /** Camera feet in TES. Escort treats the id player as this point. */
     public void setPlayer(float x, float y, float z) {
         playerX = x;

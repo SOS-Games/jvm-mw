@@ -79,6 +79,7 @@ public final class EngineConsole {
         registry.register(new PlayerVampireCommand());
         registry.register(new MapInfoCommand());
         registry.register(new PlayerCraftingCommand());
+        registry.register(new PlayerDialogueCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
     }
@@ -282,6 +283,49 @@ public final class EngineConsole {
                 .put("fatigueTerm", bound ? snapshot.fatigueTerm() : 0d)
                 .put("alchemyFactor", bound ? snapshot.alchemyFactor() : 0d)
                 .put("repairChanceX", bound ? snapshot.repairChanceX() : 0d);
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Live dialogue session state (dialoguemanagerimp.cpp @ f4bec41):
+     * known-topic count/sample, the weather code and player identity
+     * the live filter reads, and faction ranks. Unbound headless,
+     * where it only reports zeroes.
+     */
+    private static final class PlayerDialogueCommand implements Command {
+        @Override
+        public String name() {
+            return "player.dialogue";
+        }
+
+        @Override
+        public String description() {
+            return "Known topics, weather code, player race/gender, faction ranks (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            DialogueProbe.Snapshot snapshot = DialogueProbe.snapshot();
+            boolean bound = snapshot != null;
+            String sample = "";
+            String ranks = "";
+            if (bound) {
+                sample = String.join(",", snapshot.knownTopicsSample());
+                java.util.List<String> pairs = new java.util.ArrayList<>();
+                snapshot.factionRanks().entrySet().stream()
+                    .sorted(java.util.Map.Entry.comparingByKey())
+                    .forEach(e -> pairs.add(e.getKey() + "=" + e.getValue()));
+                ranks = String.join(",", pairs);
+            }
+            Json.Obj data = Json.obj()
+                .put("bound", bound)
+                .put("knownTopics", bound ? snapshot.knownTopicCount() : 0)
+                .put("knownTopicsSample", sample)
+                .put("weather", bound ? snapshot.weather() : 0)
+                .put("playerRace", bound ? snapshot.playerRace() : "")
+                .put("playerFemale", bound && snapshot.playerFemale())
+                .put("factionRanks", ranks);
             return CommandResult.ok(data);
         }
     }

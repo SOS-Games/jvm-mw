@@ -96,6 +96,43 @@ public final class FactionReactionStore {
         return Map.copyOf(overridden);
     }
 
+    /**
+     * Deep copy of the override map for save writing (OpenMW
+     * {@code DialogueState::mChangedFactionReaction},
+     * dialoguemanagerimp.cpp:678 @ f4bec41). Keys are normalized.
+     */
+    public Map<String, Map<String, Integer>> exportOverrides() {
+        Map<String, Map<String, Integer>> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, Integer>> entry : overrides.entrySet()) {
+            copy.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
+        }
+        return copy;
+    }
+
+    /**
+     * Replaces the whole override map from save state (OpenMW
+     * readRecord assigns {@code mChangedFactionReaction} wholesale,
+     * dialoguemanagerimp.cpp:697 @ f4bec41). Null clears.
+     */
+    public void importOverrides(Map<String, Map<String, Integer>> saved) {
+        overrides.clear();
+        if (saved == null) {
+            return;
+        }
+        for (Map.Entry<String, Map<String, Integer>> entry : saved.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) {
+                continue;
+            }
+            Map<String, Integer> inner = new LinkedHashMap<>();
+            for (Map.Entry<String, Integer> reaction : entry.getValue().entrySet()) {
+                if (reaction.getKey() != null && reaction.getValue() != null) {
+                    inner.put(normalize(reaction.getKey()), reaction.getValue());
+                }
+            }
+            overrides.put(normalize(entry.getKey()), inner);
+        }
+    }
+
     private Map<String, Integer> overrideMap(String faction1) {
         return overrides.computeIfAbsent(normalize(faction1), key -> new LinkedHashMap<>());
     }

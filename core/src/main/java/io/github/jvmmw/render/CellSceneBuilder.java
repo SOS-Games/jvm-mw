@@ -2274,6 +2274,11 @@ public final class CellSceneBuilder {
         return mannequin == null ? 0 : mannequin.actorWerewolfKills(refId);
     }
 
+    /** Vitals of the spawned NPC under this record id, or null when untracked. */
+    public io.github.jvmmw.actor.ActorVitals actorVitalsByNpcId(String npcId) {
+        return mannequin == null ? null : mannequin.vitalsByNpcId(npcId);
+    }
+
     /** Applies the werewolf Acrobatics swap to the spawned NPC under this ref id. */
     public void applyActorWerewolfAcrobatics(String refId, float acrobaticsWerewolfValue) {
         if (mannequin != null) {

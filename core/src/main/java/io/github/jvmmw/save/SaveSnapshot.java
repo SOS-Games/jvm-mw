@@ -90,7 +90,9 @@ public record SaveSnapshot(
         List<String> usedBooks,
         Map<String, Object> luaState,
         WerewolfSection.Tail werewolf,
-        MapSection.Tail mapState) {
+        MapSection.Tail mapState,
+        List<String> knownTopics,
+        Map<String, Map<String, Integer>> changedFactionReactions) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -179,6 +181,9 @@ public record SaveSnapshot(
         luaState = luaState == null ? Map.of() : new java.util.LinkedHashMap<>(luaState);
         werewolf = werewolf == null ? WerewolfSection.Tail.defaults() : werewolf;
         mapState = mapState == null ? MapSection.Tail.defaults() : mapState;
+        knownTopics = knownTopics == null ? List.of() : List.copyOf(knownTopics);
+        changedFactionReactions = changedFactionReactions == null ? Map.of()
+            : copyReactions(changedFactionReactions);
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -240,6 +245,8 @@ public record SaveSnapshot(
         private Map<String, Object> luaState = Map.of();
         private WerewolfSection.Tail werewolf = WerewolfSection.Tail.defaults();
         private MapSection.Tail mapState = MapSection.Tail.defaults();
+        private List<String> knownTopics = List.of();
+        private Map<String, Map<String, Integer>> changedFactionReactions = Map.of();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -333,6 +340,12 @@ public record SaveSnapshot(
         public Builder mapState(MapSection.Tail value) {
             mapState = value; return this;
         }
+        public Builder knownTopics(List<String> value) {
+            knownTopics = value; return this;
+        }
+        public Builder changedFactionReactions(Map<String, Map<String, Integer>> value) {
+            changedFactionReactions = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -343,11 +356,21 @@ public record SaveSnapshot(
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
                     playerReputation, factionRanks, factionReputations,
                     expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
-                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf, mapState);
+                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf, mapState, knownTopics, changedFactionReactions);
         }
     }
 
     private static List<Integer> copyInts(List<Integer> values) {
         return values == null ? List.of() : List.copyOf(values);
+    }
+
+    private static Map<String, Map<String, Integer>> copyReactions(
+            Map<String, Map<String, Integer>> source) {
+        Map<String, Map<String, Integer>> copy = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, Integer>> entry : source.entrySet()) {
+            copy.put(entry.getKey(), entry.getValue() == null
+                ? Map.of() : new java.util.LinkedHashMap<>(entry.getValue()));
+        }
+        return java.util.Collections.unmodifiableMap(copy);
     }
 }

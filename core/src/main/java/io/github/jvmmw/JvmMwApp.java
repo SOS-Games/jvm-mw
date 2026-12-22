@@ -135,6 +135,7 @@ import io.github.jvmmw.esm.DialogueScripts;
 import io.github.jvmmw.esm.DialogueDefines;
 import io.github.jvmmw.esm.DialogueFilter;
 import io.github.jvmmw.esm.DialogueManager;
+import io.github.jvmmw.esm.FactionRankRules;
 import io.github.jvmmw.esm.FactionReactionStore;
 import io.github.jvmmw.esm.PersuasionRules;
 import io.github.jvmmw.esm.JournalEntry;
@@ -278,6 +279,16 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Conversation manager for the loaded cell's dials (rebuilt per cell). */
     private DialogueManager dialogueManager;
     private Map<String, EsmDial> dialogueDialsFor;
+    /**
+     * Session-persistent known topics (dialoguemanagerimp.cpp write/readRecord
+     * DIAS @ f4bec41): the manager is rebuilt per cell, so learned topics
+     * harvest back here at rebuild/save and restore at build/load.
+     */
+    private final Set<String> knownTopicIds = new java.util.LinkedHashSet<>();
+    /** Shared faction-reaction overrides across cell rebuilds (same DIAS record). */
+    private FactionReactionStore factionReactionStore;
+    /** Loaded-save reaction overrides awaiting store creation, else null. */
+    private Map<String, Map<String, Integer>> pendingFactionReactions;
     /** Topic-response journal records, kept apart from quest journal entries. */
     private final List<JournalEntry> topicJournalEntries = new ArrayList<>();
     /** Companion minimumprofit script locals by lowercase NPC id (companionitemmodel.cpp @ f4bec41). */
@@ -4338,6 +4349,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 playerStats.isWerewolf(), playerStats.getWerewolfKills(),
                 playerStats.savedAttributesSnapshot(), playerStats.savedSkillsSnapshot()))
             .mapState(io.github.jvmmw.save.MapSection.of(customMarkers, mapFog))
+            .knownTopics(knownTopicsSnapshot())
+            .changedFactionReactions(factionReactionStore == null ? java.util.Map.of()
+                : factionReactionStore.exportOverrides())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4763,6 +4777,20 @@ public final class JvmMwApp extends ApplicationAdapter {
         applyScriptState(s);
         applyWeather(s);
         playerStats.restoreUsedBooks(s.usedBooks());
+        // v16 dialogue tail: known topics + changed faction reactions
+        // (dialoguemanagerimp.cpp write/readRecord @ f4bec41).
+        knownTopicIds.clear();
+        knownTopicIds.addAll(s.knownTopics());
+        if (factionReactionStore != null) {
+            factionReactionStore.importOverrides(s.changedFactionReactions());
+            pendingFactionReactions = null;
+        } else {
+            pendingFactionReactions = s.changedFactionReactions();
+        }
+        if (dialogueManager != null) {
+            dialogueManager.clear();
+            dialogueManager.restoreKnownTopics(knownTopicIds);
+        }
         // The pools above already hold werewolf values when the save
         // was made transformed; the flag, kills, and snapshots ride
         // the v14 tail (pre-v14 saves read not-werewolf defaults).
@@ -6138,7 +6166,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         @Override
         public PersuasionRules.Result persuade(PersuasionRules.Type type, int roll) {
             EsmNpc npc = talkNpc;
-            return PersuasionRules.getPersuasionDispositionChange(type,
+            return PersuasionRules.getPersuasionDispositionChange(persuasionGmsts(), type,
                 npcPersonalityOf(npc), npcLuckOf(npc), Math.max(0, npc == null ? 0 : npc.reputation),
                 npcFatigueTermOf(npc), npc == null ? 0 : npc.level,
                 npcSpeechcraftOf(npc), npcMercantileOf(npc), npc == null ? -1 : npc.aiFlee, npc == null ? -1 : npc.aiFight,
@@ -6166,6 +6194,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         @Override
         public void transferGold(int gold) {
             playerStore.remove("gold_001", gold);
+            // dialoguemanagerimp.cpp:562-563 @ f4bec41: the bribe lands
+            // in the NPC container. Records without an NPDT gold pool
+            // (-1) have no pool to credit here.
+            if (talkNpc != null && talkNpc.gold >= 0) {
+                talkNpc.gold += gold;
+            }
         }
 
         @Override
@@ -8964,6 +8998,19 @@ public final class JvmMwApp extends ApplicationAdapter {
             Math.max(0, Math.min(100, value)));
     }
 
+    /** Harvest learned topics from the live manager into the session set (save/rebuild seam). */
+    private void harvestKnownTopics() {
+        if (dialogueManager != null) {
+            knownTopicIds.addAll(dialogueManager.knownTopics());
+        }
+    }
+
+    /** Snapshot list of session known topics for the save tail. */
+    private java.util.List<String> knownTopicsSnapshot() {
+        harvestKnownTopics();
+        return new java.util.ArrayList<>(knownTopicIds);
+    }
+
     /** Build (or rebuild for a new cell) the conversation manager and seat it. */
     private void ensureDialogueManager() {
         if (loadedCell == null || dialogue == null) {
@@ -8972,10 +9019,19 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (dialogueManager != null && dialogueDialsFor == loadedCell.dials) {
             return;
         }
+        harvestKnownTopics();
+        if (factionReactionStore == null) {
+            factionReactionStore = new FactionReactionStore(factionReactionBase());
+            if (pendingFactionReactions != null) {
+                factionReactionStore.importOverrides(pendingFactionReactions);
+                pendingFactionReactions = null;
+            }
+        }
         dialogueManager = new DialogueManager(loadedCell.dials,
-            new FactionReactionStore(factionReactionBase()), translationStorage, null, null, null, dialogueVmRunner,
+            factionReactionStore, translationStorage, null, null, null, dialogueVmRunner,
             dialogueEffects, dialogueJournal, dialoguePersuasion,
             () -> combatRng.nextInt(100), () -> false, null);
+        dialogueManager.restoreKnownTopics(knownTopicIds);
         dialogueManager.setCrimeGlobals(() -> playerStats.getBounty(), this::playerGoldNow,
             (name, value) -> {
                 scriptGlobals.put(name, value);
@@ -9112,6 +9168,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 return playerStats.getExpelled(factionId);
             }
 
+            // filter.cpp:688-702 @ f4bec41: favored-attribute bases
+            // plus hasSkillsForRank (FactionRankRules).
+            @Override
+            public boolean hasFactionRankSkillRequirements(String factionId, int rank) {
+                return FactionRankRules.hasSkillRequirements(factionRecord(factionId), rank,
+                    playerBaseSkills(), playerBaseAttributes());
+            }
+
             // filter.cpp:704-712 @ f4bec41: reputation needed for the
             // rank; upstream .at() throws out of range, Java guards false.
             @Override
@@ -9148,6 +9212,33 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public int playerLevel() {
                 return playerStats.level();
+            }
+
+            @Override
+            public String playerRace() {
+                return playerIdentity.raceId == null ? "" : playerIdentity.raceId;
+            }
+
+            // filter.cpp:449 @ f4bec41: 0 male, 1 female.
+            @Override
+            public int playerGender() {
+                return playerIdentity.female ? 1 : 0;
+            }
+
+            // filter.cpp getSelectStructInteger: modified values.
+            @Override
+            public int playerAttribute(int argument) {
+                return playerStats.attribute(argument);
+            }
+
+            @Override
+            public int playerSkill(int argument) {
+                return playerStats.skill(argument);
+            }
+
+            @Override
+            public int playerWerewolfKills() {
+                return playerStats.getWerewolfKills();
             }
 
             @Override
@@ -9218,6 +9309,31 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public boolean inExteriorOrQuasiExterior() {
                 return loadedCell != null && !loadedCell.interior;
+            }
+
+            // filter.cpp:502-504 @ f4bec41: world script weather id.
+            @Override
+            public int currentWeather() {
+                return currentWeatherCode();
+            }
+
+            @Override
+            public String playerCellName() {
+                return loadedCell == null ? "" : loadedCell.name;
+            }
+
+            // filter.cpp:340-344 @ f4bec41: (int)(health ratio * 100);
+            // untracked actors read full health (interface default).
+            @Override
+            public int actorHealthPercent() {
+                if (cellBuilder == null) {
+                    return 100;
+                }
+                io.github.jvmmw.actor.ActorVitals vitals = cellBuilder.actorVitalsByNpcId(npc.id);
+                if (vitals == null || vitals.maxHealth() <= 0f) {
+                    return 100;
+                }
+                return (int) (vitals.health / vitals.maxHealth() * 100f);
             }
 
             @Override
@@ -9527,6 +9643,57 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         return fallback;
+    }
+
+    /** Live GMST float, or the vanilla fallback when absent/non-numeric. */
+    private float gmstFloatOr(String name, float fallback) {
+        if (gmstLookup != null) {
+            Object value = gmstLookup.apply(name);
+            if (value instanceof Number number) {
+                return number.floatValue();
+            }
+        }
+        return fallback;
+    }
+
+    /** Persuasion GMSTs read live (mechanicsmanagerimp.cpp:63-69, :632-644 @ f4bec41). */
+    private PersuasionRules.Gmsts persuasionGmsts() {
+        PersuasionRules.Gmsts vanilla = PersuasionRules.Gmsts.VANILLA;
+        return new PersuasionRules.Gmsts(
+            gmstFloatOr("fPersonalityMod", vanilla.personalityMod()),
+            gmstFloatOr("fLuckMod", vanilla.luckMod()),
+            gmstFloatOr("fReputationMod", vanilla.reputationMod()),
+            gmstFloatOr("fLevelMod", vanilla.levelMod()),
+            gmstFloatOr("fBribe10Mod", vanilla.bribe10Mod()),
+            gmstFloatOr("fBribe100Mod", vanilla.bribe100Mod()),
+            gmstFloatOr("fBribe1000Mod", vanilla.bribe1000Mod()),
+            gmstFloatOr("iPerMinChance", vanilla.perMinChance()),
+            gmstFloatOr("iPerMinChange", vanilla.perMinChange()),
+            gmstFloatOr("fPerDieRollMult", vanilla.perDieRollMult()),
+            gmstFloatOr("fPerTempMult", vanilla.perTempMult()));
+    }
+
+    /** World weather script id (World::getCurrentWeatherScriptId @ f4bec41). */
+    private int currentWeatherCode() {
+        return renderer == null ? 0 : renderer.cycle.weather().current();
+    }
+
+    /** Player base skill values by index (rank-requirement checks read BASE). */
+    private int[] playerBaseSkills() {
+        int[] out = new int[io.github.jvmmw.actor.ActorStats.SKILL_COUNT];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (int) playerStats.stats().skills[i].getBase();
+        }
+        return out;
+    }
+
+    /** Player base attribute values by index. */
+    private int[] playerBaseAttributes() {
+        int[] out = new int[io.github.jvmmw.actor.ActorStats.ATTRIBUTE_COUNT];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (int) playerStats.stats().attributes[i].getBase();
+        }
+        return out;
     }
 
     /** OpenMW WindowManager::getRestEnabled (windowmanagerimp.cpp:1813-1820 @ f4bec41). */
@@ -12210,7 +12377,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             public void onPaneClosed() {
                 if (dialogueManager != null) {
                     dialogueManager.goodbyeSelected();
-                    dialogueManager.clear();
+                    // Known topics persist across conversations
+                    // (OpenMW clears them only on new game,
+                    // statemanagerimp.cpp:58 @ f4bec41); harvesting
+                    // happens at rebuild/save instead.
                 }
                 talkActorId = null;
                 talkNpc = null;
@@ -13163,6 +13333,20 @@ public final class JvmMwApp extends ApplicationAdapter {
                 RepairRules.repairChanceX(strength, luck,
                     playerStats.skill(PlayerStats.SKILL_ARMORER), fatigueTerm));
         });
+        io.github.jvmmw.debug.DialogueProbe.bind(() -> {
+            java.util.List<String> topics = new java.util.ArrayList<>(knownTopicsSnapshot());
+            java.util.Collections.sort(topics);
+            if (topics.size() > 12) {
+                topics = topics.subList(0, 12);
+            }
+            return new io.github.jvmmw.debug.DialogueProbe.Snapshot(
+                knownTopicIds.size(),
+                java.util.List.copyOf(topics),
+                currentWeatherCode(),
+                playerIdentity.raceId == null ? "" : playerIdentity.raceId,
+                playerIdentity.female,
+                new java.util.LinkedHashMap<>(playerStats.factionRanks()));
+        });
         // Chargen boot gate shells (J-2): menu, load/options shells,
         // loading overlay, and the controller over the eight chargen
         // screens. Stores stay empty until the first load pumps (J-5).
@@ -13351,6 +13535,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                 @Override
                 public void onFinished() {
                     chargenActive = false;
+                    // statemanagerimp.cpp:58 @ f4bec41: new game clears
+                    // the dialogue manager (known topics included).
+                    knownTopicIds.clear();
+                    pendingFactionReactions = null;
+                    factionReactionStore = null;
+                    dialogueManager = null;
+                    dialogueDialsFor = null;
                     if (luaHost != null) {
                         // New game after a previous session: unload stale scripts
                         // first (luamanagerimp clear on noGame @ f4bec41).

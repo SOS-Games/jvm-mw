@@ -72,7 +72,7 @@ class MapSectionTest {
         MapSection.Tail tail = sampleTail();
         SaveSnapshot snapshot = SaveSnapshot.builder(header()).mapState(tail).build();
         byte[] bytes = SaveFormat.serialize(snapshot);
-        assertEquals(15, bytes[7]);
+        assertEquals(16, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(tail, restored.mapState());
         assertTrue(java.util.Arrays.equals(bytes, SaveFormat.serialize(restored)));

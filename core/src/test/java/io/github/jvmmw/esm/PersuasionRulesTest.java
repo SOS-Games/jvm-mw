@@ -173,4 +173,75 @@ class PersuasionRulesTest {
         assertEquals(-2, result.tempChange());
         assertEquals(-2, result.permChange());
     }
+
+    // Live GMST reads (mechanicsmanagerimp.cpp:63-69, :641-644 @
+    // f4bec41): the same rolls with modded setting values.
+    private static PersuasionRules.Gmsts gmsts(float personalityMod, float perMinChance,
+                                               float perDieRollMult, float perTempMult) {
+        PersuasionRules.Gmsts v = PersuasionRules.Gmsts.VANILLA;
+        return new PersuasionRules.Gmsts(personalityMod, v.luckMod(), v.reputationMod(), v.levelMod(),
+            v.bribe10Mod(), v.bribe100Mod(), v.bribe1000Mod(), perMinChance, v.perMinChange(),
+            perDieRollMult, perTempMult);
+    }
+
+    private static PersuasionRules.Result rollGmsts(PersuasionRules.Gmsts gmsts, PersuasionRules.Type type,
+                                                    float npcPersonality, float npcSpeechcraft,
+                                                    float playerPersonality, float playerSpeechcraft, int die) {
+        return PersuasionRules.getPersuasionDispositionChange(gmsts, type,
+            npcPersonality, 50, 0, 1f, 1, npcSpeechcraft, 50, 50, 50,
+            playerPersonality, 50, 0, 1f, 1, playerSpeechcraft, 50,
+            50, die);
+    }
+
+    @Test
+    void personalityModGmStShiftsAdmireTarget() {
+        // rating1 diff = persTerm diff; rest symmetric, d = 1.
+        // Vanilla /5: 40/5 - 20/5 = 4 -> target 54; roll 57 fails:
+        // c = floor(0.3*(54-57)) = floor(-0.9) = -1.
+        PersuasionRules.Result vanilla = rollGmsts(PersuasionRules.Gmsts.VANILLA,
+            PersuasionRules.Type.ADMIRE, 20, 50, 40, 50, 57);
+        assertFalse(vanilla.success());
+        assertEquals(-1, vanilla.tempChange());
+        // Mod 2: 40/2 - 20/2 = 10 -> target 60; roll 57 succeeds:
+        // c = floor(0.9) = 0 -> x = max(10, 0) = 10.
+        PersuasionRules.Result modded = rollGmsts(gmsts(2f, 5f, 0.3f, 1f),
+            PersuasionRules.Type.ADMIRE, 20, 50, 40, 50, 57);
+        assertTrue(modded.success());
+        assertEquals(10, modded.tempChange());
+        assertEquals(10, modded.permChange());
+    }
+
+    @Test
+    void dieRollMultAndTempMultGmstsScaleChanges() {
+        // Symmetric target 50, roll 0. Vanilla: c = floor(0.3*50) = 15.
+        PersuasionRules.Result vanilla = roll(PersuasionRules.Type.ADMIRE, 50, 0);
+        assertEquals(15, vanilla.tempChange());
+        assertEquals(15, vanilla.permChange());
+        // Mult 1, tempMult 2: c = 50, x = 50; temp = 100 clamped to
+        // 100-50 = 50; perm = 50/2 = 25.
+        PersuasionRules.Result modded = rollGmsts(gmsts(5f, 5f, 1f, 2f),
+            PersuasionRules.Type.ADMIRE, 50, 50, 50, 50, 0);
+        assertTrue(modded.success());
+        assertEquals(50, modded.tempChange());
+        assertEquals(25, modded.permChange());
+    }
+
+    @Test
+    void minChanceGmStFloorsTheTarget() {
+        // rating1: npc (0+5+10+90) = 105, player (0+5+10+10) = 35;
+        // target = 35-105+50 = -20 -> floored at iPerMinChance.
+        // Vanilla floor 5: roll 3 succeeds; c = floor(0.3*2) = 0 ->
+        // x = max(10, 0) = 10.
+        PersuasionRules.Result vanilla = rollGmsts(PersuasionRules.Gmsts.VANILLA,
+            PersuasionRules.Type.ADMIRE, 50, 90, 50, 10, 3);
+        assertTrue(vanilla.success());
+        assertEquals(10, vanilla.tempChange());
+        // Floor 0: target = max(0, -20) = 0, roll 3 fails;
+        // c = floor(0.3*(0-3)) = floor(-0.9) = -1.
+        PersuasionRules.Result modded = rollGmsts(gmsts(5f, 0f, 0.3f, 1f),
+            PersuasionRules.Type.ADMIRE, 50, 90, 50, 10, 3);
+        assertFalse(modded.success());
+        assertEquals(-1, modded.tempChange());
+        assertEquals(-1, modded.permChange());
+    }
 }

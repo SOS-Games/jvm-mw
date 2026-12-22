@@ -37,8 +37,8 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java format written by this class (v15: v14 + map tail; older bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 15;
+    /** Java format written by this class (v16: v15 + dialogue tail; older bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 16;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -537,6 +537,10 @@ public final class SaveFormat {
         // v15 tail (map fog/explored/markers) after v14, so v1-v14
         // bodies stay byte-identical prefixes.
         MapSection.write(out, s.mapState());
+        // v16 tail (known topics + changed faction reactions) after
+        // v15, so v1-v15 bodies stay byte-identical prefixes.
+        DialogueStateSection.write(out, new DialogueStateSection.Tail(
+            s.knownTopics(), s.changedFactionReactions()));
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -682,6 +686,8 @@ public final class SaveFormat {
                 ? WerewolfSection.read(in) : WerewolfSection.Tail.defaults();
         MapSection.Tail mapTail = version >= 15
                 ? MapSection.read(in) : MapSection.Tail.defaults();
+        DialogueStateSection.Tail dialogueTail = version >= 16
+                ? DialogueStateSection.read(in) : DialogueStateSection.Tail.defaults();
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -693,7 +699,8 @@ public final class SaveFormat {
                 factionReputations, expelledFactions, placedEnabled, placedEnabledByCell,
                 placedLocksByCell, crimeTail.bounty(), crimeTail.currentCrimeId(),
                 crimeTail.paidCrimeId(), crimeTail.witnesses(),
-                scriptTail.locals(), scriptTail.globals(), weatherTail, usedBooks, luaState, werewolfTail, mapTail);
+                scriptTail.locals(), scriptTail.globals(), weatherTail, usedBooks, luaState, werewolfTail, mapTail,
+                dialogueTail.knownTopics(), dialogueTail.changedFactionReactions());
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

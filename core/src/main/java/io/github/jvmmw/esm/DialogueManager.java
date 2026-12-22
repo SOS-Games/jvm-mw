@@ -34,9 +34,11 @@ import java.util.function.Supplier;
  * subset), journal writes ({@link JournalSink}), persuasion stats
  * and gold ({@link PersuasionStats}), translation keywords
  * ({@link Translation}), GMST strings ({@link GmstStrings}), and
- * the barter-permanence setting flag. Save persistence
- * (countSavedGameRecords/write/readRecord) stays SKIPPED: there is
- * no save writer to feed.
+ * the barter-permanence setting flag. Save persistence rides the
+ * integrator's save layer: {@link #knownTopics()} /
+ * {@link #restoreKnownTopics} carry the DIAS topic set
+ * (dialoguemanagerimp.cpp:667-698 @ f4bec41), and changed faction
+ * reactions ride the same tail through {@link FactionReactionStore}.
  */
 public final class DialogueManager implements DialogueWindowScreen.Provider, DialogueScripts.Sink {
     /** TopicType flags (dialoguemanager.hpp:75-79 @ f4bec41). */
@@ -244,6 +246,26 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
 
     public boolean knowsTopic(String topic) {
         return knownTopics.contains(lower(topic));
+    }
+
+    /** Saved-game copy of the known-topic set (dialoguemanagerimp.cpp:675-676 @ f4bec41). */
+    public java.util.Set<String> knownTopics() {
+        return java.util.Set.copyOf(knownTopics);
+    }
+
+    /**
+     * Save-load restore (dialoguemanagerimp.cpp:689-697 @ f4bec41):
+     * only topics still present in the dialogue store come back.
+     */
+    public void restoreKnownTopics(java.util.Collection<String> saved) {
+        if (saved == null) {
+            return;
+        }
+        for (String topic : saved) {
+            if (topic != null && dials.containsKey(lower(topic))) {
+                knownTopics.add(lower(topic));
+            }
+        }
     }
 
     // OpenMW dialoguemanagerimp.cpp:89-103 @ f4bec41 (lazy seed).

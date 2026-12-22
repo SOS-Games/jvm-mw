@@ -36,6 +36,13 @@ to [scripting and quests](scripting-quests.md).
   journal screen is queued in [next-topics.md](next-topics.md).
 - `jvmmw.debug.dialogue=0` restores the old behavior (`E` logs
   AI packages). F3 shows `talk=<actor id>` while talk is open.
+- Persuasion (Admire, Intimidate, Taunt, three bribes) rolls live
+  against modified Speechcraft/Personality with GMST settings read
+  from the loaded data; successful bribes move gold to the NPC.
+  Topics the player has heard stay known across conversations and
+  across saves (save v16 dialogue tail); `player.dialogue` on the
+  engine console dumps the count, weather code, and identity the
+  filter reads.
 
 ## Design
 
@@ -56,9 +63,11 @@ to [scripting and quests](scripting-quests.md).
   Entries never edit or delete. The journal screen renders the
   list newest last, grouped by quest when the data groups them.
 - **Disposition is one number per actor.** Greeting, gifts, and
-  bribes (when those verbs land) move it inside clamped bounds.
-  It gates which responses are offered and feeds the greeting
-  roll. Crime row owns the legal side effects, never this number.
+  bribes move it inside clamped bounds. It gates which responses
+  are offered and feeds the greeting roll. Crime row owns the
+  legal side effects, never this number. Known topics are the
+  player's, not the actor's: learned from response text, they
+  persist for the whole game and into saves.
 - **Speech text only.** No voice lines in v1, matching the sound
   spec, which lists voice as out of scope.
 

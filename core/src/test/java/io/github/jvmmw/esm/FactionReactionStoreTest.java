@@ -32,6 +32,23 @@ class FactionReactionStoreTest {
     }
 
     @Test
+    void exportImportOverridesRoundTripsAndReplaces() {
+        FactionReactionStore store = store();
+        store.modFactionReaction("Fighters Guild", "Mages Guild", 3); // base 10 -> 13
+        store.setFactionReaction("Mages Guild", "Thieves Guild", -7);
+        Map<String, Map<String, Integer>> exported = store.exportOverrides();
+        assertEquals(Map.of("mages guild", 13), exported.get("fighters guild"));
+        assertEquals(Map.of("thieves guild", -7), exported.get("mages guild"));
+        // Import replaces the whole override map (save load).
+        FactionReactionStore restored = store();
+        restored.setFactionReaction("East Empire Co", "Mages Guild", 99);
+        restored.importOverrides(exported);
+        assertEquals(13, restored.getFactionReaction("Fighters Guild", "Mages Guild"));
+        assertEquals(-7, restored.getFactionReaction("Mages Guild", "Thieves Guild"));
+        assertEquals(0, restored.getFactionReaction("East Empire Co", "Mages Guild"));
+    }
+
+    @Test
     void modAddsToEffectiveValueAndStoresOverride() {
         FactionReactionStore store = store();
         // OpenMW :708: newValue = getFactionReaction(f1, f2) + diff.

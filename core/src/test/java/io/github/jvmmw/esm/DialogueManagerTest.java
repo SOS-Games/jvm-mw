@@ -443,4 +443,24 @@ class DialogueManagerTest {
         conditions.bounty = 250;
         assertEquals(250, conditions.playerBounty());
     }
+
+    @Test
+    void restoreKnownTopicsFiltersToExistingDials() {
+        // OpenMW readRecord (dialoguemanagerimp.cpp:694-696): only
+        // topics still in the store come back.
+        DialogueManager restored = manager(
+            dialMap(dial("Stuff", EsmDial.TYPE_TOPIC, info("i1", "x"))),
+            new FakeJournal(), new FakePersuasion());
+        restored.restoreKnownTopics(List.of("stuff", "nope", "STUFF"));
+        assertTrue(restored.knowsTopic("stuff"));
+        assertFalse(restored.knowsTopic("nope"));
+        assertEquals(Set.of("stuff"), restored.knownTopics());
+    }
+
+    @Test
+    void knownTopicsReflectAddTopic() {
+        DialogueManager learned = manager(dialMap(), new FakeJournal(), new FakePersuasion());
+        learned.addTopic("Meyena");
+        assertEquals(Set.of("meyena"), learned.knownTopics());
+    }
 }

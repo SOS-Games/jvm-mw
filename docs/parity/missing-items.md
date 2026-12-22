@@ -899,6 +899,26 @@ ledgers and the two added call-site rows: PORTED 4, DIFFERS 3.
 | Diseased looping particle on contraction | disease.hpp:68-84 | No play site on contract | Play the looping particle for the contracted actor |
 | NPC-to-NPC disease contact | npc.cpp:705 / creature.cpp:347 (any victim) | Only carrier-to-player melee and corpse loot roll; actors never strike each other | Lands with any NPC-vs-NPC melee surface |
 
+## Dialogue persuasion leftovers
+
+From the dialogue slice (persuasion ratings/results in
+mechanicsmanagerimp.cpp, DIAS save state in dialoguemanagerimp.cpp,
+live filter surfaces in filter.cpp): known topics and changed
+faction reactions persist in save v16, persuasion reads live GMSTs,
+bribe gold credits the NPC pool, and player race/gender/cell,
+modified skill/attribute, werewolf kills, weather, actor health
+percent, and rank skill requirements read live in talkConditions.
+Counts: PORTED 2 (getPersuasionRatings, getPersuasionDispositionChange
+rows in the mechanicsmanagerimp ledger), DIFFERS 0 new.
+
+| Item | OpenMW source | Java now | Next step |
+|---|---|---|---|
+| NPC script locals in dialogue filter (Function_Local/NotLocal) | filter.cpp:317-327, selectwrapper local reads | Neutral defaults; talkConditions has no CellRef surface to resolve mwHost locals | Carry the talk target CellRef into openDialogue/talkConditions |
+| Death and friendly-hit counts (Function_Dead count, FriendlyHits) | filter.cpp:369, :374 | Untracked; conditions read 0 | Add a session death registry and friendly-hit counter |
+| PcClothingModifier | filter.cpp clothing-quality sum | Reads 0 | Sum equipped clothing qualities when a surface exists |
+| Creature-talk target (Function_CreatureTarget) | filter.cpp:553-566 | Reads 0 (no target) | Lands with creature conversation targets |
+| Bribe credit for gold-less records | dialoguemanagerimp.cpp:562-563 (container add) | Credit only when the NPDT gold pool exists (>= 0) | Credit the runtime NPC container once per-actor stores exist |
+
 ## How to use this file
 
 - One row per OpenMW function or behavior, grouped by what blocks it.

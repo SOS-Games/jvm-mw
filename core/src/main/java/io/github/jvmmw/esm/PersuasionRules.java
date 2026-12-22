@@ -15,8 +15,10 @@ package io.github.jvmmw.esm;
  * fPersonalityMod 5, fLuckMod 10, fReputationMod 1, fLevelMod 5,
  * fBribe10Mod 35, fBribe100Mod 75, fBribe1000Mod 150,
  * iPerMinChance 5, iPerMinChange 10, fPerDieRollMult 0.3,
- * fPerTempMult 1. Under GMST mods these diverge; a later GMST
- * store can swap the values behind these constants (batch risk R3).
+ * fPerTempMult 1. The live rolls read these through
+ * {@link Gmsts} (supplied by the integrator from the GMST store);
+ * {@link Gmsts#VANILLA} keeps the shipped values for callers and
+ * tests that pass no settings.
  */
 public final class PersuasionRules {
     /** GMST fPersonalityMod (mechanicsmanagerimp.cpp:64 @ f4bec41). */
@@ -47,6 +49,20 @@ public final class PersuasionRules {
         ADMIRE, INTIMIDATE, TAUNT, BRIBE_10, BRIBE_100, BRIBE_1000
     }
 
+    /**
+     * The eleven GMST values the rolls read
+     * (mechanicsmanagerimp.cpp:63-69, :632-644 @ f4bec41), supplied
+     * live by the integrator. {@link #VANILLA} carries the shipped
+     * Morrowind.esm values above and backs the legacy signatures.
+     */
+    public record Gmsts(float personalityMod, float luckMod, float reputationMod, float levelMod,
+                        float bribe10Mod, float bribe100Mod, float bribe1000Mod,
+                        float perMinChance, float perMinChange, float perDieRollMult, float perTempMult) {
+        public static final Gmsts VANILLA = new Gmsts(PERSONALITY_MOD, LUCK_MOD, REPUTATION_MOD, LEVEL_MOD,
+            BRIBE_10_MOD, BRIBE_100_MOD, BRIBE_1000_MOD, PER_MIN_CHANCE, PER_MIN_CHANGE,
+            PER_DIE_ROLL_MULT, PER_TEMP_MULT);
+    }
+
     /** getPersuasionRatings output triple. */
     public record Ratings(float rating1, float rating2, float rating3) {
     }
@@ -70,10 +86,19 @@ public final class PersuasionRules {
                                                float fatigueTerm, int level,
                                                float speechcraft, float mercantile,
                                                boolean player) {
-        float persTerm = personality / PERSONALITY_MOD;
-        float luckTerm = luck / LUCK_MOD;
-        float repTerm = reputation * REPUTATION_MOD;
-        float levelTerm = level * LEVEL_MOD;
+        return getPersuasionRatings(Gmsts.VANILLA, personality, luck, reputation,
+            fatigueTerm, level, speechcraft, mercantile, player);
+    }
+
+    // OpenMW mechanicsmanagerimp.cpp:57-86 @ f4bec41.
+    public static Ratings getPersuasionRatings(Gmsts gmsts, float personality, float luck, int reputation,
+                                               float fatigueTerm, int level,
+                                               float speechcraft, float mercantile,
+                                               boolean player) {
+        float persTerm = personality / gmsts.personalityMod();
+        float luckTerm = luck / gmsts.luckMod();
+        float repTerm = reputation * gmsts.reputationMod();
+        float levelTerm = level * gmsts.levelMod();
 
         float rating1 = (repTerm + luckTerm + persTerm + speechcraft) * fatigueTerm;
         float rating2;
@@ -100,9 +125,25 @@ public final class PersuasionRules {
             float playerPersonality, float playerLuck, int playerReputation, float playerFatigueTerm,
             int playerLevel, float playerSpeechcraft, float playerMercantile,
             int currentDisposition, int roll) {
-        Ratings npcRatings = getPersuasionRatings(npcPersonality, npcLuck, npcReputation,
+        return getPersuasionDispositionChange(Gmsts.VANILLA, type,
+            npcPersonality, npcLuck, npcReputation, npcFatigueTerm,
+            npcLevel, npcSpeechcraft, npcMercantile, npcFlee, npcFight,
+            playerPersonality, playerLuck, playerReputation, playerFatigueTerm,
+            playerLevel, playerSpeechcraft, playerMercantile,
+            currentDisposition, roll);
+    }
+
+    public static Result getPersuasionDispositionChange(
+            Gmsts gmsts,
+            Type type,
+            float npcPersonality, float npcLuck, int npcReputation, float npcFatigueTerm,
+            int npcLevel, float npcSpeechcraft, float npcMercantile, int npcFlee, int npcFight,
+            float playerPersonality, float playerLuck, int playerReputation, float playerFatigueTerm,
+            int playerLevel, float playerSpeechcraft, float playerMercantile,
+            int currentDisposition, int roll) {
+        Ratings npcRatings = getPersuasionRatings(gmsts, npcPersonality, npcLuck, npcReputation,
             npcFatigueTerm, npcLevel, npcSpeechcraft, npcMercantile, false);
-        Ratings playerRatings = getPersuasionRatings(playerPersonality, playerLuck, playerReputation,
+        Ratings playerRatings = getPersuasionRatings(gmsts, playerPersonality, playerLuck, playerReputation,
             playerFatigueTerm, playerLevel, playerSpeechcraft, playerMercantile, true);
 
         float d = 1 - 0.02f * Math.abs(currentDisposition - 50);
@@ -111,11 +152,11 @@ public final class PersuasionRules {
 
         float bribeMod;
         if (type == Type.BRIBE_10) {
-            bribeMod = BRIBE_10_MOD;
+            bribeMod = gmsts.bribe10Mod();
         } else if (type == Type.BRIBE_100) {
-            bribeMod = BRIBE_100_MOD;
+            bribeMod = gmsts.bribe100Mod();
         } else {
-            bribeMod = BRIBE_1000_MOD;
+            bribeMod = gmsts.bribe1000Mod();
         }
 
         float target3 = d * (playerRatings.rating3() - npcRatings.rating3() + 50) + bribeMod;
@@ -127,12 +168,12 @@ public final class PersuasionRules {
         int fightSetting = npcFight;
 
         if (type == Type.ADMIRE) {
-            target1 = Math.max(PER_MIN_CHANCE, target1);
+            target1 = Math.max(gmsts.perMinChance(), target1);
             success = roll <= target1;
-            float c = (float) Math.floor(PER_DIE_ROLL_MULT * (target1 - roll));
-            x = success ? Math.max(PER_MIN_CHANGE, c) : c;
+            float c = (float) Math.floor(gmsts.perDieRollMult() * (target1 - roll));
+            x = success ? Math.max(gmsts.perMinChange(), c) : c;
         } else if (type == Type.INTIMIDATE) {
-            target2 = Math.max(PER_MIN_CHANCE, target2);
+            target2 = Math.max(gmsts.perMinChance(), target2);
             success = roll <= target2;
 
             float r;
@@ -143,45 +184,45 @@ public final class PersuasionRules {
             }
 
             if (roll <= target2) {
-                float s = (float) Math.floor(r * PER_DIE_ROLL_MULT * PER_TEMP_MULT);
-                fleeSetting = clampSetting(npcFlee + (int) Math.max(PER_MIN_CHANGE, s));
-                fightSetting = clampSetting(npcFight + (int) Math.min(-PER_MIN_CHANGE, -s));
+                float s = (float) Math.floor(r * gmsts.perDieRollMult() * gmsts.perTempMult());
+                fleeSetting = clampSetting(npcFlee + (int) Math.max(gmsts.perMinChange(), s));
+                fightSetting = clampSetting(npcFight + (int) Math.min(-gmsts.perMinChange(), -s));
             }
 
-            float c = -Math.abs((float) Math.floor(r * PER_DIE_ROLL_MULT));
+            float c = -Math.abs((float) Math.floor(r * gmsts.perDieRollMult()));
             if (success) {
-                if (Math.abs(c) < PER_MIN_CHANGE) {
-                    x = PER_MIN_CHANGE;
+                if (Math.abs(c) < gmsts.perMinChange()) {
+                    x = gmsts.perMinChange();
                     y = x;
                 } else {
-                    x = -(float) Math.floor(c * PER_TEMP_MULT);
+                    x = -(float) Math.floor(c * gmsts.perTempMult());
                     y = c;
                 }
             } else {
-                x = (float) Math.floor(c * PER_TEMP_MULT);
+                x = (float) Math.floor(c * gmsts.perTempMult());
                 y = c;
             }
         } else if (type == Type.TAUNT) {
-            target1 = Math.max(PER_MIN_CHANCE, target1);
+            target1 = Math.max(gmsts.perMinChance(), target1);
             success = roll <= target1;
 
             float c = Math.abs((float) Math.floor(target1 - roll));
 
             if (success) {
-                float s = c * PER_DIE_ROLL_MULT * PER_TEMP_MULT;
-                fleeSetting = clampSetting(npcFlee + Math.min(-(int) PER_MIN_CHANGE, (int) (-s)));
-                fightSetting = clampSetting(npcFight + Math.max((int) PER_MIN_CHANGE, (int) s));
+                float s = c * gmsts.perDieRollMult() * gmsts.perTempMult();
+                fleeSetting = clampSetting(npcFlee + Math.min(-(int) gmsts.perMinChange(), (int) (-s)));
+                fightSetting = clampSetting(npcFight + Math.max((int) gmsts.perMinChange(), (int) s));
             }
-            x = (float) Math.floor(-c * PER_DIE_ROLL_MULT);
+            x = (float) Math.floor(-c * gmsts.perDieRollMult());
 
-            if (success && Math.abs(x) < PER_MIN_CHANGE) {
-                x = -PER_MIN_CHANGE;
+            if (success && Math.abs(x) < gmsts.perMinChange()) {
+                x = -gmsts.perMinChange();
             }
         } else {
-            target3 = Math.max(PER_MIN_CHANCE, target3);
+            target3 = Math.max(gmsts.perMinChance(), target3);
             success = roll <= target3;
-            float c = (float) Math.floor((target3 - roll) * PER_DIE_ROLL_MULT);
-            x = success ? Math.max(PER_MIN_CHANGE, c) : c;
+            float c = (float) Math.floor((target3 - roll) * gmsts.perDieRollMult());
+            x = success ? Math.max(gmsts.perMinChange(), c) : c;
         }
 
         int tempChange;
@@ -193,15 +234,15 @@ public final class PersuasionRules {
             } else if (currentDisposition + tempChange < 0) {
                 tempChange = -currentDisposition;
             }
-            permChange = success ? -(int) (tempChange / PER_TEMP_MULT) : (int) y;
+            permChange = success ? -(int) (tempChange / gmsts.perTempMult()) : (int) y;
         } else {
-            tempChange = (int) (x * PER_TEMP_MULT);
+            tempChange = (int) (x * gmsts.perTempMult());
             if (currentDisposition + tempChange > 100) {
                 tempChange = 100 - currentDisposition;
             } else if (currentDisposition + tempChange < 0) {
                 tempChange = -currentDisposition;
             }
-            permChange = (int) (tempChange / PER_TEMP_MULT);
+            permChange = (int) (tempChange / gmsts.perTempMult());
         }
         return new Result(success, tempChange, permChange, fleeSetting, fightSetting);
     }

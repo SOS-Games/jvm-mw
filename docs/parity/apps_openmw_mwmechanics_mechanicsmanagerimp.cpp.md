@@ -6,7 +6,8 @@ Tracker: [missing-items.md](missing-items.md).
 Scope note: this ledger covers only the barter functions of this large file,
 which is the target the user named ("barter"). The remaining functions in
 mechanicsmanagerimp.cpp (movement, persuasion results, AI helpers) belong to
-their own parity passes. Vanilla GMST values were read from the installed
+their own parity passes (persuasion results ported with the dialogue slice;
+see the persuasion rows below). Vanilla GMST values were read from the installed
 Morrowind.esm for this pass.
 
 | OpenMW function | Lines | Java location | Status |
@@ -18,10 +19,12 @@ Morrowind.esm for this pass.
 | MechanicsManager::sleepInBed / unlockAttempted (+ isAllowedToUse/isOwned) | 88-116, 896-975 | JvmMwApp crime hooks (security attempt, bed callback) | DIFFERS: isAllowedToUse proxy covers the door/container/bed/item arms seen by the hooks (tooltip/activator/NPC-state arms have no Java equivalent); spell-effect unlock trespass deferred; werewolf refusal (:939-943) wired since the werewolf slice |
 | MechanicsManager::setWerewolf / applyWerewolfAcrobatics | 1936-2044 | JvmMwApp.setPlayerWerewolf (player half), NpcMannequin actor flags (NPC half), PlayerStats.saveStats/setWerewolfStats/restoreStats | DIFFERS (werewolf slice): flag order, unequip-all plus werewolfrobe, temporary purge, stat snapshots with the fWerewolf* GMST tables (actor/WerewolfGmsts), force-hidden inventory, and the witness scan with sPCKnownWerewolf and iWereWolfBounty all literal; the spell draw-state reset and the red overlay have no Java seam (no draw state, no live screen fader) |
 | MechanicsManager::actorAttacked / actorKilled | 1519-1610 | NpcMannequin CrimeListener at playerStrike/rangedStrike, JvmMwApp.crimeOnPlayerHit | DIFFERS: friendlyHit absorb precedes the listener (npc.cpp:720-728 order kept); aggressive/engaged/pursuit inputs are wasHostile-style proxies, while the werewolf victim term reads real state since the werewolf slice and the vampirism term reads the victim's live Vampirism aggregate since the vampire slice; murder whole gate (canCommit OR victim crimeId) kept |
+| MechanicsManager::getPersuasionRatings (callee) | 57-86 | esm/PersuasionRules.getPersuasionRatings (Gmsts overload reads live settings; vanilla constants back the legacy signature), fed by JvmMwApp.dialoguePersuasion-persuade | PORTED (dialogue slice): personality/luck/reputation/level terms, fatigue factor, and the player-vs-NPC rating2/3 asymmetry literal; ratings read modified Speechcraft/Mercantile from live stats |
+| MechanicsManager::getPersuasionDispositionChange | 608-755 | esm/PersuasionRules.getPersuasionDispositionChange, applied by DialogueManager.persuade (temp/perm disposition, Speechcraft use gain, bribe gold) | PORTED (dialogue slice): all six types, branch order, float floors, iPerMinChance floor, temp clamp, temp/perm derivation, and the Intimidate marginal-win OpenMW deviation (:688-692) literal; flee/fight AI shifts return as Result data (Java has no mutable AI-settings surface) and apply through the PersuasionStats seam; die roll arrives as the 0..99 parameter |
 
-Out of scope here: getPersuasionRatings (lines 57-86) feeds dialogue
-persuasion results, not prices. It gets its own ledger with the persuasion
-pass.
+Persuasion rows (dialogue slice): the two persuasion functions in the
+table above feed dialogue results, not prices; they were ported with
+the dialogue pass and share this ledger's GMST table.
 
 ## GMST and constants
 
@@ -43,9 +46,18 @@ pass.
 | fDispCrimeMod | 0 | mechanicsmanagerimp.cpp:553 | BarterRules.DISP_CRIME_MOD |
 | fDispDiseaseMod | -10 | mechanicsmanagerimp.cpp:554 | BarterRules.DISP_DISEASE_MOD |
 | fDispWeaponDrawn | -5 | mechanicsmanagerimp.cpp:559 | BarterRules.DISP_WEAPON_DRAWN |
+| fPersonalityMod | 5 | mechanicsmanagerimp.cpp:64 | PersuasionRules.Gmsts (live read, vanilla fallback) |
+| fLuckMod | 10 | mechanicsmanagerimp.cpp:66 | PersuasionRules.Gmsts |
+| fReputationMod | 1 | mechanicsmanagerimp.cpp:67 | PersuasionRules.Gmsts |
+| fLevelMod | 5 | mechanicsmanagerimp.cpp:69 | PersuasionRules.Gmsts |
+| fBribe10Mod / fBribe100Mod / fBribe1000Mod | 35 / 75 / 150 | mechanicsmanagerimp.cpp:633-637 | PersuasionRules.Gmsts |
+| iPerMinChance | 5 | mechanicsmanagerimp.cpp:641 | PersuasionRules.Gmsts |
+| iPerMinChange | 10 | mechanicsmanagerimp.cpp:642 | PersuasionRules.Gmsts |
+| fPerDieRollMult | 0.3 | mechanicsmanagerimp.cpp:643 | PersuasionRules.Gmsts |
+| fPerTempMult | 1 | mechanicsmanagerimp.cpp:644 | PersuasionRules.Gmsts |
 
 | MechanicsManager::awarenessCheck | 1612-1683 | CombatRules.awarenessCheck, wired via NpcMannequin.awarenessOfPlayer with the per-observer 5s cached roll (creaturestats.cpp:657-674) | PORTED: sneak, distance, facing, chameleon, invisibility, blind, and fatigue terms literal at vanilla GMSTs; the moving sneak animation stands in with the stance (no directional sneak clips) |
 | MechanicsManager::isSneaking | 383-394 | CombatRules.isSneaking | PORTED: stance plus animation evidence, airborne fallback included |
 | MechanicsManager::isAggressive (with getFightDispositionBias 47-55) | 1864-1909 | CombatRules.isAggressive and fightDispositionBias, wired in NpcMannequin.updateHostility over the 1s engage timer; batch-next15 pulls the derived disposition from JvmMwApp.derivedDisposition (stored base, race, faction) via NpcMannequin.setDerivedDispositionFn and CellSceneBuilder's forwarder, recomputed per engage tick exactly like upstream at :1890 (no reaction cache) | PORTED: calm, already-in-combat, distance and disposition bias literal, derived term now the shared app derivation when wired (batch-next17 deleted the dead per-frame push channel; the unwired fallback passes the former defaults as literals: personality 40, not diseased, weapon lowered); enemy-werewolf terms read the player flag since the werewolf slice (rating context and flee ratings), while the guard-vs-werewolf aggression terms have no Java path; crime modifier and bounty read real state since batch-next27 (see getDerivedDisposition row) |
 
-Counts for this scoped ledger (10 rows): PORTED 4, DIFFERS 6, SKIPPED 0, MISSING 0.
+Counts for this scoped ledger (12 rows): PORTED 6, DIFFERS 6, SKIPPED 0, MISSING 0.
