@@ -2236,6 +2236,27 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Weather sun visibility for sun damage, handed in per frame. */
+    public void setSunVisibility(float visibility) {
+        if (mannequin != null) {
+            mannequin.setSunVisibility(visibility);
+        }
+    }
+
+    /** Player disease contraction notice (disease.hpp:68-84 @ f4bec41). */
+    public void setDiseaseListener(NpcMannequin.DiseaseListener listener) {
+        if (mannequin != null) {
+            mannequin.setDiseaseListener(listener);
+        }
+    }
+
+    /** Corpse-loot disease contact (actionopen.cpp:28 @ f4bec41). */
+    public void diseaseContactFromCorpse(SceneNode placed) {
+        if (mannequin != null) {
+            mannequin.diseaseContactFromCorpse(placed);
+        }
+    }
+
     /** Whether the spawned NPC under this ref id is a werewolf. */
     public boolean actorWerewolf(String refId) {
         return mannequin != null && mannequin.actorWerewolf(refId);

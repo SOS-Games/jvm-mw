@@ -18,6 +18,7 @@ import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.BarterRules;
 import io.github.jvmmw.esm.CombatRules;
 import io.github.jvmmw.esm.ContainerStore;
+import io.github.jvmmw.esm.DiseaseRules;
 import io.github.jvmmw.esm.DeviatingPeriodicTimer;
 import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.EsmBodyPart;
@@ -277,6 +278,11 @@ public final class NpcMannequin {
     private HitListener hitListener;
     public void setDeathListener(DeathListener listener) { this.deathListener = listener; }
     public void setHitListener(HitListener listener) { this.hitListener = listener; }
+
+    /** Player disease contraction notice (disease.hpp:68-84 @ f4bec41). */
+    public interface DiseaseListener { void onPlayerContracted(EsmSpell spell); }
+    private DiseaseListener diseaseListener;
+    public void setDiseaseListener(DiseaseListener listener) { this.diseaseListener = listener; }
 
     /** Live actor list for the debug path publisher (actorspaths.cpp @ f4bec41). */
     public List<NpcActor> actors() {
@@ -938,6 +944,11 @@ public final class NpcMannequin {
      */
     private SceneNode build(EsmNpc npc, CellRef ref, EsmFile.LoadedCell cell,
                             boolean firstPerson) throws Exception {
+        return build(npc, ref, cell, firstPerson, false);
+    }
+
+    private SceneNode build(EsmNpc npc, CellRef ref, EsmFile.LoadedCell cell,
+                            boolean firstPerson, boolean vampireHead) throws Exception {
         String defaultSkel = defaultSkeletonPath(npc, cell);
         String smodel = defaultSkel;
         boolean custom = false;
@@ -992,6 +1003,13 @@ public final class NpcMannequin {
             }
         }
         String headMesh = firstPerson ? "" : bodyModel(cell, npc.head);
+        if (vampireHead && !firstPerson && !headMesh.isEmpty()) {
+            // NpcAnimation::rebuild vampire head (npcanimation.cpp:480-488 @ f4bec41).
+            String vampHead = vampireHeadMesh(cell, npc);
+            if (!vampHead.isEmpty()) {
+                headMesh = vampHead;
+            }
+        }
         String hairMesh = firstPerson ? "" : bodyModel(cell, npc.hair);
         if (priority[PRT_HEAD] < 1 && !headMesh.isEmpty()) {
             attachPart(PRT_HEAD, headMesh, placed, boneWorld, boneNodes);
@@ -1409,7 +1427,8 @@ public final class NpcMannequin {
         }
         CellRef ref = new CellRef();
         ref.refId = "player";
-        SceneNode placed = build(npc, ref, cell, firstPerson);
+        SceneNode placed = build(npc, ref, cell, firstPerson,
+            !firstPerson && effectAggregate(playerEffects, MagicRules.EFFECT_VAMPIRISM) > 0f);
         for (int i = actors.size() - 1; i >= 0; i--) {
             if (actors.get(i).placed == placed) {
                 NpcActor built = actors.remove(i);
@@ -4528,6 +4547,53 @@ public final class NpcMannequin {
         return true;
     }
 
+    /**
+     * Disease contact onto the player (disease.hpp:26-86 @ f4bec41). The
+     * carrier is never the player (upstream early-out); contracted
+     * diseases reach the app through the listener, which owns the known
+     * spells and the contracted message.
+     */
+    private void diseaseContactPlayer(NpcActor carrier) {
+        if (carrier == null || carrier.spells == null || currentCell == null) {
+            return;
+        }
+        float xferChance = DiseaseRules.DISEASE_XFER_CHANCE;
+        Object gmst = currentCell.gmsts.get("fdiseasexferchance");
+        if (gmst instanceof Number n) {
+            xferChance = n.floatValue();
+        }
+        float resistCommon = effectAggregate(playerEffects, MagicRules.EFFECT_RESIST_COMMON_DISEASE);
+        float weakCommon = effectAggregate(playerEffects, MagicRules.EFFECT_WEAKNESS_TO_COMMON_DISEASE);
+        float resistBlight = effectAggregate(playerEffects, MagicRules.EFFECT_RESIST_BLIGHT_DISEASE);
+        float weakBlight = effectAggregate(playerEffects, MagicRules.EFFECT_WEAKNESS_TO_BLIGHT_DISEASE);
+        float resistCorprus = effectAggregate(playerEffects, MagicRules.EFFECT_RESIST_CORPRUS_DISEASE);
+        float weakCorprus = effectAggregate(playerEffects, MagicRules.EFFECT_WEAKNESS_TO_CORPRUS_DISEASE);
+        for (EsmSpell spell : knownSpellsOf(carrier)) {
+            if (spell == null || spell.id == null
+                    || (playerKnownSpells != null
+                        && playerKnownSpells.containsKey(spell.id.toLowerCase(Locale.ROOT)))) {
+                continue;
+            }
+            float factor = DiseaseRules.resistFactor(spell, resistCommon, weakCommon,
+                resistBlight, weakBlight, resistCorprus, weakCorprus);
+            if (factor < 0f) {
+                continue;
+            }
+            if (DiseaseRules.contracts(factor, xferChance, combatRng.nextInt(10000))
+                    && diseaseListener != null) {
+                diseaseListener.onPlayerContracted(spell);
+            }
+        }
+    }
+
+    /** Corpse-loot disease contact (actionopen.cpp:28 @ f4bec41). */
+    public void diseaseContactFromCorpse(SceneNode placed) {
+        NpcActor carrier = byPlaced(placed);
+        if (carrier != null && carrier.dead) {
+            diseaseContactPlayer(carrier);
+        }
+    }
+
     private void actorStrike(NpcActor actor) {
         if (playerFighter == null) {
             return;
@@ -4588,6 +4654,11 @@ public final class NpcMannequin {
         }
         pendingPlayerDamage += (float) strike.damage;
         pendingBlockFatigue += (float) strike.blockFatigueCost;
+        if (strike.hit) {
+            // disease.hpp:26-86 @ f4bec41: contact rolls on any landed
+            // swing, blocked or not (npc.cpp:705 placement).
+            diseaseContactPlayer(actor);
+        }
         if (strike.blocked) {
             // OpenMW combat.cpp:172-173 @ f4bec41: a player block advances Block.
             pendingBlockHits++;
@@ -5437,19 +5508,23 @@ public final class NpcMannequin {
         return spell == null ? null : spell.type;
     };
 
+    /** Weather sun visibility handed in per frame (spelleffects.cpp:756 @ f4bec41). */
+    private float sunVisibilityNow = 1f;
+
+    public void setSunVisibility(float visibility) {
+        sunVisibilityNow = visibility;
+    }
+
     /**
-     * Sun-damage scale (spelleffects.cpp:750-766 @ f4bec41): exterior
-     * cells only, daylight from the hour curve, vanilla blocked
-     * multiplier 0.5. Sun visibility reads 1 (clear sky): the
-     * mannequin carries no weather state yet.
+     * Sun-damage scale (spelleffects.cpp:750-766 @ f4bec41): exterior and
+     * quasi-exterior cells only; the risen percentage comes from the
+     * weather cycle's own curve and visibility from the live weather.
      */
     private float sunDamageScale() {
         if (currentCell == null || currentCell.interior) {
             return 0f;
         }
-        double angle = (hoursPassedNow - 6.0) / 12.0 * Math.PI;
-        float risen = (float) Math.max(0.0, Math.sin(angle));
-        return Math.min(1f, Math.max(risen, 0.5f * risen));
+        return MagicRules.sunDamageScale(ClearCycle.sunPercentage(hoursPassedNow), sunVisibilityNow);
     }
 
     private final Map<String, List<EsmEffect>> wornScratch = new java.util.HashMap<>();
@@ -5504,9 +5579,13 @@ public final class NpcMannequin {
             spellTypeOf, sunDamageScale());
     }
 
+    /** Latest player known-spell map from the app (disease.hpp:42 skip check). */
+    private Map<String, EsmSpell> playerKnownSpells;
+
     /** Worn constant effects and spell-store grants for the player (activespells.cpp:245-349 @ f4bec41). */
     public void refreshPlayerConstantEffects(Map<String, List<EsmEffect>> worn,
                                              Map<String, EsmSpell> known, EsmMagicEffect[] mgefs) {
+        playerKnownSpells = known;
         EffectInstances.refreshEquipment(playerEffects, playerEffectStats, "player", worn, mgefs, combatRng);
         EffectInstances.refreshSpellStore(playerEffects, playerEffectStats, "player", known, mgefs, combatRng);
     }
@@ -7727,6 +7806,31 @@ public final class NpcMannequin {
 
     private static EsmBodyPart[] racialSkin(EsmNpc npc, EsmFile.LoadedCell cell) {
         return racialSkin(npc, cell, false);
+    }
+
+    /**
+     * Vampire head mesh for the race and sex (npcanimation.cpp:63-78
+     * @ f4bec41, getVampireHead): the vampire-flagged skin head part.
+     * Empty when the race has none.
+     */
+    private static String vampireHeadMesh(EsmFile.LoadedCell cell, EsmNpc npc) {
+        if (cell == null || cell.bodies == null || npc == null) {
+            return "";
+        }
+        boolean female = npc.female();
+        for (EsmBodyPart part : cell.bodies.values()) {
+            if (part == null || part.vampire == 0 || part.type != EsmBodyPart.MT_SKIN
+                    || part.part != EsmBodyPart.MP_HEAD) {
+                continue;
+            }
+            if (female != part.female()) {
+                continue;
+            }
+            if (part.race.equalsIgnoreCase(npc.race)) {
+                return bodyModel(cell, part.id);
+            }
+        }
+        return "";
     }
 
     /**

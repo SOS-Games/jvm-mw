@@ -884,6 +884,21 @@ ledgers and do not include these ledgers.
 | Batch self-enchant apply | enchanting.cpp:93-114 (count items per gem) | One item per creation; chance and price already use the batch count | Apply the enchantment to all counted thrown/ammo items |
 | Lua itemConsumed event | actor.cpp:84 | No firing site in useFromInventory | Fire the Lua consumed event with consumable and actor objects |
 
+## Vampire leftovers
+
+From the vampire ledgers (disease.hpp, npcanimation.cpp, plus rows in
+npc.cpp, creature.cpp, spelleffects.cpp, mechanicsmanagerimp.cpp;
+vampire slice): disease spread, the script-driven clan lifecycle,
+weather-true sun damage, PcVampire dialogue, the crime gate term,
+and the player vampire head all landed. Counts across the two new
+ledgers and the two added call-site rows: PORTED 4, DIFFERS 3.
+
+| Item | OpenMW source | Java now | Next step |
+|---|---|---|---|
+| NPC vampire head swap on live flip | npcanimation.cpp:1132-1143 (setVampire rebuild) | Build-time selection only; clan NPC scripts add spells after build | Add a per-actor head re-attach or rebuild surface in the mannequin |
+| Diseased looping particle on contraction | disease.hpp:68-84 | No play site on contract | Play the looping particle for the contracted actor |
+| NPC-to-NPC disease contact | npc.cpp:705 / creature.cpp:347 (any victim) | Only carrier-to-player melee and corpse loot roll; actors never strike each other | Lands with any NPC-vs-NPC melee surface |
+
 ## How to use this file
 
 - One row per OpenMW function or behavior, grouped by what blocks it.

@@ -20,7 +20,9 @@ NPC wiring in JvmMwApp and NpcMannequin.
 | Npc::getEncumbrance (inventory weight) | npc.cpp:1068-1073, actor.cpp:50-58 | MovementRules.encumbrance wired in NpcMannequin.actorEncumbranceWeight (inventory sum minus Feather plus Burden, floored at 0); player sum in JvmMwApp | PORTED: NPCs now read their rolled inventory weight, so overencumbered NPCs stop. The werewolf zero branch (npc.cpp:1072) zeroes the player speed input since the werewolf slice |
 | Npc::activate (player branch) | npc.cpp:869-898 | actor/PickpocketGate.decide + JvmMwApp E chain (knocked-down and sneaking open the pickpocket pane, combat refuses with sActorInCombat, werewolf target silent, else dialogue) | PORTED (pickpocket slice, in-game confirmation pending): branch order literal; the knocked-down permission reads not-in-combat only (the mAlwaysAllowStealingFromKnockedOutActors launcher setting has no Java home); dead actors loot through the existing corpse path |
 
-Counts for this file (9 rows): PORTED 9, DIFFERS 0, SKIPPED 0, MISSING 0.
+| Npc::hitActor (diseaseContact call) | npc.cpp:705 | NpcMannequin.actorStrike diseaseContactPlayer (vampire slice) | PORTED: contact rolls on landed swings, blocked or not; NPC-vs-player arm only (no NPC-vs-NPC melee surface) |
+
+Counts for this file (10 rows): PORTED 10, DIFFERS 0, SKIPPED 0, MISSING 0.
 
 Deviation note: the player wiring clamps encumbrance above 1 back to 1 in
 JvmMwApp.playerMoveSpeed, so the player trudge-walks at full load instead

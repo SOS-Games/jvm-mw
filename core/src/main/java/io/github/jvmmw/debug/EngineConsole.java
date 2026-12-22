@@ -76,6 +76,7 @@ public final class EngineConsole {
         registry.register(new CrimeCommand());
         registry.register(new LuaScriptsCommand());
         registry.register(new PlayerWerewolfCommand());
+        registry.register(new PlayerVampireCommand());
         registry.register(new MapInfoCommand());
         registry.register(new PlayerCraftingCommand());
         RenderProbe.bind(FramePasses.create());
@@ -149,6 +150,62 @@ public final class EngineConsole {
                 .put("bound", bound)
                 .put("werewolf", bound && snapshot.werewolf())
                 .put("kills", bound ? snapshot.kills() : 0);
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Player vampire state (Vampirism effect magnitude and clan,
+     * transformation scripts Vampire_Aundae_PC onwards @ f4bec41):
+     * args on [aundae|berne|quarra] / off / toggle drive the clan
+     * spell set in the viewer. Unbound headless, where it only reports.
+     */
+    private static final class PlayerVampireCommand implements Command {
+        @Override
+        public String name() {
+            return "player.vampire";
+        }
+
+        @Override
+        public String description() {
+            return "Player vampire flag and clan; args on [aundae|berne|quarra]/off/toggle (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            VampireProbe.Snapshot snapshot = VampireProbe.snapshot();
+            boolean bound = snapshot != null;
+            if (bound && args != null && !args.isEmpty()) {
+                String arg = args.get(0).toLowerCase(java.util.Locale.ROOT);
+                int clan = snapshot.clan() > 0 ? snapshot.clan() : 1;
+                if (args.size() > 1) {
+                    clan = switch (args.get(1).toLowerCase(java.util.Locale.ROOT)) {
+                        case "berne" -> 2;
+                        case "quarra" -> 3;
+                        default -> 1;
+                    };
+                }
+                if ("on".equals(arg) || "true".equals(arg) || "1".equals(arg)
+                        || "aundae".equals(arg) || "berne".equals(arg) || "quarra".equals(arg)) {
+                    if ("berne".equals(arg)) {
+                        clan = 2;
+                    } else if ("quarra".equals(arg)) {
+                        clan = 3;
+                    } else if ("aundae".equals(arg)) {
+                        clan = 1;
+                    }
+                    VampireProbe.setVampire(true, clan);
+                } else if ("off".equals(arg) || "false".equals(arg) || "0".equals(arg)) {
+                    VampireProbe.setVampire(false, clan);
+                } else if ("toggle".equals(arg)) {
+                    VampireProbe.setVampire(!snapshot.vampire(), clan);
+                }
+                snapshot = VampireProbe.snapshot();
+            }
+            Json.Obj data = Json.obj()
+                .put("bound", bound)
+                .put("vampire", bound && snapshot.vampire())
+                .put("clan", bound ? snapshot.clan() : 0);
             return CommandResult.ok(data);
         }
     }

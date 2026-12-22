@@ -59,4 +59,5 @@ flag.
 - Disease spread itself is the generic disease system; the
   transformation timing scripts in the ESM data drive the change
   through the opcodes above.
-- Vampirism still has no state; its crime-gate input stays 0.
+- Vampirism landed with the vampire slice: its crime-gate input now
+  reads the victim's live Vampirism aggregate.

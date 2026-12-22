@@ -177,6 +177,6 @@ close.
 ## Non-goals
 
 Faction quest lines (scripting row), vampire faction states
-(the werewolf victim gate reads real state since the werewolf
-slice), and any thieves-guild fence economy beyond confiscation
+(the werewolf and vampire victim gates read real state since those
+slices), and any thieves-guild fence economy beyond confiscation
 of registered stolen goods.

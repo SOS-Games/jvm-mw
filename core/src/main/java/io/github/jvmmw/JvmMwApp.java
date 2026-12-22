@@ -483,6 +483,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
+    /** Disease contracted on contact (disease.hpp:68-84 @ f4bec41): learn it and show the message. */
+    private void onPlayerContractedDisease(EsmSpell spell) {
+        if (spell == null || knownSpells == null) {
+            return;
+        }
+        knownSpells.add(spell.id);
+        String shown = spell.name != null && !spell.name.isEmpty() ? spell.name : spell.id;
+        queueMessage(gmstString("sMagicContractDisease", "You have contracted %s")
+            .replace("%s", shown));
+    }
+
     /** Lock-gate context for a fresh builder (door.cpp/container.cpp @ f4bec41). */
     private void wireLockGate(io.github.jvmmw.render.CellSceneBuilder builder) {
         if (builder == null) {
@@ -490,6 +501,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         builder.setCrimeListener(
             (npcId, wasHostile, killed) -> crimeOnPlayerHit(npcId, wasHostile, killed));
+        builder.setDiseaseListener(this::onPlayerContractedDisease);
         // Lua Died/Hit local events (luamanagerimp.cpp:482-487,585-626 @ f4bec41).
         builder.setLuaDeathListener(ref -> {
             if (luaHost != null && luaHandles != null && ref != null) {
@@ -3554,11 +3566,22 @@ public final class JvmMwApp extends ApplicationAdapter {
             castKeyHeld = false;
         }
         if (cellBuilder != null) {
+            if (renderer != null) {
+                cellBuilder.setSunVisibility(renderer.cycle.sunVis);
+            }
             if (loadedCell != null) {
                 cellBuilder.refreshPlayerConstantEffects(playerWornConstant(), playerKnownSpells(),
                     loadedCell.magicEffectsByIndex);
             }
             cellBuilder.tickPlayerEffects(dt, playerVitals, playerStats.stats());
+            boolean vampNow = cellBuilder.playerEffectAggregate(MagicRules.EFFECT_VAMPIRISM) > 0f;
+            if (vampNow != lastPlayerVampire) {
+                lastPlayerVampire = vampNow;
+                // NpcAnimation::setVampire avatar re-dress (npcanimation.cpp:1132-1143 @ f4bec41).
+                if (!playerStats.isWerewolf() && playerIdentity != null && loadedCell != null) {
+                    cellBuilder.rebuildPlayerAvatar(playerIdentity, wornIdList());
+                }
+            }
         }
         if (playerAttackCooldownLeft > 0f) {
             playerAttackCooldownLeft = Math.max(0f, playerAttackCooldownLeft - dt);
@@ -6803,6 +6826,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                 () -> new io.github.jvmmw.debug.WerewolfProbe.Snapshot(
                     playerStats.isWerewolf(), playerStats.getWerewolfKills()),
                 this::setPlayerWerewolf);
+            io.github.jvmmw.debug.VampireProbe.bind(
+                () -> new io.github.jvmmw.debug.VampireProbe.Snapshot(
+                    cellBuilder != null
+                        && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_VAMPIRISM) > 0f,
+                    playerVampireClan()),
+                this::setPlayerVampire);
             io.github.jvmmw.debug.LuaProbe.bind(() -> new io.github.jvmmw.debug.LuaProbe.Snapshot(
                 luaHost.globalScriptCount(), luaHost.localScriptObjectCount(),
                 luaHost.localScriptCount(), luaHost.errorCount(),
@@ -8515,12 +8544,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         if (killed) {
-            // mechanicsmanagerimp.cpp:1569-1577 @ f4bec41: a werewolf
-            // victim draws no murder crime gate (vampirism stays 0:
-            // no vampire state).
+            // mechanicsmanagerimp.cpp:1569-1577 @ f4bec41: a werewolf or
+            // vampire victim draws no murder crime gate.
             boolean canCommit = io.github.jvmmw.actor.CrimeRules.canCommitCrimeAgainst(
                 true, true, wasHostile, wasHostile, false,
-                cellBuilder != null && cellBuilder.actorWerewolf(npcId), 0);
+                cellBuilder != null && cellBuilder.actorWerewolf(npcId),
+                cellBuilder == null ? 0
+                    : (int) cellBuilder.npcEffectAggregate(npcId, MagicRules.EFFECT_VAMPIRISM));
             int[] w = crimeWitnesses.get(crimeKey(npcId));
             boolean crimeIdArm = w != null && w[0] != -1;
             if (canCommit || crimeIdArm) {
@@ -8531,7 +8561,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         boolean canCommit = io.github.jvmmw.actor.CrimeRules.canCommitCrimeAgainst(
             true, true, wasHostile, wasHostile, false,
-            cellBuilder != null && cellBuilder.actorWerewolf(npcId), 0);
+            cellBuilder != null && cellBuilder.actorWerewolf(npcId),
+            cellBuilder == null ? 0
+                : (int) cellBuilder.npcEffectAggregate(npcId, MagicRules.EFFECT_VAMPIRISM));
         if (canCommit) {
             commitCrime(io.github.jvmmw.actor.CrimeRules.ASSAULT, victim, "", 0, true);
         }
@@ -9129,6 +9161,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
 
             @Override
+            public boolean playerVampire() {
+                // filter.cpp:643-650 @ f4bec41 (Function_PcVampire).
+                return cellBuilder != null
+                    && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_VAMPIRISM) > 0f;
+            }
+
+            @Override
             public float playerHealth() {
                 return playerVitals.health;
             }
@@ -9419,6 +9458,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Open the loot pane on a container (E activation). Pushes only once. */
     private void openLootPane(ContainerOpen.Placed opened) {
         lootPlaced = opened;
+        // Corpse disease contact (actionopen.cpp:28 @ f4bec41).
+        if (cellBuilder != null) {
+            cellBuilder.diseaseContactFromCorpse(opened.node);
+        }
         lootPlaced.ensureFilled(id -> barterObject(id), playerMaxCharge());
         refreshLootPane();
         if (!"container".equals(uiStack.currentName())) {
@@ -10070,6 +10113,8 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Cell builder the beast form was last dressed on; reapplied per cell. */
     private CellSceneBuilder werewolfFormBuilder;
+    /** Last seen player vampire state, for the avatar head re-dress on flip. */
+    private boolean lastPlayerVampire;
 
     private static boolean isPlayerRefId(String id) {
         return id != null && "player".equalsIgnoreCase(id);
@@ -10148,6 +10193,79 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.rebuildFirstPersonAvatar(wornIdList());
         }
         werewolfFormBuilder = cellBuilder;
+    }
+
+    /** Clan from the known specials (VampClan global mirror): 1 Aundae, 2 Berne, 3 Quarra, 0 none. */
+    private int playerVampireClan() {
+        if (knownSpells == null) {
+            return 0;
+        }
+        if (knownSpells.hasSpell("vampire aundae specials")) {
+            return 1;
+        }
+        if (knownSpells.hasSpell("vampire berne specials")) {
+            return 2;
+        }
+        if (knownSpells.hasSpell("vampire quarra specials")) {
+            return 3;
+        }
+        return 0;
+    }
+
+    /**
+     * Test toggle mirroring the transformation scripts
+     * (Vampire_Aundae_PC:9-18 and Vampire_Cure_PC @ f4bec41, without the
+     * cure's permanent immunity marks): learn the clan spell set and set
+     * PCVampire/VampClan, or remove them and clear the globals.
+     */
+    private void setPlayerVampire(boolean on, int clan) {
+        if (knownSpells == null) {
+            return;
+        }
+        String clanName = switch (clan) {
+            case 2 -> "berne";
+            case 3 -> "quarra";
+            default -> "aundae";
+        };
+        int clanNum = switch (clan) {
+            case 2 -> 2;
+            case 3 -> 3;
+            default -> 1;
+        };
+        String[] every = {"vampire attributes", "vampire skills", "vampire immunities",
+            "vampire sun damage", "vampire touch",
+            "vampire aundae specials", "vampire berne specials", "vampire quarra specials"};
+        if (on) {
+            for (String id : every) {
+                if (!id.equals("vampire " + clanName + " specials") && id.endsWith("specials")) {
+                    knownSpells.remove(id);
+                }
+            }
+            for (String id : every) {
+                if (!id.endsWith("specials") || id.equals("vampire " + clanName + " specials")) {
+                    knownSpells.add(id);
+                }
+            }
+            setScriptGlobalFloat("PCVampire", 1f);
+            setScriptGlobalFloat("VampClan", clanNum);
+            if (mwHost != null) {
+                mwHost.manager().getGlobalScripts().addScript("vampdreamScript",
+                    resolveScriptTarget(""));
+            }
+        } else {
+            for (String id : every) {
+                knownSpells.remove(id);
+            }
+            setScriptGlobalFloat("PCVampire", 0f);
+            setScriptGlobalFloat("VampClan", 0f);
+            if (mwHost != null) {
+                mwHost.manager().getGlobalScripts().removeScript("vampdreamScript");
+            }
+        }
+        if (cellBuilder != null && loadedCell != null) {
+            cellBuilder.refreshPlayerConstantEffects(playerWornConstant(), playerKnownSpells(),
+                loadedCell.magicEffectsByIndex);
+        }
     }
 
     // MechanicsManager::setWerewolf player half (mechanicsmanagerimp.cpp:1966-2033

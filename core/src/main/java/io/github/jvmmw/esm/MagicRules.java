@@ -165,6 +165,18 @@ public final class MagicRules {
     public static final int EFFECT_CURE_PARALYZATION = 73;
     public static final int EFFECT_REMOVE_CURSE = 100;
     public static final int EFFECT_SUN_DAMAGE = 135;
+    /** Vanilla GMST fMagicSunBlockedMult (spelleffects.cpp:757-760 @ f4bec41). */
+    public static final float SUN_BLOCKED_MULT = 0.5f;
+
+    /**
+     * Sun-damage scale (spelleffects.cpp:756-761 @ f4bec41): the greater
+     * of sun visibility and the blocked multiplier, times the risen
+     * percentage, clamped to 0..1. The caller gates on exterior cells.
+     */
+    public static float sunDamageScale(float sunPercentage, float sunVisibility) {
+        float scale = Math.max(sunVisibility * sunPercentage, SUN_BLOCKED_MULT * sunPercentage);
+        return Math.max(0f, Math.min(1f, scale));
+    }
     public static final int EFFECT_WATER_BREATHING = 0;
     public static final int EFFECT_SHIELD = 3;
     public static final int EFFECT_SLOW_FALL = 11;
