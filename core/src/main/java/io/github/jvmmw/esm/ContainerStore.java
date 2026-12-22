@@ -365,6 +365,11 @@ public final class ContainerStore {
         return wornUnits.contains(unit);
     }
 
+    /** Whether this exact unit is in the worn set (pickpocket listing). */
+    public boolean isWornUnit(ItemUnit unit) {
+        return isWorn(unit);
+    }
+
     // OpenMW containerstore.cpp:286-293 @ f4bec41 (count: absolute counts summed)
     public int count(String id) {
         int total = 0;

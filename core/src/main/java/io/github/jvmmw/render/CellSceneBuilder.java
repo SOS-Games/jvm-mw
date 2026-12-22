@@ -2265,6 +2265,30 @@ public final class CellSceneBuilder {
         return mannequin != null && mannequin.targetWerewolf(placed);
     }
 
+    // Pickpocket victim reads by ref id (npc.cpp:869-898 @ f4bec41).
+
+    public boolean actorKnockedDown(String refId) {
+        return mannequin != null && mannequin.actorKnockedDown(refId);
+    }
+
+    public boolean actorInCombatWithPlayer(String refId) {
+        return mannequin != null && mannequin.actorInCombatWithPlayer(refId);
+    }
+
+    public SceneNode actorNodeForRefId(String refId) {
+        return mannequin == null ? null : mannequin.actorNodeForRefId(refId);
+    }
+
+    public io.github.jvmmw.esm.ContainerStore actorStoreForRefId(String refId) {
+        return mannequin == null ? null : mannequin.storeForActorRefId(refId);
+    }
+
+
+    /** Victim roll inputs {agility, luck, sneak, fatigue term}, or null. */
+    public float[] actorPickpocketStats(String refId) {
+        return mannequin == null ? null : mannequin.actorPickpocketStats(refId);
+    }
+
     /** Transformation purge of temporary player effects. */
     public void purgePlayerTemporaryEffects() {
         if (mannequin != null) {

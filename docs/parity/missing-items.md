@@ -100,8 +100,9 @@ rolled up in this file). The shape of the remaining work:
 
 - Interface windows (updated by the 2026-12 mwgui batch, then wiring
   Pass 1): 72 of 82 files are PARTIAL and only 1 remains MISSING
-  (video widget; the pickpocket item model landed Dec 2026, its
-  activation wiring is still open). The mwgui batch landed 97
+  (video widget; the pickpocket item model landed Dec 2026 and
+  its activation wiring landed in the pickpocket slice, in-game
+  confirmation pending). The mwgui batch landed 97
   files (pure rules + screens); wiring Pass 1 seated the foundations
   (FontRegistry/MwFontMeasurer over retained bitmap fonts, per-unit
   ContainerStore for world containers, SettingsStore at boot) and
@@ -162,8 +163,9 @@ rolled up in this file). The shape of the remaining work:
   breath state, and stepPath feeds); security/repair/pickpocket/
   difficulty rules ported (repair flow wired with credit, messages,
   and spent-tool removal; difficulty wired at the elemental-shield
-  site; security and pickpocket still need a lock model and a
-  container pickpocket mode); dialogue journal/topic/quest types
+  site; security locks landed earlier and the pickpocket
+  container mode landed in the pickpocket slice, in-game
+  confirmation pending); dialogue journal/topic/quest types
   and keyword-search tests ported (Journal::addEntry dedup/index
   semantics and topic dedup wired locally; full seating deferred);
   combat predicates, hand-to-hand full form, projectile normal-

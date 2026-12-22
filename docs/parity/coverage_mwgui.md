@@ -120,7 +120,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | messagebox.cpp | MessageBox + manager/queue, interactive buttons | none found | PARTIAL | Status text only (BarterScreen/debug label); no modal boxes. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. MessageQueue + MessageBoxLayer wired (status lines); modal MessageDialog/TextInputDialog landed unwired. Gui-scale pass (Dec 2026): layer anchors bottom-center on resize. ||
 
-| pickpocketitemmodel.cpp | Pickpocket victim-inventory model | `esm/PickpocketItemModel.java` | PARTIAL | Batch-next (Dec 2026): pure-logic model ported and unit-tested over PickpocketRules (hide rolls, bound/equipped/hidden filtering, steal/finish outcomes); living-NPC activation entry and crime-listener wiring deferred (no sneak-activate pickpocket path yet). |
+| pickpocketitemmodel.cpp | Pickpocket victim-inventory model | `esm/PickpocketItemModel.java` | PARTIAL | Batch-next (Dec 2026): pure-logic model ported and unit-tested over PickpocketRules (hide rolls, bound/equipped/hidden filtering, steal/finish outcomes). Pickpocket slice (Dec 2026): wired into the loot pane over the victim's live store with the crime, skill, and close listener in JvmMwApp; in-game confirmation pending. |
 
 | postprocessorhud.cpp | Post-process shader editor HUD (debug) | none found | SKIPPED | Debug-only tooling; Java has no post-process chain to edit. |
 

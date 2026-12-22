@@ -2832,6 +2832,43 @@ public final class NpcMannequin {
         return actor != null && actor.storeSeeded ? actor.store : null;
     }
 
+    // Pickpocket victim reads (npc.cpp:869-898, pickpocketitemmodel.cpp
+    // @ f4bec41): knocked-down state, combat-with-player state (the
+    // combatTargetByRefId predicate), placed node, worn unit ids, and
+    // the modified stats the detection roll reads.
+
+    public boolean actorKnockedDown(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor != null && !actor.creature && actor.stats.getKnockedDown();
+    }
+
+    public boolean actorInCombatWithPlayer(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor != null && actor.hostile && !actor.dead;
+    }
+
+    public SceneNode actorNodeForRefId(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor == null ? null : actor.placed;
+    }
+
+
+    /** Victim roll inputs {agility, luck, sneak, fatigue term} modified, or null. */
+    public float[] actorPickpocketStats(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        if (actor == null || actor.creature) {
+            return null;
+        }
+        return new float[] {
+            actor.stats.attributes[io.github.jvmmw.esm.CombatRules.ATTRIBUTE_AGILITY].getModified(),
+            actor.stats.attributes[io.github.jvmmw.esm.CombatRules.ATTRIBUTE_LUCK].getModified(),
+            actor.stats.skills[io.github.jvmmw.esm.CombatRules.SKILL_SNEAK].getModified(),
+            actor.vitals == null ? 1f
+                : (float) io.github.jvmmw.esm.CombatRules.fatigueTerm(
+                    actor.vitals.fatigue, actor.vitals.baseFatigue),
+        };
+    }
+
     /** Scripted item units across live actor inventories (localscripts.cpp @ f4bec41). */
     public java.util.List<io.github.jvmmw.esm.ItemUnit> scriptedActorItems(EsmFile.LoadedCell cell) {
         java.util.List<io.github.jvmmw.esm.ItemUnit> out = new java.util.ArrayList<>();

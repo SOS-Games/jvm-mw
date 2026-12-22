@@ -652,6 +652,15 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final io.github.jvmmw.actor.JailFlow jailFlow = new io.github.jvmmw.actor.JailFlow();
     private io.github.jvmmw.ui.JailScreen jailScreen;
     private ContainerOpen.Placed lootPlaced;
+    /** Live pickpocket session over lootPlaced (pickpocketitemmodel.cpp @ f4bec41). */
+    private static final class PickpocketSession {
+        String victimId;
+        EsmNpc victimRecord;
+        ContainerOpen.Placed placed;
+        io.github.jvmmw.esm.PickpocketItemModel model;
+    }
+
+    private PickpocketSession pickpocketSession;
     /** Player inventory: one entry per stack, per-unit state on the entry. */
     private final ContainerStore playerStore = new ContainerStore(true);
     private final ActorVitals playerVitals = ActorVitals.person();
@@ -1337,11 +1346,36 @@ public final class JvmMwApp extends ApplicationAdapter {
                             queueMessage("#{sWerewolfRefusal}");
                             return true;
                         }
-                        // OpenMW npc.cpp:890-892 @ f4bec41: a werewolf NPC
-                        // will not talk; activation fails silently.
-                        if (pick.winner == 1 && pick.npc != null
-                                && cellBuilder.actorWerewolf(pick.npc.id)) {
-                            return true;
+                        // OpenMW npc.cpp:884-898 @ f4bec41: knocked-down
+                        // and sneaking opens take the pickpocket pane;
+                        // combat refuses; a werewolf target stays silent.
+                        if (pick.winner == 1 && pick.npc != null && cellBuilder != null) {
+                            io.github.jvmmw.actor.PickpocketGate.Outcome outcome =
+                                io.github.jvmmw.actor.PickpocketGate.decide(
+                                    cellBuilder.actorKnockedDown(pick.npc.id), playerSneaking,
+                                    cellBuilder.actorInCombatWithPlayer(pick.npc.id),
+                                    cellBuilder.actorWerewolf(pick.npc.id));
+                            switch (outcome) {
+                                case OPEN_KNOCKED_DOWN -> {
+                                    if (openPickpocketPane(pick.npc, true)) {
+                                        return true;
+                                    }
+                                }
+                                case OPEN_SNEAKING -> {
+                                    if (openPickpocketPane(pick.npc, false)) {
+                                        return true;
+                                    }
+                                }
+                                case COMBAT_REFUSAL -> {
+                                    queueMessage("#{sActorInCombat}");
+                                    return true;
+                                }
+                                case SILENT -> {
+                                    return true;
+                                }
+                                case TALK -> {
+                                }
+                            }
                         }
                         if (DebugVars.dialogue && pick.winner == 1 && pick.npc != null) {
                             openDialogue(pick.npc);
@@ -1849,6 +1883,9 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void disposeScene() {
+        // A pickpocket session belongs to the old cell's actors; the
+        // unload drops it without a finish roll.
+        pickpocketSession = null;
         harvestRetainedFromLive();
         PerfTrace.begin("load.dispose");
         try {
@@ -2527,6 +2564,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         if (!attempt.attempted()) {
             return;
+        }
+        // Attempt sound (character.cpp:1742-1746 / 1759-1762 @ f4bec41):
+        // the SOUN record at its decoded volume, like the gate sounds.
+        if (audio != null && loadedCell != null && attempt.sound() != null) {
+            io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+                attempt.sound().toLowerCase(java.util.Locale.ROOT));
+            if (sound != null) {
+                audio.playOneShot(
+                    io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+                    sound.decodedVolume());
+            }
         }
         // unlockAttempted (mechanicsmanagerimp.cpp:964-975 @ f4bec41):
         // pick and probe alike report trespassing on an owned,
@@ -9181,6 +9229,96 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
 
+    /**
+     * Opens the pickpocket pane over a living victim's live store
+     * (pickpocketitemmodel.cpp:18-55 @ f4bec41) through the shared
+     * {@link io.github.jvmmw.esm.PickpocketItemModel}: worn stacks
+     * never list, and each other stack hides on a roll against the
+     * player's Sneak skill unless the victim is knocked down.
+     * False when no spawned actor store backs the record.
+     */
+    private boolean openPickpocketPane(EsmNpc npc, boolean knockedDownAtOpen) {
+        if (cellBuilder == null || npc == null || loot == null || uiStack == null) {
+            return false;
+        }
+        io.github.jvmmw.esm.ContainerStore store = cellBuilder.actorStoreForRefId(npc.id);
+        float[] victim = cellBuilder.actorPickpocketStats(npc.id);
+        if (store == null || victim == null) {
+            return false;
+        }
+        SceneNode node = cellBuilder.actorNodeForRefId(npc.id);
+        ContainerOpen.Placed placed = ContainerOpen.pickpocket(node, npc.id, npc.name, store);
+        java.util.List<ItemModel.ItemStack> source = new ArrayList<>();
+        for (ItemUnit entry : store.liveEntries()) {
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(
+                entry.obj, placed, entry.getCount(false), false);
+            stack.recordId = entry.recordId;
+            stack.type = store.isWornUnit(entry)
+                ? ItemModel.ItemStack.Type.Equipped : ItemModel.ItemStack.Type.Normal;
+            stack.ref = entry;
+            source.add(stack);
+        }
+        float[] thief = pickpocketThiefStats();
+        PickpocketSession session = new PickpocketSession();
+        session.victimId = npc.id;
+        session.victimRecord = npc;
+        session.placed = placed;
+        session.model = new io.github.jvmmw.esm.PickpocketItemModel(source,
+            new io.github.jvmmw.esm.PickpocketItemModel.Inputs(
+                thief[0], thief[1], thief[2], thief[3],
+                victim[0], victim[1], victim[2], victim[3]),
+            () -> cellBuilder.actorKnockedDown(npc.id),
+            !knockedDownAtOpen,
+            () -> combatRng.nextInt(100),
+            new io.github.jvmmw.esm.PickpocketItemModel.Listener() {
+                // commitCrime(player, actor, OT_Pickpocket, RefId(), 0,
+                // true) (pickpocketitemmodel.cpp:98,126 @ f4bec41).
+                @Override
+                public void onCommitCrimePickpocket() {
+                    if (DebugVars.crime) {
+                        commitCrime(io.github.jvmmw.actor.CrimeRules.PICKPOCKET, npc, "", 0, true);
+                    }
+                }
+
+                // skillUsageSucceeded(Sneak, Sneak_PickPocket) (cpp:132).
+                @Override
+                public void onSkillUsageSucceeded() {
+                    playerSkillUsed(CombatRules.SKILL_SNEAK,
+                        SkillRules.USE_SNEAK_PICK_POCKET, 1f);
+                }
+
+                // removeGuiMode(GM_Container) (cpp:100,128); suppressed
+                // while the pane close itself is running the finish
+                // roll (session already cleared there).
+                @Override
+                public void onCloseContainer() {
+                    if (pickpocketSession != null && uiStack != null
+                            && "container".equals(uiStack.currentName())) {
+                        uiStack.pop();
+                    }
+                }
+                // onItemTaken stays default: the integrator stamps
+                // stolen owners on the moved units after the take.
+            });
+        pickpocketSession = session;
+        openLootPane(placed);
+        return true;
+    }
+
+    /** Thief roll inputs {agility, luck, sneak} modified plus the fatigue term. */
+    private float[] pickpocketThiefStats() {
+        return new float[] {
+            playerStats.stats().attributes[CombatRules.ATTRIBUTE_AGILITY].getModified(),
+            playerStats.stats().attributes[CombatRules.ATTRIBUTE_LUCK].getModified(),
+            playerStats.stats().skills[CombatRules.SKILL_SNEAK].getModified(),
+            barterPlayerFatigueTerm(),
+        };
+    }
+
+    private boolean pickpocketPaneOpen() {
+        return pickpocketSession != null && lootPlaced == pickpocketSession.placed;
+    }
+
     /** Open the loot pane on a container (E activation). Pushes only once. */
     private void openLootPane(ContainerOpen.Placed opened) {
         lootPlaced = opened;
@@ -9198,7 +9336,23 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         List<ItemModel.ItemStack> stacks = new ArrayList<>();
+        boolean pickpocketPane = pickpocketPaneOpen();
+        // Pickpocket listing (pickpocketitemmodel.cpp:38-55 @ f4bec41):
+        // the model's visible stacks (worn never list, hidden stay
+        // hidden), matched back to live entries by unit identity.
+        java.util.Set<ItemUnit> visibleRefs = null;
+        if (pickpocketPane) {
+            visibleRefs = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            for (ItemModel.ItemStack visible : pickpocketSession.model.visibleItems()) {
+                if (visible.ref instanceof ItemUnit unit) {
+                    visibleRefs.add(unit);
+                }
+            }
+        }
         for (ItemUnit entry : lootPlaced.store.liveEntries()) {
+            if (pickpocketPane && !visibleRefs.contains(entry)) {
+                continue;
+            }
             ItemModel.ItemStack stack = new ItemModel.ItemStack(entry.obj, lootPlaced, entry.getCount(false), false);
             if (entry.obj == null) {
                 stack.recordId = entry.recordId;
@@ -9206,7 +9360,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             stack.ref = entry;
             stacks.add(stack);
         }
-        boolean corpse = lootPlaced.kf == null && lootPlaced.title != null && !lootPlaced.title.isEmpty();
+        boolean corpse = !pickpocketPane && lootPlaced.kf == null
+            && lootPlaced.title != null && !lootPlaced.title.isEmpty();
         String heading = lootPlaced.title != null && !lootPlaced.title.isEmpty()
             ? lootPlaced.title
             : (cellBuilder == null ? "Container" : cellBuilder.itemName(lootPlaced.refId));
@@ -9522,9 +9677,27 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (entry == null) {
             return;
         }
+        // Pickpocket take (pickpocketitemmodel.cpp:57-92 @ f4bec41):
+        // the model rolls detection first (listener commits the
+        // crime, trains Sneak, and closes the pane on detection);
+        // a clean take then moves and stamps the victim as owner.
+        boolean pickpocketTake = pickpocketPaneOpen();
+        if (pickpocketTake) {
+            ItemModel.ItemStack paneStack = new ItemModel.ItemStack(
+                entry.obj, lootPlaced, entry.getCount(false), false);
+            paneStack.recordId = entry.recordId;
+            paneStack.ref = entry;
+            if (!pickpocketSession.model.onTakeItem(paneStack, count)) {
+                return;
+            }
+        }
         for (ItemUnit unit : ContainerOpen.take(lootPlaced, entry, count)) {
             int n = unit.getCount();
             if (n != 0) {
+                if (pickpocketTake) {
+                    unit.owner = pickpocketSession.victimId;
+                    crimeRecordGroundTake(unit);
+                }
                 playerStore.add(unit, n, playerMaxCharge());
             }
         }
@@ -9543,6 +9716,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (item.creator == lootPlaced && lootPlaced != null) {
             takeFromContainer(item, count);
         } else if (lootPlaced != null) {
+            // Reverse pickpocketing is refused upstream
+            // (pickpocketitemmodel.cpp:177-181 onDropItem @ f4bec41).
+            if (pickpocketPaneOpen()) {
+                return;
+            }
             ItemUnit src = item.ref instanceof ItemUnit u ? u : null;
             ItemUnit proto = src != null ? src : new ItemUnit(item.recordId, item.obj, count);
             ContainerOpen.putBack(lootPlaced, proto, count, playerMaxCharge());
@@ -11096,6 +11274,26 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onTakeAll() {
+                // Pickpocket take-all rolls per visible stack and
+                // stops at detection (pickpocketitemmodel.cpp:160-175
+                // @ f4bec41 via per-stack onTakeItem).
+                if (pickpocketPaneOpen()) {
+                    for (ItemModel.ItemStack visible : pickpocketSession.model.visibleItems()) {
+                        if (pickpocketSession == null
+                                || pickpocketSession.model.pickpocketDetected()) {
+                            break;
+                        }
+                        if (!(visible.ref instanceof ItemUnit entry)) {
+                            continue;
+                        }
+                        ItemModel.ItemStack stack = new ItemModel.ItemStack(
+                            entry.obj, lootPlaced, entry.getCount(false), false);
+                        stack.recordId = entry.recordId;
+                        stack.ref = entry;
+                        takeFromContainer(stack, entry.getCount(false));
+                    }
+                    return;
+                }
                 for (ItemUnit unit : ContainerOpen.takeAll(lootPlaced)) {
                     int n = unit.getCount();
                     if (n != 0) {
@@ -11115,6 +11313,16 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onPaneClosed() {
+                // Pickpocket close (pickpocketitemmodel.cpp:94-108
+                // @ f4bec41): an undetected session rolls finish()
+                // once; a detected one already committed its crime.
+                if (pickpocketSession != null && lootPlaced == pickpocketSession.placed) {
+                    PickpocketSession session = pickpocketSession;
+                    pickpocketSession = null;
+                    session.model.onClose(false);
+                    lootPlaced = null;
+                    return;
+                }
                 if (lootPlaced != null && cellBuilder != null) {
                     cellBuilder.containers.closeAnimated(lootPlaced);
                 }

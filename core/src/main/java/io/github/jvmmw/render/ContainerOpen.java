@@ -55,7 +55,7 @@ public final class ContainerOpen {
         /** Template contents copied from the record; the store fills from these on first open. */
         final List<io.github.jvmmw.esm.EsmObject.ContItem> template = new ArrayList<>();
         /** Per-unit store behind this placement (filled lazily via {@link #ensureFilled}). */
-        public final ContainerStore store = new ContainerStore(false);
+        public final ContainerStore store;
         private boolean filled;
         /** Loot pane heading. Empty shows "Container"; corpses carry the actor name. */
         public String title = "";
@@ -69,9 +69,19 @@ public final class ContainerOpen {
         boolean closing;
 
         Placed(SceneNode node, String refId, KfFile kf) {
+            this(node, refId, kf, null);
+        }
+
+        Placed(SceneNode node, String refId, KfFile kf, ContainerStore sharedStore) {
             this.node = node;
             this.refId = refId;
             this.kf = kf;
+            if (sharedStore != null) {
+                this.store = sharedStore;
+                this.filled = true;
+            } else {
+                this.store = new ContainerStore(false);
+            }
             index(node);
         }
 
@@ -122,6 +132,9 @@ public final class ContainerOpen {
         }
 
         private void index(SceneNode n) {
+            if (n == null) {
+                return;
+            }
             if (n.name != null && !n.name.isEmpty()) {
                 bones.putIfAbsent(n.name.toLowerCase(Locale.ROOT), n);
             }
@@ -282,6 +295,18 @@ public final class ContainerOpen {
                 placed.template.add(new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count));
             }
         }
+        return placed;
+    }
+
+    /**
+     * Living-NPC pickpocket pane over the victim's live inventory
+     * store (pickpocketitemmodel.cpp @ f4bec41): takes remove from
+     * the actor directly, never a template copy.
+     */
+    public static Placed pickpocket(SceneNode node, String refId, String title,
+                                    ContainerStore sharedStore) {
+        Placed placed = new Placed(node, refId, null, sharedStore);
+        placed.title = title == null ? "" : title;
         return placed;
     }
 

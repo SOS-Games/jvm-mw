@@ -14,12 +14,19 @@ Resting is specced apart in [rest and waiting](rest-waiting.md).
   disposition modifier, and paid-only calming with no timer.
   Faction standing (ranks, reputations, expulsion) shipped earlier
   and still lives on the player stats.
-- What is still missing: pickpocket activation (no render entry
-  point exists, so its crime wiring cannot fire in game yet),
-  container and corpse loot-pane theft crimes, spell-effect unlock
-  trespass, sell-back confiscation, the full AiPursue package
-  driver (guards use a bounded chase to dialogue instead), and
-  stolen-registry persistence across saves.
+- Locks, keys, and traps are implemented (placement parse,
+  activation gate, pick and probe attempts with sounds, save v8
+  placed-lock state).
+- Pickpocketing is implemented pending an in-game pass: sneak
+  or knocked-down **E** opens the victim's pockets through the
+  shared item model, with hidden stacks, per-take and finish
+  detection rolls, the pickpocket crime, Sneak training, and
+  stolen-owner stamps.
+- Also still missing: container and corpse loot-pane theft
+  crimes, spell-effect unlock trespass, sell-back confiscation,
+  the full AiPursue package driver (guards use a bounded chase
+  to dialogue instead), and stolen-registry persistence across
+  saves.
 
 ## Design (as built, matching upstream)
 
@@ -51,6 +58,69 @@ Superseded earlier sketch (kept for history): crime records per
 jurisdiction with per-place totals — upstream has no such records,
 so none exist here either.
 
+## Lockpicking (as built, matching upstream)
+
+- Placement lock level, key, and trap parse from the ESM ref
+  (`FLTV`/`KNAM`/`TNAM`), with the locked flag derived on load
+  (content files read locked when keyed or level above 0) and
+  the state persisted per placement in save v8.
+- Door and container activation runs the shared gate upstream
+  (`door.cpp:158-239`, `container.cpp:177-217`): a held key
+  unlocks, clears any trap, and names the key; a trapped ref
+  fires its spell at the actor and still refuses the open; a
+  locked ref without its key refuses silently with the locked
+  sound. Upstream `FailedAction` carries no message on either
+  arm, so neither does Java.
+- Picking and probing are swing actions with the tool wielded
+  (`character.cpp:1731-1749`): the charge drops on every attempt
+  including impossible ones, the tool is removed at zero uses,
+  success unlocks or disarms and trains Security, and the
+  attempt reports trespassing on an owned locked or trapped
+  target (`mechanicsmanagerimp.cpp:964-975`). The rolls are the
+  literal `security.cpp:29-128` ports in `SecurityRules` at the
+  frozen vanilla GMSTs.
+- The attempt result sounds (`Open Lock`, failure and disarm
+  variants) play through the same SOUN lookup as the gate
+  sounds since the pickpocket slice.
+
+## Pickpocketing (as built, pending in-game confirmation)
+
+Entry follows `Npc::activate` (`npc.cpp:869-898`) literally:
+dead actors loot as today; a knocked-down actor opens the
+container window when not in combat with the player; a
+sneaking player opens it when not in combat; otherwise talk;
+in combat with the player the activation refuses with
+`#{sActorInCombat}` instead of dialogue.
+
+The window runs over the victim's live inventory store in a
+pickpocket model (`pickpocketitemmodel.cpp`):
+
+- At open, each visible stack is hidden when a 0..99 roll beats
+  the player's Sneak skill (skipped whole for knocked-down
+  victims). Equipped (worn) stacks never list; bound stacks
+  never list either (no bound units exist in stores today, so
+  that filter is inert until they do).
+- Taking from a knocked-down victim is free. Any other take
+  rolls `Pickpocket::pick` (`pickpocket.cpp:63-74`): detected
+  commits the pickpocket crime (`iCrimePickPocket` bounty,
+  victim-aware), closes the window, and keeps the item; clean
+  takes move the units, train Sneak (pickpocket use), and stamp
+  the victim as owner for the stolen registry. Take-all rolls
+  per stack in order and stops at the first detection.
+- Closing without detection still rolls `finish()` (value term
+  0) once; detection there commits the same crime. Closing an
+  already-detected session does not roll twice.
+- Dropping items into the victim (reverse pickpocket) is
+  refused.
+
+Seams to add: builder reads for the victim's live store, worn
+unit set, knocked-down state, and in-combat-with-player state;
+a shared-store pane holder for living NPCs; the E-chain entry
+gates above (plus the combat refusal); session state in the app
+(hidden units, victim snapshot for stats, detected flag)
+enforced in the loot pane refresh, the take paths, and pane
+close.
+
 ## Slices
 
 1. Done (batch-next27): bounty scalar, crime tables, seen/reported
@@ -66,6 +136,17 @@ so none exist here either.
 5. Done (batch-next27): `jvmmw.debug.crime` kill-switch, F3
    `bounty=<n>` token, character-sheet bounty row, `crime`
    engine-console command.
+6. Done in code (pickpocket slice, in-game confirmation
+   pending): E-chain gates (knocked-down and sneaking open,
+   combat refusal), shared-store pane over the living victim,
+   hidden-stack and worn-stack filtering through the shared
+   `PickpocketItemModel`.
+7. Done in code (same slice): per-take detection with
+   close-on-detect, finish roll on close, Sneak training,
+   stolen-owner stamps, reverse-drop refusal.
+8. Done in code (same slice): attempt sounds play. The
+   in-game pass over equip, pick, probe, key, trap, and
+   pickpocket flows is the confirmation step.
 
 ## Controls and readouts
 
@@ -82,12 +163,20 @@ so none exist here either.
   alarm-100 guard (bounty 40), pay a fine and watch a witness
   calm, serve a jail sentence at the Seyda Neen prisonmarker,
   save/load keeps bounty and witness memory.
+- In game (pickpocket slice): equip a lockpick and swing at a
+  locked door or chest (charge drops, sounds play, success
+  unlocks persistently); probe a trapped chest (trap clears or
+  fires); carry a key and open with **E**; sneak up and press
+  **E** on a person (pockets open, worn gear hidden, some stacks
+  hidden), take cleanly and watch Sneak train; get caught and
+  watch the window slam with the pickpocket bounty on F3;
+  knocked-down target takes freely; combat target refuses.
 - Frame cost nil in Seyda Neen at the usual view: records change
   on events; the calm tick scans the small witness map per frame.
 
 ## Non-goals
 
-Faction quest lines (scripting row), vampire and werewolf faction
-states (werewolf bounty exemption stays a false seam), and any
-thieves-guild fence economy beyond confiscation of registered
-stolen goods.
+Faction quest lines (scripting row), vampire faction states
+(the werewolf victim gate reads real state since the werewolf
+slice), and any thieves-guild fence economy beyond confiscation
+of registered stolen goods.
