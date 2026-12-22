@@ -30,7 +30,11 @@ public final class JailFlow {
 
     /** Phase 1: capture the sentence length from the pre-zeroing bounty. */
     public int phase1(int bountyBefore) {
-        days = CrimeRules.jailDays(bountyBefore);
+        return phase1(CrimeRules.Gmsts.VANILLA, bountyBefore);
+    }
+
+    public int phase1(CrimeRules.Gmsts gmsts, int bountyBefore) {
+        days = CrimeRules.jailDays(gmsts, bountyBefore);
         pending = true;
         inJail = true;
         return days;

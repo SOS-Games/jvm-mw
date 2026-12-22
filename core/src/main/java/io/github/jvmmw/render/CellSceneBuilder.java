@@ -1661,6 +1661,37 @@ public final class CellSceneBuilder {
         mannequin.calmActorById(npcId);
     }
 
+    /** Live crime GMSTs for guard reactions. */
+    public void setCrimeGmsts(io.github.jvmmw.actor.CrimeRules.Gmsts gmsts) {
+        if (mannequin != null) {
+            mannequin.setCrimeGmsts(gmsts);
+        }
+    }
+
+    /** Stamps the reported-murder flag on the named NPC (notifyMurder). */
+    public void setActorMurderedById(String npcId) {
+        if (mannequin != null) {
+            mannequin.setActorMurderedById(npcId);
+        }
+    }
+
+    /** OnMurder read half: the named NPC's murdered flag. */
+    public boolean hasBeenMurderedById(String npcId) {
+        return mannequin != null && mannequin.hasBeenMurderedById(npcId);
+    }
+
+    /** OnMurder clear half. */
+    public void clearHasBeenMurderedById(String npcId) {
+        if (mannequin != null) {
+            mannequin.clearHasBeenMurderedById(npcId);
+        }
+    }
+
+    /** Spawn-water proxy for the say() swimming guard. */
+    public boolean actorSwimmingById(String npcId) {
+        return mannequin != null && mannequin.actorSwimmingById(npcId);
+    }
+
     /**
      * Dead NPC corpse under the crosshair when it wins the usual E arbitration
      * (a nearer door, container, living actor, or item still beats it), else

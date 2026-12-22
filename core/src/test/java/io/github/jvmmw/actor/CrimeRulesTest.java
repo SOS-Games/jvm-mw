@@ -180,6 +180,81 @@ class CrimeRulesTest {
         assertEquals(0, combatFallback.bountyDelta());
     }
 
+    // Live GMST reads (mechanicsmanagerimp.cpp constructor reads
+    // :94-127, reportCrime :1251-1278 @ f4bec41): modded settings
+    // move bounty, radius, thresholds, jail days, and globals.
+    private static CrimeRules.Gmsts gmsts(int crimeKilling, float crimeStealing, float alarmRadius,
+                                          int crimeThreshold, int crimeThresholdMultiplier,
+                                          float crimeGoldDiscountMult, float crimeGoldTurnInMult,
+                                          int daysInPrisonMod, float fightDispMult,
+                                          int fightDistanceBase, float fightDistanceMultiplier) {
+        CrimeRules.Gmsts v = CrimeRules.Gmsts.VANILLA;
+        return new CrimeRules.Gmsts(v.crimeTresspass(), v.dispTresspass(), v.crimePickPocket(),
+            v.dispPickPocketMod(), v.crimeAttack(), v.dispAttackMod(), v.dispAttacking(),
+            crimeKilling, v.dispKilling(), crimeStealing, v.dispStealing(),
+            v.fightTresspass(), v.fightPickpocket(), v.fightAttacking(), v.fightAttack(),
+            v.fightKilling(), v.fightStealing(), alarmRadius, crimeThreshold,
+            crimeThresholdMultiplier, crimeGoldDiscountMult, crimeGoldTurnInMult,
+            daysInPrisonMod, fightDispMult, fightDistanceBase, fightDistanceMultiplier);
+    }
+
+    private static CrimeRules.Gmsts vanillaWith(int crimeKilling, float crimeStealing, float alarmRadius) {
+        return gmsts(crimeKilling, crimeStealing, alarmRadius, 1000, 10, 0.5f, 0.9f, 100, 0.2f, 20, 0.005f);
+    }
+
+    @Test
+    void gmstBountyAndRadius() {
+        CrimeRules.Gmsts g = vanillaWith(500, 2.0f, 1234f);
+        assertEquals(500, CrimeRules.bountyFor(g, CrimeRules.MURDER, 0));
+        assertEquals(200, CrimeRules.bountyFor(g, CrimeRules.THEFT, 100));
+        assertEquals(1234f, CrimeRules.alarmRadius(g), 0f);
+        // Legacy signatures keep the vanilla values.
+        assertEquals(1000, CrimeRules.bountyFor(CrimeRules.MURDER, 0));
+        assertEquals(2000f, CrimeRules.alarmRadius(), 0f);
+        assertEquals(2000f, CrimeRules.alarmRadius(CrimeRules.Gmsts.VANILLA), 0f);
+    }
+
+    @Test
+    void gmstGuardThresholds() {
+        CrimeRules.Gmsts g = gmsts(1000, 1.0f, 2000f, 100, 10, 0.5f, 0.9f, 100, 0.2f, 20, 0.005f);
+        assertEquals(CrimeRules.GuardReaction.NONE, CrimeRules.guardReaction(g, 99, true));
+        assertEquals(CrimeRules.GuardReaction.PURSUE, CrimeRules.guardReaction(g, 100, true));
+        assertEquals(CrimeRules.GuardReaction.COMBAT, CrimeRules.guardReaction(g, 1000, true));
+        assertEquals(CrimeRules.GuardReaction.NONE, CrimeRules.guardReaction(g, 1000, false));
+    }
+
+    @Test
+    void gmstTheftReportBounty() {
+        // Seen (los+awareness) and reported (alarm 100): delta is
+        // arg * fCrimeStealing (2 * 100 = 200; vanilla 100).
+        CrimeRules.WitnessSnap witness = new CrimeRules.WitnessSnap(
+            true, false, false, 100, true, true, 50, 0, 100f);
+        CrimeRules.Gmsts g = vanillaWith(1000, 2.0f, 2000f);
+        CrimeRules.ReportOutcome modded = CrimeRules.reportOutcome(g, CrimeRules.THEFT, 100, false,
+            false, false, List.of(witness));
+        assertTrue(modded.reported());
+        assertEquals(200, modded.bountyDelta());
+        CrimeRules.ReportOutcome vanilla = CrimeRules.reportOutcome(CrimeRules.THEFT, 100, false,
+            false, false, List.of(witness));
+        assertEquals(100, vanilla.bountyDelta());
+    }
+
+    @Test
+    void gmstJailAndDialogueGlobals() {
+        CrimeRules.Gmsts g = gmsts(1000, 1.0f, 2000f, 1000, 10, 0.25f, 0.5f, 50, 0.2f, 20, 0.005f);
+        assertEquals(2, CrimeRules.jailDays(g, 100));
+        assertArrayEquals(new int[]{1, 1, 25, 50, 1}, CrimeRules.dialogueGlobals(g, 100, 1000));
+        assertEquals(1, CrimeRules.jailDays(100));
+    }
+
+    @Test
+    void gmstFightBiases() {
+        CrimeRules.Gmsts g = gmsts(1000, 1.0f, 2000f, 1000, 10, 0.5f, 0.9f, 100, 0.5f, 100, 0.01f);
+        // (50 - 30) * 0.5 = 10; 100 - 0.01 * 500 = 95.
+        assertEquals(10f, CrimeRules.fightDispositionBias(g, 30), 0f);
+        assertEquals(95f, CrimeRules.fightDistanceBias(g, 500f), 0f);
+    }
+
     @Test
     void playerStatsCrimeCounters() {
         PlayerStats stats = new PlayerStats();

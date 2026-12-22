@@ -933,6 +933,22 @@ SKIPPED 5, MISSING 0.
 | Follower fare and teleport | travelwindow.cpp:76-80, actionteleport.cpp getFollowers (800u, stayoutside rule) | Follower count stays 0; companions do not cross cells at all yet | Lands with companion cell-crossing persistence |
 | Controller focus in travel window | travelwindow.cpp:261-304 | No counterpart | Skip unless controller menus land |
 
+## Reading and crime leftovers
+
+From the reading/crime slice (bookwindow.cpp/actionread.cpp,
+mechanicsmanagerimp.cpp crime): book page/turn sounds wired,
+skill-book used-flag made literal, loot-pane/book theft recorded,
+crime GMSTs read live end to end, thief/intruder say lines seated,
+and the OnMurder murdered flag seated. Counts: PORTED 2 rows
+tightened (commitCrime/reportCrime, itemTaken), DIFFERS 0 new.
+
+| Item | OpenMW source | Java now | Next step |
+|---|---|---|---|
+| Scroll window skin (GM_Scroll layout/texture) | mwgui GM_Scroll mode, bookwindow scroll flag | Scrolls render in the book window | Add the scroll skin/layout switch |
+| Murdered flag persistence | creaturestats.cpp:520 (CreatureStats save state) | Runtime only; rebuilt actors lose it on load | Persist per-actor murdered flags with creature state |
+| sayActive fidelity | dialoguemanagerimp.cpp:632 (SoundManager voice-active) | 3-second per-actor window approximation | Track voice playback completion in the audio layer |
+| Stolen registry persistence | ESM REC_STLN save record | Transient session map | Persist with the world state tail |
+
 ## How to use this file
 
 - One row per OpenMW function or behavior, grouped by what blocks it.

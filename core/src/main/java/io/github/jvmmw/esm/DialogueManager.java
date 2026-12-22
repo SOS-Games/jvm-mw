@@ -329,6 +329,13 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
         crimeGlobalsSink = sink;
     }
 
+    /** Live crime GMSTs for the dialogue globals (worldimp.cpp:3456-3471 @ f4bec41). */
+    private java.util.function.Supplier<io.github.jvmmw.actor.CrimeRules.Gmsts> crimeGmstsSupplier;
+
+    public void setCrimeGmsts(java.util.function.Supplier<io.github.jvmmw.actor.CrimeRules.Gmsts> supplier) {
+        crimeGmstsSupplier = supplier;
+    }
+
     // OpenMW dialoguemanagerimp.cpp:339-342 @ f4bec41 (call sites).
     private void updateGlobals() {
         if (crimeBountySupplier == null || crimeGoldSupplier == null
@@ -336,6 +343,8 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
             return;
         }
         int[] values = io.github.jvmmw.actor.CrimeRules.dialogueGlobals(
+            crimeGmstsSupplier == null ? io.github.jvmmw.actor.CrimeRules.Gmsts.VANILLA
+                : crimeGmstsSupplier.get(),
             crimeBountySupplier.getAsInt(), crimeGoldSupplier.getAsInt());
         String[] names = {"pchascrimegold", "pchasgolddiscount", "crimegolddiscount",
             "crimegoldturnin", "pchasturnin"};

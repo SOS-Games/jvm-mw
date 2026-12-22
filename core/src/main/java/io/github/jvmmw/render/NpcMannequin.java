@@ -910,6 +910,7 @@ public final class NpcMannequin {
             dst.idleChosen = src.idleChosen;
             dst.dead = src.dead;
             dst.hostile = src.hostile;
+            dst.murdered = src.murdered;
             dst.attackCooldownLeft = src.attackCooldownLeft;
             dst.ammoLeft = src.ammoLeft;
             dst.store = src.store;
@@ -2680,6 +2681,46 @@ public final class NpcMannequin {
         }
     }
 
+    /** Live crime GMSTs for guard reactions (set per frame by the app). */
+    private io.github.jvmmw.actor.CrimeRules.Gmsts crimeGmsts =
+        io.github.jvmmw.actor.CrimeRules.Gmsts.VANILLA;
+
+    public void setCrimeGmsts(io.github.jvmmw.actor.CrimeRules.Gmsts gmsts) {
+        crimeGmsts = gmsts == null ? io.github.jvmmw.actor.CrimeRules.Gmsts.VANILLA : gmsts;
+    }
+
+    /** notifyMurder (creaturestats.cpp:252-255 @ f4bec41): stamp the reported-murder flag. */
+    public void setActorMurderedById(String npcId) {
+        NpcActor actor = crimeActor(npcId);
+        if (actor != null) {
+            actor.murdered = true;
+        }
+    }
+
+    /** hasBeenMurdered read half (statsextensions.cpp:1137 @ f4bec41). */
+    public boolean hasBeenMurderedById(String npcId) {
+        NpcActor actor = crimeActor(npcId);
+        return actor != null && actor.murdered;
+    }
+
+    /** hasBeenMurdered clear half: OpOnMurder clears after reading. */
+    public void clearHasBeenMurderedById(String npcId) {
+        NpcActor actor = crimeActor(npcId);
+        if (actor != null) {
+            actor.murdered = false;
+        }
+    }
+
+    /**
+     * Spawn-environment water flag for the say() swimming guard
+     * (dialoguemanagerimp.cpp:632): Java tracks water at spawn, not
+     * live immersion, so this is the available proxy.
+     */
+    public boolean actorSwimmingById(String npcId) {
+        NpcActor actor = crimeActor(npcId);
+        return actor != null && actor.water;
+    }
+
     /**
      * First live actor placed under this ref id (script target string):
      * the placement ref id, else the NPC record id (unique placements
@@ -3119,13 +3160,13 @@ public final class NpcMannequin {
                 && actor.npcRecord != null
                 && "guard".equalsIgnoreCase(
                     actor.npcRecord.classId == null ? "" : actor.npcRecord.classId)
-                && crimeBountySupplier.getAsInt() >= 1000) {
+                && crimeBountySupplier.getAsInt() >= crimeGmsts.crimeThreshold()) {
             String guardId = actor.npcRecord.id;
             float guardChestZ = actor.tesPos[2] + 64f * actor.sz;
             boolean seen = !losBlockedNow(actor, guardChestZ)
                 && awarenessOfPlayer(actor, true);
             io.github.jvmmw.actor.CrimeRules.GuardReaction reaction =
-                io.github.jvmmw.actor.CrimeRules.guardReaction(
+                io.github.jvmmw.actor.CrimeRules.guardReaction(crimeGmsts,
                     crimeBountySupplier.getAsInt(), seen);
             if (reaction == io.github.jvmmw.actor.CrimeRules.GuardReaction.COMBAT) {
                 actor.hostile = true;
@@ -8355,6 +8396,8 @@ public final class NpcMannequin {
         /** Combat: dead actors freeze (NPC) or sweep out (creature). Hostile chases the player. */
         boolean dead;
         boolean hostile;
+        /** Murdered by the player and reported (creaturestats.cpp:252-255 notifyMurder; OnMurder reads+clears). */
+        boolean murdered;
         /** Guard arrest pursuit pending (actors.cpp:1154-1169 @ f4bec41): chase to dialogue, no strikes. */
         boolean arrestPending;
         /** Player hits absorbed as a follower before turning hostile (OpenMW friendlyHit, combat.cpp:712-733 @ f4bec41). */

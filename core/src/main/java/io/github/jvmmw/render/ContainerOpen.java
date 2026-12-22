@@ -59,6 +59,8 @@ public final class ContainerOpen {
         private boolean filled;
         /** Loot pane heading. Empty shows "Container"; corpses carry the actor name. */
         public String title = "";
+        /** Corpse loot owner record id (the dead actor); empty for containers. */
+        public String ownerId = "";
         final Map<String, SceneNode> bones = new HashMap<>();
         final List<Bind> bindings = new ArrayList<>();
         /** Morph meshes on the dynamic per-placement copies (batch next23 slice 4). */
@@ -290,6 +292,7 @@ public final class ContainerOpen {
         List<io.github.jvmmw.esm.EsmObject.ContItem> contents) {
         Placed placed = new Placed(node, refId, null);
         placed.title = title == null ? "" : title;
+        placed.ownerId = refId == null ? "" : refId;
         if (contents != null) {
             for (io.github.jvmmw.esm.EsmObject.ContItem item : contents) {
                 placed.template.add(new io.github.jvmmw.esm.EsmObject.ContItem(item.item, item.count));

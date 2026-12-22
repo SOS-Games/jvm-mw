@@ -5105,6 +5105,38 @@ public final class JvmMwApp extends ApplicationAdapter {
             gmstFloatOr("fTravelTimeMult", TravelRules.F_TRAVEL_TIME_MULT));
     }
 
+    /** Crime GMSTs read live (mechanicsmanagerimp.cpp:94-127, :1251-1278 @ f4bec41). */
+    private io.github.jvmmw.actor.CrimeRules.Gmsts crimeGmsts() {
+        io.github.jvmmw.actor.CrimeRules.Gmsts v = io.github.jvmmw.actor.CrimeRules.Gmsts.VANILLA;
+        return new io.github.jvmmw.actor.CrimeRules.Gmsts(
+            (int) gmstFloatOr("iCrimeTresspass", v.crimeTresspass()),
+            (int) gmstFloatOr("iDispTresspass", v.dispTresspass()),
+            (int) gmstFloatOr("iCrimePickPocket", v.crimePickPocket()),
+            gmstFloatOr("fDispPickPocketMod", v.dispPickPocketMod()),
+            (int) gmstFloatOr("iCrimeAttack", v.crimeAttack()),
+            (int) gmstFloatOr("iDispAttackMod", v.dispAttackMod()),
+            gmstFloatOr("fDispAttacking", v.dispAttacking()),
+            (int) gmstFloatOr("iCrimeKilling", v.crimeKilling()),
+            (int) gmstFloatOr("iDispKilling", v.dispKilling()),
+            gmstFloatOr("fCrimeStealing", v.crimeStealing()),
+            gmstFloatOr("fDispStealing", v.dispStealing()),
+            (int) gmstFloatOr("iFightTrespass", v.fightTresspass()),
+            (int) gmstFloatOr("iFightPickpocket", v.fightPickpocket()),
+            (int) gmstFloatOr("iFightAttacking", v.fightAttacking()),
+            (int) gmstFloatOr("iFightAttack", v.fightAttack()),
+            (int) gmstFloatOr("iFightKilling", v.fightKilling()),
+            gmstFloatOr("fFightStealing", v.fightStealing()),
+            gmstFloatOr("fAlarmRadius", v.alarmRadius()),
+            (int) gmstFloatOr("iCrimeThreshold", v.crimeThreshold()),
+            (int) gmstFloatOr("iCrimeThresholdMultiplier", v.crimeThresholdMultiplier()),
+            gmstFloatOr("fCrimeGoldDiscountMult", v.crimeGoldDiscountMult()),
+            gmstFloatOr("fCrimeGoldTurnInMult", v.crimeGoldTurnInMult()),
+            (int) gmstFloatOr("iDaysinPrisonMod", v.daysInPrisonMod()),
+            gmstFloatOr("fFightDispMult", v.fightDispMult()),
+            (int) gmstFloatOr("iFightDistanceBase", v.fightDistanceBase()),
+            gmstFloatOr("fFightDistanceMultiplier", v.fightDistanceMultiplier()));
+    }
+
     // World::getCellName @ f4bec41 over the retained exterior
     // NAME/RGNN index (travelwindow.cpp:134-155).
     private String travelLabel(EsmNpc.TransportDest dest) {
@@ -6233,6 +6265,30 @@ public final class JvmMwApp extends ApplicationAdapter {
     };
 
     /** Persuasion rolls over live player/NPC state for the dialogue manager. */
+    /** Last say() voice start per actor id (sayActive window, dialoguemanagerimp.cpp:625-664). */
+    private final Map<String, Long> lastSayMs = new HashMap<>();
+
+    /** say() outputs: subtitle message line plus the voice one-shot. */
+    private final DialogueManager.SayEffects dialogueSayEffects = new DialogueManager.SayEffects() {
+        @Override
+        public boolean subtitlesEnabled() {
+            // Vanilla Morrowind shows say lines; no settings surface yet.
+            return true;
+        }
+
+        @Override
+        public void messageBox(String text) {
+            queueMessage(text);
+        }
+
+        @Override
+        public void saySound(String actorId, String soundPath) {
+            lastSayMs.put(actorId == null ? "" : actorId.toLowerCase(java.util.Locale.ROOT),
+                System.currentTimeMillis());
+            playUiSound(soundPath);
+        }
+    };
+
     private final DialogueManager.PersuasionStats dialoguePersuasion = new DialogueManager.PersuasionStats() {
         @Override
         public PersuasionRules.Result persuade(PersuasionRules.Type type, int roll) {
@@ -8000,6 +8056,20 @@ public final class JvmMwApp extends ApplicationAdapter {
                     playerStats.recordCrimeId();
                 }
 
+                // OnMurder (statsextensions.cpp:1128-1145 @ f4bec41):
+                // read+clear the reported-murder flag on the target.
+                @Override
+                public boolean hasBeenMurdered(String id) {
+                    return cellBuilder != null && cellBuilder.hasBeenMurderedById(id);
+                }
+
+                @Override
+                public void clearHasBeenMurdered(String id) {
+                    if (cellBuilder != null) {
+                        cellBuilder.clearHasBeenMurderedById(id);
+                    }
+                }
+
                 // Werewolf opcodes (statsextensions.cpp:1163-1199 @ f4bec41).
                 @Override
                 public boolean isWerewolf(String id) {
@@ -8526,14 +8596,92 @@ public final class JvmMwApp extends ApplicationAdapter {
         return owned || factionOwned;
     }
 
+    /** SayActor over a witness record (dialoguemanagerimp.cpp:625-664 @ f4bec41). */
+    private DialogueManager.SayActor crimeSayActor(EsmNpc npc, boolean knockedDown) {
+        DialogueManager.ActorState base = talkActorState(npc);
+        return new DialogueManager.SayActor() {
+            @Override
+            public String actorId() {
+                return base.actorId();
+            }
+
+            @Override
+            public boolean isNpc() {
+                return base.isNpc();
+            }
+
+            @Override
+            public boolean isDead() {
+                return base.isDead();
+            }
+
+            @Override
+            public boolean hasTalkedToPlayer() {
+                return base.hasTalkedToPlayer();
+            }
+
+            @Override
+            public void markTalkedToPlayer() {
+                base.markTalkedToPlayer();
+            }
+
+            @Override
+            public int getBaseDisposition() {
+                return base.getBaseDisposition();
+            }
+
+            @Override
+            public void setBaseDisposition(int value) {
+                base.setBaseDisposition(value);
+            }
+
+            @Override
+            public String actorName() {
+                return base.actorName();
+            }
+
+            @Override
+            public DialogueFilter.Conditions conditions() {
+                return base.conditions();
+            }
+
+            @Override
+            public DialogueDefines.Context definesContext() {
+                return base.definesContext();
+            }
+
+            @Override
+            public int derivedMinusCharm() {
+                return base.derivedMinusCharm();
+            }
+
+            @Override
+            public boolean sayActive() {
+                Long at = lastSayMs.get(base.actorId() == null ? ""
+                    : base.actorId().toLowerCase(java.util.Locale.ROOT));
+                return at != null && System.currentTimeMillis() - at < 3000;
+            }
+
+            @Override
+            public boolean isSwimming() {
+                return cellBuilder != null && cellBuilder.actorSwimmingById(base.actorId());
+            }
+
+            @Override
+            public boolean knockedDown() {
+                return knockedDown;
+            }
+        };
+    }
+
     /**
      * commitCrime/reportCrime glue (mechanicsmanagerimp.cpp:1147-1517
      * @ f4bec41): gathers witness snapshots around the player (the
      * victim appended beyond the alarm radius), runs the pure
      * outcome, then applies bounty, expulsion, disposition writes,
-     * hostility engages, and the assault-victim block. Returns the
-     * seen verdict (sleepInBed's gate). Say lines/thief-intruder
-     * dialogue have no app seam yet (outcome flags only).
+     * hostility engages, the assault-victim block, and the
+     * thief/intruder say lines. Returns the seen verdict
+     * (sleepInBed's gate).
      */
     private boolean commitCrime(int type, EsmNpc victim, String factionId, int arg,
                                 boolean victimAware) {
@@ -8541,9 +8689,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             return false;
         }
         String victimId = victim == null || victim.id == null ? null : crimeKey(victim.id);
+        io.github.jvmmw.actor.CrimeRules.Gmsts gmsts = crimeGmsts();
         java.util.List<io.github.jvmmw.render.NpcMannequin.CrimeView> views =
             cellBuilder == null ? java.util.List.of()
-                : cellBuilder.crimeWitnessViews(io.github.jvmmw.actor.CrimeRules.alarmRadius());
+                : cellBuilder.crimeWitnessViews(io.github.jvmmw.actor.CrimeRules.alarmRadius(gmsts));
         java.util.List<io.github.jvmmw.actor.CrimeRules.WitnessSnap> snaps =
             new java.util.ArrayList<>(views.size() + 1);
         java.util.List<io.github.jvmmw.render.NpcMannequin.CrimeView> aligned =
@@ -8576,15 +8725,40 @@ public final class JvmMwApp extends ApplicationAdapter {
                 victim.classId == null ? "" : victim.classId);
         boolean victimInPursuit = victimView != null && victimView.arrestPending();
         io.github.jvmmw.actor.CrimeRules.ReportOutcome outcome =
-            io.github.jvmmw.actor.CrimeRules.reportOutcome(
+            io.github.jvmmw.actor.CrimeRules.reportOutcome(gmsts,
                 type, arg, victimAware, victimIsGuard, victimInPursuit, snaps);
         boolean reportRan = outcome.seen()
             || outcome.assaultFallback()
                 == io.github.jvmmw.actor.CrimeRules.AssaultFallback.REPORT;
         int reportId = reportRan ? playerStats.getNewCrimeId() : -1;
+        // commitCrime witness complaint (:1192-1199): each witness who
+        // saw the theft/pickpocket says "thief" before the report.
+        if ((type == io.github.jvmmw.actor.CrimeRules.THEFT
+                || type == io.github.jvmmw.actor.CrimeRules.PICKPOCKET)
+                && dialogueManager != null) {
+            for (int i = 0; i < snaps.size(); i++) {
+                io.github.jvmmw.actor.CrimeRules.WitnessSnap snap = snaps.get(i);
+                boolean saw = (snap.isVictim() && victimAware)
+                    || (snap.los() && snap.awarenessOk());
+                if (!snap.canReport() || !saw) {
+                    continue;
+                }
+                io.github.jvmmw.render.NpcMannequin.CrimeView view =
+                    i < aligned.size() ? aligned.get(i) : null;
+                EsmNpc npc = view != null && view.npc() != null ? view.npc() : victim;
+                if (npc != null) {
+                    dialogueManager.say(crimeSayActor(npc, view != null && view.knockedDown()), "thief");
+                }
+            }
+        }
         if (outcome.reported()) {
             playerStats.setBounty(io.github.jvmmw.actor.CrimeRules.addBounty(
                 playerStats.getBounty(), outcome.bountyDelta()));
+            // notifyMurder (:1244): stamp the victim for OnMurder scripts.
+            if (type == io.github.jvmmw.actor.CrimeRules.MURDER && victimId != null
+                    && cellBuilder != null) {
+                cellBuilder.setActorMurderedById(victimId);
+            }
         }
         if (reportRan) {
             for (int i = 0; i < outcome.witnesses().size() && i < aligned.size(); i++) {
@@ -8594,6 +8768,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 String wid = view != null ? view.id() : victimId;
                 if (wid == null) {
                     continue;
+                }
+                // reportCrime alarm complaint (:1336-1339).
+                if (type == io.github.jvmmw.actor.CrimeRules.TRESPASSING
+                        && snaps.get(i).alarm() >= 100 && dialogueManager != null) {
+                    EsmNpc npc = view != null && view.npc() != null ? view.npc() : victim;
+                    if (npc != null) {
+                        dialogueManager.say(crimeSayActor(npc, view != null && view.knockedDown()), "intruder");
+                    }
                 }
                 int curDisp = snaps.get(i).disp();
                 int clamped = io.github.jvmmw.actor.CrimeRules.clampDisposition(
@@ -8854,7 +9036,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!DebugVars.crime) {
             return;
         }
-        jailFlow.phase1(playerStats.getBounty());
+        jailFlow.phase1(crimeGmsts(), playerStats.getBounty());
         playerStats.setBounty(0);
         playerStats.recordCrimeId();
         crimeConfiscate();
@@ -9107,7 +9289,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         dialogueManager = new DialogueManager(loadedCell.dials,
             factionReactionStore, translationStorage, null, null, null, dialogueVmRunner,
             dialogueEffects, dialogueJournal, dialoguePersuasion,
-            () -> combatRng.nextInt(100), () -> false, null);
+            () -> combatRng.nextInt(100), () -> false, dialogueSayEffects);
+        dialogueManager.setCrimeGmsts(this::crimeGmsts);
         dialogueManager.restoreKnownTopics(knownTopicIds);
         dialogueManager.setCrimeGlobals(() -> playerStats.getBounty(), this::playerGoldNow,
             (name, value) -> {
@@ -10106,6 +10289,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (pickpocketTake) {
                     unit.owner = pickpocketSession.victimId;
                     crimeRecordGroundTake(unit);
+                } else {
+                    // Loot-pane theft (itemTaken :1133-1144 @ f4bec41):
+                    // owned container/corpse contents record theft with
+                    // the pane's owner stamped on the moved units.
+                    stampLootOwner(unit);
+                    crimeRecordGroundTake(unit);
                 }
                 playerStore.add(unit, n, playerMaxCharge());
             }
@@ -10116,6 +10305,21 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private void removeLootUnits(String recordId, int count) {
         playerStore.remove(recordId, count);
+    }
+
+    /** Stamp the open loot pane's CellRef ownership (or corpse owner) on a taken unit. */
+    private void stampLootOwner(ItemUnit unit) {
+        if (unit == null || (unit.owner != null && !unit.owner.isEmpty())) {
+            return;
+        }
+        if (lootPlaced != null && lootPlaced.cellRef != null) {
+            unit.owner = lootPlaced.cellRef.owner;
+            unit.faction = lootPlaced.cellRef.faction;
+            unit.factionRank = lootPlaced.cellRef.factionRank;
+        } else if (lootPlaced != null && lootPlaced.ownerId != null
+                && !lootPlaced.ownerId.isEmpty()) {
+            unit.owner = lootPlaced.ownerId;
+        }
     }
 
     private void handleWindowDrop(ItemModel.ItemStack item, int count) {
@@ -10551,7 +10755,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (cellBuilder == null) {
             return;
         }
-        float radius = gmstFloat("fAlarmRadius", 2000f);
+        float radius = crimeGmsts().alarmRadius();
         boolean detected = false;
         boolean reported = false;
         for (var view : cellBuilder.crimeWitnessViews(radius)) {
@@ -10706,6 +10910,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (obj == null || loadedCell == null || playerStats.hasBeenUsed(obj.id)) {
             return;
         }
+        // actionread.cpp:42-49 @ f4bec41: only skill books teach and
+        // flag as used; plain books are never flagged.
         int idx = obj.bookSkillId;
         if (idx >= 0 && idx < loadedCell.skillsByIndex.length) {
             io.github.jvmmw.esm.EsmSkill skill = loadedCell.skillsByIndex[idx];
@@ -10714,8 +10920,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 Gdx.app.log("JVM-MW", "skill increased " + PlayerStats.SKILL_NAMES[idx]
                     + " to " + playerStats.skill(idx));
             }
+            playerStats.flagAsUsed(obj.id);
         }
-        playerStats.flagAsUsed(obj.id);
     }
 
     /** World/container book read (bookwindow.cpp:96 @ f4bec41): Take shown outside the inventory. */
@@ -12478,7 +12684,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             menuTextures != null && menuTextures.bookBackground() != null
                 ? menuTextures.bookBackground() : panel,
             menuTextures == null ? null : menuTextures.divider(),
-            BookWindowScreen.SoundHook.NO_OP,
+            // bookwindow.cpp:146, :206, :217 @ f4bec41: item-up on take,
+            // page sounds on turns (WindowManager::playSound one-shots).
+            soundId -> playUiSound(soundId),
             new BookFormatter(fontMeasurer, fontMeasurer, fontMeasurer), null, 240, 320);
         book.setListener(new BookWindowScreen.Listener() {
             @Override
@@ -12497,6 +12705,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (cellBuilder.takePlaced(placed)) {
                         ItemUnit unit = cellBuilder.consumeTakenItemUnit();
                         if (unit != null) {
+                            // Taking the read book is a theft like any
+                            // ground take (ActionTake, bookwindow.cpp:146-149).
+                            crimeRecordGroundTake(unit);
                             playerStore.add(unit, unit.getCount(), playerMaxCharge());
                         }
                     }
@@ -13440,6 +13651,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             return new io.github.jvmmw.debug.TravelProbe.Snapshot(
                 loadedCell != null && loadedCell.interior, playerGoldNow(), java.util.List.copyOf(rows));
         });
+        // CrimeProbe binds per frame with the other snapshot probes;
+        // the existing `crime` console command reads it.
         // Chargen boot gate shells (J-2): menu, load/options shells,
         // loading overlay, and the controller over the eight chargen
         // screens. Stores stay empty until the first load pumps (J-5).
@@ -14255,6 +14468,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
                 properSwimming || DebugVars.travelMode);
             cellBuilder.setPlayerSwimming(properSwimming);
+        cellBuilder.setCrimeGmsts(crimeGmsts());
             cellBuilder.setPlayerWerewolf(playerStats.isWerewolf(),
                 scriptGlobalFloat("sWerewolfClawMult", 1f));
             if (loadedCell != null) {

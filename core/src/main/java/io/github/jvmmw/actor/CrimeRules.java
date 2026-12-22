@@ -5,9 +5,9 @@ import java.util.List;
 /**
  * Pure crime/bounty arithmetic (mechanicsmanagerimp.cpp @ f4bec41).
  *
- * <p>GMST values are the vanilla Morrowind.esm constants (probed from
- * the installed ESM), frozen as literals the way {@link BarterRules}
- * freezes its own: {@code iCrimeTresspass=5, iDispTresspass=-20,
+ * <p>GMST values ride the {@link Gmsts} record supplied live by the
+ * integrator (vanilla {@link Gmsts#VANILLA} backs the legacy
+ * signatures): {@code iCrimeTresspass=5, iDispTresspass=-20,
  * iCrimePickPocket=25, fDispPickPocketMod=-25f, iCrimeAttack=40,
  * iDispAttackMod=-50, fDispAttacking=-10f, iCrimeKilling=1000,
  * iDispKilling=-50, fCrimeStealing=1.0f, fDispStealing=-0.5f,
@@ -18,9 +18,7 @@ import java.util.List;
  * fCrimeGoldDiscountMult=0.5f, fCrimeGoldTurnInMult=0.9f,
  * fFightDispMult=0.2f, iFightDistanceBase=20,
  * fFightDistanceMultiplier=0.005f}. Upstream reads
- * these from GMSTs at construction (mechanicsmanagerimp.cpp:94-127);
- * a mod that overrides them will not apply here (DIFFERS, recorded in
- * docs/parity/mwmechanics_mechanicsmanagerimp.cpp.md).
+ * these from GMSTs at construction (mechanicsmanagerimp.cpp:94-127).
  */
 public final class CrimeRules {
 
@@ -60,12 +58,42 @@ public final class CrimeRules {
     private static final int I_FIGHT_DISTANCE_BASE = 20;
     private static final float F_FIGHT_DISTANCE_MULTIPLIER = 0.005f;
 
+    /**
+     * The 26 crime GMSTs (mechanicsmanagerimp.cpp:94-127, :1251-1278
+     * @ f4bec41), supplied live by the integrator. {@link #VANILLA}
+     * carries the shipped Morrowind.esm values the constants above
+     * already held.
+     */
+    public record Gmsts(int crimeTresspass, int dispTresspass, int crimePickPocket,
+                        float dispPickPocketMod, int crimeAttack, int dispAttackMod,
+                        float dispAttacking, int crimeKilling, int dispKilling,
+                        float crimeStealing, float dispStealing,
+                        int fightTresspass, int fightPickpocket, int fightAttacking,
+                        int fightAttack, int fightKilling, float fightStealing,
+                        float alarmRadius, int crimeThreshold, int crimeThresholdMultiplier,
+                        float crimeGoldDiscountMult, float crimeGoldTurnInMult,
+                        int daysInPrisonMod, float fightDispMult,
+                        int fightDistanceBase, float fightDistanceMultiplier) {
+        public static final Gmsts VANILLA = new Gmsts(I_CRIME_TRESSPASS, I_DISP_TRESSPASS,
+            I_CRIME_PICK_POCKET, F_DISP_PICK_POCKET_MOD, I_CRIME_ATTACK, I_DISP_ATTACK_MOD,
+            F_DISP_ATTACKING, I_CRIME_KILLING, I_DISP_KILLING, F_CRIME_STEALING, F_DISP_STEALING,
+            I_FIGHT_TRESPASS, I_FIGHT_PICKPOCKET, I_FIGHT_ATTACKING, I_FIGHT_ATTACK,
+            I_FIGHT_KILLING, F_FIGHT_STEALING, F_ALARM_RADIUS, I_CRIME_THRESHOLD,
+            I_CRIME_THRESHOLD_MULTIPLIER, F_CRIME_GOLD_DISCOUNT_MULT, F_CRIME_GOLD_TURN_IN_MULT,
+            I_DAYSIN_PRISON_MOD, F_FIGHT_DISP_MULT, I_FIGHT_DISTANCE_BASE,
+            F_FIGHT_DISTANCE_MULTIPLIER);
+    }
+
     private CrimeRules() {
     }
 
     /** Vanilla alarm radius (fAlarmRadius): commitCrime/reportCrime neighbour cut-off. */
     public static float alarmRadius() {
-        return F_ALARM_RADIUS;
+        return alarmRadius(Gmsts.VANILLA);
+    }
+
+    public static float alarmRadius(Gmsts gmsts) {
+        return gmsts.alarmRadius();
     }
 
     /** DispositionModifier branch a witness takes (reportCrime :1361-1399). */
@@ -118,35 +146,47 @@ public final class CrimeRules {
 
     // OpenMW mechanicsmanagerimp.cpp:1317-1332 @ f4bec41
     public static int bountyFor(int type, int arg) {
+        return bountyFor(Gmsts.VANILLA, type, arg);
+    }
+
+    public static int bountyFor(Gmsts gmsts, int type, int arg) {
         return switch (type) {
-            case THEFT -> Math.max(1, (int) (arg * F_CRIME_STEALING));
-            case MURDER -> I_CRIME_KILLING;
-            case ASSAULT -> I_CRIME_ATTACK;
-            case TRESPASSING -> I_CRIME_TRESSPASS;
-            case SLEEPING_IN_OWNED_BED -> I_CRIME_TRESSPASS;
-            case PICKPOCKET -> I_CRIME_PICK_POCKET;
+            case THEFT -> Math.max(1, (int) (arg * gmsts.crimeStealing()));
+            case MURDER -> gmsts.crimeKilling();
+            case ASSAULT -> gmsts.crimeAttack();
+            case TRESPASSING -> gmsts.crimeTresspass();
+            case SLEEPING_IN_OWNED_BED -> gmsts.crimeTresspass();
+            case PICKPOCKET -> gmsts.crimePickPocket();
             default -> Math.max(1, arg);
         };
     }
 
     // mechanicsmanagerimp.cpp:1334-1345 @ f4bec41
     public static float dispFor(int type, int arg) {
+        return dispFor(Gmsts.VANILLA, type, arg);
+    }
+
+    public static float dispFor(Gmsts gmsts, int type, int arg) {
         return switch (type) {
-            case THEFT -> arg * F_DISP_STEALING;
-            case MURDER -> I_DISP_KILLING;
-            case ASSAULT -> I_DISP_ATTACK_MOD;
-            case TRESPASSING -> I_DISP_TRESSPASS;
-            case SLEEPING_IN_OWNED_BED -> I_DISP_TRESSPASS;
-            case PICKPOCKET -> F_DISP_PICK_POCKET_MOD;
+            case THEFT -> arg * gmsts.dispStealing();
+            case MURDER -> gmsts.dispKilling();
+            case ASSAULT -> gmsts.dispAttackMod();
+            case TRESPASSING -> gmsts.dispTresspass();
+            case SLEEPING_IN_OWNED_BED -> gmsts.dispTresspass();
+            case PICKPOCKET -> gmsts.dispPickPocketMod();
             default -> 0f;
         };
     }
 
     // mechanicsmanagerimp.cpp:1347-1358 @ f4bec41
     public static float dispVictimFor(int type, int arg) {
+        return dispVictimFor(Gmsts.VANILLA, type, arg);
+    }
+
+    public static float dispVictimFor(Gmsts gmsts, int type, int arg) {
         return switch (type) {
-            case ASSAULT -> F_DISP_ATTACKING;
-            default -> dispFor(type, arg);
+            case ASSAULT -> gmsts.dispAttacking();
+            default -> dispFor(gmsts, type, arg);
         };
     }
 
@@ -154,23 +194,31 @@ public final class CrimeRules {
     // iFightAttacking, victim iFightAttack below — literal despite the
     // misleading names)
     public static float fightFor(int type, int arg) {
+        return fightFor(Gmsts.VANILLA, type, arg);
+    }
+
+    public static float fightFor(Gmsts gmsts, int type, int arg) {
         return switch (type) {
-            case THEFT -> (int) F_FIGHT_STEALING * arg;
-            case MURDER -> I_FIGHT_KILLING;
-            case ASSAULT -> I_FIGHT_ATTACKING;
-            case TRESPASSING -> I_FIGHT_TRESPASS;
-            case SLEEPING_IN_OWNED_BED -> I_FIGHT_TRESPASS;
-            case PICKPOCKET -> I_FIGHT_PICKPOCKET;
+            case THEFT -> (int) gmsts.fightStealing() * arg;
+            case MURDER -> gmsts.fightKilling();
+            case ASSAULT -> gmsts.fightAttacking();
+            case TRESPASSING -> gmsts.fightTresspass();
+            case SLEEPING_IN_OWNED_BED -> gmsts.fightTresspass();
+            case PICKPOCKET -> gmsts.fightPickpocket();
             default -> 0f;
         };
     }
 
     // mechanicsmanagerimp.cpp:1508-1518 @ f4bec41
     public static float fightVictimFor(int type, int arg) {
+        return fightVictimFor(Gmsts.VANILLA, type, arg);
+    }
+
+    public static float fightVictimFor(Gmsts gmsts, int type, int arg) {
         return switch (type) {
-            case ASSAULT -> I_FIGHT_ATTACK;
-            case PICKPOCKET -> I_FIGHT_PICKPOCKET * 4f;
-            default -> fightFor(type, arg);
+            case ASSAULT -> gmsts.fightAttack();
+            case PICKPOCKET -> gmsts.fightPickpocket() * 4f;
+            default -> fightFor(gmsts, type, arg);
         };
     }
 
@@ -181,12 +229,20 @@ public final class CrimeRules {
 
     // mechanicsmanagerimp.cpp:1387-1397 (getFightDispositionBias) @ f4bec41
     public static float fightDispositionBias(int dispTerm) {
-        return (50 - dispTerm) * F_FIGHT_DISP_MULT;
+        return fightDispositionBias(Gmsts.VANILLA, dispTerm);
+    }
+
+    public static float fightDispositionBias(Gmsts gmsts, int dispTerm) {
+        return (50 - dispTerm) * gmsts.fightDispMult();
     }
 
     // mechanicsmanagerimp.cpp:1399-1404 (getFightDistanceBias) @ f4bec41
     public static float fightDistanceBias(float dist) {
-        return I_FIGHT_DISTANCE_BASE - F_FIGHT_DISTANCE_MULTIPLIER * dist;
+        return fightDistanceBias(Gmsts.VANILLA, dist);
+    }
+
+    public static float fightDistanceBias(Gmsts gmsts, float dist) {
+        return gmsts.fightDistanceBase() - gmsts.fightDistanceMultiplier() * dist;
     }
 
     /**
@@ -369,6 +425,14 @@ public final class CrimeRules {
                                               boolean victimIsGuard,
                                               boolean victimInPursuit,
                                               List<WitnessSnap> witnesses) {
+        return reportOutcome(Gmsts.VANILLA, type, arg, victimAware, victimIsGuard,
+            victimInPursuit, witnesses);
+    }
+
+    public static ReportOutcome reportOutcome(Gmsts gmsts, int type, int arg, boolean victimAware,
+                                              boolean victimIsGuard,
+                                              boolean victimInPursuit,
+                                              List<WitnessSnap> witnesses) {
         boolean aware = type == ASSAULT ? true : victimAware;
         boolean seen = crimeSeen(type, aware, witnesses);
         boolean sayThief = seen && (type == THEFT || type == PICKPOCKET);
@@ -388,18 +452,18 @@ public final class CrimeRules {
                     fallback, List.of());
         }
         boolean rep = reported(witnesses);
-        int delta = rep ? bountyFor(type, arg) : 0;
-        float disp = dispFor(type, arg);
-        float dispVictim = dispVictimFor(type, arg);
-        float fight = fightFor(type, arg);
-        float fightVictim = fightVictimFor(type, arg);
+        int delta = rep ? bountyFor(gmsts, type, arg) : 0;
+        float disp = dispFor(gmsts, type, arg);
+        float dispVictim = dispVictimFor(gmsts, type, arg);
+        float fight = fightFor(gmsts, type, arg);
+        float fightVictim = fightVictimFor(gmsts, type, arg);
         List<WitnessOutcome> outcomes = new java.util.ArrayList<>(witnesses.size());
         for (WitnessSnap w : witnesses) {
             float term = w.isVictim() ? dispVictim : disp;
             DispMod mod = dispositionModifier(type, w.isVictim(), w.isGuard(),
                     w.alarm(), term);
             float ft = fightTerm(type, fight, fightVictim, w.isVictim(), w.alarm(),
-                    fightDispositionBias(w.disp()), fightDistanceBias(w.dist()),
+                    fightDispositionBias(gmsts, w.disp()), fightDistanceBias(gmsts, w.dist()),
                     w.rating());
             boolean engages = w.rating() + ft >= 100;
             outcomes.add(new WitnessOutcome(mod.branch(), mod.rawMod(), ft, engages,
@@ -412,10 +476,14 @@ public final class CrimeRules {
     // unseen or below threshold -> NONE; at/above
     // threshold*multiplier -> COMBAT; else PURSUE.
     public static GuardReaction guardReaction(int bounty, boolean seenOnSight) {
-        if (!seenOnSight || bounty < I_CRIME_THRESHOLD) {
+        return guardReaction(Gmsts.VANILLA, bounty, seenOnSight);
+    }
+
+    public static GuardReaction guardReaction(Gmsts gmsts, int bounty, boolean seenOnSight) {
+        if (!seenOnSight || bounty < gmsts.crimeThreshold()) {
             return GuardReaction.NONE;
         }
-        if (bounty >= I_CRIME_THRESHOLD * I_CRIME_THRESHOLD_MULTIPLIER) {
+        if (bounty >= gmsts.crimeThreshold() * gmsts.crimeThresholdMultiplier()) {
             return GuardReaction.COMBAT;
         }
         return GuardReaction.PURSUE;
@@ -431,8 +499,12 @@ public final class CrimeRules {
      * when its amount fits the player's gold.
      */
     public static int[] dialogueGlobals(int bounty, int gold) {
-        int discount = (int) (bounty * F_CRIME_GOLD_DISCOUNT_MULT);
-        int turnIn = (int) (bounty * F_CRIME_GOLD_TURN_IN_MULT);
+        return dialogueGlobals(Gmsts.VANILLA, bounty, gold);
+    }
+
+    public static int[] dialogueGlobals(Gmsts gmsts, int bounty, int gold) {
+        int discount = (int) (bounty * gmsts.crimeGoldDiscountMult());
+        int turnIn = (int) (bounty * gmsts.crimeGoldTurnInMult());
         if (bounty > 0) {
             discount = Math.max(1, discount);
             turnIn = Math.max(1, turnIn);
@@ -443,7 +515,11 @@ public final class CrimeRules {
 
     // mechanicsmanagerimp.cpp:1022-1030 (goToJail) @ f4bec41
     public static int jailDays(int bounty) {
-        int days = bounty / I_DAYSIN_PRISON_MOD;
+        return jailDays(Gmsts.VANILLA, bounty);
+    }
+
+    public static int jailDays(Gmsts gmsts, int bounty) {
+        int days = bounty / gmsts.daysInPrisonMod();
         return Math.max(1, days);
     }
 
