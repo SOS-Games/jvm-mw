@@ -1,10 +1,12 @@
 package io.github.jvmmw.lua;
 
+import io.github.sosgames.engine.lua.LuaApiModule;
 import io.github.sosgames.engine.lua.LuaHost;
 import io.github.sosgames.engine.lua.LuaOutput;
 import io.github.sosgames.engine.lua.LuaScript;
 import io.github.sosgames.engine.lua.LuaScriptException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,17 +19,22 @@ import java.util.logging.Logger;
  * (apps/openmw/mwlua/luamanagerimp.cpp @ f4bec41) over the engine
  * {@link LuaHost}. One host, one thread (the engine host's rule).
  *
- * <p>OpenMW splits scripts into load/global/local/menu containers with separate
- * package sets. This wrapper owns the global container only: binding slices
- * register through {@link LuaBindingPackage}, global scripts are loaded by
- * path through a {@link LuaScriptSource}, and the frame hooks forward
- * {@code onUpdate}/{@code onFrame} to every loaded script. Local and menu
- * containers are SKIPPED until slices land for them (no player/object script
- * containers exist in jvm-mw yet).
+ * <p>Script containers mirror upstream: LOAD (onContentFilesLoaded),
+ * GLOBAL, MENU, LOCAL (per object) and PLAYER (one object). The app
+ * supplies autostart entries from {@link LuaScriptsConfig}
+ * ({@code .omwscripts}), attaches local scripts per placed object and
+ * player scripts to the player, and forwards engine happenings through
+ * the {@code objectAdded}/{@code actorDied}/... methods. Handlers come
+ * from each script's returned registration table
+ * (scriptscontainer.cpp:127-187 @ f4bec41); plain global functions are
+ * still honoured by the engine dispatch. Per-handler failures are logged
+ * and counted, never thrown into the game loop
+ * (scriptscontainer.hpp:248-263 @ f4bec41).</p>
  *
- * <p>Parent wiring (not done here): add the engine-lua dependency to
- * core/build.gradle and call {@link #init()}, {@link #update(float)} /
- * {@link #synchronizedUpdate(float)}, {@link #dispose()} from the app loop.
+ * <p>DIFFERS: the engine has one module registry for all containers, so
+ * package sets are the union for every kind instead of per-kind sets
+ * (luabindings.cpp:31-99 @ f4bec41). onFrame still reaches global
+ * scripts (upstream: MENU/PLAYER only).</p>
  */
 public final class LuaGameHost {
     private static final Logger LOG = Logger.getLogger(LuaGameHost.class.getName());
@@ -36,38 +43,85 @@ public final class LuaGameHost {
     // applied in luamanagerimp.cpp:68-76 @ f4bec41 (createLuaStateSettings)
     public static final long OPENMW_INSTRUCTION_LIMIT_PER_CALL = 100_000_000L;
 
+    /** Builds the per-script {@code openmw.self} module (localscripts.cpp @ f4bec41). */
+    @FunctionalInterface
+    public interface SelfFactory {
+        LuaApiModule create(String objectKey, long handle, boolean player);
+    }
+
+    private record EngineEvent(Kind kind, String objectKey, String actorKey) {
+        enum Kind { ON_ACTIVE, ON_INACTIVE, ON_ACTIVATE, ON_NEW_EXTERIOR, ON_PLAYER_ADDED }
+    }
+
+    private record QueuedEvent(String name, Object data) {
+    }
+
     private final List<LuaBindingPackage> bindingPackages;
     private final long instructionLimitPerCall;
-    private final List<String> globalScriptNames = new ArrayList<>();
+    private final LuaRuntimeContext context;
     private final List<String> missingScripts = new ArrayList<>();
     private final List<String> loadFailures = new ArrayList<>();
 
+    private final LinkedHashMap<String, LuaScript> globalScripts = new LinkedHashMap<>();
+    private final LinkedHashMap<String, LuaScript> loadScripts = new LinkedHashMap<>();
+    private final LinkedHashMap<String, LuaScript> menuScripts = new LinkedHashMap<>();
+    private final LinkedHashMap<String, LuaScript> playerScripts = new LinkedHashMap<>();
+    private final LinkedHashMap<String, LinkedHashMap<String, LuaScript>> localScripts = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Map<String, Object>> pendingLocalStates = new LinkedHashMap<>();
+    private final List<EngineEvent> engineEvents = new ArrayList<>();
+    private final List<QueuedEvent> pendingGlobalEvents = new ArrayList<>();
+    private final Map<String, List<QueuedEvent>> pendingLocalEvents = new LinkedHashMap<>();
+    private final List<QueuedEvent> pendingPlayerEvents = new ArrayList<>();
+    private final List<QueuedEvent> pendingMenuEvents = new ArrayList<>();
+
     private LuaHost host;
     private LuaScriptSource scriptSource;
+    private SelfFactory selfFactory;
     private boolean initialized;
     private boolean disposed;
     private boolean globalScriptsStarted;
     private boolean pendingNewGame;
+    private int errorCount;
 
     // OpenMW luamanagerimp.cpp:78-90 @ f4bec41 (LuaState is a member, created with the manager;
     // packages are only registered later, in initPreLoad/initPostLoad)
     public LuaGameHost(List<LuaBindingPackage> bindingPackages) {
-        this(bindingPackages, OPENMW_INSTRUCTION_LIMIT_PER_CALL);
+        this(new LuaRuntimeContext(), bindingPackages, OPENMW_INSTRUCTION_LIMIT_PER_CALL);
+    }
+
+    public LuaGameHost(LuaRuntimeContext context, List<LuaBindingPackage> bindingPackages) {
+        this(context, bindingPackages, OPENMW_INSTRUCTION_LIMIT_PER_CALL);
     }
 
     public LuaGameHost(List<LuaBindingPackage> bindingPackages, long instructionLimitPerCall) {
+        this(new LuaRuntimeContext(), bindingPackages, instructionLimitPerCall);
+    }
+
+    public LuaGameHost(LuaRuntimeContext context, List<LuaBindingPackage> bindingPackages,
+            long instructionLimitPerCall) {
         if (instructionLimitPerCall < 1) {
             throw new IllegalArgumentException("instructionLimitPerCall must be >= 1");
         }
+        this.context = context == null ? new LuaRuntimeContext() : context;
         this.bindingPackages = bindingPackages == null ? List.of() : List.copyOf(bindingPackages);
         this.instructionLimitPerCall = instructionLimitPerCall;
         this.host = new LuaHost();
         this.host.setInstructionLimit(instructionLimitPerCall);
     }
 
-    /** Source for global scripts by path, and the engine resolver for {@code require}. Set before {@link #init()}. */
+    /** Shared dispatch context (set around every script call by this host). */
+    public LuaRuntimeContext context() {
+        return context;
+    }
+
+    /** Source for scripts by path, and the engine resolver for {@code require}. Set before {@link #init()}. */
     public synchronized void setScriptSource(LuaScriptSource scriptSource) {
         this.scriptSource = scriptSource;
+    }
+
+    /** Per-script {@code openmw.self} builder for local/player scripts. Set before loading them. */
+    public synchronized void setSelfFactory(SelfFactory selfFactory) {
+        this.selfFactory = selfFactory;
     }
 
     public synchronized void setOutput(LuaOutput output) {
@@ -110,15 +164,38 @@ public final class LuaGameHost {
         return host == null ? null : host.script(name);
     }
 
-    /** Paths from {@link #loadGlobalScripts(List)} that had no source. */
+    /** Paths from script loading that had no source. */
     public synchronized List<String> missingScripts() {
         return List.copyOf(missingScripts);
     }
 
-    /** {@code name: message} for global scripts that failed to compile or run at load. */
+    /** {@code name: message} for scripts that failed to compile or run at load. */
     public synchronized List<String> loadFailures() {
         return List.copyOf(loadFailures);
     }
+
+    /** Handler failures logged since init (upstream logs per failure and continues). */
+    public synchronized int errorCount() {
+        return errorCount;
+    }
+
+    public synchronized int globalScriptCount() {
+        return globalScripts.size();
+    }
+
+    public synchronized int localScriptObjectCount() {
+        return localScripts.size();
+    }
+
+    public synchronized int localScriptCount() {
+        int count = 0;
+        for (Map<String, LuaScript> byPath : localScripts.values()) {
+            count += byPath.size();
+        }
+        return count;
+    }
+
+    // ---------------------------------------------------------------- loading
 
     // OpenMW scriptscontainer.hpp:130-134 @ f4bec41 (addCustomScript returns false when the
     // file is not found or has syntax errors; the remaining scripts still start).
@@ -130,59 +207,280 @@ public final class LuaGameHost {
             return 0;
         }
         for (String path : paths) {
-            String source = scriptSource == null ? null : scriptSource.read(path);
-            if (source == null) {
-                missingScripts.add(path);
-                continue;
-            }
-            try {
-                LuaScript script = host.load(path, source);
-                globalScriptNames.add(script.name());
+            if (loadInto(globalScripts, path, LuaRuntimeContext.Kind.GLOBAL, path, null, 0, false)) {
                 loaded++;
-            } catch (LuaScriptException ex) {
-                loadFailures.add(path + ": " + ex.getMessage());
             }
         }
         return loaded;
     }
 
-    /** Load one script from inline source (tests, console snippets). */
+    /** Load one script from inline source into the global container (tests, console snippets). */
     public synchronized LuaScript loadScript(String name, String source) {
         requireInitialized();
-        LuaScript script = host.load(name, source);
-        globalScriptNames.add(script.name());
-        return script;
+        context.set(LuaRuntimeContext.Kind.GLOBAL, name, null, 0);
+        try {
+            LuaScript script = host.load(name, source);
+            globalScripts.put(name, script);
+            return script;
+        } finally {
+            context.clear();
+        }
     }
 
-    // OpenMW luamanagerimp.cpp:214-280 @ f4bec41 (update); the game-not-started early
-    // return is luamanagerimp.cpp:219-220. There is no player pointer here yet, so
-    // "not initialized or disposed" takes that branch's place.
+    /**
+     * Autostart LOAD, MENU and GLOBAL entries from a parsed config
+     * (luamanagerimp.cpp:127-177 @ f4bec41). LOAD scripts fire
+     * onContentFilesLoaded once all of them are in. PLAYER and local
+     * entries attach later through {@link #attachPlayerScripts} /
+     * {@link #attachLocalScripts}. Returns scripts loaded.
+     */
+    public synchronized int loadConfigured(LuaScriptsConfig config) {
+        requireInitialized();
+        if (config == null) {
+            return 0;
+        }
+        int loaded = 0;
+        List<LuaScript> loads = new ArrayList<>();
+        for (LuaScriptsConfig.Entry entry : config.autostart(LuaScriptsConfig.Flag.LOAD)) {
+            LuaScript script = loadOne(loadScripts, entry.path(), LuaRuntimeContext.Kind.LOAD,
+                    "load/" + entry.path(), null, 0, false);
+            if (script != null) {
+                loads.add(script);
+                loaded++;
+            }
+        }
+        for (LuaScript script : loads) {
+            callEngine(script, LuaRuntimeContext.Kind.LOAD, null, 0, "onContentFilesLoaded");
+        }
+        for (LuaScriptsConfig.Entry entry : config.autostart(LuaScriptsConfig.Flag.MENU)) {
+            if (loadOne(menuScripts, entry.path(), LuaRuntimeContext.Kind.MENU,
+                    "menu/" + entry.path(), null, 0, false) != null) {
+                loaded++;
+            }
+        }
+        for (LuaScriptsConfig.Entry entry : config.autostart(LuaScriptsConfig.Flag.GLOBAL)) {
+            if (loadOne(globalScripts, entry.path(), LuaRuntimeContext.Kind.GLOBAL,
+                    entry.path(), null, 0, false) != null) {
+                loaded++;
+            }
+        }
+        return loaded;
+    }
+
+    /**
+     * Attach local scripts to one object (luamanagerimp.cpp:628-646
+     * objectAddedToScene @ f4bec41), firing onInit with no init data
+     * (text configs carry none). Restores pending saved state when the
+     * object was loaded from a save first (scriptscontainer.cpp:461-528).
+     * Returns scripts newly loaded.
+     */
+    public synchronized int attachLocalScripts(String objectKey, long handle,
+            List<LuaScriptsConfig.Entry> entries) {
+        requireInitialized();
+        if (objectKey == null || entries == null || entries.isEmpty()) {
+            return 0;
+        }
+        LinkedHashMap<String, LuaScript> byPath =
+                localScripts.computeIfAbsent(objectKey, key -> new LinkedHashMap<>());
+        int loaded = 0;
+        for (LuaScriptsConfig.Entry entry : entries) {
+            String name = "local/" + hex(objectKey) + "/" + entry.path();
+            LuaScript script = loadOne(byPath, entry.path(), LuaRuntimeContext.Kind.LOCAL,
+                    name, objectKey, handle, false);
+            if (script != null) {
+                loaded++;
+                restorePendingState(objectKey, entry.path(), script);
+            }
+        }
+        return loaded;
+    }
+
+    /** Attach PLAYER scripts to the player object (luamanagerimp.cpp:417-434 @ f4bec41). */
+    public synchronized int attachPlayerScripts(String playerKey, long handle,
+            List<LuaScriptsConfig.Entry> entries) {
+        requireInitialized();
+        if (entries == null) {
+            return 0;
+        }
+        int loaded = 0;
+        for (LuaScriptsConfig.Entry entry : entries) {
+            LuaScript script = loadOne(playerScripts, entry.path(), LuaRuntimeContext.Kind.PLAYER,
+                    "player/" + entry.path(), playerKey, handle, true);
+            if (script != null) {
+                loaded++;
+                restorePendingState(playerKey, entry.path(), script);
+            }
+        }
+        return loaded;
+    }
+
+    /** True when the object currently has local scripts attached. */
+    public synchronized boolean hasLocalScripts(String objectKey) {
+        Map<String, LuaScript> byPath = localScripts.get(objectKey);
+        return byPath != null && !byPath.isEmpty();
+    }
+
+    /** True when this exact script path is attached to the object (ObjectBindings.hasScript). */
+    public synchronized boolean hasLocalScript(String objectKey, String path) {
+        Map<String, LuaScript> byPath = localScripts.get(objectKey);
+        return byPath != null && byPath.containsKey(path);
+    }
+
+    /** Detach one local script: unload its env and forget it (ObjectBindings.removeScript). */
+    public synchronized boolean removeLocalScript(String objectKey, String path) {
+        Map<String, LuaScript> byPath = localScripts.get(objectKey);
+        if (byPath == null) {
+            return false;
+        }
+        LuaScript script = byPath.remove(path);
+        if (script == null) {
+            return false;
+        }
+        try {
+            host.reload(script.name(), "");
+        } catch (RuntimeException ex) {
+            LOG.log(Level.WARNING, "removing " + script.name() + " failed", ex);
+        }
+        if (byPath.isEmpty()) {
+            localScripts.remove(objectKey);
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------- engine events (queued, drained in update)
+
+    // OpenMW luamanagerimp.cpp:628-661 @ f4bec41 (objectAdded/objectRemoved queue OnActive/OnInactive).
+    public synchronized void objectAdded(String objectKey) {
+        if (objectKey != null && hasLocalScripts(objectKey)) {
+            engineEvents.add(new EngineEvent(EngineEvent.Kind.ON_ACTIVE, objectKey, null));
+        }
+    }
+
+    /** OnInactive fires only when the object is still in the world model (upstream condition). */
+    public synchronized void objectRemoved(String objectKey, boolean stillInWorld) {
+        if (objectKey != null && stillInWorld && hasLocalScripts(objectKey)) {
+            engineEvents.add(new EngineEvent(EngineEvent.Kind.ON_INACTIVE, objectKey, null));
+        }
+    }
+
+    // OpenMW luamanagerimp.cpp:87-90 @ f4bec41 (objectActivated -> OnActivate).
+    public synchronized void objectActivated(String objectKey, String actorKey) {
+        engineEvents.add(new EngineEvent(EngineEvent.Kind.ON_ACTIVATE, objectKey, actorKey));
+    }
+
+    // OpenMW luamanagerimp.cpp:105-108 @ f4bec41 (exteriorCreated -> OnNewExterior).
+    public synchronized void newExterior() {
+        engineEvents.add(new EngineEvent(EngineEvent.Kind.ON_NEW_EXTERIOR, null, null));
+    }
+
+    // OpenMW luamanagerimp.cpp:417-434 @ f4bec41 (setupPlayer -> onPlayerAdded).
+    public synchronized void playerAdded() {
+        engineEvents.add(new EngineEvent(EngineEvent.Kind.ON_PLAYER_ADDED, null, null));
+    }
+
+    // OpenMW luamanagerimp.cpp:482-487 @ f4bec41 (actorDied -> local "Died" event; scripts stay).
+    public synchronized void actorDied(String objectKey) {
+        if (objectKey != null) {
+            pendingLocalEvents.computeIfAbsent(objectKey, key -> new ArrayList<>())
+                    .add(new QueuedEvent("Died", Map.of("object", objectKey)));
+        }
+    }
+
+    // OpenMW luamanagerimp.cpp:585-626 @ f4bec41 (onHit -> local "Hit" event).
+    // DIFFERS: event data carries object keys, not live object tables.
+    public synchronized void onHit(String targetKey, String attackerKey) {
+        if (targetKey != null) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("object", targetKey);
+            data.put("attacker", attackerKey);
+            data.put("successfulHit", true);
+            pendingLocalEvents.computeIfAbsent(targetKey, key -> new ArrayList<>())
+                    .add(new QueuedEvent("Hit", data));
+        }
+    }
+
+    // ---------------------------------------------------------------- lua events (queued, drained in update)
+
+    // OpenMW luaevents.hpp:37-60 @ f4bec41 (sendGlobalEvent/sendLocalEvent batches).
+    public synchronized void sendGlobalEvent(String eventName, Object eventData) {
+        if (eventName != null) {
+            pendingGlobalEvents.add(new QueuedEvent(eventName, eventData));
+        }
+    }
+
+    public synchronized void sendLocalEvent(String objectKey, String eventName, Object eventData) {
+        if (objectKey != null && eventName != null) {
+            pendingLocalEvents.computeIfAbsent(objectKey, key -> new ArrayList<>())
+                    .add(new QueuedEvent(eventName, eventData));
+        }
+    }
+
+    public synchronized void sendPlayerEvent(String eventName, Object eventData) {
+        if (eventName != null) {
+            pendingPlayerEvents.add(new QueuedEvent(eventName, eventData));
+        }
+    }
+
+    // OpenMW player.cpp:420-423 @ f4bec41 (sendMenuEvent -> menu scripts).
+    public synchronized void sendMenuEvent(String eventName, Object eventData) {
+        if (eventName != null) {
+            pendingMenuEvents.add(new QueuedEvent(eventName, eventData));
+        }
+    }
+
+    // ---------------------------------------------------------------- frame hooks
+
+    // OpenMW luamanagerimp.cpp:214-280 @ f4bec41 (update drains events, then onUpdate per container).
+    // Timers (ScriptsContainer::updateTimers) pause with the world; onUpdate gets 0 when paused
+    // (luamanagerimp.cpp:252-258 @ f4bec41).
     public synchronized void update(float dt) {
         update(dt, false);
     }
 
-    // OpenMW luamanagerimp.cpp:252-258, 271-276 @ f4bec41 (timers pause; handlers get 0 when paused)
     public synchronized void update(float dt, boolean paused) {
         if (!initialized || disposed) {
             return;
         }
-        // OpenMW scriptscontainer.hpp:141-143 @ f4bec41 (update calls onUpdate for every script)
-        callAll("onUpdate", paused ? 0f : dt);
+        drainEngineEvents();
+        drainLuaEvents();
+        float handlerDt = paused ? 0f : dt;
+        for (LuaScript script : List.copyOf(globalScripts.values())) {
+            callEngine(script, LuaRuntimeContext.Kind.GLOBAL, null, 0, "onUpdate", handlerDt);
+        }
+        for (Map.Entry<String, LinkedHashMap<String, LuaScript>> entry : List.copyOf(localScripts.entrySet())) {
+            for (LuaScript script : List.copyOf(entry.getValue().values())) {
+                callEngine(script, LuaRuntimeContext.Kind.LOCAL, entry.getKey(), selfHandleOf(script), "onUpdate", handlerDt);
+            }
+        }
+        for (LuaScript script : List.copyOf(playerScripts.values())) {
+            callEngine(script, LuaRuntimeContext.Kind.PLAYER, playerKeyOf(), selfHandleOf(script), "onUpdate", handlerDt);
+        }
+        for (LuaScript script : List.copyOf(menuScripts.values())) {
+            callEngine(script, LuaRuntimeContext.Kind.MENU, null, 0, "onUpdate", handlerDt);
+        }
     }
 
-    // OpenMW luamanagerimp.cpp:307-310 @ f4bec41 (synchronizedUpdate) and
-    // luamanagerimp.cpp:314-320 @ f4bec41 (pending onNewGame runs at its start);
-    // onFrame handlers: menuscripts.hpp:35 @ f4bec41.
+    // OpenMW luamanagerimp.cpp:307-346 @ f4bec41 (synchronizedUpdate: pending onNewGame at its
+    // start, then onFrame for MENU/PLAYER). DIFFERS: globals also receive onFrame (legacy).
     public synchronized void synchronizedUpdate(float dt) {
         if (!initialized || disposed) {
             return;
         }
         if (pendingNewGame) {
             pendingNewGame = false;
-            // OpenMW globalscripts.hpp:30,49 @ f4bec41 (newGameStarted calls the onNewGame handlers)
-            callAll("onNewGame");
+            for (LuaScript script : List.copyOf(globalScripts.values())) {
+                callEngine(script, LuaRuntimeContext.Kind.GLOBAL, null, 0, "onNewGame");
+            }
         }
-        callAll("onFrame", dt);
+        for (LuaScript script : List.copyOf(menuScripts.values())) {
+            callEngine(script, LuaRuntimeContext.Kind.MENU, null, 0, "onFrame", dt);
+        }
+        for (LuaScript script : List.copyOf(playerScripts.values())) {
+            callEngine(script, LuaRuntimeContext.Kind.PLAYER, playerKeyOf(), selfHandleOf(script), "onFrame", dt);
+        }
+        for (LuaScript script : List.copyOf(globalScripts.values())) {
+            callEngine(script, LuaRuntimeContext.Kind.GLOBAL, null, 0, "onFrame", dt);
+        }
     }
 
     // OpenMW luamanagerimp.cpp:436-443 @ f4bec41 (newGameStarted only queues the flag here;
@@ -193,81 +491,151 @@ public final class LuaGameHost {
     }
 
     // OpenMW luamanagerimp.cpp:445-452 @ f4bec41 (gameLoaded marks global scripts started;
-    // per-script onLoad runs through loadScripts below, as in ScriptsContainer::load)
+    // per-script onLoad runs through loadAll below, as in ScriptsContainer::load).
     public synchronized void gameLoaded() {
         globalScriptsStarted = true;
+        for (LuaScript script : List.copyOf(menuScripts.values())) {
+            callEngine(script, LuaRuntimeContext.Kind.MENU, null, 0, "onStateChanged", "gameLoaded");
+        }
     }
 
-    // OpenMW luamanagerimp.cpp:454-459 @ f4bec41 (gameEnded: scripts stay loaded; only the
-    // menu state-change notification exists there, and there are no menu scripts here)
+    // OpenMW luamanagerimp.cpp:454-459 @ f4bec41 (gameEnded: menu state-change notification).
     public synchronized void gameEnded() {
-        // No-op by design, see OpenMW reference above.
+        for (LuaScript script : List.copyOf(menuScripts.values())) {
+            callEngine(script, LuaRuntimeContext.Kind.MENU, null, 0, "onStateChanged", "gameEnded");
+        }
     }
 
-    // OpenMW luamanagerimp.cpp:461-465 @ f4bec41 (noGame calls clear()).
-    // SKIPPED part: OpenMW clear() (luamanagerimp.cpp:385-415) also unloads every script;
-    // the engine LuaHost has no unload API, so scripts stay loaded and the host stays
-    // usable. Only the lifecycle flags reset.
+    // OpenMW luamanagerimp.cpp:461-465 @ f4bec41 (noGame calls clear(): unload every script).
+    // The engine host has no unload API; reloading an empty chunk drops the env,
+    // its handlers, and its published interface.
     public synchronized void noGame() {
         pendingNewGame = false;
         globalScriptsStarted = false;
+        engineEvents.clear();
+        pendingGlobalEvents.clear();
+        pendingLocalEvents.clear();
+        pendingPlayerEvents.clear();
+        pendingMenuEvents.clear();
+        pendingLocalStates.clear();
+        unloadAll(globalScripts);
+        unloadAll(loadScripts);
+        unloadAll(menuScripts);
+        unloadAll(playerScripts);
+        for (LinkedHashMap<String, LuaScript> byPath : localScripts.values()) {
+            unloadAll(byPath);
+        }
+        globalScripts.clear();
+        loadScripts.clear();
+        menuScripts.clear();
+        playerScripts.clear();
+        localScripts.clear();
     }
 
+    // ---------------------------------------------------------------- save / load
+
     // OpenMW scriptscontainer.cpp:442-453 @ f4bec41 (onSave per script; a failure is logged
-    // for that script and the save continues with the rest)
+    // for that script and the save continues with the rest).
     public synchronized Map<String, Object> saveScripts() {
         Map<String, Object> saved = new LinkedHashMap<>();
         if (!initialized || disposed) {
             return saved;
         }
-        LuaScriptException first = null;
-        for (String name : globalScriptNames) {
-            LuaScript script = host.script(name);
-            if (script == null) {
-                continue;
-            }
-            try {
-                List<Object> values = script.call("onSave");
-                saved.put(name, values.isEmpty() ? null : values.get(0));
-            } catch (LuaScriptException ex) {
-                if (first == null) {
-                    first = ex;
-                }
-                LOG.log(Level.SEVERE, name + " onSave failed", ex);
-            }
-        }
-        if (first != null) {
-            throw first;
+        for (Map.Entry<String, LuaScript> entry : globalScripts.entrySet()) {
+            Object state = callSave(entry.getValue(), LuaRuntimeContext.Kind.GLOBAL, null, 0);
+            saved.put(entry.getKey(), state);
         }
         return saved;
     }
 
-    // OpenMW scriptscontainer.cpp:461-528 @ f4bec41 (ScriptsContainer::load calls onLoad
-    // with the saved state; scripts without saved data are skipped)
+    // OpenMW scriptscontainer.cpp:461-528 @ f4bec41 (load calls onLoad with the saved state;
+    // scripts without saved data are skipped).
     public synchronized void loadScripts(Map<String, Object> saved) {
         if (!initialized || disposed || saved == null || saved.isEmpty()) {
             return;
         }
-        LuaScriptException first = null;
-        for (String name : globalScriptNames) {
-            if (!saved.containsKey(name)) {
-                continue;
-            }
-            LuaScript script = host.script(name);
-            if (script == null) {
-                continue;
-            }
-            try {
-                script.call("onLoad", saved.get(name));
-            } catch (LuaScriptException ex) {
-                if (first == null) {
-                    first = ex;
-                }
-                LOG.log(Level.SEVERE, name + " onLoad failed", ex);
+        for (Map.Entry<String, LuaScript> entry : globalScripts.entrySet()) {
+            if (saved.containsKey(entry.getKey())) {
+                callLoad(entry.getValue(), LuaRuntimeContext.Kind.GLOBAL, null, 0, saved.get(entry.getKey()));
             }
         }
-        if (first != null) {
-            throw first;
+    }
+
+    /**
+     * Full Lua state for a save: {@code {"global": {path: state}, "local": {objectKey: {path: state}}}}.
+     * Player scripts save under their object key (upstream per-object mLuaScripts);
+     * menu scripts are intentionally unsaved (luamanagerimp.cpp @ f4bec41).
+     */
+    public synchronized Map<String, Object> saveAll() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Map<String, Object> globals = new LinkedHashMap<>();
+        for (Map.Entry<String, LuaScript> entry : globalScripts.entrySet()) {
+            globals.put(entry.getKey(), callSave(entry.getValue(), LuaRuntimeContext.Kind.GLOBAL, null, 0));
+        }
+        out.put("global", globals);
+        Map<String, Object> locals = new LinkedHashMap<>();
+        for (Map.Entry<String, LinkedHashMap<String, LuaScript>> entry : localScripts.entrySet()) {
+            Map<String, Object> states = new LinkedHashMap<>();
+            for (Map.Entry<String, LuaScript> script : entry.getValue().entrySet()) {
+                states.put(script.getKey(), callSave(script.getValue(),
+                        LuaRuntimeContext.Kind.LOCAL, entry.getKey(), selfHandleOf(script.getValue())));
+            }
+            if (!states.isEmpty()) {
+                locals.put(entry.getKey(), states);
+            }
+        }
+        for (Map.Entry<String, LuaScript> entry : playerScripts.entrySet()) {
+            String key = playerKeyOf();
+            @SuppressWarnings("unchecked")
+            Map<String, Object> states = (Map<String, Object>) locals.computeIfAbsent(key, k -> new LinkedHashMap<>());
+            states.put(entry.getKey(), callSave(entry.getValue(),
+                    LuaRuntimeContext.Kind.PLAYER, key, selfHandleOf(entry.getValue())));
+        }
+        out.put("local", locals);
+        return out;
+    }
+
+    /**
+     * Restore state from {@link #saveAll()}. Local entries whose objects have
+     * no scripts attached yet stay pending and fire onLoad when the object
+     * attaches its scripts (upstream lazy load, scriptscontainer.cpp:530-618).
+     */
+    @SuppressWarnings("unchecked")
+    public synchronized void loadAll(Map<String, Object> saved) {
+        if (!initialized || disposed || saved == null || saved.isEmpty()) {
+            return;
+        }
+        Object globalsRaw = saved.get("global");
+        if (globalsRaw instanceof Map) {
+            loadScripts((Map<String, Object>) globalsRaw);
+        }
+        Object localsRaw = saved.get("local");
+        if (localsRaw instanceof Map) {
+            for (Map.Entry<String, Object> entry : ((Map<String, Object>) localsRaw).entrySet()) {
+                if (!(entry.getValue() instanceof Map)) {
+                    continue;
+                }
+                Map<String, Object> states = (Map<String, Object>) entry.getValue();
+                LinkedHashMap<String, LuaScript> byPath = localScripts.get(entry.getKey());
+                boolean isPlayerKey = entry.getKey().equals(playerKeyOf());
+                for (Map.Entry<String, Object> state : states.entrySet()) {
+                    LuaScript script = null;
+                    LuaRuntimeContext.Kind kind = LuaRuntimeContext.Kind.LOCAL;
+                    if (byPath != null) {
+                        script = byPath.get(state.getKey());
+                    }
+                    if (script == null && isPlayerKey) {
+                        script = playerScripts.get(state.getKey());
+                        kind = LuaRuntimeContext.Kind.PLAYER;
+                    }
+                    if (script != null) {
+                        callLoad(script, kind, entry.getKey(), selfHandleOf(script), state.getValue());
+                    } else {
+                        pendingLocalStates.computeIfAbsent(entry.getKey(), k -> new LinkedHashMap<>())
+                                .put(state.getKey(), state.getValue());
+                    }
+                }
+            }
         }
     }
 
@@ -282,29 +650,270 @@ public final class LuaGameHost {
         host = null;
     }
 
+    // ---------------------------------------------------------------- internals
+
+    private LuaScript loadOne(Map<String, LuaScript> container, String path,
+            LuaRuntimeContext.Kind kind, String scriptName, String objectKey, long handle, boolean player) {
+        if (container.containsKey(path)) {
+            return null;
+        }
+        String source = scriptSource == null ? null : scriptSource.read(path);
+        if (source == null) {
+            missingScripts.add(path);
+            return null;
+        }
+        LuaScript script = loadChunk(kind, scriptName, source, objectKey, handle, player);
+        if (script == null) {
+            return null;
+        }
+        container.put(path, script);
+        callEngine(script, kind, objectKey, handle, "onInit", (Object) null);
+        return script;
+    }
+
+    private boolean loadInto(Map<String, LuaScript> container, String path,
+            LuaRuntimeContext.Kind kind, String scriptName, String objectKey, long handle, boolean player) {
+        return loadOne(container, path, kind, scriptName, objectKey, handle, player) != null;
+    }
+
+    private LuaScript loadChunk(LuaRuntimeContext.Kind kind, String scriptName, String source,
+            String objectKey, long handle, boolean player) {
+        context.set(kind, scriptName, objectKey, handle);
+        try {
+            LuaScript script;
+            if (selfFactory != null && (kind == LuaRuntimeContext.Kind.LOCAL || kind == LuaRuntimeContext.Kind.PLAYER)) {
+                LuaApiModule selfModule = selfFactory.create(objectKey, handle, player);
+                script = selfModule == null
+                        ? host.load(scriptName, source)
+                        : host.load(scriptName, source, List.of(selfModule));
+            } else {
+                script = host.load(scriptName, source);
+            }
+            rememberSelfHandle(script, objectKey, handle);
+            return script;
+        } catch (LuaScriptException ex) {
+            loadFailures.add(scriptName + ": " + ex.getMessage());
+            errorCount++;
+            return null;
+        } finally {
+            context.clear();
+        }
+    }
+
+    private void restorePendingState(String objectKey, String path, LuaScript script) {
+        Map<String, Object> states = pendingLocalStates.get(objectKey);
+        if (states != null && states.containsKey(path)) {
+            Object state = states.remove(path);
+            LuaRuntimeContext.Kind kind = playerScripts.containsValue(script)
+                    ? LuaRuntimeContext.Kind.PLAYER : LuaRuntimeContext.Kind.LOCAL;
+            callLoad(script, kind, objectKey, selfHandleOf(script), state);
+        }
+    }
+
+    private Object callSave(LuaScript script, LuaRuntimeContext.Kind kind, String objectKey, long handle) {
+        context.set(kind, script.name(), objectKey, handle);
+        try {
+            List<Object> values = script.call("onSave");
+            return values.isEmpty() ? null : values.get(0);
+        } catch (LuaScriptException ex) {
+            errorCount++;
+            LOG.log(Level.SEVERE, script.name() + " onSave failed", ex);
+            return null;
+        } finally {
+            context.clear();
+        }
+    }
+
+    private void callLoad(LuaScript script, LuaRuntimeContext.Kind kind, String objectKey, long handle, Object state) {
+        context.set(kind, script.name(), objectKey, handle);
+        try {
+            script.call("onLoad", state);
+        } catch (LuaScriptException ex) {
+            errorCount++;
+            LOG.log(Level.SEVERE, script.name() + " onLoad failed", ex);
+        } finally {
+            context.clear();
+        }
+    }
+
     // OpenMW scriptscontainer.hpp:248-263 @ f4bec41 (callEngineHandlers: per-handler
-    // try/catch, log and continue with the next script). The engine host already notes
-    // each failure on its LuaScript (status/errors/lastError) before throwing; this
-    // wrapper keeps that surface by rethrowing the first failure after every script ran.
-    private void callAll(String handler, Object... args) {
-        LuaScriptException first = null;
-        for (String name : globalScriptNames) {
-            LuaScript script = host.script(name);
-            if (script == null) {
+    // try/catch, log and continue with the next script; never throws to the loop).
+    private void callEngine(LuaScript script, LuaRuntimeContext.Kind kind, String objectKey, long handle,
+            String handler, Object... args) {
+        context.set(kind, script.name(), objectKey, handle);
+        try {
+            script.call(handler, args);
+        } catch (LuaScriptException ex) {
+            errorCount++;
+            LOG.log(Level.SEVERE, script.name() + " " + handler + " failed", ex);
+        } finally {
+            context.clear();
+        }
+    }
+
+    private void drainEngineEvents() {
+        if (engineEvents.isEmpty()) {
+            return;
+        }
+        List<EngineEvent> drained = new ArrayList<>(engineEvents);
+        engineEvents.clear();
+        for (EngineEvent event : drained) {
+            switch (event.kind()) {
+                case ON_ACTIVE -> {
+                    LinkedHashMap<String, LuaScript> byPath = localScripts.get(event.objectKey());
+                    if (byPath != null) {
+                        for (LuaScript script : byPath.values()) {
+                            callEngine(script, LuaRuntimeContext.Kind.LOCAL, event.objectKey(),
+                                    selfHandleOf(script), "onActive");
+                        }
+                    }
+                }
+                case ON_INACTIVE -> {
+                    LinkedHashMap<String, LuaScript> byPath = localScripts.get(event.objectKey());
+                    if (byPath != null) {
+                        for (LuaScript script : byPath.values()) {
+                            callEngine(script, LuaRuntimeContext.Kind.LOCAL, event.objectKey(),
+                                    selfHandleOf(script), "onInactive");
+                        }
+                    }
+                }
+                case ON_ACTIVATE -> {
+                    for (LuaScript script : globalScripts.values()) {
+                        callEngine(script, LuaRuntimeContext.Kind.GLOBAL, null, 0,
+                                "onActivate", event.objectKey(), event.actorKey());
+                    }
+                    LinkedHashMap<String, LuaScript> byPath = localScripts.get(event.objectKey());
+                    if (byPath != null) {
+                        for (LuaScript script : byPath.values()) {
+                            callEngine(script, LuaRuntimeContext.Kind.LOCAL, event.objectKey(),
+                                    selfHandleOf(script), "onActivated", event.objectKey(), event.actorKey());
+                        }
+                    }
+                }
+                case ON_NEW_EXTERIOR -> {
+                    for (LuaScript script : globalScripts.values()) {
+                        callEngine(script, LuaRuntimeContext.Kind.GLOBAL, null, 0, "onNewExterior");
+                    }
+                }
+                case ON_PLAYER_ADDED -> {
+                    for (LuaScript script : globalScripts.values()) {
+                        callEngine(script, LuaRuntimeContext.Kind.GLOBAL, null, 0, "onPlayerAdded");
+                    }
+                }
+            }
+        }
+    }
+
+    private void drainLuaEvents() {
+        if (!pendingGlobalEvents.isEmpty()) {
+            List<QueuedEvent> drained = new ArrayList<>(pendingGlobalEvents);
+            pendingGlobalEvents.clear();
+            for (QueuedEvent event : drained) {
+                deliverEvent(new ArrayList<>(globalScripts.entrySet()), LuaRuntimeContext.Kind.GLOBAL,
+                        null, event);
+            }
+        }
+        if (!pendingLocalEvents.isEmpty()) {
+            Map<String, List<QueuedEvent>> drained = new LinkedHashMap<>(pendingLocalEvents);
+            pendingLocalEvents.clear();
+            for (Map.Entry<String, List<QueuedEvent>> entry : drained.entrySet()) {
+                LinkedHashMap<String, LuaScript> byPath = localScripts.get(entry.getKey());
+                if (byPath == null) {
+                    continue;
+                }
+                List<Map.Entry<String, LuaScript>> scripts = new ArrayList<>(byPath.entrySet());
+                for (QueuedEvent event : entry.getValue()) {
+                    deliverEvent(scripts, LuaRuntimeContext.Kind.LOCAL, entry.getKey(), event);
+                }
+            }
+        }
+        if (!pendingPlayerEvents.isEmpty()) {
+            List<QueuedEvent> drained = new ArrayList<>(pendingPlayerEvents);
+            pendingPlayerEvents.clear();
+            for (QueuedEvent event : drained) {
+                deliverEvent(new ArrayList<>(playerScripts.entrySet()), LuaRuntimeContext.Kind.PLAYER,
+                        playerKeyOf(), event);
+            }
+        }
+        if (!pendingMenuEvents.isEmpty()) {
+            List<QueuedEvent> drained = new ArrayList<>(pendingMenuEvents);
+            pendingMenuEvents.clear();
+            for (QueuedEvent event : drained) {
+                deliverEvent(new ArrayList<>(menuScripts.entrySet()), LuaRuntimeContext.Kind.MENU,
+                        null, event);
+            }
+        }
+    }
+
+    // OpenMW scriptscontainer.cpp:350-384 @ f4bec41 (event handlers run in reverse
+    // order; returning false stops the chain).
+    private void deliverEvent(List<Map.Entry<String, LuaScript>> scripts,
+            LuaRuntimeContext.Kind kind, String objectKey, QueuedEvent event) {
+        for (int i = scripts.size() - 1; i >= 0; i--) {
+            LuaScript script = scripts.get(i).getValue();
+            if (!script.hasEvent(event.name())) {
                 continue;
             }
+            context.set(kind, script.name(), objectKey, selfHandleOf(script));
             try {
-                script.call(handler, args);
-            } catch (LuaScriptException ex) {
-                if (first == null) {
-                    first = ex;
+                List<Object> result = script.callEvent(event.name(), event.data());
+                if (!result.isEmpty() && Boolean.FALSE.equals(result.get(0))) {
+                    return;
                 }
-                LOG.log(Level.SEVERE, name + " " + handler + " failed", ex);
+            } catch (LuaScriptException ex) {
+                errorCount++;
+                LOG.log(Level.SEVERE, script.name() + " event " + event.name() + " failed", ex);
+            } finally {
+                context.clear();
             }
         }
-        if (first != null) {
-            throw first;
+    }
+
+    private void unloadAll(Map<String, LuaScript> container) {
+        for (LuaScript script : container.values()) {
+            try {
+                host.reload(script.name(), "");
+            } catch (RuntimeException ex) {
+                LOG.log(Level.WARNING, "unloading " + script.name() + " failed", ex);
+            }
         }
+    }
+
+    // Self handle/key bookkeeping: the engine LuaScript has no tag slot, so the
+    // host remembers which object each local/player script belongs to.
+    private final Map<String, Long> selfHandleByScript = new LinkedHashMap<>();
+    private final Map<String, String> selfKeyByScript = new LinkedHashMap<>();
+    private String playerKey = "player";
+
+    private void rememberSelfHandle(LuaScript script, String objectKey, long handle) {
+        if (objectKey != null) {
+            selfHandleByScript.put(script.name(), handle);
+            selfKeyByScript.put(script.name(), objectKey);
+        }
+    }
+
+    private long selfHandleOf(LuaScript script) {
+        Long handle = selfHandleByScript.get(script.name());
+        return handle == null ? 0 : handle;
+    }
+
+    private String playerKeyOf() {
+        return playerKey;
+    }
+
+    /** Object key under which player scripts save (app passes the registry player key). */
+    public synchronized void setPlayerKey(String playerKey) {
+        this.playerKey = playerKey == null ? "player" : playerKey;
+    }
+
+    private static String hex(String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            out.append(Character.forDigit((b >> 4) & 0xF, 16));
+            out.append(Character.forDigit(b & 0xF, 16));
+        }
+        return out.toString();
     }
 
     private void requireInitialized() {

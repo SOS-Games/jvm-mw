@@ -182,6 +182,27 @@ public final class AudioBox {
      * Frame update using the libGDX frame time. Prefer the four-argument
      * form when the caller already has a delta time.
      */
+    /** Stream one music file now (Lua ambient.streamMusic, soundbindings @ f4bec41). */
+    public void streamMusic(String path) {
+        if (disposed || path == null || path.isEmpty()) {
+            return;
+        }
+        desiredSet = List.of(path);
+        desiredSetKey = "lua-stream:" + path;
+        activeSetKey = null;
+    }
+
+    /** Stop streamed/region music (Lua ambient.stopMusic @ f4bec41). */
+    public void stopMusic() {
+        desiredSet = List.of();
+        desiredSetKey = null;
+        activeSetKey = null;
+    }
+
+    public boolean isMusicPlaying() {
+        return currentVoice != null;
+    }
+
     public void update(String regionName, boolean interior, boolean underwater) {
         float dt = 0f;
         try {

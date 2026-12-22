@@ -53,7 +53,7 @@ class WeatherSaveTest {
                 .build();
         SaveSnapshot loaded = SaveFormat.deserialize(SaveFormat.serialize(snapshot));
         assertEquals(sampleTail(), loaded.weather());
-        assertEquals(12, SaveFormat.serialize(snapshot)[7]);
+        assertEquals(13, SaveFormat.serialize(snapshot)[7]);
     }
 
     @Test

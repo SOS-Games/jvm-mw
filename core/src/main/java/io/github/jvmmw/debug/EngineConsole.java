@@ -74,8 +74,41 @@ public final class EngineConsole {
         registry.register(new CombatContactCommand());
         registry.register(new MovementSpeedsCommand());
         registry.register(new CrimeCommand());
+        registry.register(new LuaScriptsCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
+    }
+
+    /**
+     * Live Lua script counts (luamanagerimp @ f4bec41): container sizes,
+     * handler error count, missing/failed load lists. Unbound headless.
+     */
+    private static final class LuaScriptsCommand implements Command {
+        @Override
+        public String name() {
+            return "lua.scripts";
+        }
+
+        @Override
+        public String description() {
+            return "Lua global/local script counts and handler errors (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            LuaProbe.Snapshot snapshot = LuaProbe.snapshot();
+            Json.Obj data = Json.obj()
+                .put("bound", snapshot != null)
+                .put("globalScripts", snapshot == null ? 0 : snapshot.globalScripts())
+                .put("localObjects", snapshot == null ? 0 : snapshot.localObjects())
+                .put("localScripts", snapshot == null ? 0 : snapshot.localScripts())
+                .put("errorCount", snapshot == null ? 0 : snapshot.errorCount())
+                .put("missingScripts", snapshot == null ? 0 : snapshot.missingScripts().size())
+                .put("loadFailures", snapshot == null ? 0 : snapshot.loadFailures().size())
+                .put("missingDetail", snapshot == null ? "" : String.join("; ", snapshot.missingScripts()))
+                .put("failureDetail", snapshot == null ? "" : String.join("; ", snapshot.loadFailures()));
+            return CommandResult.ok(data);
+        }
     }
 
     /**

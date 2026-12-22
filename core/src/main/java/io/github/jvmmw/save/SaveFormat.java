@@ -37,8 +37,8 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java v10 format written by this class (v1–v9 bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 12;
+    /** Java format written by this class (v13: v12 + Lua state tail; older bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 13;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -528,6 +528,9 @@ public final class SaveFormat {
         // v12 tail (book ids already read for their skill) after v11,
         // so v1-v11 bodies stay byte-identical prefixes.
         UsedBooksSection.write(out, s.usedBooks());
+        // v13 tail (serialized Lua script state) after v12, so
+        // v1-v12 bodies stay byte-identical prefixes.
+        LuaStateSection.write(out, s.luaState());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -667,6 +670,8 @@ public final class SaveFormat {
                 ? WeatherSection.read(in) : WeatherSection.Tail.defaults();
         java.util.List<String> usedBooks = version >= 12
                 ? UsedBooksSection.read(in) : java.util.List.of();
+        java.util.Map<String, Object> luaState = version >= 13
+                ? LuaStateSection.read(in) : java.util.Map.of();
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -678,7 +683,7 @@ public final class SaveFormat {
                 factionReputations, expelledFactions, placedEnabled, placedEnabledByCell,
                 placedLocksByCell, crimeTail.bounty(), crimeTail.currentCrimeId(),
                 crimeTail.paidCrimeId(), crimeTail.witnesses(),
-                scriptTail.locals(), scriptTail.globals(), weatherTail, usedBooks);
+                scriptTail.locals(), scriptTail.globals(), weatherTail, usedBooks, luaState);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

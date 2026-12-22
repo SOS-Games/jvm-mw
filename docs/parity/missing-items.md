@@ -223,6 +223,19 @@ rolled up in this file). The shape of the remaining work:
   scripts are not built, and the only default script load is the
   conditional `worldeventhandlers` opt-in. Details:
   `coverage_mwlua.md`.
+- Lua mods actually run (Lua batch, Dec 2026): all five script
+  containers (LOAD/GLOBAL/MENU/LOCAL/PLAYER) with queued engine/lua
+  events, `.omwscripts` loading, stable game-object handles, live
+  services behind the binding seams (`luasvc/LuaLiveAdapters.java`),
+  the new nearby/types/ambient/camera/content/markup/debug/
+  postprocessing/vfs packages, per-script saved state in save v13, and
+  OpenMW's built-in data-mw scripts running through the host. Still
+  deferred: esmfallbacks behind read-only content views, per-record
+  type usertypes (activator/container/door/...), mwscript<->Lua bridge,
+  async timers, cross-cell teleport, inventory operations, and the
+  menu-settings page framework (`mwui`). 30 ledger rows moved MISSING
+  to PARTIAL; remaining Lua MISSING (29) are counted in
+  `coverage_mwlua.md`; in-game confirmation pending.
 - Four rendering pieces now exist headless (Batch 5, Dec 2026):
   `render/EffectManager.java`, `WaterRipples.java`,
   `ActorsPathsDebug.java`, and `RecastMeshDebug.java` port OpenMW's

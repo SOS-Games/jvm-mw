@@ -161,10 +161,12 @@ class SettingsBindingsTest {
         SettingsBindings bindings = new SettingsBindings();
         assertEquals(0L, ((Number) eval(bindings,
                 "return openmw.storage.LIFE_TIME.Persistent").get(0)).longValue());
-        // An empty snapshot table crosses back as an empty list
-        // (engine LuaValues treats {} as a sequence).
+        // An empty section still carries its methods (Section usertype):
+        // no data keys, but get() exists and reads nil.
         Object empty = eval(bindings, "return openmw.storage.playerSection('X')").get(0);
-        assertTrue(empty instanceof List<?> list ? list.isEmpty() : ((Map<?, ?>) empty).isEmpty());
+        assertTrue(empty instanceof Map<?, ?> map && !map.containsKey("k"));
+        assertEquals("function",
+            eval(bindings, "return type(openmw.storage.playerSection('X').get)").get(0));
         assertNull(eval(bindings, "return openmw.storage.playerSectionGet('X', 'k')").get(0));
     }
 }

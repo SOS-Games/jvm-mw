@@ -107,6 +107,11 @@ public final class ClearCycle {
     }
 
     /** The weather transition state (built on first use). */
+    /** Weather table backing {@link #weather()} (Lua core.weather reads). */
+    public WeatherTable weatherTable() {
+        return table;
+    }
+
     public WeatherState weather() {
         ensureTable();
         return weather;

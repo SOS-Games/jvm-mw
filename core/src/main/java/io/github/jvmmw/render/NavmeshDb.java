@@ -196,7 +196,8 @@ public final class NavmeshDb {
         }
     }
 
-    static String worldspace(EsmFile.LoadedCell cell) {
+    /** Navmesh worldspace key for a cell (Lua nearby findPath). */
+    public static String worldspace(EsmFile.LoadedCell cell) {
         if (cell.interior) {
             return cell.name.toLowerCase(Locale.ROOT);
         }

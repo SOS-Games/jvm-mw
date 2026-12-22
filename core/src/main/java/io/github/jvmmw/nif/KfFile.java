@@ -105,6 +105,28 @@ public final class KfFile {
         return play("idle", "start", "stop", true);
     }
 
+    /** True when this kf carries the group's start/stop text keys (Lua hasAnimation). */
+    public boolean hasGroup(String group) {
+        if (group == null) {
+            return false;
+        }
+        boolean groupKey = false;
+        boolean start = false;
+        boolean stop = false;
+        for (TextKey key : textKeys) {
+            if (isGroupKey(key.text, group)) {
+                groupKey = true;
+            }
+            if (equalsEvent(key.text, group, "start")) {
+                start = true;
+            }
+            if (equalsEvent(key.text, group, "stop")) {
+                stop = true;
+            }
+        }
+        return groupKey && start && stop;
+    }
+
     public IdleLoop play(String group, String start, String stop, boolean loopFallback) {
         int groupEnd = -1;
         for (int i = textKeys.size() - 1; i >= 0; i--) {

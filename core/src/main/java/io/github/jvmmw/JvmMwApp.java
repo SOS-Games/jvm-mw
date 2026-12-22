@@ -232,7 +232,27 @@ public final class JvmMwApp extends ApplicationAdapter {
     private int pendingWeatherMode;
     /** Lua script host (luamanagerimp.cpp @ f4bec41); bindings live with service adapters for core/settings/cell/world/magic, other callbacks default until their services are wired. */
     private io.github.jvmmw.lua.LuaGameHost luaHost;
-    /** Lua cell/ref handles for the service adapters; cleared on cell change so stale script userdata cannot alias a new cell. */
+    /** Shared dispatch context for Lua binding gates (context.hpp @ f4bec41). */
+    private io.github.jvmmw.lua.LuaRuntimeContext luaContext;
+    /** Parsed .omwscripts config (configuration.cpp @ f4bec41); null until discovery runs. */
+    private io.github.jvmmw.lua.LuaScriptsConfig luaConfig;
+    /** Live Lua service bundle (luasvc adapters over this app's state). */
+    private io.github.jvmmw.luasvc.LuaLiveAdapters.Services luaServices;
+    /** Camera mirror for openmw.camera; synced from eye/yaw/pitch each frame. */
+    private final io.github.jvmmw.luasvc.LuaLiveAdapters.CameraState luaCameraState =
+        new io.github.jvmmw.luasvc.LuaLiveAdapters.CameraState();
+    private boolean luaCameraStatic;
+    private boolean luaTeleportingEnabled = true;
+    private boolean luaPlayerAddedFired;
+    private boolean luaGodMode;
+    private boolean luaAiEnabled = true;
+    private boolean luaCollisionEnabled = true;
+    private boolean luaMwScriptEnabled = true;
+    /** Settings pages registered by Lua scripts (ui.registerSettingsPage); display wiring is later. */
+    private final java.util.List<java.util.Map<String, Object>> luaSettingsPages = new java.util.ArrayList<>();
+    /** Script source: game VFS first, then bundled lua-builtin resources. */
+    private io.github.jvmmw.lua.LuaScriptSource luaScriptSource;
+    /** Lua handles for cells/refs; stable across cell loads (bindCurrentCell). */
     private io.github.jvmmw.luasvc.LuaHandleRegistry luaHandles;
     private boolean luaErrorLogged;
     private Stage stage;
@@ -445,6 +465,33 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         builder.setCrimeListener(
             (npcId, wasHostile, killed) -> crimeOnPlayerHit(npcId, wasHostile, killed));
+        // Lua Died/Hit local events (luamanagerimp.cpp:482-487,585-626 @ f4bec41).
+        builder.setLuaDeathListener(ref -> {
+            if (luaHost != null && luaHandles != null && ref != null) {
+                long handle = luaHandles.registerRef(ref);
+                String key = luaHandles.keyOfHandle(handle);
+                if (key != null) {
+                    luaHost.actorDied(key);
+                }
+            }
+        });
+        builder.setLuaHitListener((target, attacker) -> {
+            if (luaHost != null && luaHandles != null && target != null) {
+                long targetHandle = luaHandles.registerRef(target);
+                String targetKey = luaHandles.keyOfHandle(targetHandle);
+                String attackerKey = "player";
+                if (attacker != null) {
+                    long attackerHandle = luaHandles.registerRef(attacker);
+                    String key = luaHandles.keyOfHandle(attackerHandle);
+                    if (key != null) {
+                        attackerKey = key;
+                    }
+                }
+                if (targetKey != null) {
+                    luaHost.onHit(targetKey, attackerKey);
+                }
+            }
+        });
         builder.setCrimeGuardSeams(() -> playerStats.getBounty(),
             id -> crimeStampWitness(id), id -> crimeArrestDialogue(id));
         builder.lockKeyProvider = key -> findPlayerUnit(key) != null;
@@ -1290,6 +1337,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                             return true;
                         }
                         io.github.jvmmw.esm.CellRef looked = pick.ref;
+                        // Lua OnActivate queue (luamanagerimp.cpp:87-90 @ f4bec41).
+                        if (looked != null && luaHost != null && luaHandles != null) {
+                            long lookedHandle = luaHandles.registerRef(looked);
+                            String lookedKey = luaHandles.keyOfHandle(lookedHandle);
+                            if (lookedKey != null) {
+                                luaHost.objectActivated(lookedKey, "player");
+                            }
+                        }
                         // OpenMW refdata.cpp:284-295 @ f4bec41: a suppressed ref
                         // buffers the activation (OnActivate|Buffered set) and
                         // only the script runs; the standard action never fires.
@@ -1860,9 +1915,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         disposeScene();
         try {
             loadedCell = cell;
-            if (luaHandles != null) {
-                luaHandles.clear();
-            }
+            onLuaCellLoaded(loadedCell);
             cellBuilder = new CellSceneBuilder();
             wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
@@ -1898,9 +1951,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         try {
             disposeScene();
             loadedCell = cell;
-            if (luaHandles != null) {
-                luaHandles.clear();
-            }
+            onLuaCellLoaded(loadedCell);
             lastWalkGx = loadedCell.gridX;
             lastWalkGy = loadedCell.gridY;
             cellBuilder = new CellSceneBuilder();
@@ -2150,9 +2201,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             root = nextRoot;
             attachDebugOverlays();
             loadedCell = walkIncoming;
-            if (luaHandles != null) {
-                luaHandles.clear();
-            }
+            onLuaCellLoaded(loadedCell);
             walkBuilder = null;
             walkIncoming = null;
             walkStepping = false;
@@ -4138,6 +4187,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             .globalScripts(collectGlobalScripts())
             .weather(collectWeather())
             .usedBooks(playerStats.usedBooksSnapshot())
+            .luaState(luaHost == null ? java.util.Map.of() : luaHost.saveAll())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4565,6 +4615,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         playerStats.restoreUsedBooks(s.usedBooks());
         if (luaHost != null) {
             luaHost.gameLoaded();
+            luaHost.loadAll(s.luaState());
+            if (!luaPlayerAddedFired) {
+                luaPlayerAddedFired = true;
+                luaHost.playerAdded();
+            }
         }
         actorDispositions.clear();
         actorDispositions.putAll(s.actorDispositions());
@@ -5946,6 +6001,155 @@ public final class JvmMwApp extends ApplicationAdapter {
             Gdx.app.log("JVM-MW", "calendar hour=" + calendar.getGameHour()
                 + " timescale=" + calendar.getGameTimeScale());
             java.util.function.Supplier<EsmFile.LoadedCell> cellNow = () -> loadedCell;
+            luaContext = new io.github.jvmmw.lua.LuaRuntimeContext();
+            luaScriptSource = path -> {
+                try {
+                    if (TestData.vfsExists(path)) {
+                        return new String(TestData.readBytes(path), java.nio.charset.StandardCharsets.UTF_8);
+                    }
+                } catch (Exception ignored) {
+                    // fall through to bundled scripts
+                }
+                try (java.io.InputStream in = JvmMwApp.class.getResourceAsStream("/lua-builtin/" + path)) {
+                    return in == null ? null
+                        : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                } catch (Exception ignored) {
+                    return null;
+                }
+            };
+            io.github.jvmmw.luasvc.LuaLiveAdapters.Hooks luaHooks =
+                new io.github.jvmmw.luasvc.LuaLiveAdapters.Hooks() {
+                    @Override
+                    public void teleportObject(io.github.jvmmw.esm.CellRef ref, Object cellOrName,
+                            double[] pos, Object rotation, boolean onGround) {
+                        if (ref == null) {
+                            // Player teleport (current cell only; cross-cell teleports load cells).
+                            if (pos != null && pos.length >= 3) {
+                                eye.set((float) pos[0], (float) pos[2] + EYE_HEIGHT, (float) -pos[1]);
+                            }
+                            if (rotation instanceof java.util.List<?> rot && rot.size() >= 3) {
+                                pitch = (float) Math.toDegrees(
+                                    io.github.jvmmw.luasvc.LuaLiveAdapters.num(rot.get(0)));
+                                yaw = (float) Math.toDegrees(
+                                    io.github.jvmmw.luasvc.LuaLiveAdapters.num(rot.get(2)));
+                            }
+                            return;
+                        }
+                        io.github.jvmmw.luasvc.LuaLiveAdapters.applyRefPose(ref, pos, rotation);
+                    }
+
+                    @Override
+                    public void activateBy(long handle, long actorHandle) {
+                        runLuaStandardActivation(handle);
+                    }
+
+                    @Override
+                    public void runStandardActivation(long objectHandle, long actorHandle) {
+                        runLuaStandardActivation(objectHandle);
+                    }
+
+                    @Override
+                    public void runStandardUse(long objectHandle, long actorHandle, boolean force) {
+                        runLuaStandardActivation(objectHandle);
+                    }
+
+                    @Override
+                    public void playSoundById(String soundId, float volume, float pitch) {
+                        if (audio == null || loadedCell == null || soundId == null) {
+                            return;
+                        }
+                        io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+                            soundId.toLowerCase(java.util.Locale.ROOT));
+                        if (sound != null) {
+                            audio.playOneShot(
+                                io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+                                volume);
+                        }
+                    }
+
+                    @Override
+                    public void playSoundFile(String path, float volume, float pitch) {
+                        if (audio != null) {
+                            audio.playOneShot(path, volume);
+                        }
+                    }
+
+                    @Override
+                    public void streamMusic(String path) {
+                        if (audio != null) {
+                            audio.streamMusic(path);
+                        }
+                    }
+
+                    @Override
+                    public boolean musicPlaying() {
+                        return audio != null && audio.isMusicPlaying();
+                    }
+
+                    @Override
+                    public void stopMusic() {
+                        if (audio != null) {
+                            audio.stopMusic();
+                        }
+                    }
+
+                    @Override
+                    public void toggleGodMode() { luaGodMode = !luaGodMode; }
+
+                    @Override
+                    public boolean godMode() { return luaGodMode; }
+
+                    @Override
+                    public void toggleAi() { luaAiEnabled = !luaAiEnabled; }
+
+                    @Override
+                    public boolean aiEnabled() { return luaAiEnabled; }
+
+                    @Override
+                    public void toggleCollision() { luaCollisionEnabled = !luaCollisionEnabled; }
+
+                    @Override
+                    public boolean collisionEnabled() { return luaCollisionEnabled; }
+
+                    @Override
+                    public void toggleMwScript() { luaMwScriptEnabled = !luaMwScriptEnabled; }
+
+                    @Override
+                    public boolean mwScriptEnabled() { return luaMwScriptEnabled; }
+
+                    @Override
+                    public void reloadLua() { reloadLuaScripts(); }
+
+                    @Override
+                    public void applyCamera(io.github.jvmmw.luasvc.LuaLiveAdapters.CameraState state) {
+                        applyLuaCamera(state);
+                    }
+
+                    @Override
+                    public double[] playerPositionTes() {
+                        return new double[]{eye.x, -eye.z, eye.y - EYE_HEIGHT};
+                    }
+
+                    @Override
+                    public void quit() {
+                        if (Gdx.app != null) {
+                            Gdx.app.exit();
+                        }
+                    }
+                };
+            luaServices = new io.github.jvmmw.luasvc.LuaLiveAdapters.Services() {
+                @Override public io.github.jvmmw.luasvc.LuaHandleRegistry handles() { return handles; }
+                @Override public java.util.function.Supplier<EsmFile.LoadedCell> cellNow() { return cellNow; }
+                @Override public java.util.function.Supplier<EsmFile> esm() { return () -> luaEsm; }
+                @Override public java.util.function.Supplier<io.github.jvmmw.render.CellSceneBuilder> builder() {
+                    return () -> cellBuilder;
+                }
+                @Override public io.github.jvmmw.lua.LuaGameHost luaHost() { return luaHost; }
+                @Override public io.github.jvmmw.lua.LuaRuntimeContext context() { return luaContext; }
+                @Override public io.github.jvmmw.lua.LuaScriptsConfig config() { return luaConfig; }
+                @Override public io.github.jvmmw.lua.LuaScriptSource scriptSource() { return luaScriptSource; }
+                @Override public io.github.jvmmw.luasvc.LuaLiveAdapters.Hooks hooks() { return luaHooks; }
+            };
             io.github.jvmmw.lua.CoreBindings.CoreSeam luaCoreBase =
                 io.github.jvmmw.luasvc.LuaServiceAdapters.coreSeam(settingsStore,
                     null, () -> timePlayedSeconds, null, this::isLoading,
@@ -5956,19 +6160,110 @@ public final class JvmMwApp extends ApplicationAdapter {
                     @Override public double simulationTime() { return luaCoreBase.simulationTime(); }
                     @Override public double simulationTimeScale() { return luaCoreBase.simulationTimeScale(); }
                     @Override public double gameTime() { return luaCoreBase.gameTime(); }
-                    @Override public boolean worldPaused() { return luaCoreBase.worldPaused(); }
+                    @Override public double gameTimeScale() { return calendar.getGameTimeScale(); }
+                    @Override public boolean worldPaused() {
+                        return luaCoreBase.worldPaused() || calendar.isPaused();
+                    }
                     @Override public double realFrameDuration() { return luaCoreBase.realFrameDuration(); }
                     @Override public Object gmst(String setting) { return luaCoreBase.gmst(setting); }
+                    @Override public java.util.List<String> contentFiles() { return luaContentFiles(); }
+                    @Override public void quit() { luaHooks.quit(); }
+                    @Override public void sendGlobalEvent(String eventName, Object eventData) {
+                        if (luaHost != null) {
+                            luaHost.sendGlobalEvent(eventName, eventData);
+                        }
+                    }
+                    @Override public boolean gameLoaded() { return !chargenActive && loadedCell != null; }
+                    @Override public boolean loadContext() {
+                        return luaContext != null
+                            && luaContext.kind() == io.github.jvmmw.lua.LuaRuntimeContext.Kind.LOAD;
+                    }
+                    @Override public boolean menuContext() {
+                        return luaContext != null
+                            && luaContext.kind() == io.github.jvmmw.lua.LuaRuntimeContext.Kind.MENU;
+                    }
+                    @Override public boolean globalContext() {
+                        return luaContext != null
+                            && luaContext.kind() == io.github.jvmmw.lua.LuaRuntimeContext.Kind.GLOBAL;
+                    }
+                    @Override public java.util.function.Consumer<io.github.sosgames.engine.lua.LuaBindings>
+                            magicInstaller() {
+                        return io.github.jvmmw.luasvc.LuaLiveAdapters.coreMagicInstaller(luaServices);
+                    }
+                    @Override public java.util.function.Consumer<io.github.sosgames.engine.lua.LuaBindings>
+                            landInstaller() {
+                        return io.github.jvmmw.luasvc.LuaLiveAdapters.landInstaller(luaServices);
+                    }
+                    @Override public java.util.function.Consumer<io.github.sosgames.engine.lua.LuaBindings>
+                            weatherInstaller() {
+                        return io.github.jvmmw.luasvc.LuaLiveAdapters.weatherInstaller(
+                            luaServices, renderer == null ? null : renderer.cycle);
+                    }
+                    @Override public java.util.function.Consumer<io.github.sosgames.engine.lua.LuaBindings>
+                            factionsInstaller() {
+                        return io.github.jvmmw.luasvc.LuaLiveAdapters.factionsInstaller(luaServices);
+                    }
+                    @Override public java.util.function.Consumer<io.github.sosgames.engine.lua.LuaBindings>
+                            regionsInstaller() {
+                        return io.github.jvmmw.luasvc.LuaLiveAdapters.regionsInstaller(luaServices);
+                    }
+                    @Override public java.util.function.Consumer<io.github.sosgames.engine.lua.LuaBindings>
+                            dialogueInstaller() {
+                        return io.github.jvmmw.luasvc.LuaLiveAdapters.dialogueInstaller(luaServices);
+                    }
+                    @Override public java.util.function.Consumer<io.github.sosgames.engine.lua.LuaBindings>
+                            soundInstaller() {
+                        return io.github.jvmmw.luasvc.LuaLiveAdapters.soundInstaller(luaServices);
+                    }
                 });
-            luaHost = new io.github.jvmmw.lua.LuaGameHost(java.util.List.of(
+            io.github.jvmmw.lua.ObjectBindings.Callbacks luaObjectCallbacks =
+                io.github.jvmmw.luasvc.LuaLiveAdapters.objectCallbacks(luaServices);
+            luaHost = new io.github.jvmmw.lua.LuaGameHost(luaContext, java.util.List.of(
                 luaCore,
                 new io.github.jvmmw.lua.SettingsBindings(
                     io.github.jvmmw.luasvc.LuaSectionStores.globalStore(),
                     io.github.jvmmw.luasvc.LuaSectionStores.playerStore(),
-                    io.github.jvmmw.lua.SettingsBindings.Mode.GLOBAL),
-                io.github.jvmmw.lua.UiBindings.withSettingsStore(settingsStore, null),
+                    io.github.jvmmw.lua.SettingsBindings.Mode.PLAYER),
+                io.github.jvmmw.lua.UiBindings.withSettingsStore(settingsStore,
+                    new io.github.jvmmw.lua.UiBindings.UiSeam() {
+                        @Override
+                        public boolean hudVisible() {
+                            return io.github.jvmmw.debug.DebugVars.hud;
+                        }
+
+                        @Override
+                        public void setHudVisible(boolean visible) {
+                            io.github.jvmmw.debug.DebugVars.hud = visible;
+                        }
+
+                        @Override
+                        public void showMessage(String message,
+                                io.github.jvmmw.lua.UiBindings.ShowMode mode) {
+                            if (mode != io.github.jvmmw.lua.UiBindings.ShowMode.NEVER
+                                    && messageQueue != null && message != null && !message.isEmpty()) {
+                                messageQueue.createMessageBox(message);
+                            }
+                        }
+
+                        @Override
+                        public int screenWidth() {
+                            return Gdx.graphics == null ? 0 : Gdx.graphics.getWidth();
+                        }
+
+                        @Override
+                        public int screenHeight() {
+                            return Gdx.graphics == null ? 0 : Gdx.graphics.getHeight();
+                        }
+
+                        @Override
+                        public void registerSettingsPage(java.util.Map<String, Object> options) {
+                            if (options != null) {
+                                luaSettingsPages.add(options);
+                            }
+                        }
+                    }),
                 new io.github.jvmmw.lua.UtilBindings(),
-                new io.github.jvmmw.lua.ObjectBindings(),
+                new io.github.jvmmw.lua.ObjectBindings(luaObjectCallbacks),
                 new io.github.jvmmw.lua.PlayerBindings(
                     new io.github.jvmmw.lua.PlayerBindings.Callbacks() {
                         // player.cpp:425-470 @ f4bec41. The player
@@ -6027,30 +6322,507 @@ public final class JvmMwApp extends ApplicationAdapter {
                             return JvmMwApp.this.commitCrime(
                                 type, victim, faction, arg, victimAware);
                         }
+
+                        // Container gates (player.cpp:294,388-392 @ f4bec41) from the host context.
+                        @Override
+                        public boolean isGlobalOrSelf(long handle) {
+                            return io.github.jvmmw.luasvc.LuaLiveAdapters.playerIsGlobalOrSelf(
+                                luaContext, handle);
+                        }
+
+                        @Override
+                        public boolean isGlobal(long handle) {
+                            return io.github.jvmmw.luasvc.LuaLiveAdapters.playerIsGlobal(
+                                luaContext, handle);
+                        }
+
+                        @Override
+                        public boolean isLocalNonSelf(long handle) {
+                            return io.github.jvmmw.luasvc.LuaLiveAdapters.playerIsLocalNonSelf(
+                                luaContext, handle);
+                        }
+
+                        @Override
+                        public java.util.List<java.util.Map<String, Object>> journalTopics(long handle) {
+                            java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+                            for (io.github.jvmmw.esm.JournalEntry entry : topicJournalEntries) {
+                                java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+                                map.put("id", entry.questId);
+                                map.put("text", entry.text);
+                                map.put("month", (long) entry.month);
+                                map.put("day", (long) entry.day);
+                                map.put("year", (long) (entry.day / 360));
+                                out.add(map);
+                            }
+                            return out;
+                        }
+
+                        @Override
+                        public java.util.List<java.util.Map<String, Object>> journalEntries(long handle) {
+                            java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+                            for (io.github.jvmmw.esm.JournalEntry entry : journalEntries) {
+                                out.add(journalEntryMap(entry));
+                            }
+                            return out;
+                        }
+
+                        @Override
+                        public java.util.Map<String, Object> journalTopic(long handle, String topicId) {
+                            for (io.github.jvmmw.esm.JournalEntry entry : topicJournalEntries) {
+                                if (entry.questId.equalsIgnoreCase(topicId)) {
+                                    return journalEntryMap(entry);
+                                }
+                            }
+                            return null;
+                        }
+
+                        @Override
+                        public java.util.List<java.util.Map<String, Object>> journalTopicEntries(
+                                long handle, String topicId) {
+                            java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+                            for (io.github.jvmmw.esm.JournalEntry entry : topicJournalEntries) {
+                                if (entry.questId.equalsIgnoreCase(topicId)) {
+                                    out.add(journalEntryMap(entry));
+                                }
+                            }
+                            return out;
+                        }
+
+                        @Override
+                        public java.util.List<java.util.Map<String, Object>> quests(long handle) {
+                            java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+                            for (java.util.Map.Entry<String, Integer> entry : journalStages.entrySet()) {
+                                java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+                                map.put("id", entry.getKey());
+                                map.put("stage", (long) entry.getValue());
+                                out.add(map);
+                            }
+                            return out;
+                        }
+
+                        @Override
+                        public int questStage(long handle, String questId) {
+                            return journalStages.getOrDefault(
+                                questId.toLowerCase(java.util.Locale.ROOT), 0);
+                        }
+
+                        @Override
+                        public void setQuestStage(long handle, String questId, int stage) {
+                            recordJournalStage(questId, stage);
+                        }
+
+                        @Override
+                        public void setQuestFinished(long handle, String questId, boolean finished) {
+                            if (finished) {
+                                recordJournalStage(questId, questStage(handle, questId));
+                            }
+                        }
+
+                        @Override
+                        public void addJournalEntry(long handle, String questId, int stage, Long actor) {
+                            recordJournalStage(questId, stage);
+                        }
+
+                        @Override
+                        public void addTopic(long handle, String topicId) {
+                            dialogueJournal.addTopic(topicId, "");
+                        }
+
+                        @Override
+                        public void sendMenuEvent(long handle, String eventName, Object eventData) {
+                            if (luaHost != null) {
+                                luaHost.sendMenuEvent(eventName, eventData);
+                            }
+                        }
+
+                        @Override
+                        public boolean getControlSwitch(long handle, String key) {
+                            return io.github.jvmmw.luasvc.LuaLiveAdapters.ControlSwitches.shared().get(key);
+                        }
+
+                        @Override
+                        public void setControlSwitch(long handle, String key, boolean value) {
+                            io.github.jvmmw.luasvc.LuaLiveAdapters.ControlSwitches.shared().set(key, value);
+                        }
+
+                        @Override
+                        public boolean isTeleportingEnabled(long handle) {
+                            return luaTeleportingEnabled;
+                        }
+
+                        @Override
+                        public void setTeleportingEnabled(long handle, boolean enabled) {
+                            luaTeleportingEnabled = enabled;
+                        }
+
+                        @Override
+                        public double charGenState() {
+                            return chargenActive ? 0 : -1;
+                        }
+
+                        @Override
+                        public java.util.List<java.util.Map<String, Object>> birthSigns() {
+                            return new java.util.ArrayList<>(
+                                io.github.jvmmw.luasvc.LuaLiveAdapters.typesCallbacks(luaServices)
+                                    .birthSigns().values());
+                        }
+
+                        @Override
+                        public String birthSign(long handle) {
+                            return playerIdentity == null || playerIdentity.birthsignId == null
+                                ? "" : playerIdentity.birthsignId;
+                        }
+
+                        @Override
+                        public boolean birthSignExists(String id) {
+                            return luaEsm != null && id != null
+                                && luaEsm.birthSigns.containsKey(id.toLowerCase(java.util.Locale.ROOT));
+                        }
+
+                        @Override
+                        public void setBirthSign(long handle, String id) {
+                            if (playerIdentity != null) {
+                                playerIdentity.birthsignId = id;
+                            }
+                        }
                     }),
                 new io.github.jvmmw.lua.CellBindings(
                     io.github.jvmmw.luasvc.LuaServiceAdapters.cellCallbacks(cellNow, handles, luaEsm)),
                 new io.github.jvmmw.lua.WorldBindings(
-                    io.github.jvmmw.luasvc.LuaServiceAdapters.worldCallbacks(
-                        renderer == null ? null : renderer.cycle, cellNow, calendar, scriptGlobals)),
-                new io.github.jvmmw.lua.AnimationBindings(),
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.worldCallbacks(
+                        luaServices, renderer == null ? null : renderer.cycle, calendar, scriptGlobals)),
+                new io.github.jvmmw.lua.AnimationBindings(
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.animationCallbacks(luaServices)),
                 new io.github.jvmmw.lua.MagicBindings(
-                    io.github.jvmmw.luasvc.LuaServiceAdapters.magicCallbacks(luaEsm, actor -> null)),
-                new io.github.jvmmw.lua.InputBindings()));
-            luaHost.setScriptSource(path -> {
-                try {
-                    return TestData.vfsExists(path)
-                        ? new String(TestData.readBytes(path), java.nio.charset.StandardCharsets.UTF_8) : null;
-                } catch (Exception e) {
-                    return null;
-                }
-            });
+                    io.github.jvmmw.luasvc.LuaServiceAdapters.magicCallbacks(luaEsm, handleObj -> {
+                        if (!(handleObj instanceof Number number)) {
+                            return null;
+                        }
+                        long handle = number.longValue();
+                        if (handles.isPlayerHandle(handle)) {
+                            return knownSpells;
+                        }
+                        io.github.jvmmw.esm.CellRef ref = handles.refOf(handle);
+                        return ref == null || cellBuilder == null
+                            ? null : cellBuilder.luaActorSpells(ref);
+                    })),
+                new io.github.jvmmw.lua.InputBindings(
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.inputCallbacks(luaServices)),
+                new io.github.jvmmw.lua.NearbyBindings(
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.nearbyCallbacks(luaServices)),
+                new io.github.jvmmw.lua.TypesBindings(
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.typesCallbacks(luaServices)),
+                new io.github.jvmmw.lua.AmbientBindings(
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.ambientCallbacks(luaServices)),
+                new io.github.jvmmw.lua.CameraBindings(
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.cameraCallbacks(luaServices, luaCameraState)),
+                new io.github.jvmmw.lua.ContentBindings(
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.contentCallbacks(luaServices, java.util.Map.of())),
+                new io.github.jvmmw.lua.MarkupBindings(new io.github.jvmmw.lua.MarkupBindings.Callbacks() {
+                    @Override
+                    public String readFile(String path) {
+                        return luaScriptSource == null ? null : luaScriptSource.read(path);
+                    }
+                }),
+                new io.github.jvmmw.lua.DebugBindings(
+                    io.github.jvmmw.luasvc.LuaLiveAdapters.debugCallbacks(luaServices)),
+                new io.github.jvmmw.lua.PostprocessingBindings(),
+                new io.github.jvmmw.lua.VfsBindings(new io.github.jvmmw.lua.VfsBindings.Callbacks() {
+                    @Override
+                    public boolean fileExists(String path) {
+                        return TestData.vfsExists(path);
+                    }
+
+                    @Override
+                    public String type(String path) {
+                        return TestData.vfsExists(path) ? "file" : null;
+                    }
+
+                    @Override
+                    public String readText(String path) {
+                        try {
+                            return TestData.vfsExists(path)
+                                ? new String(TestData.readBytes(path),
+                                    java.nio.charset.StandardCharsets.UTF_8) : null;
+                        } catch (Exception e) {
+                            return null;
+                        }
+                    }
+
+                    @Override
+                    public java.util.List<String> lines(String path) {
+                        String text = readText(path);
+                        return text == null ? java.util.List.of()
+                            : java.util.List.of(text.split("\\R"));
+                    }
+                }),
+                new io.github.jvmmw.lua.InterfacesBindings(),
+                new io.github.jvmmw.lua.MenuBindings(),
+                new io.github.jvmmw.lua.AsyncBindings()));
+            luaHost.setScriptSource(luaScriptSource);
+            luaHost.setSelfFactory((key, handle, isPlayer) ->
+                io.github.jvmmw.luasvc.LuaLiveAdapters.selfModule(luaServices, luaObjectCallbacks,
+                    isPlayer ? luaPlayerSelfCallbacks() : null, key, handle, isPlayer));
+            luaHost.setPlayerKey("player");
             luaHost.init();
-            luaHost.loadGlobalScripts(java.util.List.of("scripts/omw/worldeventhandlers.lua"));
+            luaConfig = discoverLuaConfig();
+            if (luaConfig != null && !luaConfig.entries().isEmpty()) {
+                int loaded = luaHost.loadConfigured(luaConfig);
+                luaHost.attachPlayerScripts("player", handles.playerHandle(),
+                    luaConfig.autostart(io.github.jvmmw.lua.LuaScriptsConfig.Flag.PLAYER));
+                if (loadedCell != null) {
+                    attachLuaLocalScripts(loadedCell);
+                }
+                Gdx.app.log("JVM-MW", "Lua scripts loaded=" + loaded
+                    + " missing=" + luaHost.missingScripts() + " failures=" + luaHost.loadFailures());
+            } else {
+                luaHost.loadGlobalScripts(java.util.List.of("scripts/omw/worldeventhandlers.lua"));
+            }
+            io.github.jvmmw.debug.LuaProbe.bind(() -> new io.github.jvmmw.debug.LuaProbe.Snapshot(
+                luaHost.globalScriptCount(), luaHost.localScriptObjectCount(),
+                luaHost.localScriptCount(), luaHost.errorCount(),
+                luaHost.missingScripts(), luaHost.loadFailures()));
             initMwScriptHost();
         } catch (Throwable t) {
             Gdx.app.error("JVM-MW", "Lua host init failed; continuing without Lua", t);
             luaHost = null;
+        }
+    }
+
+    /** Content file names for core.contentFiles (contentbindings list, lowercased). */
+    private java.util.List<String> luaContentFiles() {
+        java.util.List<String> content = settingsStore == null ? java.util.List.of()
+            : settingsStore.getStringArray("content", "Game");
+        if (content == null || content.isEmpty()) {
+            return java.util.List.of("morrowind.esm");
+        }
+        java.util.List<String> out = new java.util.ArrayList<>(content.size());
+        for (String name : content) {
+            out.add(name.toLowerCase(java.util.Locale.ROOT));
+        }
+        return out;
+    }
+
+    /**
+     * Discover .omwscripts texts: builtin first, then content-listed files
+     * (main.cpp:112-113 addContentFile builtin; configuration.cpp:228 @ f4bec41).
+     * Returns null when nothing was found (caller keeps the legacy fallback).
+     */
+    private io.github.jvmmw.lua.LuaScriptsConfig discoverLuaConfig() {
+        if (luaScriptSource == null) {
+            return null;
+        }
+        java.util.List<String> texts = new java.util.ArrayList<>();
+        String builtin = luaScriptSource.read("builtin.omwscripts");
+        if (builtin != null) {
+            texts.add(builtin);
+        }
+        java.util.List<String> content = settingsStore == null ? java.util.List.of()
+            : settingsStore.getStringArray("content", "Game");
+        if (content != null) {
+            for (String name : content) {
+                if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".omwscripts")) {
+                    String text = luaScriptSource.read(name);
+                    if (text != null) {
+                        texts.add(text);
+                    }
+                }
+            }
+        }
+        if (texts.isEmpty()) {
+            return null;
+        }
+        try {
+            return io.github.jvmmw.lua.LuaScriptsConfig.parseAll(texts);
+        } catch (RuntimeException ex) {
+            Gdx.app.error("JVM-MW", "Lua script config parse failed; continuing without autostart", ex);
+            return null;
+        }
+    }
+
+    /** Attach configured local scripts to every ref of a freshly loaded cell. */
+    private void attachLuaLocalScripts(EsmFile.LoadedCell cell) {
+        if (luaHost == null || luaHandles == null || luaConfig == null || cell == null || cell.refs == null) {
+            return;
+        }
+        for (io.github.jvmmw.esm.CellRef ref : cell.refs) {
+            if (ref == null || ref.deleted) {
+                continue;
+            }
+            String type = io.github.jvmmw.luasvc.LuaServiceAdapters.luaTypeName(ref, cell, luaEsm);
+            java.util.List<io.github.jvmmw.lua.LuaScriptsConfig.Entry> entries =
+                luaConfig.localForType(io.github.jvmmw.luasvc.LuaLiveAdapters.typeTagOf(type));
+            if (entries.isEmpty()) {
+                continue;
+            }
+            long handle = luaHandles.registerRef(ref);
+            String key = luaHandles.keyOfHandle(handle);
+            if (key != null) {
+                luaHost.attachLocalScripts(key, handle, entries);
+                luaHost.objectAdded(key);
+            }
+        }
+    }
+
+    /** Cell-load hook: bind stable handles, attach locals, queue OnNewExterior. */
+    private void onLuaCellLoaded(EsmFile.LoadedCell cell) {
+        if (luaHandles == null || cell == null) {
+            return;
+        }
+        luaHandles.bindCurrentCell(cell);
+        attachLuaLocalScripts(cell);
+        if (!cell.interior && luaHost != null) {
+            luaHost.newExterior();
+        }
+    }
+
+    /** debug.reloadLua: unload everything and re-run discovery + attach. */
+    private void reloadLuaScripts() {
+        if (luaHost == null) {
+            return;
+        }
+        luaHost.noGame();
+        luaPlayerAddedFired = false;
+        luaConfig = discoverLuaConfig();
+        if (luaConfig != null && !luaConfig.entries().isEmpty()) {
+            luaHost.loadConfigured(luaConfig);
+            luaHost.attachPlayerScripts("player", luaHandles.playerHandle(),
+                luaConfig.autostart(io.github.jvmmw.lua.LuaScriptsConfig.Flag.PLAYER));
+            if (loadedCell != null) {
+                attachLuaLocalScripts(loadedCell);
+            }
+        } else {
+            luaHost.loadGlobalScripts(java.util.List.of("scripts/omw/worldeventhandlers.lua"));
+        }
+    }
+
+    /** Standard activation for Lua activateBy/runStandardActivation (worldbindings @ f4bec41). */
+    private void runLuaStandardActivation(long handle) {
+        if (luaHandles == null || cellBuilder == null) {
+            return;
+        }
+        io.github.jvmmw.esm.CellRef ref = luaHandles.refOf(handle);
+        if (ref != null) {
+            String msg = cellBuilder.activateRef(ref);
+            Gdx.app.log("JVM-MW", "Lua activate " + ref.refId + ": " + msg);
+        }
+    }
+
+    /** Minimal player callbacks for self modules (crime/journal/control switches). */
+    private io.github.jvmmw.lua.PlayerBindings.Callbacks luaPlayerSelfCallbacks() {
+        return new io.github.jvmmw.lua.PlayerBindings.Callbacks() {
+            @Override
+            public int crimeLevel(long handle) {
+                return playerStats.getBounty();
+            }
+
+            @Override
+            public void setCrimeLevel(long handle, int amount) {
+                playerStats.setBounty(amount);
+                if (amount == 0) {
+                    playerStats.recordCrimeId();
+                }
+            }
+
+            @Override
+            public void addJournalEntry(long handle, String questId, int stage, Long actor) {
+                recordJournalStage(questId, stage);
+            }
+
+            @Override
+            public boolean getControlSwitch(long handle, String key) {
+                return io.github.jvmmw.luasvc.LuaLiveAdapters.ControlSwitches.shared().get(key);
+            }
+
+            @Override
+            public void setControlSwitch(long handle, String key, boolean value) {
+                io.github.jvmmw.luasvc.LuaLiveAdapters.ControlSwitches.shared().set(key, value);
+            }
+        };
+    }
+
+    private java.util.Map<String, Object> journalEntryMap(io.github.jvmmw.esm.JournalEntry entry) {
+        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+        map.put("id", entry.questId);
+        map.put("text", entry.text);
+        map.put("month", (long) entry.month);
+        map.put("day", (long) entry.day);
+        map.put("year", (long) (entry.day / 360));
+        return map;
+    }
+
+    /** Sync the camera mirror from the live eye/yaw/pitch (camerabindings @ f4bec41). */
+    private void syncLuaCameraState() {
+        io.github.jvmmw.luasvc.LuaLiveAdapters.CameraState state = luaCameraState;
+        if (!luaCameraStatic) {
+            state.mode = thirdPerson ? 2 : 1;
+        } else {
+            state.mode = 0;
+        }
+        state.yaw = Math.toRadians(yaw);
+        state.pitch = Math.toRadians(pitch);
+        state.position[0] = eye.x;
+        state.position[1] = -eye.z;
+        state.position[2] = eye.y;
+        state.trackedPosition[0] = eye.x;
+        state.trackedPosition[1] = -eye.z;
+        state.trackedPosition[2] = eye.y - EYE_HEIGHT;
+        double radYaw = state.yaw;
+        double alsoPitch = state.pitch;
+        double cp = Math.cos(alsoPitch);
+        // GL lookDir (sin,cos) -> TES forward/right, up by cross product.
+        double fx = cp * Math.sin(radYaw);
+        double fy = -cp * Math.cos(radYaw);
+        double fz = Math.sin(alsoPitch);
+        double rx = -Math.cos(radYaw);
+        double ry = -Math.sin(radYaw);
+        state.forward[0] = fx;
+        state.forward[1] = fy;
+        state.forward[2] = fz;
+        state.right[0] = rx;
+        state.right[1] = ry;
+        state.right[2] = 0;
+        state.up[0] = ry * fz - 0 * fy;
+        state.up[1] = 0 * fx - rx * fz;
+        state.up[2] = rx * fy - ry * fx;
+        double dx = eye.x - state.trackedPosition[0];
+        double dy = eye.y - state.trackedPosition[2];
+        double dz = eye.z + state.trackedPosition[1];
+        state.thirdPersonDistance = thirdPerson ? Math.sqrt(dx * dx + dy * dy + dz * dz) : 0;
+        if (state.preferredThirdPersonDistance <= 0) {
+            state.preferredThirdPersonDistance = state.thirdPersonDistance;
+        }
+        double fovDegrees = settingsStore == null ? 65
+            : settingsStore.getFloat("fov", "Camera");
+        state.baseFieldOfView = Math.toRadians(fovDegrees);
+        if (state.fieldOfView <= 0) {
+            state.fieldOfView = state.baseFieldOfView;
+        }
+        state.baseViewDistance = io.github.jvmmw.debug.DebugVars.exteriorViewDistance;
+        if (state.viewDistance <= 0) {
+            state.viewDistance = state.baseViewDistance;
+        }
+    }
+
+    /** Push Lua camera writes back (mode/yaw/pitch/static position/FOV/view distance). */
+    private void applyLuaCamera(io.github.jvmmw.luasvc.LuaLiveAdapters.CameraState state) {
+        luaCameraStatic = state.mode == 0;
+        if (thirdPerson != (state.mode == 2) && state.mode >= 1 && state.mode <= 2) {
+            thirdPerson = state.mode == 2;
+            if (cellBuilder != null) {
+                cellBuilder.setFirstPersonActive(!thirdPerson);
+            }
+        }
+        yaw = (float) Math.toDegrees(state.yaw);
+        pitch = (float) Math.max(-89, Math.min(89, Math.toDegrees(state.pitch)));
+        if (luaCameraStatic) {
+            eye.set((float) state.position[0], (float) state.position[2], (float) -state.position[1]);
+        }
+        if (state.fieldOfView > 0 && settingsStore != null) {
+            settingsStore.setFloat("fov", "Camera", (float) Math.toDegrees(state.fieldOfView));
+        }
+        if (state.viewDistance > 0) {
+            io.github.jvmmw.debug.DebugVars.exteriorViewDistance = (float) state.viewDistance;
         }
     }
 
@@ -11208,7 +11980,17 @@ public final class JvmMwApp extends ApplicationAdapter {
                 public void onFinished() {
                     chargenActive = false;
                     if (luaHost != null) {
+                        // New game after a previous session: unload stale scripts
+                        // first (luamanagerimp clear on noGame @ f4bec41).
+                        if (luaPlayerAddedFired) {
+                            luaHost.gameEnded();
+                            reloadLuaScripts();
+                        }
                         luaHost.newGameStarted();
+                        if (!luaPlayerAddedFired) {
+                            luaPlayerAddedFired = true;
+                            luaHost.playerAdded();
+                        }
                     }
                 }
 
@@ -11695,8 +12477,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         profiler.beginFrame();
         if (luaHost != null) {
             try {
-                luaHost.update(Gdx.graphics.getDeltaTime(), isLoading());
+                syncLuaCameraState();
+                // OpenMW engine.cpp @ f4bec41 order: frame (synchronized) before update.
                 luaHost.synchronizedUpdate(Gdx.graphics.getDeltaTime());
+                luaHost.update(Gdx.graphics.getDeltaTime(), isLoading());
             } catch (Throwable t) {
                 if (!luaErrorLogged) {
                     luaErrorLogged = true;

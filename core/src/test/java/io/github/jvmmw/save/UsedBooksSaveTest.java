@@ -43,7 +43,7 @@ class UsedBooksSaveTest {
                 .build();
         SaveSnapshot loaded = SaveFormat.deserialize(SaveFormat.serialize(snapshot));
         assertEquals(List.of("bookskilllongblade1", "bookskillmarksman1"), loaded.usedBooks());
-        assertEquals(12, SaveFormat.serialize(snapshot)[7]);
+        assertEquals(13, SaveFormat.serialize(snapshot)[7]);
     }
 
     @Test

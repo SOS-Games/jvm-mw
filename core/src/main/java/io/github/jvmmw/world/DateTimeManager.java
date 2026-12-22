@@ -222,6 +222,11 @@ public final class DateTimeManager {
         mSimulationTimeScale = Math.max(0f, scale);
     }
 
+    // OpenMW apps/openmw/mwworld/datetimemanager.cpp (setGameTimeScale) @ f4bec41
+    public void setGameTimeScale(float scale) {
+        mGameTimeScale = Math.max(0f, scale);
+    }
+
     // OpenMW apps/openmw/mwworld/datetimemanager.cpp:248-253 @ f4bec41
     public void unpause(String tag) {
         if (mPausedTags.contains(tag))

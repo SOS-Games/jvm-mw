@@ -160,6 +160,56 @@ public final class LuaServiceAdapters {
                 return loaded != null && !loaded.interior;
             }
 
+            // cellbindings.cpp:97-99 @ f4bec41 (id/region). Exterior string id
+            // is the "gridX,gridY" text; interior is the cell name.
+            @Override
+            public String id(long cell) {
+                EsmFile.LoadedCell loaded = cellFor(cell, cellNow, handles);
+                if (loaded == null) {
+                    return "";
+                }
+                return loaded.interior
+                        ? loaded.name
+                        : loaded.gridX + "," + loaded.gridY;
+            }
+
+            @Override
+            public String region(long cell) {
+                EsmFile.LoadedCell loaded = cellFor(cell, cellNow, handles);
+                return loaded == null || loaded.region == null || loaded.region.isEmpty()
+                        ? null : loaded.region;
+            }
+
+            // cellbindings.cpp:114-120 @ f4bec41 (noSleep tag from DATA flags).
+            @Override
+            public boolean noSleep(long cell) {
+                EsmFile.LoadedCell loaded = cellFor(cell, cellNow, handles);
+                return loaded != null && loaded.noSleep;
+            }
+
+            // cellbindings.cpp:105-107 @ f4bec41 (hasSky: exterior or quasi-exterior;
+            // quasi flag is not carried, so exterior only).
+            @Override
+            public boolean hasSky(long cell) {
+                EsmFile.LoadedCell loaded = cellFor(cell, cellNow, handles);
+                return loaded != null && !loaded.interior;
+            }
+
+            // cellbindings.cpp:122-128 @ f4bec41 (isInSameSpace): true when the
+            // object handle resolves into this same loaded cell.
+            @Override
+            public boolean inSameSpace(long cell, long objectHandle) {
+                EsmFile.LoadedCell loaded = cellFor(cell, cellNow, handles);
+                if (loaded == null || handles == null) {
+                    return false;
+                }
+                CellRef ref = handles.refOf(objectHandle);
+                if (ref == null) {
+                    return handles.isPlayerHandle(objectHandle);
+                }
+                return loaded.refs.contains(ref);
+            }
+
             // OpenMW apps/openmw/mwlua/cellbindings.cpp:130-135 @ f4bec41
             // (waterLevel nil without water; -1 means none here).
             @Override
@@ -295,7 +345,7 @@ public final class LuaServiceAdapters {
         return result;
     }
 
-    private static String luaTypeName(CellRef ref, EsmFile.LoadedCell cell, EsmFile esmFile) {
+    public static String luaTypeName(CellRef ref, EsmFile.LoadedCell cell, EsmFile esmFile) {
         String id = ref.refId == null ? "" : ref.refId;
         if ("Player".equalsIgnoreCase(id)) {
             return "Player";
@@ -558,7 +608,7 @@ public final class LuaServiceAdapters {
         return result;
     }
 
-    private static Map<String, Object> spellMap(EsmSpell spell) {
+    static Map<String, Object> spellMap(EsmSpell spell) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", spell.id);
         map.put("name", spell.name);
@@ -569,7 +619,7 @@ public final class LuaServiceAdapters {
         return map;
     }
 
-    private static Map<String, Object> enchantmentMap(EsmEnchantment enchantment) {
+    static Map<String, Object> enchantmentMap(EsmEnchantment enchantment) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", enchantment.id);
         map.put("type", enchantment.type);
@@ -580,7 +630,7 @@ public final class LuaServiceAdapters {
         return map;
     }
 
-    private static Map<String, Object> effectMap(EsmMagicEffect effect) {
+    static Map<String, Object> effectMap(EsmMagicEffect effect) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", effect.id);
         map.put("index", effect.index);

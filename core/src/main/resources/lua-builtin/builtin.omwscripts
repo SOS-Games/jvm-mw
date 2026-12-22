@@ -1,0 +1,10 @@
+# jvm-mw builtin Lua scripts (OpenMW files/data-mw + settings framework
+# subset, @ f4bec41). Shipped but not autostarted here: combat/local,
+# combat/menu, music/music (+helpers, music/settings),
+# playerskillhandlers, esmfallbacks, settings/menu — their Lua parity
+# or UI framework (mwui) is not in yet; native Java ports of combat,
+# skill progression and music run meanwhile.
+GLOBAL: scripts/omw/settings/global.lua
+PLAYER: scripts/omw/settings/player.lua
+GLOBAL: scripts/omw/cellhandlers.lua
+GLOBAL: scripts/omw/combat/global.lua

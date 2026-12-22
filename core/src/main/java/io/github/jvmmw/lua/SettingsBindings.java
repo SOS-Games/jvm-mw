@@ -150,20 +150,23 @@ public final class SettingsBindings implements LuaApiModule, LuaBindingPackage {
 
         // storage.cpp:176-179 (GLOBAL), 188-190 (LOCAL, read-only),
         // 200-202 (PLAYER), 218-220 (MENU), 230-232 (LOAD has none).
+        // DIFFERS: one registry serves every container, so section objects
+        // stay writable in PLAYER mode too (the settings framework writes
+        // global sections there); read-only applies to the flattened ops.
         if (mode != Mode.LOAD) {
-            api.function("globalSection", args -> snapshot(globalStore, args.string(1)));
+            api.function("globalSection", args -> sectionObject(globalStore, args.string(1), false));
         }
         // storage.cpp:203-205 (PLAYER), 215-217 (MENU), 230-232 (LOAD).
         if (mode == Mode.PLAYER || mode == Mode.MENU || mode == Mode.LOAD) {
-            api.function("playerSection", args -> snapshot(playerStore, args.string(1)));
+            api.function("playerSection", args -> sectionObject(playerStore, args.string(1), mode == Mode.LOAD));
         }
         // storage.cpp:179 (GLOBAL allGlobalSections).
         if (mode == Mode.GLOBAL) {
-            api.function("allGlobalSections", args -> allSnapshots(globalStore));
+            api.function("allGlobalSections", args -> allSnapshots(globalStore, false));
         }
         // storage.cpp:206 (PLAYER), 221 (MENU) allPlayerSections.
         if (mode == Mode.PLAYER || mode == Mode.MENU) {
-            api.function("allPlayerSections", args -> allSnapshots(playerStore));
+            api.function("allPlayerSections", args -> allSnapshots(playerStore, !playerMutable));
         }
 
         installSectionOps(api, "global", globalStore, globalMutable, mode != Mode.LOAD);
@@ -250,14 +253,77 @@ public final class SettingsBindings implements LuaApiModule, LuaBindingPackage {
         return values == null ? Map.of() : new LinkedHashMap<>(values);
     }
 
-    // storage.cpp:316-323 @ f4bec41 (getAllSections), as snapshots.
-    private static Map<String, Object> allSnapshots(Store store) {
+    /**
+     * Section userdata shape (storage.cpp:127-169 @ f4bec41): data fields
+     * plus get/getCopy/asTable/subscribe/reset/removeOnExit/setLifeTime/set
+     * methods. Colon calls pass the section as argument 1 (ignored here).
+     * DIFFERS: data fields are a snapshot (upstream is a live view; get()
+     * reads live), and subscribe callbacks never fire (Lua functions
+     * cannot cross into Java).
+     */
+    private static io.github.sosgames.engine.lua.LuaObjectTable sectionObject(
+            Store store, String section, boolean readOnly) {
+        checkActive(store);
+        io.github.sosgames.engine.lua.LuaObjectTable table =
+            new io.github.sosgames.engine.lua.LuaObjectTable();
+        Map<String, Object> values = store.sectionValues(section);
+        if (values != null) {
+            table.putAll(values);
+        }
+        table.putIfAbsent("get", (io.github.sosgames.engine.lua.LuaFunction) args -> {
+            checkActive(store);
+            return store.get(section, args.string(2));
+        });
+        table.putIfAbsent("getCopy", (io.github.sosgames.engine.lua.LuaFunction) args -> {
+            checkActive(store);
+            return store.get(section, args.string(2));
+        });
+        table.putIfAbsent("asTable", (io.github.sosgames.engine.lua.LuaFunction) args -> {
+            checkActive(store);
+            return snapshot(store, section);
+        });
+        table.putIfAbsent("subscribe", (io.github.sosgames.engine.lua.LuaFunction) args -> null);
+        table.putIfAbsent("set", (io.github.sosgames.engine.lua.LuaFunction) args -> {
+            checkActive(store);
+            checkWritable(readOnly);
+            store.set(section, args.string(2), args.count() > 2 ? args.value(3) : null);
+            return null;
+        });
+        table.putIfAbsent("reset", (io.github.sosgames.engine.lua.LuaFunction) args -> {
+            checkActive(store);
+            checkWritable(readOnly);
+            store.reset(section, tableArg(args, 2));
+            return null;
+        });
+        table.putIfAbsent("removeOnExit", (io.github.sosgames.engine.lua.LuaFunction) args -> {
+            checkActive(store);
+            checkWritable(readOnly);
+            store.setLifeTime(section, LIFE_TIME_TEMPORARY);
+            return null;
+        });
+        table.putIfAbsent("setLifeTime", (io.github.sosgames.engine.lua.LuaFunction) args -> {
+            checkActive(store);
+            checkWritable(readOnly);
+            store.setLifeTime(section, (int) args.number(2));
+            return null;
+        });
+        return table;
+    }
+
+    private static void checkWritable(boolean readOnly) {
+        if (readOnly) {
+            throw new IllegalStateException("Access to storage is read only");
+        }
+    }
+
+    // storage.cpp:316-323 @ f4bec41 (getAllSections), as section objects.
+    private static Map<String, Object> allSnapshots(Store store, boolean readOnly) {
         checkActive(store);
         Map<String, Object> all = new LinkedHashMap<>();
         List<String> names = store.sectionNames();
         if (names != null) {
             for (String name : names) {
-                all.put(name, snapshot(store, name));
+                all.put(name, sectionObject(store, name, readOnly));
             }
         }
         return all;

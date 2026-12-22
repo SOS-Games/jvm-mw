@@ -270,9 +270,125 @@ public final class NpcMannequin {
     private final Map<String, KfFile> kfs = new HashMap<>();
     private final List<NpcActor> actors = new ArrayList<>();
 
+    /** Lua event listeners (luamanagerimp.cpp actorDied/onHit @ f4bec41). */
+    public interface DeathListener { void onActorDied(CellRef ref); }
+    public interface HitListener { void onActorHit(CellRef target, CellRef attacker); }
+    private DeathListener deathListener;
+    private HitListener hitListener;
+    public void setDeathListener(DeathListener listener) { this.deathListener = listener; }
+    public void setHitListener(HitListener listener) { this.hitListener = listener; }
+
     /** Live actor list for the debug path publisher (actorspaths.cpp @ f4bec41). */
     public List<NpcActor> actors() {
         return actors;
+    }
+
+    // Lua service accessors (openmw.nearby/world/magic/animation): plain data
+    // so callers outside this package never touch the package-private actor type.
+    /** Placement refs of all live actors, in spawn order. */
+    public List<CellRef> actorCellRefs() {
+        List<CellRef> out = new ArrayList<>();
+        for (NpcActor actor : actors) {
+            if (actor.cellRef != null) {
+                out.add(actor.cellRef);
+            }
+        }
+        return out;
+    }
+
+    private NpcActor actorForRef(CellRef ref) {
+        if (ref == null) {
+            return null;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.cellRef == ref) {
+                return actor;
+            }
+        }
+        return null;
+    }
+
+    /** Spell ids the live actor for {@code ref} knows (record spells until learnt); empty when none. */
+    public List<String> actorSpellIds(CellRef ref) {
+        NpcActor actor = actorForRef(ref);
+        if (actor == null) {
+            return List.of();
+        }
+        if (actor.creature && actor.creaRecord != null) {
+            return new ArrayList<>(actor.creaRecord.spells);
+        }
+        return actor.spells != null ? actor.spells.getSpells() : List.of();
+    }
+
+    /** Live TES position of the actor for {@code ref}, or null when no live actor. */
+    public float[] actorPositionTes(CellRef ref) {
+        NpcActor actor = actorForRef(ref);
+        return actor == null ? null : new float[] {actor.tesPos[0], actor.tesPos[1], actor.tesPos[2]};
+    }
+
+    /** True when a live actor exists for {@code ref} and is not dead. */
+    public boolean actorAlive(CellRef ref) {
+        NpcActor actor = actorForRef(ref);
+        return actor != null && actor.vitals != null && actor.vitals.health > 0;
+    }
+
+    /** True when the actor's kf carries this animation group (Lua hasAnimation). */
+    public boolean actorHasAnimationGroup(CellRef ref, String group) {
+        NpcActor actor = actorForRef(ref);
+        return actor != null && actor.kf != null && actor.kf.hasGroup(group);
+    }
+
+    /** Current animation group of the live actor for {@code ref}, or null. */
+    public String actorCurrentGroup(CellRef ref) {
+        NpcActor actor = actorForRef(ref);
+        return actor != null && actor.idle != null ? actor.idle.group : null;
+    }
+
+    /** Live spell store of the actor for {@code ref}, or null (Lua magic seam). */
+    public io.github.jvmmw.actor.Spells actorSpells(CellRef ref) {
+        NpcActor actor = actorForRef(ref);
+        return actor != null ? actor.spells : null;
+    }
+
+    /** Current time inside {@code group} for the actor, or -1 when not playing it. */
+    public float actorAnimTime(CellRef ref, String group) {
+        NpcActor actor = actorForRef(ref);
+        if (actor == null || actor.idle == null || group == null
+                || !group.equalsIgnoreCase(actor.idle.group)) {
+            return -1f;
+        }
+        return actor.idle.time;
+    }
+
+    /** Time of a text key (exact text, case-insensitive) in the actor's kf, or -1. */
+    public float actorTextKeyTime(CellRef ref, String key) {
+        NpcActor actor = actorForRef(ref);
+        if (actor == null || actor.kf == null || key == null) {
+            return -1f;
+        }
+        for (KfFile.TextKey textKey : actor.kf.textKeys) {
+            if (key.equalsIgnoreCase(textKey.text)) {
+                return textKey.time;
+            }
+        }
+        return -1f;
+    }
+
+    /** Move the live actor for {@code ref} to a TES position (Lua teleport). */
+    public boolean teleportActorTo(CellRef ref, float x, float y, float z) {
+        NpcActor actor = actorForRef(ref);
+        if (actor == null) {
+            return false;
+        }
+        actor.tesPos[0] = x;
+        actor.tesPos[1] = y;
+        actor.tesPos[2] = z;
+        if (ref != null) {
+            ref.pos[0] = x;
+            ref.pos[1] = y;
+            ref.pos[2] = z;
+        }
+        return true;
     }
     private final Ray pickRay = new Ray();
     private final BoundingBox pickBox = new BoundingBox();
@@ -4995,6 +5111,11 @@ public final class NpcMannequin {
         if (!actor.creature) {
             actor.hostile = true;
         }
+        if (hitListener != null && actor.cellRef != null) {
+            NpcActor casterActorForHit = casterPlaced == null ? null : byPlaced(casterPlaced);
+            hitListener.onActorHit(actor.cellRef,
+                    casterActorForHit == null ? null : casterActorForHit.cellRef);
+        }
         playHitAnim(actor);
         if (byPlayer) {
             noteSpellResult(targetPlaced);
@@ -5368,6 +5489,9 @@ public final class NpcMannequin {
 
     private void kill(NpcActor actor) {
         actor.dead = true;
+        if (deathListener != null && actor.cellRef != null) {
+            deathListener.onActorDied(actor.cellRef);
+        }
         actor.hostile = false;
         stopAttack(actor);
         actor.attackCooldownLeft = 0f;

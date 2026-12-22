@@ -2314,6 +2314,59 @@ public final class CellSceneBuilder {
         return mannequin == null ? java.util.List.of() : mannequin.actors();
     }
 
+    // Lua service pass-throughs (plain data; see NpcMannequin).
+    public java.util.List<io.github.jvmmw.esm.CellRef> luaActorCellRefs() {
+        return mannequin == null ? java.util.List.of() : mannequin.actorCellRefs();
+    }
+
+    public java.util.List<String> luaActorSpellIds(io.github.jvmmw.esm.CellRef ref) {
+        return mannequin == null ? java.util.List.of() : mannequin.actorSpellIds(ref);
+    }
+
+    public float[] luaActorPositionTes(io.github.jvmmw.esm.CellRef ref) {
+        return mannequin == null ? null : mannequin.actorPositionTes(ref);
+    }
+
+    public boolean luaActorAlive(io.github.jvmmw.esm.CellRef ref) {
+        return mannequin != null && mannequin.actorAlive(ref);
+    }
+
+    public boolean luaActorHasAnimationGroup(io.github.jvmmw.esm.CellRef ref, String group) {
+        return mannequin != null && mannequin.actorHasAnimationGroup(ref, group);
+    }
+
+    public String luaActorCurrentGroup(io.github.jvmmw.esm.CellRef ref) {
+        return mannequin == null ? null : mannequin.actorCurrentGroup(ref);
+    }
+
+    public io.github.jvmmw.actor.Spells luaActorSpells(io.github.jvmmw.esm.CellRef ref) {
+        return mannequin == null ? null : mannequin.actorSpells(ref);
+    }
+
+    public float luaActorAnimTime(io.github.jvmmw.esm.CellRef ref, String group) {
+        return mannequin == null ? -1f : mannequin.actorAnimTime(ref, group);
+    }
+
+    public float luaActorTextKeyTime(io.github.jvmmw.esm.CellRef ref, String key) {
+        return mannequin == null ? -1f : mannequin.actorTextKeyTime(ref, key);
+    }
+
+    public boolean luaTeleportActorTo(io.github.jvmmw.esm.CellRef ref, float x, float y, float z) {
+        return mannequin != null && mannequin.teleportActorTo(ref, x, y, z);
+    }
+
+    public void setLuaDeathListener(NpcMannequin.DeathListener listener) {
+        if (mannequin != null) {
+            mannequin.setDeathListener(listener);
+        }
+    }
+
+    public void setLuaHitListener(NpcMannequin.HitListener listener) {
+        if (mannequin != null) {
+            mannequin.setHitListener(listener);
+        }
+    }
+
     public java.util.List<io.github.jvmmw.actor.EffectInstance> playerEffectsLive() {
         return mannequin == null ? java.util.List.of() : mannequin.playerEffectsLive();
     }
