@@ -80,6 +80,7 @@ public final class EngineConsole {
         registry.register(new MapInfoCommand());
         registry.register(new PlayerCraftingCommand());
         registry.register(new PlayerDialogueCommand());
+        registry.register(new PlayerTravelCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
     }
@@ -326,6 +327,35 @@ public final class EngineConsole {
                 .put("playerRace", bound ? snapshot.playerRace() : "")
                 .put("playerFemale", bound && snapshot.playerFemale())
                 .put("factionRanks", ranks);
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Live travel destinations for the talking actor
+     * (travelwindow.cpp @ f4bec41): label|price|hours rows,
+     * interior-merchant flag, and player gold. Unbound headless.
+     */
+    private static final class PlayerTravelCommand implements Command {
+        @Override
+        public String name() {
+            return "player.travel";
+        }
+
+        @Override
+        public String description() {
+            return "Priced travel destinations for the talking actor (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            TravelProbe.Snapshot snapshot = TravelProbe.snapshot();
+            boolean bound = snapshot != null;
+            Json.Obj data = Json.obj()
+                .put("bound", bound)
+                .put("merchantInterior", bound && snapshot.merchantInterior())
+                .put("playerGold", bound ? snapshot.playerGold() : 0)
+                .put("destinations", bound ? String.join(";", snapshot.entries()) : "");
             return CommandResult.ok(data);
         }
     }

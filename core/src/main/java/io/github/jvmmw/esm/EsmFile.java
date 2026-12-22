@@ -66,6 +66,10 @@ public final class EsmFile {
     public final Set<String> actorIds = new HashSet<>();
     public final List<String> interiorNames = new ArrayList<>();
     public final Set<String> interiorNameSet = new HashSet<>();
+    /** Exterior CELL NAME by packed grid, retained during cell scans (travel labels). */
+    public final Map<Long, String> exteriorNames = new LinkedHashMap<>();
+    /** Exterior CELL RGNN string by packed grid, retained during cell scans. */
+    public final Map<Long, String> exteriorRegions = new LinkedHashMap<>();
     public final Map<String, CellRef> inboundSpawns = new LinkedHashMap<>();
     /** All teleport doors into a cell (lowercase destCell), in file order. */
     private final Map<String, List<CellRef>> inboundCandidates = new HashMap<>();
@@ -277,6 +281,9 @@ public final class EsmFile {
         found.spells = file.spells;
         found.sounds = file.sounds;
         found.regions = file.regions;
+        found.exteriorNames = file.exteriorNames;
+        found.exteriorRegions = file.exteriorRegions;
+        found.interiorNameSet = file.interiorNameSet;
         found.factions = file.factions;
         found.enchants = file.enchants;
         found.magicEffects = file.magicEffects;
@@ -397,6 +404,9 @@ public final class EsmFile {
         center.spells = file.spells;
         center.sounds = file.sounds;
     center.regions = file.regions;
+        center.exteriorNames = file.exteriorNames;
+        center.exteriorRegions = file.exteriorRegions;
+        center.interiorNameSet = file.interiorNameSet;
         center.factions = file.factions;
         center.enchants = file.enchants;
         center.magicEffects = file.magicEffects;
@@ -2293,6 +2303,18 @@ public final class EsmFile {
             interiorNames.add(head.name);
             interiorNameSet.add(head.name.toLowerCase(Locale.ROOT));
         }
+        if (!interior) {
+            // Travel-window labels (World::getCellName): retain the
+            // exterior NAME and RGNN per packed grid for every cell
+            // this scan passes, taken or not.
+            long gridKey = GlobalMapImage.cellKey(head.gridX, head.gridY);
+            if (!head.name.isEmpty()) {
+                exteriorNames.put(gridKey, head.name);
+            }
+            if (!head.region.isEmpty()) {
+                exteriorRegions.put(gridKey, head.region);
+            }
+        }
         boolean takeInterior = interior && wanted != null && matchWanted(wanted, head.name);
         boolean takeExterior = !interior && wanted == null
             && (inCellGrid(head.gridX, head.gridY, gridX, gridY, radius)
@@ -2880,6 +2902,12 @@ public final class EsmFile {
         public Map<String, EsmSpell> spells = Map.of();
         public Map<String, EsmSound> sounds = Map.of();
         public Map<String, RegionData> regions = Map.of();
+        /** Exterior CELL NAME by packed grid (travel-window labels). */
+        public Map<Long, String> exteriorNames = Map.of();
+        /** Exterior CELL RGNN region string by packed grid. */
+        public Map<Long, String> exteriorRegions = Map.of();
+        /** Lowercase interior cell names in the loaded data (destination filter). */
+        public Set<String> interiorNameSet = Set.of();
         public Map<String, EsmFaction> factions = Map.of();
         public Map<String, EsmEnchantment> enchants = Map.of();
         public Map<String, EsmMagicEffect> magicEffects = Map.of();

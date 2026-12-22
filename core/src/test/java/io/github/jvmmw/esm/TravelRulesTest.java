@@ -60,4 +60,41 @@ class TravelRulesTest {
         assertFalse(TravelRules.canAfford(99, 100));
         assertTrue(TravelRules.canAfford(101, 100));
     }
+
+    // Live GMST reads (travelwindow.cpp:61, :68, :210 @ f4bec41):
+    // modded settings move prices, hours, and the flat fare.
+    @Test
+    void gmstOverrides() {
+        TravelRules.Gmsts modded = new TravelRules.Gmsts(25, 1000f, 8000f);
+        // Interior flat fare reads the GMST (:61).
+        assertEquals(25, TravelRules.basePrice(modded, true, 999999, 0, 0, 0));
+        // Exterior: 8000 / 1000 = 8 (:68-70).
+        assertEquals(8, TravelRules.basePrice(modded, false, 8000, 0, 0, 0));
+        // Zero mult falls back to the raw truncated distance (:71-72).
+        TravelRules.Gmsts zeroMult = new TravelRules.Gmsts(10, 0f, 16000f);
+        assertEquals(8000, TravelRules.basePrice(zeroMult, false, 8000.7, 0, 0, 0));
+        // Hours: 16000 / 8000 = 2 (:212).
+        assertEquals(2, TravelRules.travelHours(modded, false, 16000, 0));
+        // Vanilla record matches the legacy constants path.
+        assertEquals(2, TravelRules.basePrice(TravelRules.Gmsts.VANILLA, false, 8000, 0, 0, 0));
+        assertEquals(1, TravelRules.travelHours(TravelRules.Gmsts.VANILLA, false, 16000, 0));
+    }
+
+    // World::getCellName + travelwindow.cpp:134-155 @ f4bec41:
+    // interior destinations keep their cell name; exterior cells
+    // show their NAME, else the region display name, else the
+    // RGNN string, else the grid.
+    @Test
+    void destinationLabels() {
+        assertEquals("Vivec, Arena Holding Cell",
+            TravelRules.destinationLabel("Vivec, Arena Holding Cell", "", "", "", 3, -8));
+        assertEquals("Bitter Coast",
+            TravelRules.destinationLabel("", "Bitter Coast", "Bitter Coast Region", "bitter coast region", 3, -8));
+        assertEquals("Bitter Coast Region",
+            TravelRules.destinationLabel("", "", "Bitter Coast Region", "bitter coast region", 3, -8));
+        assertEquals("bitter coast region",
+            TravelRules.destinationLabel("", "", "", "bitter coast region", 3, -8));
+        assertEquals("3,-8",
+            TravelRules.destinationLabel("", "", "", "", 3, -8));
+    }
 }

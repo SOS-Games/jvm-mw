@@ -367,7 +367,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String pendingEnchantGemId;
     /** True while the enchanting screen runs in self-enchant mode (enchantingdialog.cpp:170 @ f4bec41). */
     private boolean pendingEnchantSelf;
-    private java.util.List<EsmNpc.TransportDest> pendingTravelDests = java.util.List.of();
+    /** One priced travel-window row (travelwindow.cpp:49-106 @ f4bec41). */
+    private record TravelEntry(EsmNpc.TransportDest dest, String label, int price, int hours) {
+    }
+
+    private java.util.List<TravelEntry> pendingTravel = java.util.List.of();
     private final String[] alchemySlotIds = new String[4];
     // Generated-record dedup sets and id counter (session-local).
     private final java.util.Set<String> generatedEnchantIds = new java.util.HashSet<>();
@@ -889,6 +893,9 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final Map<String, Map<String, io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell>>
         placedLocksByCell = new HashMap<>();
     private final float[] doorArrivalPos = new float[3];
+    /** GetPCTraveling flag (travelwindow.cpp:187 @ f4bec41): set on travel, cleared after the arrival frame's scripts ran. */
+    private boolean playerTraveling;
+    private boolean travelClearPending;
     /** Reused so the underwater clear does not allocate. */
     private final float[] underFog = new float[3];
     private float doorArrivalYaw;
@@ -2478,6 +2485,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     private static final float EYE_HEIGHT = BulletWorld.EYE_HEIGHT;
 
     private void frameCellCamera() {
+        // GetPCTraveling reset (travelwindow.cpp:185-186): the arrival
+        // frame's scripts already ran with the flag set.
+        if (travelClearPending) {
+            playerTraveling = false;
+            travelClearPending = false;
+        }
         camera.near = 1f;
         camera.far = loadedCell.interior
             ? Math.max(8000f, CellLighting.VIEW_DISTANCE + 256f)
@@ -2488,6 +2501,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             snapWalk();
             doorArrival = false;
             tpMode = false;
+            if (playerTraveling) {
+                travelClearPending = true;
+            }
             Gdx.app.log("JVM-MW", "spawn door DODT tes=(" + doorArrivalPos[0] + ','
                 + doorArrivalPos[1] + ',' + doorArrivalPos[2] + ')');
             updateLookDir();
@@ -5081,28 +5097,83 @@ public final class JvmMwApp extends ApplicationAdapter {
         return gx + "," + gy;
     }
 
+    /** Travel GMSTs read live (travelwindow.cpp:61, :68, :210 @ f4bec41). */
+    private TravelRules.Gmsts travelGmsts() {
+        return new TravelRules.Gmsts(
+            (int) gmstFloatOr("fMagesGuildTravel", TravelRules.F_MAGES_GUILD_TRAVEL),
+            gmstFloatOr("fTravelMult", TravelRules.F_TRAVEL_MULT),
+            gmstFloatOr("fTravelTimeMult", TravelRules.F_TRAVEL_TIME_MULT));
+    }
+
+    // World::getCellName @ f4bec41 over the retained exterior
+    // NAME/RGNN index (travelwindow.cpp:134-155).
+    private String travelLabel(EsmNpc.TransportDest dest) {
+        int gx = Math.floorDiv((int) dest.pos[0], 8192);
+        int gy = Math.floorDiv((int) dest.pos[1], 8192);
+        String exteriorName = "";
+        String regionDisplay = "";
+        String regionName = "";
+        if (loadedCell != null) {
+            long key = io.github.jvmmw.esm.GlobalMapImage.cellKey(gx, gy);
+            exteriorName = loadedCell.exteriorNames.getOrDefault(key, "");
+            regionName = loadedCell.exteriorRegions.getOrDefault(key, "");
+            io.github.jvmmw.esm.RegionData region = regionName.isEmpty() ? null
+                : loadedCell.regions.get(regionName.toLowerCase(java.util.Locale.ROOT));
+            if (region != null) {
+                regionDisplay = region.name == null ? "" : region.name;
+            }
+        }
+        return TravelRules.destinationLabel(dest.cellName, exteriorName, regionDisplay, regionName, gx, gy);
+    }
+
+    /**
+     * Priced travel rows for the talking actor (travelwindow.cpp:117-173
+     * @ f4bec41): interior-cell destinations naming unknown cells are
+     * skipped (:147-152). The follower fare stays 0: companions do not
+     * yet cross cells in Java, so nobody is charged for a follower
+     * trip that cannot happen (ActionTeleport follower rules deferred
+     * with companion persistence).
+     */
+    private java.util.List<TravelEntry> travelEntries() {
+        if (loadedCell == null || talkNpc == null) {
+            return java.util.List.of();
+        }
+        boolean merchantInterior = loadedCell.interior;
+        TravelRules.Gmsts gmsts = travelGmsts();
+        float feetY = eye.y - EYE_HEIGHT;
+        java.util.List<TravelEntry> entries = new java.util.ArrayList<>();
+        for (EsmNpc.TransportDest dest : talkNpc.transport) {
+            boolean namedCell = dest.cellName != null && !dest.cellName.isEmpty();
+            if (namedCell && !loadedCell.interiorNameSet.contains(
+                    dest.cellName.toLowerCase(java.util.Locale.ROOT))) {
+                continue;
+            }
+            double dx = dest.pos[0] - eye.x;
+            double dy = dest.pos[1] + eye.z;
+            double dz = dest.pos[2] - feetY;
+            int base = TravelRules.basePrice(gmsts, merchantInterior, dx, dy, dz, 0);
+            int price = TravelRules.offerPrice(base, playerStats.mercantile(),
+                barterSellerMercantile(), derivedDisposition(barterNpc != null ? barterNpc : talkNpc), playerStats.luck(),
+                playerStats.personality(), barterSellerLuck(), barterSellerPersonality(),
+                barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
+            int hours = TravelRules.travelHours(gmsts, merchantInterior, dx, dy);
+            entries.add(new TravelEntry(dest, travelLabel(dest), price, hours));
+        }
+        return entries;
+    }
+
     /** Travel destinations from the talking actor's transport list. */
     private void openTravel() {
         if (travelScreen == null || uiStack == null || talkNpc == null) {
             return;
         }
         beginServiceMerchant();
-        pendingTravelDests = talkNpc.transport;
+        pendingTravel = travelEntries();
         java.util.List<TravelScreen.Destination> destinations = new java.util.ArrayList<>();
-        for (int i = 0; i < pendingTravelDests.size(); i++) {
-            EsmNpc.TransportDest dest = pendingTravelDests.get(i);
-            double dx = dest.pos[0] - eye.x;
-            double dy = dest.pos[1] + eye.z;
-            double dz = dest.pos[2] - eye.y;
-            int base = TravelRules.basePrice(false, dx, dy, dz, 0);
-            int price = TravelRules.offerPrice(base, playerStats.mercantile(),
-                barterSellerMercantile(), derivedDisposition(barterNpc), playerStats.luck(),
-                playerStats.personality(), barterSellerLuck(), barterSellerPersonality(),
-                barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
-            int hours = TravelRules.travelHours(false, dx, dy);
-            String name = dest.cellName != null && !dest.cellName.isEmpty()
-                ? dest.cellName : travelGridName(dest);
-            destinations.add(new TravelScreen.Destination(String.valueOf(i), name, price, hours));
+        for (int i = 0; i < pendingTravel.size(); i++) {
+            TravelEntry entry = pendingTravel.get(i);
+            destinations.add(new TravelScreen.Destination(
+                String.valueOf(i), entry.label(), entry.price(), entry.hours()));
         }
         travelScreen.show(destinations, playerGoldNow());
         pushService(travelScreen);
@@ -7437,6 +7508,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                 @Override
                 public boolean getPlayerSleeping() {
                     return playerSleepingNow();
+                }
+
+                // travelwindow.cpp:185-187 @ f4bec41.
+                @Override
+                public boolean isPlayerTraveling() {
+                    return playerTraveling;
                 }
 
                 @Override
@@ -12496,13 +12573,21 @@ public final class JvmMwApp extends ApplicationAdapter {
                 } catch (RuntimeException e) {
                     return;
                 }
-                if (index < 0 || index >= pendingTravelDests.size()) {
+                if (index < 0 || index >= pendingTravel.size()) {
                     return;
                 }
-                if (!spendGold(destination.price())) {
+                TravelEntry entry = pendingTravel.get(index);
+                if (!spendGold(entry.price())) {
                     return;
                 }
-                creditServiceMerchant(destination.price());
+                // GetPCTraveling flag (travelwindow.cpp:187); interior
+                // merchants also play the mysticism cast (:189-191).
+                playerTraveling = true;
+                travelClearPending = false;
+                if (loadedCell != null && loadedCell.interior) {
+                    playUiSound("mysticism cast");
+                }
+                creditServiceMerchant(entry.price());
                 if (renderer != null && renderer.cycle != null) {
                     io.github.jvmmw.world.CalendarGlobals.advance(calendar, renderer.cycle, scriptGlobals, destination.hours());
                     renderer.cycle.fastForwardWeather();
@@ -12514,7 +12599,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                         cellBuilder.tickActorEffects((float) destination.hours() * 3600f);
                     }
                 }
-                EsmNpc.TransportDest dest = pendingTravelDests.get(index);
+                EsmNpc.TransportDest dest = entry.dest();
                 String key = dest.cellName != null && !dest.cellName.isEmpty()
                     ? dest.cellName : EXT_PREFIX + travelGridName(dest);
                 requestLoad(key, false);
@@ -13346,6 +13431,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 playerIdentity.raceId == null ? "" : playerIdentity.raceId,
                 playerIdentity.female,
                 new java.util.LinkedHashMap<>(playerStats.factionRanks()));
+        });
+        io.github.jvmmw.debug.TravelProbe.bind(() -> {
+            java.util.List<String> rows = new java.util.ArrayList<>();
+            for (TravelEntry entry : travelEntries()) {
+                rows.add(entry.label() + "|" + entry.price() + "|" + entry.hours());
+            }
+            return new io.github.jvmmw.debug.TravelProbe.Snapshot(
+                loadedCell != null && loadedCell.interior, playerGoldNow(), java.util.List.copyOf(rows));
         });
         // Chargen boot gate shells (J-2): menu, load/options shells,
         // loading overlay, and the controller over the eight chargen

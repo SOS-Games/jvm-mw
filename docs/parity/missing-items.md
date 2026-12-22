@@ -919,6 +919,20 @@ rows in the mechanicsmanagerimp ledger), DIFFERS 0 new.
 | Creature-talk target (Function_CreatureTarget) | filter.cpp:553-566 | Reads 0 (no target) | Lands with creature conversation targets |
 | Bribe credit for gold-less records | dialoguemanagerimp.cpp:562-563 (container add) | Credit only when the NPDT gold pool exists (>= 0) | Credit the runtime NPC container once per-actor stores exist |
 
+## Fast travel leftovers
+
+From the fast-travel slice (travelwindow.cpp ledger): NPC travel
+is priced from live GMSTs with refusal gating, interior guild
+trips are instant at the flat fare, exterior trips advance the
+clock, and GetPCTraveling is wired. Counts: PORTED 4, DIFFERS 1,
+SKIPPED 5, MISSING 0.
+
+| Item | OpenMW source | Java now | Next step |
+|---|---|---|---|
+| Creature carriers (silt striders, boats) | travelwindow.cpp:126-130 (creature transport lists) | No creature dialogue surface; only NPC transport lists open | Lands with creature conversation sessions |
+| Follower fare and teleport | travelwindow.cpp:76-80, actionteleport.cpp getFollowers (800u, stayoutside rule) | Follower count stays 0; companions do not cross cells at all yet | Lands with companion cell-crossing persistence |
+| Controller focus in travel window | travelwindow.cpp:261-304 | No counterpart | Skip unless controller menus land |
+
 ## How to use this file
 
 - One row per OpenMW function or behavior, grouped by what blocks it.

@@ -48,7 +48,7 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 | **Attributes and skills** | NPC stats and skill/class records parsed; player store feeds barter prices and the character sheet. No training, leveling, or autocalc derivation yet. Spec: [attributes-skills.md](attributes-skills.md). |
 | **Level-up** | Shipped (next6), corrected in batch-next31: sleeping-only trigger, real multiplier table, GMST total, trainer/book counter gains, EnableLevelupMenu wired. Spec: [level-up.md](level-up.md). |
 | **New game and character creation** | The player always starts at the census boat. No race, class, or birthsign choice. Spec: [character-creation.md](character-creation.md). |
-| **Fast travel** | No world map travel. |
+| **Fast travel** | Dialogue Travel service shipped (fast-travel slice): priced silt-strider/boat/mages-guild destinations from actor transport lists, gold-gated buttons, clock advances on exterior trips, interior guild trips instant. Creature carriers (silt striders, boats) pending creature dialogue. No world-map click travel (Morrowind has none). |
 
 ## UI and audio
 

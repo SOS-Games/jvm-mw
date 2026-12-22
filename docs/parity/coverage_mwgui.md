@@ -180,7 +180,7 @@ mwgui batch (2026-12): 97 new files landed (38 pure-logic + 59 screen/widget fil
 
 | trainingwindow.cpp | Trainer skill-training dialog | none found | PARTIAL | Skill-gain rules exist; no trainer/payment UI. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind TRAINING service; payment raises base skill by one and advances two hours instantly. |
 
-| travelwindow.cpp | Travel service dialog (pay+teleport) | none found | PARTIAL | Travel hits are debug travelMode only; spec docs/trading-services.md. Batch mwgui 2026-12: Java counterpart landed (see audit-drafts/mwgui_batch_plan.md); wiring state in Note. | Wiring Pass 2 (spell services, Dec 2026): seated behind TRAVEL service from parsed NPC transport destinations; payment teleports via door arrival. |
+| travelwindow.cpp | Travel service dialog (pay+teleport) | esm/TravelRules.java, ui/TravelScreen.java, JvmMwApp.travelEntries/onTravel | PARTIAL | Wiring Pass 2 (spell services, Dec 2026): seated behind TRAVEL service from parsed NPC transport destinations; payment teleports via door arrival. Fast-travel slice (Dec 2026): live GMST reads, interior flat fare + instant guild trips + mysticism-cast sound, feet-based distance, unknown-cell destination filtering, region-name labels, GetPCTraveling flag; see the travelwindow ledger. Deferred: creature carriers (no creature dialogue), follower fare/teleport (companions do not cross cells yet). |
 
 | videowidget.cpp | Movie/Bink playback widget | none found | MISSING | No video playback found in Java tree. |
 
