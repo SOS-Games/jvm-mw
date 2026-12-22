@@ -111,6 +111,14 @@ public final class PluginGmsts {
         return List.copyOf(parseCfg(cfgFile).content());
     }
 
+    /** data= dirs from cfgFile in order (empty when absent). */
+    public static List<Path> dataDirs(Path cfgFile) {
+        if (cfgFile == null || !Files.isRegularFile(cfgFile)) {
+            return List.of();
+        }
+        return List.copyOf(parseCfg(cfgFile).dataDirs());
+    }
+
     private record CfgParse(List<Path> dataDirs, List<String> content) {
     }
 

@@ -12183,12 +12183,30 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         settingsStore = new SettingsStore(SettingsCatalog.slice1(), settingsOverrides);
-        settingsFilePath = Gdx.files.local("settings.cfg").file().toPath();
+        // User settings live beside openmw.cfg (userconfig settings.cfg,
+        // the file Manager::load returns; configurationmanager.cpp
+        // Manager::load @ f4bec41). The port's earlier cwd settings.cfg
+        // layers on top when distinct, so pre-existing saved values win.
+        Path openmwCfgPath = io.github.jvmmw.esm.PluginGmsts.defaultCfg();
+        settingsFilePath = openmwCfgPath.getParent() != null
+            ? openmwCfgPath.getParent().resolve("settings.cfg")
+            : Gdx.files.local("settings.cfg").file().toPath();
+        settingsStore.loadLayeredCfg(openmwCfgPath);
         try {
-            settingsStore.load(settingsFilePath);
+            settingsStore.loadSettingsCfg(settingsFilePath);
         } catch (Exception e) {
             Gdx.app.log("JVM-MW", "settings.cfg load failed: " + e.getMessage());
         }
+        Path legacySettingsPath = Gdx.files.local("settings.cfg").file().toPath();
+        if (!legacySettingsPath.toAbsolutePath().normalize()
+                .equals(settingsFilePath.toAbsolutePath().normalize())) {
+            try {
+                settingsStore.loadSettingsCfg(legacySettingsPath);
+            } catch (Exception e) {
+                Gdx.app.log("JVM-MW", "legacy cwd settings.cfg load failed: " + e.getMessage());
+            }
+        }
+        io.github.jvmmw.debug.EngineConsole.bindSettingsStore(() -> settingsStore);
         // [Game] content lives in the user openmw.cfg, not settings.cfg;
         // seed it so content readers (Lua discovery) stop throwing.
         try {
@@ -12200,12 +12218,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         } catch (Exception e) {
             Gdx.app.log("JVM-MW", "openmw.cfg content seed failed: " + e.getMessage());
         }
-        // Fallback seeding: shipped defaults first, then cfg files (init is
-        // putIfAbsent, so the first writer wins; files/openmw.cfg @ f4bec41).
+        // Fallback seeding: cfg files first, shipped defaults fill the
+        // rest (init is putIfAbsent, so the first writer wins;
+        // configurationmanager.cpp composing fallback merge @ f4bec41).
         try {
-            int defaults = io.github.jvmmw.fallback.FallbackDefaults.seedInto(fallbackMap);
             int seeded = io.github.jvmmw.fallback.FallbackSeeder.seed(fallbackMap,
                 io.github.jvmmw.fallback.FallbackSeeder.defaultSources(settingsFilePath, TestData.dataRoot()));
+            int defaults = io.github.jvmmw.fallback.FallbackDefaults.seedInto(fallbackMap);
             Gdx.app.log("JVM-MW", "fallback tokens seeded=" + seeded + " defaults=" + defaults);
         } catch (Throwable seedFailure) {
             Gdx.app.error("JVM-MW", "fallback seeding failed", seedFailure);

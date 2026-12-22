@@ -95,6 +95,14 @@ class PluginGmstsTest {
         assertEquals(0, result.settings());
     }
 
+    @Test
+    void dataDirsParsesPathsInOrder(@TempDir Path tmp) throws IOException {
+        Path cfg = tmp.resolve("openmw.cfg");
+        Files.writeString(cfg, "data=\"D:\\mods\\one\"\ndata=D:/mods/two\ncontent=Morrowind.esm\n");
+        assertEquals(List.of(Path.of("D:\\mods\\one"), Path.of("D:/mods/two")), PluginGmsts.dataDirs(cfg));
+        assertTrue(PluginGmsts.dataDirs(tmp.resolve("absent.cfg")).isEmpty());
+    }
+
     // Synthetic ESM bytes: 16-byte record headers, 8-byte subrecord headers.
     private static byte[] plugin(byte[]... records) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();

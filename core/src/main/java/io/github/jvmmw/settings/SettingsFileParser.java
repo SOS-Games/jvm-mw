@@ -91,6 +91,55 @@ public final class SettingsFileParser {
     }
 
     /**
+     * Tolerant layered load for openmw.cfg-shaped files: sectioned
+     * entries only (top-level data/content lines are skipped, unlike
+     * the strict settings.cfg parse), later entries override earlier
+     * layers in the target map. Returns entries written.
+     */
+    public static int loadLayeredCfg(Path file, Map<SettingsStore.SettingKey, String> settings)
+            throws IOException {
+        String currentCategory = "";
+        int loaded = 0;
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                int i = 0;
+                if (!skipWhiteSpace(line, i)) {
+                    continue;
+                }
+                i = skipPastWhiteSpace(line, i);
+                if (line.charAt(i) == '#') {
+                    continue;
+                }
+                if (line.charAt(i) == '[') {
+                    int end = line.indexOf(']', i);
+                    if (end < 0) {
+                        continue;
+                    }
+                    currentCategory = trim(line.substring(i + 1, end));
+                    i = end + 1;
+                }
+                if (currentCategory.isEmpty() || !skipWhiteSpace(line, i)) {
+                    continue;
+                }
+                i = skipPastWhiteSpace(line, i);
+                int settingEnd = line.indexOf('=', i);
+                if (settingEnd < 0) {
+                    continue;
+                }
+                String setting = trim(line.substring(i, settingEnd));
+                if (setting.isEmpty()) {
+                    continue;
+                }
+                String value = trim(line.substring(settingEnd + 1));
+                settings.put(new SettingsStore.SettingKey(currentCategory, setting), value);
+                loaded++;
+            }
+        }
+        return loaded;
+    }
+
+    /**
      * Canonical save in catalog order for one catalog; returns
      * true when the file was (re)written. Categories sorted;
      * within a category, catalog order first, unknown keys after,

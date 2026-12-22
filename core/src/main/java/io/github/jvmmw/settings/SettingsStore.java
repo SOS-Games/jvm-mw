@@ -114,6 +114,32 @@ public final class SettingsStore {
         }
     }
 
+    /**
+     * Layers openmw.cfg section values under the user file without
+     * clearing (settings.cpp:165-183 @ f4bec41 layering shape; the
+     * Java carrier reads the user cfg directly). Missing file is a
+     * quiet no-op.
+     */
+    public boolean loadLayeredCfg(Path cfgFile) {
+        if (cfgFile == null || !Files.isRegularFile(cfgFile)) {
+            return false;
+        }
+        try {
+            SettingsFileParser.loadLayeredCfg(cfgFile, user);
+            return true;
+        } catch (IOException e) {
+            System.err.println("openmw.cfg load failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** settings.cfg layered over earlier values (no clear). */
+    public void loadSettingsCfg(Path userFile) throws IOException {
+        if (userFile != null && Files.exists(userFile)) {
+            SettingsFileParser.loadSettingsFile(userFile, user, true);
+        }
+    }
+
     // OpenMW settings.cpp:195-199 @ f4bec41 (saveUser).
     public void saveUser(Path file) throws IOException {
         SettingsFileParser.saveSettingsFile(file, user, catalog);

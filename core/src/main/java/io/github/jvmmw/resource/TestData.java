@@ -175,6 +175,21 @@ public final class TestData {
         if (Files.isDirectory(data)) {
             seen.add(data.toAbsolutePath().normalize());
         }
+        // openmw.cfg data= dirs layer over the data root in cfg order
+        // (later dirs win via put-overwrite); jvmmw.data.extra prevails.
+        for (Path cfgDir : io.github.jvmmw.esm.PluginGmsts.dataDirs(
+                io.github.jvmmw.esm.PluginGmsts.defaultCfg())) {
+            Path abs = cfgDir.toAbsolutePath().normalize();
+            if (!seen.add(abs)) {
+                continue;
+            }
+            if (!Files.isDirectory(abs)) {
+                System.err.println("vfs cfg data missing " + abs);
+                continue;
+            }
+            System.out.println("vfs cfg data=" + abs);
+            vfs.addDir(abs);
+        }
         for (Path extra : extraDirs()) {
             Path abs = extra.toAbsolutePath().normalize();
             if (!seen.add(abs)) {
@@ -224,6 +239,8 @@ public final class TestData {
             return out;
         }
         List<Path> roots = new ArrayList<>(extraDirs());
+        roots.addAll(io.github.jvmmw.esm.PluginGmsts.dataDirs(
+            io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
         roots.add(dataRoot());
         for (String part : raw.split(";")) {
             String trimmed = part.trim();

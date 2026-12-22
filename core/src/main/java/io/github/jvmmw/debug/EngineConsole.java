@@ -43,6 +43,14 @@ import java.util.Map;
 public final class EngineConsole {
     private static final CommandRegistry REGISTRY = build();
 
+    private static java.util.function.Supplier<io.github.jvmmw.settings.SettingsStore>
+        settingsStoreSupplier;
+
+    public static void bindSettingsStore(
+            java.util.function.Supplier<io.github.jvmmw.settings.SettingsStore> supplier) {
+        settingsStoreSupplier = supplier;
+    }
+
     private EngineConsole() {
     }
 
@@ -73,6 +81,7 @@ public final class EngineConsole {
         registry.register(new SkillProgressionCommand());
         registry.register(new CombatContactCommand());
         registry.register(new MovementSpeedsCommand());
+        registry.register(new SettingsDumpCommand());
         registry.register(new CrimeCommand());
         registry.register(new LuaScriptsCommand());
         registry.register(new PlayerWerewolfCommand());
@@ -397,6 +406,45 @@ public final class EngineConsole {
      * bounty, crime-id counters, and witness/stolen memory sizes.
      * Unbound outside the viewer (zeros, bound=false).
      */
+    private static final class SettingsDumpCommand implements Command {
+        @Override
+        public String name() {
+            return "settings.dump";
+        }
+
+        @Override
+        public String description() {
+            return "SettingsStore user values and [Game] content (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            io.github.jvmmw.settings.SettingsStore store =
+                settingsStoreSupplier == null ? null : settingsStoreSupplier.get();
+            Json.Obj data = Json.obj().put("bound", store != null);
+            if (store != null) {
+                java.util.Map<io.github.jvmmw.settings.SettingsStore.SettingKey, String> user =
+                    new java.util.TreeMap<>(store.userSettings());
+                Json.Arr entries = Json.arr();
+                for (var entry : user.entrySet()) {
+                    entries.add(Json.obj()
+                        .put("category", entry.getKey().category())
+                        .put("name", entry.getKey().setting())
+                        .put("value", entry.getValue()));
+                }
+                data.put("userCount", user.size()).put("entries", entries);
+                Json.Arr content = Json.arr();
+                if (store.getUserString("content", "Game") != null) {
+                    for (String item : store.getStringArray("content", "Game")) {
+                        content.add(item);
+                    }
+                }
+                data.put("gameContent", content);
+            }
+            return CommandResult.ok(data);
+        }
+    }
+
     private static final class CrimeCommand implements Command {
         @Override
         public String name() {

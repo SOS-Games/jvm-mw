@@ -11,6 +11,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -259,5 +260,24 @@ class SettingsStoreTest {
         IllegalStateException thrown = assertThrows(IllegalStateException.class,
                 () -> SettingsFileParser.loadSettingsFile(bad));
         assertTrue(thrown.getMessage().contains("empty category name"));
+    }
+
+    // Layered user-config load: openmw.cfg sections land under
+    // settings.cfg (settings.cpp:165-183 layering shape). Top-level
+    // data/content lines are skipped, not errors.
+    @Test
+    void layeredCfgLoadsSectionsUnderSettingsCfg() throws IOException {
+        Path cfg = tempDir.resolve("openmw.cfg");
+        Files.writeString(cfg, "data=D:/x\ncontent=Morrowind.esm\n[Camera]\nviewing distance = 9000\n[GUI]\nfont size = 14\n");
+        Path settings = tempDir.resolve("settings.cfg");
+        Files.writeString(settings, "[GUI]\nfont size = 18\n[Sound]\nmusic volume = 0.9\n");
+        SettingsStore store = new SettingsStore(SettingsCatalog.slice1());
+        assertTrue(store.loadLayeredCfg(cfg));
+        store.loadSettingsCfg(settings);
+        assertEquals(9000.0f, store.getFloat("viewing distance", "Camera"), 1e-9);
+        assertEquals(18, store.getInt("font size", "GUI"));
+        assertEquals(0.9f, store.getFloat("music volume", "Sound"), 1e-9);
+        assertNull(store.getUserString("data", ""));
+        assertFalse(store.loadLayeredCfg(tempDir.resolve("absent.cfg")));
     }
 }
