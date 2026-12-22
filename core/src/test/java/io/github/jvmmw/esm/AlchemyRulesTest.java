@@ -132,6 +132,9 @@ class AlchemyRulesTest {
         // brew roll: factor 50 succeeds at roll 50, fails at 51.
         assertTrue(AlchemyRules.brewSucceeds(50f, 50));
         assertFalse(AlchemyRules.brewSucceeds(50f, 51));
+        // alchemy.cpp:343-345: factor = Alchemy + 0.1*Intelligence + 0.1*Luck,
+        // so skill 50, intelligence 40, luck 30 gives 50 + 4 + 3 = 57.
+        assertEquals(57f, AlchemyRules.alchemyFactor(50f, 40f, 30f), 0.0001f);
         // suggested name comes from the first shared effect.
         assertEquals("Fire Damage", AlchemyRules.suggestPotionName(shared, id -> "Fire Damage"));
         assertEquals("", AlchemyRules.suggestPotionName(List.of(), id -> "Fire Damage"));

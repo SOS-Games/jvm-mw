@@ -354,6 +354,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String pendingRechargeGemId;
     private String pendingEnchantItemId;
     private String pendingEnchantGemId;
+    /** True while the enchanting screen runs in self-enchant mode (enchantingdialog.cpp:170 @ f4bec41). */
+    private boolean pendingEnchantSelf;
     private java.util.List<EsmNpc.TransportDest> pendingTravelDests = java.util.List.of();
     private final String[] alchemySlotIds = new String[4];
     // Generated-record dedup sets and id counter (session-local).
@@ -5075,9 +5077,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         beginServiceMerchant();
         pendingEnchantItemId = null;
         pendingEnchantGemId = null;
+        pendingEnchantSelf = false;
         enchanting.setBarterOffer(base -> serviceBuyPrice(base));
         enchanting.open(true, knownSpellRecords(), loadedCell.magicEffectsByIndex, playerGoldNow(),
-            talkNpc.skills[9], talkNpc.attributes[1], talkNpc.attributes[7],
+            talkNpc.skills[PlayerStats.SKILL_ENCHANT],
+            talkNpc.attributes[PlayerStats.ATTRIBUTE_INTELLIGENCE],
+            talkNpc.attributes[PlayerStats.ATTRIBUTE_LUCK],
             barterSellerFatigueTerm());
         pushService(enchanting);
     }
@@ -5089,8 +5094,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         pendingEnchantItemId = null;
         pendingEnchantGemId = gemId;
+        pendingEnchantSelf = true;
         enchanting.open(false, knownSpellRecords(), loadedCell.magicEffectsByIndex, playerGoldNow(),
-            playerStats.skill(9), playerStats.attribute(1), playerStats.attribute(7),
+            playerStats.skill(PlayerStats.SKILL_ENCHANT),
+            playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE),
+            playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK),
             barterPlayerFatigueTerm());
         pushService(enchanting);
         if (gemId != null) {
@@ -5183,8 +5191,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                     e.getValue(), obj));
             }
         }
-        alchemy.open(rows, loadedCell.magicEffectsByIndex, playerStats.skill(16),
-            playerStats.attribute(1), playerStats.attribute(7));
+        alchemy.open(rows, loadedCell.magicEffectsByIndex, playerStats.skill(PlayerStats.SKILL_ALCHEMY),
+            playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE),
+            playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK));
         // Auto-best owned apparatus per tool type (AlchemyRules TOOL_*).
         for (int t = 0; t < AlchemyRules.TOOL_COUNT; t++) {
             float best = Float.NaN;
@@ -5369,10 +5378,41 @@ public final class JvmMwApp extends ApplicationAdapter {
                 || price < 0 || playerGoldNow() < price) {
             return;
         }
-        if (!spendGold(price)) {
+        int charge = soulValueOfGem(pendingEnchantGemId);
+        boolean gemSpent = false;
+        if (pendingEnchantSelf && enchanting != null) {
+            // OpenMW enchanting.cpp:74-89 @ f4bec41 (create): the gem is
+            // spent before the chance roll (Azura's Star is re-added at
+            // once, net kept here); a failed roll destroys the gem with
+            // no item made, a success trains Enchant_CreateMagicItem.
+            if (!SoulGemUse.isAzuraStarId(pendingEnchantGemId)) {
+                ItemUnit gemUnit = findPlayerUnit(pendingEnchantGemId);
+                if (gemUnit != null) {
+                    playerStore.remove(gemUnit, 1);
+                }
+                gemSpent = true;
+            }
+            int chance = enchanting.currentChance(
+                playerStats.skill(PlayerStats.SKILL_ENCHANT),
+                playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE),
+                playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK),
+                barterPlayerFatigueTerm());
+            if (!EnchantingRules.createSucceeds(chance, combatRng.nextInt(100))) {
+                // OpenMW enchantingdialog.cpp:381-383 @ f4bec41.
+                if (gemSpent) {
+                    enchanting.clearSoulGem();
+                    pendingEnchantGemId = null;
+                }
+                playUiSound("enchant fail");
+                queueMessage(gmstString("sNotifyMessage34",
+                    "The enchantment failed and your gem is destroyed."));
+                refreshInventoryWindow();
+                return;
+            }
+            playerSkillUsed(PlayerStats.SKILL_ENCHANT, SkillRules.USE_ENCHANT_CREATE_MAGIC_ITEM, 1f);
+        } else if (!spendGold(price)) {
             return;
         }
-        int charge = soulValueOfGem(pendingEnchantGemId);
         int cost = EnchantingRules.baseCastCost(effects, loadedCell.magicEffectsByIndex, castStyle);
         EsmEnchantment ench = GeneratedRecords.findOrInsertEnchantment(loadedCell.enchants,
             generatedEnchantIds, generatedId("jvmmw_ench"), castStyle, cost, charge, 0, effects);
@@ -5389,13 +5429,18 @@ public final class JvmMwApp extends ApplicationAdapter {
         ItemUnit cloneUnit = new ItemUnit(cloneKey, clone, 1);
         cloneUnit.setEnchantmentCharge(charge);
         playerStore.add(cloneUnit, 1, playerMaxCharge());
-        if (!SoulGemUse.isAzuraStarId(pendingEnchantGemId)) {
+        if (!gemSpent && !SoulGemUse.isAzuraStarId(pendingEnchantGemId)) {
             ItemUnit gemUnit = findPlayerUnit(pendingEnchantGemId);
             if (gemUnit != null) {
                 playerStore.remove(gemUnit, 1);
             }
         }
         creditServiceMerchant(price);
+        // OpenMW enchantingdialog.cpp:374-377 @ f4bec41: success sound and
+        // message in both service and self modes.
+        playUiSound("enchant success");
+        queueMessage(gmstString("sEnchantmentMenu12",
+            "You have successfully created an enchanted item"));
         pendingEnchantItemId = null;
         pendingEnchantGemId = null;
         popService("enchanting");
@@ -9430,6 +9475,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         return value instanceof Number n ? n.floatValue() : dflt;
     }
 
+    /** GMST string over the retained ESM records, vanilla-probed fallback. */
+    private String gmstString(String key, String fallback) {
+        if (gmstLookup != null) {
+            Object value = gmstLookup.apply(key);
+            if (value instanceof String s && !s.isEmpty()) {
+                return s;
+            }
+        }
+        return fallback;
+    }
+
     /** OpenMW WindowManager::getRestEnabled (windowmanagerimp.cpp:1813-1820 @ f4bec41). */
     private boolean restEnabled() {
         if (!restAllowed && !chargenActive) {
@@ -9692,6 +9748,20 @@ public final class JvmMwApp extends ApplicationAdapter {
         String shown = text.startsWith("#{") && text.endsWith("}")
             ? text.substring(2, text.length() - 1) : text;
         messageQueue.createMessageBox(shown);
+    }
+
+    /** WindowManager::playSound one-shot (SOUN record to file at decoded volume). */
+    private void playUiSound(String soundId) {
+        if (audio == null || loadedCell == null || soundId == null) {
+            return;
+        }
+        io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+            soundId.toLowerCase(java.util.Locale.ROOT));
+        if (sound == null) {
+            return;
+        }
+        audio.playOneShot(io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+            sound.decodedVolume());
     }
 
     /** The store entry behind a pane stack (carried on stack.ref, else by record id). */
@@ -10227,28 +10297,35 @@ public final class JvmMwApp extends ApplicationAdapter {
                 cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
             }
         } else if (UseRules.isIngredient(obj)) {
-            // OpenMW spellcasting.cpp:445-465 @ f4bec41 (cast ingredient):
-            // slot 0 only, with the rolled duration and magnitude.
-            if (cellBuilder != null && loadedCell != null && obj.ingredientEffects[0] >= 0) {
-                EsmMagicEffect[] mgefs = loadedCell.magicEffectsByIndex;
+            // OpenMW spellcasting.cpp:446-474 @ f4bec41 (cast ingredient)
+            // with spellutil.cpp:175-176 @ f4bec41: slot 0 only; an empty
+            // slot or a failed Alchemy roll lands nothing.
+            MagicRules.IngredientRoll landed = null;
+            EsmMagicEffect[] mgefs = loadedCell == null ? null : loadedCell.magicEffectsByIndex;
+            if (cellBuilder != null && mgefs != null && obj.ingredientEffects[0] >= 0) {
                 int effectId = obj.ingredientEffects[0];
                 EsmMagicEffect mgef = effectId < mgefs.length ? mgefs[effectId] : null;
                 int roll = java.util.concurrent.ThreadLocalRandom.current().nextInt(100);
-                MagicRules.IngredientRoll landed = MagicRules.rollIngredientEffect(effectId,
+                landed = MagicRules.rollIngredientEffect(effectId,
                     obj.ingredientSkills[0], obj.ingredientAttributes[0], mgef,
                     playerStats.skill(PlayerStats.SKILL_ALCHEMY),
                     playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE), playerStats.luck(),
                     playerStats.attribute(PlayerStats.ATTRIBUTE_ENDURANCE),
                     CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue), roll);
-                if (landed != null) {
-                    EsmEffect line = new EsmEffect(landed.effectId, landed.skill, landed.attribute,
-                        0, 0, landed.duration, landed.magnitude, landed.magnitude);
-                    // OpenMW spellcasting.cpp:450 @ f4bec41: ingredients are Stackable.
-                    cellBuilder.applyPlayerSpell(List.of(line), 0, mgefs, obj.id, playerCaster(), true, true);
-                    cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
-                }
-                // OpenMW actioneat.cpp:14 @ f4bec41: eating the ingredient trains Alchemy.
+            }
+            if (landed != null) {
+                EsmEffect line = new EsmEffect(landed.effectId, landed.skill, landed.attribute,
+                    0, 0, landed.duration, landed.magnitude, landed.magnitude);
+                // OpenMW spellcasting.cpp:450 @ f4bec41: ingredients are Stackable.
+                cellBuilder.applyPlayerSpell(List.of(line), 0, mgefs, obj.id, playerCaster(), true, true);
+                cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+                // OpenMW actioneat.cpp:13-14 @ f4bec41: Alchemy trains only
+                // when the consume cast lands.
                 playerSkillUsed(PlayerStats.SKILL_ALCHEMY, SkillRules.USE_ALCHEMY_USE_INGREDIENT, 1f);
+            } else {
+                // OpenMW spellcasting.cpp:461-471 @ f4bec41 (sNotifyMessage50).
+                queueMessage(gmstString("sNotifyMessage50", "%s has no effect on you.")
+                    .replace("%s", barterItemName(obj.id)));
             }
         } else {
             addPlayerUnits(obj.id.isEmpty() ? unit.recordId : obj.id, 1);
@@ -12416,12 +12493,41 @@ public final class JvmMwApp extends ApplicationAdapter {
                         return;
                     }
                 }
-                float weight = AlchemyRules.averageIngredientWeight(slotObjs);
-                EsmObject potion = GeneratedRecords.findOrInsertPotion(loadedCell.objects,
-                    generatedObjectIds, generatedId("jvmmw_potion"), name, "", weight,
-                    potionValue, 0, effects);
-                addLootUnits(potion.id, brewCount);
-                playerSkillUsed(PlayerStats.SKILL_ALCHEMY, SkillRules.USE_ALCHEMY_CREATE_POTION, 1f);
+                // OpenMW alchemy.cpp:543-593 @ f4bec41 (create/createSingle):
+                // one roll per attempted potion; a failed roll (or an
+                // effect list nullified by skill) still spends the
+                // ingredients, a success adds one potion and trains
+                // Alchemy_CreatePotion. The factor reads the live skill,
+                // so mid-loop gains feed later rolls.
+                int successes = 0;
+                if (!effects.isEmpty()) {
+                    for (int i = 0; i < brewCount; i++) {
+                        float factor = AlchemyRules.alchemyFactor(
+                            playerStats.skill(PlayerStats.SKILL_ALCHEMY),
+                            playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE),
+                            playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK));
+                        if (AlchemyRules.brewSucceeds(factor, combatRng.nextInt(100))) {
+                            successes++;
+                            playerSkillUsed(PlayerStats.SKILL_ALCHEMY,
+                                SkillRules.USE_ALCHEMY_CREATE_POTION, 1f);
+                        }
+                    }
+                }
+                if (successes > 0) {
+                    float weight = AlchemyRules.averageIngredientWeight(slotObjs);
+                    EsmObject potion = GeneratedRecords.findOrInsertPotion(loadedCell.objects,
+                        generatedObjectIds, generatedId("jvmmw_potion"), name, "", weight,
+                        potionValue, 0, effects);
+                    addLootUnits(potion.id, successes);
+                    // OpenMW alchemywindow.cpp:144-151 @ f4bec41.
+                    playUiSound("potion success");
+                    String successText = gmstString("sPotionSuccess", "You created a potion");
+                    queueMessage(successes == 1 ? successText : successText + " " + name + " (" + successes + ")");
+                } else {
+                    // OpenMW alchemywindow.cpp:152-156 @ f4bec41.
+                    queueMessage(gmstString("sNotifyMessage8", "Your potion failed."));
+                    playUiSound("potion fail");
+                }
                 alchemy.afterBrew(brewCount);
                 refreshInventoryWindow();
             }
@@ -12440,7 +12546,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public float armorerSkill() {
-                return playerStats.skill(1);
+                return playerStats.skill(PlayerStats.SKILL_ARMORER);
             }
 
             @Override
@@ -12473,14 +12579,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (unit != null) {
                         unit.setCharge(attempt.newHealth());
                     }
-                    // repair.cpp:72-82 @ f4bec41: Armorer credit, sound
-                    // (no one-shot SFX surface in AudioBox yet), and the
-                    // sRepairSuccess/sRepairFailed message. Texts are the
-                    // vanilla GMST values (Morrowind.esm probed).
+                    // repair.cpp:72-82 @ f4bec41: Armorer credit, sound,
+                    // and the sRepairSuccess/sRepairFailed message. Texts
+                    // are the vanilla GMST values (Morrowind.esm probed).
                     if (attempt.success()) {
-                        playerSkillUsed(1, SkillRules.USE_ARMORER_REPAIR, 1f);
+                        playerSkillUsed(PlayerStats.SKILL_ARMORER, SkillRules.USE_ARMORER_REPAIR, 1f);
+                        playUiSound("Repair");
                         queueMessage("Your repair succeeded!");
                     } else {
+                        playUiSound("Repair Fail");
                         queueMessage("Your repair failed!");
                     }
                 }
@@ -12491,12 +12598,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                     // repair.cpp:84-112 @ f4bec41: spent tool is removed
                     // with the sNotifyMessage51 notice, then the next
-                    // same-id tool is readied ("Item Repair Up" sound
-                    // deferred with the rest of SFX).
+                    // same-id tool is readied with the Item Repair Up sound.
                     if (toolUsesAfter == 0 && toolUnit != null) {
                         String toolName = barterItemName(pendingRepairToolId);
                         playerStore.remove(toolUnit, 1);
-                        queueMessage("The " + toolName + " has been used up.");
+                        queueMessage(gmstString("sNotifyMessage51", "The %s has been used up.")
+                            .replace("%s", toolName));
                         ItemUnit next = findPlayerUnit(pendingRepairToolId);
                         EsmObject toolObj = loadedCell == null ? null
                             : loadedCell.objects.get(pendingRepairToolId.toLowerCase(java.util.Locale.ROOT));
@@ -12504,6 +12611,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                             repair.setTool(toolName,
                                 next.getCharge() == -1 ? toolObj.toolUses : next.getCharge(),
                                 toolObj.toolQuality);
+                            playUiSound("Item Repair Up");
                         }
                     }
                 }
@@ -12514,12 +12622,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         recharge.setCasterStats(new RechargeScreen.CasterStats() {
             @Override
             public float enchantSkill() {
-                return playerStats.skill(9);
+                return playerStats.skill(PlayerStats.SKILL_ENCHANT);
             }
 
             @Override
             public float intelligence() {
-                return playerStats.attribute(1);
+                return playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE);
             }
 
             @Override
@@ -12559,9 +12667,25 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (unit != null) {
                     unit.setEnchantmentCharge(attempt.newCharge());
                 }
-                if (attempt.success() && pendingRechargeGemId != null
-                        && !SoulGemUse.isAzuraStarId(pendingRechargeGemId)) {
-                    tryRemoveLootUnits(pendingRechargeGemId, 1);
+                // OpenMW recharge.cpp:78-105 @ f4bec41: Enchant Success/Fail
+                // sound by roll, Enchant_Recharge trains either way, and
+                // the gem is spent either way (Azura's Star re-added after
+                // the used-up notice when its count empties).
+                playUiSound(attempt.success() ? "Enchant Success" : "Enchant Fail");
+                playerSkillUsed(PlayerStats.SKILL_ENCHANT, SkillRules.USE_ENCHANT_RECHARGE, 1f);
+                if (pendingRechargeGemId != null) {
+                    String gemId = pendingRechargeGemId;
+                    boolean azura = SoulGemUse.isAzuraStarId(gemId);
+                    tryRemoveLootUnits(gemId, 1);
+                    int remaining = playerCounts().getOrDefault(
+                        gemId.toLowerCase(java.util.Locale.ROOT), 0);
+                    if (remaining == 0) {
+                        queueMessage(gmstString("sNotifyMessage51", "The %s has been used up.")
+                            .replace("%s", barterItemName(gemId)));
+                    }
+                    if (azura) {
+                        addLootUnits(gemId, 1);
+                    }
                     pendingRechargeGemId = null;
                 }
                 refreshInventoryWindow();
@@ -12677,7 +12801,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                         barterItemName(unit.recordId), playerStore.count(unit.recordId),
                         ench == null ? 0 : ench.type,
                         ench == null ? 0 : EnchantingRules.effectiveCastCost(ench.effects,
-                            loadedCell.magicEffectsByIndex, ench.type, playerStats.skill(9)),
+                            loadedCell.magicEffectsByIndex, ench.type,
+                            playerStats.skill(PlayerStats.SKILL_ENCHANT)),
                         unit.getEnchantmentCharge(),
                         ench == null ? 0 : ench.charge,
                         EquipRules.isUnitWorn(wornUnits, unit),
@@ -12899,6 +13024,26 @@ public final class JvmMwApp extends ApplicationAdapter {
                 fogSnapshot.explored().size(), mapFog.visitedLocations().size(),
                 fogSnapshot.exteriorFog().size(), fogSnapshot.interiorFogs().size(), segments,
                 customMarkers.markers().size(), globalBounds != null, globalOverlayVersion);
+        });
+        io.github.jvmmw.debug.CraftingProbe.bind(() -> {
+            float fatigueTerm = barterPlayerFatigueTerm();
+            int alchemy = playerStats.skill(PlayerStats.SKILL_ALCHEMY);
+            int intelligence = playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE);
+            int luck = playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK);
+            int strength = playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH);
+            return new io.github.jvmmw.debug.CraftingProbe.Snapshot(
+                alchemy,
+                playerStats.skill(PlayerStats.SKILL_ENCHANT),
+                playerStats.skill(PlayerStats.SKILL_ARMORER),
+                playerStats.skill(PlayerStats.SKILL_ACROBATICS),
+                playerStats.stats().skills[PlayerStats.SKILL_ALCHEMY].getProgress(),
+                playerStats.stats().skills[PlayerStats.SKILL_ENCHANT].getProgress(),
+                playerStats.stats().skills[PlayerStats.SKILL_ARMORER].getProgress(),
+                playerStats.stats().skills[PlayerStats.SKILL_ACROBATICS].getProgress(),
+                strength, intelligence, luck, fatigueTerm,
+                AlchemyRules.alchemyFactor(alchemy, intelligence, luck),
+                RepairRules.repairChanceX(strength, luck,
+                    playerStats.skill(PlayerStats.SKILL_ARMORER), fatigueTerm));
         });
         // Chargen boot gate shells (J-2): menu, load/options shells,
         // loading overlay, and the controller over the eight chargen

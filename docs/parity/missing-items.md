@@ -868,6 +868,22 @@ skill ledgers and do not include this ledger.
 | Global overlay save | globalmap.cpp:413-452 (overlay PNG in REC_GMAP) | Regenerated from the explored set on load (save/MapSection.java v15) | None unless save sharing with OpenMW matters |
 | Interior fog bounds change | localmap.cpp:349-386 (expand + shift segments) | Fog dropped when saved bounds/angle no longer match (esm/MapFog.java) | Port the expansion if mod cells change between sessions |
 
+## Crafting gains leftovers
+
+From the crafting ledgers (alchemy.cpp, enchanting.cpp, repair.cpp,
+recharge.cpp, actioneat.cpp, actor.cpp; crafting gains slice): the
+brew rolls and per-success trains, the landed-only ingredient train,
+repair sounds, recharge train/gem-spend/sounds, and the self-enchant
+roll with gem-first spend all landed. Counts across the six ledgers:
+PORTED 49, DIFFERS 2, SKIPPED 9, MISSING 0. The totals at the top of
+this file cover the twenty combat/barter/spell/movement/skill
+ledgers and do not include these ledgers.
+
+| Item | OpenMW source | Java now | Next step |
+|---|---|---|---|
+| Batch self-enchant apply | enchanting.cpp:93-114 (count items per gem) | One item per creation; chance and price already use the batch count | Apply the enchantment to all counted thrown/ammo items |
+| Lua itemConsumed event | actor.cpp:84 | No firing site in useFromInventory | Fire the Lua consumed event with consumable and actor objects |
+
 ## How to use this file
 
 - One row per OpenMW function or behavior, grouped by what blocks it.

@@ -383,6 +383,19 @@ public final class EnchantingScreen extends UiScreen {
         priceLabel.setText("" + currentPrice());
     }
 
+    /**
+     * Unclamped self-enchant chance at the given stats (enchanting.cpp:353-371
+     * @ f4bec41, getEnchantChance). The screen owns the item, gem, and batch
+     * state the formula reads; the integrator supplies live player stats so
+     * the create roll matches the displayed chance.
+     */
+    public int currentChance(float skill, float intelligence, float luck, float fatigueTerm) {
+        int charge = EnchantingRules.gemCharge(gemPresent, gemSoulValue);
+        float precise = EnchantingRules.enchantPoints(effects, byIndex, castStyle, true);
+        return EnchantingRules.enchantChance(effects, byIndex, castStyle, skill,
+            intelligence, luck, fatigueTerm, batchMultiplier(precise), batchCount(precise, charge));
+    }
+
     private int currentPrice() {
         float precise = EnchantingRules.enchantPoints(effects, byIndex, castStyle, true);
         int charge = EnchantingRules.gemCharge(gemPresent, gemSoulValue);

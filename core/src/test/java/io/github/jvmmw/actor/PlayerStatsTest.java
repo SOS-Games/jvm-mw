@@ -217,5 +217,12 @@ class PlayerStatsTest {
         assertEquals(4, PlayerStats.SKILL_GOVERNING[22]);
         assertEquals(1, PlayerStats.SKILL_GOVERNING[16]);
         assertEquals(2, PlayerStats.SKILL_GOVERNING[15]);
+        // Crafting-gain skill constants must name their own rows:
+        // stored order has Sneak at 19 and Acrobatics at 20, Armorer at 1.
+        assertEquals("Acrobatics", PlayerStats.SKILL_NAMES[PlayerStats.SKILL_ACROBATICS]);
+        assertEquals("Armorer", PlayerStats.SKILL_NAMES[PlayerStats.SKILL_ARMORER]);
+        assertEquals("Alchemy", PlayerStats.SKILL_NAMES[PlayerStats.SKILL_ALCHEMY]);
+        assertEquals("Enchant", PlayerStats.SKILL_NAMES[PlayerStats.SKILL_ENCHANT]);
+        assertEquals(0, PlayerStats.SKILL_GOVERNING[PlayerStats.SKILL_ACROBATICS]);
     }
 }

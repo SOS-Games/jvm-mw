@@ -74,9 +74,11 @@ it must wait for data or another system first.
   reaches the settings file when you click (batch next23).
 - **Skeleton size check. Done.** Your installed skeletons carry the
   size value, so the shooting aim really uses it (batch next23).
-- **Skill gains from crafting and services. Blocked.** Using a station
-  or a bought service does not yet train the matching skill. Needs
-  the station activation path first.
+- **Skill gains from crafting. Done.** Brewing, eating ingredients,
+  repairing your own gear, charging gear with a soul gem, and making
+  your own enchantments now train the matching skill with the same
+  success rules as the original. Buying an enchanting service still
+  trains nobody, also as in the original.
 - **Map extras. Large single project.** Terrain tiles, fog of war, a
   world map you can travel from, and editing marker notes are not
   there; the local map and plotted markers work.

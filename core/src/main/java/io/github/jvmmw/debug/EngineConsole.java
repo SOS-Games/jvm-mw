@@ -77,6 +77,7 @@ public final class EngineConsole {
         registry.register(new LuaScriptsCommand());
         registry.register(new PlayerWerewolfCommand());
         registry.register(new MapInfoCommand());
+        registry.register(new PlayerCraftingCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
     }
@@ -182,6 +183,48 @@ public final class EngineConsole {
                 .put("customMarkers", bound ? snapshot.customMarkers() : 0)
                 .put("globalBuilt", bound && snapshot.globalBuilt())
                 .put("overlayVersion", bound ? snapshot.overlayVersion() : 0);
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Live crafting state for the brew/repair/recharge/self-enchant
+     * rolls (alchemy.cpp:339-346, repair.cpp:50 @ f4bec41): crafting
+     * skill values and progress, the attributes and fatigue term the
+     * rolls read, and the derived alchemy factor and repair chance.
+     * Unbound headless, where it only reports zeroes.
+     */
+    private static final class PlayerCraftingCommand implements Command {
+        @Override
+        public String name() {
+            return "player.crafting";
+        }
+
+        @Override
+        public String description() {
+            return "Player crafting skills, progress, and roll terms (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            CraftingProbe.Snapshot snapshot = CraftingProbe.snapshot();
+            boolean bound = snapshot != null;
+            Json.Obj data = Json.obj()
+                .put("bound", bound)
+                .put("alchemy", bound ? snapshot.alchemy() : 0)
+                .put("enchant", bound ? snapshot.enchant() : 0)
+                .put("armorer", bound ? snapshot.armorer() : 0)
+                .put("acrobatics", bound ? snapshot.acrobatics() : 0)
+                .put("alchemyProgress", bound ? snapshot.alchemyProgress() : 0d)
+                .put("enchantProgress", bound ? snapshot.enchantProgress() : 0d)
+                .put("armorerProgress", bound ? snapshot.armorerProgress() : 0d)
+                .put("acrobaticsProgress", bound ? snapshot.acrobaticsProgress() : 0d)
+                .put("strength", bound ? snapshot.strength() : 0)
+                .put("intelligence", bound ? snapshot.intelligence() : 0)
+                .put("luck", bound ? snapshot.luck() : 0)
+                .put("fatigueTerm", bound ? snapshot.fatigueTerm() : 0d)
+                .put("alchemyFactor", bound ? snapshot.alchemyFactor() : 0d)
+                .put("repairChanceX", bound ? snapshot.repairChanceX() : 0d);
             return CommandResult.ok(data);
         }
     }

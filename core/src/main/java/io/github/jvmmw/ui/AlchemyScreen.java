@@ -409,19 +409,20 @@ public final class AlchemyScreen extends UiScreen {
     }
 
     /**
-     * Drops brewed ingredient units and purges emptied slots.
+     * Drops spent ingredient units and purges emptied slots.
      * OpenMW alchemywindow.cpp:159-170 @ f4bec41 (createPotions): after a
      * create, slots whose ingredient ran out are removed and the
-     * window updates. The integrator calls this after applying
-     * the onCreate result (success rolls stay with the integrator).
+     * window updates. Every attempt spends its ingredients (success or
+     * fail), so the integrator passes the attempt count; success rolls
+     * stay with the integrator.
      */
-    public void afterBrew(int brewedCount) {
-        if (brewedCount <= 0) {
+    public void afterBrew(int consumedCount) {
+        if (consumedCount <= 0) {
             return;
         }
         for (int i = 0; i < SLOT_COUNT; i++) {
             if (slots.get(i) != null) {
-                int left = slotCounts.get(i) - brewedCount;
+                int left = slotCounts.get(i) - consumedCount;
                 if (left <= 0) {
                     slots.set(i, null);
                     slotCounts.set(i, 0);

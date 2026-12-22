@@ -29,8 +29,10 @@ public final class PlayerStats {
     public static final int SKILL_ALCHEMY = 16;
     /** Athletics skill index in stored order. */
     public static final int SKILL_ATHLETICS = 8;
-    /** Acrobatics skill index in stored order. */
-    public static final int SKILL_ACROBATICS = 19;
+    /** Armorer skill index in stored order. */
+    public static final int SKILL_ARMORER = 1;
+    /** Acrobatics skill index in stored order (Sneak holds 19). */
+    public static final int SKILL_ACROBATICS = 20;
     /** Security skill index in stored order. */
     public static final int SKILL_SECURITY = 18;
     /** Agility attribute index in stored order. */
