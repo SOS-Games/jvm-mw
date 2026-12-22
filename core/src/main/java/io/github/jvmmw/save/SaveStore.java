@@ -151,6 +151,7 @@ public final class SaveStore {
     private final List<String> scanWarnings = new ArrayList<>();
     private Character current;
     private Path lastSavegame;
+    private boolean writesDisabled;
 
     /**
      * Opens the store and scans (upstream
@@ -166,6 +167,28 @@ public final class SaveStore {
 
     public Path savesRoot() {
         return savesRoot;
+    }
+
+    /**
+     * Read-only mode: when true, every save-writing operation
+     * (createCharacter, createSlot, updateSlot, deleteSlot, and the
+     * save/quickSave conveniences built on them) refuses with an
+     * IOException before touching the filesystem. Scans and loads
+     * are unaffected.
+     */
+    public void setWritesDisabled(boolean disabled) {
+        writesDisabled = disabled;
+    }
+
+    /** Whether save writing is currently refused (read-only mode). */
+    public boolean isWritesDisabled() {
+        return writesDisabled;
+    }
+
+    private void checkWritesEnabled() throws IOException {
+        if (writesDisabled) {
+            throw new IOException("Save writing is disabled (read-only mode)");
+        }
     }
 
     /** Boot first-game-file key used by the scan filter. */
@@ -298,6 +321,7 @@ public final class SaveStore {
     // directory name; constructed character creates the directory
     // (character.cpp:101-104) and lands at the front of the list.
     public Character createCharacter(String playerName) throws IOException {
+        checkWritesEnabled();
         String sanitized = SaveFormat.sanitizeFileName(playerName);
         Path path = savesRoot.resolve(sanitized);
         int i = 0;
@@ -315,6 +339,7 @@ public final class SaveStore {
     // sanitized file name (character.cpp:64-96), push_back. Bytes
     // serialize before any registration, so failure leaves no slot.
     public Slot createSlot(Character character, SaveSnapshot snapshot) throws IOException {
+        checkWritesEnabled();
         Character owner = findCharacter(character);
         byte[] bytes = SaveFormat.serialize(snapshot);
         Files.createDirectories(owner.path);
@@ -344,6 +369,7 @@ public final class SaveStore {
     // (upstream mutates first; its failure cleanup covers only a
     // missing file). Unknown slot throws "slot not found".
     public Slot updateSlot(Slot slot, SaveSnapshot snapshot) throws IOException {
+        checkWritesEnabled();
         Character owner = ownerOf(slot);
         int index = owner.slots.indexOf(slot);
         if (index < 0) {
@@ -363,6 +389,7 @@ public final class SaveStore {
     // manager level): remove file + entry; last slot collapses the
     // character (empty-dir cleanup, current clears, hook fires).
     public void deleteSlot(Character character, Slot slot) throws IOException {
+        checkWritesEnabled();
         Character owner = findCharacter(character);
         int index = owner.slots.indexOf(slot);
         if (index < 0) {

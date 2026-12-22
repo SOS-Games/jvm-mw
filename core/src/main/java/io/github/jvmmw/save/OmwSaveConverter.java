@@ -1,0 +1,1052 @@
+package io.github.jvmmw.save;
+
+import io.github.jvmmw.esm.InventoryStateCodec;
+import io.github.jvmmw.esm.ItemRefNum;
+import io.github.jvmmw.esm.JournalEntry;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Read-only import of an OpenMW {@code .omwsave} (TES3 stream, format
+ * version 37 {@code @ f4bec41}) into a Java {@link SaveSnapshot}.
+ * The source bytes are only ever read; nothing here writes files.
+ *
+ * <p>Converted: the {@code SavedGame} header block
+ * ({@code savedgame.cpp:17-45}), the {@code PLAY} player record
+ * (position, inventory with worn links, attributes, skills, vitals,
+ * factions, crime, known spells, birthsign, player cell), changed
+ * {@code GLOB} globals, {@code JOUR} journal/topic entries, and the
+ * {@code WTHR} weather state.
+ * Inventory and spell entries whose RefId is not a plain string
+ * (FormId / Generated / Index forms) are dropped and counted in the
+ * notes, because resolving them needs a content-file index map.
+ * World state (changed cells {@code CSTA}, actors {@code NPC_}/
+ * {@code CREA}, quests {@code QUES}, active spells/effects, and Lua
+ * state) is not converted: cells reload from the ESM like they
+ * do for native Java saves (see {@link SaveSnapshot} omissions).
+ *
+ * <p>Rotation mapping: OpenMW {@code POS_} euler radians
+ * (x=pitch, z=yaw about the TES up axis) map to this port's degrees
+ * as {@code yaw = degrees(z) + 180}, {@code pitch = degrees(x)}
+ * (forward (cosP*sinY, -cosP*cosY, sinP) in TES coordinates matches
+ * a +Y-facing OpenMW actor rotated by z then flipped half a turn).
+ */
+public final class OmwSaveConverter {
+
+    /** Player base identity scanned from an ESM {@code NPC_} record. */
+    public record PlayerBase(String raceId, String birthsignId, boolean female,
+                             String headId, String hairId, String classId) {
+        public static PlayerBase empty() {
+            return new PlayerBase("", "", false, "", "", "");
+        }
+    }
+
+    /** Converted snapshot plus human-readable conversion notes. */
+    public record Result(SaveSnapshot snapshot, List<String> notes) {
+    }
+
+    private OmwSaveConverter() {
+    }
+
+    /** Converts save bytes with an already-scanned (or empty) base. */
+    public static Result convert(byte[] saveBytes, PlayerBase base) throws IOException {
+        return new Parser(saveBytes, base == null ? PlayerBase.empty() : base).run();
+    }
+
+    /** Reads a save file (never writes it) and scans the base record. */
+    public static Result convert(Path omwSave, Path esmForBase) throws IOException {
+        byte[] bytes = Files.readAllBytes(omwSave);
+        PlayerBase base = PlayerBase.empty();
+        List<String> scanNotes = new ArrayList<>();
+        if (esmForBase != null) {
+            try {
+                base = scanPlayerBase(esmForBase);
+            } catch (Exception e) {
+                scanNotes.add("player base scan failed: " + e.getMessage());
+            }
+        }
+        Result result = convert(bytes, base);
+        List<String> notes = new ArrayList<>(result.notes());
+        notes.addAll(scanNotes);
+        return new Result(result.snapshot(), List.copyOf(notes));
+    }
+
+    /**
+     * Scans a plugin ESM stream for the {@code NPC_} record named
+     * {@code player} and reads race/head/hair/class/sex from it
+     * ({@code loadnpc.cpp} subrecords RNAM/BNAM/KNAM/CNAM/ANAM,
+     * {@code Female = 0x01}).
+     */
+    public static PlayerBase scanPlayerBase(Path esm) throws IOException {
+        String race = "", head = "", hair = "", clazz = "";
+        boolean female = false;
+        try (InputStream in = Files.newInputStream(esm)) {
+            // Plugin records carry the same 16-byte header as saves
+            // (name, size, unused, flags; esmwriter.cpp startRecord).
+            byte[] header = new byte[16];
+            while (readFully(in, header)) {
+                String type = new String(header, 0, 4, StandardCharsets.US_ASCII);
+                long size = u32(header, 4);
+                if (!type.equals("NPC_") || size > 16L * 1024 * 1024) {
+                    skipFully(in, size);
+                    continue;
+                }
+                byte[] rec = in.readNBytes((int) size);
+                if (rec.length < size) {
+                    break;
+                }
+                String name = "", rnam = "", bnam = "", knam = "", cnam = "";
+                boolean fem = false;
+                int p = 0;
+                while (p + 8 <= rec.length) {
+                    String sub = new String(rec, p, 4, StandardCharsets.US_ASCII);
+                    int sz = (int) u32(rec, p + 4);
+                    if (sz < 0 || p + 8 + sz > rec.length) {
+                        break;
+                    }
+                    String value = plain(new String(rec, p + 8, sz, StandardCharsets.UTF_8));
+                    switch (sub) {
+                        case "NAME" -> name = value;
+                        case "RNAM" -> rnam = value;
+                        case "BNAM" -> bnam = value;
+                        case "KNAM" -> knam = value;
+                        case "CNAM" -> cnam = value;
+                        case "ANAM" -> fem = sz > 0 && (rec[p + 8] & 1) != 0;
+                        default -> {
+                        }
+                    }
+                    p += 8 + sz;
+                }
+                if (name.equalsIgnoreCase("player")) {
+                    race = rnam;
+                    head = bnam;
+                    hair = knam;
+                    clazz = cnam;
+                    female = fem;
+                    break;
+                }
+            }
+        }
+        return new PlayerBase(race, "", female, head, hair, clazz);
+    }
+
+    private static boolean readFully(InputStream in, byte[] buf) throws IOException {
+        int off = 0;
+        while (off < buf.length) {
+            int read = in.read(buf, off, buf.length - off);
+            if (read < 0) {
+                return false;
+            }
+            off += read;
+        }
+        return true;
+    }
+
+    private static void skipFully(InputStream in, long size) throws IOException {
+        long remaining = size;
+        while (remaining > 0) {
+            long skipped = in.skip(remaining);
+            if (skipped <= 0) {
+                if (in.read() < 0) {
+                    return;
+                }
+                skipped = 1;
+            }
+            remaining -= skipped;
+        }
+    }
+
+    private static long u32(byte[] b, int off) {
+        return (b[off] & 0xffL) | ((b[off + 1] & 0xffL) << 8)
+            | ((b[off + 2] & 0xffL) << 16) | ((b[off + 3] & 0xffL) << 24);
+    }
+
+    private static String plain(String value) {
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == '\0') {
+            end--;
+        }
+        return value.substring(0, end);
+    }
+
+    /** One subrecord view into the save bytes. */
+    private record Sub(String name, int off, int size) {
+    }
+
+    /** Decoded RefId ({@code esmreader.cpp getRefIdImpl @ f4bec41}). */
+    private record RefVal(int kind, String text, int index, int content,
+                          long generated, int x, int y) {
+        static final int EMPTY = 0;
+        static final int STRING = 1;
+        static final int FORMID = 2;
+        static final int GENERATED = 3;
+        static final int INDEX = 4;
+        static final int EXTCELL = 5;
+
+        static RefVal empty() {
+            return new RefVal(EMPTY, "", 0, -1, 0, 0, 0);
+        }
+
+        boolean isString() {
+            return kind == STRING && !text.isEmpty();
+        }
+    }
+
+    /** Ordered subrecord cursor with OpenMW-style optional reads. */
+    private static final class Cursor {
+        private final List<Sub> subs;
+        private int i;
+
+        Cursor(List<Sub> subs) {
+            this.subs = subs;
+        }
+
+        boolean hasMore() {
+            return i < subs.size();
+        }
+
+        Sub peek() {
+            return hasMore() ? subs.get(i) : null;
+        }
+
+        boolean at(String name) {
+            Sub p = peek();
+            return p != null && p.name().equals(name);
+        }
+
+        Sub next() {
+            return subs.get(i++);
+        }
+
+        Sub take(String name) {
+            return at(name) ? next() : null;
+        }
+
+        boolean takeOpt(String name) {
+            return take(name) != null;
+        }
+
+        Sub expect(String name) throws IOException {
+            Sub taken = take(name);
+            if (taken == null) {
+                throw new IOException("Expected subrecord " + name + " at index " + i + " of " + subs.size());
+            }
+            return taken;
+        }
+
+        int find(String name) {
+            for (int j = 0; j < subs.size(); j++) {
+                if (subs.get(j).name().equals(name)) {
+                    return j;
+                }
+            }
+            return -1;
+        }
+    }
+
+    private static final class Parser {
+        private final byte[] b;
+        private final PlayerBase base;
+        private final List<String> notes = new ArrayList<>();
+
+        // SAVE header fields.
+        private String playerName = "";
+        private int playerLevel = 1;
+        private String classId = "";
+        private String className = "";
+        private String cellName = "";
+        private float gameHour;
+        private int epochDay;
+        private int epochMonth;
+        private int epochYear;
+        private double timePlayed;
+        private String description = "";
+        private int currentDay;
+        private float headerHealth;
+        private float headerMaxHealth;
+        private int formatVersion;
+        private final List<String> masters = new ArrayList<>();
+
+        // PLAY fields.
+        private final float[] pos = new float[3];
+        private final float[] rot = new float[3];
+        private boolean havePos;
+        private final List<InventoryStateCodec.ItemRecord> items = new ArrayList<>();
+        private final Map<Integer, Integer> openToKept = new LinkedHashMap<>();
+        private final Map<Integer, Integer> wornByIndex = new LinkedHashMap<>();
+        private Integer selectedEnchant;
+        private final Map<String, Integer> factionRanks = new LinkedHashMap<>();
+        private final Set<String> expelled = new LinkedHashSet<>();
+        private final List<SaveSnapshot.SkillPool> skills = new ArrayList<>();
+        private final List<SaveSnapshot.AttributePool> attributes = new ArrayList<>();
+        private final float[] dynBase = new float[3];
+        private final float[] dynMod = new float[3];
+        private final float[] dynCurrent = new float[3];
+        private int bounty;
+        private int reputation;
+        private int levelProgress;
+        private final List<Integer> skillIncreases = new ArrayList<>();
+        private final List<Integer> specIncreases = new ArrayList<>();
+        private final List<String> usedBooks = new ArrayList<>();
+        private int npcCrimeId = -1;
+        private boolean werewolf;
+        private int werewolfKills;
+        private final List<String> spells = new ArrayList<>();
+        private int skippedItems;
+        private int skippedSpells;
+
+        // Tail-scan fields.
+        private String birthsign = "";
+        private Integer tailCrimeId;
+        private Integer paidCrimeId;
+        private final float[] werewolfAttrs = new float[8];
+        private final float[] werewolfSkills = new float[27];
+        private String selectedSpell = "";
+        private SaveSnapshot.CellDescriptor cellDescriptor;
+
+        // Other records.
+        private WeatherSection.Tail weatherTail;
+        private final Map<String, Float> globals = new LinkedHashMap<>();
+        private final List<JournalEntry> journal = new ArrayList<>();
+        private final Set<String> knownTopics = new LinkedHashSet<>();
+        private int journalSkipped;
+
+        Parser(byte[] bytes, PlayerBase base) {
+            this.b = bytes;
+            this.base = base;
+        }
+
+        Result run() throws IOException {
+            if (b.length < 16 || !"TES3".equals(str(0, 4))) {
+                throw new IOException("Not an OpenMW save (missing TES3 record)");
+            }
+            int off = 0;
+            while (off + 16 <= b.length) {
+                String type = str(off, 4);
+                int size = i32(off + 4);
+                if (size < 0 || off + 16L + size > b.length) {
+                    throw new IOException("Truncated record " + type + " at " + off);
+                }
+                List<Sub> subs = subs(off + 16, size);
+                switch (type) {
+                    case "TES3" -> readHeader(subs);
+                    case "SAVE" -> readSavedGame(subs);
+                    case "PLAY" -> readPlayer(subs);
+                    case "GLOB" -> readGlobal(subs);
+                    case "JOUR" -> readJournal(subs);
+                    case "WTHR" -> readWeather(subs);
+                    default -> {
+                    }
+                }
+                off += 16 + size;
+            }
+            return new Result(buildSnapshot(), List.copyOf(notes));
+        }
+
+        // ---- byte helpers ----
+
+        private String str(int off, int len) {
+            return new String(b, off, len, StandardCharsets.US_ASCII);
+        }
+
+        private String text(int off, int len) {
+            return plain(new String(b, off, len, StandardCharsets.UTF_8));
+        }
+
+        private int i32(int off) {
+            return (int) u32(b, off);
+        }
+
+        private float f32(int off) {
+            return Float.intBitsToFloat(i32(off));
+        }
+
+        private double f64(int off) {
+            long bits = (u32(b, off)) | (u32(b, off + 4) << 32);
+            return Double.longBitsToDouble(bits);
+        }
+
+        private String plainSub(Sub sub) {
+            return text(sub.off(), sub.size());
+        }
+
+        private int intSub(Sub sub) {
+            return sub.size() >= 4 ? i32(sub.off()) : 0;
+        }
+
+        private float floatSub(Sub sub) {
+            return sub.size() >= 4 ? f32(sub.off()) : 0f;
+        }
+
+        private List<Sub> subs(int dataOff, int size) {
+            List<Sub> out = new ArrayList<>();
+            int p = dataOff;
+            int end = dataOff + size;
+            while (p + 8 <= end) {
+                String name = str(p, 4);
+                int sz = i32(p + 4);
+                if (sz < 0 || p + 8 + sz > end) {
+                    break;
+                }
+                out.add(new Sub(name, p + 8, sz));
+                p += 8 + sz;
+            }
+            return out;
+        }
+
+        private RefVal refid(Sub sub) {
+            if (sub.size() < 1) {
+                return RefVal.empty();
+            }
+            int tag = b[sub.off()] & 0xff;
+            return switch (tag) {
+                case 0 -> RefVal.empty();
+                case 1 -> {
+                    int stored = sub.size() >= 5 ? i32(sub.off() + 1) : 0;
+                    int len = Math.max(0, Math.min(stored, sub.size() - 5));
+                    yield new RefVal(RefVal.STRING, text(sub.off() + 5, len), 0, -1, 0, 0, 0);
+                }
+                case 2 -> new RefVal(RefVal.STRING, text(sub.off() + 1, sub.size() - 1), 0, -1, 0, 0, 0);
+                case 3 -> sub.size() >= 9
+                    ? new RefVal(RefVal.FORMID, "", i32(sub.off() + 1), i32(sub.off() + 5), 0, 0, 0)
+                    : RefVal.empty();
+                case 4 -> sub.size() >= 9
+                    ? new RefVal(RefVal.GENERATED, "", 0, -1,
+                        (u32(b, sub.off() + 1)) | (u32(b, sub.off() + 5) << 32), 0, 0)
+                    : RefVal.empty();
+                case 5 -> sub.size() >= 9
+                    ? new RefVal(RefVal.INDEX, str(sub.off() + 1, 4), i32(sub.off() + 5), -1, 0, 0, 0)
+                    : RefVal.empty();
+                case 6 -> sub.size() >= 9
+                    ? new RefVal(RefVal.EXTCELL, "", 0, -1, 0, i32(sub.off() + 1), i32(sub.off() + 5))
+                    : RefVal.empty();
+                default -> RefVal.empty();
+            };
+        }
+
+        private String refidString(Sub sub) {
+            RefVal value = refid(sub);
+            return value.isString() ? value.text() : "";
+        }
+
+        // ---- TES3 / SAVE / GLOB / JOUR records ----
+
+        private void readHeader(List<Sub> subs) {
+            for (Sub sub : subs) {
+                switch (sub.name()) {
+                    case "FORM" -> formatVersion = intSub(sub);
+                    case "MAST" -> masters.add(plainSub(sub));
+                    default -> {
+                    }
+                }
+            }
+        }
+
+        private void readSavedGame(List<Sub> subs) {
+            for (Sub sub : subs) {
+                switch (sub.name()) {
+                    case "PLNA" -> playerName = plainSub(sub);
+                    case "PLLE" -> playerLevel = intSub(sub);
+                    case "PLCL" -> classId = refidString(sub);
+                    case "PLCN" -> className = plainSub(sub);
+                    case "PLCE" -> cellName = plainSub(sub);
+                    case "DESC" -> description = plainSub(sub);
+                    case "CDAY" -> currentDay = intSub(sub);
+                    case "CHLT" -> headerHealth = floatSub(sub);
+                    case "MHLT" -> headerMaxHealth = floatSub(sub);
+                    case "TIME" -> timePlayed = sub.size() >= 8 ? f64(sub.off()) : floatSub(sub);
+                    case "TSTM" -> {
+                        if (sub.size() >= 16) {
+                            gameHour = f32(sub.off());
+                            epochDay = i32(sub.off() + 4);
+                            epochMonth = i32(sub.off() + 8);
+                            epochYear = i32(sub.off() + 12);
+                        }
+                    }
+                    default -> {
+                    }
+                }
+            }
+        }
+
+        private void readGlobal(List<Sub> subs) {
+            String name = "";
+            Float value = null;
+            for (Sub sub : subs) {
+                switch (sub.name()) {
+                    case "NAME" -> name = refidString(sub);
+                    case "FLTV" -> value = floatSub(sub);
+                    case "SHRT" -> value = sub.size() >= 2
+                        ? (float) (short) ((b[sub.off()] & 0xff) | ((b[sub.off() + 1] & 0xff) << 8))
+                        : null;
+                    case "LNGV" -> value = (float) intSub(sub);
+                    default -> {
+                    }
+                }
+            }
+            if (!name.isEmpty() && value != null) {
+                globals.put(name, value);
+            }
+        }
+
+        private void readJournal(List<Sub> subs) {
+            // JournalEntry::load (journalentry.cpp:11-14 @ f4bec41):
+            // JETY type (0 journal, 1 topic, 2 quest), YETO topic,
+            // YEIN info, TEXT, optional JEDA/JEMO/JEDM stamps.
+            int type = 0;
+            String topic = "";
+            String info = "";
+            String text = "";
+            int day = 0;
+            int month = 0;
+            int dayOfMonth = 0;
+            for (Sub sub : subs) {
+                switch (sub.name()) {
+                    case "JETY" -> type = intSub(sub);
+                    case "YETO" -> topic = refidString(sub);
+                    case "YEIN" -> info = refidString(sub);
+                    case "TEXT" -> text = plainSub(sub);
+                    case "JEDA" -> day = intSub(sub);
+                    case "JEMO" -> month = intSub(sub);
+                    case "JEDM" -> dayOfMonth = intSub(sub);
+                    default -> {
+                    }
+                }
+            }
+            if (type == 1) {
+                if (!topic.isEmpty()) {
+                    knownTopics.add(topic);
+                }
+            } else if (type == 2 && !topic.isEmpty()) {
+                journal.add(new JournalEntry(topic, 0, text, info, dayOfMonth, month, day));
+            } else {
+                journalSkipped++;
+            }
+        }
+
+        // WeatherState::load (weatherstate.cpp:26-51 @ f4bec41):
+        // CREG region, TMPS/FAST (no Tail fields), WUPD timer, TRFC
+        // factor, CWTH/NWTH/QWTH picks, then RGNN/RGNW/RGNC rows.
+        // Wind walks and thunder flashes are not persisted upstream
+        // in WTHR at this pin, so they stay at Tail defaults.
+        private void readWeather(List<Sub> subs) {
+            String region = "";
+            float timer = 20f;
+            float factor = 0f;
+            int current = 0;
+            int next = -1;
+            int queued = -1;
+            List<WeatherSection.RegionRow> rows = new ArrayList<>();
+            Cursor cursor = new Cursor(subs);
+            Sub sub;
+            if ((sub = cursor.take("CREG")) != null) {
+                region = refidString(sub);
+            }
+            cursor.takeOpt("TMPS");
+            cursor.takeOpt("FAST");
+            if ((sub = cursor.take("WUPD")) != null) {
+                timer = floatSub(sub);
+            }
+            if ((sub = cursor.take("TRFC")) != null) {
+                factor = floatSub(sub);
+            }
+            if ((sub = cursor.take("CWTH")) != null) {
+                current = intSub(sub);
+            }
+            if ((sub = cursor.take("NWTH")) != null) {
+                next = intSub(sub);
+            }
+            if ((sub = cursor.take("QWTH")) != null) {
+                queued = intSub(sub);
+            }
+            while (cursor.at("RGNN")) {
+                String id = refidString(cursor.next());
+                int pick = -1;
+                if ((sub = cursor.take("RGNW")) != null) {
+                    pick = intSub(sub);
+                }
+                List<Integer> chances = new ArrayList<>();
+                while (cursor.at("RGNC")) {
+                    Sub chance = cursor.next();
+                    chances.add(chance.size() >= 1 ? b[chance.off()] & 0xff : 0);
+                }
+                rows.add(new WeatherSection.RegionRow(id, pick, chances));
+            }
+            weatherTail = new WeatherSection.Tail(
+                current, next, queued, factor, 0f, 0f, List.of(), region, timer, rows);
+        }
+
+        // ---- PLAY record ----
+
+        private static final Set<String> LOAD_DATA = Set.of(
+            "UNAM", "XSCL", "ANAM", "BNAM", "XSOL", "CNAM", "INDX", "XCHG",
+            "INTV", "NAM9", "DODT", "DNAM", "FLTV", "KNAM", "TNAM", "DATA", "NAM0", "DELE");
+
+        /** CellRef fields captured from one loadData loop. */
+        private static final class EntryData {
+            int count = 1;
+            int chargeInt;
+            float enchantCharge;
+            String soul = "";
+            String owner = "";
+            String faction = "";
+            int factionRank = -1;
+            String globalVariable = "";
+            final float[] pos = new float[6];
+            boolean deleted;
+        }
+
+        private EntryData readLoadData(Cursor cursor) {
+            EntryData data = new EntryData();
+            Sub peek;
+            while ((peek = cursor.peek()) != null && LOAD_DATA.contains(peek.name())) {
+                Sub sub = cursor.next();
+                switch (sub.name()) {
+                    case "NAM9" -> data.count = intSub(sub);
+                    case "INTV" -> data.chargeInt = intSub(sub);
+                    case "XCHG" -> data.enchantCharge = floatSub(sub);
+                    case "XSOL" -> data.soul = refidString(sub);
+                    case "ANAM" -> data.owner = refidString(sub);
+                    case "CNAM" -> data.faction = refidString(sub);
+                    case "INDX" -> data.factionRank = intSub(sub);
+                    case "BNAM" -> data.globalVariable = plainSub(sub);
+                    case "DELE" -> data.deleted = true;
+                    case "DATA" -> {
+                        for (int k = 0; k < 6 && sub.size() >= 4 * (k + 1); k++) {
+                            data.pos[k] = f32(sub.off() + 4 * k);
+                        }
+                    }
+                    default -> {
+                    }
+                }
+            }
+            return data;
+        }
+
+        private void skipLocalsAndLua(Cursor cursor) {
+            while (cursor.at("LUAS")) {
+                cursor.next();
+                cursor.takeOpt("LUAD");
+            }
+        }
+
+        // Locals::load (locals.cpp:11-19): LOCA name + one Variant
+        // value sub (INTV/FLTV/STTV, variant.cpp Format_Local).
+        private void skipScriptLocals(Cursor cursor) {
+            while (cursor.at("LOCA")) {
+                cursor.next();
+                if (cursor.hasMore()) {
+                    cursor.next();
+                }
+            }
+        }
+
+        /**
+         * ObjectState tail after loadData (objectstate.cpp:14-51):
+         * HLOC + locals, Lua scripts, ENAB, POS_, FLAG, animation
+         * states, HCUS. Returns the POS_ floats when captured.
+         */
+        private float[] readObjectStateTail(Cursor cursor, boolean capturePos) {
+            if (cursor.takeOpt("HLOC")) {
+                skipScriptLocals(cursor);
+            }
+            skipLocalsAndLua(cursor);
+            cursor.takeOpt("ENAB");
+            float[] captured = null;
+            Sub posSub = cursor.take("POS_");
+            if (posSub != null && posSub.size() >= 24 && capturePos) {
+                captured = new float[6];
+                for (int k = 0; k < 6; k++) {
+                    captured[k] = f32(posSub.off() + 4 * k);
+                }
+            }
+            cursor.takeOpt("FLAG");
+            while (cursor.at("ANIS")) {
+                cursor.next();
+                cursor.takeOpt("TIME");
+                cursor.takeOpt("ABST");
+                cursor.takeOpt("COUN");
+            }
+            cursor.takeOpt("HCUS");
+            return captured;
+        }
+
+        /** StatState&lt;float&gt; (statstate.cpp:39-57): returns [base, mod, currentOrNaN, damage, progress]. */
+        private float[] readStat(Cursor cursor) throws IOException {
+            float base = floatSub(cursor.expect("STBA"));
+            Float mod = optFloat(cursor, "STMO");
+            Float current = optFloat(cursor, "STCU");
+            Float damage = optFloat(cursor, "STDF");
+            Float damageAgain = optFloat(cursor, "STDF");
+            if (damageAgain != null) {
+                damage = damageAgain;
+            }
+            Float progress = optFloat(cursor, "STPR");
+            return new float[] {
+                base,
+                mod == null ? 0f : mod,
+                current == null ? Float.NaN : current,
+                damage == null ? 0f : damage,
+                progress == null ? 0f : progress
+            };
+        }
+
+        private Float optFloat(Cursor cursor, String name) {
+            Sub sub = cursor.take(name);
+            return sub == null ? null : floatSub(sub);
+        }
+
+        private Integer optInt(Cursor cursor, String name) {
+            Sub sub = cursor.take(name);
+            return sub == null ? null : intSub(sub);
+        }
+
+        private void readPlayer(List<Sub> subs) throws IOException {
+            Cursor cursor = new Cursor(subs);
+            cursor.takeOpt("NAM0");
+            cursor.expect("FRMR");
+            if (cursor.at("NAME")) {
+                cursor.next();
+            }
+            EntryData self = readLoadData(cursor);
+            float[] captured = readObjectStateTail(cursor, true);
+            float[] source = captured != null ? captured : self.pos;
+            System.arraycopy(source, 0, pos, 0, 3);
+            System.arraycopy(source, 3, rot, 0, 3);
+            havePos = true;
+            readInventory(cursor);
+            readNpcStats(cursor);
+            readCreatureStats(cursor);
+            readPlayerTail(subs);
+        }
+
+        private void readInventory(Cursor cursor) throws IOException {
+            int count = 0;
+            Integer icnt = optInt(cursor, "ICNT");
+            if (icnt != null) {
+                count = icnt;
+            }
+            List<int[]> rawWorn = new ArrayList<>();
+            for (int open = 0; open < count; open++) {
+                cursor.takeOpt("NAM0");
+                cursor.expect("FRMR");
+                RefVal id = cursor.at("NAME") ? refid(cursor.next()) : RefVal.empty();
+                EntryData data = readLoadData(cursor);
+                readObjectStateTail(cursor, false);
+                if (id.isString() && data.count != 0 && !data.deleted) {
+                    openToKept.put(open, items.size());
+                    items.add(new InventoryStateCodec.ItemRecord(
+                        id.text(), data.count, data.chargeInt, 0f, 0f,
+                        data.enchantCharge, data.soul, data.owner, data.faction,
+                        data.factionRank, data.globalVariable, ItemRefNum.UNSET));
+                } else {
+                    skippedItems++;
+                }
+            }
+            while (cursor.at("LEVM")) {
+                cursor.next();
+                cursor.takeOpt("COUN");
+                cursor.takeOpt("LGRP");
+            }
+            while (cursor.at("MAGI")) {
+                cursor.next();
+                while (cursor.at("RAND")) {
+                    cursor.next();
+                    cursor.takeOpt("MULT");
+                }
+            }
+            while (cursor.at("EQUI")) {
+                Sub sub = cursor.next();
+                if (sub.size() >= 8) {
+                    rawWorn.add(new int[] {i32(sub.off()), i32(sub.off() + 4)});
+                }
+            }
+            Sub eqip = cursor.take("EQIP");
+            if (eqip != null && eqip.size() >= 4) {
+                int pairs = i32(eqip.off());
+                for (int k = 0; k < pairs && eqip.size() >= 4 + 8 * (k + 1); k++) {
+                    rawWorn.add(new int[] {
+                        i32(eqip.off() + 4 + 8 * k), i32(eqip.off() + 8 + 8 * k)});
+                }
+            }
+            Integer selected = optInt(cursor, "SELE");
+            for (int[] pair : rawWorn) {
+                Integer kept = openToKept.get(pair[0]);
+                if (kept != null) {
+                    wornByIndex.put(pair[1], kept);
+                }
+            }
+            if (selected != null && selected != -1) {
+                selectedEnchant = openToKept.get(selected);
+            }
+        }
+
+        private void readNpcStats(Cursor cursor) throws IOException {
+            while (cursor.at("FACT")) {
+                String id = refidString(cursor.next());
+                Integer expelledFlag = optInt(cursor, "FAEX");
+                Integer rank = optInt(cursor, "FARA");
+                optFloat(cursor, "FARE");
+                if (!id.isEmpty()) {
+                    if (rank != null) {
+                        factionRanks.put(id, rank);
+                    }
+                    if (expelledFlag != null && expelledFlag != 0) {
+                        expelled.add(id);
+                    }
+                }
+            }
+            cursor.takeOpt("DISP");
+            cursor.takeOpt("DISM");
+            for (int s = 0; s < 27; s++) {
+                float[] r = readStat(cursor);
+                skills.add(new SaveSnapshot.SkillPool(r[0], r[1], r[3], r[4]));
+            }
+            Integer wolf = optInt(cursor, "WOLF");
+            werewolf = wolf != null && wolf != 0;
+            Integer bountyValue = optInt(cursor, "BOUN");
+            if (bountyValue != null) {
+                bounty = bountyValue;
+            }
+            Integer reputationValue = optInt(cursor, "REPU");
+            if (reputationValue != null) {
+                reputation = reputationValue;
+            }
+            Integer kills = optInt(cursor, "WKIL");
+            if (kills != null) {
+                werewolfKills = kills;
+            }
+            Integer progress = optInt(cursor, "LPRO");
+            if (progress != null) {
+                levelProgress = progress;
+            }
+            readIntComposite(cursor, "INCR", skillIncreases, 8);
+            readIntComposite(cursor, "SPEC", specIncreases, 3);
+            while (cursor.at("USED")) {
+                String id = refidString(cursor.next());
+                if (!id.isEmpty()) {
+                    usedBooks.add(id);
+                }
+            }
+            cursor.takeOpt("DRTI");
+            Integer crime = optInt(cursor, "CRID");
+            if (crime != null) {
+                npcCrimeId = crime;
+            }
+        }
+
+        private void readIntComposite(Cursor cursor, String name, List<Integer> out, int expected) {
+            Sub sub = cursor.take(name);
+            if (sub == null) {
+                return;
+            }
+            for (int k = 0; k < expected && sub.size() >= 4 * (k + 1); k++) {
+                out.add(i32(sub.off() + 4 * k));
+            }
+            while (out.size() < expected) {
+                out.add(0);
+            }
+        }
+
+        private void readCreatureStats(Cursor cursor) throws IOException {
+            for (int a = 0; a < 8; a++) {
+                float[] r = readStat(cursor);
+                attributes.add(new SaveSnapshot.AttributePool(r[0], r[1], r[3]));
+            }
+            for (int d = 0; d < 3; d++) {
+                float[] r = readStat(cursor);
+                dynBase[d] = r[0];
+                dynMod[d] = r[1];
+                dynCurrent[d] = Float.isNaN(r[2]) ? r[0] + r[1] - r[3] : r[2];
+            }
+            optInt(cursor, "GOLD");
+            cursor.takeOpt("TIME");
+            optInt(cursor, "AFLG");
+            optInt(cursor, "MOVE");
+            optFloat(cursor, "FALL");
+            cursor.takeOpt("LHIT");
+            cursor.takeOpt("LHAT");
+            optInt(cursor, "DRAW");
+            optInt(cursor, "LEVL");
+            optInt(cursor, "ACID");
+            optInt(cursor, "DANM");
+            cursor.takeOpt("DTIM");
+            while (cursor.at("SPEL")) {
+                RefVal id = refid(cursor.next());
+                if (id.isString()) {
+                    spells.add(id.text());
+                } else {
+                    skippedSpells++;
+                }
+            }
+        }
+
+        private void readPlayerTail(List<Sub> subs) {
+            // Player::load tail (player.cpp:14-80): the cell id sits
+            // right before LKEP; SIGN/CURD/PAYD/WWAT/WWSK are unique
+            // names, so scan for them instead of walking the active
+            // spell/AI/effect middle.
+            Cursor scan = new Cursor(subs);
+            int sign = scan.find("SIGN");
+            if (sign >= 0) {
+                birthsign = refidString(subs.get(sign));
+            }
+            int curd = scan.find("CURD");
+            if (curd >= 0) {
+                tailCrimeId = intSub(subs.get(curd));
+            }
+            int payd = scan.find("PAYD");
+            if (payd >= 0) {
+                paidCrimeId = intSub(subs.get(payd));
+            }
+            int slct = scan.find("SLCT");
+            if (slct >= 0) {
+                selectedSpell = refidString(subs.get(slct));
+            }
+            readFloatComposite(subs, scan.find("WWAT"), werewolfAttrs);
+            readFloatComposite(subs, scan.find("WWSK"), werewolfSkills);
+            int lkep = scan.find("LKEP");
+            if (lkep > 0) {
+                Sub before = subs.get(lkep - 1);
+                if (before.name().equals("NAME")) {
+                    RefVal cell = refid(before);
+                    if (cell.kind() == RefVal.EXTCELL) {
+                        cellDescriptor = SaveSnapshot.CellDescriptor.exterior(cell.x(), cell.y());
+                    } else if (cell.isString()) {
+                        cellDescriptor = SaveSnapshot.CellDescriptor.interior(cell.text());
+                    }
+                }
+            }
+            if (cellDescriptor == null) {
+                if (!havePos && !cellName.isEmpty()) {
+                    cellDescriptor = SaveSnapshot.CellDescriptor.interior(cellName);
+                } else {
+                    cellDescriptor = SaveSnapshot.CellDescriptor.exterior(
+                        (int) Math.floor(pos[0] / 8192.0), (int) Math.floor(pos[1] / 8192.0));
+                }
+            }
+        }
+
+        private void readFloatComposite(List<Sub> subs, int index, float[] out) {
+            if (index < 0) {
+                return;
+            }
+            Sub sub = subs.get(index);
+            for (int k = 0; k < out.length && sub.size() >= 4 * (k + 1); k++) {
+                out[k] = f32(sub.off() + 4 * k);
+            }
+        }
+
+        private SaveSnapshot buildSnapshot() {
+            SaveSnapshot.Vitals vitals = new SaveSnapshot.Vitals(
+                dynCurrent[0], dynCurrent[1], dynCurrent[2],
+                dynBase[0], dynBase[1], dynBase[2],
+                dynMod[0], dynMod[1], dynMod[2]);
+            float currentHealth = headerHealth > 0f ? headerHealth : dynCurrent[0];
+            float maximumHealth = headerMaxHealth > 0f ? headerMaxHealth : dynBase[0] + dynMod[0];
+            String resolvedClassId = !classId.isEmpty() ? classId : base.classId();
+            String resolvedClassName = !className.isEmpty() ? className : resolvedClassId;
+            String resolvedBirthsign = !birthsign.isEmpty() ? birthsign : base.birthsignId();
+            SaveFormat.Header header = new SaveFormat.Header.Builder()
+                .description(description.isEmpty() ? "OpenMW import" : description)
+                .playerName(playerName)
+                .playerLevel(playerLevel)
+                .playerClassId(resolvedClassId)
+                .playerClassName(resolvedClassName)
+                .playerCellName(cellName)
+                .gameHour(gameHour)
+                .epochDay(epochDay)
+                .epochMonth(epochMonth)
+                .epochYear(epochYear)
+                .timePlayedSeconds(timePlayed)
+                .currentDay(currentDay)
+                .currentHealth(currentHealth)
+                .maximumHealth(maximumHealth)
+                .contentFiles(List.copyOf(masters))
+                .playerRaceId(base.raceId())
+                .playerBirthsignId(resolvedBirthsign == null ? "" : resolvedBirthsign)
+                .playerFemale(base.female())
+                .playerHeadId(base.headId())
+                .playerHairId(base.hairId())
+                .build();
+            float yawDeg = norm180((float) Math.toDegrees(rot[2]) + 180f);
+            float pitchDeg = (float) Math.toDegrees(rot[0]);
+            SaveSnapshot.Builder builder = SaveSnapshot.builder(header)
+                .levelProgress(levelProgress)
+                .skillIncreasesForAttribute(padInts(skillIncreases, 8))
+                .skillIncreasesForSpecialization(padInts(specIncreases, 3))
+                .attributes(attributes)
+                .skills(skills)
+                .vitals(vitals)
+                .spells(spells)
+                .selectedSpell(selectedSpell)
+                .journalEntries(journal)
+                .scriptGlobals(globals)
+                .playerReputation(reputation)
+                .factionRanks(factionRanks)
+                .expelledFactions(expelled)
+                .bounty(bounty)
+                .currentCrimeId(tailCrimeId != null ? tailCrimeId : npcCrimeId)
+                .paidCrimeId(paidCrimeId != null ? paidCrimeId : -1)
+                .usedBooks(usedBooks)
+                .werewolf(new WerewolfSection.Tail(werewolf, werewolfKills, werewolfAttrs, werewolfSkills))
+                .knownTopics(new ArrayList<>(knownTopics))
+                .feet(pos[0], pos[1], pos[2])
+                .yaw(yawDeg)
+                .pitch(pitchDeg)
+                .cell(cellDescriptor)
+                .inventory(new InventoryStateCodec.InventoryData(List.copyOf(items), selectedEnchant))
+                .wornByInventoryIndex(wornByIndex);
+            if (weatherTail != null) {
+                builder.weather(weatherTail);
+            }
+            SaveSnapshot snapshot = builder.build();
+            notes.add("formatVersion=" + formatVersion + " masters=" + masters.size());
+            notes.add("player=" + playerName + " level=" + playerLevel + " class=" + resolvedClassName);
+            notes.add("cell=" + (cellDescriptor.interior()
+                ? "interior:" + cellDescriptor.name()
+                : "exterior:" + cellDescriptor.gridX() + "," + cellDescriptor.gridY())
+                + " pos=(" + pos[0] + "," + pos[1] + "," + pos[2] + ")"
+                + " yaw=" + yawDeg + " pitch=" + pitchDeg);
+            notes.add("items kept=" + items.size() + " skipped=" + skippedItems
+                + " worn=" + wornByIndex.size());
+            notes.add("spells kept=" + spells.size() + " skipped=" + skippedSpells);
+            notes.add("globals=" + globals.size() + " journal=" + journal.size()
+                + " topics=" + knownTopics.size() + " journalSkipped=" + journalSkipped);
+            if (weatherTail != null) {
+                notes.add("weather current=" + weatherTail.current()
+                    + " region=" + weatherTail.currentRegion()
+                    + " regions=" + weatherTail.regions().size());
+            }
+            return snapshot;
+        }
+
+        private static List<Integer> padInts(List<Integer> values, int count) {
+            List<Integer> out = new ArrayList<>(values);
+            while (out.size() < count) {
+                out.add(0);
+            }
+            return out.size() > count ? new ArrayList<>(out.subList(0, count)) : out;
+        }
+
+        private static float norm180(float degrees) {
+            float wrapped = degrees % 360f;
+            if (wrapped > 180f) {
+                wrapped -= 360f;
+            } else if (wrapped <= -180f) {
+                wrapped += 360f;
+            }
+            return wrapped;
+        }
+    }
+}

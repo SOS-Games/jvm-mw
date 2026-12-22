@@ -396,6 +396,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Deferred full-snapshot load result; slot id on the screen, snapshot after parse. */
     private String pendingLoadSlotId;
     private SaveSnapshot pendingApplySnapshot;
+    /** Converted OpenMW save waiting for the first frame (loadOmwSave). */
+    private SaveSnapshot pendingOmwSnapshot;
     /** Seconds of world play since boot, for the save header clock. */
     private double timePlayedSeconds;
     private String barterActorId;
@@ -1283,8 +1285,24 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!uiPreview && !avatarPreview) {
             initLuaHost();
         }
+        if (DebugVars.loadOmwSave != null && !DebugVars.loadOmwSave.isBlank()) {
+            // Read-only .omwsave import: convert in memory and boot
+            // straight into the character (no save file is written).
+            try {
+                var converted = io.github.jvmmw.save.OmwSaveConverter.convert(
+                    java.nio.file.Path.of(DebugVars.loadOmwSave.trim()), TestData.esmPath());
+                pendingOmwSnapshot = converted.snapshot();
+                for (String note : converted.notes()) {
+                    Gdx.app.log("JVM-MW", "omw load: " + note);
+                }
+            } catch (Exception e) {
+                Gdx.app.log("JVM-MW", "openmw save load failed, normal boot: " + e.getMessage());
+                DebugVars.loadOmwSave = "";
+            }
+        }
         chargenBoot = !uiPreview && !avatarPreview && !shotMode && !tpMode && !hasStartupCellArg()
-            && !DebugVars.quickSquare;
+            && !DebugVars.quickSquare
+            && (DebugVars.loadOmwSave == null || DebugVars.loadOmwSave.isBlank());
         if (DebugVars.quickSquare && !tpMode && !shotMode && !hasStartupCellArg()
                 && !uiPreview && !avatarPreview) {
             // Square spawn through the tp path at the Seyda Neen town
@@ -12263,6 +12281,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                         settingsStore.setString("character", "Saves", name);
                     }
                 });
+            saveStore.setWritesDisabled(DebugVars.noSaveWrites);
+            if (DebugVars.noSaveWrites) {
+                Gdx.app.log("JVM-MW", "save writing disabled (read-only mode)");
+            }
         } catch (Exception e) {
             saveStore = null;
             Gdx.app.log("JVM-MW", "saves open failed: " + e.getMessage());
@@ -14461,6 +14483,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             // update (locals, then globals, then markCellAsUnchanged:
             // engine.cpp:250-257 @ f4bec41), by runMwScriptedRefs below.
             mwFrameDt = Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime();
+        }
+        if (pendingOmwSnapshot != null) {
+            SaveSnapshot omwSnapshot = pendingOmwSnapshot;
+            pendingOmwSnapshot = null;
+            startSnapshotLoad(omwSnapshot);
         }
         // Deferred save load (slice 1): parse at the frame top, then
         // request the snapshot cell; state applies once it has loaded.

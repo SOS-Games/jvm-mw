@@ -24,7 +24,7 @@ game; saves remain), then the per-unit player cut (player store
 done; NPC stores and saves remain), then the movement live-GMST pass
 (the 26 speed, jump, and fall GMSTs read live; swim sneak base and
 jump fatigue clamp made literal; werewolf run multiplier inside
-MovementRules.npcMaxSpeed; counts unchanged), then the mods/configs pass (layered openmw.cfg sections and userconfig settings.cfg into SettingsStore; cfg data= dirs as VFS roots; cfg-first fallback seeding; the two new ledgers below add 22 functions: PORTED 2, DIFFERS 12, SKIPPED 1, MISSING 7).
+MovementRules.npcMaxSpeed; counts unchanged), then the mods/configs pass (layered openmw.cfg sections and userconfig settings.cfg into SettingsStore; cfg data= dirs as VFS roots; cfg-first fallback seeding; the two new ledgers below add 22 functions: PORTED 2, DIFFERS 12, SKIPPED 1, MISSING 7), then the OpenMW save import pass (read-only .omwsave conversion behind loadOmwSave plus the noSaveWrites write guard; its ledger adds 5 functions: PORTED 0, DIFFERS 2, SKIPPED 2, MISSING 1).
 
 ## Port order (full audit, Dec 2026)
 
@@ -961,6 +961,16 @@ tightened (commitCrime/reportCrime, itemTaken), DIFFERS 0 new.
 | `config=` extra dirs, `replace=`, path vars (`?user-data?`, `?resources?`, `?data-local?`) | configurationmanager.cpp `processPath`:291, `addExtraConfigDirs`:168 | cfg `data=` dirs only, plain paths | Implement path-var expansion and extra config dirs |
 | Multi-ESM world content (Tribunal/Bloodmoon/mod records) | `content=` load order | Single-ESM world; GMST merge only (`PluginGmsts.applyOverrides`) | World composition in content load order |
 | Settings sanitizer/clamping | components/settings/sanitizer | Values pass through unclamped | Port sanitizer alongside the full catalog |
+
+## OpenMW save import leftovers
+
+| Item | OpenMW source | Java now | Next step |
+|---|---|---|---|
+| FormId/Generated/Index inventory and spell entries | esmreader.cpp getRefIdImpl (RefIdType 3/4/5) | Dropped and counted (35 items in the abc.omwsave smoke) | Build a content-file index map to resolve them |
+| World state (changed cells, actors, containers) | CSTA records, NPC_/CREA records | Not converted; cells reload from the ESM | Port cell-state application for imported saves |
+| Quest stages | QUES records | Journal texts and known topics imported; stages left empty | Port QUES stage reading |
+| Script locals and Lua state from .omwsave | PLAY locals/Lua subs | Skipped during import | Later pass with script-state import |
+| Rotation mapping check | POS_ euler in PLAY | yaw = degrees(z) + 180, pitch = degrees(x) assumed | Confirm heading in-game against OpenMW |
 
 ## How to use this file
 

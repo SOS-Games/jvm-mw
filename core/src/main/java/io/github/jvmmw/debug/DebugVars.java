@@ -177,6 +177,23 @@ public final class DebugVars {
     public static boolean quickSquare = b("quickSquare", false);
 
     /**
+     * Read-only save mode: every save write (manual save, quicksave,
+     * autosave on wait/rest, overwrite, delete) is refused with an
+     * error, while loads keep working. Use while testing a save file
+     * that must not change. Set jvmmw.debug.noSaveWrites to 1.
+     */
+    public static boolean noSaveWrites = b("noSaveWrites", false);
+
+    /**
+     * Path to an OpenMW {@code .omwsave} file to convert and load at
+     * boot instead of the chargen screens (read-only on the source
+     * file; pair with noSaveWrites to keep every save untouched).
+     * Empty keeps the normal boot. Takes effect at boot; set
+     * jvmmw.debug.loadOmwSave to the file path.
+     */
+    public static String loadOmwSave = value("loadOmwSave");
+
+    /**
      * Item id issued into the player inventory at spawn (carry only, not
      * worn), for testing a weapon type without finding one in the world.
      * Unset: nothing extra spawns.
@@ -271,6 +288,8 @@ public final class DebugVars {
         shared.register("combat", () -> combat ? "1" : "0", DebugVars::writeCombat);
         shared.register("travelMode", () -> travelMode ? "1" : "0", DebugVars::writeTravelMode);
         shared.register("quickSquare", () -> quickSquare ? "1" : "0", DebugVars::writeQuickSquare);
+        shared.register("noSaveWrites", () -> noSaveWrites ? "1" : "0", DebugVars::writeNoSaveWrites);
+        shared.register("loadOmwSave", () -> loadOmwSave == null ? "" : loadOmwSave, null);
         shared.register("startItem", () -> startItem == null ? "" : startItem, null);
         shared.register("startAllWeapons", () -> startAllWeapons ? "1" : "0", null);
         shared.register("rangedSpeedMult", () -> Float.toString(rangedSpeedMult), DebugVars::writeRangedSpeedMult);
@@ -415,6 +434,11 @@ public final class DebugVars {
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
+    private static void writeNoSaveWrites(String raw) {
+        noSaveWrites = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
     private static void writeNoCull(String raw) {
         noCull = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
@@ -541,6 +565,8 @@ public final class DebugVars {
             .append(" noCullFace=").append(noCullFace ? 1 : 0)
             .append(" bodiesOnTop=").append(bodiesOnTop ? 1 : 0)
             .append(" startItem=").append(startItem == null ? "" : startItem)
+            .append(" noSaveWrites=").append(noSaveWrites ? 1 : 0)
+            .append(" loadOmwSave=").append(loadOmwSave == null ? "" : loadOmwSave)
             .append(" startAllWeapons=").append(startAllWeapons ? 1 : 0)
             .append(" rangedSpeedMult=").append(rangedSpeedMult)
             .append('\n');

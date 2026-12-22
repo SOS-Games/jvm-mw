@@ -344,14 +344,7 @@ public final class GlobalMapView extends Group {
 
     static Texture textureFromArgb(int[] argb, int width, int height) {
         Pixmap pixmap = new Pixmap(width, height, Pixmap.Format.RGBA8888);
-        ByteBuffer px = pixmap.getPixels();
-        for (int i = 0; i < width * height; i++) {
-            int c = argb[i];
-            px.put((byte) (c >>> 16));
-            px.put((byte) (c >>> 8));
-            px.put((byte) c);
-            px.put((byte) (c >>> 24));
-        }
+        LocalMapView.packArgb(pixmap.getPixels(), argb, width * height);
         Texture texture = new Texture(pixmap);
         pixmap.dispose();
         return texture;

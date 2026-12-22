@@ -536,6 +536,7 @@ public final class LocalMapView extends Group {
                 px.put((byte) (d <= 3 ? 255 : 0));
             }
         }
+        px.rewind();
         Texture texture = new Texture(pixmap);
         pixmap.dispose();
         return texture;
@@ -544,17 +545,27 @@ public final class LocalMapView extends Group {
     /** ARGB square (row 0 north) to a texture. Pixmap is RGBA8888: bytes R,G,B,A. */
     static Texture textureFromArgb(int[] argb, int resolution) {
         Pixmap pixmap = new Pixmap(resolution, resolution, Pixmap.Format.RGBA8888);
-        ByteBuffer px = pixmap.getPixels();
-        for (int i = 0; i < resolution * resolution; i++) {
+        packArgb(pixmap.getPixels(), argb, resolution * resolution);
+        Texture texture = new Texture(pixmap);
+        pixmap.dispose();
+        return texture;
+    }
+
+    /**
+     * Packs ARGB pixels as R,G,B,A bytes and rewinds the buffer: the
+     * Texture upload reads from the current position, and the puts
+     * above leave it at the end (the driver then reads past the
+     * buffer and crashes). Same rule as MenuTextures.
+     */
+    static void packArgb(ByteBuffer px, int[] argb, int pixels) {
+        for (int i = 0; i < pixels; i++) {
             int c = argb[i];
             px.put((byte) (c >>> 16));
             px.put((byte) (c >>> 8));
             px.put((byte) c);
             px.put((byte) (c >>> 24));
         }
-        Texture texture = new Texture(pixmap);
-        pixmap.dispose();
-        return texture;
+        px.rewind();
     }
 
     /** 32x32 fog alpha to a black-with-alpha texture. */
@@ -568,6 +579,7 @@ public final class LocalMapView extends Group {
             px.put((byte) 0);
             px.put(i < alpha.length ? alpha[i] : (byte) 0xFF);
         }
+        px.rewind();
         Texture texture = new Texture(pixmap);
         pixmap.dispose();
         return texture;

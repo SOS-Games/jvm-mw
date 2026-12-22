@@ -559,4 +559,30 @@ class SaveFormatTest {
         assertEquals(slotCount, store.characters().get(0).slots().size());
         assertEquals("Keep", store.load(slot).header().description());
     }
+
+    // Read-only mode (noSaveWrites): writes refuse before touching
+    // disk, loads keep working, re-enabling restores writes.
+    @Test
+    void writesDisabledRefusesWritesButLoads() throws IOException {
+        SaveStore store = new SaveStore(tempDir.resolve("saves"), "", null);
+        store.setWritesDisabled(true);
+        assertTrue(store.isWritesDisabled());
+        assertThrows(IOException.class, () -> store.save(SaveSnapshot.headerOnly(header("Nope", 1))));
+        assertThrows(IOException.class, () -> store.createCharacter("Nobody"));
+        assertEquals(0, store.characters().size());
+
+        store.setWritesDisabled(false);
+        SaveStore.Slot slot = store.save(SaveSnapshot.headerOnly(header("Kept", 7)));
+        byte[] before = Files.readAllBytes(slot.path());
+
+        store.setWritesDisabled(true);
+        assertThrows(IOException.class,
+            () -> store.updateSlot(slot, SaveSnapshot.headerOnly(header("Changed", 8))));
+        assertThrows(IOException.class,
+            () -> store.quickSave("quick", 3, SaveSnapshot.headerOnly(header("Quick", 2))));
+        assertThrows(IOException.class, () -> store.deleteSlot(slot));
+        assertTrue(Files.exists(slot.path()));
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(slot.path())));
+        assertEquals("Kept", store.load(slot).header().description());
+    }
 }
