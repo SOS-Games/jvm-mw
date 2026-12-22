@@ -5,6 +5,12 @@ import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3WindowAdapter;
 import io.github.jvmmw.JvmMwApp;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PrintStream;
+
 /**
  * Desktop entry: open a GL 3.3 window, then the viewer.
  * gradlew.bat lwjgl3:run
@@ -14,6 +20,7 @@ public final class Lwjgl3Launcher {
         if (StartupHelper.startNewJvmIfRequired()) {
             return;
         }
+        teeLogFile();
         Lwjgl3ApplicationConfiguration config = new Lwjgl3ApplicationConfiguration();
         config.setTitle("JVM-MW");
         config.useVsync(true);
@@ -40,5 +47,53 @@ public final class Lwjgl3Launcher {
             }
         });
         new Lwjgl3Application(app, config);
+    }
+
+    /**
+     * Mirrors stdout and stderr into jvm-mw.log in the working directory
+     * (append mode, one header per launch) so boot and spawn lines can
+     * be read after the run. Console output is unchanged.
+     */
+    private static void teeLogFile() {
+        try {
+            File logFile = new File("jvm-mw.log");
+            PrintStream fileOut = new PrintStream(new FileOutputStream(logFile, true), true);
+            Object lock = new Object();
+            System.setOut(newTee(System.out, fileOut, lock));
+            System.setErr(newTee(System.err, fileOut, lock));
+            fileOut.println("===== JVM-MW launch " + new java.util.Date() + " =====");
+            System.out.println("JVM-MW log file: " + logFile.getAbsolutePath());
+        } catch (IOException e) {
+            System.err.println("JVM-MW: log file unavailable: " + e.getMessage());
+        }
+    }
+
+    private static PrintStream newTee(PrintStream console, PrintStream file, Object lock) {
+        OutputStream tee = new OutputStream() {
+            @Override
+            public void write(int b) {
+                synchronized (lock) {
+                    console.write(b);
+                    file.write(b);
+                }
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                synchronized (lock) {
+                    console.write(b, off, len);
+                    file.write(b, off, len);
+                }
+            }
+
+            @Override
+            public void flush() {
+                synchronized (lock) {
+                    console.flush();
+                    file.flush();
+                }
+            }
+        };
+        return new PrintStream(tee, true);
     }
 }

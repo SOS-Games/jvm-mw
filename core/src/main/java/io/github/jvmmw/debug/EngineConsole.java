@@ -1221,30 +1221,34 @@ public final class EngineConsole {
 
         @Override
         public CommandResult execute(List<String> args) {
+            MovementRules.Gmsts g = MovementRules.Gmsts.VANILLA;
             Json.Obj data = Json.obj()
-                .put("fMinWalkSpeed", (double) MovementRules.MIN_WALK_SPEED)
-                .put("fMaxWalkSpeed", (double) MovementRules.MAX_WALK_SPEED)
-                .put("walkSpeed40", (double) MovementRules.npcWalkSpeed(40, 0f, false))
-                .put("walkSpeed40Sneak", (double) MovementRules.npcWalkSpeed(40, 0f, true))
-                .put("runSpeed40Athletics10", (double) MovementRules.npcMaxSpeed(40, 10, 0f, false, true, false, 0, 0, false, false, false))
-                .put("swimSpeed40Athletics10", (double) MovementRules.npcMaxSpeed(40, 10, 0f, false, false, true, 0, 0, false, false, false))
-                .put("flySpeed40Levitate60", (double) MovementRules.npcMaxSpeed(40, 10, 0f, false, false, false, 60, 0, false, false, false))
-                .put("creatureWalk40", (double) MovementRules.creatureWalkSpeed(40))
-                .put("creatureFlyFlag40", (double) MovementRules.creatureMaxSpeed(40, 0, 0f, true, false, 0, 0, false, false, false, false))
-                .put("jumpAcrobatics5", (double) MovementRules.npcJump(5, 0, 0f, 1.25, false, false, false, false))
-                .put("jumpFatigueLoss", (double) MovementRules.jumpFatigueLoss(0f))
-                .put("capacityStrength40", (double) MovementRules.capacity(40))
+                .put("fMinWalkSpeed", (double) g.minWalkSpeed())
+                .put("fMaxWalkSpeed", (double) g.maxWalkSpeed())
+                .put("fWereWolfRunMult", (double) g.werewolfRunMult())
+                .put("walkSpeed40", (double) MovementRules.npcWalkSpeed(g, 40, 0f, false))
+                .put("walkSpeed40Sneak", (double) MovementRules.npcWalkSpeed(g, 40, 0f, true))
+                .put("runSpeed40Athletics10", (double) MovementRules.npcMaxSpeed(g, 40, 10, 0f, false, true, false, 0, 0, false, false, false, false, false))
+                .put("swimSpeed40Athletics10", (double) MovementRules.npcMaxSpeed(g, 40, 10, 0f, false, false, true, 0, 0, false, false, false, false, false))
+                .put("swimSneakRunSpeed40Athletics10", (double) MovementRules.npcMaxSpeed(g, 40, 10, 0f, true, true, true, 0, 0, false, false, false, false, false))
+                .put("werewolfRunSpeed40Athletics10", (double) MovementRules.npcMaxSpeed(g, 40, 10, 0f, false, true, false, 0, 0, false, false, false, true, true))
+                .put("flySpeed40Levitate60", (double) MovementRules.npcMaxSpeed(g, 40, 10, 0f, false, false, false, 60, 0, false, false, false, false, false))
+                .put("creatureWalk40", (double) MovementRules.creatureWalkSpeed(g, 40))
+                .put("creatureFlyFlag40", (double) MovementRules.creatureMaxSpeed(g, 40, 0, 0f, true, false, 0, 0, false, false, false, false))
+                .put("jumpAcrobatics5", (double) MovementRules.npcJump(g, 5, 0, 0f, 1.25, false, false, false, false))
+                .put("jumpFatigueLoss", (double) MovementRules.jumpFatigueLoss(g, 0f))
+                .put("capacityStrength40", (double) MovementRules.capacity(g, 40))
                 .put("normalizedEnc100of200", (double) MovementRules.normalizedEncumbrance(100, 200))
                 .put("encFeatherBurden", (double) MovementRules.encumbrance(100, 30, 10))
                 .put("encFloorZero", (double) MovementRules.encumbrance(100, 150, 0))
-                .put("overCapacitySpeed", (double) MovementRules.npcMaxSpeed(40, 0,
-                    MovementRules.normalizedEncumbrance(250, MovementRules.capacity(40)),
-                    false, false, false, 0, 0, false, false, false))
+                .put("overCapacitySpeed", (double) MovementRules.npcMaxSpeed(g, 40, 0,
+                    MovementRules.normalizedEncumbrance(250, MovementRules.capacity(g, 40)),
+                    false, false, false, 0, 0, false, false, false, false, false))
                 .put("gravity", (double) MovementRules.GRAVITY)
-                .put("fallDamageMin", (double) MovementRules.FALL_DAMAGE_DISTANCE_MIN)
-                .put("fall1000Acro40", (double) MovementRules.fallDamage(1000f, 40, 0f))
-                .put("fall1000Acro0", (double) MovementRules.fallDamage(1000f, 0, 0f))
-                .put("fall399Acro40", (double) MovementRules.fallDamage(399f, 40, 0f));
+                .put("fallDamageMin", (double) g.fallDamageDistanceMin())
+                .put("fall1000Acro40", (double) MovementRules.fallDamage(g, 1000f, 40, 0f))
+                .put("fall1000Acro0", (double) MovementRules.fallDamage(g, 1000f, 0, 0f))
+                .put("fall399Acro40", (double) MovementRules.fallDamage(g, 399f, 40, 0f));
             return CommandResult.ok(data);
         }
     }

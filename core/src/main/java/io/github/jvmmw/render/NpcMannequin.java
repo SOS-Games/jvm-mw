@@ -2689,6 +2689,14 @@ public final class NpcMannequin {
         crimeGmsts = gmsts == null ? io.github.jvmmw.actor.CrimeRules.Gmsts.VANILLA : gmsts;
     }
 
+    /** Live movement GMSTs for actor speeds (set per frame by the app). */
+    private io.github.jvmmw.esm.MovementRules.Gmsts movementGmsts =
+        io.github.jvmmw.esm.MovementRules.Gmsts.VANILLA;
+
+    public void setMovementGmsts(io.github.jvmmw.esm.MovementRules.Gmsts gmsts) {
+        movementGmsts = gmsts == null ? io.github.jvmmw.esm.MovementRules.Gmsts.VANILLA : gmsts;
+    }
+
     /** notifyMurder (creaturestats.cpp:252-255 @ f4bec41): stamp the reported-murder flag. */
     public void setActorMurderedById(String npcId) {
         NpcActor actor = crimeActor(npcId);
@@ -3512,7 +3520,7 @@ public final class NpcMannequin {
         }
         s.actorHasOneHandedWeapon = hasOneHandedWeaponItem(actor);
         s.actorEncumbrance = actorEncumbranceWeight(actor);
-        s.actorCapacity = MovementRules.capacity((int) actor.stats.modifiedAttribute(0));
+        s.actorCapacity = MovementRules.capacity(movementGmsts, (int) actor.stats.modifiedAttribute(0));
         s.healthCurrent = actor.vitals.health;
         s.healthModified = actor.vitals.maxHealth();
         s.magickaCurrent = actor.vitals.magicka;
@@ -7383,7 +7391,7 @@ public final class NpcMannequin {
             EsmCreature crea = actor.creaRecord;
             int speedAttr = crea != null ? (int) actor.stats.modifiedAttribute(4) : 40;
             boolean canFly = crea != null && crea.flies();
-            speedU = MovementRules.creatureMaxSpeed(speedAttr, 0, 0f, canFly,
+            speedU = MovementRules.creatureMaxSpeed(movementGmsts, speedAttr, 0, 0f, canFly,
                 actorSwimmingCan(actor),
                 levitate, swift, running, paralyzed, false, actor.vitals.dead());
         } else {
@@ -7392,21 +7400,27 @@ public final class NpcMannequin {
             int speedAttr = auto ? 40 : (int) actor.stats.modifiedAttribute(4);
             int athletics = auto ? 0 : (int) actor.stats.modifiedSkill(PlayerStats.SKILL_ATHLETICS);
             float enc = MovementRules.normalizedEncumbrance(actorEncumbranceWeight(actor),
-                MovementRules.capacity((int) actor.stats.modifiedAttribute(CombatRules.ATTRIBUTE_STRENGTH)));
-            speedU = MovementRules.npcMaxSpeed(speedAttr, athletics, enc, false, running,
+                MovementRules.capacity(movementGmsts, (int) actor.stats.modifiedAttribute(CombatRules.ATTRIBUTE_STRENGTH)));
+            // npc.cpp:956-957 @ f4bec41: werewolf run multiplier while the
+            // draw state is Nothing.
+            speedU = MovementRules.npcMaxSpeed(movementGmsts, speedAttr, athletics, enc, false, running,
                 actorSwimmingCan(actor),
-                levitate, swift, paralyzed, false, actor.vitals.dead());
+                levitate, swift, paralyzed, false, actor.vitals.dead(),
+                actor.stats.isWerewolf(), actor.drawState == CombatRules.DRAW_NONE);
         }
         return speedU / clip * knob;
     }
 
     /**
-     * Carried weight for the speed roll (actor.cpp:50-58 @ f4bec41):
-     * inventory contents summed by record weight, minus Feather plus
-     * Burden magnitudes, floored at zero. The werewolf zero branch
-     * (npc.cpp:1068-1073) has no Java counterpart yet.
+     * Carried weight for the speed roll (actor.cpp:50-58, npc.cpp:
+     * 1068-1073 @ f4bec41): inventory contents summed by record weight,
+     * minus Feather plus Burden magnitudes, floored at zero; werewolf
+     * form reads 0.
      */
     private float actorEncumbranceWeight(NpcActor actor) {
+        if (actor.stats.isWerewolf()) {
+            return 0f;
+        }
         float weight = 0f;
         // OpenMW containerstore.cpp:860-883 @ f4bec41 (getWeight over the store).
         // Seeded actors only, as the rolled counts were before.

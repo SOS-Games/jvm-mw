@@ -904,6 +904,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     // Teleport mode (launcher arg "tp"): boot at an exterior TES feet xyz
     // facing a yaw, through the same door-arrival placement doors use.
     private boolean tpMode;
+    /** quickSquare boot placement already applied (first town arrival wins). */
+    private boolean squarePlaced;
     private float tpTesX;
     private float tpTesY;
     private float tpTesZ;
@@ -1281,7 +1283,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!uiPreview && !avatarPreview) {
             initLuaHost();
         }
-        chargenBoot = !uiPreview && !avatarPreview && !shotMode && !tpMode && !hasStartupCellArg();
+        chargenBoot = !uiPreview && !avatarPreview && !shotMode && !tpMode && !hasStartupCellArg()
+            && !DebugVars.quickSquare;
+        if (DebugVars.quickSquare && !tpMode && !shotMode && !hasStartupCellArg()
+                && !uiPreview && !avatarPreview) {
+            // Square spawn through the tp path at the Seyda Neen town
+            // square: the normal arrival-door pick lands in the walled
+            // Census office yard instead.
+            tpTesX = -11400f;
+            tpTesY = -70800f;
+            tpTesZ = 300f;
+            System.arraycopy(new float[]{tpTesX, tpTesY, tpTesZ}, 0, doorArrivalPos, 0, 3);
+            doorArrivalYaw = (float) Math.PI;
+            tpMode = true;
+            pendingWeatherMode = 1;
+        }
         if (uiPreview) {
             setupUiPreview();
         } else if (avatarPreview) {
@@ -2501,11 +2517,23 @@ public final class JvmMwApp extends ApplicationAdapter {
             snapWalk();
             doorArrival = false;
             tpMode = false;
+            squarePlaced = true;
             if (playerTraveling) {
                 travelClearPending = true;
             }
             Gdx.app.log("JVM-MW", "spawn door DODT tes=(" + doorArrivalPos[0] + ','
                 + doorArrivalPos[1] + ',' + doorArrivalPos[2] + ')');
+            updateLookDir();
+            return;
+        }
+        if (DebugVars.quickSquare && !squarePlaced && !loadedCell.interior
+                && loadedCell.gridX == TestData.TOWN_GRID_X && loadedCell.gridY == TestData.TOWN_GRID_Y) {
+            // Boot fallback when the create()-time tp arming was skipped
+            // (cell launch args): first town arrival lands in the square.
+            squarePlaced = true;
+            placeEye(new float[]{-11400f, -70800f, 300f}, (float) Math.PI);
+            snapWalk();
+            Gdx.app.log("JVM-MW", "spawn square tes=(-11400,-70800,300)");
             updateLookDir();
             return;
         }
@@ -2957,7 +2985,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         float weight = playerStore.getWeight();
         return MovementRules.normalizedEncumbrance(weight,
-            MovementRules.capacity(playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH)));
+            MovementRules.capacity(movementGmsts(), playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH)));
     }
 
     /** Player paralysis from live effects (OpenMW getMaxSpeed and getJump gates). */
@@ -3001,17 +3029,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (playerStats.isWerewolf()) {
             enc = 0f;
         }
-        float speed = MovementRules.npcMaxSpeed(playerStats.attribute(CombatRules.ATTRIBUTE_SPEED),
+        // OpenMW npc.cpp:919-960, :956-957 @ f4bec41: getMaxSpeed with
+        // live GMSTs; a running werewolf gains fWereWolfRunMult (its
+        // draw state is always Nothing here: a werewolf wears no weapon
+        // into the field).
+        return MovementRules.npcMaxSpeed(movementGmsts(),
+            playerStats.attribute(CombatRules.ATTRIBUTE_SPEED),
             playerStats.skill(PlayerStats.SKILL_ATHLETICS), enc,
             playerSneaking, running, playerSwimmingFeet(), levitate, swift,
-            paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead());
-        // OpenMW npc.cpp:956-957 @ f4bec41: the run gains the werewolf
-        // multiplier (draw state is always Nothing here: a werewolf
-        // wears no weapon into the field).
-        if (playerStats.isWerewolf() && running) {
-            speed *= gmstFloat("fWereWolfRunMult", 1f);
-        }
-        return speed;
+            paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead(),
+            playerStats.isWerewolf(), true);
     }
 
     /** Player as a spell caster for potion and ingredient delivery (no spell record, so the uncapped chance reads 0). */
@@ -5137,6 +5164,38 @@ public final class JvmMwApp extends ApplicationAdapter {
             gmstFloatOr("fFightDistanceMultiplier", v.fightDistanceMultiplier()));
     }
 
+    /** Movement GMSTs read live (npc.cpp:919-998, :1424-1455 @ f4bec41). */
+    private MovementRules.Gmsts movementGmsts() {
+        MovementRules.Gmsts v = MovementRules.Gmsts.VANILLA;
+        return new MovementRules.Gmsts(
+            gmstFloatOr("fMinWalkSpeed", v.minWalkSpeed()),
+            gmstFloatOr("fMaxWalkSpeed", v.maxWalkSpeed()),
+            gmstFloatOr("fMinWalkSpeedCreature", v.minWalkSpeedCreature()),
+            gmstFloatOr("fMaxWalkSpeedCreature", v.maxWalkSpeedCreature()),
+            gmstFloatOr("fEncumberedMoveEffect", v.encumberedMoveEffect()),
+            gmstFloatOr("fSneakSpeedMultiplier", v.sneakSpeedMultiplier()),
+            gmstFloatOr("fAthleticsRunBonus", v.athleticsRunBonus()),
+            gmstFloatOr("fBaseRunMultiplier", v.baseRunMultiplier()),
+            gmstFloatOr("fMinFlySpeed", v.minFlySpeed()),
+            gmstFloatOr("fMaxFlySpeed", v.maxFlySpeed()),
+            gmstFloatOr("fSwimRunBase", v.swimRunBase()),
+            gmstFloatOr("fSwimRunAthleticsMult", v.swimRunAthleticsMult()),
+            gmstFloatOr("fJumpEncumbranceBase", v.jumpEncumbranceBase()),
+            gmstFloatOr("fJumpEncumbranceMultiplier", v.jumpEncumbranceMultiplier()),
+            gmstFloatOr("fJumpAcrobaticsBase", v.jumpAcrobaticsBase()),
+            gmstFloatOr("fJumpAcroMultiplier", v.jumpAcroMultiplier()),
+            gmstFloatOr("fJumpRunMultiplier", v.jumpRunMultiplier()),
+            gmstFloatOr("fFatigueJumpBase", v.fatigueJumpBase()),
+            gmstFloatOr("fFatigueJumpMult", v.fatigueJumpMult()),
+            gmstFloatOr("fFallDamageDistanceMin", v.fallDamageDistanceMin()),
+            gmstFloatOr("fFallAcroBase", v.fallAcroBase()),
+            gmstFloatOr("fFallAcroMult", v.fallAcroMult()),
+            gmstFloatOr("fFallDistanceBase", v.fallDistanceBase()),
+            gmstFloatOr("fFallDistanceMult", v.fallDistanceMult()),
+            gmstFloatOr("fEncumbranceStrMult", v.encumbranceStrMult()),
+            gmstFloatOr("fWereWolfRunMult", v.werewolfRunMult()));
+    }
+
     // World::getCellName @ f4bec41 over the retained exterior
     // NAME/RGNN index (travelwindow.cpp:134-155).
     private String travelLabel(EsmNpc.TransportDest dest) {
@@ -5327,7 +5386,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         String heading = talkNpc.name != null && !talkNpc.name.isEmpty() ? talkNpc.name : talkNpc.id;
-        int capacity = (int) MovementRules.capacity(playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
+        int capacity = (int) MovementRules.capacity(movementGmsts(), playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
         companionWindow.setPtr(heading, stacks, encumbrance, capacity);
         pushService(companionWindow);
     }
@@ -5670,7 +5729,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         String heading = talkNpc.name != null && !talkNpc.name.isEmpty() ? talkNpc.name : talkNpc.id;
-        int capacity = (int) MovementRules.capacity(playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
+        int capacity = (int) MovementRules.capacity(movementGmsts(), playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
         companionWindow.setPtr(heading, stacks, encumbrance, capacity);
     }
 
@@ -6370,6 +6429,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             luaEsm = null;
             try {
                 luaEsm = EsmFile.load(EsmReader.open(TestData.esmPath()));
+                // OpenMW content GMSTs layer over the base file in cfg order.
+                io.github.jvmmw.esm.PluginGmsts.Result gmstOverrides =
+                    io.github.jvmmw.esm.PluginGmsts.applyOverrides(luaEsm.gmsts,
+                        io.github.jvmmw.esm.PluginGmsts.defaultCfg(),
+                        java.util.List.of(TestData.dataRoot()), TestData.esmPath());
+                Gdx.app.log("JVM-MW", "GMST overrides: " + gmstOverrides.settings() + " settings from "
+                    + gmstOverrides.files() + " content files (" + gmstOverrides.millis() + " ms)");
+                // Gameplay GMST lookup must not depend on Lua init finishing below.
+                gmstLookup = new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm);
             } catch (Throwable esmFailure) {
                 Gdx.app.error("JVM-MW", "Lua ESM records unavailable; lookups degrade to cell-local data", esmFailure);
             }
@@ -10099,7 +10167,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             float burdened = MovementRules.encumbrance(carried,
                 cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FEATHER),
                 cellBuilder.playerEffectAggregate(MagicRules.EFFECT_BURDEN));
-            float capacity = MovementRules.capacity(
+            float capacity = MovementRules.capacity(movementGmsts(),
                 playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
             enc = MovementRules.normalizedEncumbrance(burdened, capacity);
         }
@@ -10484,7 +10552,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 wornObjs.put(slot, wornObj);
             }
         }
-        int capacity = (int) MovementRules.capacity(
+        int capacity = (int) MovementRules.capacity(movementGmsts(),
             playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
         int armor = (int) Math.round(CombatRules.armorRating(wornObjs));
         inventory.updatePlayer(stacks, worn, (int) Math.ceil(carried), capacity, armor);
@@ -12120,6 +12188,17 @@ public final class JvmMwApp extends ApplicationAdapter {
             settingsStore.load(settingsFilePath);
         } catch (Exception e) {
             Gdx.app.log("JVM-MW", "settings.cfg load failed: " + e.getMessage());
+        }
+        // [Game] content lives in the user openmw.cfg, not settings.cfg;
+        // seed it so content readers (Lua discovery) stop throwing.
+        try {
+            java.util.List<String> cfgContent = io.github.jvmmw.esm.PluginGmsts.contentList(
+                io.github.jvmmw.esm.PluginGmsts.defaultCfg());
+            if (!cfgContent.isEmpty() && settingsStore.getUserString("content", "Game") == null) {
+                settingsStore.setStringArray("content", "Game", cfgContent);
+            }
+        } catch (Exception e) {
+            Gdx.app.log("JVM-MW", "openmw.cfg content seed failed: " + e.getMessage());
         }
         // Fallback seeding: shipped defaults first, then cfg files (init is
         // putIfAbsent, so the first writer wins; files/openmw.cfg @ f4bec41).
@@ -14469,6 +14548,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 properSwimming || DebugVars.travelMode);
             cellBuilder.setPlayerSwimming(properSwimming);
         cellBuilder.setCrimeGmsts(crimeGmsts());
+            cellBuilder.setMovementGmsts(movementGmsts());
             cellBuilder.setPlayerWerewolf(playerStats.isWerewolf(),
                 scriptGlobalFloat("sWerewolfClawMult", 1f));
             if (loadedCell != null) {
@@ -14476,7 +14556,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 float playerEnc = MovementRules.encumbrance(carriedWeight,
                     cellBuilder.playerEffectAggregate(MagicRules.EFFECT_FEATHER),
                     cellBuilder.playerEffectAggregate(MagicRules.EFFECT_BURDEN));
-                float playerCap = MovementRules.capacity(
+                float playerCap = MovementRules.capacity(movementGmsts(),
                     playerStats.attribute(CombatRules.ATTRIBUTE_STRENGTH));
                 boolean wornArmor = false;
                 boolean wornWeapon = false;
@@ -15080,13 +15160,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             float jumpMag = cellBuilder == null ? 0
                 : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_JUMP);
             float enc = playerNormalizedEncumbrance();
-            jumpVertical = MovementRules.npcJump(
+            jumpVertical = MovementRules.npcJump(movementGmsts(),
                 playerStats.skill(PlayerStats.SKILL_ACROBATICS), jumpMag, enc,
                 CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue),
                 shift, paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead());
             if (jumpVertical > 0f) {
                 playerVitals.fatigue = Math.max(0f,
-                    playerVitals.fatigue - MovementRules.jumpFatigueLoss(enc));
+                    playerVitals.fatigue - MovementRules.jumpFatigueLoss(movementGmsts(), enc));
                 // OpenMW physicssystem.cpp:71 @ f4bec41: jumping trains Acrobatics.
                 playerSkillUsed(PlayerStats.SKILL_ACROBATICS, SkillRules.USE_ACROBATICS_JUMP, 1f);
             }
@@ -15197,7 +15277,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         float jumpBonus = cellBuilder == null ? 0
             : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_JUMP);
         int acro = playerStats.skill(PlayerStats.SKILL_ACROBATICS);
-        float lost = MovementRules.fallDamage(height, acro, jumpBonus);
+        float lost = MovementRules.fallDamage(movementGmsts(), height, acro, jumpBonus);
         if (lost <= 0f) {
             return;
         }

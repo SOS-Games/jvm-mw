@@ -61,6 +61,7 @@ public final class BulletWorld {
     /** Longest single sweep. A slower frame is split so it cannot tunnel. */
     private static final float SLICE = 16f;
     private static final float MAX_SLICE_DT = 1f / 30f;
+    /** OpenMW Constants::sMaxSlope (movementsolver.hpp:30-34, constants.hpp:44 @ f4bec41). */
     private static final float MAX_SLOPE_DEGREES = 46f;
     private static final float GROUND_RAY_LIFT = 512f;
     private static final float CEILING_PROBE = 256f;

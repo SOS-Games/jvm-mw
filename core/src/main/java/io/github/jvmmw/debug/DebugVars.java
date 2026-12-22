@@ -169,6 +169,14 @@ public final class DebugVars {
     public static boolean travelMode = b("travelMode", false);
 
     /**
+     * Testing shortcut: skip the menu and create-new-character screens
+     * and spawn at the Seyda Neen arrival in the square. Off keeps the
+     * normal new-game flow. Takes effect at boot; set
+     * jvmmw.debug.quickSquare to 1 to turn it on.
+     */
+    public static boolean quickSquare = b("quickSquare", false);
+
+    /**
      * Item id issued into the player inventory at spawn (carry only, not
      * worn), for testing a weapon type without finding one in the world.
      * Unset: nothing extra spawns.
@@ -262,6 +270,7 @@ public final class DebugVars {
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
         shared.register("combat", () -> combat ? "1" : "0", DebugVars::writeCombat);
         shared.register("travelMode", () -> travelMode ? "1" : "0", DebugVars::writeTravelMode);
+        shared.register("quickSquare", () -> quickSquare ? "1" : "0", DebugVars::writeQuickSquare);
         shared.register("startItem", () -> startItem == null ? "" : startItem, null);
         shared.register("startAllWeapons", () -> startAllWeapons ? "1" : "0", null);
         shared.register("rangedSpeedMult", () -> Float.toString(rangedSpeedMult), DebugVars::writeRangedSpeedMult);
@@ -401,6 +410,11 @@ public final class DebugVars {
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
+    private static void writeQuickSquare(String raw) {
+        quickSquare = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
     private static void writeNoCull(String raw) {
         noCull = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
@@ -521,6 +535,7 @@ public final class DebugVars {
             .append(" balancedCombat=").append(balancedCombat ? 1 : 0)
             .append(" combat=").append(combat ? 1 : 0)
             .append(" travelMode=").append(travelMode ? 1 : 0)
+            .append(" quickSquare=").append(quickSquare ? 1 : 0)
             .append(" noCull=").append(noCull ? 1 : 0)
             .append(" noDepth=").append(noDepth ? 1 : 0)
             .append(" noCullFace=").append(noCullFace ? 1 : 0)

@@ -1668,6 +1668,13 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Live movement GMSTs for actor speeds. */
+    public void setMovementGmsts(io.github.jvmmw.esm.MovementRules.Gmsts gmsts) {
+        if (mannequin != null) {
+            mannequin.setMovementGmsts(gmsts);
+        }
+    }
+
     /** Stamps the reported-murder flag on the named NPC (notifyMurder). */
     public void setActorMurderedById(String npcId) {
         if (mannequin != null) {

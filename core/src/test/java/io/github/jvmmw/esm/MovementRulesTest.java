@@ -127,11 +127,88 @@ class MovementRulesTest {
         assertTrue(lost <= 40 * 1.25f);
     }
 
-    // physicssystem.cpp:80-83: base 5 + min(1, enc) * 0.
+    // physicssystem.cpp:80-83: base 5 + enc * 0 at vanilla values.
     @Test
     void jumpFatigueLossMath() {
         assertEquals(5f, MovementRules.jumpFatigueLoss(0f), 1e-9);
         assertEquals(5f, MovementRules.jumpFatigueLoss(0.5f), 1e-9);
         assertEquals(5f, MovementRules.jumpFatigueLoss(2f), 1e-9);
+    }
+
+    // npc.cpp:1450-1454 getSwimSpeed: the run base is used whenever the
+    // actor is running; sneaking only enters through getWalkSpeed's sneak
+    // multiplier (npc.cpp:1436-1437). Speed 40, Athletics 10, sneaking,
+    // running, swimming: walk 140 * 0.75 = 105; run 105 * (0.1 + 1.75) =
+    // 194.25; swim 194.25 * (0.5 + 0.01*10*0.1) = 194.25 * 0.51 = 99.0675.
+    @Test
+    void swimSneakRunUsesRunBase() {
+        MovementRules.Gmsts g = MovementRules.Gmsts.VANILLA;
+        assertEquals(99.0675f, MovementRules.npcMaxSpeed(g, 40, 10, 0f, true, true, true,
+            0, 0, false, false, false, false, false), 1e-4);
+    }
+
+    // npc.cpp:956-957: werewolf run multiplier applies to the run speed
+    // only while the draw state is Nothing. Vanilla fWereWolfRunMult is
+    // 1.3 (Bloodmoon.esm; Tribunal.esm defines 1.5 and loads first).
+    // Run speed at Speed 40, Athletics 10 is 140 * 1.85 = 259.
+    @Test
+    void werewolfRunMultiplier() {
+        MovementRules.Gmsts g = MovementRules.Gmsts.VANILLA;
+        assertEquals(336.7f, MovementRules.npcMaxSpeed(g, 40, 10, 0f, false, true, false,
+            0, 0, false, false, false, true, true), 1e-4);
+        // Drawn weapon (draw state not Nothing) skips the multiplier.
+        assertEquals(259f, MovementRules.npcMaxSpeed(g, 40, 10, 0f, false, true, false,
+            0, 0, false, false, false, true, false), 1e-4);
+        // Walking (not running) werewolf gets no multiplier.
+        assertEquals(140f, MovementRules.npcMaxSpeed(g, 40, 10, 0f, false, false, false,
+            0, 0, false, false, false, true, true), 1e-4);
+    }
+
+    // physicssystem.cpp:83: fatigueDecrease = fFatigueJumpBase +
+    // normalizedEncumbrance * fFatigueJumpMult, with no clamp. With base
+    // 5 and multiplier 2, encumbrance 2 costs 5 + 4 = 9.
+    @Test
+    void jumpFatigueLossUnclamped() {
+        MovementRules.Gmsts g = gmsts(100f, 200f, 5f, 400f, 5f, 2f, 1.3f);
+        assertEquals(9f, MovementRules.jumpFatigueLoss(g, 2f), 1e-9);
+        assertEquals(5f, MovementRules.jumpFatigueLoss(g, 0f), 1e-9);
+    }
+
+    // Live GMSTs ride the Gmsts record (npc.cpp reads gmst.fMinWalkSpeed
+    // and friends per call): min 50 / max 300 gives 50 + 0.01*40*250 = 150
+    // at Speed 40, and fEncumbranceStrMult 10 gives capacity 400 at
+    // Strength 40.
+    @Test
+    void liveGmstsWalkAndCapacity() {
+        MovementRules.Gmsts g = gmsts(50f, 300f, 10f, 400f, 5f, 0f, 1.3f);
+        assertEquals(150f, MovementRules.npcWalkSpeed(g, 40, 0f, false), 1e-6);
+        assertEquals(400f, MovementRules.capacity(g, 40), 1e-9);
+    }
+
+    // character.cpp:281-312 reads fFallDamageDistanceMin live: with min
+    // 100, a fall of 500 at Acrobatics 0 shaves to x = 400, a = 1.25, so
+    // 0 * 1.25 + 0.07 * 400 * 1.25 = 35.
+    @Test
+    void liveGmstsFallDamage() {
+        MovementRules.Gmsts g = gmsts(100f, 200f, 5f, 100f, 5f, 0f, 1.3f);
+        assertEquals(35f, MovementRules.fallDamage(g, 500f, 0, 0f), 1e-4);
+    }
+
+    private static MovementRules.Gmsts gmsts(float minWalkSpeed, float maxWalkSpeed,
+            float encumbranceStrMult, float fallDamageDistanceMin,
+            float fatigueJumpBase, float fatigueJumpMult, float werewolfRunMult) {
+        MovementRules.Gmsts v = MovementRules.Gmsts.VANILLA;
+        return new MovementRules.Gmsts(minWalkSpeed, maxWalkSpeed,
+            v.minWalkSpeedCreature(), v.maxWalkSpeedCreature(),
+            v.encumberedMoveEffect(), v.sneakSpeedMultiplier(),
+            v.athleticsRunBonus(), v.baseRunMultiplier(),
+            v.minFlySpeed(), v.maxFlySpeed(),
+            v.swimRunBase(), v.swimRunAthleticsMult(),
+            v.jumpEncumbranceBase(), v.jumpEncumbranceMultiplier(),
+            v.jumpAcrobaticsBase(), v.jumpAcroMultiplier(), v.jumpRunMultiplier(),
+            fatigueJumpBase, fatigueJumpMult,
+            fallDamageDistanceMin, v.fallAcroBase(), v.fallAcroMult(),
+            v.fallDistanceBase(), v.fallDistanceMult(),
+            encumbranceStrMult, werewolfRunMult);
     }
 }

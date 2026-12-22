@@ -21,7 +21,10 @@ wiring pass (the thirteen spell screens seated behind dialogue
 services and inventory triggers; skill-gain sites and the per-unit
 player cut remain), then the chargen boot gate (menu-first new
 game; saves remain), then the per-unit player cut (player store
-done; NPC stores and saves remain).
+done; NPC stores and saves remain), then the movement live-GMST pass
+(the 26 speed, jump, and fall GMSTs read live; swim sneak base and
+jump fatigue clamp made literal; werewolf run multiplier inside
+MovementRules.npcMaxSpeed; counts unchanged).
 
 ## Port order (full audit, Dec 2026)
 
