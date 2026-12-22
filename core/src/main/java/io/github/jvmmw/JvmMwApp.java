@@ -307,6 +307,29 @@ public final class JvmMwApp extends ApplicationAdapter {
     private MapScreen mapScreen;
     private DebugTogglesScreen debugToggles;
     private final CustomMarkers customMarkers = new CustomMarkers();
+    // Map completion (localmap.cpp + mapwindow.cpp @ f4bec41): fog of
+    // war, explored cells, note editing, and the world-map pictures.
+    private final io.github.jvmmw.esm.MapFog mapFog = new io.github.jvmmw.esm.MapFog();
+    private io.github.jvmmw.settings.MapSettings mapSettings =
+        io.github.jvmmw.settings.MapSettings.defaults();
+    private io.github.jvmmw.ui.EditNoteScreen editNoteScreen;
+    private io.github.jvmmw.ui.ConfirmationScreen noteDeleteConfirm;
+    private CustomMarkers.Marker editingMarker;
+    private CustomMarkers.Marker pendingNewMarker;
+    private final java.util.Map<Long, int[]> mapExteriorRasters = new java.util.HashMap<>();
+    private final java.util.Map<String, int[]> mapInteriorRasters = new java.util.HashMap<>();
+    private float[] currentInteriorTris;
+    private float[] rotatedInteriorTris;
+    private String currentInteriorCell;
+    private io.github.jvmmw.esm.EsmFile.GlobalMapScan globalScan;
+    private io.github.jvmmw.esm.GlobalMapImage.Bounds globalBounds;
+    private int[] globalBaseImage;
+    private boolean[] globalLandMask;
+    private int[] globalOverlay;
+    private int globalOverlayVersion;
+    private float lastExteriorX;
+    private float lastExteriorY;
+    private boolean hasLastExterior;
     // Chargen boot gate (Phase 7): menu-before-world new game.
     private boolean chargenBoot;
     private boolean chargenActive;
@@ -1968,6 +1991,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         try {
             loadedCell = cell;
             onLuaCellLoaded(loadedCell);
+            onMapCellActivated(loadedCell);
             cellBuilder = new CellSceneBuilder();
             wireLockGate(cellBuilder);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
@@ -2004,6 +2028,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             disposeScene();
             loadedCell = cell;
             onLuaCellLoaded(loadedCell);
+            onMapCellActivated(loadedCell);
             lastWalkGx = loadedCell.gridX;
             lastWalkGy = loadedCell.gridY;
             cellBuilder = new CellSceneBuilder();
@@ -2254,6 +2279,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             attachDebugOverlays();
             loadedCell = walkIncoming;
             onLuaCellLoaded(loadedCell);
+            onMapCellActivated(loadedCell);
             walkBuilder = null;
             walkIncoming = null;
             walkStepping = false;
@@ -3807,6 +3833,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             s.onResize(w, h);
         } else if (screen instanceof MapScreen s) {
             s.onResize(w, h);
+        } else if (screen instanceof io.github.jvmmw.ui.EditNoteScreen s) {
+            s.onResize(w, h);
+            if (noteDeleteConfirm != null) {
+                noteDeleteConfirm.onResize(w, h);
+            }
         } else if (screen instanceof DialogueWindowScreen s) {
             s.onResize(w, h);
         } else if (screen instanceof BarterScreen s) {
@@ -4281,6 +4312,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             .werewolf(new io.github.jvmmw.save.WerewolfSection.Tail(
                 playerStats.isWerewolf(), playerStats.getWerewolfKills(),
                 playerStats.savedAttributesSnapshot(), playerStats.savedSkillsSnapshot()))
+            .mapState(io.github.jvmmw.save.MapSection.of(customMarkers, mapFog))
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4712,6 +4744,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         playerStats.restoreWerewolfState(s.werewolf().werewolf(), s.werewolf().kills(),
             s.werewolf().savedAttributes(), s.werewolf().savedSkills());
         werewolfFormBuilder = null;
+        // v15 map tail (pre-v15 saves read the empty defaults): fog,
+        // explored cells, and custom markers; raster caches rebuilt
+        // lazily against the restored state.
+        mapFog.restore(io.github.jvmmw.save.MapSection.fogSnapshot(s.mapState()));
+        customMarkers.clear();
+        for (CustomMarkers.Marker marker : s.mapState().markers()) {
+            customMarkers.addMarker(marker, false);
+        }
+        mapExteriorRasters.clear();
+        mapInteriorRasters.clear();
+        if (globalOverlay != null) {
+            java.util.Arrays.fill(globalOverlay, 0);
+            globalOverlayVersion++;
+            for (io.github.jvmmw.esm.MapFog.Explored cell : mapFog.exploredCells()) {
+                stampGlobalCell(cell.gridX(), cell.gridY());
+            }
+        }
         if (luaHost != null) {
             luaHost.gameLoaded();
             luaHost.loadAll(s.luaState());
@@ -5465,6 +5514,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         avatarSeeded = false;
         seedAvatarWorn();
         refreshAvatarDressing();
+        // A fresh character starts with a blank map (LocalMap::clear
+        // + MapWindow::clear @ f4bec41).
+        clearMapState();
     }
 
     private void rebuildChargenAvatar(PlayerIdentity identity) {
@@ -10398,37 +10450,73 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (mapScreen == null || uiStack == null || loadedCell == null) {
             return;
         }
-        java.util.List<CustomMarkers.Marker> cellMarkers = feedMapData();
-        mapScreen.show(cellMarkers, false);
+        feedMapData();
         uiStack.push(mapScreen);
+        mapScreen.show();
         mapScreen.onResize(stage.getWidth(), stage.getHeight());
     }
 
     /**
-     * Batch-next19 slice 2: the data half of openMapPane, extracted so
-     * the per-frame retained feed can refresh the map without show()
-     * (which would reset mode/zoom; setMapData redraws the canvas via
-     * refreshMap). Returns the in-grid custom markers for show() on
-     * open; the per-frame feed ignores them, so plotted markers
-     * refresh only on reopen (deferred half).
+     * Batch-next19 slice 2 + map completion: the data half of
+     * openMapPane, extracted so the per-frame retained feed can
+     * refresh the map without show() (which would reset mode/zoom).
+     * Feeds the local view (cell pictures, fog, markers, doors,
+     * arrow) and the global view (world picture, explored overlay,
+     * aggregated markers) from MapFog state.
      * OpenMW windowmanagerimp.cpp:865-890 @ f4bec41 (updateMap).
      */
-    private java.util.List<CustomMarkers.Marker> feedMapData() {
-        float tesX = eye.x;
-        float tesY = -eye.z;
-        int gx = LandRecord.cellGrid(tesX);
-        int gy = LandRecord.cellGrid(tesY);
-        int radius = MapMath.CELL_GRID_RADIUS;
-        int[] grid = MapMath.createRect(gx, gy, radius);
-        float nx = tesX / MapMath.CELL_SIZE_IN_UNITS - gx;
-        float ny = tesY / MapMath.CELL_SIZE_IN_UNITS - gy;
+    private void feedMapData() {
+        if (mapScreen == null || loadedCell == null) {
+            return;
+        }
+        float tesX = (float) eye.x;
+        float tesY = (float) -eye.z;
+        float dirX = lookDir.x;
+        float dirY = -lookDir.z;
+        float flatLen = (float) Math.sqrt(dirX * dirX + dirY * dirY);
+        if (flatLen > 1e-6f) {
+            dirX /= flatLen;
+            dirY /= flatLen;
+        } else {
+            dirX = 0f;
+            dirY = 1f;
+        }
+        if (loadedCell.interior) {
+            feedInteriorMap(tesX, tesY, dirX, dirY);
+        } else {
+            feedExteriorMap(tesX, tesY, dirX, dirY);
+        }
+        feedGlobalMap(tesX, tesY, dirX, dirY);
         String title = loadedCell.name != null && !loadedCell.name.isEmpty()
             ? loadedCell.name : (currentVfs == null ? "" : currentVfs);
         int cut = title.lastIndexOf(" (");
         if (cut > 0) {
             title = title.substring(0, cut);
         }
-        java.util.List<CustomMarkers.Marker> cellMarkers = new java.util.ArrayList<>();
+        mapScreen.setTitleText(title);
+    }
+
+    private void feedExteriorMap(float tesX, float tesY, float dirX, float dirY) {
+        int gx = LandRecord.cellGrid(tesX);
+        int gy = LandRecord.cellGrid(tesY);
+        int radius = MapMath.localViewingDistance(DebugVars.exteriorViewDistance,
+            mapSettings.maxLocalViewingDistance(), mapSettings.allowZooming(), true);
+        int[] grid = MapMath.createRect(gx, gy, radius);
+        java.util.List<io.github.jvmmw.ui.LocalMapView.CellImage> cells = new java.util.ArrayList<>();
+        for (int cy = grid[1]; cy <= grid[3]; cy++) {
+            for (int cx = grid[0]; cx <= grid[2]; cx++) {
+                int[] argb = exteriorRaster(cx, cy);
+                if (argb == null) {
+                    continue;
+                }
+                // The picture exists now, so fog may paint here
+                // (localmap.cpp:533 @ f4bec41 segment gate).
+                mapFog.markExteriorRendered(cx, cy);
+                cells.add(new io.github.jvmmw.ui.LocalMapView.CellImage(cx, cy, argb,
+                    mapSettings.localMapResolution(), mapFog.exteriorFog(cx, cy)));
+            }
+        }
+        java.util.List<CustomMarkers.Marker> markers = new java.util.ArrayList<>();
         for (CustomMarkers.Marker marker : customMarkers.markers()) {
             if (marker == null) {
                 continue;
@@ -10438,11 +10526,412 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (mx < grid[0] || mx > grid[2] || my < grid[1] || my > grid[3]) {
                 continue;
             }
-            cellMarkers.add(marker);
+            markers.add(marker);
         }
-        mapScreen.setMapData(grid, gx, gy, nx, ny, -1);
-        mapScreen.setTitleText(title);
-        return cellMarkers;
+        float nx = tesX / MapMath.CELL_SIZE_IN_UNITS - gx;
+        float ny = tesY / MapMath.CELL_SIZE_IN_UNITS - gy;
+        mapScreen.setLocalData(new MapScreen.LocalData(grid, cells, markers, exteriorDoors(grid),
+            gx, gy, nx, ny, io.github.jvmmw.ui.LocalMapView.arrowRotationDeg(dirX, dirY), false));
+    }
+
+    private void feedInteriorMap(float tesX, float tesY, float dirX, float dirY) {
+        if (!mapFog.hasInteriorLayout()) {
+            mapScreen.setLocalData(new MapScreen.LocalData(new int[] {-1, -1, 0, 0},
+                java.util.List.of(), java.util.List.of(), java.util.List.of(),
+                0, 0, 0.5f, 0.5f, 0f, true));
+            return;
+        }
+        int[] grid = mapFog.interiorGrid();
+        java.util.List<io.github.jvmmw.ui.LocalMapView.CellImage> cells = new java.util.ArrayList<>();
+        float minX = mapFog.interiorMinX();
+        float minY = mapFog.interiorMinY();
+        for (int segY = 0; segY < grid[3]; segY++) {
+            for (int segX = 0; segX < grid[2]; segX++) {
+                String key = currentInteriorCell + ":" + segX + "," + segY;
+                int[] argb = mapInteriorRasters.get(key);
+                if (argb == null) {
+                    argb = io.github.jvmmw.render.MapRaster.rasterRect(
+                        minX + segX * MapMath.CELL_SIZE_IN_UNITS,
+                        minY + segY * MapMath.CELL_SIZE_IN_UNITS,
+                        MapMath.CELL_SIZE_IN_UNITS, rotatedInteriorTris, mapSettings.localMapResolution());
+                    mapInteriorRasters.put(key, argb);
+                }
+                mapFog.markInteriorRendered(segX, segY);
+                cells.add(new io.github.jvmmw.ui.LocalMapView.CellImage(segX, segY, argb,
+                    mapSettings.localMapResolution(), mapFog.interiorFog(segX, segY)));
+            }
+        }
+        float[] decomposed = mapFog.worldToInteriorMapPosition(tesX, tesY);
+        float[] mapDir = io.github.jvmmw.esm.MapFog.rotatePoint(dirX, dirY, 0f, 0f,
+            mapFog.interiorNorthAngle());
+        mapScreen.setLocalData(new MapScreen.LocalData(grid, cells,
+            customMarkers.getMarkers(currentInteriorCell), interiorDoors(),
+            (int) decomposed[2], (int) decomposed[3], decomposed[0], decomposed[1],
+            io.github.jvmmw.ui.LocalMapView.arrowRotationDeg(mapDir[0], mapDir[1]), true));
+    }
+
+    private void feedGlobalMap(float tesX, float tesY, float dirX, float dirY) {
+        ensureGlobalBuilt();
+        if (globalBounds == null) {
+            return;
+        }
+        float wx = loadedCell.interior ? (hasLastExterior ? lastExteriorX : tesX) : tesX;
+        float wy = loadedCell.interior ? (hasLastExterior ? lastExteriorY : tesY) : tesY;
+        java.util.List<io.github.jvmmw.ui.GlobalMapView.VisitedMarker> visited = new java.util.ArrayList<>();
+        for (io.github.jvmmw.esm.MapFog.Explored cell : mapFog.visitedLocations()) {
+            visited.add(new io.github.jvmmw.ui.GlobalMapView.VisitedMarker(
+                cell.name(), cell.gridX(), cell.gridY()));
+        }
+        java.util.Map<Long, Integer> counts = new java.util.HashMap<>();
+        for (CustomMarkers.Marker marker : customMarkers.markers()) {
+            long key = exteriorCellKeyOf(marker.cellId());
+            if (key != Long.MIN_VALUE) {
+                counts.merge(key, 1, Integer::sum);
+            }
+        }
+        mapScreen.setGlobalData(new MapScreen.GlobalData(globalBounds, globalBaseImage, globalOverlay,
+            globalOverlayVersion, wx, wy, io.github.jvmmw.ui.LocalMapView.arrowRotationDeg(dirX, dirY),
+            visited, counts));
+    }
+
+    // Exterior custom-marker cell ids use the OpenMW RefId form
+    // "#x:y" (esm3exteriorcellrefid.cpp:15 @ f4bec41).
+    private static long exteriorCellKeyOf(String cellId) {
+        if (cellId == null || !cellId.startsWith("#")) {
+            return Long.MIN_VALUE;
+        }
+        int colon = cellId.indexOf(':');
+        if (colon < 0) {
+            return Long.MIN_VALUE;
+        }
+        try {
+            int gx = Integer.parseInt(cellId.substring(1, colon));
+            int gy = Integer.parseInt(cellId.substring(colon + 1));
+            return io.github.jvmmw.esm.GlobalMapImage.cellKey(gx, gy);
+        } catch (NumberFormatException e) {
+            return Long.MIN_VALUE;
+        }
+    }
+
+    /** Cached exterior cell picture (terrain + static triangles), or null without data. */
+    private int[] exteriorRaster(int gx, int gy) {
+        long key = io.github.jvmmw.esm.GlobalMapImage.cellKey(gx, gy);
+        int[] cached = mapExteriorRasters.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        io.github.jvmmw.esm.EsmFile.GridTile tile = exteriorTile(gx, gy);
+        LandRecord land = tile != null ? tile.land : exteriorLand(gx, gy);
+        if (land == null) {
+            return null;
+        }
+        float[] tris = tile != null ? gatherRefTris(loadedCell, tile.refStart, tile.refs) : null;
+        int[] argb = io.github.jvmmw.render.MapRaster.rasterExteriorCell(gx, gy, land,
+            loadedCell.waterLevel, tris, mapSettings.localMapResolution());
+        mapExteriorRasters.put(key, argb);
+        return argb;
+    }
+
+    private io.github.jvmmw.esm.EsmFile.GridTile exteriorTile(int gx, int gy) {
+        if (loadedCell == null || loadedCell.tiles == null) {
+            return null;
+        }
+        for (io.github.jvmmw.esm.EsmFile.GridTile tile : loadedCell.tiles) {
+            if (tile.gridX == gx && tile.gridY == gy) {
+                return tile;
+            }
+        }
+        return null;
+    }
+
+    private LandRecord exteriorLand(int gx, int gy) {
+        if (loadedCell == null || loadedCell.lands == null) {
+            return null;
+        }
+        for (LandRecord land : loadedCell.lands) {
+            if (land.gridX == gx && land.gridY == gy) {
+                return land;
+            }
+        }
+        return null;
+    }
+
+    // Static placement triangles in TES space for the map raster:
+    // CollisionMesh local tris through the placement matrix
+    // (EsmTransforms.setLocal). Actors carry no collision soup on
+    // the map, matching upstream's render masks.
+    private float[] gatherRefTris(io.github.jvmmw.esm.EsmFile.LoadedCell cell, int refStart, int refCount) {
+        if (cell == null || cell.refs == null) {
+            return null;
+        }
+        java.util.List<Float> out = new java.util.ArrayList<>();
+        com.badlogic.gdx.math.Matrix4 matrix = new com.badlogic.gdx.math.Matrix4();
+        com.badlogic.gdx.math.Vector3 v = new com.badlogic.gdx.math.Vector3();
+        int end = Math.min(refStart + refCount, cell.refs.size());
+        for (int i = Math.max(0, refStart); i < end; i++) {
+            appendRefTris(cell, cell.refs.get(i), out, matrix, v);
+        }
+        return out.isEmpty() ? null : toFloatArray(out);
+    }
+
+    private float[] gatherCellTris(io.github.jvmmw.esm.EsmFile.LoadedCell cell) {
+        if (cell == null || cell.refs == null) {
+            return null;
+        }
+        return gatherRefTris(cell, 0, cell.refs.size());
+    }
+
+    private void appendRefTris(io.github.jvmmw.esm.EsmFile.LoadedCell cell, io.github.jvmmw.esm.CellRef ref,
+                               java.util.List<Float> out, com.badlogic.gdx.math.Matrix4 matrix,
+                               com.badlogic.gdx.math.Vector3 v) {
+        if (ref == null || !ref.enabled || ref.refId == null) {
+            return;
+        }
+        io.github.jvmmw.esm.EsmObject obj = cell.objects == null ? null
+            : cell.objects.get(ref.refId.toLowerCase(java.util.Locale.ROOT));
+        if (obj == null || obj.rec == null) {
+            return;
+        }
+        if (obj.rec.equals("NPC_") || obj.rec.equals("CREA")) {
+            return;
+        }
+        String mesh = io.github.jvmmw.render.CellSceneBuilder.placeMesh(obj);
+        if (mesh == null || mesh.isEmpty()) {
+            return;
+        }
+        io.github.jvmmw.render.CollisionMesh col = io.github.jvmmw.render.CollisionMesh.intern(mesh);
+        if (col == null || col.tris == null || col.tris.length == 0) {
+            return;
+        }
+        io.github.jvmmw.render.EsmTransforms.setLocal(matrix, ref.pos, ref.rot, ref.scale);
+        float[] tris = col.tris;
+        for (int t = 0; t + 8 < tris.length; t += 9) {
+            for (int k = 0; k < 3; k++) {
+                v.set(tris[t + k * 3], tris[t + k * 3 + 1], tris[t + k * 3 + 2]).mul(matrix);
+                out.add(v.x);
+                out.add(v.y);
+                out.add(v.z);
+            }
+        }
+    }
+
+    private static float[] toFloatArray(java.util.List<Float> values) {
+        float[] out = new float[values.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = values.get(i);
+        }
+        return out;
+    }
+
+    private java.util.List<MapScreen.DoorWorld> exteriorDoors(int[] grid) {
+        java.util.List<MapScreen.DoorWorld> doors = new java.util.ArrayList<>();
+        if (loadedCell == null || loadedCell.refs == null || loadedCell.tiles == null) {
+            return doors;
+        }
+        for (io.github.jvmmw.esm.EsmFile.GridTile tile : loadedCell.tiles) {
+            if (tile.gridX < grid[0] || tile.gridX > grid[2]
+                || tile.gridY < grid[1] || tile.gridY > grid[3]) {
+                continue;
+            }
+            int end = Math.min(tile.refStart + tile.refs, loadedCell.refs.size());
+            for (int i = Math.max(0, tile.refStart); i < end; i++) {
+                addDoor(doors, loadedCell.refs.get(i));
+            }
+        }
+        return doors;
+    }
+
+    private java.util.List<MapScreen.DoorWorld> interiorDoors() {
+        java.util.List<MapScreen.DoorWorld> doors = new java.util.ArrayList<>();
+        if (loadedCell == null || loadedCell.refs == null) {
+            return doors;
+        }
+        for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+            addDoor(doors, ref);
+        }
+        return doors;
+    }
+
+    private void addDoor(java.util.List<MapScreen.DoorWorld> doors, io.github.jvmmw.esm.CellRef ref) {
+        if (ref == null || !ref.teleport || !ref.enabled || ref.pos == null) {
+            return;
+        }
+        doors.add(new MapScreen.DoorWorld(doorDestName(ref), ref.pos[0], ref.pos[1]));
+    }
+
+    private String doorDestName(io.github.jvmmw.esm.CellRef ref) {
+        if (ref.destCell != null && !ref.destCell.isEmpty()) {
+            return ref.destCell;
+        }
+        ensureGlobalBuilt();
+        if (globalScan != null && ref.destPos != null) {
+            int gx = LandRecord.cellGrid(ref.destPos[0]);
+            int gy = LandRecord.cellGrid(ref.destPos[1]);
+            String name = globalScan.exteriorNames()
+                .get(io.github.jvmmw.esm.GlobalMapImage.cellKey(gx, gy));
+            if (name != null) {
+                return name;
+            }
+        }
+        return "";
+    }
+
+    /** Build the world pictures once (one ESM scan), then stamp explored cells. */
+    private void ensureGlobalBuilt() {
+        if (globalBounds != null || globalScan != null) {
+            return;
+        }
+        try {
+            globalScan = io.github.jvmmw.esm.EsmFile.scanGlobalMap(
+                io.github.jvmmw.esm.EsmReader.open(io.github.jvmmw.resource.TestData.esmPath()));
+        } catch (Exception e) {
+            Gdx.app.error("JVM-MW", "global map scan failed: " + e.getMessage());
+            return;
+        }
+        globalBounds = io.github.jvmmw.esm.GlobalMapImage.boundsOf(globalScan.exteriorCells(),
+            mapSettings.globalMapCellSize());
+        if (globalBounds == null) {
+            return;
+        }
+        java.util.function.Function<Long, LandRecord> lands = key -> {
+            int gx = (int) (key >> 32);
+            int gy = (int) (long) key;
+            LandRecord land = LandRecord.flat(gx, gy);
+            byte[] wnam = globalScan.wnamByCell().get(key);
+            if (wnam != null) {
+                land.wnam = wnam;
+            }
+            return land;
+        };
+        globalBaseImage = io.github.jvmmw.esm.GlobalMapImage.buildBase(globalBounds, lands);
+        globalLandMask = io.github.jvmmw.esm.GlobalMapImage.buildLandMask(globalBounds, lands);
+        globalOverlay = new int[globalBounds.width() * globalBounds.height()];
+        globalOverlayVersion = 1;
+        for (io.github.jvmmw.esm.MapFog.Explored cell : mapFog.exploredCells()) {
+            stampGlobalCell(cell.gridX(), cell.gridY());
+        }
+    }
+
+    private void stampGlobalCell(int gx, int gy) {
+        if (globalBounds == null || !globalBounds.contains(gx, gy)) {
+            return;
+        }
+        int[] raster = exteriorRaster(gx, gy);
+        if (raster == null) {
+            return;
+        }
+        io.github.jvmmw.esm.GlobalMapImage.stampCell(globalOverlay, globalBounds, globalLandMask,
+            gx, gy, raster, mapSettings.localMapResolution());
+        globalOverlayVersion++;
+    }
+
+    /**
+     * windowmanagerimp.cpp:1126-1132 @ f4bec41 (setNewPlayerCell):
+     * entering an exterior cell explores it and stamps the global
+     * overlay; entering an interior cell lays out its fog segments
+     * (localmap.cpp:286-336 getBounds/getNorthVector).
+     */
+    private void onMapCellActivated(io.github.jvmmw.esm.EsmFile.LoadedCell cell) {
+        if (cell == null) {
+            return;
+        }
+        if (!cell.interior) {
+            currentInteriorTris = null;
+            rotatedInteriorTris = null;
+            currentInteriorCell = null;
+            mapFog.clearInteriorLayout();
+            mapFog.markExplored(cell.gridX, cell.gridY, cell.name == null ? "" : cell.name);
+            stampGlobalCell(cell.gridX, cell.gridY);
+            return;
+        }
+        currentInteriorCell = cell.name;
+        currentInteriorTris = gatherCellTris(cell);
+        rotatedInteriorTris = null;
+        if (currentInteriorTris == null || currentInteriorTris.length < 9) {
+            mapFog.clearInteriorLayout();
+            return;
+        }
+        float[] tris = currentInteriorTris;
+        float minX = Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE;
+        float maxY = -Float.MAX_VALUE;
+        for (int i = 0; i + 1 < tris.length; i += 3) {
+            minX = Math.min(minX, tris[i]);
+            maxX = Math.max(maxX, tris[i]);
+            minY = Math.min(minY, tris[i + 1]);
+            maxY = Math.max(maxY, tris[i + 1]);
+        }
+        float angle = 0f;
+        if (cell.refs != null) {
+            for (io.github.jvmmw.esm.CellRef ref : cell.refs) {
+                if (ref.refId != null && ref.refId.equalsIgnoreCase("northmarker") && ref.rot != null) {
+                    angle = io.github.jvmmw.esm.MapFog.northAngleFromMarkerYaw(ref.rot[2]);
+                    break;
+                }
+            }
+        }
+        mapFog.setInteriorLayout(cell.name, minX, minY, maxX, maxY, angle);
+        rotatedInteriorTris = rotateTris(tris, angle, mapFog.interiorCenterX(), mapFog.interiorCenterY());
+    }
+
+    private static float[] rotateTris(float[] tris, float angle, float centerX, float centerY) {
+        if (tris == null) {
+            return null;
+        }
+        float[] out = tris.clone();
+        for (int i = 0; i + 1 < out.length; i += 3) {
+            float[] rotated = io.github.jvmmw.esm.MapFog.rotatePoint(out[i], out[i + 1],
+                centerX, centerY, angle);
+            out[i] = rotated[0];
+            out[i + 1] = rotated[1];
+        }
+        return out;
+    }
+
+    /** Per-frame fog paint around the player (localmap.cpp:478-565 @ f4bec41). */
+    private void updateMapFogPaint() {
+        if (loadedCell == null || isLoading()) {
+            return;
+        }
+        float tesX = (float) eye.x;
+        float tesY = (float) -eye.z;
+        if (loadedCell.interior) {
+            if (mapFog.hasInteriorLayout()) {
+                mapFog.updatePlayerInterior(tesX, tesY);
+            }
+        } else {
+            mapFog.updatePlayerExterior(tesX, tesY);
+            lastExteriorX = tesX;
+            lastExteriorY = tesY;
+            hasLastExterior = true;
+        }
+    }
+
+    private void closeNoteEditor() {
+        editingMarker = null;
+        pendingNewMarker = null;
+        if (editNoteScreen != null) {
+            editNoteScreen.root().setVisible(false);
+        }
+        if (uiStack != null && "edit-note".equals(uiStack.currentName())) {
+            uiStack.pop();
+        }
+    }
+
+    private void clearMapState() {
+        mapFog.clear();
+        customMarkers.clear();
+        mapExteriorRasters.clear();
+        mapInteriorRasters.clear();
+        currentInteriorTris = null;
+        rotatedInteriorTris = null;
+        currentInteriorCell = null;
+        hasLastExterior = false;
+        if (globalOverlay != null) {
+            java.util.Arrays.fill(globalOverlay, 0);
+            globalOverlayVersion++;
+        }
     }
 
     /**
@@ -10810,9 +11299,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Map-only preview (ui map): Seyda Neen grid, player mid-cell. */
     private void setupUiMapPreview() {
         int[] grid = MapMath.createRect(-2, -9, MapMath.CELL_GRID_RADIUS);
-        mapScreen.setMapData(grid, -2, -9, 0.5f, 0.5f, -1);
+        mapScreen.setLocalData(new MapScreen.LocalData(grid, java.util.List.of(),
+            java.util.List.of(), java.util.List.of(), -2, -9, 0.5f, 0.5f, 0f, false));
         mapScreen.setTitleText("Seyda Neen");
-        mapScreen.show(java.util.List.of(), false);
+        mapScreen.show();
         mapScreen.onResize(stage.getWidth(), stage.getHeight());
         mapScreen.root().setVisible(true);
         stage.getRoot().addActor(mapScreen.root());
@@ -12287,21 +12777,128 @@ public final class JvmMwApp extends ApplicationAdapter {
                 () -> io.github.jvmmw.render.ActorsPathsGlDebug.visible, this::toggleActorPathsDebug),
             new DebugTogglesScreen.Toggle("Recast mesh",
                 () -> io.github.jvmmw.render.RecastMeshGlDebug.visible, this::toggleRecastMeshDebug)));
+        // Note editor over the map (EditNoteDialog, mapwindow.cpp:859-940
+        // @ f4bec41): OK updates an edited marker or adds a new one,
+        // Delete asks first (sDeleteNote), Cancel closes.
+        editNoteScreen = new io.github.jvmmw.ui.EditNoteScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        noteDeleteConfirm = new io.github.jvmmw.ui.ConfirmationScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        ((Group) editNoteScreen.root()).addActor(noteDeleteConfirm.root());
+        noteDeleteConfirm.placeWindow(0f, 0f);
+        noteDeleteConfirm.setListener(new io.github.jvmmw.ui.ConfirmationScreen.Listener() {
+            @Override
+            public void onOk() {
+                if (editingMarker != null) {
+                    customMarkers.deleteMarker(editingMarker);
+                }
+                closeNoteEditor();
+                feedMapData();
+            }
+
+            @Override
+            public void onCancel() {
+                // Confirmation closes itself; the editor stays open.
+            }
+        });
+        editNoteScreen.setListener(new io.github.jvmmw.ui.EditNoteScreen.Listener() {
+            @Override
+            public void onOk(CustomMarkers.Marker marker, String note) {
+                // onNoteEditOk (mapwindow.cpp:872-883 @ f4bec41): the
+                // delete button's visibility decides update vs add.
+                if (editNoteScreen.isDeleteShown() && editingMarker != null) {
+                    customMarkers.updateMarker(editingMarker, note);
+                } else if (marker != null) {
+                    customMarkers.addMarker(new CustomMarkers.Marker(
+                        marker.worldX(), marker.worldY(), marker.cellId(), note));
+                }
+                closeNoteEditor();
+                feedMapData();
+            }
+
+            @Override
+            public void onDelete(CustomMarkers.Marker marker) {
+                noteDeleteConfirm.askForConfirmation("Delete this note?");
+            }
+
+            @Override
+            public void onCancel() {
+                closeNoteEditor();
+            }
+        });
         mapScreen.setListener(new MapScreen.Listener() {
             @Override
             public void onEditMarker(CustomMarkers.Marker marker) {
-                // Note editing needs the EditNoteScreen flow; deferred.
+                editingMarker = marker;
+                pendingNewMarker = null;
+                editNoteScreen.show(marker, true);
+                uiStack.push(editNoteScreen);
+                if (stage != null) {
+                    editNoteScreen.onResize(stage.getWidth(), stage.getHeight());
+                    noteDeleteConfirm.onResize(stage.getWidth(), stage.getHeight());
+                }
             }
 
             @Override
             public void onMapDoubleClicked(float localX, float localY) {
-                // New-marker creation deferred with the note editor.
+                // onMapDoubleClicked (mapwindow.cpp:909-940 @ f4bec41):
+                // canvas point -> cell + normalized coords -> world.
+                io.github.jvmmw.ui.LocalMapView view = mapScreen.localView();
+                int[] offset = view.viewOffset();
+                float canvasX = localX - offset[0];
+                float canvasY = localY - offset[1];
+                int cellPixels = view.widgetPixels();
+                int[] grid = view.grid();
+                if (cellPixels <= 0 || loadedCell == null) {
+                    return;
+                }
+                int widgetX = (int) (canvasX / cellPixels);
+                int widgetY = (int) (canvasY / cellPixels);
+                float nX = canvasX / cellPixels - widgetX;
+                float nY = canvasY / cellPixels - widgetY;
+                int cellX = widgetX + grid[0];
+                int cellY = grid[3] - widgetY;
+                float worldX;
+                float worldY;
+                String cellId;
+                if (loadedCell.interior) {
+                    if (!mapFog.hasInteriorLayout()) {
+                        return;
+                    }
+                    float[] world = mapFog.interiorMapToWorldPosition(nX, nY, cellX, cellY);
+                    worldX = world[0];
+                    worldY = world[1];
+                    cellId = loadedCell.name;
+                } else {
+                    worldX = (cellX + nX) * MapMath.CELL_SIZE_IN_UNITS;
+                    worldY = (cellY + (1f - nY)) * MapMath.CELL_SIZE_IN_UNITS;
+                    cellId = "#" + cellX + ":" + cellY;
+                }
+                editingMarker = null;
+                pendingNewMarker = new CustomMarkers.Marker(worldX, worldY, cellId, "");
+                editNoteScreen.show(pendingNewMarker, false);
+                uiStack.push(editNoteScreen);
+                if (stage != null) {
+                    editNoteScreen.onResize(stage.getWidth(), stage.getHeight());
+                    noteDeleteConfirm.onResize(stage.getWidth(), stage.getHeight());
+                }
             }
 
             @Override
             public void onCloseRequest() {
                 popService("map");
             }
+        });
+        io.github.jvmmw.debug.MapProbe.bind(() -> {
+            io.github.jvmmw.esm.MapFog.Snapshot fogSnapshot = mapFog.snapshot();
+            int segments = 0;
+            for (io.github.jvmmw.esm.MapFog.InteriorState state : fogSnapshot.interiorFogs()) {
+                segments += state.segments().size();
+            }
+            return new io.github.jvmmw.debug.MapProbe.Snapshot(
+                fogSnapshot.explored().size(), mapFog.visitedLocations().size(),
+                fogSnapshot.exteriorFog().size(), fogSnapshot.interiorFogs().size(), segments,
+                customMarkers.markers().size(), globalBounds != null, globalOverlayVersion);
         });
         // Chargen boot gate shells (J-2): menu, load/options shells,
         // loading overlay, and the controller over the eight chargen
@@ -12396,6 +12993,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         barter.setSettingsStore(settingsStore);
         spellList.setSettingsStore(settingsStore);
         mapScreen.setSettingsStore(settingsStore);
+        mapSettings = io.github.jvmmw.settings.MapSettings.read(settingsStore);
+        mapScreen.setMapSettings(mapSettings);
+        mapScreen.setMapFog(mapFog);
         mapScreen.setPinToggleCallback(() -> {
             saveSettingsUser();
             if (!mapScreen.isPinned()) {
@@ -13284,6 +13884,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (uiStack != null) {
             uiStack.onFrame(frameDt);
         }
+        updateMapFogPaint();
         feedRetainedWindows(frameDt);
         if (messageBoxLayer != null) {
             messageBoxLayer.onFrame(frameDt);
@@ -13924,6 +14525,9 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void dispose() {
+        if (mapScreen != null) {
+            mapScreen.disposeTextures();
+        }
         if (hud != null) {
             hud.dispose();
             hud = null;

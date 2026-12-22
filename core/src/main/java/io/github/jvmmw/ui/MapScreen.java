@@ -13,36 +13,64 @@ import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import io.github.jvmmw.esm.CustomMarkers;
+import io.github.jvmmw.esm.GlobalMapImage;
+import io.github.jvmmw.esm.MapFog;
 import io.github.jvmmw.esm.MapMath;
+import io.github.jvmmw.settings.MapSettings;
 
 /**
- * World/local map window over {@link LocalMapView}: marker imagery,
- * the player arrow, and fog are integrator inputs drawn by the
- * embedded local view; the Local/World toggle switches modes; a
- * double-click on a plotted custom marker (or on empty map) is
- * handed to the listener for note editing. There is no close
- * button in the OpenMW layout; Esc/the UI stack closes.
+ * World/local map window (MapWindow, mwgui/mapwindow.cpp @ f4bec41):
+ * the local view shows per-cell pictures with fog, door markers,
+ * custom markers, and the player arrow; the world view shows the
+ * terrain-color island with explored stamps. The Local/World
+ * toggle switches modes; zooming past a bound hands over to the
+ * other mode (onMapZoomed). A double-click on a plotted custom
+ * marker (or on empty local map) goes to the listener for note
+ * editing. There is no close button; Esc/the UI stack closes.
  */
-// OpenMW mwgui/mapwindow.cpp:788-870 @ f4bec41 (MapWindow ctor)
 public final class MapScreen extends UiScreen {
     public interface Listener {
         /** A custom marker was double-clicked on the map. */
         void onEditMarker(CustomMarkers.Marker marker);
 
         /**
-         * Double-click on empty map: local pixel coords in
-         * {@link LocalMapView} plotted space. The integrator converts
-         * to a world position/cell and opens the note editor for a
-         * new marker (OpenMW onMapDoubleClicked,
-         * mwgui/mapwindow.cpp:909-940 @ f4bec41); default is a no-op.
+         * Double-click on empty local map, in the local view's
+         * actor coords. The integrator converts through its view
+         * offset and opens the note editor for a new marker
+         * (onMapDoubleClicked, mwgui/mapwindow.cpp:909-940 @ f4bec41);
+         * default is a no-op.
          */
         default void onMapDoubleClicked(float localX, float localY) {
         }
 
         /** Close requested via Esc/stack (no button in the layout). */
         void onCloseRequest();
+    }
+
+    /** One door to plot, in world (TES) coordinates. */
+    public record DoorWorld(String name, float worldX, float worldY) {
+    }
+
+    /**
+     * Local-map feed from the integrator. {@code grid} is
+     * {minX, minY, maxX, maxY} exterior, or MapFog.interiorGrid()
+     * for interiors; player cell/normalized coords are already
+     * decomposed for the active space.
+     */
+    public record LocalData(int[] grid, List<LocalMapView.CellImage> cells,
+                            List<CustomMarkers.Marker> markers, List<DoorWorld> doors,
+                            int playerCellX, int playerCellY, float nx, float ny,
+                            float arrowRotationDeg, boolean interior) {
+    }
+
+    /** Global-map feed from the integrator. */
+    public record GlobalData(GlobalMapImage.Bounds bounds, int[] base, int[] overlay, int overlayVersion,
+                             float worldX, float worldY, float arrowRotationDeg,
+                             List<GlobalMapView.VisitedMarker> visited,
+                             Map<Long, Integer> customCounts) {
     }
 
     // OpenMW openmw_map_window.layout:4 @ f4bec41 (_Main window).
@@ -68,13 +96,10 @@ public final class MapScreen extends UiScreen {
     private final Table window;
     private final Group content;
     private final LocalMapView localView;
-    // Last map data fed via setMapData, for relayout on resize.
-    private int[] lastGrid;
-    private int lastGx;
-    private int lastGy;
-    private float lastNx;
-    private float lastNy;
-    private int lastTiles = -1;
+    private final GlobalMapView globalView;
+    private LocalData lastLocal;
+    private GlobalData lastGlobal;
+    private MapFog mapFog;
     private final TitlePlate titlePlate;
     private final TextButton modeButton;
     private final PinState pinState = new PinState();
@@ -85,14 +110,9 @@ public final class MapScreen extends UiScreen {
     private Runnable hiddenToggleCallback;
     private Listener listener;
     private boolean worldMode;
-    private float zoom = 1f;
-    private List<CustomMarkers.Marker> markers = List.of();
+    private float lastCenterWorldX = Float.NaN;
+    private float lastCenterWorldY = Float.NaN;
 
-    /**
-     * @param background window frame drawable (MenuTextures.panel())
-     * @param divider kept for call-site compatibility; the map layout
-     *                has no divider widget, so it is not drawn
-     */
     // Tag so the private layout ctor below does not clash with the
     // public (Skin, Drawable, Drawable) signature.
     private enum Ctor {
@@ -115,9 +135,9 @@ public final class MapScreen extends UiScreen {
             textures == null ? null : textures.pinDown(), Ctor.LAYOUT);
     }
 
-    // OpenMW mwgui/mapwindow.cpp:816-860 @ f4bec41 (LocalMap/GlobalMap
+    // OpenMW mwgui/mapwindow.cpp:816-870 @ f4bec41 (LocalMap/GlobalMap
     // widgets, WorldButton caption = other mode at :838, EventBoxLocal
-    // double-click at :853).
+    // double-click at :853, wheel gated on allowZooming at :844-855).
     private MapScreen(Skin skin, Drawable background, Drawable plateBackground,
             Drawable pinUpArt, Drawable pinDownArt, Ctor ctor) {
         super("map", new Group());
@@ -128,9 +148,6 @@ public final class MapScreen extends UiScreen {
         window.setSize(WINDOW_W, WINDOW_H);
         localView = new LocalMapView(skin);
         localView.setSize(MAP_W, MAP_H);
-        // The view itself must be hit-testable across the whole
-        // 284x264 map area (the canvas inside it can be smaller), or
-        // empty-map double-clicks outside the canvas never arrive.
         localView.setTouchable(Touchable.enabled);
         localView.setMarkerListener(new LocalMapView.MarkerListener() {
             @Override
@@ -151,6 +168,30 @@ public final class MapScreen extends UiScreen {
                 }
             }
         });
+        globalView = new GlobalMapView(skin);
+        globalView.setSize(MAP_W, MAP_H);
+        globalView.setTouchable(Touchable.enabled);
+        // Zoom bound hand-overs (onMapZoomed, mapwindow.cpp:963-999
+        // @ f4bec41): local zoom-out past the fit switches to the
+        // global map at zoom 4; global zoom-in past 4 switches back
+        // to the local map at its minimum zoom. The other two
+        // bounds just stop (upstream returns without switching).
+        localView.setZoomLimitListener(zoomingIn -> {
+            if (!zoomingIn) {
+                globalView.setZoom(4f);
+                setWorldMode(true);
+            }
+        });
+        localView.setZoomListener(this::refreshLocal);
+        globalView.setZoomLimitListener(zoomingIn -> {
+            if (zoomingIn) {
+                setWorldMode(false);
+                refreshLocal();
+                localView.centerView();
+            }
+        });
+        globalView.setZoomListener(this::refreshGlobal);
+        globalView.setVisible(false);
         modeButton = new TextButton("World", skin);
         modeButton.setSize(BUTTON_W, BUTTON_H);
         modeButton.setPosition(BUTTON_X, BUTTON_Y);
@@ -159,8 +200,7 @@ public final class MapScreen extends UiScreen {
             public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
                 // OpenMW mwgui/mapwindow.cpp:1253-1265 @ f4bec41
                 // (onWorldButtonClicked: flip mode, caption = other mode).
-                worldMode = !worldMode;
-                modeButton.setText(worldMode ? "Local" : "World");
+                setWorldMode(!worldMode);
             }
         });
 
@@ -169,6 +209,7 @@ public final class MapScreen extends UiScreen {
         content.setPosition(CLIENT_X, CLIENT_Y);
         content.setSize(MAP_W, MAP_H);
         content.addActor(localView);
+        content.addActor(globalView);
         content.addActor(modeButton);
         window.addActor(content);
 
@@ -192,6 +233,23 @@ public final class MapScreen extends UiScreen {
         window.addActor(pinButton);
         ((Group) root()).addActor(window);
         root().setVisible(false);
+    }
+
+    /** Map category settings (allow zooming default off, widget size, initial mode). */
+    public void setMapSettings(MapSettings settings) {
+        if (settings == null) {
+            return;
+        }
+        localView.setBaseWidgetSize(settings.localMapWidgetSize());
+        localView.setGlobalMapCellSize(settings.globalMapCellSize());
+        localView.setAllowZooming(settings.allowZooming());
+        globalView.setAllowZooming(settings.allowZooming());
+        setWorldMode(settings.global());
+    }
+
+    /** Interior decomposition source (worldToInteriorMapPosition). */
+    public void setMapFog(MapFog fog) {
+        this.mapFog = fog;
     }
 
     public void setListener(Listener listener) {
@@ -218,9 +276,14 @@ public final class MapScreen extends UiScreen {
         pinButton.setDrawable(pinState.pinned() ? pinDownArt : pinUpArt);
     }
 
-    /** The embedded local-map actor (also the HUD minimap shape). */
+    /** The embedded local-map actor. */
     public LocalMapView localView() {
         return localView;
+    }
+
+    /** The embedded global-map actor. */
+    public GlobalMapView globalView() {
+        return globalView;
     }
 
     /**
@@ -241,61 +304,47 @@ public final class MapScreen extends UiScreen {
             window.getHeight() - plateH * 0.5f);
     }
 
-    /** Show the map with the cell's custom markers. */
-    public void show(List<CustomMarkers.Marker> cellMarkers, boolean worldMode) {
-        this.markers = cellMarkers == null ? List.of() : new ArrayList<>(cellMarkers);
-        this.worldMode = worldMode;
-        this.zoom = 1f;
-        modeButton.setText(worldMode ? "Local" : "World");
+    /** Feed the local map (replaces the old setMapData grid feed). */
+    public void setLocalData(LocalData data) {
+        lastLocal = data;
+        refreshLocal();
+        if (data != null) {
+            maybeCenterLocal(data);
+        }
+    }
+
+    /** Feed the global map. */
+    public void setGlobalData(GlobalData data) {
+        lastGlobal = data;
+        refreshGlobal();
+    }
+
+    // setPlayerPos recenters whenever the player moved
+    // (mapwindow.cpp:525-530 @ f4bec41); panning while standing
+    // still sticks, walking recenters.
+    private void maybeCenterLocal(LocalData data) {
+        float worldX = (data.playerCellX() + data.nx()) * MapMath.CELL_SIZE_IN_UNITS;
+        float worldY = (data.playerCellY() + 1f - data.ny()) * MapMath.CELL_SIZE_IN_UNITS;
+        if (Float.isNaN(lastCenterWorldX)
+            || (worldX - lastCenterWorldX) * (worldX - lastCenterWorldX)
+                + (worldY - lastCenterWorldY) * (worldY - lastCenterWorldY) > 0.001f) {
+            lastCenterWorldX = worldX;
+            lastCenterWorldY = worldY;
+            localView.centerView();
+        }
+    }
+
+    /** Show the window in the current mode with the last fed data. */
+    public void show() {
         root().setVisible(true);
-        refreshMap();
-    }
-
-    /**
-     * Feed the local-map grid and player position (replaces direct
-     * LocalMapView.show calls so resize can re-plot at the new size).
-     * grid is {minX, minY, maxX, maxY} from MapMath.createRect.
-     */
-    public void setMapData(int[] grid, int gx, int gy, float nx, float ny, int tilesDrawn) {
-        lastGrid = grid;
-        lastGx = gx;
-        lastGy = gy;
-        lastNx = nx;
-        lastNy = ny;
-        lastTiles = tilesDrawn;
-        refreshMap();
-    }
-
-    // Re-plot markers and redraw the canvas at the current size:
-    // cellPixels fits the canvas (the OpenMW canvas fills the client).
-    private void refreshMap() {
-        if (lastGrid == null) {
-            return;
+        lastCenterWorldX = Float.NaN;
+        if (worldMode) {
+            refreshGlobal();
+            globalView.centerView();
+        } else {
+            refreshLocal();
+            localView.centerView();
         }
-        float cw = localView.getWidth();
-        float ch = localView.getHeight();
-        int cellPixels = Math.max(4, (int) (Math.min(cw, ch) / 3f));
-        List<LocalMapView.PlottedMarker> plotted = new ArrayList<>();
-        for (CustomMarkers.Marker marker : markers) {
-            if (marker == null) {
-                continue;
-            }
-            int mx = (int) Math.floor(marker.worldX() / MapMath.CELL_SIZE_IN_UNITS);
-            int my = (int) Math.floor(marker.worldY() / MapMath.CELL_SIZE_IN_UNITS);
-            if (mx < lastGrid[0] || mx > lastGrid[2] || my < lastGrid[1] || my > lastGrid[3]) {
-                continue;
-            }
-            MapMath.MarkerPosition pos = MapMath.exteriorMarkerPosition(
-                marker.worldX(), marker.worldY(), lastGrid[0], lastGrid[1], cellPixels);
-            plotted.add(new LocalMapView.PlottedMarker(
-                marker.note() == null ? "" : marker.note(), pos.pixelX(), pos.pixelY(), marker));
-        }
-        localView.show(lastGrid, cellPixels, plotted, lastGx, lastGy, lastNx, lastNy, lastTiles);
-    }
-
-    /** Custom markers last passed to {@link #show}, as a copy. */
-    public List<CustomMarkers.Marker> markers() {
-        return List.copyOf(markers);
     }
 
     /** Mode caption; pure helper for headless tests. */
@@ -307,13 +356,100 @@ public final class MapScreen extends UiScreen {
         return worldMode;
     }
 
-    public float zoom() {
-        return zoom;
+    /** Switch Local/World visibility and caption (onWorldButtonClicked). */
+    public void setWorldMode(boolean global) {
+        worldMode = global;
+        globalView.setVisible(global);
+        localView.setVisible(!global);
+        modeButton.setText(global ? "Local" : "World");
+        if (global) {
+            refreshGlobal();
+        } else {
+            refreshLocal();
+        }
     }
 
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
         window.setPosition(x, y);
+    }
+
+    private void refreshLocal() {
+        LocalData data = lastLocal;
+        if (data == null || data.grid() == null) {
+            return;
+        }
+        int cellPixels = localView.widgetPixels();
+        List<LocalMapView.PlottedMarker> plotted = new ArrayList<>();
+        if (data.markers() != null) {
+            for (CustomMarkers.Marker marker : data.markers()) {
+                if (marker == null) {
+                    continue;
+                }
+                int[] pixel = plotWorld(data, marker.worldX(), marker.worldY(), cellPixels);
+                if (pixel != null) {
+                    plotted.add(new LocalMapView.PlottedMarker(
+                        marker.note() == null ? "" : marker.note(), pixel[0], pixel[1], marker));
+                }
+            }
+        }
+        List<LocalMapView.DoorPlotted> doors = new ArrayList<>();
+        if (data.doors() != null) {
+            for (DoorWorld door : data.doors()) {
+                if (door == null) {
+                    continue;
+                }
+                int[] pixel = plotWorld(data, door.worldX(), door.worldY(), cellPixels);
+                if (pixel != null) {
+                    doors.add(new LocalMapView.DoorPlotted(
+                        door.name() == null ? "" : door.name(), pixel[0], pixel[1]));
+                }
+            }
+        }
+        localView.show(data.grid(), data.cells(), plotted, doors,
+            data.playerCellX(), data.playerCellY(), data.nx(), data.ny(), data.arrowRotationDeg());
+    }
+
+    // World -> canvas pixel for one marker/door, or null outside the grid.
+    private int[] plotWorld(LocalData data, float worldX, float worldY, int cellPixels) {
+        int[] grid = data.grid();
+        if (data.interior()) {
+            if (mapFog == null || !mapFog.hasInteriorLayout()) {
+                return null;
+            }
+            float[] decomposed = mapFog.worldToInteriorMapPosition(worldX, worldY);
+            int segX = (int) decomposed[2];
+            int segY = (int) decomposed[3];
+            // Interior grid is {-1,-1,segsX,segsY}: segments run
+            // 0..segsX-1 by 0..segsY-1.
+            if (segX < 0 || segY < 0 || segX >= grid[2] || segY >= grid[3]) {
+                return null;
+            }
+            return MapMath.getPosition(segX, segY, decomposed[0], decomposed[1],
+                grid[0], grid[3], cellPixels);
+        }
+        int mx = (int) Math.floor(worldX / MapMath.CELL_SIZE_IN_UNITS);
+        int my = (int) Math.floor(worldY / MapMath.CELL_SIZE_IN_UNITS);
+        if (mx < grid[0] || mx > grid[2] || my < grid[1] || my > grid[3]) {
+            return null;
+        }
+        MapMath.MarkerPosition pos = MapMath.exteriorMarkerPosition(worldX, worldY, grid[0], grid[1], cellPixels);
+        return new int[] {pos.pixelX(), pos.pixelY()};
+    }
+
+    private void refreshGlobal() {
+        GlobalData data = lastGlobal;
+        if (data == null || data.bounds() == null) {
+            return;
+        }
+        globalView.show(data.bounds(), data.base(), data.overlay(), data.overlayVersion(),
+            data.worldX(), data.worldY(), data.arrowRotationDeg(), data.visited(), data.customCounts());
+    }
+
+    /** Release map textures (scene dispose). */
+    public void disposeTextures() {
+        localView.disposeTextures();
+        globalView.disposeTextures();
     }
 
     // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
@@ -404,8 +540,10 @@ public final class MapScreen extends UiScreen {
         float contentH = Math.max(40f, h - CLIENT_X - 28f);
         content.setSize(contentW, contentH);
         localView.setSize(contentW, contentH);
+        globalView.setSize(contentW, contentH);
         modeButton.setPosition(contentW - BUTTON_W - 10f, 9f);
         pinButton.setPosition(w - 24f, h - 23f);
-        refreshMap();
+        refreshLocal();
+        refreshGlobal();
     }
 }

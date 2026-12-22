@@ -36,8 +36,10 @@ public final class EditNoteScreen extends UiScreen {
 
     private final Table window;
     private final TextField noteField;
+    private final TextButton deleteButton;
     private Listener listener;
     private CustomMarkers.Marker marker;
+    private boolean deleteShown = true;
 
     // OpenMW mwgui/mapwindow.cpp @ f4bec41 (EditNoteDialog ctor)
     public EditNoteScreen(Skin skin, Drawable background, Drawable divider) {
@@ -55,7 +57,7 @@ public final class EditNoteScreen extends UiScreen {
                 }
             }
         });
-        TextButton deleteButton = new TextButton("Delete", skin);
+        deleteButton = new TextButton("Delete", skin);
         deleteButton.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
@@ -106,16 +108,33 @@ public final class EditNoteScreen extends UiScreen {
         this.listener = listener;
     }
 
-    /** Show the editor for one marker. */
+    /** Show the editor for one marker (existing marker: delete shown). */
     // OpenMW mwgui/mapwindow.cpp @ f4bec41 (EditNoteDialog::setMarker equivalent)
     public void show(CustomMarkers.Marker marker) {
+        show(marker, true);
+    }
+
+    /**
+     * Show the editor; {@code showDelete} mirrors
+     * EditNoteDialog::showDeleteButton (mapwindow.cpp:905, 938
+     * @ f4bec41): editing an existing marker shows Delete, a new
+     * marker does not, and OK then adds instead of updating
+     * (onNoteEditOk :872-883).
+     */
+    public void show(CustomMarkers.Marker marker, boolean showDelete) {
         this.marker = marker;
+        this.deleteShown = showDelete;
+        deleteButton.setVisible(showDelete);
         noteField.setText(marker == null || marker.note() == null ? "" : marker.note());
         window.pack();
         root().setVisible(true);
         if (noteField.getStage() != null) {
             noteField.getStage().setKeyboardFocus(noteField);
         }
+    }
+
+    public boolean isDeleteShown() {
+        return deleteShown;
     }
 
     /** Place the window's bottom-left corner (preview mode). */

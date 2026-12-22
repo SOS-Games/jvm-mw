@@ -76,6 +76,7 @@ public final class EngineConsole {
         registry.register(new CrimeCommand());
         registry.register(new LuaScriptsCommand());
         registry.register(new PlayerWerewolfCommand());
+        registry.register(new MapInfoCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
     }
@@ -147,6 +148,40 @@ public final class EngineConsole {
                 .put("bound", bound)
                 .put("werewolf", bound && snapshot.werewolf())
                 .put("kills", bound ? snapshot.kills() : 0);
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Live map exploration state (mwrender/localmap.cpp fog +
+     * MapWindow explored cells @ f4bec41): counts for comparing
+     * fog/explored/marker state in-game. Unbound headless.
+     */
+    private static final class MapInfoCommand implements Command {
+        @Override
+        public String name() {
+            return "map.info";
+        }
+
+        @Override
+        public String description() {
+            return "Map fog/explored/marker counts (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            MapProbe.Snapshot snapshot = MapProbe.snapshot();
+            boolean bound = snapshot != null;
+            Json.Obj data = Json.obj()
+                .put("bound", bound)
+                .put("explored", bound ? snapshot.exploredCells() : 0)
+                .put("visitedNamed", bound ? snapshot.visitedNamed() : 0)
+                .put("fogExteriorCells", bound ? snapshot.exteriorFogCells() : 0)
+                .put("fogInteriorCells", bound ? snapshot.interiorFogCells() : 0)
+                .put("fogInteriorSegments", bound ? snapshot.interiorFogSegments() : 0)
+                .put("customMarkers", bound ? snapshot.customMarkers() : 0)
+                .put("globalBuilt", bound && snapshot.globalBuilt())
+                .put("overlayVersion", bound ? snapshot.overlayVersion() : 0);
             return CommandResult.ok(data);
         }
     }

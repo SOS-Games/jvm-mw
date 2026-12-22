@@ -2385,6 +2385,69 @@ public final class EsmFile {
         return summary;
     }
 
+    /**
+     * One-pass world index for the global map: every exterior CELL
+     * grid (with its display name) and every LAND record's WNAM
+     * colors, keyed by packed grid (see {@link GlobalMapImage}).
+     * Mirrors the ESM-store extent OpenMW's GlobalMap renders from
+     * (globalmap.cpp:270-282 @ f4bec41); the reader is consumed.
+     */
+    public record GlobalMapScan(int[][] exteriorCells, java.util.Map<Long, byte[]> wnamByCell,
+                                java.util.Map<Long, String> exteriorNames) {
+    }
+
+    public static GlobalMapScan scanGlobalMap(EsmReader esm) {
+        java.util.List<int[]> cells = new java.util.ArrayList<>();
+        java.util.Map<Long, byte[]> wnamByCell = new java.util.HashMap<>();
+        java.util.Map<Long, String> names = new java.util.HashMap<>();
+        while (esm.hasMoreRecs()) {
+            String rec = esm.getRecName();
+            esm.getRecHeader();
+            if ("CELL".equals(rec)) {
+                CellHead head = new EsmFile().readCellHead(esm);
+                skipRestOfRecord(esm);
+                if ((head.flags & CELL_INTERIOR) == 0) {
+                    cells.add(new int[] {head.gridX, head.gridY});
+                    if (head.name != null && !head.name.isEmpty()) {
+                        names.put(GlobalMapImage.cellKey(head.gridX, head.gridY), head.name);
+                    }
+                }
+            } else if ("LAND".equals(rec)) {
+                Integer gridX = null;
+                Integer gridY = null;
+                byte[] wnam = null;
+                while (esm.hasMoreSubs()) {
+                    if (esm.isNextSub("INTV")) {
+                        esm.getSubHeader();
+                        gridX = esm.getI32();
+                        gridY = esm.getI32();
+                        esm.skipRestOfSub();
+                    } else if (esm.isNextSub("WNAM")) {
+                        esm.getSubHeader();
+                        wnam = new byte[LandRecord.NUM_WNAM];
+                        for (int i = 0; i < wnam.length; i++) {
+                            wnam[i] = esm.getI8();
+                        }
+                        esm.skipRestOfSub();
+                    } else {
+                        // VHGT/VTEX and anything else: consume the
+                        // cached name first, exactly like readLand's
+                        // unknown-subrecord arm (getSubName clears the
+                        // isNextSub cache so the next sub reads fresh).
+                        esm.getSubName();
+                        esm.skipHSub();
+                    }
+                }
+                if (gridX != null && wnam != null) {
+                    wnamByCell.put(GlobalMapImage.cellKey(gridX, gridY), wnam);
+                }
+            } else {
+                esm.skipRecord();
+            }
+        }
+        return new GlobalMapScan(cells.toArray(new int[0][]), wnamByCell, names);
+    }
+
     private CellHead readCellHead(EsmReader esm) {
         CellHead head = new CellHead();
         boolean headerDone = false;
@@ -2676,6 +2739,8 @@ public final class EsmFile {
                 decodeVhgt(esm, land);
             } else if (esm.isNextSub("VTEX")) {
                 decodeVtex(esm, land);
+            } else if (esm.isNextSub("WNAM")) {
+                decodeWnam(esm, land);
             } else {
                 esm.getSubName();
                 esm.skipHSub();
@@ -2705,6 +2770,17 @@ public final class EsmFile {
             }
         }
         esm.skipRestOfSub();
+    }
+
+    // loadland.cpp:112-116 @ f4bec41 (WNAM arm): 81 signed worldmap colors.
+    private static void decodeWnam(EsmReader esm, LandRecord land) {
+        esm.getSubHeader();
+        byte[] wnam = new byte[LandRecord.NUM_WNAM];
+        for (int i = 0; i < wnam.length; i++) {
+            wnam[i] = esm.getI8();
+        }
+        esm.skipRestOfSub();
+        land.wnam = wnam;
     }
 
     private static void decodeVtex(EsmReader esm, LandRecord land) {

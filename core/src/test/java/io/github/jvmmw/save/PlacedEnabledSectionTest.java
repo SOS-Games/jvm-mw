@@ -225,7 +225,7 @@ class PlacedEnabledSectionTest {
         PlacedEnabledSection.PlacedEnabled enabled =
                 new PlacedEnabledSection.PlacedEnabled("7:clé_door:1.0:2.0:3.0");
         byte[] bytes = SaveFormat.serialize(snapshot(List.of(enabled)));
-        assertEquals(14, bytes[7]);
+        assertEquals(15, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(List.of(enabled), restored.placedEnabled());
         assertEquals(Map.of("fighters guild", 2), restored.factionRanks());
@@ -241,7 +241,7 @@ class PlacedEnabledSectionTest {
         PlacedEnabledSection.PlacedEnabled enabled =
                 new PlacedEnabledSection.PlacedEnabled(key);
         byte[] v6 = SaveFormat.serialize(snapshot(List.of(enabled)));
-        assertEquals(14, v6[7]);
+        assertEquals(15, v6[7]);
         int drop = 4 + 4 + 4 + 4 + 4 + key.getBytes(StandardCharsets.UTF_8).length;
         byte[] v5 = Arrays.copyOf(v6, v6.length - drop - 16);
         v5[7] = 5;

@@ -121,6 +121,22 @@ public final class SettingsCatalog {
                 SanitizerKind.NONE, 0, 0, null, null));
         table.add(new Entry("GUI", "color topic enable", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, null, null));
+        // MAP (components/settings/categories/map.hpp @ f4bec41;
+        // defaults settings-default.cfg:164-184). Store-only.
+        table.add(new Entry("Map", "global map cell size", Kind.INT, "18",
+                SanitizerKind.CLAMP, 1, 50, null, null));
+        table.add(new Entry("Map", "local map hud fog of war", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, null, null));
+        table.add(new Entry("Map", "local map resolution", Kind.INT, "256",
+                SanitizerKind.MAX, 1, 1, null, null));
+        table.add(new Entry("Map", "local map widget size", Kind.INT, "512",
+                SanitizerKind.MAX, 1, 1, null, null));
+        table.add(new Entry("Map", "global", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, null, null));
+        table.add(new Entry("Map", "allow zooming", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, null, null));
+        table.add(new Entry("Map", "max local viewing distance", Kind.INT, "10",
+                SanitizerKind.MAX, 1, 1, null, null));
         return new SettingsCatalog(table);
     }
 

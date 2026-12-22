@@ -4067,7 +4067,12 @@ public final class CellSceneBuilder {
         mannequin.dispose();
     }
 
-    private String placeMesh(EsmObject obj) {
+    /**
+     * Mesh file for a placement (exterior {@code x}-prefixed model
+     * wins when it exists, else the record model). Shared with the
+     * map rasterizer, which needs the same triangle source.
+     */
+    public static String placeMesh(EsmObject obj) {
         String mesh = TexturePaths.normalizeMeshPath(obj.model);
         if (!"CONT".equals(obj.rec) && !"DOOR".equals(obj.rec)) {
             return mesh;

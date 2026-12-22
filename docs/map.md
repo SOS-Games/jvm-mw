@@ -6,66 +6,64 @@ The window follows
 [ui framework](ui-framework.md); fast travel rides this record
 later and keeps its own row.
 
+OpenMW parity ledger:
+[apps_openmw_mwgui_mapwindow.cpp.md](parity/apps_openmw_mwgui_mapwindow.cpp.md).
+
 ## Where things stand
 
-- No map exists and nothing records explored ground. The game
-  knows loaded cells for rendering, but that set is a cache of
-  loader state, not a visited record, and it is forgotten on swap.
-- Terrain heights exist per loaded tile in `LandRecord`, ready to
-  shade relief. Nothing rasterizes them outside the 3D view.
-- F3 prints cell keys and navmesh tiles. That text is currently
-  the only geography a dump can show.
+Both maps work (map completion slice, Dec 2026):
 
-## Design
+- The local map shows a real picture per cell segment: shaded
+  terrain plus building and rock shapes, with fog of war that
+  clears around you as you walk. Interiors draw their own floor
+  plan, rotated to the north marker. Doors show as small marks.
+- The world map shows the whole island in terrain colors from
+  the LAND records. Cells you have entered are stamped over it
+  with their local picture; everywhere else stays dim. Named
+  places you found and your own notes appear as marks.
+- Explored cells, fog, and notes save with the game (save format
+  v15) and come back on load. A new character starts blank.
+- You can drag to pan and, when zooming is on in settings, use
+  the mouse wheel. Zooming out past the local fit switches to
+  the world map, and zooming in past the world maximum switches
+  back, like OpenMW.
+- Double-click empty ground to add a note, or an existing note
+  to edit or delete it.
 
-- **Explored is a record, not a cache.** Two sets per session:
-  whole cells visited, and nothing finer in v1. Entering a cell
-  (the same moment loading marks it walked-in) adds it. The record
-  survives cell swaps and joins saved state when saves land.
-- **The world map draws cell relief.** Each explored cell renders
-  its heightfield as shaded pixels from data already parsed, on
-  load or when first explored, then cached as an image. Unexplored
-  cells stay blank. Markers for the player and placed doors appear
-  as dots, positions read from the same snapshots the UI framework
-  uses.
-- **The local map draws the current grid.** The loaded 5 by 5 area
-  at finer detail, same relief source, current position centered.
-  Interiors show their own floor outline only when the loaded cell
-  carries one; otherwise blank with the position dot.
-- **Fast travel reads, never writes.** This spec exposes explored
-  cells and markers; the fast travel row decides travel rules on
-  top. Unexplored cells are never travel targets by construction.
+Still missing: the marks that appear while a detect spell runs
+(needs the detect-effect target lists), and the mark-position
+dot (needs Mark/recall state).
 
-## Slices
+## Design notes
 
-1. The explored-cells record with the visited hook, and a headless
-   dump command printing it. No window yet.
-2. World map rendering from `LandRecord` heights with the player
-   marker, on the UI framework.
-3. Local map detail and interior handling, then marker hooks for
-   fast travel and journal locations.
+- **Explored is a record, not a cache.** Entering an exterior
+  cell records it and stamps its picture into the world map.
+  The record survives cell swaps and saves.
+- **Fog paints around the player.** A 32 by 32 grid per cell
+  segment clears near your position each frame, only in cells
+  whose picture exists, matching OpenMW's rule.
+- **Pictures come from game data, not a second render pass.**
+  Terrain heights and static shapes rasterize on the CPU once
+  per cell and cache. The light direction matches OpenMW's map
+  light, so slopes shade the same way; buildings are flat grey
+  instead of textured (see the ledger DIFFERS row).
+- **Fast travel reads, never writes.** This record exposes
+  explored cells and markers; the fast travel row decides
+  travel rules on top.
 
 ## Controls and readouts
 
-- `jvmmw.debug.mapExplore=<gridX>,<gridY>` marks one cell explored
-  for screenshot testing without walking there.
-- F3 gains `seen=<explored count>` beside the cell readout, so a
-  dump proves the record moved.
-- Rasterizing a newly explored cell charges the load budget, not
-  the render frame; the map never hitches a frame to draw itself.
+- `engine map.info` in the debug console prints explored and
+  fog counts as JSON for comparing state in game.
+- F3 `glError=0` remains the graphics sanity readout beside the
+  map; a broken map picture usually shows up there first.
 
 ## Checks before calling it done
 
-- Unit tests: visited hook adds exactly the entered cell, record
-  survives swap simulation, unexplored stays blank in raster.
-- In game: walk two cells and see both drawn with relief, the
-  border cell stays blank until entered, interior map shows the
-  player dot.
-- No per-frame allocation while the map is open; images cache per
-  cell and free with the session.
-
-## Non-goals
-
-Minimap or compass (HUD row owns any later addition), cloud reveal
-spells, marker custom labels, and travel rules themselves. This
-spec owns remembering and drawing ground, not moving the player.
+- Unit tests cover fog painting, interior transforms, the
+  world picture builder, the raster shading, and the save
+  round trip, plus a guarded test over the real ESM.
+- In game: walk into a new cell and see it revealed on both
+  maps; Seyda Neen frame rate holds near 60 with no new errors
+  on F3; an interior cell draws its floor plan; notes add,
+  edit, delete, and survive a save reload.

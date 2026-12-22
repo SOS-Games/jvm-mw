@@ -24,11 +24,16 @@ public final class LandRecord {
     public static final int NUM_TEXTURES = TEXTURE_SIZE * TEXTURE_SIZE;
     /** OpenMW {@code Scene::mCellLoadingThreshold}. */
     public static final float CELL_LOADING_THRESHOLD = 1024f;
+    /** WNAM grid side (loadland.hpp:102-103 sGlobalMapLodSizeSqrt @ f4bec41). */
+    public static final int WNAM_SIZE = 9;
+    public static final int NUM_WNAM = WNAM_SIZE * WNAM_SIZE;
 
     public int gridX;
     public int gridY;
     public final float[] heights = new float[NUM_VERTS];
     public final int[] textures = new int[NUM_TEXTURES];
+    /** Signed worldmap colors, 9x9 (loadland.cpp:112-116 @ f4bec41); empty when the record carries none. */
+    public byte[] wnam = new byte[0];
     public float minHeight = DEFAULT_HEIGHT;
     public float maxHeight = DEFAULT_HEIGHT;
 

@@ -1,37 +1,47 @@
 package io.github.jvmmw.ui;
 
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.Batch;
+import com.badlogic.gdx.math.Rectangle;
+import com.badlogic.gdx.math.Vector2;
+import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
+import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
-import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.TimeUtils;
+import com.badlogic.gdx.utils.viewport.Viewport;
 
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import io.github.jvmmw.esm.CustomMarkers;
 import io.github.jvmmw.esm.MapMath;
 
 /**
- * Shared local-map actor: cell-canvas grid with marker labels
- * and a player arrow. Cell imagery and fog state are
- * integrator-supplied; geometry delegates to {@code MapMath}.
- * Also mounts as the HUD minimap once wired.
+ * Local-map actor: one picture per cell segment with its fog
+ * overlay, door and custom markers, and the rotating player
+ * arrow, inside a pannable/zoomable canvas (LocalMapBase,
+ * mwgui/mapwindow.cpp @ f4bec41). Cell imagery and fog grids are
+ * integrator-supplied; plotting geometry delegates to MapMath.
+ * The canvas is scissored to the view rect because the widget
+ * cell size (settings local map widget size, default 512) makes
+ * the canvas larger than the window.
  */
-// OpenMW mwgui/mapwindow.cpp @ f4bec41 (LocalMapBase rendering half)
 public final class LocalMapView extends Group {
     /**
-     * One plotted marker command (integrator translates
-     * doors/detection/custom). {@code customMarker} is the backing
-     * custom marker for custom markers (null for door/detection
-     * markers, which have no double-click edit in OpenMW:
-     * mwgui/mapwindow.cpp:1417-1423 @ f4bec41); the 3-arg ctor
-     * keeps existing call sites compiling.
+     * One plotted custom marker (mapwindow.cpp:335-376 @ f4bec41,
+     * 16px widgets). Door markers use {@link DoorPlotted} instead.
      */
-    // OpenMW mwgui/mapwindow.cpp:335-376 @ f4bec41 (custom marker
-    // widgets, 16px at :347-348) and :295-312 (door markers, 8px).
     public record PlottedMarker(String caption, int pixelX, int pixelY,
                                 CustomMarkers.Marker customMarker) {
         public PlottedMarker(String caption, int pixelX, int pixelY) {
@@ -39,50 +49,92 @@ public final class LocalMapView extends Group {
         }
     }
 
+    /** One exterior/interior door marker (mapwindow.cpp:295-312, 664-724 @ f4bec41, 8px). */
+    public record DoorPlotted(String name, int pixelX, int pixelY) {
+    }
+
+    /**
+     * One cell segment picture plus its fog grid (null fog = no
+     * fog state yet, drawn opaque black like upstream's missing
+     * fog texture). {@code argb} is square, row 0 at the north
+     * edge; {@code fogAlpha} is 32x32 row-major, row 0 north.
+     */
+    public record CellImage(int cellX, int cellY, int[] argb, int resolution, byte[] fogAlpha) {
+    }
+
     /**
      * Double-click routing: a plotted custom marker being edited
-     * (OpenMW mwgui/mapwindow.cpp:1408-1415 @ f4bec41) or an empty-map
+     * (mapwindow.cpp:1408-1415 @ f4bec41) or an empty-map
      * double-click for a new note (:853 EventBoxLocal, :909-940).
      */
     public interface MarkerListener {
         /** Double-click landed on/near a plotted marker. */
         void onMarkerDoubleClicked(PlottedMarker marker);
 
-        /** Double-click on empty map, in plotted-pixel coords. */
+        /** Double-click on empty map, in view-actor coords. */
         void onMapDoubleClicked(float localX, float localY);
+    }
+
+    /** Zoom hit a bound; the screen switches modes (onMapZoomed, mapwindow.cpp:963-999 @ f4bec41). */
+    public interface ZoomLimitListener {
+        /** @param zoomingIn wheel direction toward zoom-in */
+        void onZoomLimit(boolean zoomingIn);
     }
 
     // Half the 16px custom-marker widget (mapwindow.cpp:348 @ f4bec41).
     private static final float MARKER_HIT_RADIUS = 8f;
 
     private final Skin skin;
-    private final Table canvas;
+    private final Group canvas = new Group();
     private final Label playerArrow;
-    private final java.util.List<Label> markerLabels = new java.util.ArrayList<>();
+    private final List<Label> markerLabels = new ArrayList<>();
+    private final List<Image> doorImages = new ArrayList<>();
+    private final Map<Long, Image> cellImages = new HashMap<>();
+    private final Map<Long, Texture> cellTextures = new HashMap<>();
+    private final Map<Long, int[]> cellTextureSource = new HashMap<>();
+    private final Map<Long, Image> fogImages = new HashMap<>();
+    private final Map<Long, Texture> fogTextures = new HashMap<>();
+    private Texture doorTexture;
     private List<PlottedMarker> plotted = List.of();
+    private List<DoorPlotted> doors = List.of();
     private MarkerListener markerListener;
+    private ZoomLimitListener zoomLimitListener;
     private int tapCount;
     private long lastTapNanos;
     private int[] grid = {0, 0, 0, 0};
-    private int cellPixels = 24;
+    private int baseWidgetSize = 512;
+    private float zoom = 1f;
+    private boolean allowZooming;
+    private boolean fogOfWarEnabled = true;
+    private int viewOffsetX;
+    private int viewOffsetY;
+    private float dragLastX;
+    private float dragLastY;
+    private boolean dragging;
+    private int[] playerPixel = {0, 0};
+    private final Vector2 tmpA = new Vector2();
+    private final Vector2 tmpB = new Vector2();
+    private final Rectangle scissorRect = new Rectangle();
+    private Runnable zoomListener;
+    private int globalMapCellSize = 18;
 
     public LocalMapView(Skin skin) {
         this.skin = skin;
-        canvas = new Table(skin);
         playerArrow = new Label("^", skin);
+        playerArrow.setAlignment(Align.center);
+        canvas.addActor(playerArrow);
         addActor(canvas);
-        // OpenMW mwgui/mapwindow.cpp:850-855 @ f4bec41: the local
-        // EventBox double-click (new note) plus per-custom-marker
-        // double-clicks (:1412) both arrive here; the nearest plotted
-        // marker within the hit radius wins. Tap counting mirrors
-        // libGDX ClickListener's 0.4s consecutive-tap interval
-        // (InputEvent carries no tap count in 1.14.0) without
-        // consuming single taps. Drag pan and wheel zoom (:842-855)
-        // are not ported: this actor has no scroll/zoom surface yet.
+        // Drag pan (onMouseDrag, mapwindow.cpp:1235-1251 @ f4bec41)
+        // always connected; wheel zoom only with allowZooming
+        // (ctor :844-855). Double-tap counting mirrors libGDX
+        // ClickListener's 0.4s interval (InputEvent carries no tap
+        // count in 1.14.0): the nearest plotted custom marker
+        // within the hit radius wins, else empty-map double-click.
+        setTouchable(Touchable.enabled);
         addListener(new InputListener() {
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
-                if (pointer != 0) {
+                if (pointer != 0 || button != 0) {
                     return false;
                 }
                 long now = TimeUtils.nanoTime();
@@ -91,25 +143,182 @@ public final class LocalMapView extends Group {
                 }
                 lastTapNanos = now;
                 tapCount++;
-                if (tapCount < 2) {
+                if (tapCount >= 2 && markerListener != null) {
+                    int hit = nearestMarkerIndex(plotted, x, y, MARKER_HIT_RADIUS);
+                    tapCount = 0;
+                    if (hit >= 0) {
+                        markerListener.onMarkerDoubleClicked(plotted.get(hit));
+                    } else {
+                        markerListener.onMapDoubleClicked(x, y);
+                    }
+                    return true;
+                }
+                dragging = true;
+                dragLastX = x;
+                dragLastY = y;
+                return true;
+            }
+
+            @Override
+            public void touchDragged(InputEvent event, float x, float y, int pointer) {
+                if (!dragging || pointer != 0) {
+                    return;
+                }
+                int[] next = MapMath.draggedViewOffset(viewOffsetX, viewOffsetY,
+                    (int) dragLastX, (int) dragLastY, (int) x, (int) y);
+                dragLastX = x;
+                dragLastY = y;
+                setViewOffset(next[0], next[1]);
+            }
+
+            @Override
+            public void touchUp(InputEvent event, float x, float y, int pointer, int button) {
+                if (pointer == 0) {
+                    dragging = false;
+                }
+            }
+
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY) {
+                if (!allowZooming) {
                     return false;
                 }
-                int hit = nearestMarkerIndex(plotted, x, y, MARKER_HIT_RADIUS);
-                if (markerListener == null) {
-                    return hit >= 0;
+                // onMapZoomed (mapwindow.cpp:942-1005 @ f4bec41):
+                // rel sign to factor, clamp at [minFit, 4], and at the
+                // bound hand over to the mode switch.
+                int rel = amountY < 0 ? 1 : -1;
+                float speedDiff = MapMath.zoomFactor(rel);
+                boolean zoomIn = speedDiff > 1f;
+                float minZoom = Math.max(minZoom(), 0.01f);
+                float nextZoom = zoom * speedDiff;
+                if (zoomIn && nextZoom > 4f) {
+                    if (zoomLimitListener != null) {
+                        zoomLimitListener.onZoomLimit(true);
+                    }
+                    return true;
                 }
-                if (hit >= 0) {
-                    markerListener.onMarkerDoubleClicked(plotted.get(hit));
-                } else {
-                    markerListener.onMapDoubleClicked(x, y);
+                if (!zoomIn && nextZoom < minZoom) {
+                    if (zoomLimitListener != null) {
+                        zoomLimitListener.onZoomLimit(false);
+                    }
+                    return true;
+                }
+                zoom = nextZoom;
+                // zoomOnCursor (mapwindow.cpp:1007-1017 @ f4bec41):
+                // keep the cursor point fixed across the relayout.
+                // x/y arrive in actor coords, matching the view offset.
+                int[] next = MapMath.zoomedViewOffset(viewOffsetX, viewOffsetY,
+                    (int) x, (int) y, speedDiff);
+                relayout();
+                setViewOffset(next[0], next[1]);
+                if (zoomListener != null) {
+                    zoomListener.run();
                 }
                 return true;
             }
         });
     }
 
+    @Override
+    public Actor hit(float x, float y, boolean touchable) {
+        if (x < 0 || y < 0 || x >= getWidth() || y >= getHeight()) {
+            return null;
+        }
+        return super.hit(x, y, touchable);
+    }
+
+    @Override
+    public void draw(Batch batch, float parentAlpha) {
+        if (getStage() == null) {
+            super.draw(batch, parentAlpha);
+            return;
+        }
+        Viewport viewport = getStage().getViewport();
+        Vector2 bl = viewport.toScreenCoordinates(localToStageCoordinates(tmpA.set(0, 0)),
+            getStage().getCamera().combined);
+        Vector2 tr = viewport.toScreenCoordinates(localToStageCoordinates(tmpB.set(getWidth(), getHeight())),
+            getStage().getCamera().combined);
+        float sx = Math.min(bl.x, tr.x);
+        float syTop = Math.min(bl.y, tr.y);
+        float sw = Math.abs(tr.x - bl.x);
+        float sh = Math.abs(tr.y - bl.y);
+        scissorRect.set(sx, Gdx.graphics.getBackBufferHeight() - syTop - sh, sw, sh);
+        if (com.badlogic.gdx.scenes.scene2d.utils.ScissorStack.pushScissors(scissorRect)) {
+            super.draw(batch, parentAlpha);
+            com.badlogic.gdx.scenes.scene2d.utils.ScissorStack.popScissors();
+        }
+    }
+
     public void setMarkerListener(MarkerListener listener) {
         this.markerListener = listener;
+    }
+
+    public void setZoomLimitListener(ZoomLimitListener listener) {
+        this.zoomLimitListener = listener;
+    }
+
+    /** Runs after every successful zoom step (screen re-plots markers at the new size). */
+    public void setZoomListener(Runnable listener) {
+        this.zoomListener = listener;
+    }
+
+    /** Global map cell size for the min-zoom floor (onMapZoomed, mapwindow.cpp:950 @ f4bec41). */
+    public void setGlobalMapCellSize(int cellSize) {
+        this.globalMapCellSize = Math.max(1, cellSize);
+    }
+
+    /** Base cell widget size in px (settings local map widget size, default 512). */
+    public void setBaseWidgetSize(int widgetSize) {
+        this.baseWidgetSize = Math.max(1, widgetSize);
+        relayout();
+    }
+
+    public void setAllowZooming(boolean allowZooming) {
+        this.allowZooming = allowZooming;
+    }
+
+    public void setFogOfWarEnabled(boolean enabled) {
+        this.fogOfWarEnabled = enabled;
+    }
+
+    public float zoom() {
+        return zoom;
+    }
+
+    /** Current plotted cell size: base widget size times zoom (getWidgetSize, mapwindow.cpp:510-513). */
+    public int widgetPixels() {
+        return Math.max(1, Math.round(baseWidgetSize * zoom));
+    }
+
+    public int[] viewOffset() {
+        return new int[] {viewOffsetX, viewOffsetY};
+    }
+
+    public void setViewOffset(int offsetX, int offsetY) {
+        viewOffsetX = offsetX;
+        viewOffsetY = offsetY;
+        canvas.setPosition(offsetX, offsetY);
+    }
+
+    /** Center the view on the player (centerView, mapwindow.cpp:314-320 @ f4bec41). */
+    public void centerView() {
+        int cx = (int) (getWidth() * 0.5f);
+        int cy = (int) (getHeight() * 0.5f);
+        setViewOffset(cx - (playerPixel[0] + 16), cy - (playerPixel[1] + 16));
+    }
+
+    /** Smallest zoom that still shows the whole grid (onMapZoomed min, mapwindow.cpp:949-952 @ f4bec41). */
+    public float minZoom() {
+        int cellsW = MapMath.rectWidth(grid) + 1;
+        int cellsH = MapMath.rectHeight(grid) + 1;
+        return Math.max((globalMapCellSize * 4f) / baseWidgetSize,
+            Math.max(getWidth() / (baseWidgetSize * (float) cellsW),
+                getHeight() / (baseWidgetSize * (float) cellsH)));
+    }
+
+    /** Current grid [left, top, right, bottom]; see MapMath.createRect. */
+    public int[] grid() {
+        return grid.clone();
     }
 
     /** Markers plotted by the last {@link #show} call, as a copy. */
@@ -138,61 +347,261 @@ public final class LocalMapView extends Group {
         return best;
     }
 
-    /** Redraw the canvas for a cell grid; {@code tilesDrawn} caps fog-hidden cells. */
-    // OpenMW mwgui/mapwindow.cpp @ f4bec41 (LocalMapBase::update)
-    public void show(int[] grid, int cellPixels, List<PlottedMarker> markers,
-                     int playerCellX, int playerCellY, float playerNx, float playerNy, int tilesDrawn) {
-        this.grid = grid;
-        this.cellPixels = Math.max(4, cellPixels);
+    /**
+     * Redraw the canvas for a cell grid: pictures from
+     * {@code cells} (missing cells stay black), fog overlays when
+     * enabled, custom/door markers, and the player arrow at
+     * (playerCellX, playerCellY) normalized (nx, ny) rotated by
+     * {@code arrowRotationDeg} (scene2d degrees, 0 = north).
+     * Marker pixel coords are in canvas space at the current
+     * widgetPixels() size; the screen re-plots them on zoom.
+     */
+    public void show(int[] newGrid, List<CellImage> cells, List<PlottedMarker> markers,
+                     List<DoorPlotted> doorMarkers,
+                     int playerCellX, int playerCellY, float playerNx, float playerNy,
+                     float arrowRotationDeg) {
+        this.grid = newGrid == null ? this.grid : newGrid.clone();
+        this.plotted = markers == null ? List.of() : List.copyOf(markers);
+        this.doors = doorMarkers == null ? List.of() : List.copyOf(doorMarkers);
+        this.lastPlayerCellX = playerCellX;
+        this.lastPlayerCellY = playerCellY;
+        this.lastPlayerNx = playerNx;
+        this.lastPlayerNy = playerNy;
+        rebuildCells(cells);
+        playerPixel = MapMath.getPosition(playerCellX, playerCellY, playerNx, playerNy,
+            grid[0], grid[3], widgetPixels());
+        playerArrow.setPosition(playerPixel[0] - 8, playerPixel[1] - 8);
+        playerArrow.setOrigin(Align.center);
+        playerArrow.setRotation(arrowRotationDeg);
+        rebuildMarkers();
+        canvas.setPosition(viewOffsetX, viewOffsetY);
+    }
+
+    /** Rebuild cell widgets after a zoom change (updateLocalMap, mapwindow.cpp:757-785 @ f4bec41). */
+    private void relayout() {
+        // Cell textures do not change with zoom (the widget scales
+        // them); only sizes/positions and marker plots move. The
+        // screen re-feeds plotted markers at the new widgetPixels.
+        int cellPixels = widgetPixels();
+        for (Map.Entry<Long, Image> entry : cellImages.entrySet()) {
+            int gx = (int) (entry.getKey() >> 32);
+            int gy = (int) (long) entry.getKey();
+            int[] pos = MapMath.getPosition(gx, gy, 0f, 0f, grid[0], grid[3], cellPixels);
+            entry.getValue().setBounds(pos[0], pos[1], cellPixels, cellPixels);
+            Image fog = fogImages.get(entry.getKey());
+            if (fog != null) {
+                fog.setBounds(pos[0], pos[1], cellPixels, cellPixels);
+            }
+        }
+        playerPixel = MapMath.getPosition(lastPlayerCellX, lastPlayerCellY, lastPlayerNx, lastPlayerNy,
+            grid[0], grid[3], cellPixels);
+        playerArrow.setPosition(playerPixel[0] - 8, playerPixel[1] - 8);
+        rebuildMarkers();
+    }
+
+    private int lastPlayerCellX;
+    private int lastPlayerCellY;
+    private float lastPlayerNx;
+    private float lastPlayerNy;
+
+    private void rebuildCells(List<CellImage> cells) {
+        // Drop pictures for cells no longer fed.
+        java.util.Set<Long> wanted = new java.util.HashSet<>();
+        if (cells != null) {
+            for (CellImage cell : cells) {
+                wanted.add(pack(cell.cellX(), cell.cellY()));
+            }
+        }
+        List<Long> stale = new ArrayList<>();
+        for (Long key : cellImages.keySet()) {
+            if (!wanted.contains(key)) {
+                stale.add(key);
+            }
+        }
+        for (Long key : stale) {
+            removeCell(key);
+        }
+        if (cells == null) {
+            return;
+        }
+        int cellPixels = widgetPixels();
+        for (CellImage cell : cells) {
+            long key = pack(cell.cellX(), cell.cellY());
+            Image image = cellImages.get(key);
+            if (image == null || cellTextureSource.get(key) != cell.argb()) {
+                Texture old = cellTextures.get(key);
+                if (old != null) {
+                    old.dispose();
+                }
+                Texture texture = textureFromArgb(cell.argb(), cell.resolution());
+                cellTextures.put(key, texture);
+                cellTextureSource.put(key, cell.argb());
+                if (image == null) {
+                    image = new Image(texture);
+                    canvas.addActorAt(0, image);
+                    cellImages.put(key, image);
+                } else {
+                    image.setDrawable(new com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable(
+                        new com.badlogic.gdx.graphics.g2d.TextureRegion(texture)));
+                }
+            }
+            int[] pos = MapMath.getPosition(cell.cellX(), cell.cellY(), 0f, 0f, grid[0], grid[3], cellPixels);
+            image.setBounds(pos[0], pos[1], cellPixels, cellPixels);
+            image.setTouchable(Touchable.disabled);
+            rebuildFog(key, cell, pos, cellPixels);
+        }
+    }
+
+    private void rebuildFog(long key, CellImage cell, int[] pos, int cellPixels) {
+        Image fog = fogImages.get(key);
+        Texture old = fogTextures.remove(key);
+        if (old != null) {
+            old.dispose();
+        }
+        if (fog != null) {
+            fog.remove();
+            fogImages.remove(key);
+        }
+        if (!fogOfWarEnabled || cell.fogAlpha() == null) {
+            return;
+        }
+        Texture texture = textureFromFog(cell.fogAlpha());
+        fogTextures.put(key, texture);
+        fog = new Image(texture);
+        fog.setBounds(pos[0], pos[1], cellPixels, cellPixels);
+        fog.setTouchable(Touchable.disabled);
+        canvas.addActor(fog);
+        fogImages.put(key, fog);
+    }
+
+    private void removeCell(long key) {
+        Image image = cellImages.remove(key);
+        if (image != null) {
+            image.remove();
+        }
+        Texture texture = cellTextures.remove(key);
+        if (texture != null) {
+            texture.dispose();
+        }
+        cellTextureSource.remove(key);
+        Image fog = fogImages.remove(key);
+        if (fog != null) {
+            fog.remove();
+        }
+        Texture fogTexture = fogTextures.remove(key);
+        if (fogTexture != null) {
+            fogTexture.dispose();
+        }
+    }
+
+    private void rebuildMarkers() {
         for (Label label : markerLabels) {
             label.remove();
         }
         markerLabels.clear();
-        canvas.clear();
-        int[] size = MapMath.canvasSize(grid, this.cellPixels);
-        canvas.setSize(size[0], size[1]);
-        int width = Math.max(1, MapMath.rectWidth(grid) + 1);
-        int height = Math.max(1, MapMath.rectHeight(grid) + 1);
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                boolean fogged = tilesDrawn >= 0 && (y * width + x) >= tilesDrawn;
-                canvas.add(new Label(fogged ? "?" : " ", skin))
-                    .width(this.cellPixels).height(this.cellPixels);
-            }
-            canvas.row();
+        for (Image door : doorImages) {
+            door.remove();
         }
-        for (PlottedMarker marker : markers) {
+        doorImages.clear();
+        if (doorTexture == null) {
+            doorTexture = makeDoorTexture();
+        }
+        for (DoorPlotted door : doors) {
+            Image image = new Image(doorTexture);
+            image.setBounds(door.pixelX() - 4, door.pixelY() - 4, 8, 8);
+            image.setTouchable(Touchable.disabled);
+            canvas.addActor(image);
+            doorImages.add(image);
+        }
+        for (PlottedMarker marker : plotted) {
             Label label = new Label(marker.caption(), skin);
             label.setPosition(marker.pixelX(), marker.pixelY());
+            label.setTouchable(Touchable.disabled);
             markerLabels.add(label);
-            addActor(label);
+            canvas.addActor(label);
         }
-        int[] player = MapMath.getPosition(playerCellX, playerCellY, playerNx, playerNy,
-            grid[0], grid[3], this.cellPixels);
-        playerArrow.setPosition(player[0], player[1]);
-        addActor(playerArrow);
-        canvas.pack();
-        plotted = List.copyOf(markers);
+        // Keep the arrow on top.
+        playerArrow.toFront();
     }
 
-    /** Current grid [centerX, centerY, radius-ish rect]; see MapMath.createRect. */
-    public int[] grid() {
-        return grid.clone();
+    private static Texture makeDoorTexture() {
+        Pixmap pixmap = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
+        ByteBuffer px = pixmap.getPixels();
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                int d = Math.abs(x - 3) + Math.abs(y - 3);
+                px.put((byte) 255);
+                px.put((byte) 255);
+                px.put((byte) 255);
+                px.put((byte) (d <= 3 ? 255 : 0));
+            }
+        }
+        Texture texture = new Texture(pixmap);
+        pixmap.dispose();
+        return texture;
     }
 
-    public int cellPixels() {
-        return cellPixels;
+    /** ARGB square (row 0 north) to a texture. Pixmap is RGBA8888: bytes R,G,B,A. */
+    static Texture textureFromArgb(int[] argb, int resolution) {
+        Pixmap pixmap = new Pixmap(resolution, resolution, Pixmap.Format.RGBA8888);
+        ByteBuffer px = pixmap.getPixels();
+        for (int i = 0; i < resolution * resolution; i++) {
+            int c = argb[i];
+            px.put((byte) (c >>> 16));
+            px.put((byte) (c >>> 8));
+            px.put((byte) c);
+            px.put((byte) (c >>> 24));
+        }
+        Texture texture = new Texture(pixmap);
+        pixmap.dispose();
+        return texture;
     }
 
-    /** Player-arrow caption for a heading; pure helper for tests. */
-    public static String arrowCaption(float headingDegrees) {
-        int sector = Math.floorMod(Math.round(headingDegrees / 45f), 8);
-        return new String[]{"^", ">", "v", "<", "^", ">", "v", "<"}[sector];
+    /** 32x32 fog alpha to a black-with-alpha texture. */
+    static Texture textureFromFog(byte[] alpha) {
+        int res = 32;
+        Pixmap pixmap = new Pixmap(res, res, Pixmap.Format.RGBA8888);
+        ByteBuffer px = pixmap.getPixels();
+        for (int i = 0; i < res * res; i++) {
+            px.put((byte) 0);
+            px.put((byte) 0);
+            px.put((byte) 0);
+            px.put(i < alpha.length ? alpha[i] : (byte) 0xFF);
+        }
+        Texture texture = new Texture(pixmap);
+        pixmap.dispose();
+        return texture;
+    }
+
+    private static long pack(int gx, int gy) {
+        return ((long) gx << 32) | (gy & 0xFFFFFFFFL);
+    }
+
+    /** Release every texture this view created. Call when the screen goes away for good. */
+    public void disposeTextures() {
+        for (Texture texture : cellTextures.values()) {
+            texture.dispose();
+        }
+        cellTextures.clear();
+        cellTextureSource.clear();
+        for (Texture texture : fogTextures.values()) {
+            texture.dispose();
+        }
+        fogTextures.clear();
+        if (doorTexture != null) {
+            doorTexture.dispose();
+            doorTexture = null;
+        }
     }
 
     /** Align the canvas to the actor origin (preview/HUD placement). */
     public void placeAt(float x, float y) {
-        canvas.setPosition(x, y);
         setPosition(x, y);
+        setViewOffset(0, 0);
+    }
+
+    /** Player-arrow rotation for a world direction (dx = east, dy = north). */
+    public static float arrowRotationDeg(float dx, float dy) {
+        return (float) -Math.toDegrees(Math.atan2(dx, dy));
     }
 }

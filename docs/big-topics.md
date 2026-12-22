@@ -53,8 +53,8 @@ OpenMW 0.51.0 still does not do general scene occlusion; its “occlusion” is 
 
 | Topic | Why |
 | --- | --- |
-| **HUD and menus** | HUD vitals and the main panes shipped (loot, inventory, character, dialogue, journal; real font and frame textures). Remaining: map and magic menus, paper doll, any MyGUI port. Framework: [ui-framework.md](ui-framework.md). |
-| **Map** | No local or world map. Spec: [map.md](map.md). |
+| **HUD and menus** | HUD vitals and the main panes shipped (loot, inventory, character, dialogue, journal, map; real font and frame textures). Remaining: magic menus, paper doll, any MyGUI port. Framework: [ui-framework.md](ui-framework.md). |
+| **Map** | Done. Local and world maps with fog of war, explored-cell reveal, door marks, and editable notes, saved with the game. Remaining: detect-spell marks. Spec and status: [map.md](map.md). |
 | **Loot / container GUI** | Done. Take-all pane shipped with lid animation. |
 | **Magic and stats sheets** | Character sheet shipped; starter spells cast with **G**/**H** (phase 84). Remaining: magic sheet UI and paper doll. |
 | **Sound / music** | Region music and FX shipped. Remaining: voice and full mix. Spec: [sound-music.md](sound-music.md). |

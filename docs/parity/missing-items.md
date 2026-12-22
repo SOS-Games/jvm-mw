@@ -853,6 +853,21 @@ the list, but change nothing.
 | Fall damage | character.cpp updateFall region | Player damage and knockdown ported (fatigue-softened, Acrobatics use) | NPC falls |
 | Jump animation on the avatar | character.cpp JumpState | Plain jump clip while airborne | Weapon-group jump variants |
 
+## Map window leftovers
+
+From [apps_openmw_mwgui_mapwindow.cpp.md](apps_openmw_mwgui_mapwindow.cpp.md)
+(map completion slice): PORTED 51, DIFFERS 5, MISSING 2. The totals at
+the top of this file cover the twenty combat/barter/spell/movement/
+skill ledgers and do not include this ledger.
+
+| Item | OpenMW source | Java now | Next step |
+|---|---|---|---|
+| Detection markers | mapwindow.cpp:507-532 (addDetectionMarkers) | No detect-effect reference listing | Port the detect-effect target stores (mwmechanics), then plot |
+| Magic and mark markers | mapwindow.cpp:726-755 (updateMagicMarkers) | No marked-position state | Land Mark/recall position state with teleport spells |
+| Local map imagery | localmap.cpp:707-777 (scene RTT) | CPU raster from LAND heights + static triangles (render/MapRaster.java) | Optional: live-scene top-down capture for textured roofs |
+| Global overlay save | globalmap.cpp:413-452 (overlay PNG in REC_GMAP) | Regenerated from the explored set on load (save/MapSection.java v15) | None unless save sharing with OpenMW matters |
+| Interior fog bounds change | localmap.cpp:349-386 (expand + shift segments) | Fog dropped when saved bounds/angle no longer match (esm/MapFog.java) | Port the expansion if mod cells change between sessions |
+
 ## How to use this file
 
 - One row per OpenMW function or behavior, grouped by what blocks it.
