@@ -1328,6 +1328,21 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (cellBuilder != null && !isLoading()) {
                         io.github.jvmmw.render.CellSceneBuilder.EPick pick =
                             cellBuilder.scanE(eye, lookDir);
+                        // OpenMW npc.cpp:850-862 and creature.cpp:461-467
+                        // @ f4bec41: a werewolf player cannot activate
+                        // NPCs or creatures (the WolfNPC sound has no
+                        // Java play site here).
+                        if (playerStats.isWerewolf()
+                                && (pick.winner == 1 || pick.winner == 6)) {
+                            queueMessage("#{sWerewolfRefusal}");
+                            return true;
+                        }
+                        // OpenMW npc.cpp:890-892 @ f4bec41: a werewolf NPC
+                        // will not talk; activation fails silently.
+                        if (pick.winner == 1 && pick.npc != null
+                                && cellBuilder.actorWerewolf(pick.npc.id)) {
+                            return true;
+                        }
                         if (DebugVars.dialogue && pick.winner == 1 && pick.npc != null) {
                             openDialogue(pick.npc);
                             return true;
@@ -2614,14 +2629,22 @@ public final class JvmMwApp extends ApplicationAdapter {
         SceneNode target = cellBuilder.meleeTarget((float) reach, eye, fwdX, fwdY);
         // OpenMW combat.cpp:472-508 @ f4bec41: bare-hand hits on a
         // paralyzed or knocked-down victim deal health damage. Factor
-        // 2 is the launcher-strength default; no werewolf state yet.
+        // 2 is the launcher-strength default.
         boolean victimParalyzed = target != null && cellBuilder.meleeTargetParalyzed(target);
         boolean victimKnockedDown = target != null && cellBuilder.meleeTargetKnockedDown(target);
+        boolean targetWasDead = target == null || cellBuilder.vitalsOf(target) == null
+            || cellBuilder.vitalsOf(target).dead();
         double raw = hasWeapon
             ? CombatRules.weaponDamage(weapon, attackType, 1.0, fighter.strength,
                 playerNormalizedHealth(weapon))
             : CombatRules.handToHandDamage(fighter.skill, fighter.strength, 1.0,
-                victimParalyzed, victimKnockedDown, false, 2, 1.0);
+                victimParalyzed, victimKnockedDown, playerStats.isWerewolf(), 2,
+                scriptGlobalFloat("sWerewolfClawMult", 1f));
+        // OpenMW combat.cpp:209-222 @ f4bec41: silver bites a werewolf victim.
+        if (hasWeapon && target != null) {
+            raw = CombatRules.applyWerewolfSilverMult((float) raw, weapon.weaponFlags,
+                cellBuilder.targetWerewolf(target));
+        }
         CombatRules.Strike strike = null;
         if (target != null) {
             strike = cellBuilder.playerStrike(target, fighter, raw, combatRng);
@@ -2635,6 +2658,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             wearPlayerHeldWeapon(weapon, raw, strike.hit);
         }
         playerVitals.fatigue = Math.max(0f, playerVitals.fatigue - (float) strike.fatigueCost);
+        // OpenMW npc.cpp:835-837 @ f4bec41: a werewolf attacker's kill
+        // counts toward their werewolf kills.
+        if (strike.hit && !strike.blocked && target != null && !targetWasDead
+                && playerStats.isWerewolf()
+                && cellBuilder.vitalsOf(target) != null && cellBuilder.vitalsOf(target).dead()) {
+            playerStats.addWerewolfKill();
+        }
         if (strike.hit && target != null) {
             // OpenMW npc.cpp:668-673 @ f4bec41: a passed hit roll trains the weapon skill.
             playerSkillUsed(skillIdx, SkillRules.USE_WEAPON_SUCCESSFUL_HIT, 1f);
@@ -2851,10 +2881,22 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (enc > 1f) {
             enc = 1f;
         }
-        return MovementRules.npcMaxSpeed(playerStats.attribute(CombatRules.ATTRIBUTE_SPEED),
+        // OpenMW npc.cpp:1070-1072 @ f4bec41: inventory weight is
+        // ignored whole in werewolf form.
+        if (playerStats.isWerewolf()) {
+            enc = 0f;
+        }
+        float speed = MovementRules.npcMaxSpeed(playerStats.attribute(CombatRules.ATTRIBUTE_SPEED),
             playerStats.skill(PlayerStats.SKILL_ATHLETICS), enc,
             playerSneaking, running, playerSwimmingFeet(), levitate, swift,
             paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead());
+        // OpenMW npc.cpp:956-957 @ f4bec41: the run gains the werewolf
+        // multiplier (draw state is always Nothing here: a werewolf
+        // wears no weapon into the field).
+        if (playerStats.isWerewolf() && running) {
+            speed *= gmstFloat("fWereWolfRunMult", 1f);
+        }
+        return speed;
     }
 
     /** Player as a spell caster for potion and ingredient delivery (no spell record, so the uncapped chance reads 0). */
@@ -4188,6 +4230,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             .weather(collectWeather())
             .usedBooks(playerStats.usedBooksSnapshot())
             .luaState(luaHost == null ? java.util.Map.of() : luaHost.saveAll())
+            .werewolf(new io.github.jvmmw.save.WerewolfSection.Tail(
+                playerStats.isWerewolf(), playerStats.getWerewolfKills(),
+                playerStats.savedAttributesSnapshot(), playerStats.savedSkillsSnapshot()))
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4613,6 +4658,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         applyScriptState(s);
         applyWeather(s);
         playerStats.restoreUsedBooks(s.usedBooks());
+        // The pools above already hold werewolf values when the save
+        // was made transformed; the flag, kills, and snapshots ride
+        // the v14 tail (pre-v14 saves read not-werewolf defaults).
+        playerStats.restoreWerewolfState(s.werewolf().werewolf(), s.werewolf().kills(),
+            s.werewolf().savedAttributes(), s.werewolf().savedSkills());
+        werewolfFormBuilder = null;
         if (luaHost != null) {
             luaHost.gameLoaded();
             luaHost.loadAll(s.luaState());
@@ -6019,6 +6070,31 @@ public final class JvmMwApp extends ApplicationAdapter {
             };
             io.github.jvmmw.luasvc.LuaLiveAdapters.Hooks luaHooks =
                 new io.github.jvmmw.luasvc.LuaLiveAdapters.Hooks() {
+                    // types/npc.cpp:242-262 @ f4bec41.
+                    @Override
+                    public boolean npcIsWerewolf(long handle) {
+                        if (luaHandles != null && luaHandles.isPlayerHandle(handle)) {
+                            return playerStats.isWerewolf();
+                        }
+                        io.github.jvmmw.esm.CellRef ref = luaHandles == null ? null
+                            : luaHandles.refOf(handle);
+                        return ref != null && cellBuilder != null
+                            && cellBuilder.actorWerewolf(ref.refId);
+                    }
+
+                    @Override
+                    public void npcSetWerewolf(long handle, boolean werewolf) {
+                        if (luaHandles != null && luaHandles.isPlayerHandle(handle)) {
+                            setPlayerWerewolf(werewolf);
+                            return;
+                        }
+                        io.github.jvmmw.esm.CellRef ref = luaHandles == null ? null
+                            : luaHandles.refOf(handle);
+                        if (ref != null && cellBuilder != null) {
+                            cellBuilder.setActorWerewolf(ref.refId, werewolf);
+                        }
+                    }
+
                     @Override
                     public void teleportObject(io.github.jvmmw.esm.CellRef ref, Object cellOrName,
                             double[] pos, Object rotation, boolean onGround) {
@@ -6578,6 +6654,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             } else {
                 luaHost.loadGlobalScripts(java.util.List.of("scripts/omw/worldeventhandlers.lua"));
             }
+            io.github.jvmmw.debug.WerewolfProbe.bind(
+                () -> new io.github.jvmmw.debug.WerewolfProbe.Snapshot(
+                    playerStats.isWerewolf(), playerStats.getWerewolfKills()),
+                this::setPlayerWerewolf);
             io.github.jvmmw.debug.LuaProbe.bind(() -> new io.github.jvmmw.debug.LuaProbe.Snapshot(
                 luaHost.globalScriptCount(), luaHost.localScriptObjectCount(),
                 luaHost.localScriptCount(), luaHost.errorCount(),
@@ -6877,12 +6957,16 @@ public final class JvmMwApp extends ApplicationAdapter {
             scriptCallbacks.gui = new io.github.jvmmw.mwscript.GuiExtensions.Callbacks() {
                 @Override
                 public boolean sleepInBed(String bedId) {
-                    // mechanicsmanagerimp.cpp:937-962 @ f4bec41: enemies
-                    // near blocks first; an owned bed commits
-                    // SLEEPING_IN_OWNED_BED; seen blocks rest. Werewolf
-                    // refusal has no Java state yet.
+                    // mechanicsmanagerimp.cpp:937-962 @ f4bec41: a
+                    // werewolf is refused first; enemies near blocks
+                    // next; an owned bed commits
+                    // SLEEPING_IN_OWNED_BED; seen blocks rest.
                     if (!DebugVars.crime) {
                         return false;
+                    }
+                    if (playerStats.isWerewolf()) {
+                        messages.messageBox("#{sWerewolfRefusal}", java.util.List.of());
+                        return true;
                     }
                     if (enemiesNearby()) {
                         messages.messageBox("#{sNotifyMessage2}", java.util.List.of());
@@ -7045,8 +7129,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // OpenMW dialogueextensions.cpp:160-190 @ f4bec41
                 // (OpForceGreeting guards): disabled refs stay silent
                 // (:168-169). resolveExplicit already skips deleted
-                // refs. playerIsWerewolf stays the inert default
-                // false (no werewolf state).
+                // refs.
+                @Override
+                public boolean playerIsWerewolf() {
+                    return playerStats.isWerewolf();
+                }
+
                 @Override
                 public boolean isEnabled(String id) {
                     Object ptr = world.resolveExplicit(id, false);
@@ -7627,6 +7715,40 @@ public final class JvmMwApp extends ApplicationAdapter {
                     playerStats.recordCrimeId();
                 }
 
+                // Werewolf opcodes (statsextensions.cpp:1163-1199 @ f4bec41).
+                @Override
+                public boolean isWerewolf(String id) {
+                    if (isPlayerRefId(id)) {
+                        return playerStats.isWerewolf();
+                    }
+                    return cellBuilder != null && cellBuilder.actorWerewolf(id);
+                }
+
+                @Override
+                public void setWerewolf(String id, boolean value) {
+                    if (isPlayerRefId(id)) {
+                        setPlayerWerewolf(value);
+                    } else if (cellBuilder != null) {
+                        cellBuilder.setActorWerewolf(id, value);
+                    }
+                }
+
+                @Override
+                public void applyWerewolfAcrobatics(String id) {
+                    float value = io.github.jvmmw.actor.WerewolfGmsts
+                        .gmstFloat(gmstLookup, "fWerewolfAcrobatics");
+                    if (isPlayerRefId(id)) {
+                        playerStats.applyWerewolfAcrobatics(value);
+                    } else if (cellBuilder != null) {
+                        cellBuilder.applyActorWerewolfAcrobatics(id, value);
+                    }
+                }
+
+                @Override
+                public int getWerewolfKills() {
+                    return playerStats.getWerewolfKills();
+                }
+
                 private DialogueManager.ActorState speaker() {
                     return dialogueManager == null ? null : dialogueManager.actorState();
                 }
@@ -7639,8 +7761,18 @@ public final class JvmMwApp extends ApplicationAdapter {
 
                 @Override
                 public boolean isNpc(String id) {
+                    // The player is NPC-class upstream, and spawned NPCs
+                    // read by record id outside dialogue too; the
+                    // speaker checks below stay the dialogue gate.
+                    if (isPlayerRefId(id)) {
+                        return true;
+                    }
                     DialogueManager.ActorState actor = speaker();
-                    return actor != null && actor.isNpc() && isSpeaker(id);
+                    if (actor != null && actor.isNpc() && isSpeaker(id)) {
+                        return true;
+                    }
+                    return loadedCell != null && id != null
+                        && loadedCell.npcs.containsKey(id.toLowerCase(java.util.Locale.ROOT));
                 }
 
                 @Override
@@ -8238,8 +8370,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         if (killed) {
+            // mechanicsmanagerimp.cpp:1569-1577 @ f4bec41: a werewolf
+            // victim draws no murder crime gate (vampirism stays 0:
+            // no vampire state).
             boolean canCommit = io.github.jvmmw.actor.CrimeRules.canCommitCrimeAgainst(
-                true, true, wasHostile, wasHostile, false, false, 0);
+                true, true, wasHostile, wasHostile, false,
+                cellBuilder != null && cellBuilder.actorWerewolf(npcId), 0);
             int[] w = crimeWitnesses.get(crimeKey(npcId));
             boolean crimeIdArm = w != null && w[0] != -1;
             if (canCommit || crimeIdArm) {
@@ -8249,7 +8385,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         boolean canCommit = io.github.jvmmw.actor.CrimeRules.canCommitCrimeAgainst(
-            true, true, wasHostile, wasHostile, false, false, 0);
+            true, true, wasHostile, wasHostile, false,
+            cellBuilder != null && cellBuilder.actorWerewolf(npcId), 0);
         if (canCommit) {
             commitCrime(io.github.jvmmw.actor.CrimeRules.ASSAULT, victim, "", 0, true);
         }
@@ -8759,6 +8896,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
 
             @Override
+            public boolean actorWerewolf() {
+                return cellBuilder != null && cellBuilder.actorWerewolf(npc.id);
+            }
+
+            @Override
             public int actorReputation() {
                 return reputationOf(npc.id);
             }
@@ -9129,10 +9271,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         boolean hasBed = bedId != null && !bedId.isEmpty();
+        // mechanicsmanagerimp.cpp:939-943 @ f4bec41 (sleepInBed): a
+        // werewolf cannot use a bed at all.
+        if (hasBed && playerStats.isWerewolf()) {
+            queueMessage("#{sWerewolfRefusal}");
+            return;
+        }
         // World::canRest components (worldimp.cpp:2264-2293 @ f4bec41):
         // underwater or walking on water; not on solid ground or
-        // flying; enemies nearby; cell allows sleep and not werewolf
-        // (no werewolf state yet, so false).
+        // flying; enemies nearby; cell allows sleep and not werewolf.
         boolean walkingOnWater = loadedCell != null && loadedCell.hasWater
             && cellBuilder != null
             && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_WATER_WALKING) > 0
@@ -9143,7 +9290,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         boolean inAir = !BulletWorld.onGround || levitating;
         io.github.jvmmw.actor.RestGate.Decision decision = io.github.jvmmw.actor.RestGate.decide(
             underwater, inAir, hasBed, enemiesNearby(),
-            loadedCell == null || !loadedCell.noSleep);
+            (loadedCell == null || !loadedCell.noSleep) && !playerStats.isWerewolf());
         if (!decision.allowed()) {
             for (String message : decision.messages()) {
                 queueMessage(message);
@@ -9492,7 +9639,9 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Open the inventory pane (Tab). Contents are rebuilt on open and after each action. */
     private void openInventoryPane() {
-        if (inventory == null || uiStack == null) {
+        // MechanicsManager::setWerewolf force-hides GW_Inventory
+        // (mechanicsmanagerimp.cpp:1982 @ f4bec41); it stays shut.
+        if (inventory == null || uiStack == null || playerStats.isWerewolf()) {
             return;
         }
         refreshInventoryWindow();
@@ -9609,7 +9758,159 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Re-dress the player body from the worn set after gear changes. */
     private void refreshAvatarDressing() {
         if (cellBuilder != null) {
-            cellBuilder.rebuildPlayerAvatar(wornIdList());
+            if (playerStats.isWerewolf()) {
+                cellBuilder.rebuildPlayerAvatar(werewolfIdentity(), wornIdList());
+            } else {
+                cellBuilder.rebuildPlayerAvatar(wornIdList());
+            }
+        }
+    }
+
+    // Werewolf transformation (mechanicsmanagerimp.cpp:1936-2044 @ f4bec41).
+
+    /** Cell builder the beast form was last dressed on; reapplied per cell. */
+    private CellSceneBuilder werewolfFormBuilder;
+
+    private static boolean isPlayerRefId(String id) {
+        return id != null && "player".equalsIgnoreCase(id);
+    }
+
+    /** Identity carrying the werewolf race (npcanimation.cpp:671 @ f4bec41). */
+    private PlayerIdentity werewolfIdentity() {
+        PlayerIdentity identity = new PlayerIdentity();
+        identity.name = playerIdentity.name;
+        identity.raceId = "werewolf";
+        identity.female = playerIdentity.female;
+        identity.birthsignId = playerIdentity.birthsignId;
+        identity.clazz = playerIdentity.clazz;
+        return identity;
+    }
+
+    private void setScriptGlobalFloat(String name, float value) {
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        if (io.github.jvmmw.world.CalendarGlobals.isCalendarKey(key)) {
+            calendar.updateGlobalFloat(key, value);
+        }
+        if (mwGlobals != null) {
+            mwGlobals.loadValues(java.util.Map.of(key, value), null);
+        }
+        scriptGlobals.put(key, value);
+    }
+
+    private float scriptGlobalFloat(String name, float fallback) {
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        Float value = scriptGlobals.get(key);
+        if (value == null && loadedCell != null) {
+            value = loadedCell.globals.get(key);
+        }
+        return value == null ? fallback : value;
+    }
+
+    private void unequipAllWornUnits() {
+        for (Integer slot : new ArrayList<>(wornUnits.keySet())) {
+            io.github.jvmmw.esm.EquipRules.unequipUnitSlot(wornUnits, slot);
+        }
+        syncWornUnitsToStore();
+    }
+
+    private void equipWerewolfRobe() {
+        io.github.jvmmw.esm.EsmObject robe = barterObject("werewolfrobe");
+        if (robe == null) {
+            return;
+        }
+        ItemUnit unit = new ItemUnit("werewolfrobe", robe, 1);
+        playerStore.add(unit, 1, playerMaxCharge());
+        io.github.jvmmw.esm.EquipRules.equipUnit(wornUnits, unit);
+        syncWornUnitsToStore();
+    }
+
+    private void removeWerewolfRobe() {
+        ItemUnit unit = wornUnits.get(io.github.jvmmw.esm.EquipRules.SLOT_ROBE);
+        if (unit != null && "werewolfrobe".equalsIgnoreCase(unit.recordId)) {
+            io.github.jvmmw.esm.EquipRules.unequipUnitSlot(wornUnits,
+                io.github.jvmmw.esm.EquipRules.SLOT_ROBE);
+            playerStore.remove(unit.recordId, 1);
+        }
+        syncWornUnitsToStore();
+    }
+
+    /** Re-dress the player body for the current form on this cell's builder. */
+    private void applyPlayerFormVisuals() {
+        if (cellBuilder == null) {
+            return;
+        }
+        if (playerStats.isWerewolf()) {
+            PlayerIdentity wolf = werewolfIdentity();
+            cellBuilder.rebuildPlayerAvatar(wolf, wornIdList());
+            cellBuilder.rebuildFirstPersonAvatar(wolf, wornIdList());
+        } else {
+            cellBuilder.rebuildPlayerAvatar(playerIdentity, wornIdList());
+            cellBuilder.rebuildFirstPersonAvatar(wornIdList());
+        }
+        werewolfFormBuilder = cellBuilder;
+    }
+
+    // MechanicsManager::setWerewolf player half (mechanicsmanagerimp.cpp:1966-2033
+    // @ f4bec41). The spell draw-state reset has no Java draw state to clear.
+    private void setPlayerWerewolf(boolean werewolf) {
+        if (playerStats.isWerewolf() == werewolf) {
+            return;
+        }
+        playerStats.setWerewolf(werewolf);
+        if (werewolf) {
+            unequipAllWornUnits();
+            equipWerewolfRobe();
+        } else {
+            removeWerewolfRobe();
+        }
+        if (cellBuilder != null) {
+            cellBuilder.purgePlayerTemporaryEffects();
+        }
+        float healthMult = gmstFloat("fWereWolfHealth", 1f);
+        if (werewolf) {
+            playerStats.saveStats();
+            playerStats.setWerewolfStats(playerVitals,
+                io.github.jvmmw.actor.WerewolfGmsts.attributeValues(gmstLookup),
+                io.github.jvmmw.actor.WerewolfGmsts.skillValues(gmstLookup), healthMult);
+            if (uiStack != null && "inventory".equals(uiStack.currentName())) {
+                uiStack.pop();
+            }
+        } else {
+            playerStats.restoreStats(playerVitals, healthMult);
+        }
+        applyPlayerFormVisuals();
+        werewolfWitnessScan();
+    }
+
+    // Witnesses of the transformation (mechanicsmanagerimp.cpp:1994-2032 @ f4bec41):
+    // any NPC in alarm radius with line of sight and awareness makes the
+    // player a known werewolf; a reporting witness adds the bounty.
+    private void werewolfWitnessScan() {
+        if (cellBuilder == null) {
+            return;
+        }
+        float radius = gmstFloat("fAlarmRadius", 2000f);
+        boolean detected = false;
+        boolean reported = false;
+        for (var view : cellBuilder.crimeWitnessViews(radius)) {
+            if (view.creature()) {
+                continue;
+            }
+            if (view.los() && view.awarenessOk()) {
+                detected = true;
+                if (view.alarm() > 0) {
+                    reported = true;
+                    break;
+                }
+            }
+        }
+        if (detected) {
+            queueMessage("#{sWerewolfAlarmMessage}");
+            setScriptGlobalFloat("sPCKnownWerewolf", 1f);
+            if (reported) {
+                int add = (int) gmstFloat("iWereWolfBounty", 0f);
+                playerStats.setBounty(Math.max(0, playerStats.getBounty() + add));
+            }
         }
     }
 
@@ -12599,6 +12900,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
                 properSwimming || DebugVars.travelMode);
             cellBuilder.setPlayerSwimming(properSwimming);
+            cellBuilder.setPlayerWerewolf(playerStats.isWerewolf(),
+                scriptGlobalFloat("sWerewolfClawMult", 1f));
             if (loadedCell != null) {
                 float carriedWeight = playerStore.getWeight();
                 float playerEnc = MovementRules.encumbrance(carriedWeight,
@@ -12653,6 +12956,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, thirdPerson);
             cellBuilder.updateFirstPersonAvatar(Gdx.graphics.getDeltaTime(), eye.x, -eye.z,
                 eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, !thirdPerson);
+            // A new cell builds the template body; re-dress the beast
+            // form on it (and after a load that starts transformed).
+            if (playerStats.isWerewolf() && werewolfFormBuilder != cellBuilder) {
+                applyPlayerFormVisuals();
+            }
             drainCombatResults();
             if (cellBuilder.consumePlayerWornChanged()) {
                 pruneWorn();
@@ -12845,6 +13153,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             snapshotBuf.append(" btHitY=");
             float btHit = BulletWorld.hitY(eye.x, eye.y, eye.z);
             snapshotBuf.append(Float.isNaN(btHit) ? "none" : btHit);
+            if (playerStats.isWerewolf()) {
+                snapshotBuf.append(" wolf=1 wolfKills=").append(playerStats.getWerewolfKills());
+            }
             String blockReason = BulletWorld.blockReason();
             if (!blockReason.isEmpty()) {
                 snapshotBuf.append(" block=").append(blockReason);

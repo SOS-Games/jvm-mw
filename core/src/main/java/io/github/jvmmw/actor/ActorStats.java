@@ -27,6 +27,11 @@ public final class ActorStats {
 
     private float knockedDownLeft;
 
+    // OpenMW npcstats.cpp:378-403 @ f4bec41: werewolf flag and kill
+    // count. Only meaningful on NPC-kind pools, like upstream.
+    private boolean werewolf;
+    private int werewolfKills;
+
     private ActorStats(boolean npcKind) {
         this.npcKind = npcKind;
         for (int i = 0; i < attributes.length; i++) {
@@ -85,6 +90,77 @@ public final class ActorStats {
     /** Starts or extends knockdown for {@code seconds} (creaturestats.cpp:419-425 @ f4bec41). */
     public void setKnockedDown(float seconds) {
         knockedDownLeft = Math.max(0f, seconds);
+    }
+
+    // OpenMW npcstats.cpp:378-381 @ f4bec41.
+    public boolean isWerewolf() {
+        return werewolf;
+    }
+
+    // OpenMW npcstats.cpp:383-393 @ f4bec41: same value is a no-op;
+    // turning werewolf resets the kill count, turning back keeps it.
+    public void setWerewolf(boolean set) {
+        if (werewolf == set) {
+            return;
+        }
+        if (set) {
+            werewolfKills = 0;
+        }
+        werewolf = set;
+    }
+
+    // OpenMW npcstats.cpp:395-403 @ f4bec41.
+    public int getWerewolfKills() {
+        return werewolfKills;
+    }
+
+    public void addWerewolfKill() {
+        werewolfKills++;
+    }
+
+    /** Save-load restore: both fields assign raw (npcstats.cpp:501-506 @ f4bec41). */
+    public void restoreWerewolf(boolean werewolf, int werewolfKills) {
+        this.werewolf = werewolf;
+        this.werewolfKills = werewolfKills;
+    }
+
+    // Stored-order Acrobatics pool (loadskil.cpp sSkills @ f4bec41:
+    // Sneak 19, Acrobatics 20).
+    public static final int ACROBATICS_POOL = 20;
+
+    /**
+     * The pool half of Player::setWerewolfStats
+     * (mwworld/player.cpp:109-126 @ f4bec41): every pool re-bases with
+     * damage and modifier cleared, then modifier becomes the werewolf
+     * value minus base. Acrobatics (pool 20) is skipped; the separate
+     * {@link #applyWerewolfAcrobatics(float)} handles it.
+     */
+    public void setWerewolfPools(float[] attributeWerewolfValues, float[] skillWerewolfValues) {
+        int attrCount = Math.min(attributes.length,
+            attributeWerewolfValues == null ? 0 : attributeWerewolfValues.length);
+        for (int i = 0; i < attrCount; i++) {
+            AttributeValue value = attributes[i];
+            value.setBase(value.getBase(), true);
+            value.setModifier(attributeWerewolfValues[i] - value.getBase());
+        }
+        int skillCount = Math.min(skills.length,
+            skillWerewolfValues == null ? 0 : skillWerewolfValues.length);
+        for (int i = 0; i < skillCount; i++) {
+            if (i == ACROBATICS_POOL) {
+                continue;
+            }
+            SkillValue value = skills[i];
+            value.setBase(value.getBase(), true);
+            value.setModifier(skillWerewolfValues[i] - value.getBase());
+        }
+    }
+
+    // OpenMW mwmechanics/mechanicsmanagerimp.cpp:2036-2044 @ f4bec41
+    // (applyWerewolfAcrobatics): the Acrobatics pool alone, same swap.
+    public void applyWerewolfAcrobatics(float acrobaticsWerewolfValue) {
+        SkillValue skill = skills[ACROBATICS_POOL];
+        skill.setBase(skill.getBase(), true);
+        skill.setModifier(acrobaticsWerewolfValue - skill.getBase());
     }
 
     /** Advances the knockdown timer; called once per tick beside the effect tick. */

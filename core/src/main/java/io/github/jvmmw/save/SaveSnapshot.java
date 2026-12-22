@@ -88,7 +88,8 @@ public record SaveSnapshot(
         List<ScriptStateSection.SavedGlobal> globalScripts,
         WeatherSection.Tail weather,
         List<String> usedBooks,
-        Map<String, Object> luaState) {
+        Map<String, Object> luaState,
+        WerewolfSection.Tail werewolf) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -175,6 +176,7 @@ public record SaveSnapshot(
         weather = weather == null ? WeatherSection.Tail.defaults() : weather;
         usedBooks = usedBooks == null ? List.of() : List.copyOf(usedBooks);
         luaState = luaState == null ? Map.of() : new java.util.LinkedHashMap<>(luaState);
+        werewolf = werewolf == null ? WerewolfSection.Tail.defaults() : werewolf;
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -234,6 +236,7 @@ public record SaveSnapshot(
         private WeatherSection.Tail weather = WeatherSection.Tail.defaults();
         private List<String> usedBooks = List.of();
         private Map<String, Object> luaState = Map.of();
+        private WerewolfSection.Tail werewolf = WerewolfSection.Tail.defaults();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -321,6 +324,9 @@ public record SaveSnapshot(
         public Builder luaState(Map<String, Object> value) {
             luaState = value; return this;
         }
+        public Builder werewolf(WerewolfSection.Tail value) {
+            werewolf = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -331,7 +337,7 @@ public record SaveSnapshot(
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
                     playerReputation, factionRanks, factionReputations,
                     expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
-                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState);
+                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf);
         }
     }
 

@@ -965,6 +965,28 @@ public final class EffectInstances {
     }
 
     /**
+     * Removes every temporary instance, reversing landed pool writes
+     * first (mechanicsmanagerimp.cpp:1973-1975 setWerewolf purge of
+     * Flag_Temporary @ f4bec41). Permanent entries (abilities, cast
+     * spells, equipment) stay.
+     */
+    public static void purgeTemporary(List<EffectInstance> list, ActorStats stats) {
+        if (list == null) {
+            return;
+        }
+        java.util.Iterator<EffectInstance> it = list.iterator();
+        while (it.hasNext()) {
+            EffectInstance instance = it.next();
+            if (instance != null && instance.temporary) {
+                if (stats != null && instance.appliedOnceDone) {
+                    reverseKind(instance, stats);
+                }
+                it.remove();
+            }
+        }
+    }
+
+    /**
      * Undoes a landed instance's pool writes once at expiry, per
      * removeMagicEffect (spelleffects.cpp:1145-1197 @ f4bec41). Damage
      * and restore kinds are permanent or instant and never reverse.

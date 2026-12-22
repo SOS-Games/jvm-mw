@@ -2131,6 +2131,23 @@ public final class CellSceneBuilder {
         mannequin.updateFirstPersonAvatar(dt, feetX, feetY, feetZ, yaw, speed, visible);
     }
 
+    /** Re-dresses the first-person body on an identity's race (werewolf swap). */
+    public void rebuildFirstPersonAvatar(io.github.jvmmw.actor.PlayerIdentity identity,
+                                         java.util.Collection<String> wornIds) {
+        if (mannequin == null || identity == null) {
+            return;
+        }
+        try {
+            SceneNode node = mannequin.rebuildFirstPersonAvatar(cell, identity, wornIds);
+            if (node != null && node.parent == null) {
+                buildingRoot.addChild(node);
+            }
+            fpAvatarTried = true;
+        } catch (Exception e) {
+            log.append("player fp avatar identity rebuild fail ").append(e.getMessage()).append('\n');
+        }
+    }
+
     /** Re-dresses the first-person body from the worn item ids. */
     public void rebuildFirstPersonAvatar(java.util.Collection<String> wornIds) {
         if (mannequin == null) {
@@ -2209,6 +2226,49 @@ public final class CellSceneBuilder {
     public void setPlayerSwimming(boolean swimming) {
         if (mannequin != null) {
             mannequin.setPlayerSwimming(swimming);
+        }
+    }
+
+    /** Player werewolf form and claw multiplier, handed in per frame. */
+    public void setPlayerWerewolf(boolean werewolf, float clawMult) {
+        if (mannequin != null) {
+            mannequin.setPlayerWerewolf(werewolf, clawMult);
+        }
+    }
+
+    /** Whether the spawned NPC under this ref id is a werewolf. */
+    public boolean actorWerewolf(String refId) {
+        return mannequin != null && mannequin.actorWerewolf(refId);
+    }
+
+    /** Sets the werewolf flag on the spawned NPC under this ref id. */
+    public void setActorWerewolf(String refId, boolean werewolf) {
+        if (mannequin != null) {
+            mannequin.setActorWerewolf(refId, werewolf);
+        }
+    }
+
+    /** Werewolf kill count of the spawned NPC under this ref id. */
+    public int actorWerewolfKills(String refId) {
+        return mannequin == null ? 0 : mannequin.actorWerewolfKills(refId);
+    }
+
+    /** Applies the werewolf Acrobatics swap to the spawned NPC under this ref id. */
+    public void applyActorWerewolfAcrobatics(String refId, float acrobaticsWerewolfValue) {
+        if (mannequin != null) {
+            mannequin.applyActorWerewolfAcrobatics(refId, acrobaticsWerewolfValue);
+        }
+    }
+
+    /** Whether the actor under this scene node is a werewolf NPC. */
+    public boolean targetWerewolf(SceneNode placed) {
+        return mannequin != null && mannequin.targetWerewolf(placed);
+    }
+
+    /** Transformation purge of temporary player effects. */
+    public void purgePlayerTemporaryEffects() {
+        if (mannequin != null) {
+            mannequin.purgePlayerTemporaryEffects();
         }
     }
 

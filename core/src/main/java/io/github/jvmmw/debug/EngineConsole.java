@@ -75,6 +75,7 @@ public final class EngineConsole {
         registry.register(new MovementSpeedsCommand());
         registry.register(new CrimeCommand());
         registry.register(new LuaScriptsCommand());
+        registry.register(new PlayerWerewolfCommand());
         RenderProbe.bind(FramePasses.create());
         return registry;
     }
@@ -107,6 +108,45 @@ public final class EngineConsole {
                 .put("loadFailures", snapshot == null ? 0 : snapshot.loadFailures().size())
                 .put("missingDetail", snapshot == null ? "" : String.join("; ", snapshot.missingScripts()))
                 .put("failureDetail", snapshot == null ? "" : String.join("; ", snapshot.loadFailures()));
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Player werewolf state (npcstats.cpp:378-403 @ f4bec41): flag and
+     * kill count, with on/off args driving the transformation in the
+     * viewer. Unbound headless, where it only reports.
+     */
+    private static final class PlayerWerewolfCommand implements Command {
+        @Override
+        public String name() {
+            return "player.werewolf";
+        }
+
+        @Override
+        public String description() {
+            return "Player werewolf flag and kills; args on/off/toggle transform (bound only in the viewer)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            WerewolfProbe.Snapshot snapshot = WerewolfProbe.snapshot();
+            boolean bound = snapshot != null;
+            if (bound && args != null && !args.isEmpty()) {
+                String arg = args.get(0).toLowerCase(java.util.Locale.ROOT);
+                if ("on".equals(arg) || "true".equals(arg) || "1".equals(arg)) {
+                    WerewolfProbe.setWerewolf(true);
+                } else if ("off".equals(arg) || "false".equals(arg) || "0".equals(arg)) {
+                    WerewolfProbe.setWerewolf(false);
+                } else if ("toggle".equals(arg)) {
+                    WerewolfProbe.setWerewolf(!snapshot.werewolf());
+                }
+                snapshot = WerewolfProbe.snapshot();
+            }
+            Json.Obj data = Json.obj()
+                .put("bound", bound)
+                .put("werewolf", bound && snapshot.werewolf())
+                .put("kills", bound ? snapshot.kills() : 0);
             return CommandResult.ok(data);
         }
     }

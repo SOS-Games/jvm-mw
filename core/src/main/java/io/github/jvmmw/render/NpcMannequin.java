@@ -479,6 +479,9 @@ public final class NpcMannequin {
     private boolean playerCanMoveByZ;
     /** Player swimming (OpenMW isSwimming point), handed in per frame for AI ratings. */
     private boolean playerSwimming;
+    /** Player werewolf form and the sWerewolfClawMult global, handed in per frame. */
+    private boolean playerWerewolf;
+    private float playerClawMult = 1f;
     /** Player pooled item instances (condition and charge), owned by the app. */
     private java.util.Map<String, ItemInstance> playerItems = new java.util.HashMap<>();
     /** Player worn slot to record id map, owned by the app; worn-slot breaks write through. */
@@ -1329,6 +1332,23 @@ public final class NpcMannequin {
         return buildAvatar(cell, template, avatarDressingIds(wornIds), true);
     }
 
+    /**
+     * Re-dress the first-person body on a synthetic identity template
+     * (the werewolf race swap; npcanimation.cpp:671 @ f4bec41 picks
+     * race "werewolf" while the flag is set).
+     */
+    public SceneNode rebuildFirstPersonAvatar(EsmFile.LoadedCell cell, PlayerIdentity identity,
+                                              java.util.Collection<String> wornIds)
+        throws Exception {
+        EsmNpc template = syntheticPlayerTemplate(identity, pickAvatarTemplate(cell.npcs.values()));
+        if (template == null) {
+            return firstPersonAvatar != null ? firstPersonAvatar.placed : null;
+        }
+        seedAvatarIds(template, cell);
+        disposeFirstPersonAvatar();
+        return buildAvatar(cell, template, avatarDressingIds(wornIds), true);
+    }
+
     private void disposeFirstPersonAvatar() {
         if (firstPersonAvatar == null) {
             return;
@@ -1655,6 +1675,12 @@ public final class NpcMannequin {
     /** Player swimming state for the weapon and spell AI ratings, handed in per frame. */
     public void setPlayerSwimming(boolean swimming) {
         playerSwimming = swimming;
+    }
+
+    /** Player werewolf form and claw multiplier global, handed in per frame. */
+    public void setPlayerWerewolf(boolean werewolf, float clawMult) {
+        playerWerewolf = werewolf;
+        playerClawMult = clawMult;
     }
 
     /** Player pooled item instances and worn slots, owned by the app and shared by reference. */
@@ -2647,6 +2673,51 @@ public final class NpcMannequin {
         return actorByRefId(refId) != null;
     }
 
+    // Werewolf state per spawned NPC actor (npcstats.cpp:378-403 @ f4bec41).
+    // Creatures never carry the flag, matching the isNpc guards upstream.
+
+    public boolean actorWerewolf(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor != null && !actor.creature && actor.stats.isWerewolf();
+    }
+
+    public void setActorWerewolf(String refId, boolean werewolf) {
+        NpcActor actor = actorByRefId(refId);
+        if (actor != null && !actor.creature) {
+            actor.stats.setWerewolf(werewolf);
+        }
+    }
+
+    public int actorWerewolfKills(String refId) {
+        NpcActor actor = actorByRefId(refId);
+        return actor == null || actor.creature ? 0 : actor.stats.getWerewolfKills();
+    }
+
+    public void applyActorWerewolfAcrobatics(String refId, float acrobaticsWerewolfValue) {
+        NpcActor actor = actorByRefId(refId);
+        if (actor != null && !actor.creature) {
+            actor.stats.applyWerewolfAcrobatics(acrobaticsWerewolfValue);
+        }
+    }
+
+    /** Whether the actor under this scene node is a werewolf NPC (silver checks). */
+    public boolean targetWerewolf(SceneNode placed) {
+        if (placed == null) {
+            return false;
+        }
+        for (NpcActor actor : actors) {
+            if (actor.placed == placed) {
+                return !actor.creature && actor.stats.isWerewolf();
+            }
+        }
+        return false;
+    }
+
+    /** Transformation purge: drop temporary player instances (mechanicsmanagerimp.cpp:1973-1975 @ f4bec41). */
+    public void purgePlayerTemporaryEffects() {
+        EffectInstances.purgeTemporary(playerEffects, playerEffectStats);
+    }
+
     /**
      * Stacks one script-driven package on the actor's list
      * (aiextensions.cpp stack calls @ f4bec41; AiSequence::stack appends).
@@ -3156,7 +3227,7 @@ public final class NpcMannequin {
             float aggroDist = actorCanMoveByZ(actor) ? dist
                 : (float) Math.sqrt(dx * dx + dy * dy + dzToPlayer * dzToPlayer);
             float fleeRating = CombatRules.vanillaRateFlee(actor.npcRecord.aiFlee,
-                healthPct / 100f, actor.npcRecord.level, true, true, false,
+                healthPct / 100f, actor.npcRecord.level, true, true, playerWerewolf,
                 CombatRules.fightDistanceBias(aggroDist));
             if (boundsDist > FLEE_DISTANCE
                 || !CombatRules.makeFleeDecision(fleeRating, antiFleeRating(actor), false)) {
@@ -3404,7 +3475,7 @@ public final class NpcMannequin {
         ctx.enemyUnderwater = playerSwimming;
         ctx.distMinusHalfExtents = boundsDist;
         ctx.enemyMaxAttackDistance = playerMaxAttackDistance();
-        ctx.enemyWerewolf = false;
+        ctx.enemyWerewolf = playerWerewolf;
         ctx.enemyResistNormalPercent = effectAggregate(playerEffects,
             MagicRules.EFFECT_RESIST_NORMAL_WEAPONS);
         ctx.enemyWeakNormalPercent = effectAggregate(playerEffects,
@@ -3459,6 +3530,11 @@ public final class NpcMannequin {
         actor.selectedItemId = "";
         actor.selectedAntiFleeRating = 0f;
         actor.actionCooldownLeft = 0f;
+        // OpenMW aicombataction.cpp:170-174 @ f4bec41: a werewolf actor
+        // keeps the default hand-to-hand action and rates nothing else.
+        if (!actor.creature && actor.stats.isWerewolf()) {
+            return;
+        }
         if (currentCell == null || playerFighter == null) {
             return;
         }
@@ -4442,11 +4518,17 @@ public final class NpcMannequin {
         } else {
             // OpenMW combat.cpp:472-508 @ f4bec41: health damage when the
             // victim is paralyzed or knocked down. Factor 2 is the
-            // launcher-strength default; no werewolf state exists yet.
+            // launcher-strength default.
             boolean victimParalyzed = effectAggregate(playerEffects, MagicRules.EFFECT_PARALYZE) > 0;
             boolean victimKnockedDown = playerEffectStats != null && playerEffectStats.getKnockedDown();
+            boolean attackerWerewolf = !actor.creature && actor.stats.isWerewolf();
             raw = CombatRules.handToHandDamage(att.skill, att.strength, draw,
-                victimParalyzed, victimKnockedDown, false, 2, 1.0);
+                victimParalyzed, victimKnockedDown, attackerWerewolf, 2, playerClawMult);
+        }
+        // OpenMW combat.cpp:209-222 @ f4bec41 (applyWerewolfDamageMult):
+        // silver weapons bite a werewolf player harder.
+        if (!actor.creature) {
+            raw = CombatRules.applyWerewolfSilverMult((float) raw, att.weaponFlags, playerWerewolf);
         }
         double angle = attackAngleDeg(playerFwdX, playerFwdY,
             actor.tesPos[0] - playerX, actor.tesPos[1] - playerY);

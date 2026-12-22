@@ -91,6 +91,10 @@ public final class PlayerStats {
     private int bounty;
     private int currentCrimeId;
     private int paidCrimeId = -1;
+    // mwworld/player.cpp:67-99 @ f4bec41: modified values snapped at
+    // transformation time, replayed by restoreStats on the way back.
+    private final float[] savedAttributes = new float[8];
+    private final float[] savedSkills = new float[27];
 
     public PlayerStats() {
     }
@@ -129,6 +133,98 @@ public final class PlayerStats {
     public void restoreCrimeIds(int current, int paid) {
         this.currentCrimeId = current;
         this.paidCrimeId = paid;
+    }
+
+    // Werewolf flag and kills ride the ActorStats pools
+    // (npcstats.cpp:378-403 @ f4bec41).
+
+    public boolean isWerewolf() {
+        return stats.isWerewolf();
+    }
+
+    public void setWerewolf(boolean set) {
+        stats.setWerewolf(set);
+    }
+
+    public int getWerewolfKills() {
+        return stats.getWerewolfKills();
+    }
+
+    public void addWerewolfKill() {
+        stats.addWerewolfKill();
+    }
+
+    /** Save-load restore of flag and kills (raw assign, no kill reset). */
+    public void restoreWerewolfState(boolean werewolf, int kills,
+                                     float[] savedAttrs, float[] savedSkills) {
+        stats.restoreWerewolf(werewolf, kills);
+        if (savedAttrs != null) {
+            System.arraycopy(savedAttrs, 0, savedAttributes, 0,
+                Math.min(savedAttrs.length, savedAttributes.length));
+        }
+        if (savedSkills != null) {
+            System.arraycopy(savedSkills, 0, savedSkills, 0,
+                Math.min(savedSkills.length, savedSkills.length));
+        }
+    }
+
+    /** Snapshot of the transformation-time saves, for the save file. */
+    public float[] savedAttributesSnapshot() {
+        return savedAttributes.clone();
+    }
+
+    /** Snapshot of the transformation-time saves, for the save file. */
+    public float[] savedSkillsSnapshot() {
+        return savedSkills.clone();
+    }
+
+    // OpenMW mwworld/player.cpp:67-75 @ f4bec41 (Player::saveStats).
+    public void saveStats() {
+        for (int i = 0; i < savedSkills.length; i++) {
+            savedSkills[i] = stats.skills[i].getModified();
+        }
+        for (int i = 0; i < savedAttributes.length; i++) {
+            savedAttributes[i] = stats.attributes[i].getModified();
+        }
+    }
+
+    // OpenMW mwworld/player.cpp:101-127 @ f4bec41 (Player::setWerewolfStats):
+    // health current becomes base times the multiplier, then every
+    // attribute and skill pool re-bases (damage and modifier cleared)
+    // and takes modifier = werewolf value - base. Acrobatics is
+    // skipped here; applyWerewolfAcrobatics handles it separately.
+    public void setWerewolfStats(ActorVitals vitals, float[] attributeWerewolfValues,
+                                 float[] skillWerewolfValues, float healthMult) {
+        if (vitals != null) {
+            vitals.health = vitals.baseHealth * healthMult;
+        }
+        stats.setWerewolfPools(attributeWerewolfValues, skillWerewolfValues);
+    }
+
+    // OpenMW mwworld/player.cpp:77-99 @ f4bec41 (Player::restoreStats):
+    // health current becomes base over the multiplier, then each pool
+    // restores its damage and replays the saved modified value as
+    // modifier over base.
+    public void restoreStats(ActorVitals vitals, float healthMult) {
+        if (vitals != null) {
+            vitals.health = vitals.baseHealth / healthMult;
+        }
+        for (int i = 0; i < stats.skills.length; i++) {
+            SkillValue skill = stats.skills[i];
+            skill.restore(skill.getDamage());
+            skill.setModifier(savedSkills[i] - skill.getBase());
+        }
+        for (int i = 0; i < stats.attributes.length; i++) {
+            AttributeValue attribute = stats.attributes[i];
+            attribute.restore(attribute.getDamage());
+            attribute.setModifier(savedAttributes[i] - attribute.getBase());
+        }
+    }
+
+    // OpenMW mwmechanics/mechanicsmanagerimp.cpp:2036-2044 @ f4bec41
+    // (applyWerewolfAcrobatics): the Acrobatics pool alone, same swap.
+    public void applyWerewolfAcrobatics(float acrobaticsWerewolfValue) {
+        stats.applyWerewolfAcrobatics(acrobaticsWerewolfValue);
     }
 
     /**

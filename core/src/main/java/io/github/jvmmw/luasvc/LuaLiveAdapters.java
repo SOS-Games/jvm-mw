@@ -146,6 +146,11 @@ public final class LuaLiveAdapters {
 
         default double[] playerPositionTes() { return new double[]{0, 0, 0}; }
 
+        // types/npc.cpp:242-262 @ f4bec41: per-NPC werewolf flag by handle.
+        default boolean npcIsWerewolf(long handle) { return false; }
+
+        default void npcSetWerewolf(long handle, boolean werewolf) { }
+
         default void quit() { }
     }
 
@@ -1981,6 +1986,20 @@ public final class LuaLiveAdapters {
                 LuaGameHost host = services.luaHost();
                 if (host != null) {
                     host.sendMenuEvent(eventName, eventData);
+                }
+            }
+
+            @Override
+            public boolean npcIsWerewolf(long handle) {
+                Hooks hooks = services.hooks();
+                return hooks != null && hooks.npcIsWerewolf(handle);
+            }
+
+            @Override
+            public void npcSetWerewolf(long handle, boolean werewolf) {
+                Hooks hooks = services.hooks();
+                if (hooks != null) {
+                    hooks.npcSetWerewolf(handle, werewolf);
                 }
             }
 

@@ -32,6 +32,9 @@ public final class TypesBindings implements LuaBindingPackage {
         default Map<String, Map<String, Object>> birthSigns() { return Map.of(); }
         // types/player.cpp @ f4bec41: Player.sendMenuEvent(self, name, data).
         default void sendPlayerMenuEvent(String eventName, Object eventData) { }
+        // types/npc.cpp:242-262 @ f4bec41: per-NPC werewolf flag.
+        default boolean npcIsWerewolf(long handle) { return false; }
+        default void npcSetWerewolf(long handle, boolean werewolf) { }
     }
 
     private final Callbacks callbacks;
@@ -55,6 +58,13 @@ public final class TypesBindings implements LuaBindingPackage {
         api.table("NPC", npc -> {
             npc.table("classes", table -> fill(table, callbacks.npcClasses()));
             npc.table("races", table -> fill(table, callbacks.npcRaces()));
+            // types/npc.cpp:242-262 @ f4bec41 (object argument first).
+            npc.function("isWerewolf", args ->
+                callbacks.npcIsWerewolf(ObjectBindings.handleId(args, 1)));
+            npc.function("setWerewolf", args -> {
+                callbacks.npcSetWerewolf(ObjectBindings.handleId(args, 1), args.bool(2));
+                return null;
+            });
         });
         api.table("Creature", creature -> creature.table("races", table -> fill(table, callbacks.creatureRaces())));
         api.table("Player", player -> {

@@ -236,6 +236,16 @@ rolled up in this file). The shape of the remaining work:
   menu-settings page framework (`mwui`). 30 ledger rows moved MISSING
   to PARTIAL; remaining Lua MISSING (29) are counted in
   `coverage_mwlua.md`; in-game confirmation pending.
+- Werewolf form landed (Dec 2026): flag and kills on the stat
+  pools, the player stat swap over the `fWerewolf*` GMSTs,
+  transformation mechanics (unequip, robe, temporary purge,
+  witness scan and bounty), claw and silver damage, rest and bed
+  refusal, activation refusal, crime and flee gates, the beast
+  body in third and first person, `player.werewolf` console,
+  and save v14 state. Deferred: the red overlay and wolf
+  sounds (no HUD fader seam), projectile silver, NPC werewolf
+  meshes and kill counts, and vampirism beside it. Details:
+  `../werewolf.md`; in-game confirmation pending.
 - Four rendering pieces now exist headless (Batch 5, Dec 2026):
   `render/EffectManager.java`, `WaterRipples.java`,
   `ActorsPathsDebug.java`, and `RecastMeshDebug.java` port OpenMW's
@@ -836,7 +846,7 @@ the list, but change nothing.
 
 | Item | OpenMW source | Java now | Next step |
 |---|---|---|---|
-| Werewolf encumbrance zero branch | npc.cpp:1068-1073 | No werewolves in Java | Add with werewolf form support |
+| Werewolf screen overlay and sounds | windowmanagerimp.cpp:2305-2312, character.cpp wolf sounds | Werewolf state landed (werewolf slice): flag, stat swap, claw and silver rules, rest and activation gates, v14 saves; no live screen fader or wolf sound play sites in the HUD | Draw the werewolfoverlay texture through a HUD fader; play WolfEquip/WolfSwing/WolfHit/WolfRun |
 | Player sneak stance | character.cpp stance handling | Ctrl toggle, 0.75 speed, idlesneak pose when still | Directional sneak walk clips |
 | Fall damage | character.cpp updateFall region | Player damage and knockdown ported (fatigue-softened, Acrobatics use) | NPC falls |
 | Jump animation on the avatar | character.cpp JumpState | Plain jump clip while airborne | Weapon-group jump variants |
