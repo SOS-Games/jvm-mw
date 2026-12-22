@@ -66,6 +66,9 @@ public final class NifFile {
         return switch (rec) {
             case "NiNode", "AvoidNode", "NiBSAnimationNode", "NiBSParticleNode", "NiCollisionSwitch",
                  "NiBillboardNode", "NiSortAdjustNode" -> new NiNode();
+            case "NiSwitchNode" -> new NiSwitchNode();
+            case "NiLODNode" -> new NiLODNode();
+            case "NiFltAnimationNode" -> new NiFltAnimationNode();
             case "RootCollisionNode" -> {
                 NiNode n = new NiNode();
                 n.rootCollision = true;
@@ -141,6 +144,28 @@ public final class NifFile {
             if ("NiSortAdjustNode".equals(node.recordName)) {
                 nif.getI32(); // sorting mode
                 nif.getI32(); // sub-sorter ptr (MW version <= 20.0.0.3)
+            }
+            // OpenMW components/nif/node.cpp:427-463 @ f4bec41.
+            if (node instanceof NiSwitchNode sw) {
+                if (nif.getVersion() >= NifStream.generateVersion(10, 1, 0, 0)) {
+                    sw.switchFlags = nif.getU16();
+                }
+                sw.initialIndex = nif.getI32();
+                if (node instanceof NiLODNode lod) {
+                    if (nif.getVersion() > NifStream.generateVersion(10, 0, 1, 0)) {
+                        nif.getI32(); // NiLODData ptr, unsupported (node.cpp:448)
+                    } else {
+                        if (nif.getVersion() >= NifStream.VER_MW) {
+                            nif.getVec3(lod.lodCenter, 0);
+                        }
+                        int levels = nif.getI32();
+                        for (int i = 0; i < levels; i++) {
+                            lod.lodLevels.add(new float[] {nif.getF32(), nif.getF32()});
+                        }
+                    }
+                } else if (node instanceof NiFltAnimationNode flt) {
+                    flt.duration = nif.getF32();
+                }
             }
             return;
         }

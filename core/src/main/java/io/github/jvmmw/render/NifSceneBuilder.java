@@ -6,6 +6,7 @@ import io.github.jvmmw.nif.NiMaterialProperty;
 import io.github.jvmmw.nif.NiNode;
 import io.github.jvmmw.nif.NiSourceTexture;
 import io.github.jvmmw.nif.NiStringExtraData;
+import io.github.jvmmw.nif.NiSwitchNode;
 import io.github.jvmmw.nif.Skinning;
 import io.github.jvmmw.nif.NiSpecularProperty;
 import io.github.jvmmw.nif.NiStencilProperty;
@@ -292,10 +293,22 @@ public final class NifSceneBuilder {
             }
         }
         if (av instanceof NiNode group) {
-            for (int childIdx : group.children) {
-                NifRecord rec = nif.get(childIdx);
-                if (rec instanceof NiAvObject child) {
-                    node.addChild(buildAv(child, skipHere, path));
+            // OpenMW components/nifosg/nifloader.cpp:535 @ f4bec41: a switch
+            // node shows only its initial child; the rest stay off.
+            if (av instanceof NiSwitchNode sw) {
+                if (!group.children.isEmpty()) {
+                    int pick = Math.max(0, Math.min(sw.initialIndex, group.children.size() - 1));
+                    NifRecord rec = nif.get(group.children.get(pick));
+                    if (rec instanceof NiAvObject child) {
+                        node.addChild(buildAv(child, skipHere, path));
+                    }
+                }
+            } else {
+                for (int childIdx : group.children) {
+                    NifRecord rec = nif.get(childIdx);
+                    if (rec instanceof NiAvObject child) {
+                        node.addChild(buildAv(child, skipHere, path));
+                    }
                 }
             }
         }

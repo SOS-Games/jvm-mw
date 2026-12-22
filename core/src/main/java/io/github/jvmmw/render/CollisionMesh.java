@@ -3,6 +3,7 @@ package io.github.jvmmw.render;
 import io.github.jvmmw.nif.NiAvObject;
 import io.github.jvmmw.nif.NiNode;
 import io.github.jvmmw.nif.NiStringExtraData;
+import io.github.jvmmw.nif.NiSwitchNode;
 import io.github.jvmmw.nif.NiTriBasedGeom;
 import io.github.jvmmw.nif.NiTriShapeData;
 import io.github.jvmmw.nif.NifFile;
@@ -159,10 +160,23 @@ public final class CollisionMesh {
             addTris(nif, geom, world, out);
         }
         if (av instanceof NiNode group) {
-            for (int childIdx : group.children) {
-                NifRecord rec = nif.get(childIdx);
-                if (rec instanceof NiAvObject child) {
-                    walk(nif, child, world, autogen, colHere, markers, out);
+            // OpenMW components/nifosg/nifloader.cpp:535 @ f4bec41: a switch
+            // node shows only its initial child, so only that child's
+            // collision shapes exist.
+            if (av instanceof NiSwitchNode sw) {
+                if (!group.children.isEmpty()) {
+                    int pick = Math.max(0, Math.min(sw.initialIndex, group.children.size() - 1));
+                    NifRecord rec = nif.get(group.children.get(pick));
+                    if (rec instanceof NiAvObject child) {
+                        walk(nif, child, world, autogen, colHere, markers, out);
+                    }
+                }
+            } else {
+                for (int childIdx : group.children) {
+                    NifRecord rec = nif.get(childIdx);
+                    if (rec instanceof NiAvObject child) {
+                        walk(nif, child, world, autogen, colHere, markers, out);
+                    }
                 }
             }
         }
