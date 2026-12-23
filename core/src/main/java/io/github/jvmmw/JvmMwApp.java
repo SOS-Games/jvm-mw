@@ -12071,6 +12071,75 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "ui preview screenshot " + shotPath + " glError=" + Gdx.gl.glGetError());
     }
 
+    /**
+     * Text dump of the actor tree beside each preview PNG
+     * ({@code uitest/tree-<screen>.txt}): indented class, name,
+     * rect, preferred/min sizes, table padding, and label text,
+     * so layout numbers can be read, searched, and diffed
+     * without opening images. Coordinates are parent-relative.
+     */
+    private void dumpUiTree(String shotPath) {
+        try {
+            String base = shotPath.substring(shotPath.lastIndexOf('/') + 1)
+                .replace(".png", "")
+                .replaceFirst("^(geo|gray|ui)-", "");
+            StringBuilder out = new StringBuilder();
+            out.append("stage ").append(Math.round(stage.getWidth()))
+                .append('x').append(Math.round(stage.getHeight())).append('\n');
+            dumpActor(stage.getRoot(), 0, out);
+            java.nio.file.Path file = Gdx.files.local("uitest").file().toPath()
+                .resolve("tree-" + base + ".txt");
+            java.nio.file.Files.writeString(file, out.toString());
+            Gdx.app.log("JVM-MW", "ui tree dump " + file);
+        } catch (Exception e) {
+            Gdx.app.log("JVM-MW", "ui tree dump failed: " + e.getMessage());
+        }
+    }
+
+    private void dumpActor(com.badlogic.gdx.scenes.scene2d.Actor actor, int depth, StringBuilder out) {
+        out.append("  ".repeat(depth));
+        out.append(actor.getClass().getSimpleName());
+        if (actor.getName() != null && !actor.getName().isEmpty()) {
+            out.append(" \"").append(actor.getName()).append('"');
+        }
+        float prefW = actor.getWidth();
+        float prefH = actor.getHeight();
+        float minW = actor.getWidth();
+        float minH = actor.getHeight();
+        if (actor instanceof com.badlogic.gdx.scenes.scene2d.ui.Widget widget) {
+            prefW = widget.getPrefWidth();
+            prefH = widget.getPrefHeight();
+            minW = widget.getMinWidth();
+            minH = widget.getMinHeight();
+        }
+        out.append(String.format(" x=%d y=%d w=%d h=%d pref=%dx%d min=%dx%d visible=%s",
+            Math.round(actor.getX()), Math.round(actor.getY()),
+            Math.round(actor.getWidth()), Math.round(actor.getHeight()),
+            Math.round(prefW), Math.round(prefH),
+            Math.round(minW), Math.round(minH),
+            actor.isVisible()));
+        if (actor instanceof com.badlogic.gdx.scenes.scene2d.ui.Table table) {
+            out.append(String.format(" pad=%d/%d/%d/%d",
+                Math.round(table.getPadLeft()), Math.round(table.getPadTop()),
+                Math.round(table.getPadRight()), Math.round(table.getPadBottom())));
+        }
+        String text = null;
+        if (actor instanceof com.badlogic.gdx.scenes.scene2d.ui.Label label) {
+            text = label.getText() == null ? null : label.getText().toString();
+        } else if (actor instanceof com.badlogic.gdx.scenes.scene2d.ui.TextButton button) {
+            text = button.getText() == null ? null : button.getText().toString();
+        }
+        if (text != null && !text.isEmpty()) {
+            out.append(" text=\"").append(text.replace('\n', ' ')).append('"');
+        }
+        out.append('\n');
+        if (actor instanceof com.badlogic.gdx.scenes.scene2d.Group group) {
+            for (com.badlogic.gdx.scenes.scene2d.Actor child : group.getChildren()) {
+                dumpActor(child, depth + 1, out);
+            }
+        }
+    }
+
     /** Character-only preview (ui character): sample sheet with stats and worn gear. */
     private void setupUiCharacterPreview() {
         StatsSheetModel.Input input = new StatsSheetModel.Input();
@@ -12171,6 +12240,10 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Dialogue-only preview (ui dialogue): sample greeting and topics, centered. */
     private void setupUiDialoguePreview() {
+        // Forget any previous preview conversation: reopening the
+        // same actor otherwise appends the greeting a second time
+        // (the tour sets this preview up once per pass).
+        dialogue.clear();
         dialogue.openConversation("Sellus Gravius",
             new DialogueWindowScreen.ActorServices(
                 DialogueWindowScreen.NPC_ALL_ITEMS, true, false, false),
@@ -12178,6 +12251,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             "Ah, here's the insect I've been expecting. You have some papers for me, "
                 + "and it is my duty to deliver those papers to the Emperor. Never mind "
                 + "your past. I'm sure you will be of great use to the Empire.");
+        // Clickable topic entries so the geo/gray tours show the
+        // topics pane contents (services above, keywords below).
+        dialogue.setKeywords(java.util.Arrays.asList(
+            "my papers", "Seyda Neen", "Census and Excise", "Moonmoth Legion Fort",
+            "Balmora", "Caius Cosades", "Talos cult", "Darius Petilius",
+            "Imperial Legion", "Emperor"));
         dialogue.setDisposition(66);
         dialogue.onResize(stage.getWidth(), stage.getHeight());
         dialogue.root().setVisible(true);
@@ -12404,6 +12483,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (uiPreviewAllFrames >= uiPreviewAllFramesPerScreen) {
                 String tourShotPath = previewOutPath(uiPreviewAllPath(uiPreviewAllStep));
                 captureUiPreviewTo(tourShotPath);
+                dumpUiTree(tourShotPath);
                 checkGolden(tourShotPath);
                 if (uiPreviewAllStep >= UI_ALL_LAST) {
                     if (uiPreviewShots && uiPreviewGeo) {
@@ -12439,6 +12519,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 : uiPreviewBlack ? "uitest/ui-black.png" : "uitest/ui-preview.png";
             String outPath = previewOutPath(shotPath);
             captureUiPreviewTo(outPath);
+            dumpUiTree(outPath);
             checkGolden(outPath);
             exitUiPreview();
         }
@@ -12789,7 +12870,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         messageBoxLayer.placeWindow(14f, 96f);
         loot = new ContainerWindow(skin, panel,
             menuTextures == null ? null : menuTextures.thinPanel(),
-            menuTextures == null ? null : menuTextures.divider(), dragAndDrop);
+            menuTextures == null ? null : menuTextures.divider(),
+            menuTextures == null ? null : menuTextures.titlePlate(), dragAndDrop);
         loot.setListener(new ContainerWindow.Listener() {
             @Override
             public void onTakeItem(ItemModel.ItemStack stack, int count) {
@@ -12977,6 +13059,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         dialogue = new DialogueWindowScreen(skin, panel,
             menuTextures == null ? null : menuTextures.thinPanel(),
             menuTextures == null ? null : menuTextures.divider(),
+            menuTextures == null ? null : menuTextures.titlePlate(),
             TextColours.loadColours(null), null, fontMeasurer, fontMeasurer,
             fontRegistry.defaultFontName(), null);
         dialogue.setColorTopicsEnabled(settingsStore.colorTopicEnabled());
@@ -13071,6 +13154,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         journal = new JournalWindowScreen(skin, panel,
             menuTextures == null ? null : menuTextures.thinPanel(),
             menuTextures == null ? null : menuTextures.divider(),
+            menuTextures == null ? null : menuTextures.titlePlate(),
             BookWindowScreen.SoundHook.NO_OP, true);
         journal.setListener(new JournalWindowScreen.Listener() {
             @Override
@@ -13122,7 +13206,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         });
         barter = new BarterScreen(skin, panel,
             menuTextures == null ? null : menuTextures.thinPanel(),
-            menuTextures == null ? null : menuTextures.divider());
+            menuTextures == null ? null : menuTextures.divider(),
+            menuTextures == null ? null : menuTextures.titlePlate());
         barter.setListener(new BarterScreen.Listener() {
             @Override
             public void onBuyRow(int index) {

@@ -130,7 +130,7 @@ public final class CompanionWindow extends UiScreen {
 
         window.add(title).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(itemView).width(436f).height(300f).padBottom(6f).row();
         window.add(filterEdit).width(220f).align(Align.center).padBottom(6f).row();

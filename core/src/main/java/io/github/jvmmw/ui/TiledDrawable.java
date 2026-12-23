@@ -6,8 +6,10 @@ import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 
 /**
- * A strip texture repeated sideways at natural size instead of stretched:
- * the original divider is a repeating segment pattern.
+ * A strip texture repeated at natural size instead of stretched:
+ * the original divider is a repeating segment pattern. Tiles
+ * repeat both sideways and upward, so a taller row (a thicker
+ * divider) repeats the pattern instead of smearing it.
  */
 public final class TiledDrawable implements Drawable {
     private final TextureRegion region;
@@ -22,24 +24,33 @@ public final class TiledDrawable implements Drawable {
         saved.set(batch.getColor());
         float tileW = region.getRegionWidth();
         float tileH = region.getRegionHeight();
-        float remaining = width;
-        float at = x;
-        while (remaining > 0f) {
-            float drawW = Math.min(tileW, remaining);
-            if (drawW >= tileW - 0.5f) {
-                batch.draw(region, at, y, tileW, height);
-            } else {
-                int texels = Math.max(1, Math.round(drawW));
-                TextureRegion part = new TextureRegion(region, 0, 0, texels, region.getRegionHeight());
-                batch.draw(part, at, y, drawW, height);
+        float remainingY = height;
+        float atY = y;
+        while (remainingY > 0f) {
+            float bandH = Math.min(tileH, remainingY);
+            int bandTexels = bandH >= tileH - 0.5f
+                ? region.getRegionHeight()
+                : Math.max(1, Math.round(bandH));
+            float remainingX = width;
+            float atX = x;
+            while (remainingX > 0f) {
+                float drawW = Math.min(tileW, remainingX);
+                int texelsW = drawW >= tileW - 0.5f
+                    ? region.getRegionWidth()
+                    : Math.max(1, Math.round(drawW));
+                if (texelsW == region.getRegionWidth() && bandTexels == region.getRegionHeight()) {
+                    batch.draw(region, atX, atY, tileW, bandH);
+                } else {
+                    TextureRegion part = new TextureRegion(region, 0, 0, texelsW, bandTexels);
+                    batch.draw(part, atX, atY, drawW, bandH);
+                }
+                atX += drawW;
+                remainingX -= drawW;
             }
-            at += drawW;
-            remaining -= drawW;
+            atY += bandH;
+            remainingY -= bandH;
         }
         batch.setColor(saved);
-        if (tileH != height) {
-            // Height is the caller's; the strip is drawn at requested height.
-        }
     }
 
     @Override

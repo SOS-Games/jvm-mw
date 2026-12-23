@@ -106,9 +106,9 @@ public final class SpellListScreen extends UiScreen {
     private static final float WIN_H = 600f;
     // openmw_spell_window.layout:8-10 (EffectsBox outer 8 8 268 23),
     // :13 (SpellView 8 38 268 490), :16-28 (bottom row y535 h23).
-    private static final float CONTENT_W = 268f;
+    // The 268x490 design extents now survive only as the pack
+    // floors (WIN_W/WIN_H) above; cells fill and expand.
     private static final float EFFECTS_H = 23f;
-    private static final float VIEW_H = 490f;
     private static final float BOTTOM_H = 23f;
     private static final float GAP = 7f;
     // School row inset at the top of the SpellView area; 24 matches
@@ -225,9 +225,9 @@ public final class SpellListScreen extends UiScreen {
             }
         }
         Table spellArea = new Table(skin);
-        schoolRowCell = spellArea.add(schoolRow).width(CONTENT_W).height(SCHOOL_ROW_H).align(Align.left);
+        schoolRowCell = spellArea.add(schoolRow).fillX().height(SCHOOL_ROW_H).align(Align.left);
         spellArea.row();
-        listCell = spellArea.add(list).width(CONTENT_W).height(VIEW_H - SCHOOL_ROW_H);
+        listCell = spellArea.add(list).fillX().fillY().expandY();
         spellArea.row();
 
         // Bottom row (layout:16-28 @ f4bec41): FilterEdit stretches
@@ -237,20 +237,28 @@ public final class SpellListScreen extends UiScreen {
         bottomRow.add(filterEdit).expandX().fillX().height(BOTTOM_H);
         bottomRow.add(deleteButton).height(BOTTOM_H);
 
-        effectsCell = window.add(effectsStrip).width(CONTENT_W).height(EFFECTS_H).align(Align.left);
+        // Container cells fill/expand; only the effects strip
+        // keeps an exact height (it lays its icons out inside
+        // itself at a fixed row height and cannot stretch).
+        // Caption row first: panel top border above, effects
+        // strip below (three-row top stack, no overlap).
+        Table captionBar = new Table(skin);
+        captionBar.setBackground(titlePlateBackground);
+        Cell<?> captionCell = window.add(captionBar).fillX().height(MwWindow.CAPTION_H).align(Align.left);
         window.row();
-        spellAreaCell = window.add(spellArea).width(CONTENT_W).height(VIEW_H).align(Align.left)
+        effectsCell = window.add(effectsStrip).fillX().height(EFFECTS_H).align(Align.left);
+        window.row();
+        spellAreaCell = window.add(spellArea).fillX().fillY().expandY().align(Align.left)
             .padTop(GAP);
         window.row();
-        bottomCell = window.add(bottomRow).width(CONTENT_W).height(BOTTOM_H).align(Align.left)
+        bottomCell = window.add(bottomRow).fillX().align(Align.left)
             .padTop(GAP);
         window.row();
-        window.setSize(WIN_W, WIN_H);
-        // Pin button at the window top-right (windowpinnablebase.cpp
-        // @ f4bec41), mirroring MapScreen; exact spot in relayout.
+        window.pack();
+        // Pin button rides the caption row at the right
+        // (windowpinnablebase.cpp @ f4bec41), mirroring MapScreen.
         pinButton = new Image(pinUpArt);
         pinButton.setSize(19f, 19f);
-        pinButton.setPosition(WIN_W - 24f, WIN_H - 23f);
         pinButton.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
@@ -260,10 +268,8 @@ public final class SpellListScreen extends UiScreen {
                 }
             }
         });
-        window.addActor(pinButton);
+        MwWindow.captionCells(captionBar, captionCell, titlePlate, pinButton);
         ((Group) root()).addActor(window);
-        // Sibling after the window so it draws over the top border.
-        ((Group) root()).addActor(titlePlate);
     }
 
     // School buttons are not in the OpenMW layout; see class doc.
@@ -398,7 +404,7 @@ public final class SpellListScreen extends UiScreen {
                 lastType = row.type();
                 if (!firstGroup && divider != null) {
                     // Group separator (spellview.cpp:240-246 @ f4bec41, MW_HLine).
-                    rows.add(new Image(divider)).fillX().height(4f).padTop(4f).row();
+                    rows.add(new Divider(divider)).fillX().padTop(4f).row();
                 }
                 firstGroup = false;
                 rows.add(groupHeading(row.type())).fillX().padTop(6f).row();
@@ -469,7 +475,6 @@ public final class SpellListScreen extends UiScreen {
             || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
         if (row.type() == SpellListModel.TYPE_ENCHANTED_ITEM) {
             titlePlate.setText(row.name());
-            layoutTitlePlate();
             if (listener != null) {
                 listener.onEnchantedItemSelected(row.id());
             }
@@ -479,7 +484,6 @@ public final class SpellListScreen extends UiScreen {
             }
         } else {
             titlePlate.setText(row.name());
-            layoutTitlePlate();
             if (listener != null) {
                 listener.onSpellSelected(row.id());
             }
@@ -562,19 +566,6 @@ public final class SpellListScreen extends UiScreen {
             text = model.getItem(model.getSelectedIndex()).name();
         }
         titlePlate.setText(text);
-        layoutTitlePlate();
-    }
-
-    // Centered on the window's top border; width capped at the
-    // window width so a long spell name cannot slide off-window.
-    private void layoutTitlePlate() {
-        float plateW = Math.min(titlePlate.getPrefWidth(), window.getWidth());
-        float plateH = titlePlate.getPrefHeight();
-        titlePlate.setSize(plateW, plateH);
-        if (stageWidth > 0f && stageHeight > 0f) {
-            titlePlate.setPosition(window.getX() + (window.getWidth() - plateW) * 0.5f,
-                window.getY() + window.getHeight() - plateH * 0.5f);
-        }
     }
 
     // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
@@ -645,34 +636,29 @@ public final class SpellListScreen extends UiScreen {
     /**
      * Tracked-window placement (spellwindow via trackWindow
      * @ f4bec41): the regular fraction rect (.63,.39,.36,.51 of the
-     * view, settings-default.cfg:711-712), clamped on-screen, with
-     * the list area taking the rect height. Stage size arrives in
-     * design units (gui-scaled viewport).
+     * view, settings-default.cfg:711-712) anchors the position
+     * only; the outer size packs to content floored at the
+     * design size and the list area fills it. Stage size arrives
+     * in design units (gui-scaled viewport).
      */
     public void onResize(float stageWidth, float stageHeight) {
         this.stageWidth = stageWidth;
         this.stageHeight = stageHeight;
+        // Outer size packs to content floored at the design
+        // size; the fraction rect only anchors the position
+        // (top-left corner at the rect's top-left).
+        MwWindow.packFit(window, stageWidth, stageHeight, WIN_W, WIN_H);
         float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
-        window.setSize(rect[2], rect[3]);
-        window.setPosition(rect[0], rect[1], Align.bottomLeft);
-        relayout(rect[2], rect[3]);
-        layoutTitlePlate();
+        float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
+        float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
+            stageHeight - window.getHeight()));
+        window.setPosition(wx, wy, Align.bottomLeft);
+        relayout(window.getWidth(), window.getHeight());
     }
 
-    // Content width follows the window; the spell view takes the
-    // height left after the effects strip, gaps, and bottom row
-    // (the design slack of 50px absorbs the panel insets).
+    // Cells fill/expand inside the packed window; no exact
+    // positioning remains (the pin lives in the caption row).
     private void relayout(float w, float h) {
-        float contentW = Math.max(0f, w - inL - inR);
-        float fixedH = EFFECTS_H + BOTTOM_H + 2f * GAP;
-        float slack = WIN_H - (fixedH + VIEW_H);
-        float viewH = Math.max(80f, h - slack - fixedH);
-        effectsCell.width(contentW);
-        spellAreaCell.width(contentW).height(viewH);
-        schoolRowCell.width(contentW);
-        listCell.width(contentW).height(Math.max(40f, viewH - SCHOOL_ROW_H));
-        bottomCell.width(contentW);
-        pinButton.setPosition(w - 24f, h - 23f);
         window.invalidateHierarchy();
     }
 }

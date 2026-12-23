@@ -94,4 +94,45 @@ class InventoryWindowGeometryTest {
         assertEquals(42f, cells.get(6).getX(), 0.5f);
         assertEquals(cells.get(0).getY(), cells.get(6).getY(), 0.5f);
     }
+
+    // Regression: pane heights were the full client height, not
+    // the area inside the thin ring, so both pane tables hung
+    // below the body and the grid scrollbar painted over the
+    // ring's bottom line. Null-art layout cannot see this (all
+    // insets are 0), so build with synthetic panel/ring insets.
+    @Test
+    void itemGridStaysInsideRingWithInsets() throws Exception {
+        Skin skin = UiTestSupport.testSkin();
+        InventoryWindow w = new InventoryWindow(skin, UiTestSupport.mockPanel(),
+            UiTestSupport.mockThinPanel(), null, null, null, null, null);
+        List<ItemModel.ItemStack> stacks = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            stacks.add(stack("item" + i));
+        }
+        w.updatePlayer(stacks, List.of(), 10, 100, 21);
+        UiTestSupport.layout(w);
+        validateAll(w);
+
+        ItemView view = w.getItemView();
+        Actor pane = view.getParent();
+        Actor body = pane.getParent();
+        assertTrue(stageBottom(pane) >= stageBottom(body) - 0.01f,
+            "right pane bottom " + stageBottom(pane) + " below body " + stageBottom(body));
+        assertTrue(stageBottom(view) >= stageBottom(pane) - 0.01f,
+            "item view bottom " + stageBottom(view) + " below pane " + stageBottom(pane));
+        // The scroll view sits inside the pane ring insets, so
+        // the ring (bottom border included) is not painted over
+        // by the grid or its scrollbar.
+        Actor scroll = scrollViewOf(view);
+        assertEquals(2f, scroll.getX(), 0.01f);
+        assertEquals(2f, scroll.getY(), 0.01f);
+        assertTrue(scroll.getWidth() <= view.getWidth() - 4f,
+            "scroll width " + scroll.getWidth() + " in view " + view.getWidth());
+        assertTrue(scroll.getHeight() <= view.getHeight() - 4f,
+            "scroll height " + scroll.getHeight() + " in view " + view.getHeight());
+    }
+
+    private static float stageBottom(Actor actor) {
+        return actor.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(0, 0)).y;
+    }
 }

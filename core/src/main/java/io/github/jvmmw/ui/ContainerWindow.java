@@ -65,7 +65,7 @@ public final class ContainerWindow extends UiScreen {
     private final float thinT;
     private final float thinB;
     private final Skin skin;
-    private final Label title;
+    private final TitlePlate titlePlate;
     private final ItemView itemView;
     private final float inL;
     private final float inR;
@@ -98,12 +98,22 @@ public final class ContainerWindow extends UiScreen {
     /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
     public ContainerWindow(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
             DragAndDrop dragAndDrop) {
+        this(skin, background, thinBorder, divider, null, dragAndDrop);
+    }
+
+    /** Frame + caption-plate ctor (plate art: MenuTextures.titlePlate()). */
+    public ContainerWindow(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
+            Drawable titlePlateBackground, DragAndDrop dragAndDrop) {
         super("container", new Group());
         this.skin = skin;
         this.dragAndDrop = dragAndDrop;
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
+        // Body fills the window when the pack floor makes the
+        // window bigger than the content pref (the expanding
+        // item view needs the slack height).
+        frame.bodyCell().expand().fill();
         thinL = thinBorder == null ? 0f : thinBorder.getLeftWidth();
         thinR = thinBorder == null ? 0f : thinBorder.getRightWidth();
         thinT = thinBorder == null ? 0f : thinBorder.getTopHeight();
@@ -113,7 +123,8 @@ public final class ContainerWindow extends UiScreen {
         inT = background == null ? 0f : background.getTopHeight();
         inB = background == null ? 0f : background.getBottomHeight();
         hasDivider = divider != null;
-        title = new Label("", skin, "title");
+        titlePlate = new TitlePlate(skin, titlePlateBackground);
+        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
         itemView = new ItemView(skin);
         itemView.setListener(new ItemView.Listener() {
             @Override
@@ -173,15 +184,14 @@ public final class ContainerWindow extends UiScreen {
         buttons.add(takeButton).padRight(8f);
         buttons.add(closeButton);
 
-        body.add(title).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            // Explicit cell width (resized in onResize): fillX alone
-            // lets the divider's natural texture width widen the
-            // column past the window frame at small stage sizes.
-            dividerCell = body.add(new Image(divider)).height(2f).padBottom(6f);
+            dividerCell = body.add(new Divider(divider)).fillX().padBottom(6f);
             body.row();
         }
-        itemViewCell = body.add(itemView).width(436f).height(300f).padBottom(8f);
+        // The grid fills whatever height the packed window has
+        // (floored at the design size in onResize); no exact
+        // pixel size on this container cell.
+        itemViewCell = body.add(itemView).fillX().fillY().expandY().padBottom(8f);
         body.row();
         body.add(buttons).align(Align.center);
         window.pack();
@@ -247,7 +257,7 @@ public final class ContainerWindow extends UiScreen {
         boolean loot = isActor && dead;
         mode = isNpc && !loot && !lootAnyway ? Mode.Pickpocket : Mode.Loot;
         disposeCorpseButton.setVisible(loot);
-        title.setText(heading == null ? "" : heading);
+        titlePlate.setText(heading == null ? "" : heading);
         source = stacks == null ? List.of() : List.copyOf(stacks);
         refreshView();
         itemView.resetScrollBars();
@@ -258,7 +268,7 @@ public final class ContainerWindow extends UiScreen {
     public void show(String heading, List<ItemStack> stacks, Mode showMode, boolean corpse) {
         mode = showMode == null ? Mode.Loot : showMode;
         disposeCorpseButton.setVisible(corpse);
-        title.setText(heading == null ? "" : heading);
+        titlePlate.setText(heading == null ? "" : heading);
         source = stacks == null ? List.of() : List.copyOf(stacks);
         refreshView();
         itemView.resetScrollBars();
@@ -466,28 +476,29 @@ public final class ContainerWindow extends UiScreen {
     /**
      * Tracked-window placement (container via trackWindow @ f4bec41):
      * the regular fraction rect (.49,.54,.39,.38 of the view,
-     * settings-default.cfg:722-723; loot and dead-view share it),
-     * clamped on-screen, with the item view taking the rect. Stage
-     * size arrives in design units (gui-scaled viewport).
+     * settings-default.cfg:722-723; loot and dead-view share it)
+     * anchors the position only; the outer size packs to content
+     * and the item view fills it. Stage size arrives in design
+     * units (gui-scaled viewport).
      */
     public void onResize(float stageWidth, float stageHeight) {
+        // Outer size packs to content, floored at the design
+        // size (436x300 item view plus the fixed rows): below
+        // the floor the buttons row and grid spill past the
+        // frame at small stage sizes. The fraction rect only
+        // anchors the position (top-left corner at the rect's
+        // top-left, clamped on-stage).
         float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
-        float fixedH = title.getPrefHeight() + 2f + (hasDivider ? 8f : 0f) + 8f
+        // Title lives on the caption plate (top strip), not a row.
+        float fixedH = (hasDivider ? 8f : 0f) + 8f
             + disposeCorpseButton.getPrefHeight();
-        // Minimum size is the design size (436x300 item view plus the
-        // fixed rows): below it the buttons row and grid spill past
-        // the frame at small stage sizes. Grow + clamp is the
-        // MwWindow recipe sequence.
         float minW = inL + inR + thinL + thinR + 436f;
-        float minH = inT + inB + thinT + thinB + fixedH + 8f + 300f;
-        MwWindow.growToMin(rect, stageWidth, stageHeight, minW, minH);
-        itemViewCell.width(Math.max(42f, rect[2] - inL - inR - thinL - thinR))
-            .height(Math.max(42f, rect[3] - inT - inB - thinT - thinB - fixedH));
-        if (dividerCell != null) {
-            dividerCell.width(Math.max(42f, rect[2] - inL - inR - thinL - thinR));
-        }
-        window.setSize(rect[2], rect[3]);
-        window.setPosition(rect[0], rect[1], Align.bottomLeft);
+        float minH = inT + MwWindow.CAPTION_H + inB + thinT + thinB + fixedH + 8f + 300f;
+        MwWindow.packFit(window, stageWidth, stageHeight, minW, minH);
+        float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
+        float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
+            stageHeight - window.getHeight()));
+        window.setPosition(wx, wy, Align.bottomLeft);
         window.invalidateHierarchy();
     }
 }

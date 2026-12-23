@@ -99,7 +99,7 @@ public final class WaitDialogScreen extends UiScreen {
 
         window.add(new Label("Rest / Wait", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(dateLabel).align(Align.center).padBottom(6f).row();
         window.add(hourSlider).width(240f).padBottom(4f).row();

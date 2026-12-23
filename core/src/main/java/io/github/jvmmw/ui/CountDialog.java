@@ -110,7 +110,7 @@ public final class CountDialog extends UiScreen {
 
         window.add(labelText).align(Align.center).padBottom(4f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(itemText).align(Align.center).padBottom(6f).row();
         window.add(slider).width(220f).padBottom(6f).row();

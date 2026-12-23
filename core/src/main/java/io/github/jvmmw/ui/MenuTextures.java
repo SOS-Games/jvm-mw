@@ -127,14 +127,19 @@ public final class MenuTextures {
             // design): 8px on left/right/bottom; the 28px top includes the
             // caption strip, which screens reserve via the layout TitlePlate
             // overlaps, so the symmetric padding only carries the 8px sides.
-            // Padding is beyond the frame, hence 8 - 4px border = 4.
-            panel.setPadding(4f, 4f);
+            // No extra padding inside the frame: the outer
+            // border sits directly against the caption row
+            // (top) and the inner ring (sides/bottom).
             // The stage scales the whole interface from an 800x600 design
             // size (like OpenMW); the border gets a little extra on top.
             panel.setScale(2f);
             // Skin border size (same file:736-753 @ f4bec41): TB_T is 4px tall,
             // TB_L 4px wide, TB_TL corner 4x4, all in design px.
             panel.setBorderThickness(4f);
+            // The caption bar is its own row inside the frame
+            // (MwWindow.frame), so the panel top border stays
+            // the same thickness as the sides (the outer border
+            // of the three-row top stack).
             TextureRegion[] buttonPieces = frame(cache, "menu_button_frame_", null);
             FrameDrawable up = new FrameDrawable(buttonPieces, new Color(0.05f, 0.06f, 0.12f, 1f));
             up.setPadding(10f, 6f);
@@ -147,6 +152,9 @@ public final class MenuTextures {
             // the window panel's black fill.
             FrameDrawable thinPanel = new FrameDrawable(buttonPieces, new Color(0f, 0f, 0f, 0.84f));
             thinPanel.setBorderThickness(2f);
+            // Our TiledDrawable reports the strip's natural size as
+            // its minimum, so divider rows take the texture height
+            // and the tiles fit exactly.
             com.badlogic.gdx.scenes.scene2d.utils.Drawable divider =
                 new TiledDrawable(piece(cache, "menu_divider"));
             com.badlogic.gdx.scenes.scene2d.utils.Drawable track =

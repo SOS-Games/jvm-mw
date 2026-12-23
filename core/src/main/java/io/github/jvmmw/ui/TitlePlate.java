@@ -10,8 +10,9 @@ import com.badlogic.gdx.utils.Align;
 
 /**
  * Window caption plate: a centered label over the caption background
- * (MenuTextures.titlePlate()). Screens place it overlapping the window's
- * top border, centered on the top edge. Preferred size is the label size
+ * (MenuTextures.titlePlate()). Screens place it in the window's
+ * caption row (MwWindow.captionCells), centered between expanding
+ * spacers. Preferred size is the label size
  * plus 16px wide and 2px tall in total, with a 20px minimum height
  * matching the OpenMW caption strip (offset height 20:
  * files/data/mygui/openmw_windows.skin.xml:852 @ f4bec41, HB_ALL

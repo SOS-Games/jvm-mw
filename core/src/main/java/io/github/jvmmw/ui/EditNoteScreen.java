@@ -95,7 +95,7 @@ public final class EditNoteScreen extends UiScreen {
 
         window.add(new Label("Edit note", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(noteField).width(300f).padBottom(10f).row();
         window.add(buttons).align(Align.center);

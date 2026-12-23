@@ -1,126 +1,231 @@
-# UI framework
+# UI framework: approach, lessons, and debugging
 
-The shared machinery every game screen stands on: one stage, one
-input owner, one way to ask for data. Breakdown for the UI and
-audio section of [big-topics.md](big-topics.md); screen-specific
-rules live in their owning specs (dialogue, map, trading, and so
-on), never here.
+How game screens are built, what broke along the way, and how to
+see what a screen is doing without guessing. Per-menu layout
+numbers (widget trees, positions, tracked-window fractions) live
+in [menu-geometry.md](menu-geometry.md); screen-specific rules
+live in their owning specs. This document owns the shared
+machinery: one stage, one input owner, one sizing policy.
 
-## Where things stand
+## Approach
 
-- Scene2D exists: one `Stage` with a programmatic `Skin` and
-  libGDX's default bitmap font. It carries the loading label, the
-  position readout, help text, and the hour label.
-- Mouse look locks the cursor on click; `Esc` unlocks. The stage
-  and the camera both want input today, and debug keys (F3 dumps,
-  F4 to F7 overlays) share the keyboard with play.
-- No game fonts, no window widgets beyond labels, and no screen
-  besides the always-on debug overlay. Nothing remembers explored
-  state for a map to draw later.
-
-## Design
-
-- **One screen at a time on the stage.** A screen is a Scene2D
-  group with an enter and exit. Opening a screen releases the
-  mouse from camera look and pauses camera input; closing returns
-  both. Debug overlays stay available under screens, never above
-  them.
+- **Keep libGDX Scene2D, add a thin recipe layer.** Early windows
+  hand-rolled table trees and hit libGDX defaults one by one
+  (centering, overflow, no group clipping). Instead of switching
+  frameworks, `ui/MwWindow` encodes the safe pattern once and
+  screens adopt it. Framework defaults are the trap; the recipe
+  is the fix.
 - **Data in, events out.** A screen receives a plain snapshot of
-  what it shows (health values, inventory entries, topic list) and
-  returns player choices as events. Screens never reach into cell
-  builders, bullet bodies, or actor internals. The same snapshot
-  types feed headless tests.
-- **Game fonts from data.** Font files load through the VFS like
-  every other asset and build the skin once. Falls back to the
-  default font only when a file is missing, and says so in the
-  log. No font ships in the repo.
-- **UI textures from data.** Menu and window art loads through the
-  VFS from the player's own data files, like terrain and mesh
-  textures. No UI art ships in the repo, and hand-drawn art never
-  substitutes for a missing texture; a missing one falls back to
-  flat color and says so in the log.
-- **Fixed logical resolution.** Screens lay out at one logical
-  size and scale to the window, so a screenshot at any window size
-  shows the same arrangement. The 3D view is untouched by this.
-- **Keyboard ownership is explicit.** While a screen is open it
-  owns its keys; `Esc` closes the top screen first. The `E`
-  activate verb and camera keys stop reaching the world. Debug
-  dump keys keep working everywhere, they are the safety net.
+  what it shows (health values, inventory entries, topic list)
+  and returns player choices as events. Screens never reach into
+  cell builders, physics bodies, or actor internals. The same
+  snapshot types feed headless tests.
+- **One screen at a time on the stage.** Opening a screen
+  releases the mouse from camera look and pauses camera input;
+  closing returns both. Debug overlays stay available under
+  screens, never above them. `Esc` unwinds one screen at a time.
+- **Outer boxes pack to their contents, always.** Windows and
+  containers size to their insides via `MwWindow.packFit`
+  (floored at the OpenMW design minimum, capped at the stage).
+  Exact pixel sizes belong only to leaf elements with nothing
+  inside that could stretch them: buttons, bars, icons, the map
+  canvas. Packed boxes survive stage and window resizes;
+  exact-pixel outer sizes crush or spill instead.
+- **Tracked-window fractions anchor, they do not size.** OpenMW
+  tracked windows carry fraction rects from the settings file.
+  We keep them as position anchors (top-left corner at the
+  rect's top-left, clamped on-stage) and as minimum-size
+  floors. The one exception is a scroll viewport, which cannot
+  size itself from unbounded content: the fraction budgets the
+  pane split, then the window packs around the result.
+- **The top stack is three rows, nothing overlapping.** Panel
+  top border (outer border), caption row (20px design: centered
+  title plate, pin button at the right), body whose thin ring
+  top edge forms the caption row's bottom border. This mirrors
+  OpenMW's MW_Window skin. The book window is the exception: its
+  parchment fills the window, so it has no caption row.
+- **OpenMW layout numbers are the spec.** Sizes, gaps, and
+  paddings come from the `.layout` files inventoried in
+  [menu-geometry.md](menu-geometry.md), at the pinned commit.
+  Where OpenMW rebuilds panes at window size (inventory
+  adjustPanes, stats pane split), we rebuild at the packed
+  size instead of the fraction rect.
+- **Fonts and textures come from the player's data.** Font files
+  load through the VFS like every other asset; missing files
+  fall back and say so in the log. The bitmap font runs at its
+  native size setting — stretching it larger only blurs.
+  Screens lay out at one logical size and scale to the window,
+  so a screenshot at any window size shows the same arrangement.
 
-## Slices
+## Components
 
-1. Screen stack on the existing stage, camera input released while
-   open, game font loading with fallback. No new screens: the debug
-   overlay moves onto the stack so behavior is provably unchanged.
-   **Done.**
-2. The HUD bars screen reading combat core pools, opening the
-   pattern every later screen follows. **Done**: bars plus crosshair
-   in `ui/HudScreen`, fed by `ActorVitals` (combat-core slice 1).
-3. One real screen end to end (loot pane or barter) proving data
-   snapshots and event return, after its owning spec lands.
+- `ui/MwWindow` — frame recipe (`frame`, `captionCells`,
+  `packFit`, `clampPosition`), top-left table defaults (`tl()`).
+- `ui/FrameDrawable` — nine-patch panel/ring/plate art with
+  border-thickness control. Reports no minimum size; callers
+  must size cells explicitly where it matters.
+- `ui/TitlePlate` — caption label over the head-block plate;
+  lives in the caption row, never as an overlay.
+- `ui/Divider` + `ui/TiledDrawable` — the menu_divider strip as
+  a row component. Reports its natural size, tiles both ways.
+  OpenMW has no separator widget; this is vanilla texture
+  heritage, kept because it reads as the reference windows do.
+- `ui/ClippedGroup` — scissor-clips children to its rect, for
+  page containers whose text fragments overflow by design.
+- `ui/ItemView` — the 42px icon grid. Its ring is a padded
+  pane table; the scroll view sits inside the ring insets so
+  icons and the scrollbar never paint over the border.
+- `ui/GeometryBatch` — capture batch behind the geo/gray
+  screenshot modes; honors the GL scissor scroll panes set.
+- `ui/MenuTextures` — loads menu art from data (panels, rings,
+  plates, divider, pin art) with flat-color fallbacks.
 
-## Windows: the MwWindow recipe
+## Lessons learned
 
-New tracked windows build through `ui/MwWindow` instead of
-hand-rolling a table tree. The recipe encodes the traps the
-early windows hit one by one:
+Each of these cost a capture round-trip or a user report:
 
-- `MwWindow.frame(skin, panel, thin)` makes the window: panel
-  background outside, thin inner border on the body table, body
-  as the top-left cell of the window. That is the double border
-  with the title strip between the rings. The book window is
-  the exception: its parchment fills the whole window, so it
-  passes no thin ring.
-- `MwWindow.tl()` tables are top-left aligned. A libGDX table
-  centers its content block by default, which silently shifted
-  whole panes right by half the leftover width.
-- Sizing has two shapes. Fraction-tracked windows grow their
-  rect to a minimum design size with `MwWindow.growToMin`
-  (never crushed, never off stage). Fixed-content windows
-  `packFit` to the stage and clamp their position on top.
-- Page containers that let split text fragments overflow by
-  design use `ClippedGroup`, which scissors children to the
-  page rect (libGDX 1.14 groups have no clipping switch).
+- **libGDX tables center by default.** Content blocks shifted
+  right by half the leftover width. `MwWindow.tl()` (top-left)
+  is now mandatory for window tables.
+- **Packed windows can exceed the stage.** `packFit` caps the
+  window rect at the stage and floors it at the design
+  minimum, then positions clamp whole. Without the cap a tall
+  scroll pane pushes the window off-screen.
+- **Pack floors leave slack; bodies must expand to take it.**
+  A floored window is bigger than its content pref. Without
+  `bodyCell().expand().fill()` the slack sits unused and
+  expanding cells (scroll views) collapse.
+- **Pack before relayout feeds back.** Packing reads cell
+  sizes from the previous layout, so a window can never grow
+  past its last size. Scroll viewports break the loop by
+  budgeting the pane split from the fraction rect first, then
+  packing around the result.
+- **Bounds must be valid right after resize.** `packFit`
+  validates the hierarchy before returning; callers read child
+  rects immediately (title plates, pane splits, tests).
+- **Groups do not clip.** Split book/journal text fragments
+  painted outside their pages. `ClippedGroup` scissors them.
+- **libGDX's `TiledDrawable` reports no minimum size**, so
+  divider rows collapsed to zero height, and taller rows
+  anchored upward over the content above. Ours reports the
+  strip's natural size; never force a height on a raw strip.
+- **Frame art reports zero minimum size.** The pin button
+  collapsed to 0 width in its caption cell and showed only its
+  borders. Cells for such art need explicit sizes.
+- **Padding inside a border reads as a margin.** The panel
+  carried 4px padding inside its 4px border, leaving a black
+  gap between the outer border and the caption row and inner
+  ring. Removed: outer border meets both directly.
+- **Overlaid captions overlap.** Title plates and pin buttons
+  floated over a stretched thick top border, always slightly
+  misaligned. The three-row stack (border / caption row /
+  ring) replaced the overlay entirely; nothing is positioned
+  by hand any more.
+- **Pane math must subtract the ring insets.** Panes sized to
+  the full client height hung below the body, over the ring's
+  bottom line. Children size to the area inside the ring.
+- **A scroll pane's background is painted over by its own
+  content.** ItemView's ring, drawn as the scroll pane
+  background, was covered by icons and the horizontal
+  scrollbar — the bottom border vanished. The pane table
+  inset fixed it.
+- **Null art zeroes every inset.** Tests built with null
+  panels cannot see inset-driven overflow at all. Geometry and
+  containment tests now build with mock panels (below).
+- **Stretching the bitmap font only blurs.** A +2pt size hack
+  inflated every preferred size and poisoned layout. The font
+  runs at its native setting; sizes come from the setting.
+- **Section boxes are not optional.** Stats groups look like
+  layout boxes in the OpenMW layouts, but the reference
+  screenshot shows MW_Box borders. When in doubt, the picture
+  wins over the layout file.
+- **A divider under the ring reads as part of the frame.** At
+  natural size the strip sits directly under the inner ring
+  and merges with it. Zoomed crops, not full-screen views,
+  settled whether it paints.
 
-Adopted by inventory, character, container, journal, dialogue,
-barter, and book windows.
+## Testing and debugging
 
-## Testing windows
+Four layers, cheapest first. Run them in this order when a
+screen looks wrong.
 
-- **Interaction tests** drive screens through a real stage with
-  synthetic input (`InventoryInteractionTest` and friends in
-  `core/src/test/java/io/github/jvmmw/ui`).
-- **Containment tests** fail when any actor leaks outside its
-  parent or its window frame at 1280x720 and 800x600
-  (`ScreenContainmentTest`, plus the inventory and character
-  checks). Scroll-pane content and scissor-clipped page
-  fragments are exempt by rule, not by omission.
-- **Screenshot tours** capture every screen twice in one launch:
-  `.\gradlew.bat :lwjgl3:run --args="ui shots"` writes
-  `uitest/geo-*.png` (pure geometry, no textures) and
-  `uitest/gray-*.png` (real textures on gray).
-- **Golden gate**: geo/gray captures compare against
-  `uitest/golden/` (small pixel tolerance); a missing or
-  differing golden fails the run with a nonzero exit. After an
-  intentional layout change, refresh with
-  `--args="ui shots goldens"` and review the picture diffs
-  before committing the new goldens.
+### 1. Containment and geometry tests (headless)
 
-## Controls and readouts
+`.\gradlew.bat :core:test` runs the UI suite in
+`core/src/test/java/io/github/jvmmw/ui`:
 
-- `jvmmw.debug.ui=<name>` opens one screen by name for screenshot
-  testing, including with synthetic snapshot data.
-- F3 gains `screen=<name or ->` so a dump says what was open.
-- A screen that throws on open logs its name and closes; the game
-  never stays inputless because of UI.
+- **Containment tests** (`ScreenContainmentTest`, plus the
+  inventory and character copies in `InventoryInteractionTest`)
+  fail when any actor leaks outside its parent or its window
+  frame at 1280x720 and 800x600. Scroll-pane content and
+  scissor-clipped page fragments are exempt by rule, not by
+  omission: they overflow their viewport by design.
+- **Geometry regression tests** (`InventoryWindowGeometryTest`)
+  pin specific numbers: scroll area follows pane size on
+  resize, pane bottoms stay inside the ring, the scroll view
+  sits inside the pane ring insets.
+- **Mock insets.** Geometry-sensitive constructions build with
+  `UiTestSupport.mockPanel()` (4px border, the real panel
+  insets) and `mockThinPanel()` (2px ring) instead of null art.
+  Null art zeroes every inset and hides whole bug classes.
+  Pure behavior tests keep null art; they do not check layout.
+- **Interaction tests** drive screens through a real stage
+  with synthetic input (clicks, drags, pin toggles).
+
+Containment checks bounds, not paint order. A scrollbar that
+paints over a border has perfectly contained bounds — that
+class of bug is caught by captures (below), not by these tests.
+
+### 2. Screenshot tours (one command)
+
+`.\gradlew.bat :lwjgl3:run --args="ui shots"` captures every
+screen twice in one launch:
+
+- `uitest/geo-<screen>.png` — pure geometry: colorized widget
+  rects with black center dots, no textures. Overlaps and
+  leaks are visible as wrong-colored regions crossing borders.
+- `uitest/gray-<screen>.png` — real textures and icons on gray.
+  This is the mode that looks like the game.
+
+Single screens capture the same way (`ui geo <screen>`,
+`ui gray <screen>`). Zoomed crops settle the small stuff:
+2px lines and flush borders are invisible at full-screen size.
+
+### 3. Tree dumps (text layout numbers)
+
+Every capture also writes `uitest/tree-<screen>.txt`: the
+actor tree as indented text — class, name, x/y/w/h, preferred
+and minimum sizes, table padding, label text (coordinates
+parent-relative). Layout numbers can be read, searched, and
+diffed without opening images. When a capture looks wrong,
+the tree says which actor is misplaced and by how much
+before anyone guesses.
+
+### 4. Golden gate
+
+Geo/gray captures compare against `uitest/golden/` (small
+pixel tolerance); a missing or differing golden fails the
+run with a nonzero exit. After an intentional layout change,
+refresh with `--args="ui shots goldens"`, view the changed
+captures, and only then commit the new goldens. The gate is
+deterministic on a given machine: same code, same pixels.
+
+### In game
+
+- `jvmmw.debug.ui=<name>` opens one screen by name, with
+  synthetic snapshot data, for exercising a screen without
+  playing to it.
+- F3 dumps include `screen=<name or ->`, so a report says what
+  was open.
 
 ## Checks before calling it done
 
 - Headless tests: stack open and close order, data snapshot
   conversion, font fallback path with a missing file list.
+- Containment at both stage sizes, with mock insets.
 - In game: mouse look releases and re-locks cleanly around a
-  screen, `Esc` unwinds one screen at a time, resize keeps layout,
-  F3 dumps work with a screen open.
+  screen, `Esc` unwinds one screen at a time, resize keeps
+  layout, F3 dumps work with a screen open.
 - Frame cost: stage draw stays in the HUD pass with its current
   budget; screens add no per-frame allocation.
 

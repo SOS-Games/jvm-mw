@@ -86,7 +86,7 @@ public final class BirthDialogScreen extends UiScreen {
 
         window.add(new Label("Choose your birthsign", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(list).width(300f).height(200f).padBottom(6f).row();
         window.add(detailLabel).align(Align.left).padBottom(8f).row();

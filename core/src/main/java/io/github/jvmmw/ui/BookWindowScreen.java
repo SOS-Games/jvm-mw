@@ -161,7 +161,7 @@ public final class BookWindowScreen extends UiScreen {
 
         body.add(title).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            body.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            body.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         body.add(pages).padBottom(4f).row();
         body.add(numbers).fillX().padBottom(6f).row();

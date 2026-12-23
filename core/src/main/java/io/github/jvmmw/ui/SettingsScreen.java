@@ -97,7 +97,7 @@ public final class SettingsScreen extends UiScreen {
 
         window.add(new Label("Options", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(tabRows).padBottom(6f).row();
         window.add(list).width(380f).height(280f).padBottom(8f).row();

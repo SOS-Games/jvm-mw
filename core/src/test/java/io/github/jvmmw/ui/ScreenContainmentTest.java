@@ -23,6 +23,9 @@ import java.util.Set;
  * InventoryInteractionTest; this covers the remaining tracked
  * windows (container, journal, dialogue, barter, book, count
  * dialog) through the shared UiTestSupport collectors.
+ * Constructions use the mock panel/ring drawables so insets
+ * are nonzero, as in game (null art zeroes them and hides
+ * inset-driven overflow).
  */
 class ScreenContainmentTest {
 
@@ -48,7 +51,8 @@ class ScreenContainmentTest {
     void containerContainedAtAnySize() {
         for (float[] size : SIZES) {
             Skin skin = UiTestSupport.testSkin();
-            ContainerWindow window = new ContainerWindow(skin, null, null, null);
+            ContainerWindow window = new ContainerWindow(skin, UiTestSupport.mockPanel(),
+                UiTestSupport.mockThinPanel(), null, null);
             window.show("Barrel", List.of(
                 stack("iron sword", "WEAP", 1),
                 stack("bread", "INGR", 3),
@@ -72,8 +76,8 @@ class ScreenContainmentTest {
                 "DefaultFont",
                 new JournalBooks.LinkColours(black, black, black, black, black, black),
                 month -> "Month" + month, "Day");
-            JournalWindowScreen journal = new JournalWindowScreen(skin, null, null,
-                BookWindowScreen.SoundHook.NO_OP, true);
+            JournalWindowScreen journal = new JournalWindowScreen(skin, UiTestSupport.mockPanel(),
+                UiTestSupport.mockThinPanel(), null, BookWindowScreen.SoundHook.NO_OP, true);
             journal.setListener(() -> { });
             journal.open(books, model, false);
             Stage stage = UiTestSupport.layoutAt(journal, size[0], size[1]);
@@ -89,8 +93,9 @@ class ScreenContainmentTest {
     void dialogueContainedAtAnySize() {
         for (float[] size : SIZES) {
             Skin skin = UiTestSupport.testSkin();
-            DialogueWindowScreen dialogue = new DialogueWindowScreen(skin, null, null,
-                null, null, UiScreensTest.FAKE, UiScreensTest.FAKE, "DefaultFont", null);
+            DialogueWindowScreen dialogue = new DialogueWindowScreen(skin, UiTestSupport.mockPanel(),
+                UiTestSupport.mockThinPanel(), null, null, null, null,
+                UiScreensTest.FAKE, UiScreensTest.FAKE, "DefaultFont", null);
             dialogue.setListener(new DialogueWindowScreen.Listener() {
                 @Override public void onTopicActivated(String topicId) { }
                 @Override public void onChoiceActivated(int choiceId) { }
@@ -127,7 +132,8 @@ class ScreenContainmentTest {
     void barterContainedAtAnySize() {
         for (float[] size : SIZES) {
             Skin skin = UiTestSupport.testSkin();
-            BarterScreen barter = new BarterScreen(skin, null, null);
+            BarterScreen barter = new BarterScreen(skin, UiTestSupport.mockPanel(),
+                UiTestSupport.mockThinPanel(), null, null);
             barter.setListener(new BarterScreen.Listener() {
                 @Override public void onBuyRow(int index) { }
                 @Override public void onSellRow(int index) { }
@@ -151,7 +157,7 @@ class ScreenContainmentTest {
             Skin skin = UiTestSupport.testSkin();
             BookFormatter formatter = new BookFormatter(UiScreensTest.FAKE, UiScreensTest.FAKE,
                 UiScreensTest.FAKE);
-            BookWindowScreen book = new BookWindowScreen(skin, null, null,
+            BookWindowScreen book = new BookWindowScreen(skin, UiTestSupport.mockPanel(), null, null,
                 BookWindowScreen.SoundHook.NO_OP, formatter, null, 240, 320);
             book.setListener(new BookWindowScreen.Listener() {
                 @Override public void onCloseRequest() { }
@@ -168,7 +174,7 @@ class ScreenContainmentTest {
     void countDialogContainedAtAnySize() {
         for (float[] size : SIZES) {
             Skin skin = UiTestSupport.testSkin();
-            CountDialog dialog = new CountDialog(skin, null, null);
+            CountDialog dialog = new CountDialog(skin, UiTestSupport.mockPanel(), null);
             dialog.setListener(new CountDialog.Listener() {
                 @Override public void onOkClicked(int count) { }
                 @Override public void onCancelClicked() { }

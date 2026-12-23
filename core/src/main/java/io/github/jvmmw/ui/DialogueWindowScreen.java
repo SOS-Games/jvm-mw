@@ -230,7 +230,8 @@ public final class DialogueWindowScreen extends UiScreen {
     private final Skin skin;
     private final Table window;
     private final Table body;
-    private final Label titleLabel;
+    private final TitlePlate titlePlate;
+    private final float inT;
     private final Group historyGroup;
     private final ScrollPane historyScroll;
     private final Table topicsTable;
@@ -286,6 +287,15 @@ public final class DialogueWindowScreen extends UiScreen {
     public DialogueWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
             TextColours colours, ServiceLabels labels, BookTypeset.Measurer measurer,
             BookTypeset.FontResolver fonts, String defaultFontName, PersuasionScreen persuasion) {
+        this(skin, background, thinBorder, divider, null, colours, labels, measurer, fonts,
+            defaultFontName, persuasion);
+    }
+
+    /** Frame + caption-plate ctor (plate art: MenuTextures.titlePlate()). */
+    public DialogueWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
+            Drawable titlePlateBackground, TextColours colours, ServiceLabels labels,
+            BookTypeset.Measurer measurer, BookTypeset.FontResolver fonts, String defaultFontName,
+            PersuasionScreen persuasion) {
         super("dialogue", new Group());
         this.skin = skin;
         this.divider = divider;
@@ -308,19 +318,28 @@ public final class DialogueWindowScreen extends UiScreen {
             }
         });
 
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
-        titleLabel = new Label("", skin, "title");
+        inT = background == null ? 0f : background.getTopHeight();
+        titlePlate = new TitlePlate(skin, titlePlateBackground);
+        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
         historyGroup = new Group();
         historyGroup.setSize(HISTORY_TYPES_WIDTH, HISTORY_HEIGHT);
-        historyScroll = new ScrollPane(historyGroup, skin);
-        historyScroll.setFadeScrollBars(false);
+        // History sits in its MW_Box (openmw_dialogue_window.layout
+        // @ f4bec41): the thin ring backgrounds the scroll pane.
+        ScrollPane.ScrollPaneStyle historyStyle = skin == null ? new ScrollPane.ScrollPaneStyle()
+            : new ScrollPane.ScrollPaneStyle(skin.get(ScrollPane.ScrollPaneStyle.class));
+        historyStyle.background = thinBorder;
+        historyScroll = new ScrollPane(historyGroup, historyStyle);
+        // Bars fade when idle: an always-on track paints a wide
+        // strip over the pane edge (OpenMW shows none at rest).
+        historyScroll.setFadeScrollBars(true);
         historyScroll.setScrollingDisabled(true, false);
         hoverScrollFocus(historyScroll);
         topicsTable = new Table(skin);
         ScrollPane topicsScroll = new ScrollPane(topicsTable, skin);
-        topicsScroll.setFadeScrollBars(false);
+        topicsScroll.setFadeScrollBars(true);
         topicsScroll.setScrollingDisabled(true, false);
         hoverScrollFocus(topicsScroll);
 
@@ -347,9 +366,10 @@ public final class DialogueWindowScreen extends UiScreen {
         right.add(topicsScroll).width(SIDE_WIDTH).height(TOPICS_HEIGHT).padBottom(8f).row();
         right.add(goodbyeButton).width(SIDE_WIDTH).height(23f).align(Align.left);
 
-        body.add(titleLabel).align(Align.center).expandX().padBottom(2f).row();
         Table content = new Table(skin);
-        content.add(historyScroll).width(HISTORY_WIDTH).height(HISTORY_HEIGHT).padRight(12f);
+        // History box insets (2px a side) come out of the wider
+        // cell so the 400px typeset viewport is unchanged.
+        content.add(historyScroll).width(HISTORY_WIDTH + 4f).height(HISTORY_HEIGHT).padRight(8f);
         content.add(right);
         body.add(content);
         window.pack();
@@ -437,7 +457,7 @@ public final class DialogueWindowScreen extends UiScreen {
         actorServices = services;
         companionKnown = services != null && services.companion();
         goodbye = false;
-        titleLabel.setText(actorName == null ? "" : actorName);
+        titlePlate.setText(actorName == null ? "" : actorName);
         if (greetingText != null && !greetingText.isEmpty()) {
             historyContents.add(new Response(greetingText, greetingTitle == null ? "" : greetingTitle, false));
         }
@@ -659,6 +679,17 @@ public final class DialogueWindowScreen extends UiScreen {
 
     private void addTopicRow(String label) {
         TextButton row = new TextButton(label, skin);
+        // Topic rows are plain clickable text in OpenMW, not
+        // framed buttons: keep the skin font and colours, drop
+        // every button background.
+        TextButton.TextButtonStyle style = new TextButton.TextButtonStyle(
+            skin.get(TextButton.TextButtonStyle.class));
+        style.up = null;
+        style.down = null;
+        style.over = null;
+        style.checked = null;
+        style.disabled = null;
+        row.setStyle(style);
         row.getLabel().setAlignment(Align.left);
         row.addListener(new ChangeListener() {
             @Override
@@ -673,7 +704,7 @@ public final class DialogueWindowScreen extends UiScreen {
 
     private void addSeparatorRow() {
         if (divider != null) {
-            topicsTable.add(new Image(divider)).fillX().height(2f).padTop(3f).padBottom(3f).row();
+            topicsTable.add(new Divider(divider)).fillX().padTop(3f).padBottom(3f).row();
         } else {
             topicsTable.add(new Label("", skin)).height(8f).row();
         }

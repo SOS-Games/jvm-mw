@@ -113,7 +113,8 @@ public final class JournalWindowScreen extends UiScreen {
     private final Table questsListPane;
     private final Table indexPane;
     private final Table optionsButtons;
-    private final Label titleLabel;
+    private final TitlePlate titlePlate;
+    private final float inT;
 
     private final Drawable dividerDrawable;
     private final TextButton questsButton;
@@ -149,15 +150,25 @@ public final class JournalWindowScreen extends UiScreen {
     /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
     public JournalWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
             BookWindowScreen.SoundHook sound, boolean questList) {
+        this(skin, background, thinBorder, divider, null, sound, questList);
+    }
+
+    /** Frame + caption-plate ctor (plate art: MenuTextures.titlePlate()). */
+    public JournalWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
+            Drawable titlePlateBackground, BookWindowScreen.SoundHook sound, boolean questList) {
         super("journal", new Group());
         this.skin = skin;
         this.sound = sound != null ? sound : BookWindowScreen.SoundHook.NO_OP;
         this.questList = questList;
         this.dividerDrawable = divider;
         this.thinBorder = thinBorder;
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        this.inT = background == null ? 0f : background.getTopHeight();
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
+        titlePlate = new TitlePlate(skin, titlePlateBackground);
+        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
+        titlePlate.setText("Journal");
 
         leftContainer = pageContainer(BOOK_PAGE_WIDTH, BOOK_PAGE_HEIGHT);
         rightContainer = pageContainer(BOOK_PAGE_WIDTH, BOOK_PAGE_HEIGHT);
@@ -218,11 +229,11 @@ public final class JournalWindowScreen extends UiScreen {
         topicsRows = new Table(skin);
         questsRows = new Table(skin);
         ScrollPane topicsScroll = new ScrollPane(topicsRows, skin);
-        topicsScroll.setFadeScrollBars(false);
+        topicsScroll.setFadeScrollBars(true);
         topicsScroll.setScrollingDisabled(true, false);
         hoverScrollFocus(topicsScroll);
         ScrollPane questsScroll = new ScrollPane(questsRows, skin);
-        questsScroll.setFadeScrollBars(false);
+        questsScroll.setFadeScrollBars(true);
         questsScroll.setScrollingDisabled(true, false);
         hoverScrollFocus(questsScroll);
         topicsListPane = new Table(skin);
@@ -235,10 +246,8 @@ public final class JournalWindowScreen extends UiScreen {
         optionsPane.add(indexPane).align(Align.center).row();
         optionsPane.setVisible(false);
 
-        titleLabel = new Label("Journal", skin, "title");
-        body.add(titleLabel).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            body.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            body.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         body.add(bookPane);
         window.pack();
@@ -375,9 +384,8 @@ public final class JournalWindowScreen extends UiScreen {
     private void showOptionsPane(boolean options) {
         body.reset();
         body.setBackground(thinBorder);
-        body.add(titleLabel).align(Align.center).padBottom(2f).row();
         if (dividerDrawable != null) {
-            body.add(new Image(dividerDrawable)).fillX().height(2f).padBottom(6f).row();
+            body.add(new Divider(dividerDrawable)).fillX().padBottom(6f).row();
         }
         body.add(options ? optionsPane : bookPane);
         optionsPane.setVisible(options);

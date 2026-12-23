@@ -79,6 +79,7 @@ public final class CharacterScreen extends UiScreen {
     private final Table body;
     private final Skin skin;
     private final Drawable background;
+    private final Drawable boxBackground;
     private final Drawable divider;
     private final TitlePlate titlePlate;
     // WindowPinnableBase pin (windowpinnablebase.cpp @ f4bec41), mirroring MapScreen.
@@ -101,7 +102,6 @@ public final class CharacterScreen extends UiScreen {
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
         window.setPosition(x, y);
-        placeTitlePlate();
     }
 
     public CharacterScreen(Skin skin, Drawable background, Drawable divider) {
@@ -135,17 +135,19 @@ public final class CharacterScreen extends UiScreen {
         super("character", new Group());
         this.skin = skin;
         this.background = background;
+        this.boxBackground = thinBorder;
         this.divider = divider;
         this.pinUpArt = pinUpArt;
         this.pinDownArt = pinDownArt;
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
         frame.bodyCell().expand().fill();
         titlePlate = new TitlePlate(skin, titlePlateBackground);
-        // Pin button at the window top-right (windowpinnablebase.cpp
-        // @ f4bec41), mirroring MapScreen; show() rebuilds the window
-        // children, so placeTitlePlate re-attaches it after every show.
+        // Pin button rides the caption row at the right
+        // (windowpinnablebase.cpp @ f4bec41), mirroring MapScreen.
+        // The caption row lives in the window table, outside the
+        // body, so pane rebuilds (body.clearChildren) leave it be.
         pinButton = new Image(pinUpArt);
         pinButton.setSize(19f, 19f);
         pinButton.addListener(new ClickListener() {
@@ -157,9 +159,8 @@ public final class CharacterScreen extends UiScreen {
                 }
             }
         });
-        window.addActor(pinButton);
+        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, pinButton);
         ((Group) root()).addActor(window);
-        ((Group) root()).addActor(titlePlate);
     }
 
     public void setListener(Listener listener) {
@@ -206,7 +207,6 @@ public final class CharacterScreen extends UiScreen {
         body.add(content);
         titlePlate.setText("Character");
         window.pack();
-        placeTitlePlate();
     }
 
     /**
@@ -222,7 +222,6 @@ public final class CharacterScreen extends UiScreen {
         lastSkin = useSkin;
         buildPaneAt(curW, curH);
         titlePlate.setText(data.playerName == null ? "" : data.playerName);
-        placeTitlePlate();
     }
 
     private void buildPaneAt(float w, float h) {
@@ -245,7 +244,9 @@ public final class CharacterScreen extends UiScreen {
         float inT = background == null ? 0f : background.getTopHeight();
         float inB = background == null ? 0f : background.getBottomHeight();
         float contentW = Math.max(0f, w - inL - inR);
-        float contentH = Math.max(0f, h - inT - inB);
+        float thinT = boxBackground == null ? 0f : boxBackground.getTopHeight();
+        float thinB = boxBackground == null ? 0f : boxBackground.getBottomHeight();
+        float contentH = Math.max(0f, h - inT - MwWindow.CAPTION_H - inB - thinT - thinB);
         // statswindow.cpp:104-139 @ f4bec41 (onWindowResize pane split).
         float[] panes = UiScale.statsPanes(w);
         float leftW = panes[0];
@@ -253,7 +254,7 @@ public final class CharacterScreen extends UiScreen {
         float boxW = Math.max(60f, leftW - BOX_GAP);
         float innerW = Math.max(40f, boxW - 2f * BOX_PAD);
         float barW = Math.max(36f, innerW - VITAL_LABEL_W - 8f);
-        float designContentH = Math.max(1f, WINDOW_H - inT - inB);
+        float designContentH = Math.max(1f, WINDOW_H - inT - MwWindow.CAPTION_H - inB - thinT - thinB);
         float k = contentH / designContentH;
         float vitalsH = Math.max(54f, 62f * k);
         float levelH = Math.max(54f, 62f * k);
@@ -481,23 +482,28 @@ public final class CharacterScreen extends UiScreen {
         if (divider == null) {
             return;
         }
-        content.add(new Image(divider)).padLeft(SKILL_X).width(Math.max(20f, spanW - 4f))
-            .height(2f).padTop(8f).padBottom(8f).row();
+        content.add(new Divider(divider)).padLeft(SKILL_X).width(Math.max(20f, spanW - 4f))
+            .padTop(8f).padBottom(8f).row();
     }
 
     /**
-     * Inner MW_Box table. MenuTextures exposes no dedicated box
-     * drawable yet, so boxes reuse the window frame drawable; cell
-     * padding compensates its reported inset so children land at
-     * the layout's 4px offsets on either drawable (frame or the
-     * procedural fallback).
+     * Inner MW_Box table with the thin ring background; cell
+     * padding compensates the ring's inset so children land at
+     * the layout's 4px offsets inside the border.
      */
     private Table boxTable(Skin skin, float padLeft, float padTop, float padRight, float padBottom) {
         Table box = new Table(skin);
-        // No inner frame: the OpenMW stats layout boxes are borderless
-        // (openmw_stats_window.layout @ f4bec41); only the window itself
-        // carries the panel frame. (Agent pass reused the window
-        // background here, drawing invented gold inner borders.)
+        // MW_Box section borders (openmw_stats_window.layout:12,72,115,125
+        // @ f4bec41): the thin ring backgrounds each section box. The
+        // ring's own insets come out of the pads so children keep the
+        // layout's 4px box margin.
+        if (boxBackground != null) {
+            box.setBackground(boxBackground);
+            padLeft = Math.max(0f, padLeft - boxBackground.getLeftWidth());
+            padRight = Math.max(0f, padRight - boxBackground.getRightWidth());
+            padTop = Math.max(0f, padTop - boxBackground.getTopHeight());
+            padBottom = Math.max(0f, padBottom - boxBackground.getBottomHeight());
+        }
         box.padLeft(padLeft);
         box.padTop(padTop);
         box.padRight(padRight);
@@ -531,21 +537,6 @@ public final class CharacterScreen extends UiScreen {
             whiteRegion = new TextureRegion(whiteTexture);
         }
         return whiteRegion;
-    }
-
-    /** Title plate centered on the window's top border. */
-    private void placeTitlePlate() {
-        float plateW = titlePlate.getPrefWidth();
-        float plateH = titlePlate.getPrefHeight();
-        titlePlate.setSize(plateW, plateH);
-        titlePlate.setPosition(window.getX() + (window.getWidth() - plateW) * 0.5f,
-            window.getY() + window.getHeight() - plateH * 0.5f);
-        // Pin button at the window top-right. show() clears the window
-        // children (both paths), so re-attach after every rebuild.
-        if (pinButton.getParent() != window) {
-            window.addActor(pinButton);
-        }
-        pinButton.setPosition(window.getWidth() - 24f, window.getHeight() - 23f);
     }
 
     // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
@@ -619,30 +610,34 @@ public final class CharacterScreen extends UiScreen {
     /**
      * Tracked-window placement (statswindow.cpp via trackWindow
      * @ f4bec41): the regular fraction rect (.015,.015,.4275,.45 of
-     * the view, settings-default.cfg:698-705), clamped on-screen,
-     * with panes rebuilt at the rect size (onWindowResize pane
-     * split). Stage size arrives in design units (gui-scaled
-     * viewport). The plain-lines fallback keeps its packed size at
-     * the top-left.
+     * the view, settings-default.cfg:698-705) anchors the
+     * position only. The outer size packs to the pane content
+     * floored at the design size (box heights and row heights
+     * are the layout's at that size), and panes are rebuilt at
+     * the packed size (onWindowResize pane split) so smaller
+     * stages adapt instead of crushing rows onto each other.
+     * Stage size arrives in design units (gui-scaled viewport).
+     * The plain-lines fallback keeps its packed size at the
+     * top-left.
      */
     public void onResize(float stageWidth, float stageHeight) {
         if (paneMode) {
             float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
-            // Minimum size is the design size: box heights and row
-            // heights are the layout's at that size and only grow
-            // above it, so smaller stages grow the window (still
-            // on-stage) instead of crushing rows onto each other.
-            curW = Math.min(stageWidth, Math.max(rect[2], WINDOW_W));
-            curH = Math.min(stageHeight, Math.max(rect[3], WINDOW_H));
-            buildPaneAt(curW, curH);
+            buildPaneAt(WINDOW_W, WINDOW_H);
+            MwWindow.packFit(window, stageWidth, stageHeight, WINDOW_W, WINDOW_H);
+            curW = window.getWidth();
+            curH = window.getHeight();
+            if (curW != WINDOW_W || curH != WINDOW_H) {
+                buildPaneAt(curW, curH);
+            }
             window.setPosition(
                 Math.max(0f, Math.min(rect[0], stageWidth - curW)),
-                Math.max(0f, Math.min(rect[1], stageHeight - curH)));
+                Math.max(0f, Math.min(rect[1] + rect[3] - curH, stageHeight - curH)));
         } else {
+            MwWindow.packFit(window, stageWidth, stageHeight);
             // Inset 12px at top so the caption plate stays on screen.
             window.setPosition(0f, stageHeight - window.getHeight() - 12f);
         }
-        placeTitlePlate();
     }
 
     /** One vitals line, for example "Health 84 / 100". */

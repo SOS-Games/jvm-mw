@@ -179,6 +179,44 @@ final class UiTestSupport {
         return skin;
     }
 
+    private static com.badlogic.gdx.graphics.g2d.TextureRegion mockRegion;
+
+    /**
+     * Synthetic window panel with the real MenuTextures insets
+     * (4px border, no inner padding). Null art makes every
+     * inset zero, which hides inset-driven overflow (panes
+     * sized to the full client height instead of the area
+     * inside the panel/ring); containment tests should build
+     * screens with this instead of null backgrounds.
+     */
+    static FrameDrawable mockPanel() {
+        FrameDrawable panel = new FrameDrawable(mockPieces(), Color.WHITE);
+        panel.setScale(2f);
+        panel.setBorderThickness(4f);
+        return panel;
+    }
+
+    /** Synthetic thin inner ring with the real 2px insets. */
+    static FrameDrawable mockThinPanel() {
+        FrameDrawable thin = new FrameDrawable(mockPieces(), Color.BLACK);
+        thin.setBorderThickness(2f);
+        return thin;
+    }
+
+    private static com.badlogic.gdx.graphics.g2d.TextureRegion[] mockPieces() {
+        ensureGl();
+        if (mockRegion == null) {
+            mockRegion = new com.badlogic.gdx.graphics.g2d.TextureRegion(
+                new com.badlogic.gdx.graphics.Texture(
+                    new com.badlogic.gdx.graphics.Pixmap(2, 2,
+                        com.badlogic.gdx.graphics.Pixmap.Format.RGBA8888)));
+        }
+        com.badlogic.gdx.graphics.g2d.TextureRegion[] pieces =
+            new com.badlogic.gdx.graphics.g2d.TextureRegion[9];
+        java.util.Arrays.fill(pieces, mockRegion);
+        return pieces;
+    }
+
     /** Lay a screen out the way the game does on open/resize. Returns the stage for input tests. */
     static com.badlogic.gdx.scenes.scene2d.Stage layout(UiScreen screen) {
         return layoutAt(screen, STAGE_W, STAGE_H);

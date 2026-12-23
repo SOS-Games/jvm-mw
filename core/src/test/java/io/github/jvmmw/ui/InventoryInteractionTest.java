@@ -137,6 +137,17 @@ class InventoryInteractionTest {
         return w;
     }
 
+    // Containment checks build with mock panel/ring insets so
+    // inset-driven overflow is visible (null art zeroes them).
+    private InventoryWindow windowWithMockInsets(Skin skin, Recorder recorder,
+                                                  List<ItemModel.ItemStack> stacks) {
+        InventoryWindow w = new InventoryWindow(skin, UiTestSupport.mockPanel(),
+            UiTestSupport.mockThinPanel(), null, null, null, null, null);
+        w.setListener(recorder);
+        w.updatePlayer(stacks, List.of(), 10, 100, 21);
+        return w;
+    }
+
     @Test
     void plainClickEquipsAndHoverDrivesTooltip() throws Exception {
         Skin skin = UiTestSupport.testSkin();
@@ -260,7 +271,7 @@ class InventoryInteractionTest {
         for (float[] size : new float[][] {{1280f, 720f}, {800f, 600f}}) {
             Skin skin = UiTestSupport.testSkin();
             Recorder recorder = new Recorder();
-            InventoryWindow w = windowWith(skin, recorder, List.of(
+            InventoryWindow w = windowWithMockInsets(skin, recorder, List.of(
                 stack("iron_sword", 1, ItemModel.ItemStack.Type.Normal),
                 stack("potion", 5, ItemModel.ItemStack.Type.Normal),
                 stack("iron_shield", 1, ItemModel.ItemStack.Type.Equipped),
@@ -287,7 +298,8 @@ class InventoryInteractionTest {
     void characterSheetStaysInsideItsFrameAtAnySize() throws Exception {
         for (float[] size : new float[][] {{1280f, 720f}, {800f, 600f}}) {
             Skin skin = UiTestSupport.testSkin();
-            CharacterScreen screen = new CharacterScreen(skin, null, null);
+            CharacterScreen screen = new CharacterScreen(skin, UiTestSupport.mockPanel(),
+                UiTestSupport.mockThinPanel(), null, null, null, null);
             StatsSheetModel.Input input = new StatsSheetModel.Input();
             input.playerName = "Preview Hero";
             input.raceName = "Nord";

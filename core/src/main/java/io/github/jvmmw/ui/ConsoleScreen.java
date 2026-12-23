@@ -131,7 +131,7 @@ public final class ConsoleScreen extends UiScreen {
 
         window.add(new Label("Console", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(list).width(460f).height(240f).padBottom(6f).row();
         window.add(commandField).width(460f).padBottom(6f).row();

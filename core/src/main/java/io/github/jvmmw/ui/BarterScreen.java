@@ -48,7 +48,8 @@ public final class BarterScreen extends UiScreen {
     private final Table yours;
     private final Table buyPile;
     private final Table sellPile;
-    private final Label title;
+    private final TitlePlate titlePlate;
+    private final float inT;
     private final Label yourGold;
     private final Label merchantGold;
     private final Label balance;
@@ -66,11 +67,19 @@ public final class BarterScreen extends UiScreen {
 
     /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
     public BarterScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider) {
+        this(skin, background, thinBorder, divider, null);
+    }
+
+    /** Frame + caption-plate ctor (plate art: MenuTextures.titlePlate()). */
+    public BarterScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
+            Drawable titlePlateBackground) {
         super("barter", new Group());
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        inT = background == null ? 0f : background.getTopHeight();
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
-        title = new Label("", skin, "title");
+        titlePlate = new TitlePlate(skin, titlePlateBackground);
+        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
         stock = new Table(skin);
         yours = new Table(skin);
         buyPile = new Table(skin);
@@ -148,9 +157,8 @@ public final class BarterScreen extends UiScreen {
         buttons.add(offer).padRight(6f);
         buttons.add(cancel);
 
-        body.add(title).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            body.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            body.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         body.add(columns).padBottom(8f).row();
         body.add(piles).padBottom(8f).row();
@@ -182,7 +190,7 @@ public final class BarterScreen extends UiScreen {
                      List<String> buyPileRows, List<String> sellPileRows,
                      String yourGoldText, String merchantGoldText, String balanceText, String statusText,
                      Skin skin) {
-        title.setText(merchantName);
+        titlePlate.setText(merchantName);
         yourGold.setText(yourGoldText);
         merchantGold.setText(merchantGoldText);
         balance.setText(balanceText);

@@ -80,7 +80,7 @@ public final class ClassQuestionScreen extends UiScreen {
 
         window.add(questionLabel).align(Align.center).padBottom(8f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(8f).row();
+            window.add(new Divider(divider)).fillX().padBottom(8f).row();
         }
         window.add(answerRows).padBottom(10f).row();
         window.add(buttons).align(Align.center);

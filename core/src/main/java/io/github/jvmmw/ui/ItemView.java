@@ -8,6 +8,7 @@ import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
+import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 
 import java.util.ArrayList;
@@ -63,6 +64,9 @@ public final class ItemView extends Group {
     private int itemCount;
     private int rows = 1;
     private Listener listener;
+    // Pane table carrying the ring background (setPaneBackground);
+    // the scroll view fills its padded cell, inside the ring.
+    private final Table paneTable;
 
     // OpenMW itemview.cpp:22-26 @ f4bec41 (ItemView ctor); the ScrollView
     // child of initialiseOverride (:35-44) is built here instead.
@@ -93,7 +97,9 @@ public final class ItemView extends Group {
                 return true;
             }
         });
-        addActor(scrollView);
+        paneTable = new Table(skin);
+        paneTable.add(scrollView).expand().fill();
+        addActor(paneTable);
     }
 
     public void setListener(Listener listener) {
@@ -116,7 +122,8 @@ public final class ItemView extends Group {
     // scroll area stayed at its first size forever.
     @Override
     protected void sizeChanged() {
-        scrollView.setSize(getWidth(), getHeight());
+        paneTable.setBounds(0f, 0f, getWidth(), getHeight());
+        paneTable.validate();
         layoutWidgets();
     }
 
@@ -294,14 +301,30 @@ public final class ItemView extends Group {
         scrollView.setScrollPercentX(Math.max(0f, Math.min(1f, percent)));
     }
 
-    /** MW_ItemView border: thin frame drawn by the scroll pane itself. */
+    /**
+     * MW_ItemView border: thin frame backing the pane table.
+     * The scroll view fills the table's padded cell, inside
+     * the frame's insets, so the border stays visible around
+     * the grid (as a scroll-pane background it was painted
+     * over by the icons and the horizontal scrollbar, cutting
+     * off the bottom border in particular).
+     */
     public void setPaneBackground(com.badlogic.gdx.scenes.scene2d.utils.Drawable background) {
-        if (background == null || scrollView.getStyle() == null) {
+        if (background == null) {
             return;
         }
-        ScrollPane.ScrollPaneStyle style = new ScrollPane.ScrollPaneStyle(scrollView.getStyle());
-        style.background = background;
-        scrollView.setStyle(style);
+        paneTable.setBackground(background);
+        paneTable.pad(background.getTopHeight(), background.getLeftWidth(),
+            background.getBottomHeight(), background.getRightWidth());
+        if (scrollView.getStyle() != null) {
+            // The ring now comes from the pane table; clear the
+            // scroll pane's own background so it does not draw
+            // a second frame inside the insets.
+            ScrollPane.ScrollPaneStyle style = new ScrollPane.ScrollPaneStyle(scrollView.getStyle());
+            style.background = null;
+            scrollView.setStyle(style);
+        }
+        paneTable.invalidate();
     }
 
     /** Same art at a capped minimum size (12px bar thickness). */

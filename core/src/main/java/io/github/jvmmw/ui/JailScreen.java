@@ -39,7 +39,7 @@ public final class JailScreen extends UiScreen {
 
         window.add(new Label("Jail", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(captionLabel).align(Align.center).padBottom(8f).row();
         window.add(progress).width(240f);

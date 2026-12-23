@@ -28,6 +28,7 @@ public final class FrameDrawable implements Drawable {
     private float padY;
     private float scale = 1f;
     private float borderThickness;
+    private float topBorderThickness;
     private static TextureRegion white;
 
     /**
@@ -73,6 +74,16 @@ public final class FrameDrawable implements Drawable {
         borderThickness = px;
     }
 
+    /**
+     * Fixed top border thickness in draw units, overriding the
+     * uniform thickness for the top edge only (window caption
+     * bars are thicker than the side/bottom borders). Zero (the
+     * default) keeps the uniform thickness.
+     */
+    public void setTopBorderThickness(float px) {
+        topBorderThickness = px;
+    }
+
     /** Effective border thickness: the fixed value if set, else corner height times scale. */
     public float getBorderThickness() {
         return borderThickness > 0f ? borderThickness : topLeft.getRegionHeight() * scale;
@@ -86,6 +97,10 @@ public final class FrameDrawable implements Drawable {
         return borderThickness > 0f ? borderThickness : region.getRegionHeight() * scale;
     }
 
+    private float effTopHeight(TextureRegion region) {
+        return topBorderThickness > 0f ? topBorderThickness : effHeight(region);
+    }
+
     /** Multiply every drawn pixel by this color (hover brightening). */
     public void setTint(float r, float g, float b, float a) {
         tint.set(r, g, b, a);
@@ -95,7 +110,7 @@ public final class FrameDrawable implements Drawable {
     public void draw(Batch batch, float x, float y, float width, float height) {
         float lw = effWidth(topLeft);
         float rw = effWidth(topRight);
-        float th = effHeight(topLeft);
+        float th = effTopHeight(topLeft);
         float bh = effHeight(bottomLeft);
         saved.set(batch.getColor());
         if (center != null) {
@@ -168,7 +183,7 @@ public final class FrameDrawable implements Drawable {
 
     @Override
     public float getTopHeight() {
-        return effHeight(topLeft) + padY;
+        return effTopHeight(topLeft) + padY;
     }
 
     @Override
@@ -210,6 +225,6 @@ public final class FrameDrawable implements Drawable {
 
     @Override
     public float getMinHeight() {
-        return effHeight(topLeft) + effHeight(bottomLeft);
+        return effTopHeight(topLeft) + effHeight(bottomLeft);
     }
 }

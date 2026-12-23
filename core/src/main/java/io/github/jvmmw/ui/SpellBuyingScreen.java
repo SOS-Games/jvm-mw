@@ -73,7 +73,7 @@ public final class SpellBuyingScreen extends UiScreen {
 
         window.add(new Label("Spells for Sale", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new com.badlogic.gdx.scenes.scene2d.ui.Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(list).width(400f).height(300f).padBottom(8f).row();
         window.add(goldLabel).align(Align.center).padBottom(6f).row();

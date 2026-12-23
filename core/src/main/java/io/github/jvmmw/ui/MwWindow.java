@@ -17,22 +17,37 @@ import com.badlogic.gdx.utils.Align;
  * hand-built differently in each window.
  *
  * <p>A {@link Frame} is the outer window table with the panel
- * background, holding one body table at its top-left; the body
- * carries the thin inner border when one is supplied and holds
- * all content rows. Title plates stay separate actors positioned
- * by each window (their captions differ), following the pattern
- * in {@link InventoryWindow} and {@link CharacterScreen}.
+ * background, stacked in three rows with nothing overlapping:
+ * the panel's own top border (the outer border), an optional
+ * caption row carrying the centered title plate and the pin
+ * button at the right ({@link #captionCells}), and the body
+ * table whose thin inner border top edge forms the caption
+ * row's bottom border. This mirrors OpenMW's MW_Window skin
+ * (caption child between window frame and client area).
  *
- * <p>Sizing comes in two shapes, both here: fraction-tracked
- * windows grow their {@link UiScale#fractionRect} to a minimum
- * design size via {@link #growToMin} (never crushed, never off
- * stage), and fixed-content windows {@link #pack} then fit to
- * the stage via {@link #packFit} and {@link #clampPosition}.
+ * <p>Sizing policy: outer windows and containers always pack
+ * to their contents (see {@link #packFit} and
+ * {@link #clampPosition}); exact pixel sizes belong only to
+ * leaf elements with nothing inside that could stretch them
+ * (buttons, bars, icons, the map canvas). Tracked-window
+ * fraction rects ({@link UiScale#fractionRect}) survive only
+ * as position anchors and OpenMW minimum-size floors, never
+ * as the outer size, so windows cannot be crushed or pushed
+ * off stage by a mismatched rect.
  */
 public final class MwWindow {
 
-    /** Outer window table, inner body table, and body's cell in it. */
-    public record Frame(Table window, Table body, Cell<?> bodyCell) {
+    /** Caption row height (design px): openmw_windows.skin.xml:852
+     *  @ f4bec41 (WindowCaption offset height 20). */
+    public static final float CAPTION_H = 20f;
+
+    /**
+     * Outer window table, inner body table, body's cell in it,
+     * and the caption row table plus its cell (both null when
+     * the frame was built without caption art).
+     */
+    public record Frame(Table window, Table body, Cell<?> bodyCell,
+                        Table caption, Cell<?> captionCell) {
     }
 
     private MwWindow() {
@@ -56,25 +71,83 @@ public final class MwWindow {
     }
 
     /**
-     * Window frame: panel background on the window, thin inner
-     * border on the body, body as the window's top-left cell.
-     * Either drawable may be null (artless windows in tests).
-     * Callers configure {@code bodyCell} (width/height/expand)
-     * and add content rows to {@code body}.
+     * Window frame without a caption row: panel background on
+     * the window, thin inner border on the body, body as the
+     * window's top-left cell. Either drawable may be null
+     * (artless windows in tests). Callers configure
+     * {@code bodyCell} (width/height/expand) and add content
+     * rows to {@code body}.
      */
     public static Frame frame(Skin skin, Drawable background, Drawable thinBorder) {
+        return frame(skin, background, thinBorder, null, false);
+    }
+
+    /**
+     * Window frame with a caption row between the panel's top
+     * border and the body: the caption table (background
+     * {@code captionBackground}, {@link #CAPTION_H} tall,
+     * full width) is the window's first row, the body its
+     * second. Fill the caption row with {@link #captionCells}.
+     */
+    public static Frame frame(Skin skin, Drawable background, Drawable thinBorder,
+                              Drawable captionBackground) {
+        return frame(skin, background, thinBorder, captionBackground, true);
+    }
+
+    private static Frame frame(Skin skin, Drawable background, Drawable thinBorder,
+                               Drawable captionBackground, boolean withCaption) {
         Table window = new Table(skin);
         window.setBackground(background);
         // The window table itself must not center its block either:
         // with a bare body cell the leftover width would push the
         // body right by half the slack (the original margin bug).
         window.align(Align.topLeft);
+        Table caption = null;
+        Cell<?> captionCell = null;
+        if (withCaption) {
+            caption = tl(skin);
+            // No table padding: the plate (CAPTION_H tall) must
+            // fit the row exactly, not poke into the borders.
+            caption.pad(0f);
+            caption.setBackground(captionBackground);
+            captionCell = window.add(caption).fillX().height(CAPTION_H)
+                .align(Align.topLeft);
+            window.row();
+        }
         Table body = tl(skin);
         if (thinBorder != null) {
             body.setBackground(thinBorder);
         }
         Cell<?> bodyCell = window.add(body).align(Align.topLeft);
-        return new Frame(window, body, bodyCell);
+        return new Frame(window, body, bodyCell, caption, captionCell);
+    }
+
+    /**
+     * Fill a caption row: expanding spacers either side of the
+     * centered plate; the pin button (nullable) rides the right
+     * spacer, right-aligned, without shifting the center. The
+     * row grows to the plate's preferred height when it
+     * exceeds {@link #CAPTION_H} (larger fonts).
+     */
+    public static void captionCells(Table caption, Cell<?> captionCell,
+                                    Actor center, Actor pin) {
+        if (caption == null) {
+            return;
+        }
+        caption.add().expandX();
+        if (center != null) {
+            caption.add(center);
+        }
+        Cell<?> rightCell = caption.add(pin != null ? pin : new Actor())
+            .expandX().align(Align.right);
+        // Pin art reports no minimum size (FrameDrawable), so a
+        // bare cell collapses it to 0 width; pin its built size.
+        if (pin != null && pin.getWidth() > 0f && pin.getHeight() > 0f) {
+            rightCell.size(pin.getWidth(), pin.getHeight());
+        }
+        if (captionCell != null && center instanceof com.badlogic.gdx.scenes.scene2d.ui.Widget widget) {
+            captionCell.height(Math.max(CAPTION_H, widget.getPrefHeight()));
+        }
     }
 
     /**
@@ -95,18 +168,39 @@ public final class MwWindow {
     }
 
     /**
-     * Pack a fixed-content window and shrink it to the stage if
-     * its packed size exceeds it. Content wider/taller than the
-     * stage still overflows its frame; this only guarantees the
-     * window rect itself fits, so positioning can clamp it whole.
+     * Pack a window to its contents and shrink it to the stage
+     * if its packed size exceeds it. Content wider/taller than
+     * the stage still overflows its frame; this only guarantees
+     * the window rect itself fits, so positioning can clamp it
+     * whole.
      */
     public static void packFit(Table window, float stageW, float stageH) {
+        packFit(window, stageW, stageH, 0f, 0f);
+    }
+
+    /**
+     * Pack to contents, floored at the given minimum size
+     * (capped by the stage) and capped at the stage. The floor
+     * is how OpenMW MinSize design sizes survive: below the
+     * packed size the window grows to the floor and expanding
+     * cells (scroll views) take the slack; above it the window
+     * is exactly as big as its contents.
+     */
+    public static void packFit(Table window, float stageW, float stageH,
+                               float minW, float minH) {
         window.pack();
-        float w = Math.min(window.getWidth(), Math.max(0f, stageW));
-        float h = Math.min(window.getHeight(), Math.max(0f, stageH));
+        float w = Math.min(Math.max(0f, stageW),
+            Math.max(window.getWidth(), Math.min(minW, Math.max(0f, stageW))));
+        float h = Math.min(Math.max(0f, stageH),
+            Math.max(window.getHeight(), Math.min(minH, Math.max(0f, stageH))));
         if (w != window.getWidth() || h != window.getHeight()) {
             window.setSize(w, h);
         }
+        // Leave child bounds consistent with the final size
+        // today, not next frame: callers read actor rects right
+        // after onResize (title plates, pane splits, tests).
+        window.invalidateHierarchy();
+        window.validate();
     }
 
     /** Clamp an actor's position so its rect stays inside the stage. */

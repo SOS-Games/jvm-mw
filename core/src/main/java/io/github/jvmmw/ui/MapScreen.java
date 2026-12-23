@@ -3,6 +3,7 @@ package io.github.jvmmw.ui;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
@@ -10,6 +11,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.utils.Align;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -145,6 +147,7 @@ public final class MapScreen extends UiScreen {
         this.pinDownArt = pinDownArt;
         window = new Table(skin);
         window.setBackground(background);
+        window.align(Align.topLeft);
         window.setSize(WINDOW_W, WINDOW_H);
         localView = new LocalMapView(skin);
         localView.setSize(MAP_W, MAP_H);
@@ -213,14 +216,19 @@ public final class MapScreen extends UiScreen {
         content.addActor(modeButton);
         window.addActor(content);
 
+        // Caption row: first row of the window table, between
+        // the panel top border and the map canvas (28px strip,
+        // openmw_map_window.layout @ f4bec41).
+        Table captionBar = new Table(skin);
+        captionBar.setBackground(plateBackground);
+        Cell<?> captionCell = window.add(captionBar).fillX().height(28f).align(Align.left);
+        window.row();
+
         titlePlate = new TitlePlate(skin, plateBackground);
-        window.addActor(titlePlate);
-        positionTitlePlate();
-        // Pin button, sibling of the caption plate at the top-right
-        // (windowpinnablebase.cpp @ f4bec41); exact spot in relayout.
+        // Pin button rides the caption row at the right
+        // (windowpinnablebase.cpp @ f4bec41).
         pinButton = new Image(pinUpArt);
         pinButton.setSize(19f, 19f);
-        pinButton.setPosition(WINDOW_W - 24f, WINDOW_H - 23f);
         pinButton.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
@@ -230,7 +238,8 @@ public final class MapScreen extends UiScreen {
                 }
             }
         });
-        window.addActor(pinButton);
+        MwWindow.captionCells(captionBar, captionCell, titlePlate, pinButton);
+        captionCell.height(Math.max(28f, titlePlate.getPrefHeight()));
         ((Group) root()).addActor(window);
         root().setVisible(false);
     }
@@ -292,16 +301,6 @@ public final class MapScreen extends UiScreen {
      */
     public void setTitleText(String text) {
         titlePlate.setText(text);
-        positionTitlePlate();
-    }
-
-    /** Center the caption plate on the window's top border. */
-    private void positionTitlePlate() {
-        float plateW = titlePlate.getPrefWidth();
-        float plateH = titlePlate.getPrefHeight();
-        titlePlate.setSize(plateW, plateH);
-        titlePlate.setPosition((window.getWidth() - plateW) * 0.5f,
-            window.getHeight() - plateH * 0.5f);
     }
 
     /** Feed the local map (replaces the old setMapData grid feed). */
@@ -520,16 +519,24 @@ public final class MapScreen extends UiScreen {
     /**
      * Tracked-window placement (mapwindow via trackWindow
      * @ f4bec41): the regular fraction rect (.63,.015,.36,.37 of the
-     * view, settings-default.cfg:706-710), clamped on-screen, with
-     * the canvas taking the rect. Stage size arrives in design
-     * units (gui-scaled viewport).
+     * view, settings-default.cfg:706-710) anchors the position.
+     * The map canvas is a leaf (nothing inside can stretch it),
+     * so it keeps an exact size derived from the rect; the
+     * outer window size derives from the canvas plus frame
+     * insets instead of taking the rect size directly. Stage
+     * size arrives in design units (gui-scaled viewport).
      */
     public void onResize(float stageWidth, float stageHeight) {
         float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
-        window.setSize(rect[2], rect[3]);
-        window.setPosition(rect[0], rect[1]);
-        relayout(rect[2], rect[3]);
-        positionTitlePlate();
+        float canvasW = Math.max(40f, rect[2] - 2f * CLIENT_X);
+        float canvasH = Math.max(40f, rect[3] - CLIENT_X - 28f);
+        float winW = canvasW + 2f * CLIENT_X;
+        float winH = canvasH + CLIENT_X + 28f;
+        window.setSize(winW, winH);
+        window.setPosition(
+            Math.max(0f, Math.min(rect[0], stageWidth - winW)),
+            Math.max(0f, Math.min(rect[1], stageHeight - winH)));
+        relayout(winW, winH);
     }
 
     // Client area at the given window size: 8px sides/bottom, 28px
@@ -542,7 +549,6 @@ public final class MapScreen extends UiScreen {
         localView.setSize(contentW, contentH);
         globalView.setSize(contentW, contentH);
         modeButton.setPosition(contentW - BUTTON_W - 10f, 9f);
-        pinButton.setPosition(w - 24f, h - 23f);
         refreshLocal();
         refreshGlobal();
     }

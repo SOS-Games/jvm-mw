@@ -146,6 +146,9 @@ public final class InventoryWindow extends UiScreen {
     // Avatar box border insets (thin MW_Box frame when supplied).
     private final float boxInL;
     private final float boxInR;
+    // Inner ring insets: panes size to the area inside the ring.
+    private final float thinT;
+    private final float thinB;
     private final Drawable avatarBoxBg;
     private Cell encumbranceCell;
     private Cell avatarCell;
@@ -215,11 +218,13 @@ public final class InventoryWindow extends UiScreen {
         Drawable avatarBoxBg = thinBorder != null ? thinBorder : background;
         this.boxInL = avatarBoxBg == null ? 0f : avatarBoxBg.getLeftWidth();
         this.boxInR = avatarBoxBg == null ? 0f : avatarBoxBg.getRightWidth();
+        this.thinT = thinBorder == null ? 0f : thinBorder.getTopHeight();
+        this.thinB = thinBorder == null ? 0f : thinBorder.getBottomHeight();
         this.avatarBoxBg = avatarBoxBg;
         // Window frame (MwWindow recipe): panel ring outside, thin
         // inner ring on the body, body cell top-left. The body
         // cell gets its budget sizes at the layout below.
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         Table body = frame.body();
         titlePlate = new TitlePlate(skin, titlePlateBackground);
@@ -365,7 +370,7 @@ public final class InventoryWindow extends UiScreen {
         // Fixed layout budget: body (223) plus the layout bottom
         // slack absorb the panel insets so the packed window is
         // exactly 600x300 (layout:4), whatever background is passed.
-        float spacerH = Math.max(0f, WINDOW_H - inT - inB - PANE_H);
+        float spacerH = Math.max(0f, WINDOW_H - inT - MwWindow.CAPTION_H - inB - PANE_H);
         float rightSlack = Math.max(0f, WINDOW_W - inL - inR - (LEFT_W + RIGHT_GAP + RIGHT_W));
         bodyCell = frame.bodyCell();
         bodyCell.width(LEFT_W + RIGHT_GAP + RIGHT_W).height(PANE_H).padRight(rightSlack);
@@ -374,11 +379,10 @@ public final class InventoryWindow extends UiScreen {
         window.row();
         window.pack();
         window.setSize(WINDOW_W, WINDOW_H);
-        // Pin button at the window top-right (windowpinnablebase.cpp
-        // @ f4bec41), mirroring MapScreen; exact spot in relayout.
+        // Pin button rides the caption row at the right
+        // (windowpinnablebase.cpp @ f4bec41), mirroring MapScreen.
         pinButton = new Image(pinUpArt);
         pinButton.setSize(19f, 19f);
-        pinButton.setPosition(WINDOW_W - 24f, WINDOW_H - 23f);
         pinButton.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
@@ -388,11 +392,9 @@ public final class InventoryWindow extends UiScreen {
                 }
             }
         });
-        window.addActor(pinButton);
+        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, pinButton);
         ((Group) root()).addActor(window);
-        ((Group) root()).addActor(titlePlate);
         ((Group) root()).addActor(itemTooltip);
-        layoutTitlePlate();
     }
 
     /** Legacy ctor: no caption plate art; {@link TitlePlate} still shows text. */
@@ -453,28 +455,12 @@ public final class InventoryWindow extends UiScreen {
     // change it; onItemSelectedFromSourceModel only tracks clicks.
     private void updateTitle() {
         titlePlate.setText(readiedWeapon.isEmpty() ? "Hand to Hand" : readiedWeapon);
-        layoutTitlePlate();
-    }
-
-    // Center the plate in the title strip between the outer top
-    // border and the inner border's top line (scene2d y-up), as in
-    // MW_Window_Pinnable: strip from the client top (windowH - inT)
-    // up to the outer border underside (windowH - 4).
-    private void layoutTitlePlate() {
-        float plateW = titlePlate.getPrefWidth();
-        float plateH = titlePlate.getPrefHeight();
-        titlePlate.setSize(plateW, plateH);
-        float stripTop = window.getY() + window.getHeight() - 4f;
-        float stripBottom = window.getY() + window.getHeight() - inT;
-        titlePlate.setPosition(window.getX() + (window.getWidth() - plateW) / 2f,
-            (stripTop + stripBottom) / 2f - plateH / 2f);
     }
 
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
         window.setSize(WINDOW_W, WINDOW_H);
         window.setPosition(x, y);
-        layoutTitlePlate();
     }
 
     /** The owned count dialog; the integrator pushes/pops it (:341). */
@@ -958,29 +944,27 @@ public final class InventoryWindow extends UiScreen {
     /**
      * Tracked-window placement (inventorywindow.cpp:243-252 setGuiMode
      * @ f4bec41): the regular-mode fraction rect (.015,.54,.45,.38 of
-     * the view, settings-default.cfg:737-744), clamped on-screen, with
-     * panes adjusted to the rect (adjustPanes, inventorywindow.cpp:
-     * 162-168). Stage size arrives in design units (gui-scaled
-     * viewport). OpenMW reapplies fractions only on mode change (no
-     * onResChange); our resize dispatch reapplies on every resize.
+     * the view, settings-default.cfg:737-744) anchors the position
+     * only (top-left corner at the rect's top-left, clamped
+     * on-screen). The outer size packs to content floored at the
+     * filter-row minimum width and the design height (below
+     * design height the encumbrance/armor labels spill out of
+     * their column onto the filter row and the preview box, and
+     * the left pane width follows the window height at the fixed
+     * 0.5 avatar aspect). Panes are adjusted to that budget
+     * (adjustPanes, inventorywindow.cpp:162-168), then the
+     * window packs around them. Stage size arrives in design
+     * units (gui-scaled viewport).
      */
     public void onResize(float stageWidth, float stageHeight) {
         float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
-        // Minimum height is the design height: the left pane width
-        // follows the window height (0.5 avatar aspect), and below
-        // design height the encumbrance/armor labels spill out of
-        // their column onto the filter row and the preview box.
-        rect[3] = Math.min(stageHeight, Math.max(rect[3], WINDOW_H));
-        rect[1] = Math.max(0f, Math.min(rect[1], stageHeight - rect[3]));
         // Minimum width so the filter row fits inside the frame at
         // small stage sizes: the buttons at their widest (design
         // width or text width, whichever is larger) plus a usable
         // filter edit. OpenMW keeps the row inside the frame
         // (buttons are AutoSizedButton with the edit at width 0,
-        // sized to what remains); the fraction rect only wins when
-        // it is wider. Height grows first because the left pane
-        // width follows the height.
-        float leftW = Math.max(72f, UiScale.inventoryLeftWidth(rect[3], ARMOR_H));
+        // sized to what remains).
+        float leftW = Math.max(72f, UiScale.inventoryLeftWidth(WINDOW_H, ARMOR_H));
         float prefSum = 0f;
         for (TextButton button : filterButtons) {
             prefSum += button.getPrefWidth();
@@ -988,12 +972,19 @@ public final class InventoryWindow extends UiScreen {
         float neededRightW = Math.max(292f, prefSum) + 64f
             + FILTER_BUTTON_GAP * filterButtons.length;
         float minW = inL + inR + leftW + RIGHT_GAP + 27f + neededRightW;
+        // The grid scroll viewport cannot size itself from its
+        // (unbounded) content, so the fraction rect budgets the
+        // pane split; the outer window then packs around the
+        // resulting cells (floored, stage-capped) instead of
+        // taking the rect size directly.
+        rect[3] = Math.min(stageHeight, Math.max(rect[3], WINDOW_H));
         rect[2] = Math.min(stageWidth, Math.max(rect[2], minW));
-        rect[0] = Math.max(0f, Math.min(rect[0], stageWidth - rect[2]));
-        window.setSize(rect[2], rect[3]);
-        window.setPosition(rect[0], rect[1]);
         relayout(rect[2], rect[3]);
-        layoutTitlePlate();
+        MwWindow.packFit(window, stageWidth, stageHeight, minW, WINDOW_H);
+        float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
+        float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
+            stageHeight - window.getHeight()));
+        window.setPosition(wx, wy);
     }
 
     // adjustPanes at the given window size: left pane width from the
@@ -1002,11 +993,13 @@ public final class InventoryWindow extends UiScreen {
     // heights fill the client height.
     private void relayout(float w, float h) {
         float contentW = Math.max(0f, w - inL - inR);
-        float contentH = Math.max(0f, h - inT - inB);
+        float contentH = Math.max(0f, h - inT - MwWindow.CAPTION_H - inB);
         float leftW = UiScale.inventoryLeftWidth(h, ARMOR_H);
         leftW = Math.max(72f, Math.min(leftW, Math.max(72f, contentW - 160f)));
         float encW = Math.max(40f, leftW - 16f);
-        float paneH = contentH;
+        // Panes fit inside the thin ring; the body cell keeps
+        // the full client height (ring included).
+        float paneH = Math.max(0f, contentH - thinT - thinB);
         float avatarH = Math.max(40f, paneH - ENC_Y - ENC_H - AVATAR_TOP_GAP);
         float rightW = Math.max(80f, contentW - leftW - RIGHT_GAP - 27f);
         encumbranceCell.width(encW);
@@ -1048,9 +1041,8 @@ public final class InventoryWindow extends UiScreen {
         itemViewCell.width(rightW).height(Math.max(42f, paneH - 38f));
         leftPaneCell.width(leftW).height(paneH);
         rightPaneCell.width(rightW).height(paneH);
-        bodyCell.width(contentW).height(paneH).padRight(0f);
+        bodyCell.width(contentW).height(contentH).padRight(0f);
         spacerCell.height(0f);
-        pinButton.setPosition(w - 24f, h - 23f);
         window.invalidateHierarchy();
     }
 }

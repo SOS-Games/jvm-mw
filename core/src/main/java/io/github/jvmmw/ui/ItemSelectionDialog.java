@@ -68,7 +68,7 @@ public final class ItemSelectionDialog extends UiScreen {
 
         window.add(new Label(label == null ? "" : label, skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
         window.add(itemView).width(436f).height(300f).padBottom(8f).row();
         window.add(cancelButton).align(Align.center);

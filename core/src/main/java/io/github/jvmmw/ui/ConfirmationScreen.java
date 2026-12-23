@@ -64,7 +64,7 @@ public final class ConfirmationScreen extends UiScreen {
 
         window.add(messageLabel).align(Align.center).padBottom(4f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(8f).row();
+            window.add(new Divider(divider)).fillX().padBottom(8f).row();
         }
         window.add(buttons).align(Align.center);
         window.pack();
