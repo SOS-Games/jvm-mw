@@ -968,6 +968,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreviewSpells;
     private boolean uiPreviewMap;
     private boolean uiPreviewAll;
+    // Screenshot modes: "geo" draws 1px widget borders on gray (no
+    // textures, no text); "gray" keeps real textures on a gray clear so
+    // diffs ignore the backdrop. Both prefix their PNGs (geo-/gray-).
+    private boolean uiPreviewGeo;
+    private boolean uiPreviewGray;
     /** Avatar-only preview (launcher arg "avatar"): render just the player body on black, capture, exit. No world, sound, or UI. */
     private boolean avatarPreview;
     private float avatarPreviewYawDeg = 180f;
@@ -1087,6 +1092,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewMap = true;
                 } else if ("all".equalsIgnoreCase(startupArgs[i]) || "cycle".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewAll = true;
+                } else if ("geo".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewGeo = true;
+                } else if ("gray".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewGray = true;
                 } else {
                     try {
                         waitNanos = (long) (Double.parseDouble(startupArgs[i]) * 1_000_000_000d);
@@ -12242,9 +12251,22 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", "ui inventory preview ready");
     }
 
+    /** Screenshot-mode output prefix: geo-/gray- keeps modes apart from texture goldens. */
+    private String previewOutPath(String path) {
+        if (uiPreviewGeo) {
+            return path.replace("uitest/ui-", "uitest/geo-");
+        }
+        if (uiPreviewGray) {
+            return path.replace("uitest/ui-", "uitest/gray-");
+        }
+        return path;
+    }
+
     private void renderUiPreview() {
         if (uiPreviewBlack) {
             Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+        } else if (uiPreviewGeo || uiPreviewGray) {
+            Gdx.gl.glClearColor(0.5f, 0.5f, 0.5f, 1f);
         } else {
             Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
         }
@@ -12261,7 +12283,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (uiPreviewAll) {
             uiPreviewAllFrames++;
             if (uiPreviewAllFrames >= uiPreviewAllFramesPerScreen) {
-                captureUiPreviewTo(uiPreviewAllPath(uiPreviewAllStep));
+                captureUiPreviewTo(previewOutPath(uiPreviewAllPath(uiPreviewAllStep)));
                 if (uiPreviewAllStep >= UI_ALL_LAST) {
                     Gdx.app.exit();
                 } else {
@@ -12282,7 +12304,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 : uiPreviewJournal ? "uitest/ui-journal.png"
                 : uiPreviewDialogue ? "uitest/ui-dialogue.png"
                 : uiPreviewBlack ? "uitest/ui-black.png" : "uitest/ui-preview.png";
-            captureUiPreviewTo(shotPath);
+            captureUiPreviewTo(previewOutPath(shotPath));
             Gdx.app.exit();
         }
     }
@@ -12500,7 +12522,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 Gdx.graphics.getHeight(), guiScaleFactor);
         ScreenViewport guiViewport = new ScreenViewport();
         guiViewport.setUnitsPerPixel(guiUpp);
-        stage = new Stage(guiViewport);
+        stage = new Stage(guiViewport,
+            uiPreviewGeo ? new io.github.jvmmw.ui.GeometryBatch() : new com.badlogic.gdx.graphics.g2d.SpriteBatch());
         Group overlay = new Group();
         Window win = new Window("JVM-MW", skin);
         Table body = new Table();

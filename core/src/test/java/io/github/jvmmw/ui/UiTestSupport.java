@@ -51,6 +51,46 @@ final class UiTestSupport {
         config.updatesPerSecond = 0;
         new HeadlessApplication(new ApplicationAdapter() {
         }, config);
+        // Stage only fires mouse enter/exit for Desktop-like app types;
+        // the headless type suppresses it. Report Desktop so synthetic
+        // mouse moves drive hover exactly as in game.
+        if (Gdx.app != null) {
+            com.badlogic.gdx.Application realApp = Gdx.app;
+            Gdx.app = (com.badlogic.gdx.Application) java.lang.reflect.Proxy.newProxyInstance(
+                UiTestSupport.class.getClassLoader(),
+                new Class<?>[] {com.badlogic.gdx.Application.class},
+                (proxy, method, args) -> {
+                    if ("getType".equals(method.getName())) {
+                        return com.badlogic.gdx.Application.ApplicationType.Desktop;
+                    }
+                    try {
+                        return method.invoke(realApp, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        }
+        // Camera.unproject reads Gdx.graphics height; the mock reports 0,
+        // which mirrors every input Y. Report the harness stage size.
+        if (Gdx.graphics instanceof com.badlogic.gdx.backends.headless.mock.graphics.MockGraphics) {
+            Gdx.graphics = new com.badlogic.gdx.backends.headless.mock.graphics.MockGraphics() {
+                @Override public int getWidth() {
+                    return (int) STAGE_W;
+                }
+
+                @Override public int getHeight() {
+                    return (int) STAGE_H;
+                }
+
+                @Override public int getBackBufferWidth() {
+                    return (int) STAGE_W;
+                }
+
+                @Override public int getBackBufferHeight() {
+                    return (int) STAGE_H;
+                }
+            };
+        }
         ensureGl();
     }
 
@@ -139,25 +179,31 @@ final class UiTestSupport {
         return skin;
     }
 
-    /** Lay a screen out the way the game does on open/resize. */
-    static void layout(UiScreen screen) {
+    /** Lay a screen out the way the game does on open/resize. Returns the stage for input tests. */
+    static com.badlogic.gdx.scenes.scene2d.Stage layout(UiScreen screen) {
+        return layoutAt(screen, STAGE_W, STAGE_H);
+    }
+
+    /** Lay a screen out at an arbitrary stage size (containment checks). */
+    static com.badlogic.gdx.scenes.scene2d.Stage layoutAt(UiScreen screen, float width, float height) {
         ensureGl();
-        screen.root().setSize(STAGE_W, STAGE_H);
+        screen.root().setSize(width, height);
         // Attach to a real stage so input events carry one, as in game.
         com.badlogic.gdx.utils.viewport.ScreenViewport viewport =
             new com.badlogic.gdx.utils.viewport.ScreenViewport();
-        viewport.setWorldSize(STAGE_W, STAGE_H);
+        viewport.setWorldSize(width, height);
         com.badlogic.gdx.scenes.scene2d.Stage stage =
             new com.badlogic.gdx.scenes.scene2d.Stage(viewport, new NoOpBatch());
         stage.addActor(screen.root());
         try {
             screen.getClass().getMethod("onResize", float.class, float.class)
-                .invoke(screen, STAGE_W, STAGE_H);
+                .invoke(screen, width, height);
         } catch (NoSuchMethodException e) {
             // Screen does not recenter on resize; root size stands.
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("onResize failed for " + screen.getClass().getSimpleName(), e);
         }
+        return stage;
     }
 
     static List<Actor> all(Actor root) {
