@@ -69,10 +69,10 @@ public final class ItemChargeView extends Group {
         this.listener = listener;
     }
 
+    // Table layout uses setBounds -> sizeChanged, never setSize (see ItemView).
     @Override
-    public void setSize(float width, float height) {
-        super.setSize(width, height);
-        scrollView.setSize(width, height);
+    protected void sizeChanged() {
+        scrollView.setSize(getWidth(), getHeight());
         layoutWidgets();
     }
 

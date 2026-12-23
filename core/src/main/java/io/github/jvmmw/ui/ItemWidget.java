@@ -130,6 +130,9 @@ public final class ItemWidget extends Group {
         }
         currentIcon = path;
         icon.setDrawable(path.isEmpty() ? null : resolve(path, true));
+        // Image.setDrawable resizes the actor to the drawable's own size
+        // (256px weapon icons), so pin the cell size back afterwards.
+        icon.setSize(SIZE, SIZE);
     }
 
     // OpenMW itemwidget.cpp:122-135 @ f4bec41 (setFrame); the IntCoord tile
@@ -141,6 +144,7 @@ public final class ItemWidget extends Group {
         }
         currentFrame = path;
         frame.setDrawable(path.isEmpty() ? null : resolve(path, false));
+        frame.setSize(SIZE, SIZE);
     }
 
     // OpenMW itemwidget.cpp:137-152 @ f4bec41 (setIcon by pointer):

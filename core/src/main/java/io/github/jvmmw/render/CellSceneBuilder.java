@@ -2096,14 +2096,19 @@ public final class CellSceneBuilder {
 
     /** Player body at the feet (TES), facing yaw. Built once per cell on first call. */
     public void updatePlayerAvatar(float dt, float feetX, float feetY, float feetZ,
-                                   float yaw, float speed, boolean visible) {
+                                   float yaw, float speed, boolean visible,
+                                   java.util.Collection<String> wornIds) {
         if (mannequin == null) {
             return;
         }
         if (!avatarTried) {
             avatarTried = true;
             try {
-                SceneNode node = mannequin.buildPlayerAvatar(cell);
+                // A loaded character's first build dresses from its worn
+                // set; the template outfit is only the fresh-start stand-in.
+                SceneNode node = wornIds != null && !wornIds.isEmpty()
+                    ? mannequin.buildPlayerAvatar(cell, wornIds)
+                    : mannequin.buildPlayerAvatar(cell);
                 if (node != null) {
                     buildingRoot.addChild(node);
                 }
@@ -2151,14 +2156,17 @@ public final class CellSceneBuilder {
 
     /** First-person body at the feet (TES), facing yaw. Built once per cell on first call while FP is on. */
     public void updateFirstPersonAvatar(float dt, float feetX, float feetY, float feetZ,
-                                        float yaw, float speed, boolean visible) {
+                                        float yaw, float speed, boolean visible,
+                                        java.util.Collection<String> wornIds) {
         if (mannequin == null) {
             return;
         }
         if (!fpAvatarTried && visible) {
             fpAvatarTried = true;
             try {
-                SceneNode node = mannequin.buildFirstPersonAvatar(cell);
+                SceneNode node = wornIds != null && !wornIds.isEmpty()
+                    ? mannequin.buildFirstPersonAvatar(cell, wornIds)
+                    : mannequin.buildFirstPersonAvatar(cell);
                 if (node != null) {
                     buildingRoot.addChild(node);
                 }

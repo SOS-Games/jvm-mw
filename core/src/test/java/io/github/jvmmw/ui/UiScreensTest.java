@@ -153,6 +153,8 @@ class UiScreensTest {
 
             @Override
             public void onUseEquip(ItemModel.ItemStack stack, int count) {
+                // A plain click equips/uses at once.
+                used.set(stack);
             }
 
             @Override
@@ -169,8 +171,6 @@ class UiScreensTest {
 
             @Override
             public void onDragItem(ItemModel.ItemStack stack, int count) {
-                // No drag controller bound: a plain click routes here.
-                used.set(stack);
             }
 
             @Override

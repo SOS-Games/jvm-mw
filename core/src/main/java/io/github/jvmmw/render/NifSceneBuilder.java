@@ -33,10 +33,10 @@ import java.util.function.Predicate;
  * Turns a parsed .nif into a scene: one GPU mesh per triangle shape,
  * textures from the cache.
  *
- * Meshes placed in a cell skip their own Z-up→Y-up rotate — the cell root
+ * Meshes placed in a cell skip their own Z-upâ†’Y-up rotate â€” the cell root
  * already did that once. Do not transpose the NIF rotation a second time
  * (kit pieces like cave doorways would open wall seams). Skin bind-pose
- * data is rotation, then translation, then scale — the other order flattens
+ * data is rotation, then translation, then scale â€” the other order flattens
  * people onto the ground.
  */
 public final class NifSceneBuilder {
@@ -82,7 +82,7 @@ public final class NifSceneBuilder {
         SceneNode root = new SceneNode();
         root.name = "nif-root";
         if (convertZUp) {
-            // Morrowind Z-up → OpenGL Y-up
+            // Morrowind Z-up â†’ OpenGL Y-up
             root.local.setToRotation(1, 0, 0, -90);
         }
         for (int idx : nif.roots) {

@@ -2,6 +2,7 @@ package io.github.jvmmw.ui;
 
 import io.github.jvmmw.esm.ItemModel.ItemStack;
 import io.github.jvmmw.esm.ItemSortFilter;
+import io.github.jvmmw.esm.ItemTooltipText;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
@@ -23,8 +24,10 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -37,9 +40,10 @@ import java.util.List;
  * centered on the top border (readied weapon name, else Hand to
  * Hand, windowmanagerimp.cpp:1576); there is no Close button in the
  * OpenMW window and no worn-item list: the Avatar box holds the
- * (absent) RTT preview and the armor rating, and equipped items
- * are unequipped from the grid. Preview and controller branches
- * are SKIPPED glue; window rects, pin and maximize have landed.
+ * worn-body preview (rendered by the app into a small target and fed
+ * via {@link #setAvatarPreview}) and the armor rating, and equipped
+ * items are unequipped from the grid. The controller branch is
+ * SKIPPED glue; window rects, pin and maximize have landed.
  * Actions report through
  * {@link Listener}; count>1 picks route through the owned
  * {@link CountDialog} (:339-378). Live-store effects (equip/use
@@ -125,6 +129,10 @@ public final class InventoryWindow extends UiScreen {
     private final TextButton[] filterButtons = new TextButton[FILTER_CATEGORIES.length];
     private final EncumbranceBar encumbranceBar;
     private final Label armorRating;
+    private final ItemTooltip itemTooltip;
+    private final Table avatarBox;
+    private final Image avatarPreview;
+    private int dragCount;
     private final float armorWidth;
     // Panel insets + layout cells captured for fraction relayout.
     private final float inL;
@@ -167,8 +175,8 @@ public final class InventoryWindow extends UiScreen {
     // OpenMW inventorywindow.cpp:83-159 @ f4bec41 (ctor): avatar pane,
     // encumbrance bar, five filter buttons, name filter, item view in
     // openmw_inventory_window.layout coordinates. The RTT preview
-    // (:94-101, :119-122) stays empty; the caption plate shows the
-    // readied weapon (updateTitle).
+    // (:94-101, :119-122) is fed by the app via setAvatarPreview; the
+    // caption plate shows the readied weapon (updateTitle).
     public InventoryWindow(Skin skin, Drawable background, Drawable divider,
                            Drawable titlePlateBackground, DragAndDrop dragAndDrop) {
         this(skin, background, divider, titlePlateBackground, dragAndDrop, null, null);
@@ -208,12 +216,45 @@ public final class InventoryWindow extends UiScreen {
             public void onBackgroundClicked() {
                 onBackgroundSelected();
             }
+
+            @Override
+            public void onItemDragStart(int index, float stageX, float stageY) {
+                startItemDrag(index, stageX, stageY);
+            }
+
+            @Override
+            public void onItemDragMoved(float stageX, float stageY) {
+                if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop()) {
+                    dragAndDrop.moveGhost(stageX, stageY);
+                }
+            }
+
+            @Override
+            public void onItemDragEnd(int index, float stageX, float stageY) {
+                endItemDrag(stageX, stageY);
+            }
+
+            @Override
+            public void onItemHovered(int index, float stageX, float stageY) {
+                showItemTooltip(index, stageX, stageY);
+            }
+
+            @Override
+            public void onItemHoverMoved(float stageX, float stageY) {
+                itemTooltip.trackMouse((int) stageX, (int) stageY);
+            }
+
+            @Override
+            public void onItemHoverEnd() {
+                itemTooltip.clear();
+            }
         });
         encumbranceBar = new EncumbranceBar(skin);
         armorRating = new Label("", skin);
         armorRating.setAlignment(Align.center);
         armorRating.setTouchable(Touchable.disabled);
         armorWidth = Math.max(0f, ENC_W - inL - inR);
+        itemTooltip = new ItemTooltip(skin, background);
         countDialog = new CountDialog(skin, background, divider);
         countDialog.setListener(new CountDialog.Listener() {
             @Override
@@ -263,16 +304,21 @@ public final class InventoryWindow extends UiScreen {
         // preview here; with no RTT preview the box stays empty apart
         // from ArmorRating at its bottom (layout:18). Equipped items
         // are clicked in the grid to unequip, as upstream.
-        Table avatar = new Table(skin);
-        avatar.setBackground(background);
-        avatar.add().expandY().row();
-        armorCell = avatar.add(armorRating).width(armorWidth).height(ARMOR_H);
+        avatarBox = new Table(skin);
+        avatarBox.setBackground(background);
+        // Worn-body preview (the app renders it into a small target and
+        // feeds the texture via setAvatarPreview); dropping a dragged
+        // item here equips/uses it, as on OpenMW's avatar image.
+        avatarPreview = new Image();
+        avatarPreview.setTouchable(Touchable.disabled);
+        avatarBox.add(avatarPreview).expand().fill().row();
+        armorCell = avatarBox.add(armorRating).width(armorWidth).height(ARMOR_H);
 
         Table leftPane = new Table();
         encumbranceCell = leftPane.add(encumbranceBar).width(ENC_W).height(ENC_H)
             .padLeft(ENC_X).padTop(ENC_Y).align(Align.topLeft);
         leftPane.row();
-        avatarCell = leftPane.add(avatar).width(ENC_W).height(AVATAR_H)
+        avatarCell = leftPane.add(avatarBox).width(ENC_W).height(AVATAR_H)
             .padLeft(AVATAR_X).padTop(AVATAR_TOP_GAP).align(Align.topLeft);
         leftPane.row();
 
@@ -318,6 +364,7 @@ public final class InventoryWindow extends UiScreen {
         window.addActor(pinButton);
         ((Group) root()).addActor(window);
         ((Group) root()).addActor(titlePlate);
+        ((Group) root()).addActor(itemTooltip);
         layoutTitlePlate();
     }
 
@@ -352,13 +399,13 @@ public final class InventoryWindow extends UiScreen {
         this.pinToggleCallback = callback;
     }
 
+    private void refreshPinSkin() {
+        pinButton.setDrawable(pinState.pinned() ? pinDownArt : pinUpArt);
+    }
+
     /** App hook after every hidden toggle (flush settings). */
     public void setHiddenToggleCallback(Runnable callback) {
         this.hiddenToggleCallback = callback;
-    }
-
-    private void refreshPinSkin() {
-        pinButton.setDrawable(pinState.pinned() ? pinDownArt : pinUpArt);
     }
 
     public void setMessageCallback(MessageCallback callback) {
@@ -494,6 +541,11 @@ public final class InventoryWindow extends UiScreen {
             refreshView();
             updateNextFrame = false;
         }
+        if (!root().isVisible()) {
+            itemTooltip.clear();
+        } else {
+            itemTooltip.onFrame(dt);
+        }
     }
 
     // onBackgroundSelected (:275-279): drop onto this window's model.
@@ -543,8 +595,15 @@ public final class InventoryWindow extends UiScreen {
             // The integrator pushes the dialog screen; opening here only
             // shows the actor for preview layouts.
             root().getStage();
+        } else if (trading) {
+            route(count, PendingAction.Sell);
+        } else if (useAlt) {
+            route(count, PendingAction.Transfer);
         } else {
-            route(count, trading ? PendingAction.Sell : useAlt ? PendingAction.Transfer : PendingAction.Drag);
+            // Plain click equips/uses at once (the drag pickup stays on
+            // press-and-move; dropping a dragged item on the avatar box
+            // also equips, as in OpenMW).
+            equipItem(count);
         }
     }
 
@@ -603,6 +662,71 @@ public final class InventoryWindow extends UiScreen {
         if (selected != null && listener != null) {
             listener.onUseEquip(selected, count);
         }
+    }
+
+    /** Feed the worn-body preview texture (rendered by the app into a small target). */
+    public void setAvatarPreview(TextureRegion region) {
+        if (region == null) {
+            return;
+        }
+        avatarPreview.setDrawable(new TextureRegionDrawable(region));
+        // No manual resize here: parking the actor at 1x1 stops the table
+        // cell fill from stretching it on later frames. The cell fill owns
+        // the size and re-runs at the next layout before draw.
+    }
+
+    private void showItemTooltip(int index, float stageX, float stageY) {
+        if (index < 0 || index >= displayed.size()) {
+            return;
+        }
+        ItemStack stack = displayed.get(index);
+        if (stack == null || stack.obj == null) {
+            return;
+        }
+        com.badlogic.gdx.scenes.scene2d.Stage stage = root().getStage();
+        int viewW = stage != null ? (int) stage.getWidth() : (int) root().getWidth();
+        int viewH = stage != null ? (int) stage.getHeight() : (int) root().getHeight();
+        itemTooltip.show(ItemTooltipText.buildText(stack.obj, stack.count,
+            ItemTooltipText.BuildInputs.EMPTY), true, (int) stageX, (int) stageY, viewW, viewH);
+    }
+
+    private void startItemDrag(int index, float stageX, float stageY) {
+        itemTooltip.clear();
+        if (index < 0 || index >= displayed.size()) {
+            return;
+        }
+        selected = displayed.get(index);
+        dragCount = controlPressed() ? 1 : selected.count;
+        if (dragAndDrop != null) {
+            dragAndDrop.startDrag(selected, dragCount, this, itemView, sortFilter, topLayerOf(), skin);
+            dragAndDrop.moveGhost(stageX, stageY);
+        }
+    }
+
+    private void endItemDrag(float stageX, float stageY) {
+        if (selected == null) {
+            return;
+        }
+        if (!isOverAvatar(stageX, stageY)) {
+            if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop()) {
+                dragAndDrop.drop(this, true);
+            }
+            selected = null;
+            return;
+        }
+        // Dropped on the avatar preview: equip/use it (onAvatarClicked).
+        if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop()) {
+            dragAndDrop.finish();
+        }
+        equipItem(dragCount);
+        selected = null;
+    }
+
+    private boolean isOverAvatar(float stageX, float stageY) {
+        com.badlogic.gdx.math.Vector2 local = avatarBox.stageToLocalCoordinates(
+            new com.badlogic.gdx.math.Vector2(stageX, stageY));
+        return local.x >= 0 && local.y >= 0
+            && local.x < avatarBox.getWidth() && local.y < avatarBox.getHeight();
     }
 
     private void message(String key) {
@@ -792,6 +916,7 @@ public final class InventoryWindow extends UiScreen {
             : io.github.jvmmw.settings.WindowRectSettings.activeRect(
                 io.github.jvmmw.settings.WindowRectSettings.load(null, io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY));
     }
+
 
     /**
      * Tracked-window placement (inventorywindow.cpp:243-252 setGuiMode

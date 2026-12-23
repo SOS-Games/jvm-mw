@@ -30,6 +30,30 @@ public final class ItemView extends Group {
 
         /** Empty canvas was clicked (eventBackgroundClicked, :157-160). */
         void onBackgroundClicked();
+
+        /** Press-and-move past the slop on a cell: item pickup drag starts. */
+        default void onItemDragStart(int index, float stageX, float stageY) {
+        }
+
+        /** The pickup ghost follows the pointer/stage position. */
+        default void onItemDragMoved(float stageX, float stageY) {
+        }
+
+        /** Press released after a drag, at the given stage position. */
+        default void onItemDragEnd(int index, float stageX, float stageY) {
+        }
+
+        /** Pointer entered a cell (hover tooltip pending). */
+        default void onItemHovered(int index, float stageX, float stageY) {
+        }
+
+        /** Pointer moved while over a cell. */
+        default void onItemHoverMoved(float stageX, float stageY) {
+        }
+
+        /** Pointer left the cell (tooltip clears). */
+        default void onItemHoverEnd() {
+        }
     }
 
     private final ScrollPane scrollView;
@@ -76,14 +100,14 @@ public final class ItemView extends Group {
         return itemCount;
     }
 
+    // Table layout calls setBounds, which sets the size fields and fires
+    // sizeChanged without ever calling setSize (libGDX Actor.setBounds);
+    // a setSize override alone therefore never ran under a Table and the
+    // scroll area stayed at its first size forever.
     @Override
-    public void setSize(float width, float height) {
-        boolean changed = width != getWidth() || height != getHeight();
-        super.setSize(width, height);
-        scrollView.setSize(width, height);
-        if (changed) {
-            layoutWidgets();
-        }
+    protected void sizeChanged() {
+        scrollView.setSize(getWidth(), getHeight());
+        layoutWidgets();
     }
 
     // OpenMW itemview.cpp:28-33 @ f4bec41 (setModel takes ownership and updates).
@@ -113,12 +137,74 @@ public final class ItemView extends Group {
             final int index = i;
             ItemWidget itemWidget = new ItemWidget(skin);
             itemWidget.setItem(model.get(i));
-            itemWidget.addListener(new ClickListener() {
+            // One listener owns click, pickup-drag, and hover. A press on
+            // a cell consumes the event so the hosting window never starts
+            // dragging itself from an item press; movement past the slop
+            // becomes an item drag, a still release stays a plain click.
+            itemWidget.addListener(new InputListener() {
+                private float downStageX;
+                private float downStageY;
+                private boolean dragging;
+
                 @Override
-                public void clicked(InputEvent event, float x, float y) {
-                    // onSelectedItem (:151-155): report the model index.
-                    if (listener != null) {
+                public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                    if (button != 0 || pointer != 0) {
+                        return false;
+                    }
+                    downStageX = event.getStageX();
+                    downStageY = event.getStageY();
+                    dragging = false;
+                    return true;
+                }
+
+                @Override
+                public void touchDragged(InputEvent event, float x, float y, int pointer) {
+                    if (pointer != 0 || listener == null) {
+                        return;
+                    }
+                    if (!dragging && Math.hypot(event.getStageX() - downStageX,
+                            event.getStageY() - downStageY) > 10f) {
+                        dragging = true;
+                        listener.onItemDragStart(index, event.getStageX(), event.getStageY());
+                    }
+                    if (dragging) {
+                        listener.onItemDragMoved(event.getStageX(), event.getStageY());
+                    }
+                }
+
+                @Override
+                public void touchUp(InputEvent event, float x, float y, int pointer, int button) {
+                    if (button != 0 || pointer != 0 || listener == null) {
+                        return;
+                    }
+                    if (dragging) {
+                        dragging = false;
+                        listener.onItemDragEnd(index, event.getStageX(), event.getStageY());
+                    } else {
+                        // onSelectedItem (:151-155): report the model index.
                         listener.onItemClicked(index);
+                    }
+                }
+
+                @Override
+                public void enter(InputEvent event, float x, float y, int pointer, Actor fromActor) {
+                    if (pointer == -1 && listener != null) {
+                        listener.onItemHovered(index, event.getStageX(), event.getStageY());
+                    }
+                }
+
+                @Override
+                public boolean mouseMoved(InputEvent event, float x, float y) {
+                    if (listener != null) {
+                        listener.onItemHoverMoved(event.getStageX(), event.getStageY());
+                    }
+                    return false;
+                }
+
+                @Override
+                public void exit(InputEvent event, float x, float y, int pointer, Actor toActor) {
+                    if (pointer == -1 && listener != null) {
+                        listener.onItemHoverEnd();
                     }
                 }
             });

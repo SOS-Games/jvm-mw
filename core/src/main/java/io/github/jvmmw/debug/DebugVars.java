@@ -99,6 +99,8 @@ public final class DebugVars {
     public static String inspectRef = value("inspectRef");
     /** Shot mode: log the landTileGx/landTileGy tile mesh dump at frame dump. */
     public static boolean landDump = b("landDump", false);
+    /** Shot mode: open the inventory pane before the frame capture. */
+    public static boolean shotInventory = b("shotInventory", false);
 
     /**
      * Water-reflection range in TES units: land tiles farther than this

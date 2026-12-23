@@ -63,6 +63,13 @@ public final class Skinning {
             acc[i * 16 + Matrix4.M33] = 1f;
         }
         data.transform.toMatrix(skinT);
+        // Some armor files (e.g. the fist gauntlets) store vertices already in
+        // skeleton space: the geometry path from the file root cancels to
+        // identity, so skinT would lift the piece by the skin-root height a
+        // second time. Racial pieces have a non-identity path and need skinT.
+        if (data.transform.translation.len2() > 1f && geometryPathIsIdentity(nif, geom)) {
+            skinT.idt();
+        }
         int found = 0;
         int missing = 0;
         for (int b = 0; b < skin.bones.size(); b++) {
@@ -141,6 +148,54 @@ public final class Skinning {
         }
         sb.append(']');
         return sb.toString();
+    }
+
+    private static boolean geometryPathIsIdentity(NifFile nif, NiAvObject geom) {
+        Matrix4 pw = new Matrix4();
+        java.util.List<NiAvObject> path = new java.util.ArrayList<>();
+        boolean foundPath = false;
+        for (int root : nif.roots) {
+            if (findPath(nif, root, geom, path)) {
+                foundPath = true;
+                break;
+            }
+            path.clear();
+        }
+        if (!foundPath) {
+            return false;
+        }
+        for (NiAvObject pn : path) {
+            Matrix4 pm = new Matrix4();
+            pn.transform.toMatrix(pm);
+            pw.mul(pm);
+        }
+        for (int i = 0; i < 16; i++) {
+            double want = (i == 0 || i == 5 || i == 10 || i == 15) ? 1 : 0;
+            if (Math.abs(pw.val[i] - want) >= 0.01) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean findPath(NifFile nif, int idx, NiAvObject target, java.util.List<NiAvObject> path) {
+        NifRecord rec = nif.get(idx);
+        if (!(rec instanceof NiAvObject av)) {
+            return false;
+        }
+        path.add(av);
+        if (av == target) {
+            return true;
+        }
+        if (av instanceof NiNode node) {
+            for (int child : node.children) {
+                if (findPath(nif, child, target, path)) {
+                    return true;
+                }
+            }
+        }
+        path.remove(path.size() - 1);
+        return false;
     }
 
     private static void walk(NifFile nif, int idx, Matrix4 parent, Map<String, Matrix4> worlds) {

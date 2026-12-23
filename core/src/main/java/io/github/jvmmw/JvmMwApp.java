@@ -853,6 +853,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private int lastGlError;
     private int framesOnMesh;
     private boolean dumpedFrame;
+    private boolean shotInventoryOpened;
     private boolean autoCycling;
     private int autoIndex;
     private String currentVfs = "";
@@ -975,6 +976,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     private NpcMannequin avatarMannequin;
     private SceneNode avatarRoot;
     private PerspectiveCamera avatarCam;
+    // Inventory avatar preview (own mannequin so the game body is untouched).
+    private NpcMannequin previewMannequin;
+    private SceneNode previewRoot;
+    private PerspectiveCamera previewCam;
+    private String previewWornSig = "";
+    private boolean previewDumped;
     private static final com.badlogic.gdx.math.Matrix4 AVATAR_IDENTITY = new com.badlogic.gdx.math.Matrix4();
     private int uiPreviewAllStep;
     private int uiPreviewAllFrames;
@@ -2030,7 +2037,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             autoCycling = false;
         }
         lastError = "";
-        dumpedFrame = false;
+        dumpedFrame = false; shotInventoryOpened = false;
         framesOnMesh = 0;
         currentVfs = vfsPath;
         disposeScene();
@@ -2058,7 +2065,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             autoCycling = false;
         }
         lastError = "";
-        dumpedFrame = false;
+        dumpedFrame = false; shotInventoryOpened = false;
         framesOnMesh = 0;
         castKeyHeld = false;
         playerVitals.bonusHealth = 0f;
@@ -2095,7 +2102,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             autoCycling = false;
         }
         lastError = "";
-        dumpedFrame = false;
+        dumpedFrame = false; shotInventoryOpened = false;
         framesOnMesh = 0;
         castKeyHeld = false;
         playerVitals.bonusHealth = 0f;
@@ -4801,6 +4808,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         playerStore.setWornUnits(wornUnits.values());
+        // The restored worn set is authoritative: mark the template
+        // starting outfit as already seeded so seedAvatarWorn cannot
+        // overwrite the saved equipment with free starter gear.
+        avatarSeeded = true;
         applyPlacedLocks(s.placedLocks());
         if (loadedCell != null) {
             io.github.jvmmw.save.PlacedEnabledSection.apply(loadedCell.refs, s.placedEnabled());
@@ -10632,7 +10643,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             ItemUnit unit = findPlayerUnit(id);
             if (unit != null && unit.obj != null) {
-                EquipRules.equipUnit(wornUnits, unit);
+                // Seeding fills empty slots only; it must never swap out
+                // gear the player already wears (equipUnit swaps).
+                int slot = EquipRules.targetSlot(wornUnits, unit);
+                if (slot >= 0 && !wornUnits.containsKey(slot)) {
+                    EquipRules.equipUnit(wornUnits, unit);
+                }
             }
         }
         syncWornUnitsToStore();
@@ -11827,6 +11843,60 @@ public final class JvmMwApp extends ApplicationAdapter {
             avatarPreviewDone = true;
             captureAvatarPreview();
             Gdx.app.exit();
+        }
+    }
+
+    /**
+     * Inventory avatar preview: pose a separate worn body and render it
+     * into the small preview target the inventory box shows. Rebuilds
+     * only when the worn set changes; idles every frame while open.
+     */
+    private void renderInventoryPreview(float dt) {
+        if (inventory == null || loadedCell == null || !inventory.root().isVisible()) {
+            return;
+        }
+        if (previewMannequin == null) {
+            previewMannequin = new NpcMannequin(TestData.testdataRoot());
+            previewRoot = new SceneNode();
+            previewRoot.local.setToRotation(1, 0, 0, -90);
+            previewCam = new PerspectiveCamera(50f, 220, 400);
+            previewCam.near = 1f;
+            previewCam.far = 4000f;
+            previewCam.position.set(0f, 115f, 200f);
+        }
+        java.util.List<String> worn = wornIdList();
+        java.util.List<String> sorted = new java.util.ArrayList<>(worn);
+        java.util.Collections.sort(sorted);
+        String sig = sorted.toString();
+        if (!sig.equals(previewWornSig)) {
+            previewWornSig = sig;
+            try {
+                SceneNode node = previewMannequin.rebuildPlayerAvatar(loadedCell, worn);
+                if (node != null && node.parent == null) {
+                    previewRoot.addChild(node);
+                }
+            } catch (Exception e) {
+                Gdx.app.log("JVM-MW", "inventory preview rebuild failed: " + e);
+                return;
+            }
+        }
+        if (previewMannequin.playerAvatarBuilt()) {
+            // Face the camera (yaw PI turns the TES-forward body around).
+            previewMannequin.updatePlayerAvatar(dt, 0f, 0f, 0f, (float) Math.PI, 0f, true);
+        }
+        previewCam.up.set(0, 1, 0);
+        previewCam.lookAt(0f, 90f, 0f);
+        previewCam.update();
+        previewRoot.updateWorld(AVATAR_IDENTITY);
+        try {
+            renderer.renderPreviewTarget(previewCam, previewRoot);
+            inventory.setAvatarPreview(renderer.previewTextureRegion());
+            if (DebugVars.dumpSteps && !previewDumped) {
+                previewDumped = true;
+                renderer.dumpPreviewTarget("build/preview-avatar.png");
+            }
+        } catch (Exception e) {
+            Gdx.app.log("JVM-MW", "inventory preview render failed: " + e);
         }
     }
 
@@ -14681,9 +14751,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             float avatarYaw = (float) Math.atan2(lookDir.x, -lookDir.z);
             float avatarSpeed = (float) Math.hypot(BulletWorld.lastVx, BulletWorld.lastVz);
             cellBuilder.updatePlayerAvatar(Gdx.graphics.getDeltaTime(), eye.x, -eye.z,
-                eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, thirdPerson);
+                eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, thirdPerson, wornIdList());
             cellBuilder.updateFirstPersonAvatar(Gdx.graphics.getDeltaTime(), eye.x, -eye.z,
-                eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, !thirdPerson);
+                eye.y - EYE_HEIGHT, avatarYaw, avatarSpeed, !thirdPerson, wornIdList());
             // A new cell builds the template body; re-dress the beast
             // form on it (and after a load that starts transformed).
             if (playerStats.isWerewolf() && werewolfFormBuilder != cellBuilder) {
@@ -14779,6 +14849,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     io.github.jvmmw.debug.RenderInspectProbe.trace(inspectNode, DebugVars.inspectRef);
                 }
             }
+            // Preview first: after the main render, its composite blit
+            // leaves program/texture state the preview draws must not
+            // inherit (drawing in that state crashed the GL driver).
+            renderInventoryPreview(Gdx.graphics.getDeltaTime());
             renderer.render(camera, root, mood);
         }
         if (io.github.jvmmw.debug.RenderInspectProbe.consumeDumpRequest()) {
@@ -14831,6 +14905,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         framesOnMesh++;
+        if (DebugVars.shotInventory && !shotInventoryOpened && framesOnMesh == 10) {
+            shotInventoryOpened = true;
+            openInventoryPane();
+        }
         if (!dumpedFrame && framesOnMesh == 20) {
             dumpedFrame = true;
             dumpFrame();

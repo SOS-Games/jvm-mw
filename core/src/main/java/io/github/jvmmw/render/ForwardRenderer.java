@@ -6,6 +6,8 @@ import com.badlogic.gdx.graphics.GL30;
 import com.badlogic.gdx.graphics.PerspectiveCamera;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import com.badlogic.gdx.graphics.glutils.FrameBuffer;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
@@ -375,6 +377,11 @@ public final class ForwardRenderer {
     private RenderTarget sceneTarget;
     private RenderTarget reflectTarget;
     private RenderTarget refractTarget;
+    // Inventory avatar preview target (app feeds its texture to the UI box).
+    private static final int PREVIEW_W = 220;
+    private static final int PREVIEW_H = 400;
+    private FrameBuffer previewFbo;
+    private TextureRegion previewRegion;
     /** Flip Y through the water: y' = 2h − y. Multiplied onto view; the camera itself does not move. */
     private final Matrix4 reflectMat = new Matrix4();
     private final Matrix4 frustumInv = new Matrix4();
@@ -1489,6 +1496,75 @@ public final class ForwardRenderer {
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
         Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
         Gdx.gl.glFrontFace(GL20.GL_CCW);
+    }
+
+    /**
+     * Inventory avatar preview: draw one small scene (the worn player
+     * body on its own root) into a fixed target for the UI box. Black
+     * clear, no sky/water/shadows; the caller poses the body first.
+     * Mirrors the reflection pass's target setup without the mirror.
+     */
+    public void renderPreviewTarget(PerspectiveCamera cam, SceneNode root) {
+        if (root == null) {
+            return;
+        }
+        ensurePreviewFbo();
+        previewFbo.begin();
+        try {
+            Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+            Gdx.gl.glDepthMask(true);
+            clearColorAndDepth();
+            Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glEnable(GL20.GL_CULL_FACE);
+            Gdx.gl.glCullFace(GL20.GL_BACK);
+            clipTo(GL_ZERO_TO_ONE);
+            prepareWorldPrograms(cam, null, false, false, 0f, 0f, 0f, 1f, false);
+            syncFrustum(cam);
+            // Draws transform by drawCombined, which the main render
+            // leaves holding the main camera; without this the preview
+            // body projects through the wrong camera and lands off-frame.
+            refreshDrawCombined(cam);
+            collectVisible(cam, root, false);
+            drawCollected(cam, 1, null, false);
+            drawCollected(cam, 0, null, false);
+            drawCollected(cam, 2, null, false);
+        } finally {
+            previewFbo.end();
+            Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
+            Gdx.gl.glFrontFace(GL20.GL_CCW);
+        }
+    }
+
+    /** Preview color region for Scene2D (framebuffer rows flipped for UI). */
+    public TextureRegion previewTextureRegion() {
+        ensurePreviewFbo();
+        if (previewRegion == null) {
+            previewRegion = new TextureRegion(previewFbo.getColorBufferTexture());
+            previewRegion.flip(false, true);
+        }
+        return previewRegion;
+    }
+
+    /** Readback dump of the preview target (step-dump debugging). */
+    public void dumpPreviewTarget(String path) {
+        ensurePreviewFbo();
+        int prev = previewFbo.getFramebufferHandle();
+        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prev);
+        Pixmap pm = Pixmap.createFromFrameBuffer(0, 0, PREVIEW_W, PREVIEW_H);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
+        try {
+            com.badlogic.gdx.graphics.PixmapIO.writePNG(new com.badlogic.gdx.files.FileHandle(path), pm);
+        } catch (Exception e) {
+            Gdx.app.log("JVM-MW", "preview dump failed: " + e);
+        }
+        pm.dispose();
+    }
+
+    private void ensurePreviewFbo() {
+        if (previewFbo == null) {
+            previewFbo = new FrameBuffer(Pixmap.Format.RGBA8888, PREVIEW_W, PREVIEW_H, true);
+        }
     }
 
     /**
@@ -2886,6 +2962,11 @@ public final class ForwardRenderer {
         }
         if (sceneTarget != null) {
             sceneTarget.dispose();
+        }
+        if (previewFbo != null) {
+            previewFbo.dispose();
+            previewFbo = null;
+            previewRegion = null;
         }
         // Interned DDS / static NIF templates live until the renderer dies.
         GpuCache.dispose();

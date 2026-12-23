@@ -148,6 +148,14 @@ public final class EffectEditorWidget extends Group {
         editPanel.fitTo(width, height);
     }
 
+    // Table layout uses setBounds -> sizeChanged, never setSize (see ItemView).
+    @Override
+    protected void sizeChanged() {
+        if (editPanel != null) {
+            editPanel.fitTo(getWidth(), getHeight());
+        }
+    }
+
     public boolean isConstantEffect() {
         return constantEffect;
     }

@@ -106,6 +106,12 @@ public final class BackgroundImage extends Group {
         adjustSize();
     }
 
+    // Table layout uses setBounds -> sizeChanged, never setSize (see ItemView).
+    @Override
+    protected void sizeChanged() {
+        adjustSize();
+    }
+
     @Override
     public void setWidth(float width) {
         super.setWidth(width);

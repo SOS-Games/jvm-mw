@@ -1164,6 +1164,26 @@ public final class NpcMannequin {
     }
 
     /**
+     * Player body dressed from an explicit worn set (save load): the worn
+     * ids are the whole inventory, so auto-equip picks exactly them, one
+     * per slot, instead of the template NPC's own carried gear. Callers
+     * use this only with a non-empty worn set; an empty one falls back
+     * to {@link #buildPlayerAvatar(EsmFile.LoadedCell)}.
+     */
+    public SceneNode buildPlayerAvatar(EsmFile.LoadedCell cell, java.util.Collection<String> wornIds)
+        throws Exception {
+        if (playerAvatar != null) {
+            return playerAvatar.placed;
+        }
+        EsmNpc template = pickAvatarTemplate(cell.npcs.values());
+        if (template == null) {
+            return null;
+        }
+        seedAvatarIds(template, cell);
+        return buildAvatar(cell, template, avatarDressingIds(wornIds));
+    }
+
+    /**
      * Player body from the chargen identity: the synthetic template's
      * chosen race, sex, head, and hair replace the heuristic pick (the
      * fallback template still supplies any unchosen field and the
@@ -1329,6 +1349,20 @@ public final class NpcMannequin {
             }
         }
         return buildAvatar(cell, template, null, true);
+    }
+
+    /** First-person body dressed from an explicit worn set (save load); see the third-person overload. */
+    public SceneNode buildFirstPersonAvatar(EsmFile.LoadedCell cell, java.util.Collection<String> wornIds)
+        throws Exception {
+        if (firstPersonAvatar != null) {
+            return firstPersonAvatar.placed;
+        }
+        EsmNpc template = pickAvatarTemplate(cell.npcs.values());
+        if (template == null) {
+            return null;
+        }
+        seedAvatarIds(template, cell);
+        return buildAvatar(cell, template, avatarDressingIds(wornIds), true);
     }
 
     /** Re-dresses the first-person body from the worn set (equip/unequip in FP). */
@@ -8295,15 +8329,21 @@ public final class NpcMannequin {
         return null;
     }
 
+    /**
+     * Zero every BoneOffset translation: attachPart re-applies the offset
+     * once on its wrap node, so keeping it on the node itself applies it
+     * twice. Removing only leaf BoneOffset nodes left double offsets on
+     * parts whose geometry sits under the BoneOffset node (floating
+     * gauntlets, flung bows); zeroing works for both shapes and keeps
+     * any rotation/scale the node carries.
+     */
     private static void stripBoneOffset(SceneNode node) {
-        node.children.removeIf(child -> {
-            if ("BoneOffset".equalsIgnoreCase(child.name) && child.children.isEmpty() && child.meshes.isEmpty()) {
-                child.parent = null;
-                return true;
-            }
+        if ("BoneOffset".equalsIgnoreCase(node.name)) {
+            node.local.setTranslation(0f, 0f, 0f);
+        }
+        for (SceneNode child : node.children) {
             stripBoneOffset(child);
-            return false;
-        });
+        }
     }
 
     private static void markClockwise(SceneNode node) {
