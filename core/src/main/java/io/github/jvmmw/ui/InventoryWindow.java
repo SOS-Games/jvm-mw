@@ -24,6 +24,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 
@@ -114,6 +115,9 @@ public final class InventoryWindow extends UiScreen {
     // :68 (FilterEdit h23).
     private static final float BUTTON_H = 24f;
     private static final float FILTER_EDIT_H = 23f;
+    // Gap after each filter button (reference tabs stand apart;
+    // our button backgrounds fill their cells edge to edge).
+    private static final float FILTER_BUTTON_GAP = 4f;
 
     private static final int[] FILTER_CATEGORIES = {
         ItemSortFilter.CATEGORY_ALL, ItemSortFilter.CATEGORY_WEAPON,
@@ -139,6 +143,10 @@ public final class InventoryWindow extends UiScreen {
     private final float inR;
     private final float inT;
     private final float inB;
+    // Avatar box border insets (thin MW_Box frame when supplied).
+    private final float boxInL;
+    private final float boxInR;
+    private final Drawable avatarBoxBg;
     private Cell encumbranceCell;
     private Cell avatarCell;
     private Cell armorCell;
@@ -179,14 +187,14 @@ public final class InventoryWindow extends UiScreen {
     // caption plate shows the readied weapon (updateTitle).
     public InventoryWindow(Skin skin, Drawable background, Drawable divider,
                            Drawable titlePlateBackground, DragAndDrop dragAndDrop) {
-        this(skin, background, divider, titlePlateBackground, dragAndDrop, null, null);
+        this(skin, background, null, divider, titlePlateBackground, dragAndDrop, null, null);
     }
 
     /**
      * Layout ctor with pin-button art (MenuTextures.pinUp()/pinDown(),
      * or null for an artless pin button).
      */
-    public InventoryWindow(Skin skin, Drawable background, Drawable divider,
+    public InventoryWindow(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
                            Drawable titlePlateBackground, DragAndDrop dragAndDrop,
                            Drawable pinUpArt, Drawable pinDownArt) {
         super("inventory", new Group());
@@ -202,8 +210,18 @@ public final class InventoryWindow extends UiScreen {
         this.inR = inR;
         this.inT = inT;
         this.inB = inB;
-        window = new Table(skin);
-        window.setBackground(background);
+        // Avatar box border (MW_Box thin frame, layout Avatar): the
+        // thin border when supplied, else the window panel.
+        Drawable avatarBoxBg = thinBorder != null ? thinBorder : background;
+        this.boxInL = avatarBoxBg == null ? 0f : avatarBoxBg.getLeftWidth();
+        this.boxInR = avatarBoxBg == null ? 0f : avatarBoxBg.getRightWidth();
+        this.avatarBoxBg = avatarBoxBg;
+        // Window frame (MwWindow recipe): panel ring outside, thin
+        // inner ring on the body, body cell top-left. The body
+        // cell gets its budget sizes at the layout below.
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        window = frame.window();
+        Table body = frame.body();
         titlePlate = new TitlePlate(skin, titlePlateBackground);
         itemView = new ItemView(skin);
         itemView.setListener(new ItemView.Listener() {
@@ -283,7 +301,7 @@ public final class InventoryWindow extends UiScreen {
         // buttons, then FilterEdit stretching to fill the rest.
         // inventorywindow.cpp:128-135 @ f4bec41 (ctor wiring; All
         // starts selected, :135).
-        Table categories = new Table();
+        Table categories = MwWindow.tl();
         String[] filterLabels = {"All", "Weapon", "Apparel", "Magic", "Misc"};
         // Fixed widths: auto-width buttons overflow the 350px pane at
         // the app font size (measured in the ui inventory capture).
@@ -291,7 +309,7 @@ public final class InventoryWindow extends UiScreen {
         for (int i = 0; i < FILTER_CATEGORIES.length; i++) {
             filterButtons[i] = filterButton(filterLabels[i], FILTER_CATEGORIES[i], skin);
             filterButtonCells[i] = categories.add(filterButtons[i]).width(filterWidths[i]).height(BUTTON_H)
-                .align(Align.topLeft);
+                .padRight(FILTER_BUTTON_GAP).align(Align.topLeft);
         }
         filterButtons[0].setChecked(true);
         // Fixed remainder width (350 pane - 292 buttons): expandX alone
@@ -305,16 +323,19 @@ public final class InventoryWindow extends UiScreen {
         // from ArmorRating at its bottom (layout:18). Equipped items
         // are clicked in the grid to unequip, as upstream.
         avatarBox = new Table(skin);
-        avatarBox.setBackground(background);
+        avatarBox.setBackground(avatarBoxBg);
         // Worn-body preview (the app renders it into a small target and
         // feeds the texture via setAvatarPreview); dropping a dragged
         // item here equips/uses it, as on OpenMW's avatar image.
         avatarPreview = new Image();
         avatarPreview.setTouchable(Touchable.disabled);
-        avatarBox.add(avatarPreview).expand().fill().row();
+        // AvatarImage inset (layout: 3px inside the Avatar box).
+        avatarBox.add(avatarPreview).expand().fill().padLeft(1f).padTop(1f).padRight(1f).row();
         armorCell = avatarBox.add(armorRating).width(armorWidth).height(ARMOR_H);
 
-        Table leftPane = new Table();
+        // Top-left aligned (MwWindow.tl): the Table default center
+        // would shift the pane right by the leftover width.
+        Table leftPane = MwWindow.tl();
         encumbranceCell = leftPane.add(encumbranceBar).width(ENC_W).height(ENC_H)
             .padLeft(ENC_X).padTop(ENC_Y).align(Align.topLeft);
         leftPane.row();
@@ -322,15 +343,21 @@ public final class InventoryWindow extends UiScreen {
             .padLeft(AVATAR_X).padTop(AVATAR_TOP_GAP).align(Align.topLeft);
         leftPane.row();
 
-        Table rightPane = new Table();
+        Table rightPane = MwWindow.tl();
         categoriesCell = rightPane.add(categories).width(RIGHT_W).height(CAT_H)
             .padTop(CAT_Y).align(Align.topLeft);
         rightPane.row();
+        // MW_ItemView thin border: the scroll pane's own background.
+        if (thinBorder != null) {
+            itemView.setPaneBackground(thinBorder);
+        }
         itemViewCell = rightPane.add(itemView).width(RIGHT_W).height(ITEM_H)
             .padTop(ITEM_TOP_GAP).align(Align.topLeft);
         rightPane.row();
 
-        Table body = new Table();
+        // Body table from the frame (thin inner ring already set:
+        // MW_Window_Pinnable inner TB_* at inset 4, its top edge
+        // forming the title strip's lower line).
         leftPaneCell = body.add(leftPane).width(LEFT_W).height(PANE_H).align(Align.topLeft);
         rightPaneCell = body.add(rightPane).width(RIGHT_W).height(PANE_H)
             .padLeft(RIGHT_GAP).align(Align.topLeft);
@@ -340,8 +367,8 @@ public final class InventoryWindow extends UiScreen {
         // exactly 600x300 (layout:4), whatever background is passed.
         float spacerH = Math.max(0f, WINDOW_H - inT - inB - PANE_H);
         float rightSlack = Math.max(0f, WINDOW_W - inL - inR - (LEFT_W + RIGHT_GAP + RIGHT_W));
-        bodyCell = window.add(body).width(LEFT_W + RIGHT_GAP + RIGHT_W).height(PANE_H)
-            .padRight(rightSlack).align(Align.topLeft);
+        bodyCell = frame.bodyCell();
+        bodyCell.width(LEFT_W + RIGHT_GAP + RIGHT_W).height(PANE_H).padRight(rightSlack);
         window.row();
         spacerCell = window.add().height(spacerH);
         window.row();
@@ -429,14 +456,18 @@ public final class InventoryWindow extends UiScreen {
         layoutTitlePlate();
     }
 
-    // Center the plate on the window top border (scene2d y-up:
-    // y = windowH - plateH/2).
+    // Center the plate in the title strip between the outer top
+    // border and the inner border's top line (scene2d y-up), as in
+    // MW_Window_Pinnable: strip from the client top (windowH - inT)
+    // up to the outer border underside (windowH - 4).
     private void layoutTitlePlate() {
         float plateW = titlePlate.getPrefWidth();
         float plateH = titlePlate.getPrefHeight();
         titlePlate.setSize(plateW, plateH);
+        float stripTop = window.getY() + window.getHeight() - 4f;
+        float stripBottom = window.getY() + window.getHeight() - inT;
         titlePlate.setPosition(window.getX() + (window.getWidth() - plateW) / 2f,
-            window.getY() + window.getHeight() - plateH / 2f);
+            (stripTop + stripBottom) / 2f - plateH / 2f);
     }
 
     /** Place the window's bottom-left corner (preview mode). */
@@ -847,6 +878,12 @@ public final class InventoryWindow extends UiScreen {
             batch.draw(white, x, y, w, h);
             batch.setColor(FILL_R, FILL_G, FILL_B, parentAlpha);
             batch.draw(white, x, y, w * fraction, h);
+            // MW_ChargeBar_Blue frame: 2px gold-brown border.
+            batch.setColor(0.42f, 0.35f, 0.2f, parentAlpha);
+            batch.draw(white, x, y + h - 2f, w, 2f);
+            batch.draw(white, x, y, w, 2f);
+            batch.draw(white, x, y, 2f, h);
+            batch.draw(white, x + w - 2f, y, 2f, h);
             batch.setColor(oldR, oldG, oldB, oldA);
             super.draw(batch, parentAlpha);
         }
@@ -929,6 +966,30 @@ public final class InventoryWindow extends UiScreen {
      */
     public void onResize(float stageWidth, float stageHeight) {
         float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
+        // Minimum height is the design height: the left pane width
+        // follows the window height (0.5 avatar aspect), and below
+        // design height the encumbrance/armor labels spill out of
+        // their column onto the filter row and the preview box.
+        rect[3] = Math.min(stageHeight, Math.max(rect[3], WINDOW_H));
+        rect[1] = Math.max(0f, Math.min(rect[1], stageHeight - rect[3]));
+        // Minimum width so the filter row fits inside the frame at
+        // small stage sizes: the buttons at their widest (design
+        // width or text width, whichever is larger) plus a usable
+        // filter edit. OpenMW keeps the row inside the frame
+        // (buttons are AutoSizedButton with the edit at width 0,
+        // sized to what remains); the fraction rect only wins when
+        // it is wider. Height grows first because the left pane
+        // width follows the height.
+        float leftW = Math.max(72f, UiScale.inventoryLeftWidth(rect[3], ARMOR_H));
+        float prefSum = 0f;
+        for (TextButton button : filterButtons) {
+            prefSum += button.getPrefWidth();
+        }
+        float neededRightW = Math.max(292f, prefSum) + 64f
+            + FILTER_BUTTON_GAP * filterButtons.length;
+        float minW = inL + inR + leftW + RIGHT_GAP + 27f + neededRightW;
+        rect[2] = Math.min(stageWidth, Math.max(rect[2], minW));
+        rect[0] = Math.max(0f, Math.min(rect[0], stageWidth - rect[2]));
         window.setSize(rect[2], rect[3]);
         window.setPosition(rect[0], rect[1]);
         relayout(rect[2], rect[3]);
@@ -950,22 +1011,40 @@ public final class InventoryWindow extends UiScreen {
         float rightW = Math.max(80f, contentW - leftW - RIGHT_GAP - 27f);
         encumbranceCell.width(encW);
         avatarCell.width(encW).height(avatarH);
-        armorCell.width(Math.max(20f, encW - inL - inR));
+        armorCell.width(Math.max(20f, encW - boxInL - boxInR));
         categoriesCell.width(rightW);
         // Filter buttons shrink toward their text width at narrow
-        // fraction widths, never below it (labels stay readable; any
-        // remaining overflow runs past the pane like OpenMW's fixed
-        // layout buttons at small window sizes).
+        // widths, never below it (labels stay readable). The window
+        // minimum width in onResize keeps the row inside the frame
+        // at normal stage sizes, so the floor only binds on stages
+        // too small for the whole window.
         float[] filterWidths = {40f, 72f, 72f, 58f, 50f};
         float buttonsBudget = Math.max(120f, rightW - 70f);
         float scale = Math.min(1f, buttonsBudget / 292f);
+        float[] buttonWidths = new float[filterButtonCells.length];
         float used = 0f;
         for (int i = 0; i < filterButtonCells.length; i++) {
-            float bw = Math.max(filterButtons[i].getPrefWidth(), filterWidths[i] * scale);
-            filterButtonCells[i].width(bw);
-            used += bw;
+            buttonWidths[i] = Math.max(filterButtons[i].getPrefWidth(), filterWidths[i] * scale);
+            used += buttonWidths[i];
         }
-        filterEditCell.width(Math.max(20f, rightW - used));
+        // Last-resort fit: on stages too narrow for the minimum
+        // window width the text-width floor alone can overflow the
+        // pane; shrink buttons proportionally so the row (gaps and
+        // filter edit included) always ends inside the frame.
+        float padsTotal = FILTER_BUTTON_GAP * filterButtonCells.length;
+        float maxButtons = Math.max(60f, rightW - 20f - padsTotal);
+        if (used > maxButtons) {
+            float shrink = maxButtons / used;
+            used = 0f;
+            for (int i = 0; i < buttonWidths.length; i++) {
+                buttonWidths[i] *= shrink;
+                used += buttonWidths[i];
+            }
+        }
+        for (int i = 0; i < filterButtonCells.length; i++) {
+            filterButtonCells[i].width(buttonWidths[i]);
+        }
+        filterEditCell.width(Math.max(20f, rightW - used - padsTotal));
         itemViewCell.width(rightW).height(Math.max(42f, paneH - 38f));
         leftPaneCell.width(leftW).height(paneH);
         rightPaneCell.width(rightW).height(paneH);

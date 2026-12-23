@@ -59,6 +59,53 @@ on), never here.
 3. One real screen end to end (loot pane or barter) proving data
    snapshots and event return, after its owning spec lands.
 
+## Windows: the MwWindow recipe
+
+New tracked windows build through `ui/MwWindow` instead of
+hand-rolling a table tree. The recipe encodes the traps the
+early windows hit one by one:
+
+- `MwWindow.frame(skin, panel, thin)` makes the window: panel
+  background outside, thin inner border on the body table, body
+  as the top-left cell of the window. That is the double border
+  with the title strip between the rings. The book window is
+  the exception: its parchment fills the whole window, so it
+  passes no thin ring.
+- `MwWindow.tl()` tables are top-left aligned. A libGDX table
+  centers its content block by default, which silently shifted
+  whole panes right by half the leftover width.
+- Sizing has two shapes. Fraction-tracked windows grow their
+  rect to a minimum design size with `MwWindow.growToMin`
+  (never crushed, never off stage). Fixed-content windows
+  `packFit` to the stage and clamp their position on top.
+- Page containers that let split text fragments overflow by
+  design use `ClippedGroup`, which scissors children to the
+  page rect (libGDX 1.14 groups have no clipping switch).
+
+Adopted by inventory, character, container, journal, dialogue,
+barter, and book windows.
+
+## Testing windows
+
+- **Interaction tests** drive screens through a real stage with
+  synthetic input (`InventoryInteractionTest` and friends in
+  `core/src/test/java/io/github/jvmmw/ui`).
+- **Containment tests** fail when any actor leaks outside its
+  parent or its window frame at 1280x720 and 800x600
+  (`ScreenContainmentTest`, plus the inventory and character
+  checks). Scroll-pane content and scissor-clipped page
+  fragments are exempt by rule, not by omission.
+- **Screenshot tours** capture every screen twice in one launch:
+  `.\gradlew.bat :lwjgl3:run --args="ui shots"` writes
+  `uitest/geo-*.png` (pure geometry, no textures) and
+  `uitest/gray-*.png` (real textures on gray).
+- **Golden gate**: geo/gray captures compare against
+  `uitest/golden/` (small pixel tolerance); a missing or
+  differing golden fails the run with a nonzero exit. After an
+  intentional layout change, refresh with
+  `--args="ui shots goldens"` and review the picture diffs
+  before committing the new goldens.
+
 ## Controls and readouts
 
 - `jvmmw.debug.ui=<name>` opens one screen by name for screenshot

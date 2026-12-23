@@ -387,4 +387,138 @@ final class UiTestSupport {
         }
     }
 
+    /**
+     * Assert every visible actor inside {@code window} stays inside
+     * its parent and inside the window frame itself. Scroll-pane
+     * content scrolls by design and stage-anchored overlays
+     * (tooltip, title plate, count dialog) are exempt, matching
+     * the inventory leak check this was lifted from.
+     */
+    static void assertContained(Actor window, String what) {
+        List<String> violations = new ArrayList<>();
+        collectViolations(window, violations);
+        collectWindowViolations(window, window, violations);
+        assertTrue(violations.isEmpty(),
+            what + " leaks:\n" + String.join("\n", violations));
+    }
+
+    static void collectViolations(Actor actor, List<String> violations) {
+        if (!actor.isVisible()) {
+            return;
+        }
+        Actor parent = actor.getParent();
+        if (parent != null && actor.getStage() != null) {
+            // Scroll-pane content scrolls by design; overlays (tooltip,
+            // count dialog) anchor to the stage, not their parent.
+            boolean exempt = actor instanceof ScrollPane
+                || parent instanceof ScrollPane
+                || actor instanceof ItemTooltip;
+            if (!exempt && !isDescendantOfScrollPane(actor)) {
+                com.badlogic.gdx.math.Vector2 a0 = actor.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(0, 0));
+                com.badlogic.gdx.math.Vector2 a1 = actor.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(actor.getWidth(), actor.getHeight()));
+                float minX = Math.min(a0.x, a1.x), maxX = Math.max(a0.x, a1.x);
+                float minY = Math.min(a0.y, a1.y), maxY = Math.max(a0.y, a1.y);
+                Group clip = nearestClippingAncestor(actor);
+                if (clip != null) {
+                    // Overflow inside a clipping group is paint-safe
+                    // (split book-page fragments); the actor must
+                    // still intersect the clip rect to be visible.
+                    com.badlogic.gdx.math.Vector2 c0 = clip.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(0, 0));
+                    com.badlogic.gdx.math.Vector2 c1 = clip.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(clip.getWidth(), clip.getHeight()));
+                    float cMinX = Math.min(c0.x, c1.x), cMaxX = Math.max(c0.x, c1.x);
+                    float cMinY = Math.min(c0.y, c1.y), cMaxY = Math.max(c0.y, c1.y);
+                    if (maxX <= cMinX || minX >= cMaxX || maxY <= cMinY || minY >= cMaxY) {
+                        violations.add(actor.getClass().getSimpleName()
+                            + " [" + minX + "," + minY + " -> " + maxX + "," + maxY + "] outside clip rect "
+                            + " [" + cMinX + "," + cMinY + " -> " + cMaxX + "," + cMaxY + "]");
+                    }
+                } else {
+                    com.badlogic.gdx.math.Vector2 p0 = parent.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(0, 0));
+                    com.badlogic.gdx.math.Vector2 p1 = parent.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(parent.getWidth(), parent.getHeight()));
+                    float eps = 1.5f;
+                    float pMinX = Math.min(p0.x, p1.x), pMaxX = Math.max(p0.x, p1.x);
+                    float pMinY = Math.min(p0.y, p1.y), pMaxY = Math.max(p0.y, p1.y);
+                    if (minX < pMinX - eps || maxX > pMaxX + eps || minY < pMinY - eps || maxY > pMaxY + eps) {
+                        violations.add(actor.getClass().getSimpleName()
+                            + " [" + minX + "," + minY + " -> " + maxX + "," + maxY + "] outside parent "
+                            + parent.getClass().getSimpleName()
+                            + " [" + pMinX + "," + pMinY + " -> " + pMaxX + "," + pMaxY + "]");
+                    }
+                }
+            }
+        }
+        if (actor instanceof Group group) {
+            for (Actor child : group.getChildren()) {
+                collectViolations(child, violations);
+            }
+        }
+    }
+
+    static void collectWindowViolations(Actor actor, Actor window, List<String> violations) {
+        if (!actor.isVisible()) {
+            return;
+        }
+        boolean exempt = actor instanceof ItemTooltip
+            || actor.getClass().getSimpleName().contains("TitlePlate")
+            || actor.getClass().getSimpleName().contains("CountDialog")
+            || isDescendantOfScrollPane(actor)
+            || nearestClippingAncestor(actor) != null;
+        if (!exempt && actor != window) {
+            com.badlogic.gdx.math.Vector2 a0 = actor.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(0, 0));
+            com.badlogic.gdx.math.Vector2 a1 = actor.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(actor.getWidth(), actor.getHeight()));
+            com.badlogic.gdx.math.Vector2 w0 = window.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(0, 0));
+            com.badlogic.gdx.math.Vector2 w1 = window.localToStageCoordinates(new com.badlogic.gdx.math.Vector2(window.getWidth(), window.getHeight()));
+            float eps = 1.5f;
+            if (Math.min(a0.x, a1.x) < Math.min(w0.x, w1.x) - eps
+                    || Math.max(a0.x, a1.x) > Math.max(w0.x, w1.x) + eps
+                    || Math.min(a0.y, a1.y) < Math.min(w0.y, w1.y) - eps
+                    || Math.max(a0.y, a1.y) > Math.max(w0.y, w1.y) + eps) {
+                violations.add("WINDOW " + actor.getClass().getSimpleName()
+                    + " [" + Math.min(a0.x, a1.x) + "," + Math.min(a0.y, a1.y)
+                    + " -> " + Math.max(a0.x, a1.x) + "," + Math.max(a0.y, a1.y) + "] outside window "
+                    + " [" + Math.min(w0.x, w1.x) + "," + Math.min(w0.y, w1.y)
+                    + " -> " + Math.max(w0.x, w1.x) + "," + Math.max(w0.y, w1.y) + "]");
+            }
+        }
+        if (actor instanceof Group group) {
+            for (Actor child : group.getChildren()) {
+                collectWindowViolations(child, window, violations);
+            }
+        }
+    }
+
+    /** Nearest ClippedGroup ancestor (scissor-clipped), or null. */
+    private static Group nearestClippingAncestor(Actor actor) {
+        Actor p = actor.getParent();
+        while (p != null) {
+            if (p instanceof ClippedGroup group) {
+                return group;
+            }
+            p = p.getParent();
+        }
+        return null;
+    }
+
+    private static boolean isDescendantOfScrollPane(Actor actor) {
+        Actor p = actor.getParent();
+        while (p != null) {
+            if (p instanceof ScrollPane) {
+                return true;
+            }
+            p = p.getParent();
+        }
+        return false;
+    }
+
+    /** Reflective read of a screen's {@code window} table field. */
+    static Actor windowOf(Object screen) {
+        try {
+            java.lang.reflect.Field f = screen.getClass().getDeclaredField("window");
+            f.setAccessible(true);
+            return (Actor) f.get(screen);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("no window field on " + screen.getClass().getSimpleName(), e);
+        }
+    }
+
 }

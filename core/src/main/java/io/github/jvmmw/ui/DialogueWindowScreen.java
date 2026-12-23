@@ -229,6 +229,7 @@ public final class DialogueWindowScreen extends UiScreen {
 
     private final Skin skin;
     private final Table window;
+    private final Table body;
     private final Label titleLabel;
     private final Group historyGroup;
     private final ScrollPane historyScroll;
@@ -278,6 +279,13 @@ public final class DialogueWindowScreen extends UiScreen {
     public DialogueWindowScreen(Skin skin, Drawable background, Drawable divider, TextColours colours,
             ServiceLabels labels, BookTypeset.Measurer measurer, BookTypeset.FontResolver fonts,
             String defaultFontName, PersuasionScreen persuasion) {
+        this(skin, background, null, divider, colours, labels, measurer, fonts, defaultFontName, persuasion);
+    }
+
+    /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
+    public DialogueWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
+            TextColours colours, ServiceLabels labels, BookTypeset.Measurer measurer,
+            BookTypeset.FontResolver fonts, String defaultFontName, PersuasionScreen persuasion) {
         super("dialogue", new Group());
         this.skin = skin;
         this.divider = divider;
@@ -300,8 +308,9 @@ public final class DialogueWindowScreen extends UiScreen {
             }
         });
 
-        window = new Table(skin);
-        window.setBackground(background);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        window = frame.window();
+        body = frame.body();
         titleLabel = new Label("", skin, "title");
         historyGroup = new Group();
         historyGroup.setSize(HISTORY_TYPES_WIDTH, HISTORY_HEIGHT);
@@ -338,11 +347,11 @@ public final class DialogueWindowScreen extends UiScreen {
         right.add(topicsScroll).width(SIDE_WIDTH).height(TOPICS_HEIGHT).padBottom(8f).row();
         right.add(goodbyeButton).width(SIDE_WIDTH).height(23f).align(Align.left);
 
-        window.add(titleLabel).align(Align.center).expandX().padBottom(2f).row();
-        Table body = new Table(skin);
-        body.add(historyScroll).width(HISTORY_WIDTH).height(HISTORY_HEIGHT).padRight(12f);
-        body.add(right);
-        window.add(body);
+        body.add(titleLabel).align(Align.center).expandX().padBottom(2f).row();
+        Table content = new Table(skin);
+        content.add(historyScroll).width(HISTORY_WIDTH).height(HISTORY_HEIGHT).padRight(12f);
+        content.add(right);
+        body.add(content);
         window.pack();
         ((Group) root()).addActor(window);
         ((Group) root()).addActor(this.persuasion.root());
@@ -1031,7 +1040,7 @@ public final class DialogueWindowScreen extends UiScreen {
     // OpenMW dialogue.cpp:381-390 @ f4bec41 (onWindowResize):
     // unchanged size is a plain move; a real resize re-typesets.
     public void onResize(float stageWidth, float stageHeight) {
-        window.pack();
+        MwWindow.packFit(window, stageWidth, stageHeight);
         // Tracked-window anchor (settings-default.cfg:783-786 dialogue
         // x/y/w/h .15/.5/.7/.45 via trackWindow @ f4bec41): position
         // only; the fixed content size does not stretch to the rect.

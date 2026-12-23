@@ -18,9 +18,9 @@ import java.util.Map;
 /**
  * One 42px inventory icon cell: frame art by state, item icon, count badge.
  * Ported from OpenMW {@code ItemWidget} (itemwidget.cpp:20-219,
- * itemwidget.hpp:24-30 @ f4bec41). The Java cell is a plain Group; the
- * C++ frame tile scaling (the 44px crop of a 64px texture, :192-216) has
- * no analogue, so the frame drawable stretches to the cell instead.
+ * itemwidget.hpp:24-30 @ f4bec41). The Java cell is a plain Group;
+ * the C++ frame tile crop (44px of the 64px texture, :192-216) is
+ * applied in setFrame, then stretched to the cell.
  */
 public final class ItemWidget extends Group {
     /** ItemState (itemwidget.hpp:24-30 @ f4bec41), declaration order kept. */
@@ -135,15 +135,33 @@ public final class ItemWidget extends Group {
         icon.setSize(SIZE, SIZE);
     }
 
-    // OpenMW itemwidget.cpp:122-135 @ f4bec41 (setFrame); the IntCoord tile
-    // crop (:126-127) has no Java analogue, the drawable fills the cell.
     public void setFrame(String frameTexture) {
+        setFrame(frameTexture, false);
+    }
+
+    // OpenMW itemwidget.cpp:122-135,:192-216 @ f4bec41: the frame is
+    // the 44px crop of the (64px) texture at scale texH/64, offset by
+    // 2px for barter; drawing the whole texture would shrink the
+    // border art inside the cell.
+    private void setFrame(String frameTexture, boolean barterInset) {
         String path = frameTexture == null ? "" : frameTexture;
-        if (currentFrame.equals(path)) {
+        String key = barterInset ? path + "#barter" : path;
+        if (currentFrame.equals(key)) {
             return;
         }
-        currentFrame = path;
-        frame.setDrawable(path.isEmpty() ? null : resolve(path, false));
+        currentFrame = key;
+        com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable drawable =
+            path.isEmpty() ? null : resolve(path, false);
+        if (drawable != null) {
+            TextureRegion src = drawable.getRegion();
+            float scale = src.getRegionHeight() / 64f;
+            int d = Math.max(1, Math.round(44f * scale));
+            int off = barterInset ? Math.round(2f * scale) : 0;
+            TextureRegion crop = new TextureRegion(src.getTexture(),
+                src.getRegionX() + off, src.getRegionY() + off, d, d);
+            drawable = new com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable(crop);
+        }
+        frame.setDrawable(drawable);
         frame.setSize(SIZE, SIZE);
     }
 
@@ -175,7 +193,7 @@ public final class ItemWidget extends Group {
             return;
         }
         boolean isMagic = obj.enchantId != null && !obj.enchantId.isEmpty();
-        setFrame(framePath(isMagic, state));
+        setFrame(framePath(isMagic, state), state == ItemState.Barter && !isMagic);
         setIcon(obj);
     }
 

@@ -76,6 +76,7 @@ public final class CharacterScreen extends UiScreen {
     private static final float FATIGUE_B = 0.16f;
 
     private final Table window;
+    private final Table body;
     private final Skin skin;
     private final Drawable background;
     private final Drawable divider;
@@ -122,14 +123,25 @@ public final class CharacterScreen extends UiScreen {
      */
     public CharacterScreen(Skin skin, Drawable background, Drawable divider,
         Drawable titlePlateBackground, Drawable pinUpArt, Drawable pinDownArt) {
+        this(skin, background, null, divider, titlePlateBackground, pinUpArt, pinDownArt);
+    }
+
+    /**
+     * Layout ctor with the MwWindow frame: thinBorder is the inner
+     * ring (MenuTextures.thinPanel()) around the client area.
+     */
+    public CharacterScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
+        Drawable titlePlateBackground, Drawable pinUpArt, Drawable pinDownArt) {
         super("character", new Group());
         this.skin = skin;
         this.background = background;
         this.divider = divider;
         this.pinUpArt = pinUpArt;
         this.pinDownArt = pinDownArt;
-        window = new Table(skin);
-        window.setBackground(background);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        window = frame.window();
+        body = frame.body();
+        frame.bodyCell().expand().fill();
         titlePlate = new TitlePlate(skin, titlePlateBackground);
         // Pin button at the window top-right (windowpinnablebase.cpp
         // @ f4bec41), mirroring MapScreen; show() rebuilds the window
@@ -178,7 +190,7 @@ public final class CharacterScreen extends UiScreen {
     public void show(List<String> lines, Skin skin) {
         paneMode = false;
         Skin useSkin = skin != null ? skin : this.skin;
-        window.clearChildren();
+        body.clearChildren();
         Table rows = new Table(useSkin);
         if (lines != null) {
             for (String line : lines) {
@@ -191,7 +203,7 @@ public final class CharacterScreen extends UiScreen {
         hoverScrollFocus(list);
         Table content = new Table(useSkin);
         content.add(list).width(LIST_WIDTH).height(LIST_HEIGHT);
-        window.add(content);
+        body.add(content);
         titlePlate.setText("Character");
         window.pack();
         placeTitlePlate();
@@ -214,8 +226,8 @@ public final class CharacterScreen extends UiScreen {
     }
 
     private void buildPaneAt(float w, float h) {
-        window.clearChildren();
-        window.add(buildPane(lastInput, lastSkin, w, h)).expand().fill();
+        body.clearChildren();
+        body.add(buildPane(lastInput, lastSkin, w, h)).expand().fill();
         window.setSize(w, h);
         window.invalidate();
     }
@@ -616,10 +628,16 @@ public final class CharacterScreen extends UiScreen {
     public void onResize(float stageWidth, float stageHeight) {
         if (paneMode) {
             float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
-            curW = rect[2];
-            curH = rect[3];
+            // Minimum size is the design size: box heights and row
+            // heights are the layout's at that size and only grow
+            // above it, so smaller stages grow the window (still
+            // on-stage) instead of crushing rows onto each other.
+            curW = Math.min(stageWidth, Math.max(rect[2], WINDOW_W));
+            curH = Math.min(stageHeight, Math.max(rect[3], WINDOW_H));
             buildPaneAt(curW, curH);
-            window.setPosition(rect[0], rect[1]);
+            window.setPosition(
+                Math.max(0f, Math.min(rect[0], stageWidth - curW)),
+                Math.max(0f, Math.min(rect[1], stageHeight - curH)));
         } else {
             // Inset 12px at top so the caption plate stays on screen.
             window.setPosition(0f, stageHeight - window.getHeight() - 12f);

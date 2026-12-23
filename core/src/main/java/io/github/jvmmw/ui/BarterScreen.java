@@ -41,6 +41,7 @@ public final class BarterScreen extends UiScreen {
     private static final float PILE_HEIGHT = 75f;
 
     private final Table window;
+    private final Table body;
     private float lastStageW;
     private float lastStageH;
     private final Table stock;
@@ -60,9 +61,15 @@ public final class BarterScreen extends UiScreen {
     }
 
     public BarterScreen(Skin skin, Drawable background, Drawable divider) {
+        this(skin, background, null, divider);
+    }
+
+    /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
+    public BarterScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider) {
         super("barter", new Group());
-        window = new Table(skin);
-        window.setBackground(background);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        window = frame.window();
+        body = frame.body();
         title = new Label("", skin, "title");
         stock = new Table(skin);
         yours = new Table(skin);
@@ -141,16 +148,16 @@ public final class BarterScreen extends UiScreen {
         buttons.add(offer).padRight(6f);
         buttons.add(cancel);
 
-        window.add(title).align(Align.center).padBottom(2f).row();
+        body.add(title).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            body.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
         }
-        window.add(columns).padBottom(8f).row();
-        window.add(piles).padBottom(8f).row();
-        window.add(gold).fillX().padBottom(2f).row();
-        window.add(balance).align(Align.center).padBottom(2f).row();
-        window.add(status).align(Align.center).padBottom(6f).row();
-        window.add(buttons).align(Align.center);
+        body.add(columns).padBottom(8f).row();
+        body.add(piles).padBottom(8f).row();
+        body.add(gold).fillX().padBottom(2f).row();
+        body.add(balance).align(Align.center).padBottom(2f).row();
+        body.add(status).align(Align.center).padBottom(6f).row();
+        body.add(buttons).align(Align.center);
         window.pack();
         ((Group) root()).addActor(window);
     }
@@ -292,7 +299,7 @@ public final class BarterScreen extends UiScreen {
     public void onResize(float stageWidth, float stageHeight) {
         lastStageW = stageWidth;
         lastStageH = stageHeight;
-        window.pack();
+        MwWindow.packFit(window, stageWidth, stageHeight);
         // Tracked-window anchor (settings-default.cfg:827-830 barter
         // x/y/w/h .6/.27/.38/.63 via trackWindow @ f4bec41): position
         // only; the fixed content size does not stretch to the rect.

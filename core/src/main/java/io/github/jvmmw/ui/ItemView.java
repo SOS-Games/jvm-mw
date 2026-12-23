@@ -73,6 +73,16 @@ public final class ItemView extends Group {
         scrollView.setFadeScrollBars(false);
         scrollView.setScrollingDisabled(false, true);
         UiScreen.hoverScrollFocus(scrollView);
+        // Horizontal bar like MW_ItemView's: reuse the skin's
+        // vertical track/knob art with capped minimum sizes (the
+        // textures' natural heights would inflate the bar).
+        ScrollPane.ScrollPaneStyle skinStyle = scrollView.getStyle();
+        if (skinStyle != null && skinStyle.vScroll != null && skinStyle.vScrollKnob != null) {
+            ScrollPane.ScrollPaneStyle style = new ScrollPane.ScrollPaneStyle(skinStyle);
+            style.hScroll = capMinSize(skinStyle.vScroll);
+            style.hScrollKnob = capMinSize(skinStyle.vScrollKnob);
+            scrollView.setStyle(style);
+        }
         dragArea.addListener(new ClickListener() {
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
@@ -108,6 +118,20 @@ public final class ItemView extends Group {
     protected void sizeChanged() {
         scrollView.setSize(getWidth(), getHeight());
         layoutWidgets();
+    }
+
+    private float laidOutScrollW = -1f;
+    private float laidOutScrollH = -1f;
+
+    @Override
+    public void act(float delta) {
+        super.act(delta);
+        // sizeChanged does not fire for every late sizing path (the
+        // bordered wrap settles after the first layout), so relayout
+        // whenever the scroll view size moved since the last pass.
+        if (scrollView.getWidth() != laidOutScrollW || scrollView.getHeight() != laidOutScrollH) {
+            layoutWidgets();
+        }
     }
 
     // OpenMW itemview.cpp:28-33 @ f4bec41 (setModel takes ownership and updates).
@@ -235,7 +259,10 @@ public final class ItemView extends Group {
         // downward from (0,0) (itemview.cpp:65-78 @ f4bec41, canvas
         // Align Left|Top :43); scene2d y grows upward, so invert
         // against the canvas height to keep the first item top-left.
-        float canvasH = scrollView.getHeight();
+        // The canvas ends where the viewport ends: the horizontal
+        // bar (12px capped knob) is outside the canvas, so the top
+        // row is not clipped by the pane's scissor.
+        float canvasH = scrollView.getHeight() - (showScrollbar ? 12f : 0f);
         var children = dragArea.getChildren();
         for (int i = 0; i < itemCount; i++) {
             children.get(i).setPosition(x, canvasH - 42 - y);
@@ -247,7 +274,9 @@ public final class ItemView extends Group {
         }
         x += 42;
         float canvasWidth = Math.max(scrollView.getWidth(), x);
-        dragArea.setSize(canvasWidth, scrollView.getHeight());
+        dragArea.setSize(canvasWidth, canvasH);
+        laidOutScrollW = scrollView.getWidth();
+        laidOutScrollH = scrollView.getHeight();
         scrollView.invalidate();
     }
 
@@ -263,6 +292,35 @@ public final class ItemView extends Group {
     public void onMouseWheelMoved(int rel) {
         float percent = scrollView.getScrollPercentX() - rel * 0.03f;
         scrollView.setScrollPercentX(Math.max(0f, Math.min(1f, percent)));
+    }
+
+    /** MW_ItemView border: thin frame drawn by the scroll pane itself. */
+    public void setPaneBackground(com.badlogic.gdx.scenes.scene2d.utils.Drawable background) {
+        if (background == null || scrollView.getStyle() == null) {
+            return;
+        }
+        ScrollPane.ScrollPaneStyle style = new ScrollPane.ScrollPaneStyle(scrollView.getStyle());
+        style.background = background;
+        scrollView.setStyle(style);
+    }
+
+    /** Same art at a capped minimum size (12px bar thickness). */
+    private static com.badlogic.gdx.scenes.scene2d.utils.Drawable capMinSize(
+            com.badlogic.gdx.scenes.scene2d.utils.Drawable drawable) {
+        if (drawable instanceof com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable trd) {
+            return new com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable(trd.getRegion()) {
+                @Override
+                public float getMinWidth() {
+                    return 12f;
+                }
+
+                @Override
+                public float getMinHeight() {
+                    return 12f;
+                }
+            };
+        }
+        return drawable;
     }
 
     private Skin cellSkin;

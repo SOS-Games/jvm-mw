@@ -378,7 +378,7 @@ public final class ForwardRenderer {
     private RenderTarget reflectTarget;
     private RenderTarget refractTarget;
     // Inventory avatar preview target (app feeds its texture to the UI box).
-    private static final int PREVIEW_W = 220;
+    private static final int PREVIEW_W = 200;
     private static final int PREVIEW_H = 400;
     private FrameBuffer previewFbo;
     private TextureRegion previewRegion;

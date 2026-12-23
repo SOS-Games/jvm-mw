@@ -59,6 +59,11 @@ public final class ContainerWindow extends UiScreen {
     }
 
     private final Table window;
+    private final Table body;
+    private final float thinL;
+    private final float thinR;
+    private final float thinT;
+    private final float thinB;
     private final Skin skin;
     private final Label title;
     private final ItemView itemView;
@@ -67,6 +72,7 @@ public final class ContainerWindow extends UiScreen {
     private final float inT;
     private final float inB;
     private Cell itemViewCell;
+    private Cell dividerCell;
     private boolean hasDivider;
     private final ItemSortFilter sortFilter = new ItemSortFilter();
     private final CountDialog countDialog;
@@ -86,11 +92,22 @@ public final class ContainerWindow extends UiScreen {
     // OpenMW container.cpp:37-67 @ f4bec41 (ctor): Dispose/Take/Close
     // buttons and the item view; controller buttons (:62-66) SKIPPED.
     public ContainerWindow(Skin skin, Drawable background, Drawable divider, DragAndDrop dragAndDrop) {
+        this(skin, background, null, divider, dragAndDrop);
+    }
+
+    /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
+    public ContainerWindow(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
+            DragAndDrop dragAndDrop) {
         super("container", new Group());
         this.skin = skin;
         this.dragAndDrop = dragAndDrop;
-        window = new Table(skin);
-        window.setBackground(background);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        window = frame.window();
+        body = frame.body();
+        thinL = thinBorder == null ? 0f : thinBorder.getLeftWidth();
+        thinR = thinBorder == null ? 0f : thinBorder.getRightWidth();
+        thinT = thinBorder == null ? 0f : thinBorder.getTopHeight();
+        thinB = thinBorder == null ? 0f : thinBorder.getBottomHeight();
         inL = background == null ? 0f : background.getLeftWidth();
         inR = background == null ? 0f : background.getRightWidth();
         inT = background == null ? 0f : background.getTopHeight();
@@ -151,18 +168,22 @@ public final class ContainerWindow extends UiScreen {
             }
         });
 
-        Table buttons = new Table();
+        Table buttons = MwWindow.tl();
         buttons.add(disposeCorpseButton).padRight(8f);
         buttons.add(takeButton).padRight(8f);
         buttons.add(closeButton);
 
-        window.add(title).align(Align.center).padBottom(2f).row();
+        body.add(title).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            // Explicit cell width (resized in onResize): fillX alone
+            // lets the divider's natural texture width widen the
+            // column past the window frame at small stage sizes.
+            dividerCell = body.add(new Image(divider)).height(2f).padBottom(6f);
+            body.row();
         }
-        itemViewCell = window.add(itemView).width(436f).height(300f).padBottom(8f);
-        window.row();
-        window.add(buttons).align(Align.center);
+        itemViewCell = body.add(itemView).width(436f).height(300f).padBottom(8f);
+        body.row();
+        body.add(buttons).align(Align.center);
         window.pack();
         ((Group) root()).addActor(window);
     }
@@ -453,8 +474,18 @@ public final class ContainerWindow extends UiScreen {
         float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
         float fixedH = title.getPrefHeight() + 2f + (hasDivider ? 8f : 0f) + 8f
             + disposeCorpseButton.getPrefHeight();
-        itemViewCell.width(Math.max(42f, rect[2] - inL - inR))
-            .height(Math.max(42f, rect[3] - inT - inB - fixedH));
+        // Minimum size is the design size (436x300 item view plus the
+        // fixed rows): below it the buttons row and grid spill past
+        // the frame at small stage sizes. Grow + clamp is the
+        // MwWindow recipe sequence.
+        float minW = inL + inR + thinL + thinR + 436f;
+        float minH = inT + inB + thinT + thinB + fixedH + 8f + 300f;
+        MwWindow.growToMin(rect, stageWidth, stageHeight, minW, minH);
+        itemViewCell.width(Math.max(42f, rect[2] - inL - inR - thinL - thinR))
+            .height(Math.max(42f, rect[3] - inT - inB - thinT - thinB - fixedH));
+        if (dividerCell != null) {
+            dividerCell.width(Math.max(42f, rect[2] - inL - inR - thinL - thinR));
+        }
         window.setSize(rect[2], rect[3]);
         window.setPosition(rect[0], rect[1], Align.bottomLeft);
         window.invalidateHierarchy();

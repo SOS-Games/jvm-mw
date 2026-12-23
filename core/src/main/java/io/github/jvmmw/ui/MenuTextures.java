@@ -20,6 +20,7 @@ import java.util.Map;
  */
 public final class MenuTextures {
     private final FrameDrawable panel;
+    private final FrameDrawable thinPanel;
     private final FrameDrawable buttonUp;
     private final FrameDrawable buttonDown;
     private final FrameDrawable buttonOver;
@@ -31,7 +32,7 @@ public final class MenuTextures {
     private final FrameDrawable pinUp;
     private final FrameDrawable pinDown;
 
-    private MenuTextures(FrameDrawable panel, FrameDrawable buttonUp,
+    private MenuTextures(FrameDrawable panel, FrameDrawable thinPanel, FrameDrawable buttonUp,
         FrameDrawable buttonDown, FrameDrawable buttonOver,
         com.badlogic.gdx.scenes.scene2d.utils.Drawable divider,
         com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollTrack,
@@ -40,6 +41,7 @@ public final class MenuTextures {
         com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground,
         FrameDrawable pinUp, FrameDrawable pinDown) {
         this.panel = panel;
+        this.thinPanel = thinPanel;
         this.buttonUp = buttonUp;
         this.buttonDown = buttonDown;
         this.buttonOver = buttonOver;
@@ -67,6 +69,11 @@ public final class MenuTextures {
 
     public FrameDrawable panel() {
         return panel;
+    }
+
+    /** Thin box border (MW_Box / MW_ItemView): 2px frame over black fill. */
+    public FrameDrawable thinPanel() {
+        return thinPanel;
     }
 
     /** Window caption plate background (see TitlePlate); never null when load() succeeds. */
@@ -135,6 +142,11 @@ public final class MenuTextures {
             down.setPadding(10f, 6f);
             FrameDrawable over = new FrameDrawable(buttonPieces, new Color(0.10f, 0.12f, 0.22f, 1f));
             over.setPadding(10f, 6f);
+            // Thin box border for MW_Box (avatar box) and MW_ItemView
+            // (scroll pane): button-frame pieces at a 2px border over
+            // the window panel's black fill.
+            FrameDrawable thinPanel = new FrameDrawable(buttonPieces, new Color(0f, 0f, 0f, 0.84f));
+            thinPanel.setBorderThickness(2f);
             com.badlogic.gdx.scenes.scene2d.utils.Drawable divider =
                 new TiledDrawable(piece(cache, "menu_divider"));
             com.badlogic.gdx.scenes.scene2d.utils.Drawable track =
@@ -182,7 +194,7 @@ public final class MenuTextures {
             } catch (Exception bookError) {
                 bookBackground = null;
             }
-            return new MenuTextures(panel, up, down, over, divider, track, knob, titlePlate,
+            return new MenuTextures(panel, thinPanel, up, down, over, divider, track, knob, titlePlate,
                 bookBackground, pinUp, pinDown);
         } catch (Exception e) {
             try {

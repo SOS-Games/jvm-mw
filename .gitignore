@@ -9,7 +9,9 @@ build/
 .settings/
 local.properties
 testdata/
-uitest/
+uitest/*
+!uitest/golden/
+!uitest/golden/*.png
 /jvm-mw/
 *.log
 /saves/

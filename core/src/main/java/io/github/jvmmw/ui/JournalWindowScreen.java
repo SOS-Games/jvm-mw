@@ -88,6 +88,8 @@ public final class JournalWindowScreen extends UiScreen {
 
     private final Skin skin;
     private final Table window;
+    private final Table body;
+    private final Drawable thinBorder;
     private final Table bookPane;
     private final Table optionsPane;
     private final Group leftContainer;
@@ -112,7 +114,7 @@ public final class JournalWindowScreen extends UiScreen {
     private final Table indexPane;
     private final Table optionsButtons;
     private final Label titleLabel;
-    private final Drawable windowBackground;
+
     private final Drawable dividerDrawable;
     private final TextButton questsButton;
     private final BookWindowScreen.SoundHook sound;
@@ -141,14 +143,21 @@ public final class JournalWindowScreen extends UiScreen {
      */
     public JournalWindowScreen(Skin skin, Drawable background, Drawable divider,
             BookWindowScreen.SoundHook sound, boolean questList) {
+        this(skin, background, null, divider, sound, questList);
+    }
+
+    /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
+    public JournalWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
+            BookWindowScreen.SoundHook sound, boolean questList) {
         super("journal", new Group());
         this.skin = skin;
         this.sound = sound != null ? sound : BookWindowScreen.SoundHook.NO_OP;
         this.questList = questList;
-        this.windowBackground = background;
         this.dividerDrawable = divider;
-        window = new Table(skin);
-        window.setBackground(background);
+        this.thinBorder = thinBorder;
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        window = frame.window();
+        body = frame.body();
 
         leftContainer = pageContainer(BOOK_PAGE_WIDTH, BOOK_PAGE_HEIGHT);
         rightContainer = pageContainer(BOOK_PAGE_WIDTH, BOOK_PAGE_HEIGHT);
@@ -227,11 +236,11 @@ public final class JournalWindowScreen extends UiScreen {
         optionsPane.setVisible(false);
 
         titleLabel = new Label("Journal", skin, "title");
-        window.add(titleLabel).align(Align.center).padBottom(2f).row();
+        body.add(titleLabel).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            body.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
         }
-        window.add(bookPane);
+        body.add(bookPane);
         window.pack();
         ((Group) root()).addActor(window);
         attachKeysAndWheel();
@@ -248,9 +257,10 @@ public final class JournalWindowScreen extends UiScreen {
     }
 
     private Group pageContainer(int width, int height) {
-        Group container = new Group();
+        // Page fragments may overflow the container by design
+        // (split blocks); the clipping container keeps paint in.
+        Group container = new ClippedGroup();
         container.setSize(width, height);
-        // (libGDX Group has no clipping switch; page actors stay inside.)
         return container;
     }
 
@@ -363,13 +373,13 @@ public final class JournalWindowScreen extends UiScreen {
     // The window Table holds one pane row at a time; mode switches
     // rebuild it (libGDX 1.14 Table cells have no visibility flag).
     private void showOptionsPane(boolean options) {
-        window.reset();
-        window.setBackground(windowBackground);
-        window.add(titleLabel).align(Align.center).padBottom(2f).row();
+        body.reset();
+        body.setBackground(thinBorder);
+        body.add(titleLabel).align(Align.center).padBottom(2f).row();
         if (dividerDrawable != null) {
-            window.add(new Image(dividerDrawable)).fillX().height(2f).padBottom(6f).row();
+            body.add(new Image(dividerDrawable)).fillX().height(2f).padBottom(6f).row();
         }
-        window.add(options ? optionsPane : bookPane);
+        body.add(options ? optionsPane : bookPane);
         optionsPane.setVisible(options);
         bookPane.setVisible(!options);
         window.pack();
@@ -700,7 +710,10 @@ public final class JournalWindowScreen extends UiScreen {
     // (bookpage.cpp:266-293) as in BookWindowScreen.
     private Group typesetPage(BookTypeset.TypesetBook book, int pageIndex, boolean indexPage) {
         BookTypeset.Page page = book.pages().get(pageIndex);
-        int width = Math.max(1, book.getSize()[0]);
+        // Page width, not book.getSize()[0]: that is the max line
+        // width (bookpage.cpp:207-210 @ f4bec41), narrower than the
+        // page whenever lines do not fill it (index letters).
+        int width = indexPage ? INDEX_PAGE_WIDTH : BOOK_PAGE_WIDTH;
         int height = Math.max(1, page.second() - page.first());
         Group group = new Group();
         group.setSize(width, height);
@@ -775,10 +788,14 @@ public final class JournalWindowScreen extends UiScreen {
         }
     }
 
-    /** Center the pane for this stage size. */
+    /** Center the pane for this stage size, clamped on-stage. */
     public void onResize(float stageWidth, float stageHeight) {
-        window.pack();
-        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
-            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+        MwWindow.packFit(window, stageWidth, stageHeight);
+        window.setPosition(
+            WindowChrome.clampX(stageWidth * 0.5f - window.getWidth() * 0.5f,
+                window.getWidth(), stageWidth),
+            WindowChrome.clampY(stageHeight * 0.5f - window.getHeight() * 0.5f,
+                window.getHeight(), stageHeight),
+            Align.bottomLeft);
     }
 }

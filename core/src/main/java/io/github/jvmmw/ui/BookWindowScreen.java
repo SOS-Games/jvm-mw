@@ -67,6 +67,7 @@ public final class BookWindowScreen extends UiScreen {
 
     private final Skin skin;
     private final Table window;
+    private final Table body;
     private final Label title;
     private final Group leftContainer;
     private final Group rightContainer;
@@ -93,10 +94,16 @@ public final class BookWindowScreen extends UiScreen {
     }
 
     public BookWindowScreen(Skin skin, Drawable background, Drawable divider, SoundHook sound) {
-        this(skin, background, divider, sound, null, null, DEFAULT_PAGE_WIDTH, DEFAULT_PAGE_HEIGHT);
+        this(skin, background, null, divider, sound, null, null, DEFAULT_PAGE_WIDTH, DEFAULT_PAGE_HEIGHT);
     }
 
     public BookWindowScreen(Skin skin, Drawable background, Drawable divider, SoundHook sound,
+            BookFormatter formatter, ImageProvider images, int pageWidth, int pageHeight) {
+        this(skin, background, null, divider, sound, formatter, images, pageWidth, pageHeight);
+    }
+
+    /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
+    public BookWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider, SoundHook sound,
             BookFormatter formatter, ImageProvider images, int pageWidth, int pageHeight) {
         super("book", new Group());
         this.skin = skin;
@@ -105,8 +112,9 @@ public final class BookWindowScreen extends UiScreen {
         this.images = images;
         this.pageWidth = pageWidth;
         this.pageHeight = pageHeight;
-        window = new Table(skin);
-        window.setBackground(background);
+        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        window = frame.window();
+        body = frame.body();
         // Page margins inside the parchment spread (openmw_book.layout:9
         // inner widget at x71 of 728 @ f4bec41); with the panel fallback
         // these read as ordinary window padding.
@@ -151,13 +159,13 @@ public final class BookWindowScreen extends UiScreen {
         buttons.add(close).padRight(6f);
         buttons.add(nextButton);
 
-        window.add(title).align(Align.center).padBottom(2f).row();
+        body.add(title).align(Align.center).padBottom(2f).row();
         if (divider != null) {
-            window.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
+            body.add(new Image(divider)).fillX().height(2f).padBottom(6f).row();
         }
-        window.add(pages).padBottom(4f).row();
-        window.add(numbers).fillX().padBottom(6f).row();
-        window.add(buttons).align(Align.center);
+        body.add(pages).padBottom(4f).row();
+        body.add(numbers).fillX().padBottom(6f).row();
+        body.add(buttons).align(Align.center);
         window.pack();
         ((Group) root()).addActor(window);
         attachPageKeysAndWheel();
@@ -177,9 +185,10 @@ public final class BookWindowScreen extends UiScreen {
     }
 
     private Group pageContainer() {
-        Group container = new Group();
+        // Split-block fragments overflow by design; the clipping
+        // container keeps the paint inside the page.
+        Group container = new ClippedGroup();
         container.setSize(pageWidth, pageHeight);
-        // (libGDX Group has no clipping switch; page actors stay inside.)
         return container;
     }
 
@@ -244,9 +253,10 @@ public final class BookWindowScreen extends UiScreen {
         pageGroups.clear();
         currentPage = 0;
         if (book != null) {
-            int width = Math.max(1, book.getSize()[0]);
+            // Page width, not book.getSize()[0] (max line width,
+            // bookpage.cpp:207-210 @ f4bec41).
             for (BookTypeset.Page page : book.pages()) {
-                pageGroups.add(typesetPage(book, page, width));
+                pageGroups.add(typesetPage(book, page, pageWidth));
             }
         }
         takeButtonShow = takeShown;
@@ -452,10 +462,14 @@ public final class BookWindowScreen extends UiScreen {
         }
     }
 
-    /** Center the pane for this stage size. */
+    /** Center the pane for this stage size, clamped on-stage. */
     public void onResize(float stageWidth, float stageHeight) {
-        window.pack();
-        window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
-            stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
+        MwWindow.packFit(window, stageWidth, stageHeight);
+        window.setPosition(
+            WindowChrome.clampX(stageWidth * 0.5f - window.getWidth() * 0.5f,
+                window.getWidth(), stageWidth),
+            WindowChrome.clampY(stageHeight * 0.5f - window.getHeight() * 0.5f,
+                window.getHeight(), stageHeight),
+            Align.bottomLeft);
     }
 }

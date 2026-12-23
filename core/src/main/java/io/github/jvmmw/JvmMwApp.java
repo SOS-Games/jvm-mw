@@ -973,6 +973,14 @@ public final class JvmMwApp extends ApplicationAdapter {
     // diffs ignore the backdrop. Both prefix their PNGs (geo-/gray-).
     private boolean uiPreviewGeo;
     private boolean uiPreviewGray;
+    // "shots": one launch runs the all-screens tour twice, first in
+    // geo mode, then in gray mode (same stage batch, pass-through).
+    private boolean uiPreviewShots;
+    // Golden-image gate for geo/gray captures (uitest/golden/): the
+    // "goldens" arg updates the goldens instead of comparing.
+    private boolean uiPreviewUpdateGoldens;
+    private int uiGoldenFailures;
+    private io.github.jvmmw.ui.GeometryBatch uiPreviewGeometryBatch;
     /** Avatar-only preview (launcher arg "avatar"): render just the player body on black, capture, exit. No world, sound, or UI. */
     private boolean avatarPreview;
     private float avatarPreviewYawDeg = 180f;
@@ -1092,10 +1100,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewMap = true;
                 } else if ("all".equalsIgnoreCase(startupArgs[i]) || "cycle".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewAll = true;
+                } else if ("shots".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewAll = true;
+                    uiPreviewShots = true;
+                    uiPreviewGeo = true;
                 } else if ("geo".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewGeo = true;
                 } else if ("gray".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewGray = true;
+                } else if ("goldens".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewUpdateGoldens = true;
                 } else {
                     try {
                         waitNanos = (long) (Double.parseDouble(startupArgs[i]) * 1_000_000_000d);
@@ -1110,6 +1124,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             long seconds = waitNanos / 1_000_000_000L;
             int frames = sawWait ? (int) Math.max(15, Math.min(240, seconds * 60)) : 45;
             uiPreviewAllFramesPerScreen = frames;
+        }
+        if (uiPreviewShots && !sawWait) {
+            // Two tours in one launch: fewer settle frames per screen
+            // keeps the whole command near twenty seconds.
+            uiPreviewAllFramesPerScreen = 15;
         }
         uiPreviewDeadlineNanos = System.nanoTime() + waitNanos;
     }
@@ -11868,7 +11887,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             previewMannequin = new NpcMannequin(TestData.testdataRoot());
             previewRoot = new SceneNode();
             previewRoot.local.setToRotation(1, 0, 0, -90);
-            previewCam = new PerspectiveCamera(50f, 220, 400);
+            previewCam = new PerspectiveCamera(50f, 200, 400);
             previewCam.near = 1f;
             previewCam.far = 4000f;
             previewCam.position.set(0f, 115f, 200f);
@@ -12175,7 +12194,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             new JournalEntry("CensusAndExcisePass", 10,
                 "I have been given a package for the Emperor and deported to Morrowind. "
                     + "I should deliver the papers to Caius Cosades in Balmora.")));
-        journal.placeWindow(170f, 140f);
+        // Centered through onResize: the fixed 170,140 spot puts
+        // the packed window off the top/right stage edges.
+        journal.onResize(stage.getWidth(), stage.getHeight());
         journal.root().setVisible(true);
         stage.getRoot().addActor(journal.root());
         Gdx.app.log("JVM-MW", "ui journal preview ready");
@@ -12203,7 +12224,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 + "sighed, the latest volume of his beloved series open before him.\n\n"
                 + "\"Oh, Polonius,\" she cried, \"you doway with my virtue!\"",
             false, false);
-        book.placeWindow(170f, 140f);
+        book.onResize(stage.getWidth(), stage.getHeight());
         book.root().setVisible(true);
         stage.getRoot().addActor(book.root());
         Gdx.app.log("JVM-MW", "ui book preview ready");
@@ -12227,20 +12248,27 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private void setupUiInventoryPreview() {
         java.util.List<ItemModel.ItemStack> stacks = new java.util.ArrayList<>();
-        String[][] sample = {{"iron_cuirass", "1"}, {"iron_dagger", "2"}, {"p_restore_health_s", "1"},
-            {"ingred_corkbulb_root_01", "3"}, {"book_skillmarksman1", "1"}, {"gold_001", "12"}};
-        for (String[] row : sample) {
+        // About a hundred stacks so the item grid overflows its
+        // pane and the horizontal scroll container gets exercised
+        // (scrollbar, column flow, clipping) in both shot modes.
+        String[] sampleIds = {"iron_cuirass", "iron_dagger", "p_restore_health_s",
+            "ingred_corkbulb_root_01", "book_skillmarksman1", "gold_001",
+            "lockpick_01", "steel_longsword", "dwarven_shield", "torch_01"};
+        for (int i = 0; i < 100; i++) {
+            String id = sampleIds[i % sampleIds.length];
             // Stub record so ItemWidget takes the real-icon branch
             // (a null obj renders an empty cell, ItemWidget.java:163).
             // Icon strings keep the ESM .tga spelling on purpose: the
             // preview then exercises the .tga-to-.dds resolution.
             EsmObject stub = new EsmObject();
-            stub.id = row[0];
+            stub.id = id;
             stub.rec = "MISC";
-            stub.icon = previewIcon(row[0]);
-            ItemModel.ItemStack stack = new ItemModel.ItemStack(stub, row[0],
-                Integer.parseInt(row[1]), false);
-            stack.recordId = row[0];
+            stub.icon = previewIcon(id);
+            ItemModel.ItemStack stack = new ItemModel.ItemStack(stub, id, 1 + (i % 5), false);
+            stack.recordId = id;
+            if (i % 17 == 0) {
+                stack.type = ItemModel.ItemStack.Type.Equipped;
+            }
             stacks.add(stack);
         }
         inventory.updatePlayer(stacks,
@@ -12249,6 +12277,97 @@ public final class JvmMwApp extends ApplicationAdapter {
         inventory.root().setVisible(true);
         stage.getRoot().addActor(inventory.root());
         Gdx.app.log("JVM-MW", "ui inventory preview ready");
+    }
+
+    /**
+     * Golden-image gate for one geo/gray capture: compares the
+     * fresh PNG against uitest/golden/ (pixel diff over a small
+     * tolerance) or copies it there in update mode ("goldens"
+     * arg). Any failure increments uiGoldenFailures, which
+     * exitUiPreview turns into a nonzero process exit so the
+     * gradle run fails. Non-gated paths (plain ui- captures)
+     * pass through untouched.
+     */
+    private void checkGolden(String shotPath) {
+        if (!shotPath.startsWith("uitest/geo-") && !shotPath.startsWith("uitest/gray-")) {
+            return;
+        }
+        String goldenPath = shotPath.replace("uitest/", "uitest/golden/");
+        java.io.File shot = Gdx.files.local(shotPath).file();
+        java.io.File golden = Gdx.files.local(goldenPath).file();
+        if (uiPreviewUpdateGoldens) {
+            try {
+                golden.getParentFile().mkdirs();
+                java.nio.file.Files.copy(shot.toPath(), golden.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                Gdx.app.log("JVM-MW", "GOLDEN UPDATED " + goldenPath);
+            } catch (java.io.IOException e) {
+                uiGoldenFailures++;
+                Gdx.app.error("JVM-MW", "GOLDEN UPDATE FAILED " + goldenPath + ": " + e);
+            }
+            return;
+        }
+        if (!golden.exists()) {
+            uiGoldenFailures++;
+            Gdx.app.error("JVM-MW", "GOLDEN MISSING " + goldenPath
+                + " (run once with the goldens arg to create it)");
+            return;
+        }
+        com.badlogic.gdx.graphics.Pixmap fresh = null;
+        com.badlogic.gdx.graphics.Pixmap gold = null;
+        try {
+            fresh = new com.badlogic.gdx.graphics.Pixmap(Gdx.files.local(shotPath));
+            gold = new com.badlogic.gdx.graphics.Pixmap(Gdx.files.local(goldenPath));
+            if (fresh.getWidth() != gold.getWidth() || fresh.getHeight() != gold.getHeight()) {
+                uiGoldenFailures++;
+                Gdx.app.error("JVM-MW", "GOLDEN SIZE " + shotPath + " fresh "
+                    + fresh.getWidth() + "x" + fresh.getHeight() + " golden "
+                    + gold.getWidth() + "x" + gold.getHeight());
+                return;
+            }
+            int w = fresh.getWidth();
+            int h = fresh.getHeight();
+            int diff = 0;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int a = fresh.getPixel(x, y);
+                    int b = gold.getPixel(x, y);
+                    if (Math.abs(((a >> 24) & 0xff) - ((b >> 24) & 0xff)) > 8
+                            || Math.abs(((a >> 16) & 0xff) - ((b >> 16) & 0xff)) > 8
+                            || Math.abs(((a >> 8) & 0xff) - ((b >> 8) & 0xff)) > 8) {
+                        diff++;
+                    }
+                }
+            }
+            int allowed = Math.max(64, (int) (w * h * 0.0005));
+            if (diff > allowed) {
+                uiGoldenFailures++;
+                Gdx.app.error("JVM-MW", "GOLDEN DIFF " + shotPath + " " + diff
+                    + " px differ (allowed " + allowed + ")");
+            } else {
+                Gdx.app.log("JVM-MW", "GOLDEN OK " + shotPath + " diff=" + diff);
+            }
+        } catch (RuntimeException e) {
+            uiGoldenFailures++;
+            Gdx.app.error("JVM-MW", "GOLDEN COMPARE FAILED " + shotPath + ": " + e);
+        } finally {
+            if (fresh != null) {
+                fresh.dispose();
+            }
+            if (gold != null) {
+                gold.dispose();
+            }
+        }
+    }
+
+    /** Preview exit: nonzero when the golden gate failed. */
+    private void exitUiPreview() {
+        if (uiGoldenFailures > 0) {
+            Gdx.app.error("JVM-MW", "ui golden gate FAILED: " + uiGoldenFailures
+                + " capture(s) missing or differing (run with goldens arg to update)");
+            System.exit(1);
+        }
+        Gdx.app.exit();
     }
 
     /** Screenshot-mode output prefix: geo-/gray- keeps modes apart from texture goldens. */
@@ -12283,9 +12402,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (uiPreviewAll) {
             uiPreviewAllFrames++;
             if (uiPreviewAllFrames >= uiPreviewAllFramesPerScreen) {
-                captureUiPreviewTo(previewOutPath(uiPreviewAllPath(uiPreviewAllStep)));
+                String tourShotPath = previewOutPath(uiPreviewAllPath(uiPreviewAllStep));
+                captureUiPreviewTo(tourShotPath);
+                checkGolden(tourShotPath);
                 if (uiPreviewAllStep >= UI_ALL_LAST) {
-                    Gdx.app.exit();
+                    if (uiPreviewShots && uiPreviewGeo) {
+                        // Second pass of "ui shots": same tour with real
+                        // textures on gray, same stage batch now in
+                        // pass-through mode (Stage has no setBatch).
+                        uiPreviewGeo = false;
+                        uiPreviewGray = true;
+                        if (uiPreviewGeometryBatch != null) {
+                            uiPreviewGeometryBatch.setGeometryMode(false);
+                        }
+                        showUiPreviewStep(UI_ALL_NORMAL);
+                    } else {
+                        exitUiPreview();
+                    }
                 } else {
                     showUiPreviewStep(uiPreviewAllStep + 1);
                 }
@@ -12304,8 +12437,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                 : uiPreviewJournal ? "uitest/ui-journal.png"
                 : uiPreviewDialogue ? "uitest/ui-dialogue.png"
                 : uiPreviewBlack ? "uitest/ui-black.png" : "uitest/ui-preview.png";
-            captureUiPreviewTo(previewOutPath(shotPath));
-            Gdx.app.exit();
+            String outPath = previewOutPath(shotPath);
+            captureUiPreviewTo(outPath);
+            checkGolden(outPath);
+            exitUiPreview();
         }
     }
 
@@ -12507,6 +12642,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (menuTextures != null) {
             sps.vScroll = menuTextures.scrollTrack();
             sps.vScrollKnob = menuTextures.scrollKnob();
+            // MW_ItemView-style framed pane with a horizontal bar
+            // (the item grid scrolls sideways).
+            // Pane border and horizontal bar are set per-pane by
+            // ItemView (the global style stays vertical-only).
         }
 
         skin.add("default", sps);
@@ -12522,8 +12661,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                 Gdx.graphics.getHeight(), guiScaleFactor);
         ScreenViewport guiViewport = new ScreenViewport();
         guiViewport.setUnitsPerPixel(guiUpp);
+        uiPreviewGeometryBatch = uiPreviewGeo ? new io.github.jvmmw.ui.GeometryBatch() : null;
         stage = new Stage(guiViewport,
-            uiPreviewGeo ? new io.github.jvmmw.ui.GeometryBatch() : new com.badlogic.gdx.graphics.g2d.SpriteBatch());
+            uiPreviewGeometryBatch != null ? uiPreviewGeometryBatch
+                : new com.badlogic.gdx.graphics.g2d.SpriteBatch());
         Group overlay = new Group();
         Window win = new Window("JVM-MW", skin);
         Table body = new Table();
@@ -12602,6 +12743,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         hud.setWeaponBoxClicked(this::toggleInventoryFromHud);
         stage.getRoot().addActor(hud.root());
         hud.onResize(stage.getWidth(), stage.getHeight());
+        if (uiPreview) {
+            // Preview shots frame one screen only: keep the world
+            // HUD and debug overlay out of the picture (the HUD bars
+            // otherwise leak into every geometry capture).
+            hud.root().setVisible(false);
+            overlay.setVisible(false);
+        }
         // The debug overlay is the stack's base layer; modal screens stack above it later.
         uiStack = new UiStack(stage.getRoot(), overlay);
         uiStack.setResizeDispatch(screen -> {
@@ -12639,7 +12787,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         messageBoxLayer = new MessageBoxLayer(messageQueue, skin);
         uiStack.topLayer().addActor(messageBoxLayer);
         messageBoxLayer.placeWindow(14f, 96f);
-        loot = new ContainerWindow(skin, panel, menuTextures == null ? null : menuTextures.divider(), dragAndDrop);
+        loot = new ContainerWindow(skin, panel,
+            menuTextures == null ? null : menuTextures.thinPanel(),
+            menuTextures == null ? null : menuTextures.divider(), dragAndDrop);
         loot.setListener(new ContainerWindow.Listener() {
             @Override
             public void onTakeItem(ItemModel.ItemStack stack, int count) {
@@ -12720,6 +12870,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         });
         loot.setMessageCallback(key -> queueMessage(key));
         character = new CharacterScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.thinPanel(),
             menuTextures == null ? null : menuTextures.divider(),
             menuTextures == null ? null : menuTextures.titlePlate(),
             menuTextures == null ? null : menuTextures.pinUp(),
@@ -12735,6 +12886,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         consoleScreen = new io.github.jvmmw.ui.ConsoleScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
         inventory = new InventoryWindow(skin, panel,
+            menuTextures == null ? null : menuTextures.thinPanel(),
             menuTextures == null ? null : menuTextures.divider(),
             menuTextures == null ? null : menuTextures.titlePlate(), dragAndDrop,
             menuTextures == null ? null : menuTextures.pinUp(),
@@ -12823,6 +12975,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         });
         inventory.setMessageCallback(key -> queueMessage(key));
         dialogue = new DialogueWindowScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.thinPanel(),
             menuTextures == null ? null : menuTextures.divider(),
             TextColours.loadColours(null), null, fontMeasurer, fontMeasurer,
             fontRegistry.defaultFontName(), null);
@@ -12916,6 +13069,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         });
         journal = new JournalWindowScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.thinPanel(),
             menuTextures == null ? null : menuTextures.divider(),
             BookWindowScreen.SoundHook.NO_OP, true);
         journal.setListener(new JournalWindowScreen.Listener() {
@@ -12926,6 +13080,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
+        // No thin inner ring here: the parchment book background
+        // fills the whole window (a panel ring would paint its
+        // black center over the pages).
         book = new BookWindowScreen(skin,
             menuTextures != null && menuTextures.bookBackground() != null
                 ? menuTextures.bookBackground() : panel,
@@ -12963,7 +13120,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
-        barter = new BarterScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        barter = new BarterScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.thinPanel(),
+            menuTextures == null ? null : menuTextures.divider());
         barter.setListener(new BarterScreen.Listener() {
             @Override
             public void onBuyRow(int index) {

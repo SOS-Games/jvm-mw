@@ -245,9 +245,10 @@ class InventoryInteractionTest {
         assertEquals(1, recorder.used.size(), "drop on avatar equips");
         assertEquals("iron_sword", recorder.used.get(0).recordId);
 
-        // Drag sword to a window corner (not the avatar): no equip.
+        // Drag sword to the bottom-right window corner (not the avatar,
+        // which spans most of the left pane): no equip.
         Actor window = (Actor) fieldOf(w, "window");
-        Vector2 corner = window.localToStageCoordinates(new Vector2(10f, 10f));
+        Vector2 corner = window.localToStageCoordinates(new Vector2(window.getWidth() - 10f, 10f));
         assertTrue(touchDown(stage, start));
         touchDragged(stage, start.x + 40f, start.y + 40f);
         touchUp(stage, corner);
@@ -282,82 +283,55 @@ class InventoryInteractionTest {
         }
     }
 
+    @Test
+    void characterSheetStaysInsideItsFrameAtAnySize() throws Exception {
+        for (float[] size : new float[][] {{1280f, 720f}, {800f, 600f}}) {
+            Skin skin = UiTestSupport.testSkin();
+            CharacterScreen screen = new CharacterScreen(skin, null, null);
+            StatsSheetModel.Input input = new StatsSheetModel.Input();
+            input.playerName = "Preview Hero";
+            input.raceName = "Nord";
+            input.className = "Warrior";
+            input.health = 84;
+            input.maxHealth = 100;
+            input.magicka = 50;
+            input.maxMagicka = 100;
+            input.fatigue = 150;
+            input.maxFatigue = 150;
+            input.level = 3;
+            input.attributeModified = new int[] {45, 30, 32, 28, 35, 40, 30, 33};
+            input.attributeBases = input.attributeModified.clone();
+            input.attributeMultipliers = new int[] {1, 0, 0, 0, 0, 0, 0, 0};
+            input.skillValues.put("long_blade", new StatsSheetModel.SkillRow(
+                "long_blade", "Long Blade", 35, 35, 12, 10, true));
+            input.skillValues.put("athletics", new StatsSheetModel.SkillRow(
+                "athletics", "Athletics", 20, 20, 0, 10, true));
+            input.majorSkillIds = List.of("long_blade");
+            input.minorSkillIds = List.of("athletics");
+            screen.show(input, skin);
+
+            Stage stage = UiTestSupport.layoutAt(screen, size[0], size[1]);
+            for (com.badlogic.gdx.scenes.scene2d.ui.Table t : UiTestSupport.findAll(screen.root(), com.badlogic.gdx.scenes.scene2d.ui.Table.class)) {
+                t.validate();
+            }
+            stage.act(0f);
+
+            List<String> violations = new ArrayList<>();
+            Actor window = (Actor) fieldOf(screen, "window");
+            collectViolations(window, violations);
+            collectWindowViolations(window, window, violations);
+            assertTrue(violations.isEmpty(),
+                "character sheet leaks at " + size[0] + "x" + size[1] + ":\n" + String.join("\n", violations));
+        }
+    }
+
+    // Containment collectors live in UiTestSupport (shared by all screens).
     private static void collectViolations(Actor actor, List<String> violations) {
-        if (!actor.isVisible()) {
-            return;
-        }
-        Actor parent = actor.getParent();
-        if (parent != null && actor.getStage() != null) {
-            // Scroll-pane content scrolls by design; overlays (tooltip,
-            // count dialog) anchor to the stage, not their parent.
-            boolean exempt = actor instanceof ScrollPane
-                || parent instanceof ScrollPane
-                || actor instanceof ItemTooltip;
-            if (!exempt && !isDescendantOfScrollPane(actor)) {
-                Vector2 a0 = actor.localToStageCoordinates(new Vector2(0, 0));
-                Vector2 a1 = actor.localToStageCoordinates(new Vector2(actor.getWidth(), actor.getHeight()));
-                Vector2 p0 = parent.localToStageCoordinates(new Vector2(0, 0));
-                Vector2 p1 = parent.localToStageCoordinates(new Vector2(parent.getWidth(), parent.getHeight()));
-                float eps = 1.5f;
-                float minX = Math.min(a0.x, a1.x), maxX = Math.max(a0.x, a1.x);
-                float minY = Math.min(a0.y, a1.y), maxY = Math.max(a0.y, a1.y);
-                float pMinX = Math.min(p0.x, p1.x), pMaxX = Math.max(p0.x, p1.x);
-                float pMinY = Math.min(p0.y, p1.y), pMaxY = Math.max(p0.y, p1.y);
-                if (minX < pMinX - eps || maxX > pMaxX + eps || minY < pMinY - eps || maxY > pMaxY + eps) {
-                    violations.add(actor.getClass().getSimpleName()
-                        + " [" + minX + "," + minY + " -> " + maxX + "," + maxY + "] outside parent "
-                        + parent.getClass().getSimpleName()
-                        + " [" + pMinX + "," + pMinY + " -> " + pMaxX + "," + pMaxY + "]");
-                }
-            }
-        }
-        if (actor instanceof Group group) {
-            for (Actor child : group.getChildren()) {
-                collectViolations(child, violations);
-            }
-        }
+        UiTestSupport.collectViolations(actor, violations);
     }
 
     private static void collectWindowViolations(Actor actor, Actor window, List<String> violations) {
-        if (!actor.isVisible()) {
-            return;
-        }
-        boolean exempt = actor instanceof ItemTooltip
-            || actor.getClass().getSimpleName().contains("TitlePlate")
-            || actor.getClass().getSimpleName().contains("CountDialog")
-            || isDescendantOfScrollPane(actor);
-        if (!exempt && actor != window) {
-            Vector2 a0 = actor.localToStageCoordinates(new Vector2(0, 0));
-            Vector2 a1 = actor.localToStageCoordinates(new Vector2(actor.getWidth(), actor.getHeight()));
-            Vector2 w0 = window.localToStageCoordinates(new Vector2(0, 0));
-            Vector2 w1 = window.localToStageCoordinates(new Vector2(window.getWidth(), window.getHeight()));
-            float eps = 1.5f;
-            if (Math.min(a0.x, a1.x) < Math.min(w0.x, w1.x) - eps
-                    || Math.max(a0.x, a1.x) > Math.max(w0.x, w1.x) + eps
-                    || Math.min(a0.y, a1.y) < Math.min(w0.y, w1.y) - eps
-                    || Math.max(a0.y, a1.y) > Math.max(w0.y, w1.y) + eps) {
-                violations.add("WINDOW " + actor.getClass().getSimpleName()
-                    + " [" + Math.min(a0.x, a1.x) + "," + Math.min(a0.y, a1.y)
-                    + " -> " + Math.max(a0.x, a1.x) + "," + Math.max(a0.y, a1.y) + "] outside window "
-                    + " [" + Math.min(w0.x, w1.x) + "," + Math.min(w0.y, w1.y)
-                    + " -> " + Math.max(w0.x, w1.x) + "," + Math.max(w0.y, w1.y) + "]");
-            }
-        }
-        if (actor instanceof Group group) {
-            for (Actor child : group.getChildren()) {
-                collectWindowViolations(child, window, violations);
-            }
-        }
+        UiTestSupport.collectWindowViolations(actor, window, violations);
     }
 
-    private static boolean isDescendantOfScrollPane(Actor actor) {
-        Actor p = actor.getParent();
-        while (p != null) {
-            if (p instanceof ScrollPane) {
-                return true;
-            }
-            p = p.getParent();
-        }
-        return false;
-    }
 }
