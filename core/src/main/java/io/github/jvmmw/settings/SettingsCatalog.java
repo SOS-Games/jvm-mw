@@ -68,6 +68,13 @@ public final class SettingsCatalog {
         // clamp 4096..163840 downstream; divergence disclosed).
         table.add(new Entry("Camera", "viewing distance", Kind.FLOAT, "7168.0",
                 SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.VIDEO, "exteriorViewDistance"));
+        // FOG (distant-fog mode; defaults files/settings-default.cfg @ f4bec41).
+        table.add(new Entry("Fog", "use distant fog", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, "useDistantFog"));
+        table.add(new Entry("Fog", "distant land fog start", Kind.FLOAT, "16384",
+                SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.VIDEO, "distantLandFogStart"));
+        table.add(new Entry("Fog", "distant land fog end", Kind.FLOAT, "40960",
+                SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.VIDEO, "distantLandFogEnd"));
         table.add(new Entry("Video", "gamma", Kind.FLOAT, "1.0",
                 SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.VIDEO, null));
         table.add(new Entry("GUI", "menu transparency", Kind.FLOAT, "0.84",

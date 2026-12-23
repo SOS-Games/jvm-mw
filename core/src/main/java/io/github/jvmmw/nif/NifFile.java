@@ -66,6 +66,9 @@ public final class NifFile {
         return switch (rec) {
             case "NiNode", "AvoidNode", "NiBSAnimationNode", "NiBSParticleNode", "NiCollisionSwitch",
                  "NiBillboardNode", "NiSortAdjustNode" -> new NiNode();
+            case "NiAmbientLight", "NiDirectionalLight" -> new NiLight();
+            case "NiPointLight" -> new NiPointLight();
+            case "NiSpotLight" -> new NiSpotLight();
             case "NiSwitchNode" -> new NiSwitchNode();
             case "NiLODNode" -> new NiLODNode();
             case "NiFltAnimationNode" -> new NiFltAnimationNode();
@@ -166,6 +169,38 @@ public final class NifFile {
                 } else if (node instanceof NiFltAnimationNode flt) {
                     flt.duration = nif.getF32();
                 }
+            }
+            return;
+        }
+        // OpenMW components/nif/effect.cpp:9-52 @ f4bec41. Accepted
+        // versions are VER_MW/4.0.0.0 only (parse above), so the
+        // version-range and FO4 early-outs never fire here; the reads
+        // below are the Morrowind layout: affected-node list, dimmer,
+        // three colors, then per-subclass floats.
+        if (r instanceof NiLight light) {
+            readAvObject(nif, light);
+            if (nif.getVersion() >= NifStream.generateVersion(10, 1, 0, 106)) {
+                light.switchState = nif.getBool();
+            }
+            int affected = nif.getI32();
+            for (int i = 0; i < affected; i++) {
+                light.affectedNodes.add(nif.getI32());
+            }
+            light.dimmer = nif.getF32();
+            nif.getVec3(light.ambient, 0);
+            nif.getVec3(light.diffuse, 0);
+            nif.getVec3(light.specular, 0);
+            if (light instanceof NiPointLight pl) {
+                pl.constantAttenuation = nif.getF32();
+                pl.linearAttenuation = nif.getF32();
+                pl.quadraticAttenuation = nif.getF32();
+            }
+            if (light instanceof NiSpotLight sl) {
+                sl.outerSpotAngle = nif.getF32();
+                if (nif.getVersion() >= NifStream.generateVersion(20, 2, 0, 5)) {
+                    sl.innerSpotAngle = nif.getF32();
+                }
+                sl.exponent = nif.getF32();
             }
             return;
         }

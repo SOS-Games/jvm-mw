@@ -34,7 +34,7 @@ class LandMeshCoarseTest {
 
     @Test
     void fullBuildKeeps65Grid() {
-        LandMesh.CpuMesh full = LandMesh.buildCpu(bumpy(3, -2), false, 0);
+        LandMesh.CpuMesh full = LandMesh.buildCpu(bumpy(3, -2), false, 0, null);
         assertEquals(65 * 65 * MeshGpu.STRIDE_FLOATS, full.interleaved.length);
         assertEquals(64 * 64 * 6, full.indices.length);
     }
@@ -42,8 +42,8 @@ class LandMeshCoarseTest {
     @Test
     void coarseSamplesFullHeightsAtStridePoints() {
         LandRecord land = bumpy(3, -2);
-        LandMesh.CpuMesh full = LandMesh.buildCpu(land, false, 0);
-        LandMesh.CpuMesh coarse = LandMesh.buildCpu(land, true, 0);
+        LandMesh.CpuMesh full = LandMesh.buildCpu(land, false, 0, null);
+        LandMesh.CpuMesh coarse = LandMesh.buildCpu(land, true, 0, null);
         assertEquals(17 * 17 * MeshGpu.STRIDE_FLOATS, coarse.interleaved.length);
         assertEquals(16 * 16 * 6, coarse.indices.length);
         for (int cy = 0; cy < 17; cy++) {
@@ -62,8 +62,8 @@ class LandMeshCoarseTest {
     @Test
     void fineEastEdgeMatchesFullEastEdgeExactly() {
         LandRecord land = bumpy(3, -2);
-        LandMesh.CpuMesh full = LandMesh.buildCpu(land, false, 0);
-        LandMesh.CpuMesh coarse = LandMesh.buildCpu(land, true, LandMesh.EDGE_EAST);
+        LandMesh.CpuMesh full = LandMesh.buildCpu(land, false, 0, null);
+        LandMesh.CpuMesh coarse = LandMesh.buildCpu(land, true, LandMesh.EDGE_EAST, null);
         // 17x17 grid + 48 fine-only border verts on the east edge.
         assertEquals((17 * 17 + 48) * MeshGpu.STRIDE_FLOATS, coarse.interleaved.length);
         float edgeX = (land.gridX + 1) * (float) LandRecord.CELL_SIZE;
@@ -190,18 +190,18 @@ class LandMeshCoarseTest {
         LandRecord land = bumpy(41, 40);
         assertFalse(LandMesh.ready(land, false, 0));
         assertFalse(LandMesh.ready(land, true, LandMesh.EDGE_WEST));
-        LandMesh.prepare(land, true, LandMesh.EDGE_WEST);
+        LandMesh.prepare(land, true, LandMesh.EDGE_WEST, null);
         assertTrue(LandMesh.ready(land, true, LandMesh.EDGE_WEST));
         assertFalse(LandMesh.ready(land, false, 0));
         assertFalse(LandMesh.ready(land, true, 0));
-        LandMesh.prepare(land, false, 0);
+        LandMesh.prepare(land, false, 0, null);
         assertTrue(LandMesh.ready(land, false, 0));
     }
 
     @Test
     void coarseTrianglesFaceUp() {
         LandMesh.CpuMesh coarse = LandMesh.buildCpu(bumpy(3, -2), true,
-            LandMesh.EDGE_EAST | LandMesh.EDGE_SOUTH);
+            LandMesh.EDGE_EAST | LandMesh.EDGE_SOUTH, null);
         for (int t = 0; t + 2 < coarse.indices.length; t += 3) {
             int a = coarse.indices[t];
             int b = coarse.indices[t + 1];

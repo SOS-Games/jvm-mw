@@ -6,6 +6,7 @@ import com.badlogic.gdx.graphics.GL30;
 import com.badlogic.gdx.utils.BufferUtils;
 import io.github.sosgames.engine.gl.DdsImage;
 import io.github.sosgames.engine.gl.GlStateCache;
+import io.github.jvmmw.debug.DebugVars;
 import io.github.sosgames.engine.gl.TextureBackend;
 
 import java.nio.ByteBuffer;
@@ -21,6 +22,21 @@ import java.nio.IntBuffer;
  */
 final class LwjglTextureBackend implements TextureBackend {
     private static final GlStateCache UPLOAD_CACHE = new GlStateCache(1);
+
+    // GL_TEXTURE_MAX_ANISOTROPY_EXT / GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT:
+    // not in libGDX GL20/GL30, set by literal like OpenMW's osg path.
+    private static final int GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE;
+    private static final int GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FF;
+    private static float maxAnisotropy = -1f;
+
+    private static float maxAnisotropy() {
+        if (maxAnisotropy < 0f) {
+            IntBuffer out = BufferUtils.newIntBuffer(1);
+            Gdx.gl.glGetIntegerv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, out);
+            maxAnisotropy = out.get(0);
+        }
+        return maxAnisotropy;
+    }
 
     @Override
     public int upload(DdsImage image) {
@@ -85,6 +101,14 @@ final class LwjglTextureBackend implements TextureBackend {
                 && cache.setTextureFilter(textureId, GL20.GL_LINEAR_MIPMAP_LINEAR, GL20.GL_LINEAR)) {
                 Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL20.GL_TEXTURE_MIN_FILTER,
                     GL20.GL_LINEAR_MIPMAP_LINEAR);
+            }
+            // OpenMW [General] anisotropy (default 4, settings-default.cfg
+            // @ f4bec41), clamped to at least 1 like scenemanager.cpp:1137.
+            float maxAniso = maxAnisotropy();
+            if (maxAniso > 1f && image.levels.size() > 1) {
+                float want = Math.max(1f, Math.min(16f, DebugVars.textureAnisotropy));
+                Gdx.gl.glTexParameteri(GL20.GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT,
+                    (int) Math.min(want, maxAniso));
             }
             return textureId;
         } catch (RuntimeException | Error e) {

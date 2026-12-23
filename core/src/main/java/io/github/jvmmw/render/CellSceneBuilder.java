@@ -4091,6 +4091,29 @@ public final class CellSceneBuilder {
     }
 
     /**
+     * Placed node by refId (render.inspect): exact match first, then
+     * the first case-insensitive substring match. Null when no placed
+     * ref matches.
+     */
+    public SceneNode nodeForRefId(String refId) {
+        if (refId == null || refId.isBlank()) {
+            return null;
+        }
+        String needle = refId.toLowerCase();
+        SceneNode loose = null;
+        for (Map.Entry<CellRef, SceneNode> entry : nodeByRef.entrySet()) {
+            String id = entry.getKey().refId;
+            if (id.equalsIgnoreCase(refId)) {
+                return entry.getValue();
+            }
+            if (loose == null && id.toLowerCase().contains(needle)) {
+                loose = entry.getValue();
+            }
+        }
+        return loose;
+    }
+
+    /**
      * Commit a script-driven ref move (batch next26): rewrite the node
      * local from live pos/rot/scale, refresh world, and sync followers
      * now (upstream teleports the body in the same call,

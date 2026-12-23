@@ -64,16 +64,95 @@ public final class LandMesh {
     // Per tile, one slot per detail class: 0 = full, 16|fineEdges = coarse.
     private static final ConcurrentHashMap<Long, CpuMesh[]> CPU = new ConcurrentHashMap<>();
 
+    /** Live instances for the land.tiles debug dump; registered on construction, removed on dispose. */
+    private static final java.util.Set<LandMesh> LIVE =
+        java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
+
+    public LandMesh() {
+        LIVE.add(this);
+    }
+
+    /**
+     * One summary line per land tile with attached meshes, across live
+     * instances: grid, mesh count split by detail class, additive chunk
+     * count, and total triangles. Used by the land.tiles console command.
+     */
+    public static List<String> dumpTileLines() {
+        java.util.TreeMap<Long, int[]> byTile = new java.util.TreeMap<>();
+        for (LandMesh lm : LIVE) {
+            for (MeshGpu gpu : lm.gpus) {
+                int[] row = byTile.computeIfAbsent(gpu.landTileKey, k -> new int[5]);
+                row[0]++;
+                if (gpu.landCoarse) {
+                    row[1]++;
+                } else {
+                    row[2]++;
+                }
+                if (gpu.landAdditive) {
+                    row[3]++;
+                }
+                row[4] += gpu.indexCount / 3;
+            }
+        }
+        List<String> lines = new ArrayList<>();
+        for (Map.Entry<Long, int[]> e : byTile.entrySet()) {
+            long key = e.getKey();
+            int gx = (int) (key >> 32);
+            int gy = (int) key;
+            int[] r = e.getValue();
+            lines.add("tile=(" + gx + "," + gy + ") meshes=" + r[0]
+                + " coarse=" + r[1] + " full=" + r[2] + " additive=" + r[3] + " tris=" + r[4]);
+        }
+        return lines;
+    }
+
+    /**
+     * Per-mesh dump for one tile (renderer debugging): detail class,
+     * chunk kind, texture ids, and index count for every attached land
+     * mesh of the tile, across live instances.
+     */
+    public static List<String> dumpTileDetail(int gx, int gy) {
+        long want = gridKey(gx, gy);
+        List<String> lines = new ArrayList<>();
+        for (LandMesh lm : LIVE) {
+            for (MeshGpu gpu : lm.gpus) {
+                if (gpu.landTileKey != want) {
+                    continue;
+                }
+                StringBuilder sb = new StringBuilder("mesh coarse=").append(gpu.landCoarse)
+                    .append(" additive=").append(gpu.landAdditive)
+                    .append(" blend=").append(gpu.landBlend)
+                    .append(" farChunk=").append(gpu.farChunk)
+                    .append(" tris=").append(gpu.indexCount / 3)
+                    .append(" baseTex=").append(gpu.baseTex)
+                    .append(" weight0=").append(gpu.landWeight0)
+                    .append(" weight1=").append(gpu.landWeight1)
+                    .append(" layers=");
+                if (gpu.landLayerTex != null) {
+                    for (int i = 0; i < gpu.landLayerTex.length; i++) {
+                        if (i > 0) {
+                            sb.append(',');
+                        }
+                        sb.append(gpu.landLayerTex[i]);
+                    }
+                }
+                lines.add(sb.toString());
+            }
+        }
+        return lines;
+    }
+
     private static int slot(boolean coarse, int fineEdges) {
         return coarse ? 16 + (fineEdges & 15) : 0;
     }
 
-    private static CpuMesh cpuFor(LandRecord land, boolean coarse, int fineEdges) {
+    private static CpuMesh cpuFor(LandRecord land, boolean coarse, int fineEdges,
+                                  Map<Long, LandRecord> byGrid) {
         CpuMesh[] slots = CPU.computeIfAbsent(gridKey(land.gridX, land.gridY), k -> new CpuMesh[32]);
         int slot = slot(coarse, fineEdges);
         CpuMesh mesh = slots[slot];
         if (mesh == null) {
-            mesh = buildCpu(land, coarse, fineEdges);
+            mesh = buildCpu(land, coarse, fineEdges, byGrid);
             synchronized (slots) {
                 if (slots[slot] == null) {
                     slots[slot] = mesh;
@@ -86,11 +165,12 @@ public final class LandMesh {
     }
 
     /** Heightfield arrays for one tile in one detail class. Built on a worker; uploaded on the main thread. */
-    public static void prepare(LandRecord land, boolean coarse, int fineEdges) {
+    public static void prepare(LandRecord land, boolean coarse, int fineEdges,
+                               Map<Long, LandRecord> byGrid) {
         if (land == null) {
             return;
         }
-        cpuFor(land, coarse, fineEdges);
+        cpuFor(land, coarse, fineEdges, byGrid);
     }
 
     public static boolean ready(LandRecord land, boolean coarse, int fineEdges) {
@@ -132,7 +212,7 @@ public final class LandMesh {
             long tileKey = gridKey(land.gridX, land.gridY);
             for (int base = 0; base < layers.size(); base += MERGE_CHUNK) {
                 int count = Math.min(MERGE_CHUNK, layers.size() - base);
-                MeshGpu mesh = upload(land, coarse, fineEdges);
+                MeshGpu mesh = upload(land, coarse, fineEdges, byGrid);
                 int tex0 = bind(layers.get(base));
                 mesh.baseTex = tex0;
                 mesh.darkTex = tex0;
@@ -167,10 +247,10 @@ public final class LandMesh {
             cellRoot.addChild(node);
             return node;
         }
-        MeshGpu geom = upload(land, coarse, fineEdges);
+        MeshGpu geom = upload(land, coarse, fineEdges, byGrid);
         boolean first = true;
         for (Map.Entry<String, byte[]> e : images.entrySet()) {
-            MeshGpu mesh = first ? geom : upload(land, coarse, fineEdges);
+            MeshGpu mesh = first ? geom : upload(land, coarse, fineEdges, byGrid);
             first = false;
             int tex = bind(e.getKey());
             mesh.baseTex = tex;
@@ -223,6 +303,7 @@ public final class LandMesh {
     }
 
     public void dispose() {
+        LIVE.remove(this);
         for (MeshGpu gpu : gpus) {
             gpu.dispose();
         }
@@ -261,7 +342,7 @@ public final class LandMesh {
         return ids.size();
     }
 
-    private static Map<Long, LandRecord> indexLands(List<LandRecord> allLands) {
+    static Map<Long, LandRecord> indexLands(List<LandRecord> allLands) {
         Map<Long, LandRecord> byGrid = new HashMap<>();
         if (allLands != null) {
             for (LandRecord land : allLands) {
@@ -305,20 +386,43 @@ public final class LandMesh {
         }
     }
 
+    /**
+     * Height at heightfield coords possibly outside {@code land} (normal
+     * gradients at tile borders pull neighbour columns/rows, like
+     * {@link #sampleVtex}). Missing neighbours clamp to the own edge.
+     */
+    static float sampleHeight(LandRecord land, Map<Long, LandRecord> byGrid, int x, int y) {
+        int last = LandRecord.SIZE - 1;
+        int cellX = Math.floorDiv(x, last);
+        int cellY = Math.floorDiv(y, last);
+        LandRecord src = land;
+        if (cellX != 0 || cellY != 0) {
+            src = byGrid == null ? null
+                : byGrid.get(gridKey(land.gridX + cellX, land.gridY + cellY));
+            if (src == null) {
+                int cx = Math.max(0, Math.min(last, x));
+                int cy = Math.max(0, Math.min(last, y));
+                return land.height(cx, cy);
+            }
+        }
+        return src.height(x - cellX * last, y - cellY * last);
+    }
+
     /** World-space vertex for fine heightfield point (fx, fy); normal gradient spans ±span fine steps. */
-    private static void fillLandVert(float[] buf, int vi, LandRecord land, int fx, int fy, int span) {
+    private static void fillLandVert(float[] buf, int vi, LandRecord land, int fx, int fy, int span,
+                                     Map<Long, LandRecord> byGrid) {
         int n = LandRecord.SIZE;
         float step = LandRecord.CELL_SIZE / (float) (n - 1);
         int o = vi * MeshGpu.STRIDE_FLOATS;
         buf[o] = land.gridX * (float) LandRecord.CELL_SIZE + fx * step;
         buf[o + 1] = land.gridY * (float) LandRecord.CELL_SIZE + fy * step;
         buf[o + 2] = land.height(fx, fy);
-        int x0 = Math.max(0, fx - span);
-        int x1 = Math.min(n - 1, fx + span);
-        int y0 = Math.max(0, fy - span);
-        int y1 = Math.min(n - 1, fy + span);
-        float dx = land.height(x1, fy) - land.height(x0, fy);
-        float dy = land.height(fx, y1) - land.height(fx, y0);
+        int x0 = fx - span;
+        int x1 = fx + span;
+        int y0 = fy - span;
+        int y1 = fy + span;
+        float dx = sampleHeight(land, byGrid, x1, fy) - sampleHeight(land, byGrid, x0, fy);
+        float dy = sampleHeight(land, byGrid, fx, y1) - sampleHeight(land, byGrid, fx, y0);
         float nx = -dx;
         float ny = -dy;
         float nz = step * (x1 - x0);
@@ -343,15 +447,16 @@ public final class LandMesh {
         buf[o + 11] = 1f;
     }
 
-    static CpuMesh buildCpu(LandRecord land, boolean coarse, int fineEdges) {
+    static CpuMesh buildCpu(LandRecord land, boolean coarse, int fineEdges,
+                            Map<Long, LandRecord> byGrid) {
         if (coarse) {
-            return buildCoarse(land, fineEdges);
+            return buildCoarse(land, fineEdges, byGrid);
         }
         int n = LandRecord.SIZE;
         float[] interleaved = new float[n * n * MeshGpu.STRIDE_FLOATS];
         for (int y = 0; y < n; y++) {
             for (int x = 0; x < n; x++) {
-                fillLandVert(interleaved, y * n + x, land, x, y, 1);
+                fillLandVert(interleaved, y * n + x, land, x, y, 1, byGrid);
             }
         }
         int quads = (n - 1) * (n - 1);
@@ -380,7 +485,8 @@ public final class LandMesh {
      * that fine row to the first coarse row; the shared border polyline then matches the
      * neighbour exactly and no crack opens. All other edges stay coarse.
      */
-    private static CpuMesh buildCoarse(LandRecord land, int fineEdges) {
+    private static CpuMesh buildCoarse(LandRecord land, int fineEdges,
+                                       Map<Long, LandRecord> byGrid) {
         int n = LandRecord.SIZE;
         int s = COARSE_STRIDE;
         int m = (n - 1) / s + 1;
@@ -388,7 +494,7 @@ public final class LandMesh {
         float[] verts = new float[(m * m + 4 * borderPerEdge) * MeshGpu.STRIDE_FLOATS];
         for (int cy = 0; cy < m; cy++) {
             for (int cx = 0; cx < m; cx++) {
-                fillLandVert(verts, cy * m + cx, land, cx * s, cy * s, s);
+                fillLandVert(verts, cy * m + cx, land, cx * s, cy * s, s, byGrid);
             }
         }
         int next = m * m;
@@ -403,7 +509,7 @@ public final class LandMesh {
                     east[fy] = (fy / s) * m + (m - 1);
                 } else {
                     east[fy] = next;
-                    fillLandVert(verts, next++, land, n - 1, fy, 1);
+                    fillLandVert(verts, next++, land, n - 1, fy, 1, byGrid);
                 }
             }
         }
@@ -414,7 +520,7 @@ public final class LandMesh {
                     west[fy] = (fy / s) * m;
                 } else {
                     west[fy] = next;
-                    fillLandVert(verts, next++, land, 0, fy, 1);
+                    fillLandVert(verts, next++, land, 0, fy, 1, byGrid);
                 }
             }
         }
@@ -425,7 +531,7 @@ public final class LandMesh {
                     north[fx] = (m - 1) * m + fx / s;
                 } else {
                     north[fx] = next;
-                    fillLandVert(verts, next++, land, fx, n - 1, 1);
+                    fillLandVert(verts, next++, land, fx, n - 1, 1, byGrid);
                 }
             }
         }
@@ -436,7 +542,7 @@ public final class LandMesh {
                     south[fx] = fx / s;
                 } else {
                     south[fx] = next;
-                    fillLandVert(verts, next++, land, fx, 0, 1);
+                    fillLandVert(verts, next++, land, fx, 0, 1, byGrid);
                 }
             }
         }
@@ -485,9 +591,12 @@ public final class LandMesh {
         return new CpuMesh(verts, indices);
     }
 
-    private MeshGpu upload(LandRecord land, boolean coarse, int fineEdges) {
-        CpuMesh cpu = cpuFor(land, coarse, fineEdges);
+    private MeshGpu upload(LandRecord land, boolean coarse, int fineEdges,
+                           Map<Long, LandRecord> byGrid) {
+        CpuMesh cpu = cpuFor(land, coarse, fineEdges, byGrid);
         MeshGpu mesh = new MeshGpu(cpu.interleaved, cpu.indices);
+        mesh.landCoarse = coarse;
+        mesh.landTileKey = gridKey(land.gridX, land.gridY);
         mesh.ambient[0] = 0.55f;
         mesh.ambient[1] = 0.58f;
         mesh.ambient[2] = 0.62f;

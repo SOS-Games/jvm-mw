@@ -23,6 +23,55 @@ dependencies {
 test {
   useJUnitPlatform()
   workingDir = rootProject.projectDir
+  // ShadowVariantTest rebaseline capture: -PrebaselineHashes=<file>
+  systemProperty 'jvmmw.rebaselineHashes', project.findProperty('rebaselineHashes') ?: ''
+}
+
+// One-command probe (tools/probe-seam.ps1): with -PrebaselineHashes=<file>,
+// :core:test first runs captureShadowHashes (writes current hashes), then
+// patchShadowHashes (updates the literals in ShadowVariantTest), then the real
+// test asserts the new values. All inside one Gradle invocation.
+tasks.register('captureShadowHashes', Test) {
+  description = 'Writes current worldFrag SHA-256 hashes to the -PrebaselineHashes file'
+  useJUnitPlatform()
+  workingDir = rootProject.projectDir
+  filter { includeTestsMatching '*ShadowVariantTest' }
+  systemProperty 'jvmmw.rebaselineHashes', project.findProperty('rebaselineHashes') ?: 'build/shadow-hashes.txt'
+  outputs.upToDateWhen { false }
+}
+
+tasks.register('patchShadowHashes') {
+  description = 'Updates ShadowVariantTest hash literals from the captured hashes file'
+  dependsOn tasks.named('captureShadowHashes')
+  doLast {
+    def hashFile = rootProject.file(project.findProperty('rebaselineHashes') ?: 'build/shadow-hashes.txt')
+    def hashes = hashFile.readLines('UTF-8').grep { it ==~ /[0-9a-f]{64}/ }
+    if (hashes.size() != 3) {
+      throw new GradleException("Expected 3 hashes in ${hashFile}, got ${hashes.size()}")
+    }
+    def testFile = file('src/test/java/io/github/jvmmw/render/ShadowVariantTest.java')
+    def text = testFile.getText('UTF-8')
+    def matcher = text =~ /assertEquals\("([0-9a-f]{64})", hashes\[(\d)\]\)/
+    def out = new StringBuilder()
+    def changed = 0
+    while (matcher.find()) {
+      def idx = matcher.group(2).toInteger()
+      if (matcher.group(1) != hashes[idx]) { changed++ }
+      def repl = "assertEquals(\"${hashes[idx]}\", hashes[${idx}])"
+      matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(repl))
+    }
+    matcher.appendTail(out)
+    if (changed > 0) {
+      testFile.setText(out.toString(), 'UTF-8')
+      logger.lifecycle('[patchShadowHashes] updated {} hash literal(s)', changed)
+    } else {
+      logger.lifecycle('[patchShadowHashes] shader hashes unchanged')
+    }
+  }
+}
+
+if (project.hasProperty('rebaselineHashes')) {
+  tasks.named('test') { dependsOn tasks.named('patchShadowHashes') }
 }
 
 tasks.register('debugCli', JavaExec) {

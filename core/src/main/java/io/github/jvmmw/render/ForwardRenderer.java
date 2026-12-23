@@ -16,6 +16,7 @@ import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
 import io.github.jvmmw.debug.GpuPassTimer;
 import io.github.jvmmw.debug.PerfTrace;
+import io.github.jvmmw.debug.RenderInspectProbe;
 import io.github.sosgames.engine.gl.GlStateCache;
 import io.github.sosgames.engine.gl.RenderTarget;
 import io.github.sosgames.engine.gl.RenderTargetBackend;
@@ -81,7 +82,7 @@ import java.util.List;
  */
 public final class ForwardRenderer {
     /** Morrowind/OpenMW cap: eight dynamic lights per drawable. */
-    public static final int MAX_LIGHTS = 8;
+    public static final int MAX_LIGHTS = 16;
     /** OpenMW {@code [Camera] small feature culling pixel size} on the main view. */
     private static final float CAMERA_FEATURE_PIXELS = 2f;
     /** Longest AABB axis that still draws past viewing distance (trees, shacks). */
@@ -250,6 +251,12 @@ public final class ForwardRenderer {
     private int uFogStart;
     private int uFogScale;
     private int uFogColor;
+    private int uFogAdditive;
+    private int uLandWeightDebug;
+    private int uLandTileDebug;
+    private int uLandTileColor;
+    private int uLandLayerDebug;
+    private int uLandLayerColors;
     private int uPointCount;
     private int uPointPos;
     private int uPointDiffuse;
@@ -420,7 +427,7 @@ public final class ForwardRenderer {
     private final GlStateCache glCache = GpuCache.TEXTURE_CACHE;
     private boolean meshUniformValid;
     private final int[] iCache = new int[9];
-    private final float[] fCache = new float[13];
+    private final float[] fCache = new float[21];
     private SceneNode lastModelNode;
     // Target sizes live on the RenderTarget objects.
     private final int occProgram;
@@ -447,6 +454,12 @@ public final class ForwardRenderer {
         final int uFogStart;
         final int uFogScale;
         final int uFogColor;
+        final int uFogAdditive;
+        final int uLandWeightDebug;
+        final int uLandTileDebug;
+        final int uLandTileColor;
+        final int uLandLayerDebug;
+        final int uLandLayerColors;
         final int uPointCount;
         final int uPointPos;
         final int uPointDiffuse;
@@ -494,6 +507,12 @@ public final class ForwardRenderer {
             uFogStart = Gdx.gl.glGetUniformLocation(program, "u_fogStart");
             uFogScale = Gdx.gl.glGetUniformLocation(program, "u_fogScale");
             uFogColor = Gdx.gl.glGetUniformLocation(program, "u_fogColor");
+            uFogAdditive = Gdx.gl.glGetUniformLocation(program, "u_fogAdditive");
+            uLandWeightDebug = Gdx.gl.glGetUniformLocation(program, "u_landWeightDebug");
+            uLandTileDebug = Gdx.gl.glGetUniformLocation(program, "u_landTileDebug");
+            uLandTileColor = Gdx.gl.glGetUniformLocation(program, "u_landTileColor");
+            uLandLayerDebug = Gdx.gl.glGetUniformLocation(program, "u_landLayerDebug");
+            uLandLayerColors = Gdx.gl.glGetUniformLocation(program, "u_landLayerColors[0]");
             uPointCount = Gdx.gl.glGetUniformLocation(program, "u_pointCount");
             uPointPos = Gdx.gl.glGetUniformLocation(program, "u_pointPos");
             uPointDiffuse = Gdx.gl.glGetUniformLocation(program, "u_pointDiffuse");
@@ -684,6 +703,7 @@ public final class ForwardRenderer {
         pipeline.recordDraws(FramePasses.REFLECTION_SKY, 0);
         pipeline.recordDraws(FramePasses.SKY, 0);
         pipeline.recordDraws(FramePasses.WATER, 0);
+        RenderInspectProbe.beginFrame();
         MeshGpu.drawClock++;
         float frameDt = Gdx.graphics.getDeltaTime();
         waterTime += frameDt;
@@ -766,6 +786,9 @@ public final class ForwardRenderer {
                 renderShadowPass(cam, root, lighting);
                 shadowMs = (System.nanoTime() - shadowStart) / 1_000_000f;
                 chkGl("shadow");
+                if (DebugVars.dumpSteps && !stepsDumped && shadowMap.target() != null) {
+                    dumpDepthTarget(shadowMap.target(), "build/step-00-shadow-depth.png");
+                }
             } else {
                 shadowMs = 0f;
             }
@@ -803,6 +826,7 @@ public final class ForwardRenderer {
                 }
                 chkGl("sky");
             }
+            dumpStep("01-sky");
             prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
             // The engine cull frustum only refreshes here and in the reflection pass;
             // without this it goes stale on frames where no reflection ran (looking
@@ -812,14 +836,108 @@ public final class ForwardRenderer {
             beginTimed(FrameProfiler.TERRAIN);
             try {
                 collectVisible(cam, root, false);
-                drawCollected(cam, 1, lighting, false);
+                if (DebugVars.dumpSteps && !stepsDumped) {
+                    // Before/after fog pair: draw terrain with the fog
+                    // mix off, snapshot, clear depth (sky colour stays),
+                    // then draw it again with fog on.
+                    useWorld(progLand);
+                    bindLighting(lighting, true, false);
+                    drawCollected(cam, 1, lighting, false);
+                    dumpStep("02a-terrain-nofog");
+                    Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
+                    Gdx.gl30.glClearBufferfv(GL30.GL_DEPTH, 0, depthClear);
+                    useWorld(progLand);
+                    bindLighting(lighting, false, underwater);
+                    drawCollected(cam, 1, lighting, false);
+                    dumpStep("02b-terrain-fog");
+                    // Shading isolation: same terrain with point lights
+                    // off, then with flat ambient and no sun (albedo).
+                    Gdx.gl30.glClearBufferfv(GL30.GL_DEPTH, 0, depthClear);
+                    suppressPointLights = true;
+                    useWorld(progLand);
+                    Gdx.gl.glUniform1i(uPointCount, 0);
+                    useWorld(progSolid);
+                    Gdx.gl.glUniform1i(uPointCount, 0);
+                    drawCollected(cam, 1, lighting, false);
+                    dumpStep("02c-terrain-nolights");
+                    Gdx.gl30.glClearBufferfv(GL30.GL_DEPTH, 0, depthClear);
+                    flatAlbedo = true;
+                    prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
+                    useWorld(progLand);
+                    Gdx.gl.glUniform1i(uPointCount, 0);
+                    useWorld(progSolid);
+                    Gdx.gl.glUniform1i(uPointCount, 0);
+                    drawCollected(cam, 1, lighting, false);
+                    dumpStep("02d-terrain-albedo");
+                    flatAlbedo = false;
+                    suppressPointLights = false;
+                    // Weight-sum visualization: additive chunks add their
+                    // own sum, so the final image shows the per-pixel total.
+                    Gdx.gl30.glClearBufferfv(GL30.GL_DEPTH, 0, depthClear);
+                    landWeightDebug = true;
+                    prepareWorldPrograms(cam, lighting, true, underwater, 0f, 0f, 0f, 1f, frameShadows);
+                    drawCollected(cam, 1, lighting, false);
+                    dumpStep("02e-terrain-weightsum");
+                    landWeightDebug = false;
+                    // Tile-extents view: flat per-tile colors, no lights.
+                    Gdx.gl30.glClearBufferfv(GL30.GL_DEPTH, 0, depthClear);
+                    landTileDebug = true;
+                    flatAlbedo = true;
+                    suppressPointLights = true;
+                    prepareWorldPrograms(cam, lighting, true, underwater, 0f, 0f, 0f, 1f, frameShadows);
+                    useWorld(progLand);
+                    Gdx.gl.glUniform1i(uPointCount, 0);
+                    useWorld(progSolid);
+                    Gdx.gl.glUniform1i(uPointCount, 0);
+                    drawCollected(cam, 1, lighting, false);
+                    dumpStep("02f-terrain-tiles");
+                    landTileDebug = false;
+                    flatAlbedo = false;
+                    suppressPointLights = false;
+                    // Per-layer colors: blend zones mix, broken weights stand out.
+                    Gdx.gl30.glClearBufferfv(GL30.GL_DEPTH, 0, depthClear);
+                    landLayerDebug = true;
+                    flatAlbedo = true;
+                    suppressPointLights = true;
+                    prepareWorldPrograms(cam, lighting, true, underwater, 0f, 0f, 0f, 1f, frameShadows);
+                    useWorld(progLand);
+                    Gdx.gl.glUniform1i(uPointCount, 0);
+                    useWorld(progSolid);
+                    Gdx.gl.glUniform1i(uPointCount, 0);
+                    drawCollected(cam, 1, lighting, false);
+                    dumpStep("02g-terrain-layers");
+                    landLayerDebug = false;
+                    flatAlbedo = false;
+                    suppressPointLights = false;
+                    Gdx.gl30.glClearBufferfv(GL30.GL_DEPTH, 0, depthClear);
+                    prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
+                    drawCollected(cam, 1, lighting, false);
+                } else {
+                    drawCollected(cam, 1, lighting, false);
+                }
             } finally {
                 endTimed(FrameProfiler.TERRAIN);
             }
             chkGl("terrain");
             beginTimed(FrameProfiler.OPAQUE);
             try {
-                drawCollected(cam, 0, lighting, false);
+                if (DebugVars.dumpSteps && !stepsDumped) {
+                    // Before/after fog pair like terrain: the opaque
+                    // pass with fog off, then depth cleared and terrain
+                    // plus opaque redrawn with fog on (the normal look).
+                    prepareWorldPrograms(cam, lighting, true, underwater, 0f, 0f, 0f, 1f, frameShadows);
+                    drawCollected(cam, 0, lighting, false);
+                    dumpStep("03a-opaque-nofog");
+                    Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
+                    Gdx.gl30.glClearBufferfv(GL30.GL_DEPTH, 0, depthClear);
+                    prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
+                    drawCollected(cam, 1, lighting, false);
+                    drawCollected(cam, 0, lighting, false);
+                    dumpStep("03b-opaque-fog");
+                } else {
+                    drawCollected(cam, 0, lighting, false);
+                    dumpStep("03-opaque");
+                }
             } finally {
                 endTimed(FrameProfiler.OPAQUE);
             }
@@ -854,6 +972,7 @@ public final class ForwardRenderer {
                 }
                 chkGl("water");
             }
+            dumpStep("04-water");
             prepareWorldPrograms(cam, lighting, false, underwater, 0f, 0f, 0f, 1f, frameShadows);
             // Pass 2 last: alpha blend (leaves, glass). Depth is already filled.
             beginTimed(FrameProfiler.ALPHA);
@@ -863,6 +982,7 @@ public final class ForwardRenderer {
                 endTimed(FrameProfiler.ALPHA);
             }
             chkGl("alpha");
+            dumpStep("05-alpha");
             Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
             Gdx.gl.glFrontFace(GL20.GL_CCW);
             if (glCache.bindProgram(0)) {
@@ -1120,6 +1240,11 @@ public final class ForwardRenderer {
         Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
         shadowDraws++;
         shadowTris += mesh.indexCount / 3;
+        if (RenderInspectProbe.isTraced(node)) {
+            RenderInspectProbe.recordDrawTraced(FramePasses.SHADOW, mesh.indexCount, node.name,
+                "prog=" + (cut ? "depth-cutout" : "depth-solid") + " tris=" + (mesh.indexCount / 3)
+                    + " tex0=" + mesh.baseTex + " cull=" + (mesh.cull ? 1 : 0));
+        }
     }
 
     private void beginTimed(int section) {
@@ -1156,6 +1281,15 @@ public final class ForwardRenderer {
         upload(uView, cam.view);
         Gdx.gl.glUniform4f(uClipPlane, cx, cy, cz, cw);
         bindLighting(lighting, fogOff, underwater);
+        if (DebugVars.dumpSteps && fogUniformLog < 9 && lighting != null) {
+            fogUniformLog++;
+            Gdx.app.log("JVM-MW", "fogUniform land=" + prog.landBlend
+                + " colorLoc=" + uFogColor + " startLoc=" + uFogStart
+                + " color=" + lighting.fogColor[0] + "," + lighting.fogColor[1] + "," + lighting.fogColor[2]
+                + " start=" + lighting.fogStart + " scale=" + lighting.fogScale
+                + " density=" + lighting.fogDensity + " hour=" + cycle.hour
+                + " thunder=" + cycle.thunderFlash);
+        }
         Gdx.gl.glUniform1i(uBase, 0);
         Gdx.gl.glUniform1i(uDark, 1);
         Gdx.gl.glUniform1i(uDetail, 2);
@@ -1205,6 +1339,12 @@ public final class ForwardRenderer {
         uFogStart = prog.uFogStart;
         uFogScale = prog.uFogScale;
         uFogColor = prog.uFogColor;
+        uFogAdditive = prog.uFogAdditive;
+        uLandWeightDebug = prog.uLandWeightDebug;
+        uLandTileDebug = prog.uLandTileDebug;
+        uLandTileColor = prog.uLandTileColor;
+        uLandLayerDebug = prog.uLandLayerDebug;
+        uLandLayerColors = prog.uLandLayerColors;
         uPointCount = prog.uPointCount;
         uPointPos = prog.uPointPos;
         uPointDiffuse = prog.uPointDiffuse;
@@ -1246,6 +1386,10 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform3f(uAmbientLight, 0.35f, 0.35f, 0.35f);
             Gdx.gl.glUniform3f(uSunDiffuse, 1f, 1f, 1f);
             Gdx.gl.glUniform1i(uPointCount, 0);
+        } else if (flatAlbedo) {
+            Gdx.gl.glUniform3f(uLightDir, lighting.sunDir[0], lighting.sunDir[1], lighting.sunDir[2]);
+            Gdx.gl.glUniform3f(uAmbientLight, 1f, 1f, 1f);
+            Gdx.gl.glUniform3f(uSunDiffuse, 0f, 0f, 0f);
         } else {
             Gdx.gl.glUniform3f(uLightDir, lighting.sunDir[0], lighting.sunDir[1], lighting.sunDir[2]);
             Gdx.gl.glUniform3f(uAmbientLight, lighting.ambient[0], lighting.ambient[1], lighting.ambient[2]);
@@ -1325,6 +1469,7 @@ public final class ForwardRenderer {
         Gdx.gl.glCullFace(GL20.GL_BACK);
         // Same fog dome as the main view. A clear-day sky here is the bright ring.
         drawSky(cam, true, below ? lighting : null);
+        dumpReflectStep("06-reflect-sky");
         Gdx.gl.glEnable(GL_CLIP_DISTANCE0);
         // Keep fragments with world.y >= water height (the side that should appear in the mirror).
         // The mirror draws with shadows off: sampling there doubles the PCF cost for a blurry map.
@@ -1334,7 +1479,9 @@ public final class ForwardRenderer {
         syncFrustum(cam);
         collectVisible(cam, root, true);
         drawCollected(cam, 1, lighting, true);
+        dumpReflectStep("07-reflect-terrain");
         drawCollected(cam, 0, lighting, true);
+        dumpReflectStep("08-reflect-opaque");
         cam.combined.set(origCombined);
         cam.view.set(origView);
         refreshDrawCombined(cam);
@@ -1531,8 +1678,31 @@ public final class ForwardRenderer {
     private void submitMesh(PerspectiveCamera cam, SceneNode node, MeshInstance inst, int pass,
         CellLighting lighting, boolean reflection) {
         MeshGpu mesh = inst.mesh;
+        // Land isolation (renderer debugging): skip meshes the active
+        // land filters exclude. Applies to every pass submitMesh feeds.
+        if (DebugVars.landOnly && !mesh.terrainPass) {
+            return;
+        }
+        if (mesh.terrainPass) {
+            if (DebugVars.landCoarseOnly && !mesh.landCoarse) {
+                return;
+            }
+            if (DebugVars.landFullOnly && mesh.landCoarse) {
+                return;
+            }
+            if (DebugVars.landNoAdditive && mesh.landAdditive) {
+                return;
+            }
+            if (DebugVars.landTileGx != 99999 && DebugVars.landTileGy != 99999) {
+                long want = ((long) DebugVars.landTileGx << 32)
+                    ^ (DebugVars.landTileGy & 0xffffffffL);
+                if (mesh.landTileKey != want) {
+                    return;
+                }
+            }
+        }
         useWorld(mesh.landBlend ? progLand : mesh.alphaTest ? progCutout : progSolid);
-        if (lighting != null) {
+        if (lighting != null && !suppressPointLights) {
             bindClosestLights(node, mesh, lighting.lights);
         }
         if (node != lastModelNode) {
@@ -1562,6 +1732,28 @@ public final class ForwardRenderer {
         uniform1i(uUseGlow, mesh.useGlow ? 1 : 0, 2);
         uniform1i(uUseBlendMap, mesh.useBlendMap ? 1 : 0, 3);
         uniform1f(uUvScale, mesh.uvScale, 0);
+        uniform1f(uFogAdditive,
+            mesh.terrainPass && mesh.alphaBlend && mesh.blendDst == GL20.GL_ONE ? 1f : 0f, 13);
+        uniform1f(uLandWeightDebug, landWeightDebug ? 1f : 0f, 14);
+        uniform1f(uLandTileDebug, landTileDebug ? 1f : 0f, 15);
+        if (landTileDebug) {
+            int h = (int) (mesh.landTileKey * 0x9E3779B97F4A7C15L >>> 32);
+            uniform3f(uLandTileColor,
+                0.4f + 0.6f * ((h >> 16) & 255) / 255f,
+                0.4f + 0.6f * ((h >> 8) & 255) / 255f,
+                0.4f + 0.6f * (h & 255) / 255f, 16);
+        }
+        uniform1f(uLandLayerDebug, landLayerDebug ? 1f : 0f, 19);
+        if (landLayerDebug && mesh.landBlend) {
+            for (int i = 0; i < mesh.landLayerTex.length && i < 8; i++) {
+                int hh = (int) (mesh.landLayerTex[i] * 2654435761L);
+                // vec3 array: element i is at base + i (one location each).
+                Gdx.gl.glUniform3f(uLandLayerColors + i,
+                    0.25f + 0.75f * ((hh >>> 16) & 255) / 255f,
+                    0.25f + 0.75f * ((hh >>> 8) & 255) / 255f,
+                    0.25f + 0.75f * (hh & 255) / 255f);
+            }
+        }
         uniform3f(uAmbient, mesh.ambient[0], mesh.ambient[1], mesh.ambient[2], 4);
         uniform3f(uDiffuse, mesh.diffuse[0], mesh.diffuse[1], mesh.diffuse[2], 7);
         uniform3f(uEmissive, mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 10);
@@ -1618,6 +1810,29 @@ public final class ForwardRenderer {
                 profiler.addGroundcoverDraw(mesh.indexCount);
             }
         }
+        // render.inspect tracing: detail line only for the traced object.
+        if (RenderInspectProbe.isTraced(node)) {
+            int slot = reflection
+                ? (pass == 1 ? FramePasses.REFLECTION_TERRAIN : FramePasses.REFLECTION_OPAQUE)
+                : pass == 1 ? FramePasses.TERRAIN : pass == 2 ? FramePasses.ALPHA : FramePasses.OPAQUE;
+            String detail = "prog=" + (mesh.landBlend ? "land" : mesh.alphaTest ? "cutout" : "solid")
+                + " tris=" + (mesh.indexCount / 3)
+                + " tex=[" + mesh.baseTex + "," + mesh.darkTex + "," + mesh.detailTex
+                + "," + mesh.glowTex + "]"
+                + (mesh.useBlendMap ? " blendMap=" + mesh.blendMapTex : "")
+                + (mesh.landBlend ? " landLayers=" + mesh.landLayerTex.length
+                    + " w0=" + mesh.landWeight0 + " w1=" + mesh.landWeight1 : "")
+                + " alphaTest=" + (mesh.alphaTest ? 1 : 0) + " alphaRef=" + mesh.alphaRef
+                + " blend=" + (mesh.alphaBlend ? mesh.blendSrc + "," + mesh.blendDst : "off")
+                + " depthTest=" + (mesh.depthTest ? 1 : 0)
+                + " depthWrite=" + (mesh.depthWrite ? 1 : 0)
+                + " cull=" + (mesh.cull ? 1 : 0) + " colorMode=" + mesh.colorMode
+                + " uvScale=" + mesh.uvScale + (mesh.farChunk ? " farChunk=1" : "");
+            RenderInspectProbe.recordDrawTraced(slot, mesh.indexCount, node.name, detail);
+            if (!reflection && pass == 0 && mesh.alphaTest && !mesh.terrainPass) {
+                RenderInspectProbe.record(RenderInspectProbe.CUTOUT, mesh.indexCount, node);
+            }
+        }
     }
 
     private void uniform1i(int loc, int value, int slot) {
@@ -1646,6 +1861,166 @@ public final class ForwardRenderer {
         Gdx.gl.glUniform3f(loc, x, y, z);
     }
 
+
+    /**
+     * Shot-mode debug (DebugVars.dumpTargets): write the reflection,
+     * refraction, scene, and shadow render targets to PNGs under build/
+     * so pass contents can be inspected outside the game. Color targets
+     * are read back from their framebuffers; depth targets are read as
+     * float and normalized to grayscale. Failures log and skip.
+     */
+    public void dumpRenderTargets() {
+        dumpColorTarget(reflectTarget, "build/target-reflection.png");
+        dumpColorTarget(refractTarget, "build/target-refraction.png");
+        dumpDepthTarget(refractTarget, "build/target-refraction-depth.png");
+        dumpColorTarget(sceneTarget, "build/target-scene.png");
+        try {
+            var shadowTarget = shadowMap.target();
+            if (shadowTarget != null) {
+                dumpDepthTarget(shadowTarget, "build/target-shadow-depth.png");
+            }
+        } catch (RuntimeException e) {
+            Gdx.app.log("JVM-MW", "dumpTargets shadow skipped: " + e.getMessage());
+        }
+    }
+
+    private int fogUniformLog;
+
+    /** Step dumps fire once until reset (see resetStepLatch). */
+    private boolean stepsDumped;
+
+    /** Step-debug only: skip per-mesh point lights (02c step). */
+    private boolean suppressPointLights;
+
+    /** Step-debug only: flat ambient, no sun (02d albedo step). */
+    private boolean flatAlbedo;
+
+    /** Step-debug only: terrain shows blend weight sum (02e step). */
+    private boolean landWeightDebug;
+
+    /** Step-debug only: terrain tile extents as flat colors (02f step). */
+    private boolean landTileDebug;
+
+    /** Step-debug only: terrain layers as flat colors (02g step). */
+    private boolean landLayerDebug;
+
+    /** Re-arm the one-shot step dumps (render.dumpTargets does this). */
+    public void resetStepLatch() {
+        stepsDumped = false;
+    }
+
+    /**
+     * Step dump (DebugVars.dumpSteps): snapshot the scene target after
+     * one main-view pass to build/step-&lt;name&gt;.png, then rebind the
+     * scene target (dumpColorTarget unbinds it) without clearing.
+     */
+    private void dumpStep(String name) {
+        if (!DebugVars.dumpSteps || stepsDumped) {
+            return;
+        }
+        dumpColorTarget(sceneTarget, "build/step-" + name + ".png");
+        if ("05-alpha".equals(name)) {
+            stepsDumped = true;
+        }
+        int w = Gdx.graphics.getWidth();
+        int h = Gdx.graphics.getHeight();
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,
+            floatDepth && sceneTarget != null ? fboBackend.fbo(sceneTarget.handle()) : 0);
+        Gdx.gl.glViewport(0, 0, Math.max(w, 1), Math.max(h, 1));
+    }
+
+    /** Step dump variant for the reflection target; rebinds it after readback. */
+    private void dumpReflectStep(String name) {
+        if (!DebugVars.dumpSteps || stepsDumped || reflectTarget == null) {
+            return;
+        }
+        dumpColorTarget(reflectTarget, "build/step-" + name + ".png");
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(reflectTarget.handle()));
+        Gdx.gl.glViewport(0, 0, reflectTarget.width(), reflectTarget.height());
+    }
+
+    private void dumpColorTarget(io.github.sosgames.engine.gl.RenderTarget target, String path) {
+        if (target == null) {
+            return;
+        }
+        try {
+            int handle = target.handle();
+            int fbo = fboBackend.fbo(handle);
+            if (fbo == 0 || target.width() <= 0 || target.height() <= 0) {
+                return;
+            }
+            int w = target.width();
+            int h = target.height();
+            java.nio.ByteBuffer pixels = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+                .order(java.nio.ByteOrder.nativeOrder());
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+            Gdx.gl30.glReadPixels(0, 0, w, h, GL30.GL_RGBA, GL30.GL_UNSIGNED_BYTE, pixels);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            Pixmap pixmap = new Pixmap(w, h, Pixmap.Format.RGBA8888);
+            java.nio.ByteBuffer out = pixmap.getPixels();
+            for (int row = 0; row < h; row++) {
+                int src = (h - 1 - row) * w * 4;
+                int dst = row * w * 4;
+                for (int i = 0; i < w * 4; i++) {
+                    out.put(dst + i, pixels.get(src + i));
+                }
+            }
+            com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local(path), pixmap);
+            pixmap.dispose();
+            Gdx.app.log("JVM-MW", "dumpTargets wrote " + path);
+        } catch (RuntimeException e) {
+            Gdx.app.log("JVM-MW", "dumpTargets " + path + " skipped: " + e.getMessage());
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+    }
+
+    private void dumpDepthTarget(io.github.sosgames.engine.gl.RenderTarget target, String path) {
+        if (target == null) {
+            return;
+        }
+        dumpDepthHandle(target, path);
+    }
+
+    private void dumpDepthHandle(io.github.sosgames.engine.gl.RenderTarget target, String path) {
+        try {
+            int fbo = fboBackend.fbo(target.handle());
+            if (fbo == 0 || target.width() <= 0 || target.height() <= 0) {
+                return;
+            }
+            int w = target.width();
+            int h = target.height();
+            FloatBuffer pixels = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+                .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+            Gdx.gl30.glReadPixels(0, 0, w, h, GL30.GL_DEPTH_COMPONENT, GL30.GL_FLOAT, pixels);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            float min = Float.POSITIVE_INFINITY;
+            float max = Float.NEGATIVE_INFINITY;
+            for (int i = 0; i < w * h; i++) {
+                float v = pixels.get(i);
+                min = Math.min(min, v);
+                max = Math.max(max, v);
+            }
+            Pixmap pixmap = new Pixmap(w, h, Pixmap.Format.RGBA8888);
+            java.nio.ByteBuffer out = pixmap.getPixels();
+            float range = Math.max(max - min, 1e-9f);
+            for (int row = 0; row < h; row++) {
+                int srcRow = h - 1 - row;
+                for (int x = 0; x < w; x++) {
+                    float v = pixels.get(srcRow * w + x);
+                    byte gray = (byte) Math.round(255f * (v - min) / range);
+                    int dst = (row * w + x) * 4;
+                    out.put(dst, gray).put(dst + 1, gray).put(dst + 2, gray).put(dst + 3, (byte) 255);
+                }
+            }
+            com.badlogic.gdx.graphics.PixmapIO.writePNG(Gdx.files.local(path), pixmap);
+            pixmap.dispose();
+            Gdx.app.log("JVM-MW", "dumpTargets wrote " + path);
+        } catch (RuntimeException e) {
+            Gdx.app.log("JVM-MW", "dumpTargets " + path + " skipped: " + e.getMessage());
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+    }
 
     private void syncFrustum(PerspectiveCamera cam) {
         frustumInv.set(cam.combined).inv();
@@ -2383,6 +2758,22 @@ public final class ForwardRenderer {
             return;
         }
         int count = lightSelector.fillArrays(engineLights, pointPosArr, pointDiffArr, pointAttenArr);
+        if (DebugVars.dumpSteps && !stepsDumped && mesh.terrainPass) {
+            StringBuilder sb = new StringBuilder("lightPick tile=")
+                .append((int) (mesh.landTileKey >> 32)).append(",").append((int) mesh.landTileKey)
+                .append(" count=").append(count);
+            for (int s = 0; s < lightSelector.maxLights(); s++) {
+                int idx = lightSelector.pickedIndex(s);
+                if (idx >= 0) {
+                    var l = engineLights[idx];
+                    sb.append(" [").append(Math.round(l.x)).append(",").append(Math.round(l.y))
+                        .append(",").append(Math.round(l.z))
+                        .append(" rgb=").append(l.red).append(",").append(l.green).append(",").append(l.blue)
+                        .append(" r=").append(l.radius).append("]");
+                }
+            }
+            Gdx.app.log("JVM-MW", sb.toString());
+        }
         Gdx.gl.glUniform1i(uPointCount, count);
         if (count > 0) {
             pointPosBuf.clear();
@@ -2962,13 +3353,14 @@ public final class ForwardRenderer {
         uniform vec3 u_ambientLight;
         uniform vec3 u_sunDiffuse;
         uniform int u_pointCount;
-        uniform vec3 u_pointPos[8];
-        uniform vec3 u_pointDiffuse[8];
-        uniform vec4 u_pointAtten[8];
+        uniform vec3 u_pointPos[16];
+        uniform vec3 u_pointDiffuse[16];
+        uniform vec4 u_pointAtten[16];
         uniform int u_fogEnabled;
         uniform float u_fogStart;
         uniform float u_fogScale;
         uniform vec3 u_fogColor;
+        uniform float u_fogAdditive;
         uniform vec3 u_ambient;
         uniform vec3 u_diffuse;
         uniform vec3 u_emissive;
@@ -2983,6 +3375,11 @@ public final class ForwardRenderer {
         uniform sampler2D u_landWeights0;
         uniform sampler2D u_landWeights1;
         uniform int u_landCount;
+        uniform float u_landWeightDebug;
+        uniform float u_landTileDebug;
+        uniform vec3 u_landTileColor;
+        uniform float u_landLayerDebug;
+        uniform vec3 u_landLayerColors[8];
         uniform float u_uvScale;
         uniform int u_adjustCoverage;
         out vec4 frag;
@@ -3021,13 +3418,27 @@ public final class ForwardRenderer {
             w[4] = w1.r; w[5] = w1.g; w[6] = w1.b; w[7] = w1.a;
             vec3 acc = vec3(0.0);
             float accA = 0.0;
-            for (int i = 0; i < 8; i++) {
-                if (i >= u_landCount) { break; }
-                vec4 lt = texture(u_landLayers[i], baseUV);
-                acc += w[i] * lt.rgb * lt.a;
-                accA += w[i] * lt.a;
+            if (u_landLayerDebug != 0.0) {
+                for (int i = 0; i < 8; i++) {
+                    if (i >= u_landCount) { break; }
+                    acc += w[i] * u_landLayerColors[i];
+                    accA += w[i];
+                }
+            } else {
+                for (int i = 0; i < 8; i++) {
+                    if (i >= u_landCount) { break; }
+                    vec4 lt = texture(u_landLayers[i], baseUV);
+                    acc += w[i] * lt.rgb * lt.a;
+                    accA += w[i] * lt.a;
+                }
             }
             tex = vec4(acc, accA);
+            if (u_landWeightDebug != 0.0) {
+                tex = vec4(vec3(accA), 1.0);
+            }
+            if (u_landTileDebug != 0.0) {
+                tex = vec4(u_landTileColor, 1.0);
+            }
             #else
             tex = texture(u_base, baseUV);
             #endif
@@ -3085,7 +3496,13 @@ public final class ForwardRenderer {
             }
             if (u_fogEnabled != 0) {
                 float fogValue = clamp((abs(v_viewZ) - u_fogStart) * u_fogScale, 0.0, 1.0);
-                tex.rgb = mix(tex.rgb, u_fogColor, fogValue);
+                if (u_fogAdditive != 0.0) {
+                    // Additive terrain layer over an already-fogged base:
+                    // fade out with fog instead of adding fog colour again.
+                    tex.rgb *= (1.0 - fogValue);
+                } else {
+                    tex.rgb = mix(tex.rgb, u_fogColor, fogValue);
+                }
             }
             frag = tex;
         }
@@ -3398,3 +3815,6 @@ public final class ForwardRenderer {
         }
         """;
 }
+
+
+

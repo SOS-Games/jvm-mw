@@ -51,6 +51,6 @@ reader.
 Empirical check over jvm-mw.log (378,290 lines): exactly three
 unknown types ever blocked a mesh — NiLODNode and NiSwitchNode
 (fixed above), and NiPointLight (24 hits, one mesh:
-ex_hlaalu_win_01). NiLight family parse (NiAmbientLight,
-NiDirectionalLight, NiPointLight, NiSpotLight; node.cpp NiLight
-reads) is the one remaining load-blocking gap worth closing.
+ex_hlaalu_win_01). The NiLight family has since been ported; see
+components_nif_effect.cpp.md in this folder. No load-blocking
+unknown record types remain in the log.

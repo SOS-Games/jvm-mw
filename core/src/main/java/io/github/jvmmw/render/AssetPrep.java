@@ -111,14 +111,16 @@ public final class AssetPrep {
     private static void collect(EsmFile.LoadedCell cell, List<Runnable> tasks) {
         Set<String> meshes = new LinkedHashSet<>();
         if (!cell.interior) {
+            java.util.Map<Long, io.github.jvmmw.esm.LandRecord> byGrid =
+                LandMesh.indexLands(cell.lands);
             if (!cell.tiles.isEmpty()) {
                 for (EsmFile.GridTile tile : cell.tiles) {
                     if (tile.land != null) {
-                        tasks.add(() -> LandMesh.prepare(tile.land, tile.coarse, tile.fineEdges));
+                        tasks.add(() -> LandMesh.prepare(tile.land, tile.coarse, tile.fineEdges, byGrid));
                     }
                 }
             } else if (cell.land != null) {
-                tasks.add(() -> LandMesh.prepare(cell.land, false, 0));
+                tasks.add(() -> LandMesh.prepare(cell.land, false, 0, byGrid));
             }
             for (String tex : cell.landTextures.values()) {
                 if (tex != null && !tex.isEmpty()) {

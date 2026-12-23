@@ -215,6 +215,14 @@ public final class ConsoleScreen extends UiScreen {
         statusLabel.setText(hit[0] < 0 ? "Not found" : "Found at " + hit[0]);
     }
 
+    /** Put keyboard focus in the command field (called after push). */
+    public void focusCommandField() {
+        var stage = root().getStage();
+        if (stage != null) {
+            stage.setKeyboardFocus(commandField);
+        }
+    }
+
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
         window.setPosition(x, y);

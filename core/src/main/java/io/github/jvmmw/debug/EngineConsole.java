@@ -17,6 +17,8 @@ import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.MovementRules;
 import io.github.jvmmw.esm.WaterRules;
 import io.github.jvmmw.render.FramePasses;
+import io.github.jvmmw.render.MeshGpu;
+import io.github.jvmmw.render.SceneNode;
 import io.github.sosgames.engine.console.BuiltinConsoleModule;
 import io.github.sosgames.engine.console.Command;
 import io.github.sosgames.engine.console.CommandRegistry;
@@ -27,6 +29,7 @@ import io.github.sosgames.engine.physics.PhysicsConsoleModule;
 import io.github.sosgames.engine.threed.RenderConsoleModule;
 import io.github.sosgames.engine.threed.RenderProbe;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +37,7 @@ import java.util.Map;
 /**
  * Engine console wired into the headless debug CLI. Commands are help,
  * engine.info, debug.vars, gl.timers, profile.sections, render.passes,
+ * render.inspect, render.dumpTargets,
  * physics.stats, groundcover.stats, combat.ai, and barter.prices. No window. gl.timers stays unbound until the viewer has
  * created a pass timer. physics.stats stays unbound until a cell has a
  * collision world. render.passes binds a fresh frame pipeline here so the
@@ -82,6 +86,9 @@ public final class EngineConsole {
         registry.register(new CombatContactCommand());
         registry.register(new MovementSpeedsCommand());
         registry.register(new SettingsDumpCommand());
+        registry.register(new LandTilesCommand());
+        registry.register(new RenderDumpTargetsCommand());
+        registry.register(new RenderInspectCommand());
         registry.register(new CrimeCommand());
         registry.register(new LuaScriptsCommand());
         registry.register(new PlayerWerewolfCommand());
@@ -406,6 +413,198 @@ public final class EngineConsole {
      * bounty, crime-id counters, and witness/stolen memory sizes.
      * Unbound outside the viewer (zeros, bound=false).
      */
+    /**
+     * Per-tile land mesh summary (renderer debugging): attached meshes
+     * per tile split by detail class (coarse stride-4 vs full), additive
+     * merged chunks, and triangles. Empty outside the viewer.
+     */
+    private static final class LandTilesCommand implements Command {
+        @Override
+        public String name() {
+            return "land.tiles";
+        }
+
+        @Override
+        public String description() {
+            return "Land tiles with attached meshes (meshes, coarse, full, additive, tris per tile)";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            java.util.List<String> lines = io.github.jvmmw.render.LandMesh.dumpTileLines();
+            Json.Arr tiles = Json.arr();
+            for (String line : lines) {
+                tiles.add(line);
+            }
+            Json.Obj data = Json.obj().put("tileCount", lines.size()).put("tiles", tiles);
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * One-command dump of every render target: at the end of the next
+     * viewer frame ForwardRenderer writes scene, reflection,
+     * refraction (+depth), and shadow-depth PNGs under build/.
+     */
+    private static final class RenderDumpTargetsCommand implements Command {
+        @Override
+        public String name() {
+            return "render.dumpTargets";
+        }
+
+        @Override
+        public String description() {
+            return "Dump all render targets (scene, reflection, refraction, depths, shadow) to build/ next frame";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            RenderInspectProbe.requestDump();
+            Json.Arr files = Json.arr();
+            for (String file : RenderInspectProbe.TARGET_FILES) {
+                files.add("build/" + file);
+            }
+            Json.Obj data = Json.obj()
+                .put("queued", true)
+                .put("dir", "build")
+                .put("files", files);
+            return CommandResult.ok(data);
+        }
+    }
+
+    /**
+     * Trace one placed object through the frame passes. With a refId
+     * argument (exact or substring) that object is traced; with no
+     * argument the crosshair object is traced, or the current trace is
+     * reported when one is active. The report lists the subtree's
+     * meshes by pass bucket, the passes that drew it last frame with
+     * draw/triangle counts, and one detail line per draw (program,
+     * textures, blend/depth state).
+     */
+    private static final class RenderInspectCommand implements Command {
+        @Override
+        public String name() {
+            return "render.inspect";
+        }
+
+        @Override
+        public String description() {
+            return "render.inspect [off|<refId>]: trace one object; no arg = crosshair object or current trace. "
+                + "Reports mesh buckets, per-pass draws, and per-draw detail lines from the last frame";
+        }
+
+        @Override
+        public CommandResult execute(List<String> args) {
+            Json.Obj data = Json.obj();
+            if (!args.isEmpty()) {
+                String arg = args.get(0);
+                if (arg.equalsIgnoreCase("off") || arg.equalsIgnoreCase("clear")
+                        || arg.equalsIgnoreCase("stop")) {
+                    RenderInspectProbe.clearTrace();
+                    data.put("traced", false);
+                    return CommandResult.ok(data);
+                }
+                SceneNode root = RenderInspectProbe.resolveRefId(arg);
+                if (root == null) {
+                    data.put("traced", false)
+                        .put("error", "no placed object matching '" + arg
+                            + "' in the loaded cell (viewer only)");
+                    return CommandResult.ok(data);
+                }
+                RenderInspectProbe.trace(root, arg);
+            } else if (!RenderInspectProbe.tracing()) {
+                SceneNode root = RenderInspectProbe.resolveCrosshair();
+                if (root == null) {
+                    data.put("traced", false)
+                        .put("error", "no object under the crosshair (viewer only); "
+                            + "aim at an object, or pass a refId");
+                    return CommandResult.ok(data);
+                }
+                RenderInspectProbe.trace(root, RenderInspectProbe.resolveCrosshairLabel());
+            }
+
+            SceneNode root = RenderInspectProbe.tracedRoot();
+            data.put("traced", true)
+                .put("label", RenderInspectProbe.tracedLabel())
+                .put("node", root.name);
+            data.put("meshes", subtreeSummary(root));
+
+            RenderInspectProbe.Snapshot snapshot = RenderInspectProbe.snapshot();
+            data.put("frame", snapshot.frame());
+            Json.Obj passes = Json.obj();
+            for (int slot = 0; slot < RenderInspectProbe.SLOTS; slot++) {
+                int slotDraws = snapshot.draws()[slot];
+                if (slotDraws > 0) {
+                    passes.put(RenderInspectProbe.PASS_NAMES[slot], Json.obj()
+                        .put("draws", slotDraws)
+                        .put("tris", snapshot.tris()[slot]));
+                }
+            }
+            data.put("passes", passes);
+            Json.Arr events = Json.arr();
+            for (RenderInspectProbe.Event event : snapshot.events()) {
+                events.add(Json.obj()
+                    .put("pass", RenderInspectProbe.PASS_NAMES[event.pass()])
+                    .put("node", event.node())
+                    .put("detail", event.detail()));
+            }
+            data.put("events", events)
+                .put("droppedEvents", snapshot.droppedEvents())
+                .put("note", "passes and events are from the last completed frame; re-run to refresh");
+            return CommandResult.ok(data);
+        }
+
+        /** Mesh counts by the bucket the render walk assigns each mesh. */
+        private static Json.Obj subtreeSummary(SceneNode root) {
+            int nodes = 0;
+            int terrain = 0;
+            int solid = 0;
+            int cutout = 0;
+            int alpha = 0;
+            int water = 0;
+            int sky = 0;
+            int tris = 0;
+            ArrayDeque<SceneNode> stack = new ArrayDeque<>();
+            stack.push(root);
+            while (!stack.isEmpty()) {
+                SceneNode node = stack.pop();
+                nodes++;
+                if (!node.skipMeshes) {
+                    for (int i = 0; i < node.meshes.size(); i++) {
+                        MeshGpu mesh = node.meshes.get(i).mesh;
+                        tris += mesh.indexCount / 3;
+                        if (mesh.waterShader) {
+                            water++;
+                        } else if (mesh.skyShader) {
+                            sky++;
+                        } else if (mesh.terrainPass) {
+                            terrain++;
+                        } else if (mesh.alphaBlend) {
+                            alpha++;
+                        } else if (mesh.alphaTest) {
+                            cutout++;
+                        } else {
+                            solid++;
+                        }
+                    }
+                }
+                for (int i = 0; i < node.children.size(); i++) {
+                    stack.push(node.children.get(i));
+                }
+            }
+            return Json.obj()
+                .put("nodes", nodes)
+                .put("terrain", terrain)
+                .put("opaqueSolid", solid)
+                .put("opaqueCutout", cutout)
+                .put("alpha", alpha)
+                .put("water", water)
+                .put("sky", sky)
+                .put("total", terrain + solid + cutout + alpha + water + sky)
+                .put("tris", tris);
+        }
+    }
+
     private static final class SettingsDumpCommand implements Command {
         @Override
         public String name() {

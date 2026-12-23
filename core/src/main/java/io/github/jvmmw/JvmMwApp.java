@@ -275,6 +275,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private MessageBoxLayer messageBoxLayer;
     private DragAndDrop dragAndDrop;
     private CharacterScreen character;
+    private io.github.jvmmw.ui.ConsoleScreen consoleScreen;
     private DialogueWindowScreen dialogue;
     /** Conversation manager for the loaded cell's dials (rebuilt per cell). */
     private DialogueManager dialogueManager;
@@ -1560,6 +1561,17 @@ public final class JvmMwApp extends ApplicationAdapter {
                             uiStack.pop();
                         } else if ("-".equals(uiStack.currentName())) {
                             openInventoryPane();
+                        }
+                    }
+                    return true;
+                }
+                if (keycode == Input.Keys.GRAVE) {
+                    if (!isLoading() && uiStack != null) {
+                        if ("console".equals(uiStack.currentName())) {
+                            uiStack.pop();
+                        } else if ("-".equals(uiStack.currentName()) && consoleScreen != null) {
+                            uiStack.push(consoleScreen);
+                            consoleScreen.focusCommandField();
                         }
                     }
                     return true;
@@ -4004,7 +4016,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         String raw;
         switch (key) {
             case "exteriorViewDistance" -> raw = Integer.toString((int) value);
-            case "hud" -> raw = value > 0.5f ? "1" : "0";
+            case "hud", "useDistantFog" -> raw = value > 0.5f ? "1" : "0";
             case "guiScale" -> {
                 raw = Float.toString(value);
                 applyGuiScale(value);
@@ -7088,6 +7100,25 @@ public final class JvmMwApp extends ApplicationAdapter {
             Gdx.app.error("JVM-MW", "Lua host init failed; continuing without Lua", t);
             luaHost = null;
         }
+        // render.inspect / render.dumpTargets resolvers (viewer only).
+        io.github.jvmmw.debug.RenderInspectProbe.bindResolvers(
+            id -> cellBuilder == null ? null : cellBuilder.nodeForRefId(id),
+            () -> {
+                if (cellBuilder == null || isLoading()) {
+                    return null;
+                }
+                io.github.jvmmw.render.CellSceneBuilder.EPick pick =
+                    cellBuilder.scanE(eye, lookDir);
+                return pick != null && pick.ref != null ? cellBuilder.nodeForRef(pick.ref) : null;
+            },
+            () -> {
+                if (cellBuilder == null || isLoading()) {
+                    return "";
+                }
+                io.github.jvmmw.render.CellSceneBuilder.EPick pick =
+                    cellBuilder.scanE(eye, lookDir);
+                return pick != null && pick.ref != null ? pick.ref.refId : "";
+            });
     }
 
     /** Content file names for core.contentFiles (contentbindings list, lowercased). */
@@ -12608,6 +12639,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
+        consoleScreen = new io.github.jvmmw.ui.ConsoleScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
         inventory = new InventoryWindow(skin, panel,
             menuTextures == null ? null : menuTextures.divider(),
             menuTextures == null ? null : menuTextures.titlePlate(), dragAndDrop,
@@ -14736,7 +14769,21 @@ public final class JvmMwApp extends ApplicationAdapter {
             pendingWeatherMode = 0;
         }
         if (root != null) {
+            // Shot-mode render.inspect: trace the named ref once its
+            // node exists (cell load is async).
+            if (DebugVars.inspectRef != null && !DebugVars.inspectRef.isEmpty()
+                    && cellBuilder != null
+                    && !io.github.jvmmw.debug.RenderInspectProbe.tracing()) {
+                SceneNode inspectNode = cellBuilder.nodeForRefId(DebugVars.inspectRef);
+                if (inspectNode != null) {
+                    io.github.jvmmw.debug.RenderInspectProbe.trace(inspectNode, DebugVars.inspectRef);
+                }
+            }
             renderer.render(camera, root, mood);
+        }
+        if (io.github.jvmmw.debug.RenderInspectProbe.consumeDumpRequest()) {
+            renderer.resetStepLatch();
+            renderer.dumpRenderTargets();
         }
         lastGlError = Gdx.gl.glGetError();
         ForwardRenderer.resetForScene2d();
@@ -14799,6 +14846,33 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void dumpFrame() {
+        if (DebugVars.dumpTargets && renderer != null) {
+            renderer.dumpRenderTargets();
+        }
+        if (DebugVars.inspectRef != null && !DebugVars.inspectRef.isEmpty()) {
+            var snap = io.github.jvmmw.debug.RenderInspectProbe.snapshot();
+            for (int slot = 0; slot < io.github.jvmmw.debug.RenderInspectProbe.SLOTS; slot++) {
+                if (snap.draws()[slot] > 0) {
+                    Gdx.app.log("JVM-MW", "inspect pass="
+                        + io.github.jvmmw.debug.RenderInspectProbe.PASS_NAMES[slot]
+                        + " draws=" + snap.draws()[slot] + " tris=" + snap.tris()[slot]);
+                }
+            }
+            for (var event : snap.events()) {
+                Gdx.app.log("JVM-MW", "inspect "
+                    + io.github.jvmmw.debug.RenderInspectProbe.PASS_NAMES[event.pass()]
+                    + " node=" + event.node() + " " + event.detail());
+            }
+            Gdx.app.log("JVM-MW", "inspect dropped=" + snap.droppedEvents()
+                + " frame=" + snap.frame());
+        }
+        if (DebugVars.landDump && DebugVars.landTileGx != 99999 && DebugVars.landTileGy != 99999) {
+            for (String line : io.github.jvmmw.render.LandMesh.dumpTileDetail(
+                    DebugVars.landTileGx, DebugVars.landTileGy)) {
+                Gdx.app.log("JVM-MW", "landDump tile=(" + DebugVars.landTileGx + ","
+                    + DebugVars.landTileGy + ") " + line);
+            }
+        }
         String stem = currentVfs.isEmpty() ? "mesh" : currentVfs.substring(currentVfs.lastIndexOf('/') + 1);
         if (stem.endsWith(".nif")) {
             stem = stem.substring(0, stem.length() - 4);

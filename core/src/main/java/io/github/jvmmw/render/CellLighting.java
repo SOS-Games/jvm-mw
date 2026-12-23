@@ -130,6 +130,13 @@ public final class CellLighting {
             fogStart = 0f;
             fogEnd = Float.MAX_VALUE;
             fogScale = 0f;
+        } else if (DebugVars.useDistantFog) {
+            // Distant-fog mode (fogmanager.cpp:50-55 @ f4bec41, main view
+            // dlFactor 1 / dlOffset 0): land range from [Fog] settings.
+            fogEnabled = true;
+            fogStart = DebugVars.distantLandFogStart;
+            fogEnd = DebugVars.distantLandFogEnd;
+            fogScale = fogEnd > fogStart ? 1f / (fogEnd - fogStart) : 0f;
         } else {
             fogEnabled = true;
             fogStart = DebugVars.exteriorViewDistance * (1f - density);

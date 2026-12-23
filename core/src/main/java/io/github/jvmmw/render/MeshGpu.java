@@ -70,6 +70,10 @@ public final class MeshGpu {
     public boolean landAdditive;
     /** Merged far chunk mesh (phase 67): skipped by the water reflection (phase 69). */
     public boolean farChunk;
+    /** Land detail class (debug isolation and land.tiles dump): coarse stride-4 mesh. */
+    public boolean landCoarse;
+    /** Land tile grid key ({@link LandMesh} {@code gridKey}) for terrainPass meshes; 0 otherwise. */
+    public long landTileKey;
     /** Merged groundcover mesh (batch next25): forced cutout material, no shadow casting, distance-capped in the renderer. */
     public boolean groundcover;
 

@@ -3,6 +3,8 @@ package io.github.jvmmw.render;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
@@ -13,7 +15,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Shadows-off shader text must stay byte-identical to the pre-shadow
  * programs (docs/shadows.md). Hashes were taken from the world fragment
- * variants before the SHADOWS splice existed.
+ * variants before the SHADOWS splice existed; rebaselined when the
+ * additive-terrain fog fade (u_fogAdditive) and the 16-light cap landed.
  */
 class ShadowVariantTest {
     private static String sha256(String text) {
@@ -32,13 +35,24 @@ class ShadowVariantTest {
     }
 
     @Test
-    void shadowsOffVariantsMatchPreShadowText() {
-        assertEquals("237939a470509899e590ddd698c04089028aab586b207e3599973035b32fc14b",
-                sha256(ForwardRenderer.worldFrag(false, false, false)));
-        assertEquals("ce6eedc10b30a312914b95442a070ffde609d2dcf2393b2a96deeb40218c3529",
-                sha256(ForwardRenderer.worldFrag(true, false, false)));
-        assertEquals("7fe505f505c5f4efa1f4db17dad3a09b56b65d3c28e8fd4da008c44bed8a9b14",
-                sha256(ForwardRenderer.worldFrag(false, true, false)));
+    void shadowsOffVariantsMatchPreShadowText() throws Exception {
+        String[] hashes = {
+            sha256(ForwardRenderer.worldFrag(false, false, false)),
+            sha256(ForwardRenderer.worldFrag(true, false, false)),
+            sha256(ForwardRenderer.worldFrag(false, true, false)),
+        };
+        // Rebaseline capture (tools/probe-seam.ps1): -PrebaselineHashes=<file>
+        // writes the three hashes, one per line, and skips the asserts. The
+        // patchShadowHashes Gradle task then updates the literals below, and
+        // the real test run asserts them. Normal runs just assert.
+        String rebaseline = System.getProperty("jvmmw.rebaselineHashes", "");
+        if (!rebaseline.isEmpty()) {
+            Files.writeString(Path.of(rebaseline), String.join("\n", hashes) + "\n");
+            return;
+        }
+        assertEquals("ac5248506506114979be46ab08d1014a7478f420a18cec05a6f421270b961399", hashes[0]);
+        assertEquals("0aab2573f6b06ae7d6a076554a07f6026bda7ec8177399a7372fbab057a4bc04", hashes[1]);
+        assertEquals("af5e2b6d834c02286fed8df0852bc88d1ac34fd6feb7c9cb5583571f1e346f8a", hashes[2]);
     }
 
     @Test

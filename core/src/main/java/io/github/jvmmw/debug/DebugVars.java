@@ -62,6 +62,45 @@ public final class DebugVars {
     public static float exteriorViewDistance = f("exteriorViewDistance", 7168f);
 
     /**
+     * Distant-fog mode (OpenMW [Fog] use distant fog, default false,
+     * files/settings-default.cfg @ f4bec41): land fog range comes from
+     * the distant settings below instead of the view distance.
+     */
+    public static boolean useDistantFog = b("useDistantFog", false);
+    /** Distant land fog start (settings-default 16384 @ f4bec41). */
+    public static float distantLandFogStart = f("distantLandFogStart", 16384f);
+    /** Distant land fog end (settings-default 40960 @ f4bec41). */
+    public static float distantLandFogEnd = f("distantLandFogEnd", 40960f);
+
+    /**
+     * Texture anisotropy (OpenMW [General] anisotropy, default 4,
+     * clamped 0..16 upstream; files/settings-default.cfg @ f4bec41).
+     * Applied at texture upload in LwjglTextureBackend.
+     */
+    public static float textureAnisotropy = f("textureAnisotropy", 4f);
+
+    /** Land isolation for renderer debugging: draw only terrain-pass meshes. */
+    public static boolean landOnly = b("landOnly", false);
+    /** Land isolation: draw only coarse (stride-4) terrain meshes. */
+    public static boolean landCoarseOnly = b("landCoarseOnly", false);
+    /** Land isolation: draw only full-detail terrain meshes. */
+    public static boolean landFullOnly = b("landFullOnly", false);
+    /** Land isolation: skip additive merged terrain chunks. */
+    public static boolean landNoAdditive = b("landNoAdditive", false);
+    /** Land isolation: only this tile grid X draws terrain (99999 = off). */
+    public static int landTileGx = i("landTileGx", 99999);
+    /** Land isolation: only this tile grid Y draws terrain (99999 = off). */
+    public static int landTileGy = i("landTileGy", 99999);
+    /** Shot mode: also dump reflection/refraction/shadow targets to build/target-*.png. */
+    public static boolean dumpTargets = b("dumpTargets", false);
+    /** Shot mode: dump the scene target after each main pass to build/step-*.png. */
+    public static boolean dumpSteps = b("dumpSteps", false);
+    /** Shot mode: refId to auto-trace with RenderInspectProbe (render.inspect). */
+    public static String inspectRef = value("inspectRef");
+    /** Shot mode: log the landTileGx/landTileGy tile mesh dump at frame dump. */
+    public static boolean landDump = b("landDump", false);
+
+    /**
      * Water-reflection range in TES units: land tiles farther than this
      * from the eye are skipped in the mirror pass (half-res + wavy normal
      * map hides them). The main view is unaffected. Raise toward
@@ -259,6 +298,14 @@ public final class DebugVars {
         shared.register("dumpDiagnostics", () -> dumpDiagnostics ? "1" : "0", null);
         shared.register("exteriorViewDistance", () -> Float.toString(exteriorViewDistance),
                 DebugVars::writeExteriorViewDistance);
+        shared.register("useDistantFog", () -> useDistantFog ? "1" : "0",
+                DebugVars::writeUseDistantFog);
+        shared.register("distantLandFogStart", () -> Float.toString(distantLandFogStart),
+                DebugVars::writeDistantLandFogStart);
+        shared.register("distantLandFogEnd", () -> Float.toString(distantLandFogEnd),
+                DebugVars::writeDistantLandFogEnd);
+        shared.register("textureAnisotropy", () -> Float.toString(textureAnisotropy),
+                DebugVars::writeTextureAnisotropy);
         shared.register("reflectionDistance", () -> Float.toString(reflectionDistance),
                 DebugVars::writeReflectionDistance);
         shared.register("weatherForce", () -> Integer.toString(weatherForce),
@@ -270,6 +317,16 @@ public final class DebugVars {
                 DebugVars::writeGroundcoverRenderingDistance);
         shared.register("kinematic", () -> kinematic ? "1" : "0", DebugVars::writeKinematic);
         shared.register("shadows", () -> shadows ? "1" : "0", DebugVars::writeShadows);
+        shared.register("landOnly", () -> landOnly ? "1" : "0", DebugVars::writeLandOnly);
+        shared.register("landCoarseOnly", () -> landCoarseOnly ? "1" : "0", DebugVars::writeLandCoarseOnly);
+        shared.register("landFullOnly", () -> landFullOnly ? "1" : "0", DebugVars::writeLandFullOnly);
+        shared.register("landNoAdditive", () -> landNoAdditive ? "1" : "0", DebugVars::writeLandNoAdditive);
+        shared.register("landTileGx", () -> Integer.toString(landTileGx), DebugVars::writeLandTileGx);
+        shared.register("landTileGy", () -> Integer.toString(landTileGy), DebugVars::writeLandTileGy);
+        shared.register("dumpTargets", () -> dumpTargets ? "1" : "0", DebugVars::writeDumpTargets);
+        shared.register("dumpSteps", () -> dumpSteps ? "1" : "0", DebugVars::writeDumpSteps);
+        shared.register("inspectRef", () -> inspectRef == null ? "" : inspectRef, null);
+        shared.register("landDump", () -> landDump ? "1" : "0", DebugVars::writeLandDump);
         shared.register("mercantile", () -> Float.toString(mercantile), DebugVars::writeMercantile);
         shared.register("merchantGold", () -> Float.toString(merchantGold), DebugVars::writeMerchantGold);
         shared.register("activateDist", () -> Float.toString(activateDist), DebugVars::writeActivateDist);
@@ -298,6 +355,43 @@ public final class DebugVars {
         shared.register("noCullFace", () -> noCullFace ? "1" : "0", DebugVars::writeNoCullFace);
         shared.register("bodiesOnTop", () -> bodiesOnTop ? "1" : "0", DebugVars::writeBodiesOnTop);
         engineRegistered = true;
+    }
+
+    private static void writeTextureAnisotropy(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                textureAnisotropy = Math.max(0f, Math.min(16f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeUseDistantFog(String raw) {
+        useDistantFog = parseOn(raw);
+    }
+
+    private static void writeDistantLandFogStart(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value) && value >= 0f) {
+                distantLandFogStart = value;
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeDistantLandFogEnd(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value) && value >= 0f) {
+                distantLandFogEnd = value;
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
     }
 
     private static void writeExteriorViewDistance(String raw) {
@@ -393,6 +487,55 @@ public final class DebugVars {
             if (Float.isFinite(value)) {
                 groundcoverRenderingDistance = Math.max(0f, value);
             }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static boolean parseOn(String raw) {
+        return raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeLandOnly(String raw) {
+        landOnly = parseOn(raw);
+    }
+
+    private static void writeLandCoarseOnly(String raw) {
+        landCoarseOnly = parseOn(raw);
+    }
+
+    private static void writeLandFullOnly(String raw) {
+        landFullOnly = parseOn(raw);
+    }
+
+    private static void writeLandNoAdditive(String raw) {
+        landNoAdditive = parseOn(raw);
+    }
+
+    private static void writeDumpTargets(String raw) {
+        dumpTargets = parseOn(raw);
+    }
+
+    private static void writeDumpSteps(String raw) {
+        dumpSteps = parseOn(raw);
+    }
+
+    private static void writeLandDump(String raw) {
+        landDump = parseOn(raw);
+    }
+
+    private static void writeLandTileGx(String raw) {
+        try {
+            landTileGx = Integer.parseInt(raw.trim());
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeLandTileGy(String raw) {
+        try {
+            landTileGy = Integer.parseInt(raw.trim());
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
