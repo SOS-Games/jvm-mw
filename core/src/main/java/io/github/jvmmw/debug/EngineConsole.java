@@ -25,6 +25,7 @@ import io.github.sosgames.engine.console.CommandRegistry;
 import io.github.sosgames.engine.console.CommandResult;
 import io.github.sosgames.engine.console.Json;
 import io.github.sosgames.engine.gl.GlConsoleModule;
+import io.github.sosgames.engine.lua.LuaConsoleModule;
 import io.github.sosgames.engine.physics.PhysicsConsoleModule;
 import io.github.sosgames.engine.threed.RenderConsoleModule;
 import io.github.sosgames.engine.threed.RenderProbe;
@@ -76,6 +77,7 @@ public final class EngineConsole {
         new RenderConsoleModule().register(registry);
         new PhysicsConsoleModule().register(registry);
         new UiConsoleModule().register(registry);
+        new LuaConsoleModule().register(registry);
         registry.register(new GroundcoverStatsCommand());
         registry.register(new CombatAiCommand());
         registry.register(new BarterPricesCommand());
@@ -130,7 +132,48 @@ public final class EngineConsole {
                 .put("missingScripts", snapshot == null ? 0 : snapshot.missingScripts().size())
                 .put("loadFailures", snapshot == null ? 0 : snapshot.loadFailures().size())
                 .put("missingDetail", snapshot == null ? "" : String.join("; ", snapshot.missingScripts()))
-                .put("failureDetail", snapshot == null ? "" : String.join("; ", snapshot.loadFailures()));
+                .put("failureDetail", snapshot == null ? "" : String.join("; ", snapshot.loadFailures()))
+                .put("uniqueScripts", snapshot == null ? 0 : snapshot.uniqueScripts())
+                .put("instances", snapshot == null ? 0 : snapshot.instances())
+                .put("cacheHits", snapshot == null ? 0 : snapshot.cacheHits())
+                .put("cacheMisses", snapshot == null ? 0 : snapshot.cacheMisses());
+            Json.Arr slowest = Json.arr();
+            if (snapshot != null) {
+                for (String line : snapshot.slowestStartup()) {
+                    slowest.add(line);
+                }
+            }
+            data.put("slowestStartup", slowest);
+            io.github.jvmmw.lua.LuaStageStats.Snapshot stages =
+                    snapshot == null ? null : snapshot.stages();
+            Json.Obj flags = Json.obj();
+            Json.Obj stageRows = Json.obj();
+            Json.Obj localByType = Json.obj();
+            if (stages != null) {
+                for (java.util.Map.Entry<String, Long> flag : stages.configByFlag().entrySet()) {
+                    flags.put(flag.getKey(), flag.getValue());
+                }
+                for (java.util.Map.Entry<String, io.github.jvmmw.lua.LuaStageStats.StageSnapshot> stage
+                        : stages.stages().entrySet()) {
+                    stageRows.put(stage.getKey(), Json.obj()
+                            .put("instances", stage.getValue().instances())
+                            .put("uniquePaths", stage.getValue().uniquePaths()));
+                }
+                for (java.util.Map.Entry<String, Long> type : stages.localByType().entrySet()) {
+                    localByType.put(type.getKey(), type.getValue());
+                }
+            }
+            data.put("stages", Json.obj()
+                    .put("configMs", stages == null ? 0 : stages.configMs())
+                    .put("configByFlag", flags)
+                    .put("byKind", stageRows)
+                    .put("localByType", localByType)
+                    .put("require", Json.obj()
+                            .put("reads", stages == null ? 0 : stages.requireReads())
+                            .put("uniquePaths", stages == null ? 0 : stages.requireUniquePaths())
+                            .put("readMs", stages == null ? 0 : stages.requireReadNs() / 1_000_000L))
+                    .put("activeLocalObjects", stages == null ? 0 : stages.activeLocalObjects())
+                    .put("inactiveLocalObjects", stages == null ? 0 : stages.inactiveLocalObjects()));
             return CommandResult.ok(data);
         }
     }

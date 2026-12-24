@@ -5,6 +5,7 @@ import io.github.sosgames.engine.lua.LuaHost;
 import io.github.sosgames.engine.lua.LuaOutput;
 import io.github.sosgames.engine.lua.LuaScript;
 import io.github.sosgames.engine.lua.LuaScriptException;
+import io.github.sosgames.engine.lua.ScriptLoadStats;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -104,6 +105,8 @@ public final class LuaGameHost {
     private final List<QueuedEvent> pendingMenuEvents = new ArrayList<>();
 
     private LuaHost host;
+    private final LuaStageStats stageStats = new LuaStageStats();
+    private boolean pendingProfiler;
     private LuaScriptSource scriptSource;
     private SelfFactory selfFactory;
     private boolean initialized;
@@ -148,6 +151,28 @@ public final class LuaGameHost {
         this.scriptSource = scriptSource;
     }
 
+    /** OpenMW lifecycle stage counters (config, kinds, types, require, active objects). */
+    public LuaStageStats stageStats() {
+        return stageStats;
+    }
+
+    /** Engine load statistics (null before init). */
+    public ScriptLoadStats loadStats() {
+        return host == null ? null : host.loadStats();
+    }
+
+    /** Heavy per-call Lua profiler on/off (default off; applied at init if set early). */
+    public synchronized void setProfilerEnabled(boolean enabled) {
+        pendingProfiler = enabled;
+        if (host != null) {
+            host.setProfilerEnabled(enabled);
+        }
+    }
+
+    public synchronized boolean isProfilerEnabled() {
+        return host != null ? host.isProfilerEnabled() : pendingProfiler;
+    }
+
     /** Per-script {@code openmw.self} builder for local/player scripts. Set before loading them. */
     public synchronized void setSelfFactory(SelfFactory selfFactory) {
         this.selfFactory = selfFactory;
@@ -172,8 +197,14 @@ public final class LuaGameHost {
         }
         if (scriptSource != null) {
             LuaScriptSource source = scriptSource;
-            host.setResolver(source::read);
+            host.setResolver(path -> {
+                long readStart = System.nanoTime();
+                String text = source.read(path);
+                stageStats.noteRequire(path, System.nanoTime() - readStart);
+                return text;
+            });
         }
+        host.setProfilerEnabled(pendingProfiler);
         for (LuaBindingPackage bindingPackage : bindingPackages) {
             bindingPackage.register(host);
         }
@@ -305,6 +336,12 @@ public final class LuaGameHost {
      */
     public synchronized int attachLocalScripts(String objectKey, long handle,
             List<LuaScriptsConfig.Entry> entries) {
+        return attachLocalScripts(objectKey, handle, entries, null);
+    }
+
+    /** As {@link #attachLocalScripts(String, long, List)} with the record type tag for stage stats. */
+    public synchronized int attachLocalScripts(String objectKey, long handle,
+            List<LuaScriptsConfig.Entry> entries, String typeTag) {
         requireInitialized();
         if (objectKey == null || entries == null || entries.isEmpty()) {
             return 0;
@@ -321,6 +358,7 @@ public final class LuaGameHost {
                 restorePendingState(objectKey, entry.path(), script);
             }
         }
+        stageStats.noteLocalType(typeTag, loaded);
         return loaded;
     }
 
@@ -381,6 +419,7 @@ public final class LuaGameHost {
     // OpenMW luamanagerimp.cpp:628-661 @ f4bec41 (objectAdded/objectRemoved queue OnActive/OnInactive).
     public synchronized void objectAdded(String objectKey) {
         if (objectKey != null && hasLocalScripts(objectKey)) {
+            stageStats.noteObjectActive(objectKey);
             engineEvents.add(new EngineEvent(EngineEvent.Kind.ON_ACTIVE, objectKey, null));
         }
     }
@@ -388,8 +427,14 @@ public final class LuaGameHost {
     /** OnInactive fires only when the object is still in the world model (upstream condition). */
     public synchronized void objectRemoved(String objectKey, boolean stillInWorld) {
         if (objectKey != null && stillInWorld && hasLocalScripts(objectKey)) {
+            stageStats.noteObjectInactive(objectKey);
             engineEvents.add(new EngineEvent(EngineEvent.Kind.ON_INACTIVE, objectKey, null));
         }
+    }
+
+    /** Stage snapshot for mw.lua.scripts and the startup summary. */
+    public LuaStageStats.Snapshot stageSnapshot() {
+        return stageStats.snapshot(localScriptObjectCount());
     }
 
     // OpenMW luamanagerimp.cpp:87-90 @ f4bec41 (objectActivated -> OnActivate).
@@ -686,15 +731,26 @@ public final class LuaGameHost {
         if (container.containsKey(path)) {
             return null;
         }
-        String source = scriptSource == null ? null : scriptSource.read(path);
-        if (source == null) {
-            missingScripts.add(path);
-            return null;
+        // Prototype cache hit: skip the source read entirely and let the
+        // engine run the compiled chunk (loadOne passes source=null).
+        boolean cached = host != null && host.hasCompiled(path);
+        String source = null;
+        if (!cached) {
+            long readStart = System.nanoTime();
+            source = scriptSource == null ? null : scriptSource.read(path);
+            if (host != null) {
+                host.loadStats().noteRead(path, System.nanoTime() - readStart);
+            }
+            if (source == null) {
+                missingScripts.add(path);
+                return null;
+            }
         }
-        LuaScript script = loadChunk(kind, scriptName, source, objectKey, handle, player);
+        LuaScript script = loadChunk(kind, scriptName, path, source, objectKey, handle, player);
         if (script == null) {
             return null;
         }
+        stageStats.noteLoaded(kind, path);
         container.put(path, script);
         callEngine(script, kind, objectKey, handle, "onInit", (Object) null);
         return script;
@@ -705,7 +761,7 @@ public final class LuaGameHost {
         return loadOne(container, path, kind, scriptName, objectKey, handle, player) != null;
     }
 
-    private LuaScript loadChunk(LuaRuntimeContext.Kind kind, String scriptName, String source,
+    private LuaScript loadChunk(LuaRuntimeContext.Kind kind, String scriptName, String path, String source,
             String objectKey, long handle, boolean player) {
         context.set(kind, scriptName, objectKey, handle);
         try {
@@ -713,10 +769,10 @@ public final class LuaGameHost {
             if (selfFactory != null && (kind == LuaRuntimeContext.Kind.LOCAL || kind == LuaRuntimeContext.Kind.PLAYER)) {
                 LuaApiModule selfModule = selfFactory.create(objectKey, handle, player);
                 script = selfModule == null
-                        ? host.load(scriptName, source)
-                        : host.load(scriptName, source, List.of(selfModule));
+                        ? host.load(scriptName, path, source, List.of())
+                        : host.load(scriptName, path, source, List.of(selfModule));
             } else {
-                script = host.load(scriptName, source);
+                script = host.load(scriptName, path, source, List.of());
             }
             rememberSelfHandle(script, objectKey, handle);
             return script;

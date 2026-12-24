@@ -18,16 +18,16 @@ import com.badlogic.gdx.utils.Align;
 import java.util.List;
 
 /**
- * Log Viewer + Bullet Profiler tabs (Lua tab omitted per
- * SKIPPED). The app supplies a bounded log ring buffer and
- * FrameProfiler rows behind the in-file providers, opens
- * the window from the F11 debug toggles through the
- * UiStack, and refreshes it on a throttle while visible.
+ * Log Viewer + Bullet Profiler + Lua tabs. The app supplies a
+ * bounded log ring buffer, FrameProfiler rows, and Lua stage
+ * rows behind the in-file providers, opens the window from
+ * the F11 debug toggles through the UiStack, and refreshes it
+ * on a throttle while visible.
  */
 // OpenMW mwgui/debugwindow.cpp @ f4bec41 (DebugWindow widget half)
 public final class DebugWindowScreen extends UiScreen {
     /** Debug tab. */
-    public enum Tab { LOG, PROFILER }
+    public enum Tab { LOG, PROFILER, LUA }
 
     /** Log lines source (integrator hook; the app binds its ring buffer). */
     public interface LogProvider {
@@ -39,12 +39,18 @@ public final class DebugWindowScreen extends UiScreen {
         List<String> profilerRows();
     }
 
+    /** Lua rows source (integrator maps load/stage counters; plain strings). */
+    public interface LuaProvider {
+        List<String> luaRows();
+    }
+
     private final Skin skin;
     private final Table window;
     private final Table tabRows;
     private final Table bodyRows;
     private LogProvider logProvider;
     private ProfilerProvider profilerProvider;
+    private LuaProvider luaProvider;
     private Runnable closeAction;
     private Tab tab = Tab.LOG;
 
@@ -94,6 +100,10 @@ public final class DebugWindowScreen extends UiScreen {
         this.profilerProvider = provider;
     }
 
+    public void setLuaProvider(LuaProvider provider) {
+        this.luaProvider = provider;
+    }
+
     /** Stack pop wiring: runs instead of hiding the root when set. */
     public void setCloseAction(Runnable closeAction) {
         this.closeAction = closeAction;
@@ -128,21 +138,30 @@ public final class DebugWindowScreen extends UiScreen {
             tabRows.add(button).padRight(6f);
         }
         bodyRows.clear();
-        List<String> lines = tab == Tab.LOG
-            ? (logProvider == null ? List.of() : logProvider.logLines())
-            : (profilerProvider == null ? List.of() : profilerProvider.profilerRows());
+        List<String> lines = switch (tab) {
+            case LOG -> logProvider == null ? List.of() : logProvider.logLines();
+            case PROFILER -> profilerProvider == null ? List.of() : profilerProvider.profilerRows();
+            case LUA -> luaProvider == null ? List.of() : luaProvider.luaRows();
+        };
         for (String line : lines) {
             bodyRows.add(new Label(line, skin)).align(Align.left).row();
         }
         if (lines.isEmpty()) {
-            bodyRows.add(new Label(tab == Tab.LOG ? "No log lines" : "No profiler rows", skin))
-                .align(Align.left).row();
+            bodyRows.add(new Label(switch (tab) {
+                case LOG -> "No log lines";
+                case PROFILER -> "No profiler rows";
+                case LUA -> "No Lua rows";
+            }, skin)).align(Align.left).row();
         }
     }
 
     /** Tab caption; pure helper for headless tests. */
     public static String tabCaption(Tab tab) {
-        return tab == Tab.LOG ? "Log Viewer" : "Bullet Profiler";
+        return switch (tab) {
+            case LOG -> "Log Viewer";
+            case PROFILER -> "Bullet Profiler";
+            case LUA -> "Lua";
+        };
     }
 
     public Tab currentTab() {

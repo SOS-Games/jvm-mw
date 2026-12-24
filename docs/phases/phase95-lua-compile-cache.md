@@ -68,3 +68,39 @@ globals and library tables (`scriptsDoNotShareGlobalsOrTheStringMetatable`).
   during execution in LuaJ; the two-env test pins this.
 - Do not cache across `reload`: a reloaded script gets a
   fresh compile and replaces its cache entry.
+
+## Results (implemented and confirmed in-game)
+
+Part 1 showed npc.lua's 105 ms/NPC was almost entirely
+`require('scripts.footsteps.common')` (~107 ms each): common's
+top level reads two large storage tables, and every
+`globalSection` call deep-converted them again (~15k-entry
+mesh map). The conversion memo only applied at the top level
+and keyed by equality, so repeat reads paid deep
+hash/compare costs. The stage gaps (GLOBAL 20/34, MENU 1/19,
+PLAYER 13/42) are load failures, not missing files
+(`missing=0`, `failures=904` at that boot; settings-menu and
+similar scripts error on APIs we do not provide yet). The 7
+CUSTOM entries attach only through `addScript`, never
+auto-attached by object type. lmm_load's 96 ms env was the
+first template build (library and module class loading),
+paid once.
+
+Part 2 shipped:
+
+- Shared base env in engine-lua: one template per host,
+  instance envs linked by `__index`; `string`/`table`/
+  `math`/`bit32` and module roots cloned per script.
+- Prototype cache by VFS path for `load` and `require`;
+  jvm-mw skips the source read on a hit. Stats now split
+  loaded-unique paths (107) from attempted paths (997).
+- Conversion memo covers nested maps/lists (shallow copy on
+  repeat conversion) and keys by identity, not equality.
+
+Boot at (6,-11), before → after: footsteps/npc.lua
+8,312 ms → 205 ms (exec 8,229 → 192); harvest container env
+1,087 → 168 ms (×1,117); actor envs ~120-131 ms → ~11-26 ms
+each; require reads 2,513 → 316; footsteps/global stays
+~379 ms (one-time literal data tables). No luava fork
+needed: the hotspot was our conversion path, not LuaJ
+execution speed.

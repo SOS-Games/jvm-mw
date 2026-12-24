@@ -185,6 +185,9 @@ public final class DebugVars {
     /** Lua mod runtime on/off. Off skips Lua host init entirely (testing). */
     public static boolean lua = b("lua", true);
 
+    /** Heavy per-call Lua profiler hook on/off (lua.profile rows). Default off. */
+    public static boolean luaProfile = b("luaProfile", false);
+
     /** Spell-hit particle bursts on/off. Off hides bursts; glow flashes stay. */
     public static boolean particles = b("particles", true);
 
@@ -345,6 +348,7 @@ public final class DebugVars {
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
         shared.register("crime", () -> crime ? "1" : "0", DebugVars::writeCrime);
+        shared.register("luaProfile", () -> luaProfile ? "1" : "0", DebugVars::writeLuaProfile);
         shared.register("particles", () -> particles ? "1" : "0", DebugVars::writeParticles);
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
         shared.register("combat", () -> combat ? "1" : "0", DebugVars::writeCombat);
@@ -609,6 +613,11 @@ public final class DebugVars {
 
     private static void writeDialogue(String raw) {
         dialogue = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeLuaProfile(String raw) {
+        luaProfile = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 

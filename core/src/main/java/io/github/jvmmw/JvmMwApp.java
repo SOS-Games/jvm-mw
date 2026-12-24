@@ -7187,8 +7187,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 io.github.jvmmw.luasvc.LuaLiveAdapters.selfModule(luaServices, luaObjectCallbacks,
                     isPlayer ? luaPlayerSelfCallbacks() : null, key, handle, isPlayer));
             luaHost.setPlayerKey("player");
+            luaHost.setProfilerEnabled(DebugVars.luaProfile);
             luaHost.init();
-            luaConfig = discoverLuaConfig();
+            luaConfig = discoverLuaConfigTimed();
             if (luaConfig != null && !luaConfig.entries().isEmpty()) {
                 int loaded = luaHost.loadConfigured(luaConfig);
                 luaHost.attachPlayerScripts("player", handles.playerHandle(),
@@ -7211,10 +7212,36 @@ public final class JvmMwApp extends ApplicationAdapter {
                         && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_VAMPIRISM) > 0f,
                     playerVampireClan()),
                 this::setPlayerVampire);
-            io.github.jvmmw.debug.LuaProbe.bind(() -> new io.github.jvmmw.debug.LuaProbe.Snapshot(
-                luaHost.globalScriptCount(), luaHost.localScriptObjectCount(),
-                luaHost.localScriptCount(), luaHost.errorCount(),
-                luaHost.missingScripts(), luaHost.loadFailures()));
+            io.github.jvmmw.debug.LuaProbe.bind(() -> {
+                io.github.sosgames.engine.lua.ScriptLoadStats loadStats = luaHost.loadStats();
+                java.util.List<String> slowest = new java.util.ArrayList<>();
+                long unique = 0;
+                long instances = 0;
+                long hits = 0;
+                long misses = 0;
+                if (loadStats != null) {
+                    unique = loadStats.loadedUniquePaths();
+                    instances = loadStats.instances();
+                    hits = loadStats.cacheHits();
+                    misses = loadStats.cacheMisses();
+                    java.util.List<io.github.sosgames.engine.lua.ScriptLoadStats.PathStats> rows =
+                            new java.util.ArrayList<>(loadStats.paths());
+                    rows.sort((a, b) -> Long.compare(b.totalNs(), a.totalNs()));
+                    for (int i = 0; i < Math.min(20, rows.size()); i++) {
+                        io.github.sosgames.engine.lua.ScriptLoadStats.PathStats row = rows.get(i);
+                        slowest.add(row.path() + " " + row.totalNs() / 1_000_000L + "ms x"
+                                + row.instances() + " [read " + row.readNs() / 1_000_000L
+                                + " compile " + row.compileNs() / 1_000_000L
+                                + " exec " + row.execNs() / 1_000_000L
+                                + " env " + row.envNs() / 1_000_000L + "]");
+                    }
+                }
+                return new io.github.jvmmw.debug.LuaProbe.Snapshot(
+                    luaHost.globalScriptCount(), luaHost.localScriptObjectCount(),
+                    luaHost.localScriptCount(), luaHost.errorCount(),
+                    luaHost.missingScripts(), luaHost.loadFailures(),
+                    luaHost.stageSnapshot(), unique, instances, hits, misses, slowest);
+            });
             initMwScriptHost();
         } catch (Throwable t) {
             Gdx.app.error("JVM-MW", "Lua host init failed; continuing without Lua", t);
@@ -7292,6 +7319,77 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
+    private io.github.jvmmw.lua.LuaScriptsConfig discoverLuaConfigTimed() {
+        long start = System.nanoTime();
+        io.github.jvmmw.lua.LuaScriptsConfig config = discoverLuaConfig();
+        if (luaHost != null) {
+            luaHost.stageStats().noteConfig(config, System.nanoTime() - start);
+        }
+        return config;
+    }
+
+    private boolean luaStartupSummaryLogged;
+
+    /** One-time startup table: stages, unique vs instances, cache, slowest paths. */
+    private void logLuaStartupSummary() {
+        // Only after a real cell queue (total > 0) has drained; the empty
+        // pre-cell drains in early frames would log init-stage numbers only.
+        if (luaStartupSummaryLogged || luaHost == null || luaAttachTotal <= 0) {
+            return;
+        }
+        luaStartupSummaryLogged = true;
+        io.github.jvmmw.lua.LuaStageStats.Snapshot stages = luaHost.stageSnapshot();
+        io.github.sosgames.engine.lua.ScriptLoadStats stats = luaHost.loadStats();
+        StringBuilder sb = new StringBuilder("lua startup summary:");
+        sb.append(" config=").append(stages.configMs()).append("ms flags=").append(stages.configByFlag());
+        for (java.util.Map.Entry<String, io.github.jvmmw.lua.LuaStageStats.StageSnapshot> stage
+                : stages.stages().entrySet()) {
+            sb.append(' ').append(stage.getKey()).append('=')
+                    .append(stage.getValue().instances()).append(" inst/")
+                    .append(stage.getValue().uniquePaths()).append(" paths");
+        }
+        sb.append(" localByType=").append(stages.localByType());
+        sb.append(" require=").append(stages.requireReads()).append(" reads/")
+                .append(stages.requireUniquePaths()).append(" paths ")
+                .append(stages.requireReadNs() / 1_000_000L).append("ms");
+        sb.append(" active=").append(stages.activeLocalObjects())
+                .append(" inactive=").append(stages.inactiveLocalObjects());
+        if (stats != null) {
+            sb.append(" unique=").append(stats.loadedUniquePaths())
+                    .append(" attempted=").append(stats.uniquePaths())
+                    .append(" instances=").append(stats.instances())
+                    .append(" cacheHits=").append(stats.cacheHits())
+                    .append(" cacheMisses=").append(stats.cacheMisses())
+                    .append(" failures=").append(luaHost.loadFailures().size())
+                    .append(" missing=").append(luaHost.missingScripts().size());
+            java.util.List<io.github.sosgames.engine.lua.ScriptLoadStats.PathStats> rows =
+                    new java.util.ArrayList<>(stats.paths());
+            rows.sort((a, b) -> Long.compare(b.totalNs(), a.totalNs()));
+            sb.append("\nLua slowest (path totalMs [readMs compileMs execMs envMs] xN):");
+            for (int i = 0; i < Math.min(20, rows.size()); i++) {
+                io.github.sosgames.engine.lua.ScriptLoadStats.PathStats row = rows.get(i);
+                sb.append("\n  ").append(row.path()).append(' ')
+                        .append(row.totalNs() / 1_000_000L).append("ms [")
+                        .append(row.readNs() / 1_000_000L).append(' ')
+                        .append(row.compileNs() / 1_000_000L).append(' ')
+                        .append(row.execNs() / 1_000_000L).append(' ')
+                        .append(row.envNs() / 1_000_000L).append("] x")
+                        .append(row.instances());
+            }
+        }
+        Gdx.app.log("JVM-MW", sb.toString());
+    }
+
+    private void finishLuaAttachDrain() {
+        if (luaAttachExteriorPending) {
+            luaAttachExteriorPending = false;
+            if (luaHost != null) {
+                luaHost.newExterior();
+            }
+        }
+        logLuaStartupSummary();
+    }
+
     // Pending local-script attaches for the current cell, drained a
     // little each frame by pumpLuaAttach. The loader stays on screen
     // (isLoading) while this runs, so its caption can show live Lua
@@ -7317,24 +7415,20 @@ public final class JvmMwApp extends ApplicationAdapter {
                 continue;
             }
             String type = io.github.jvmmw.luasvc.LuaServiceAdapters.luaTypeName(ref, cell, luaEsm);
+            String tag = io.github.jvmmw.luasvc.LuaLiveAdapters.typeTagOf(type);
             java.util.List<io.github.jvmmw.lua.LuaScriptsConfig.Entry> entries =
-                luaConfig.localForType(io.github.jvmmw.luasvc.LuaLiveAdapters.typeTagOf(type));
+                luaConfig.localForType(tag);
             if (entries.isEmpty()) {
                 continue;
             }
-            luaAttachQueue.add(new Object[] {ref, entries});
+            luaAttachQueue.add(new Object[] {ref, entries, tag});
             luaAttachTotal += entries.size();
         }
     }
 
     private void pumpLuaAttach() {
         if (luaAttachIndex >= luaAttachQueue.size()) {
-            if (luaAttachExteriorPending) {
-                luaAttachExteriorPending = false;
-                if (luaHost != null) {
-                    luaHost.newExterior();
-                }
-            }
+            finishLuaAttachDrain();
             return;
         }
         long deadline = System.nanoTime() + 10_000_000L;
@@ -7347,7 +7441,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             long handle = luaHandles.registerRef(ref);
             String key = luaHandles.keyOfHandle(handle);
             if (key != null) {
-                luaHost.attachLocalScripts(key, handle, entries);
+                luaHost.attachLocalScripts(key, handle, entries, (String) work[2]);
                 luaHost.objectAdded(key);
             }
             luaAttachDone += entries.size();
@@ -7355,11 +7449,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 break;
             }
         }
-        if (luaAttachIndex >= luaAttachQueue.size() && luaAttachExteriorPending) {
-            luaAttachExteriorPending = false;
-            if (luaHost != null) {
-                luaHost.newExterior();
-            }
+        if (luaAttachIndex >= luaAttachQueue.size()) {
+            finishLuaAttachDrain();
         }
     }
 
@@ -7390,7 +7481,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         luaHost.noGame();
         luaPlayerAddedFired = false;
-        luaConfig = discoverLuaConfig();
+        luaConfig = discoverLuaConfigTimed();
         if (luaConfig != null && !luaConfig.entries().isEmpty()) {
             luaHost.loadConfigured(luaConfig);
             luaHost.attachPlayerScripts("player", luaHandles.playerHandle(),
@@ -14006,6 +14097,33 @@ public final class JvmMwApp extends ApplicationAdapter {
             menuTextures == null ? null : menuTextures.divider());
         debugWindowScreen.setLogProvider(() -> logBuffer.lines());
         debugWindowScreen.setProfilerProvider(() -> profiler.profilerRows());
+        debugWindowScreen.setLuaProvider(() -> {
+            io.github.jvmmw.debug.LuaProbe.Snapshot snapshot = io.github.jvmmw.debug.LuaProbe.snapshot();
+            if (snapshot == null) {
+                return java.util.List.of("Lua not bound");
+            }
+            java.util.List<String> rows = new java.util.ArrayList<>();
+            rows.add("global=" + snapshot.globalScripts() + " locals=" + snapshot.localScripts()
+                + " objects=" + snapshot.localObjects() + " errors=" + snapshot.errorCount());
+            rows.add("unique=" + snapshot.uniqueScripts() + " instances=" + snapshot.instances()
+                + " cacheHits=" + snapshot.cacheHits() + " misses=" + snapshot.cacheMisses());
+            io.github.jvmmw.lua.LuaStageStats.Snapshot stages = snapshot.stages();
+            if (stages != null) {
+                rows.add("config " + stages.configMs() + "ms " + stages.configByFlag());
+                for (java.util.Map.Entry<String, io.github.jvmmw.lua.LuaStageStats.StageSnapshot> stage
+                        : stages.stages().entrySet()) {
+                    rows.add(stage.getKey() + ": " + stage.getValue().instances()
+                        + " inst / " + stage.getValue().uniquePaths() + " paths");
+                }
+                rows.add("localByType " + stages.localByType());
+                rows.add("require " + stages.requireReads() + " reads / "
+                    + stages.requireUniquePaths() + " paths");
+                rows.add("active=" + stages.activeLocalObjects()
+                    + " inactive=" + stages.inactiveLocalObjects());
+            }
+            rows.addAll(snapshot.slowestStartup());
+            return rows;
+        });
         debugWindowScreen.setCloseAction(() -> {
             if (uiStack != null) {
                 uiStack.pop();

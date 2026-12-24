@@ -98,7 +98,9 @@ flowchart TD
 | `esm` | ESM records the viewer uses. Not a full plugin list. One `Morrowind.esm` per load. |
 | `nif` | `.nif` / `.kf` records. Parse only. No GL. |
 | `render` | Scene graph, GPU meshes, forward frame, cell build, actors, Bullet, Recast/Detour, sky, water, doors, containers, take. |
-| `debug` | Headless CLI, F3/F4 numbers, `DebugVars`, seam dump. |
+| `lua` | `LuaGameHost` (config stages LOAD/MENU/GLOBAL/PLAYER/LOCAL/CUSTOM, sliced attach), `LuaStageStats`, OpenMW API bindings. Script loading, the prototype cache, and load stats live in engine-lua (`LuaHost`, `ScriptLoadStats`); see [phase95](phases/phase95-lua-compile-cache.md). |
+| `luasvc` | Live adapters from game services into the Lua bindings (`LuaLiveAdapters`). |
+| `debug` | Headless CLI, F3/F4 numbers, `DebugVars`, seam dump, Lua probe (`mw.lua.scripts`). |
 
 Largest classes, by line count at this commit: `NpcMannequin` 2106, `ForwardRenderer` 1603, `JvmMwApp` 1590, `EsmFile` 1176, `BulletWorld` 1030, `CellSceneBuilder` 935, `NifFile` 819. Actor behavior is `NpcMannequin`, not `JvmMwApp`.
 
@@ -332,10 +334,12 @@ Aim name: `syncAimName` → `CellSceneBuilder.scanE` (the single E arbitration p
 | Type | File | Role |
 | --- | --- | --- |
 | `DebugCli` | `debug/DebugCli.java` | Headless. Same ESM/NIF parsers as the viewer. |
-| `DebugVars` | `debug/DebugVars.java` | `wanderSpeed` default 3, `creaWanderSpeed` 9, `wanderTurn` 270, `wanderRadius` 900, `nodeWanderRadius` 900, `wanderFrequency` 5, `idleDuration` 2, `gpuTimers` default off (`24–55`). 0 radius means ESM `AI_W`. Do not revert defaults a user changed. Timer unit tests opt in and restore. `debugCli` opts in for `gl.timers` and `profile.sections` unless the caller already set the knob. |
+| `DebugVars` | `debug/DebugVars.java` | `wanderSpeed` default 3, `creaWanderSpeed` 9, `wanderTurn` 270, `wanderRadius` 900, `nodeWanderRadius` 900, `wanderFrequency` 5, `idleDuration` 2, `gpuTimers` default off, `luaProfile` default off (`24–55`). 0 radius means ESM `AI_W`. Do not revert defaults a user changed. Timer unit tests opt in and restore. `debugCli` opts in for `gl.timers` and `profile.sections` unless the caller already set the knob. |
 | `FrameProfiler` | `debug/FrameProfiler.java` | Sections: walkStep, update, rttRefract, rttReflect, sky, terrain, opaque, water, alpha, hud. Overlay averages 60 frames. Wait until `n=60` before reading fps. Drawing passes also show cpu/gpu ms. Dump adds last-frame/median ms, 33 ms hitch counts, update/render pass totals, the worst finished frame since load with its sections, and JVM GC/heap totals. |
 | `GpuPassTimer` | `debug/GpuPassTimer.java` | Off unless `gpuTimers` is on. Four frames of `GL_TIMESTAMP` pairs on an `engine-gl` `GpuTimer`, read with the 64-bit getter once a frame is ready and at least three frames old. A stamp that never lands is discarded and counted, not stored as 0 ns. The gpu line stays on the last frame that drew the water cameras (`gpu.water=1`). `gl.timers` reads that ring, including `dropped`. |
-| `EngineConsole` | `debug/EngineConsole.java` | `engine` subcommand. `help`, `engine.info`, `debug.vars`, `gl.timers`, `profile.sections`. |
+| `EngineConsole` | `debug/EngineConsole.java` | `engine` subcommand. `help`, `engine.info`, `debug.vars`, `gl.timers`, `profile.sections`, `mw.lua.scripts`. Engine-lua registers `lua.stats`, `lua.scripts`, `lua.startup`, `lua.profile`, `lua.errors`, `lua.eval` on the same registry. |
+| `LuaProbe` | `debug/LuaProbe.java` | Snapshot the console and the F11 Lua tab read: stage counts, unique vs instances, cache hits/misses, slowest startup paths, missing scripts, load failures. |
+| `LuaStageStats` | `lua/LuaStageStats.java` | jvm-mw stage facts: config flags and ms, per-Kind instances/unique paths, LOCAL by object type, require reads, active/inactive local objects. Engine-lua owns path-keyed read/env/compile/exec totals. |
 | `PerfTrace` | `debug/PerfTrace.java` | Nested spans. `traceFrame` is this frame. Spans over 50 ms stay in `traceSlow` (16 kept). Over 100 ms logs `perf`. `traceLoad` sums `load.parse`, `load.dispose`, `load.land`, `load.place`, `load.cook`, `load.prep`, `load.adopt`, `walk.parse` (`29`). |
 | `NifDump` | `debug/NifDump.java` | `nif` command text. |
 | `KitSeams` | `debug/KitSeams.java` | `cell` command: `seam meet` / `gap` / `island` from kit AABBs. |
@@ -344,6 +348,8 @@ Aim name: `syncAimName` → `CellSceneBuilder.scanE` (the single E arbitration p
 F3 (`debugSnapshot`, `1434`): log, clipboard (`Gdx` clipboard, else AWT), `build/debug-snapshot.txt`. Dump fields include `gl`, `tes`, `grid`, `recast`, `onGround`, `floorY`, `ceilY`, `bullet`, `land`, `world`, `bodies`, `btFloorY`, `btHitY`, fog, hour, `nav`, `tiles`, `src`, `navPath`, `patch`, profiler, `DebugVars`. Gradle Ctrl+C does not write this file. F4 toggles the top-right label (`perfHudOn` defaults true, `124`).
 
 F5 `PathgridDebug.toggleVisible`. F6 `NavmeshDebug.toggleVisible`. F7 `BulletColliderDebug.toggleVisible` (yellow land, orange objects). Meshes for those overlays are built only while the toggle is on.
+
+Lua startup: once the first cell attach queue drains, `JvmMwApp` logs one `lua startup summary:` line (config flags, per-stage instances/paths, LOCAL by type, require reads, unique vs attempted paths, instances, cache hits/misses, failure and missing counts) plus the 20 slowest paths with read/compile/exec/env splits. `jvmmw.debug.luaProfile=1` turns on the per-call profiler behind `lua.profile` (default off). The F11 debug window has a read-only Lua tab fed by `LuaProbe`. `jvmmw.debug.lua=0` disables Lua entirely; env var overrides `local.properties`. Numbers at (6,-11) and the optimization notes live in [phase95](phases/phase95-lua-compile-cache.md).
 
 ## Port header vs unmarked
 

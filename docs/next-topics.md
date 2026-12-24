@@ -13,6 +13,7 @@ These match what the viewer already is (walk Town, look, Dump) and were explicit
 | **Moons** | Done (batch next23): Masser and Secunda with phase, shadow, reference reflection. |
 | **Sunglare** | Midday sun disc is there; OpenMW glare/flash is not. Deferred whole (needs the rain pass for its occlusion term). |
 | **Weather** | Done (batch next30): Overcast, Rain, and Thunderstorm rows with blends, rain streaks, thunder flash and sound, per-region picks on the game clock, teleport snap, save v11, and the sky weather script opcodes. Left: Foggy/Snow/Blizzard/Ash/Blight rows, cloud texture swap, precip occlusion, water ripples. |
+| **Lua REPL and hot reload** | Deferred. Diagnostics shipped (phase95: `lua.*` commands, `mw.lua.scripts`, F11 Lua tab, prototype cache). Interactive per-context eval (luam/luap/luag/luas) and `reloadlua` hot reload still need clean wiring without risking script state. |
 
 ## Interact
 
