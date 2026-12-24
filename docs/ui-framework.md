@@ -59,26 +59,35 @@ machinery: one stage, one input owner, one sizing policy.
 
 ## Components
 
-- `ui/MwWindow` — frame recipe (`frame`, `captionCells`,
-  `packFit`, `clampPosition`), top-left table defaults (`tl()`).
-- `ui/FrameDrawable` — nine-patch panel/ring/plate art with
+- engine-ui `UiWindow` (renamed from `MwWindow` in slice 4) —
+  frame recipe (`frame`, `captionCells`, `packFit`,
+  `clampPosition`), top-left table defaults (`tl()`). Screens
+  sit on engine-ui `UiScreen`/`UiStack`; saved rects persist
+  through a `WindowRectStore` adapter over settings.
+- engine-ui `FrameDrawable` — nine-patch panel/ring/plate art with
   border-thickness control. Reports no minimum size; callers
   must size cells explicitly where it matters.
-- `ui/TitlePlate` — caption label over the head-block plate;
+- engine-ui `TitlePlate` — caption label over the head-block plate;
   lives in the caption row, never as an overlay.
-- `ui/Divider` + `ui/TiledDrawable` — the menu_divider strip as
+- engine-ui `Divider` + `TiledDrawable` — the menu_divider strip as
   a row component. Reports its natural size, tiles both ways.
   OpenMW has no separator widget; this is vanilla texture
   heritage, kept because it reads as the reference windows do.
-- `ui/ClippedGroup` — scissor-clips children to its rect, for
+- engine-ui `ClippedGroup` — scissor-clips children to its rect, for
   page containers whose text fragments overflow by design.
 - `ui/ItemView` — the 42px icon grid. Its ring is a padded
   pane table; the scroll view sits inside the ring insets so
   icons and the scrollbar never paint over the border.
-- `ui/GeometryBatch` — capture batch behind the geo/gray
+- engine-ui `GeometryBatch` — capture batch behind the geo/gray
   screenshot modes; honors the GL scissor scroll panes set.
 - `ui/MenuTextures` — loads menu art from data (panels, rings,
   plates, divider, pin art) with flat-color fallbacks.
+- Engine-ui (jvm-engine) — the pure models (slice 1), the
+  `UiScale` math (slice 2), and the generic widgets above
+  (slice 3) sit there now. Tracked screens convert their
+  saved rect to the engine-core `WindowRect` DTO at the call
+  site. KeyboardNavigation lives there in full since slice 3.
+  MenuTextures still loads the art here and injects it.
 
 ## Lessons learned
 

@@ -1,5 +1,9 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiTestSupport;
+
+import io.github.sosgames.engine.ui.UiStack;
+
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;

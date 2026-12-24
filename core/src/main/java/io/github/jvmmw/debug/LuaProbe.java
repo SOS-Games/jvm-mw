@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * Live Lua host readout for the engine console (lua.scripts).
+ * Live Lua host readout for the engine console (mw.lua.scripts).
  * Bound by JvmMwApp once the Lua host exists; unbound headless.
  */
 public final class LuaProbe {

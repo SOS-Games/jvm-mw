@@ -75,7 +75,7 @@ public final class ActorsPathsDebug {
         }
     }
 
-    private static final class Entry {
+    static final class Entry {
         Object cell;
         AgentPath path;
 
@@ -87,6 +87,7 @@ public final class ActorsPathsDebug {
 
     private boolean enabled;
     private final Map<Object, Entry> groups = new LinkedHashMap<>();
+    private long version;
 
     // OpenMW apps/openmw/mwrender/actorspaths.cpp:44-50 @ f4bec41
     public ActorsPathsDebug(boolean enabled) {
@@ -116,6 +117,16 @@ public final class ActorsPathsDebug {
     /** Java accessor for the same flag toggle() returns. */
     public boolean isEnabled() {
         return enabled;
+    }
+
+    /** Bumps whenever a stored path changes; GL halves poll it instead of reflecting. */
+    public long version() {
+        return version;
+    }
+
+    /** Live stored entries for the same-package GL half (Java accessor). */
+    Map<Object, Entry> entries() {
+        return groups;
     }
 
     // OpenMW components/detournavigator/recastparams.hpp:14-17 @ f4bec41
@@ -333,12 +344,17 @@ public final class ActorsPathsDebug {
             old.cell = cell;
             old.path = built;
         }
+        version++;
         return true;
     }
 
     // OpenMW apps/openmw/mwrender/actorspaths.cpp:90-98 @ f4bec41
     public boolean remove(Object actor) {
-        return groups.remove(actor) != null;
+        boolean removed = groups.remove(actor) != null;
+        if (removed) {
+            version++;
+        }
+        return removed;
     }
 
     // OpenMW apps/openmw/mwrender/actorspaths.cpp:100-112 @ f4bec41
@@ -350,6 +366,9 @@ public final class ActorsPathsDebug {
                 it.remove();
                 removed++;
             }
+        }
+        if (removed > 0) {
+            version++;
         }
         return removed;
     }

@@ -1,5 +1,11 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiTestSupport;
+
+import io.github.sosgames.engine.ui.CountDialog;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
 import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
@@ -320,7 +326,7 @@ class InventoryInteractionTest {
                 "athletics", "Athletics", 20, 20, 0, 10, true));
             input.majorSkillIds = List.of("long_blade");
             input.minorSkillIds = List.of("athletics");
-            screen.show(input, skin);
+            screen.show(StatsSheetModel.toSheetData(input), skin);
 
             Stage stage = UiTestSupport.layoutAt(screen, size[0], size[1]);
             for (com.badlogic.gdx.scenes.scene2d.ui.Table t : UiTestSupport.findAll(screen.root(), com.badlogic.gdx.scenes.scene2d.ui.Table.class)) {

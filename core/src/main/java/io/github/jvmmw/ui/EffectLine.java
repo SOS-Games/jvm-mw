@@ -27,37 +27,10 @@ public final class EffectLine {
     public static final int FLAG_TARGET_SKILL = 0x1;
     public static final int FLAG_TARGET_ATTRIBUTE = 0x2;
 
-    // OpenMW mwgui/widgets.hpp:37-66 @ f4bec41
-    /** SpellEffectParams mirror. -1 magn/range/duration means unavailable; RefIds are effect indices, 0 = none here. */
-    public record Params(int effectId, int skill, int attribute, int magnMin, int magnMax, int range,
-            int duration, int area, boolean noTarget, boolean isConstant, boolean noMagnitude, boolean known) {
-        /** C++ constructor defaults: magnitudes/range/duration -1, area 0, known true, display flags false. */
-        public static Params defaults() {
-            return new Params(0, 0, 0, -1, -1, -1, -1, 0, false, false, false, true);
-        }
-    }
-
-    /** Magic-effect inputs for one line: display name, MGEF flags, MDT type (EffectDisplayText.MDT_*), target names (null = no such record). */
-    public record MagicEffectInfo(int effectId, String name, int flags, int displayType, String skillName,
-            String attributeName) {
-    }
-
-    /**
-     * Resolved GMST strings, one field per getGameSettingString
-     * call: absorb=sAbsorb, damage=sDamage, drain=sDrain,
-     * fortify=sFortify, restore=sRestore, point=spoint,
-     * points=spoints, percent=spercent, feet=sfeet, level=sLevel,
-     * levels=sLevels, to=sTo, second=ssecond, seconds=sseconds,
-     * timesInt=sXTimesINT, forMagic=sfor, onWord=sonword,
-     * rangeSelf=sRangeSelf, rangeTouch=sRangeTouch,
-     * rangeTarget=sRangeTarget. The area words stay literal
-     * "#{sin}" / "#{sfootarea}" tags, as in OpenMW.
-     */
-    public record Strings(String absorb, String damage, String drain, String fortify, String restore,
-            String point, String points, String percent, String feet, String level, String levels, String to,
-            String second, String seconds, String timesInt, String forMagic, String onWord, String rangeSelf,
-            String rangeTouch, String rangeTarget) {
-    }
+    // Input records (widgets.hpp:37-66 @ f4bec41) are the
+    // EffectLineData.Params / MagicEffectInfo / Strings in this
+    // package; this composer reads MagicRules constants and
+    // EffectDisplayText formatting beside them.
 
     private EffectLine() {
     }
@@ -72,7 +45,8 @@ public final class EffectLine {
      * also writes the floored duration back into its params;
      * this pure composer keeps the floor local (output-equal).
      */
-    public static String compose(Params params, MagicEffectInfo effect, Strings strings) {
+    public static String compose(EffectLineData.Params params, EffectLineData.MagicEffectInfo effect,
+            EffectLineData.Strings strings) {
         if (!params.known()) {
             return "?";
         }
@@ -118,7 +92,8 @@ public final class EffectLine {
      * as present, trailing space and all). An empty verb result
      * falls back to the effect name, as in OpenMW.
      */
-    private static String magicEffectString(MagicEffectInfo effect, Strings strings) {
+    private static String magicEffectString(EffectLineData.MagicEffectInfo effect,
+            EffectLineData.Strings strings) {
         boolean targetsSkill = (effect.flags() & FLAG_TARGET_SKILL) != 0 && effect.skillName() != null;
         boolean targetsAttribute = (effect.flags() & FLAG_TARGET_ATTRIBUTE) != 0 && effect.attributeName() != null;
         String spellLine = "";
@@ -161,7 +136,8 @@ public final class EffectLine {
      * widgets strings. The final else is the OpenMW Points
      * branch, reached by any other display type value.
      */
-    private static String magnitudeSuffix(Params params, MagicEffectInfo effect, Strings strings) {
+    private static String magnitudeSuffix(EffectLineData.Params params, EffectLineData.MagicEffectInfo effect,
+            EffectLineData.Strings strings) {
         int displayType = effect.displayType();
         String to = " " + nz(strings.to()) + " ";
         if (displayType == EffectDisplayText.MDT_TIMES_INT) {
@@ -212,13 +188,13 @@ public final class EffectLine {
      * defaults. Null input gives an empty list here; OpenMW
      * dereferences its pointer.
      */
-    public static List<Params> effectListFromEsm(List<EsmEffect> effects) {
-        List<Params> result = new ArrayList<>();
+    public static List<EffectLineData.Params> effectListFromEsm(List<EsmEffect> effects) {
+        List<EffectLineData.Params> result = new ArrayList<>();
         if (effects == null) {
             return result;
         }
         for (EsmEffect effectInfo : effects) {
-            Params params = new Params(
+            EffectLineData.Params params = new EffectLineData.Params(
                     effectInfo.effectId,
                     effectInfo.skill,
                     effectInfo.attribute,

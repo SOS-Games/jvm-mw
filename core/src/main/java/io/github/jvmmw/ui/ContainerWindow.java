@@ -1,5 +1,19 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.CountDialog;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.TitlePlate;
+
+import io.github.sosgames.engine.ui.Divider;
+
+import io.github.sosgames.engine.ui.UiScale;
+
 import io.github.jvmmw.esm.ItemModel.ItemStack;
 import io.github.jvmmw.esm.ItemSortFilter;
 
@@ -107,7 +121,7 @@ public final class ContainerWindow extends UiScreen {
         super("container", new Group());
         this.skin = skin;
         this.dragAndDrop = dragAndDrop;
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
+        UiWindow.Frame frame = UiWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
         // Body fills the window when the pack floor makes the
@@ -124,7 +138,7 @@ public final class ContainerWindow extends UiScreen {
         inB = background == null ? 0f : background.getBottomHeight();
         hasDivider = divider != null;
         titlePlate = new TitlePlate(skin, titlePlateBackground);
-        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
+        UiWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
         itemView = new ItemView(skin);
         itemView.setListener(new ItemView.Listener() {
             @Override
@@ -179,7 +193,7 @@ public final class ContainerWindow extends UiScreen {
             }
         });
 
-        Table buttons = MwWindow.tl();
+        Table buttons = UiWindow.tl();
         buttons.add(disposeCorpseButton).padRight(8f);
         buttons.add(takeButton).padRight(8f);
         buttons.add(closeButton);
@@ -461,7 +475,7 @@ public final class ContainerWindow extends UiScreen {
         winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.CONTAINER);
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
-            io.github.jvmmw.settings.WindowRectSettings.Window.CONTAINER, store, () -> winSettings,
+            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.CONTAINER), "container",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
     }
@@ -488,13 +502,14 @@ public final class ContainerWindow extends UiScreen {
         // frame at small stage sizes. The fraction rect only
         // anchors the position (top-left corner at the rect's
         // top-left, clamped on-stage).
-        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
+        var trackedRect = windowRect();
+        float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
         // Title lives on the caption plate (top strip), not a row.
         float fixedH = (hasDivider ? 8f : 0f) + 8f
             + disposeCorpseButton.getPrefHeight();
         float minW = inL + inR + thinL + thinR + 436f;
-        float minH = inT + MwWindow.CAPTION_H + inB + thinT + thinB + fixedH + 8f + 300f;
-        MwWindow.packFit(window, stageWidth, stageHeight, minW, minH);
+        float minH = inT + UiWindow.CAPTION_H + inB + thinT + thinB + fixedH + 8f + 300f;
+        UiWindow.packFit(window, stageWidth, stageHeight, minW, minH);
         float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
         float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
             stageHeight - window.getHeight()));

@@ -1,5 +1,19 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.TitlePlate;
+
+import io.github.sosgames.engine.ui.Divider;
+
+import io.github.sosgames.engine.ui.UiScale;
+
+import io.github.sosgames.engine.ui.TextColours;
+
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.ui.Cell;
@@ -318,12 +332,12 @@ public final class DialogueWindowScreen extends UiScreen {
             }
         });
 
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
+        UiWindow.Frame frame = UiWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
         inT = background == null ? 0f : background.getTopHeight();
         titlePlate = new TitlePlate(skin, titlePlateBackground);
-        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
+        UiWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
         historyGroup = new Group();
         historyGroup.setSize(HISTORY_TYPES_WIDTH, HISTORY_HEIGHT);
         // History sits in its MW_Box (openmw_dialogue_window.layout
@@ -1056,7 +1070,7 @@ public final class DialogueWindowScreen extends UiScreen {
         winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.DIALOGUE);
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
-            io.github.jvmmw.settings.WindowRectSettings.Window.DIALOGUE, store, () -> winSettings,
+            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.DIALOGUE), "dialogue",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
     }
@@ -1071,11 +1085,12 @@ public final class DialogueWindowScreen extends UiScreen {
     // OpenMW dialogue.cpp:381-390 @ f4bec41 (onWindowResize):
     // unchanged size is a plain move; a real resize re-typesets.
     public void onResize(float stageWidth, float stageHeight) {
-        MwWindow.packFit(window, stageWidth, stageHeight);
+        UiWindow.packFit(window, stageWidth, stageHeight);
         // Tracked-window anchor (settings-default.cfg:783-786 dialogue
         // x/y/w/h .15/.5/.7/.45 via trackWindow @ f4bec41): position
         // only; the fixed content size does not stretch to the rect.
-        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
+        var trackedRect = windowRect();
+        float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
         float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
         float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
             stageHeight - window.getHeight()));

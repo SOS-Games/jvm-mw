@@ -1,5 +1,9 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.Divider;
+
 import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmSpell;
 import io.github.jvmmw.esm.MagicRules;

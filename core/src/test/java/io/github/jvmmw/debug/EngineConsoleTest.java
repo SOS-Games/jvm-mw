@@ -13,6 +13,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Headless engine console. No window and no GL context. */
 class EngineConsoleTest {
     @Test
+    void luaScriptNamesDoNotCollideWithEngineLua() {
+        // mw counts command lives at mw.lua.scripts; engine-lua owns
+        // lua.scripts. Both names in one registry must not throw.
+        Json.Obj mw = exec("mw.lua.scripts");
+        assertFalse(mw.bool("bound"));
+        io.github.sosgames.engine.console.CommandRegistry registry =
+                new io.github.sosgames.engine.console.CommandRegistry();
+        new io.github.sosgames.engine.lua.LuaConsoleModule().register(registry);
+        registry.register(new io.github.sosgames.engine.console.Command() {
+            @Override
+            public String name() {
+                return "mw.lua.scripts";
+            }
+
+            @Override
+            public String description() {
+                return "stub";
+            }
+
+            @Override
+            public io.github.sosgames.engine.console.CommandResult execute(java.util.List<String> args) {
+                return io.github.sosgames.engine.console.CommandResult.ok(Json.obj());
+            }
+        });
+        assertTrue(registry.execute("lua.scripts").ok());
+        assertTrue(registry.execute("mw.lua.scripts").ok());
+    }
+
+    @Test
     void helpListsTheWiredCommands() {
         Json.Obj data = exec("help");
         Json.Arr commands = data.arr("commands");
@@ -24,6 +53,9 @@ class EngineConsoleTest {
         assertTrue(names(commands).contains("physics.stats"));
         assertTrue(names(commands).contains("physics.bodies"));
         assertTrue(names(commands).contains("physics.raycast"));
+        assertTrue(names(commands).contains("mw.lua.scripts"));
+        assertTrue(names(commands).contains("ui.screens"));
+        assertTrue(names(commands).contains("ui.layout"));
         assertTrue(names(commands).contains("render.passes"));
     }
 

@@ -1,5 +1,11 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiTestSupport;
+
+import io.github.sosgames.engine.ui.CountDialog;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;

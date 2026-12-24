@@ -356,7 +356,8 @@ public final class ForwardRenderer {
     public float surfaceEyeY;
     public boolean fogUnder;
     public boolean shaderUnder;
-    private final GpuPassTimer gpuTimer = new GpuPassTimer();
+    /** Built on the first gpuTimers-on frame; null while timers stay off. */
+    private GpuPassTimer gpuTimer;
     private final Matrix4 skyView = new Matrix4();
     private final Matrix4 skyCombined = new Matrix4();
     private final Matrix4 origCombined = new Matrix4();
@@ -565,6 +566,8 @@ public final class ForwardRenderer {
 
     public ForwardRenderer() {
         RenderProbe.bind(pipeline);
+        RenderProbe.bindSteps(steps);
+        steps.setListener(this::captureStep);
         LightProbe.bind(lightSelector);
         ShadowProbe.bind(shadowMap);
         solid = new WorldProg(false, false, false);
@@ -756,7 +759,15 @@ public final class ForwardRenderer {
         if (lighting != null) {
             fillEngineLights(lighting.lights);
         }
-        gpuTimer.beginFrame(profiler);
+        if (gpuTimer == null && io.github.jvmmw.debug.DebugVars.gpuTimers) {
+            gpuTimer = new GpuPassTimer();
+        }
+        if (gpuTimer != null) {
+            gpuTimer.beginFrame(profiler);
+        } else if (profiler != null) {
+            profiler.setGpuEnabled(false);
+            profiler.setGpuWaterFrame(false);
+        }
         try {
             clipTo(GL_ZERO_TO_ONE);
             boolean water = collectWater(root);
@@ -793,8 +804,8 @@ public final class ForwardRenderer {
                 renderShadowPass(cam, root, lighting);
                 shadowMs = (System.nanoTime() - shadowStart) / 1_000_000f;
                 chkGl("shadow");
-                if (DebugVars.dumpSteps && !stepsDumped && shadowMap.target() != null) {
-                    dumpDepthTarget(shadowMap.target(), "build/step-00-shadow-depth.png");
+                if (shadowMap.target() != null) {
+                    steps.report("00-shadow-depth", DebugVars.dumpSteps);
                 }
             } else {
                 shadowMs = 0f;
@@ -817,6 +828,19 @@ public final class ForwardRenderer {
                 waterRtt = false;
             }
             // Main view. Clip plane off; water cameras used it to hide the other side of the surface.
+            // Set the clear color explicitly: bindMainTarget clears with
+            // whatever an earlier pass left behind (black from the avatar
+            // preview, dark from a loading reflection), and the sky dome's
+            // faded bottom rows blend over it — looking up with no water
+            // reflection that frame showed a black horizon.
+            if (underwater && lighting != null) {
+                lighting.underwaterFogColor(uwFog);
+                Gdx.gl.glClearColor(uwFog[0], uwFog[1], uwFog[2], 1f);
+            } else if (lighting != null) {
+                Gdx.gl.glClearColor(lighting.fogColor[0], lighting.fogColor[1], lighting.fogColor[2], 1f);
+            } else {
+                Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
+            }
             bindMainTarget();
             refreshDrawCombined(cam);
             Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
@@ -843,7 +867,9 @@ public final class ForwardRenderer {
             beginTimed(FrameProfiler.TERRAIN);
             try {
                 collectVisible(cam, root, false);
-                if (DebugVars.dumpSteps && !stepsDumped) {
+                if (steps.anyArmed(DebugVars.dumpSteps, "02a-terrain-nofog", "02b-terrain-fog",
+                        "02c-terrain-nolights", "02d-terrain-albedo", "02e-terrain-weightsum",
+                        "02f-terrain-tiles", "02g-terrain-layers")) {
                     // Before/after fog pair: draw terrain with the fog
                     // mix off, snapshot, clear depth (sky colour stays),
                     // then draw it again with fog on.
@@ -928,7 +954,7 @@ public final class ForwardRenderer {
             chkGl("terrain");
             beginTimed(FrameProfiler.OPAQUE);
             try {
-                if (DebugVars.dumpSteps && !stepsDumped) {
+                if (steps.anyArmed(DebugVars.dumpSteps, "03a-opaque-nofog", "03b-opaque-fog")) {
                     // Before/after fog pair like terrain: the opaque
                     // pass with fog off, then depth cleared and terrain
                     // plus opaque redrawn with fog on (the normal look).
@@ -1000,7 +1026,7 @@ public final class ForwardRenderer {
         } finally {
             Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             clipTo(GL_NEGATIVE_ONE_TO_ONE);
-            gpuTimer.finishFrame();
+            if (gpuTimer != null) gpuTimer.finishFrame();
         }
     }
 
@@ -1258,11 +1284,15 @@ public final class ForwardRenderer {
         if (profiler != null) {
             profiler.begin(section);
         }
-        gpuTimer.begin(section);
+        if (gpuTimer != null) {
+            gpuTimer.begin(section);
+        }
     }
 
     private void endTimed(int section) {
-        gpuTimer.end(section);
+        if (gpuTimer != null) {
+            gpuTimer.end(section);
+        }
         if (profiler != null) {
             profiler.end(section);
         }
@@ -1962,8 +1992,31 @@ public final class ForwardRenderer {
 
     private int fogUniformLog;
 
-    /** Step dumps fire once until reset (see resetStepLatch). */
-    private boolean stepsDumped;
+    /** Step registry: this renderer's own step names, latch at the alpha step. Fires once until reset. */
+    private final io.github.sosgames.engine.threed.StepRegistry steps = createSteps();
+
+    private static io.github.sosgames.engine.threed.StepRegistry createSteps() {
+        io.github.sosgames.engine.threed.StepRegistry registry = new io.github.sosgames.engine.threed.StepRegistry();
+        registry.register("00-shadow-depth", "shadow", "depth");
+        registry.register("01-sky", "scene", "color");
+        registry.register("02a-terrain-nofog", "scene", "color");
+        registry.register("02b-terrain-fog", "scene", "color");
+        registry.register("02c-terrain-nolights", "scene", "color");
+        registry.register("02d-terrain-albedo", "scene", "color");
+        registry.register("02e-terrain-weightsum", "scene", "color");
+        registry.register("02f-terrain-tiles", "scene", "color");
+        registry.register("02g-terrain-layers", "scene", "color");
+        registry.register("03a-opaque-nofog", "scene", "color");
+        registry.register("03b-opaque-fog", "scene", "color");
+        registry.register("03-opaque", "scene", "color");
+        registry.register("04-water", "scene", "color");
+        registry.register("05-alpha", "scene", "color");
+        registry.register("06-reflect-sky", "reflect", "color");
+        registry.register("07-reflect-terrain", "reflect", "color");
+        registry.register("08-reflect-opaque", "reflect", "color");
+        registry.setLatchStep("05-alpha");
+        return registry;
+    }
 
     /** Step-debug only: skip per-mesh point lights (02c step). */
     private boolean suppressPointLights;
@@ -1982,7 +2035,7 @@ public final class ForwardRenderer {
 
     /** Re-arm the one-shot step dumps (render.dumpTargets does this). */
     public void resetStepLatch() {
-        stepsDumped = false;
+        steps.resetLatch();
     }
 
     /**
@@ -1991,28 +2044,41 @@ public final class ForwardRenderer {
      * scene target (dumpColorTarget unbinds it) without clearing.
      */
     private void dumpStep(String name) {
-        if (!DebugVars.dumpSteps || stepsDumped) {
+        steps.report(name, DebugVars.dumpSteps);
+    }
+
+    /** Step dump variant for the reflection target; rebinds it after readback. */
+    private void dumpReflectStep(String name) {
+        if (reflectTarget == null) {
+            return;
+        }
+        steps.report(name, DebugVars.dumpSteps);
+    }
+
+    /** Listener capture for one fired step. The PNG writer stays in this renderer. */
+    private void captureStep(io.github.sosgames.engine.threed.StepRegistry.Step step) {
+        String name = step.name();
+        if ("00-shadow-depth".equals(name)) {
+            if (shadowMap.target() != null) {
+                dumpDepthTarget(shadowMap.target(), "build/step-00-shadow-depth.png");
+            }
+            return;
+        }
+        if ("reflect".equals(step.target())) {
+            if (reflectTarget == null) {
+                return;
+            }
+            dumpColorTarget(reflectTarget, "build/step-" + name + ".png");
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(reflectTarget.handle()));
+            Gdx.gl.glViewport(0, 0, reflectTarget.width(), reflectTarget.height());
             return;
         }
         dumpColorTarget(sceneTarget, "build/step-" + name + ".png");
-        if ("05-alpha".equals(name)) {
-            stepsDumped = true;
-        }
         int w = Gdx.graphics.getWidth();
         int h = Gdx.graphics.getHeight();
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,
             floatDepth && sceneTarget != null ? fboBackend.fbo(sceneTarget.handle()) : 0);
         Gdx.gl.glViewport(0, 0, Math.max(w, 1), Math.max(h, 1));
-    }
-
-    /** Step dump variant for the reflection target; rebinds it after readback. */
-    private void dumpReflectStep(String name) {
-        if (!DebugVars.dumpSteps || stepsDumped || reflectTarget == null) {
-            return;
-        }
-        dumpColorTarget(reflectTarget, "build/step-" + name + ".png");
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(reflectTarget.handle()));
-        Gdx.gl.glViewport(0, 0, reflectTarget.width(), reflectTarget.height());
     }
 
     private void dumpColorTarget(io.github.sosgames.engine.gl.RenderTarget target, String path) {
@@ -2834,7 +2900,7 @@ public final class ForwardRenderer {
             return;
         }
         int count = lightSelector.fillArrays(engineLights, pointPosArr, pointDiffArr, pointAttenArr);
-        if (DebugVars.dumpSteps && !stepsDumped && mesh.terrainPass) {
+        if (steps.anyArmed(DebugVars.dumpSteps) && mesh.terrainPass) {
             StringBuilder sb = new StringBuilder("lightPick tile=")
                 .append((int) (mesh.landTileKey >> 32)).append(",").append((int) mesh.landTileKey)
                 .append(" count=").append(count);
@@ -2927,7 +2993,9 @@ public final class ForwardRenderer {
             clouds = null;
         }
         rain.dispose();
-        gpuTimer.dispose();
+        if (gpuTimer != null) {
+            gpuTimer.dispose();
+        }
         occlusion.dispose();
         Gdx.gl.glDeleteProgram(solid.program);
         Gdx.gl.glDeleteProgram(cutout.program);

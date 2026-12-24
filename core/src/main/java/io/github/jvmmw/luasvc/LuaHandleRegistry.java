@@ -43,6 +43,12 @@ public final class LuaHandleRegistry {
     private EsmFile.LoadedCell currentCell;
     private String currentCellKey;
     private long playerHandle;
+    // Per-load takeKey index for refreshRef. Rebuilt when the bound cell
+    // instance changes; building it costs one takeKey() per ref, while a
+    // rescan per lookup stringifies floats for every candidate and made
+    // script attach crawl on large cells.
+    private EsmFile.LoadedCell indexedCell;
+    private final Map<String, CellRef> refsByTakeKey = new HashMap<>();
 
     public LuaHandleRegistry() {
     }
@@ -223,6 +229,8 @@ public final class LuaHandleRegistry {
         currentCell = null;
         currentCellKey = null;
         playerHandle = 0;
+        indexedCell = null;
+        refsByTakeKey.clear();
     }
 
     // Re-resolve a stable ref handle against the bound cell's current load.
@@ -240,15 +248,23 @@ public final class LuaHandleRegistry {
             return null;
         }
         String takeKey = key.substring(prefix.length());
-        if (currentCell.refs != null) {
-            for (CellRef candidate : currentCell.refs) {
-                if (candidate != null && takeKey.equals(candidate.takeKey())) {
-                    refs.put(handle, candidate);
-                    handleOf.put(candidate, handle);
-                    return candidate;
+        if (indexedCell != currentCell) {
+            refsByTakeKey.clear();
+            if (currentCell.refs != null) {
+                for (CellRef candidate : currentCell.refs) {
+                    if (candidate != null) {
+                        // First in list order wins, as the old scan did.
+                        refsByTakeKey.putIfAbsent(candidate.takeKey(), candidate);
+                    }
                 }
             }
+            indexedCell = currentCell;
         }
-        return null;
+        CellRef candidate = refsByTakeKey.get(takeKey);
+        if (candidate != null) {
+            refs.put(handle, candidate);
+            handleOf.put(candidate, handle);
+        }
+        return candidate;
     }
 }

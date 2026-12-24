@@ -182,6 +182,9 @@ public final class DebugVars {
     /** Crime system (bounty, witness memory, guard arrest, jail) on/off. Off records nothing. */
     public static boolean crime = b("crime", true);
 
+    /** Lua mod runtime on/off. Off skips Lua host init entirely (testing). */
+    public static boolean lua = b("lua", true);
+
     /** Spell-hit particle bursts on/off. Off hides bursts; glow flashes stay. */
     public static boolean particles = b("particles", true);
 

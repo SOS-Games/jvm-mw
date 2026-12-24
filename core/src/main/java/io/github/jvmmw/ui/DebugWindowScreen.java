@@ -1,5 +1,9 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.Divider;
+
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
@@ -15,15 +19,17 @@ import java.util.List;
 
 /**
  * Log Viewer + Bullet Profiler tabs (Lua tab omitted per
- * SKIPPED). Log capture and the profiler tree shape are
- * integrator hooks behind the in-file providers.
+ * SKIPPED). The app supplies a bounded log ring buffer and
+ * FrameProfiler rows behind the in-file providers, opens
+ * the window from the F11 debug toggles through the
+ * UiStack, and refreshes it on a throttle while visible.
  */
 // OpenMW mwgui/debugwindow.cpp @ f4bec41 (DebugWindow widget half)
 public final class DebugWindowScreen extends UiScreen {
     /** Debug tab. */
     public enum Tab { LOG, PROFILER }
 
-    /** Log lines source (integrator hook; no capture exists yet). */
+    /** Log lines source (integrator hook; the app binds its ring buffer). */
     public interface LogProvider {
         List<String> logLines();
     }
@@ -39,6 +45,7 @@ public final class DebugWindowScreen extends UiScreen {
     private final Table bodyRows;
     private LogProvider logProvider;
     private ProfilerProvider profilerProvider;
+    private Runnable closeAction;
     private Tab tab = Tab.LOG;
 
     // OpenMW mwgui/debugwindow.cpp @ f4bec41 (DebugWindow ctor)
@@ -59,7 +66,11 @@ public final class DebugWindowScreen extends UiScreen {
         close.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                root().setVisible(false);
+                if (closeAction != null) {
+                    closeAction.run();
+                } else {
+                    root().setVisible(false);
+                }
             }
         });
 
@@ -81,6 +92,11 @@ public final class DebugWindowScreen extends UiScreen {
 
     public void setProfilerProvider(ProfilerProvider provider) {
         this.profilerProvider = provider;
+    }
+
+    /** Stack pop wiring: runs instead of hiding the root when set. */
+    public void setCloseAction(Runnable closeAction) {
+        this.closeAction = closeAction;
     }
 
     /** Show the Log Viewer tab. */

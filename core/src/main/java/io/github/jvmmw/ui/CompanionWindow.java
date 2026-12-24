@@ -1,5 +1,13 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.CountDialog;
+
+import io.github.sosgames.engine.ui.UiStack;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.Divider;
+
 import io.github.jvmmw.esm.ItemModel.ItemStack;
 import io.github.jvmmw.esm.ItemSortFilter;
 

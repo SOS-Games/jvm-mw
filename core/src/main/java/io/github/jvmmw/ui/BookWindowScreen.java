@@ -1,5 +1,15 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.ClippedGroup;
+
+import io.github.sosgames.engine.ui.Divider;
+
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
@@ -112,7 +122,7 @@ public final class BookWindowScreen extends UiScreen {
         this.images = images;
         this.pageWidth = pageWidth;
         this.pageHeight = pageHeight;
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder);
+        UiWindow.Frame frame = UiWindow.frame(skin, background, thinBorder);
         window = frame.window();
         body = frame.body();
         // Page margins inside the parchment spread (openmw_book.layout:9
@@ -464,7 +474,7 @@ public final class BookWindowScreen extends UiScreen {
 
     /** Center the pane for this stage size, clamped on-stage. */
     public void onResize(float stageWidth, float stageHeight) {
-        MwWindow.packFit(window, stageWidth, stageHeight);
+        UiWindow.packFit(window, stageWidth, stageHeight);
         window.setPosition(
             WindowChrome.clampX(stageWidth * 0.5f - window.getWidth() * 0.5f,
                 window.getWidth(), stageWidth),

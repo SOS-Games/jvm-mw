@@ -6,6 +6,7 @@ import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.utils.BufferUtils;
+import io.github.sosgames.engine.threed.VertexLayout;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -127,7 +128,9 @@ public final class MeshGpu {
     public final float[] localMin = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
     public final float[] localMax = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
     private static final Vector3 corner = new Vector3();
-    static final int STRIDE_FLOATS = 12;
+    static final VertexLayout LAYOUT = VertexLayout.POSITION_NORMAL_UV_COLOR;
+    static final int STRIDE_FLOATS = LAYOUT.strideFloats();
+    static final int COLOR_OFFSET = LAYOUT.offsetOf("color");
 
     public MeshGpu(float[] interleaved, short[] indices) {
         this(interleaved, indices, false);
@@ -172,13 +175,17 @@ public final class MeshGpu {
 
         int stride = STRIDE_FLOATS * 4;
         Gdx.gl.glEnableVertexAttribArray(0);
-        Gdx.gl.glVertexAttribPointer(0, 3, GL20.GL_FLOAT, false, stride, 0);
+        Gdx.gl.glVertexAttribPointer(0, LAYOUT.componentsOf("position"), GL20.GL_FLOAT, false, stride,
+            LAYOUT.offsetOf("position") * 4);
         Gdx.gl.glEnableVertexAttribArray(1);
-        Gdx.gl.glVertexAttribPointer(1, 3, GL20.GL_FLOAT, false, stride, 12);
+        Gdx.gl.glVertexAttribPointer(1, LAYOUT.componentsOf("normal"), GL20.GL_FLOAT, false, stride,
+            LAYOUT.offsetOf("normal") * 4);
         Gdx.gl.glEnableVertexAttribArray(2);
-        Gdx.gl.glVertexAttribPointer(2, 2, GL20.GL_FLOAT, false, stride, 24);
+        Gdx.gl.glVertexAttribPointer(2, LAYOUT.componentsOf("uv"), GL20.GL_FLOAT, false, stride,
+            LAYOUT.offsetOf("uv") * 4);
         Gdx.gl.glEnableVertexAttribArray(3);
-        Gdx.gl.glVertexAttribPointer(3, 4, GL20.GL_FLOAT, false, stride, 32);
+        Gdx.gl.glVertexAttribPointer(3, LAYOUT.componentsOf("color"), GL20.GL_FLOAT, false, stride,
+            LAYOUT.offsetOf("color") * 4);
 
         Gdx.gl30.glBindVertexArray(0);
         Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
@@ -193,10 +200,10 @@ public final class MeshGpu {
         int n = vertexBytes / (STRIDE_FLOATS * 4);
         for (int i = 0; i < n; i++) {
             int o = i * STRIDE_FLOATS;
-            scratch.put(o + 8, 0f);
-            scratch.put(o + 9, 0f);
-            scratch.put(o + 10, 0f);
-            scratch.put(o + 11, (i % 2) != 0 ? 0f : 1f);
+            scratch.put(o + COLOR_OFFSET, 0f);
+            scratch.put(o + COLOR_OFFSET + 1, 0f);
+            scratch.put(o + COLOR_OFFSET + 2, 0f);
+            scratch.put(o + COLOR_OFFSET + 3, (i % 2) != 0 ? 0f : 1f);
         }
         scratch.position(0);
         scratch.limit(n * STRIDE_FLOATS);
@@ -219,10 +226,10 @@ public final class MeshGpu {
                 alpha = 0.25098f;
             }
             int o = i * STRIDE_FLOATS;
-            scratch.put(o + 8, 0f);
-            scratch.put(o + 9, 0f);
-            scratch.put(o + 10, 0f);
-            scratch.put(o + 11, alpha);
+            scratch.put(o + COLOR_OFFSET, 0f);
+            scratch.put(o + COLOR_OFFSET + 1, 0f);
+            scratch.put(o + COLOR_OFFSET + 2, 0f);
+            scratch.put(o + COLOR_OFFSET + 3, alpha);
         }
         scratch.position(0);
         scratch.limit(n * STRIDE_FLOATS);
@@ -239,11 +246,11 @@ public final class MeshGpu {
         int n = vertexBytes / (STRIDE_FLOATS * 4);
         for (int i = 0; i < n; i++) {
             int o = i * STRIDE_FLOATS;
-            float alpha = scratch.get(o + 8) == 1f ? 1f : 0f;
-            scratch.put(o + 8, 0f);
-            scratch.put(o + 9, 0f);
-            scratch.put(o + 10, 0f);
-            scratch.put(o + 11, alpha);
+            float alpha = scratch.get(o + COLOR_OFFSET) == 1f ? 1f : 0f;
+            scratch.put(o + COLOR_OFFSET, 0f);
+            scratch.put(o + COLOR_OFFSET + 1, 0f);
+            scratch.put(o + COLOR_OFFSET + 2, 0f);
+            scratch.put(o + COLOR_OFFSET + 3, alpha);
         }
         scratch.position(0);
         scratch.limit(n * STRIDE_FLOATS);

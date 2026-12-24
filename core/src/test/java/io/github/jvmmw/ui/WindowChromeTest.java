@@ -1,5 +1,11 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiTestSupport;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScale;
+
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
@@ -8,7 +14,7 @@ import io.github.jvmmw.settings.SettingsCatalog;
 import io.github.jvmmw.settings.SettingsStore;
 import io.github.jvmmw.settings.WindowRectSettings;
 import io.github.jvmmw.settings.WindowRectSettings.Window;
-import io.github.jvmmw.settings.WindowRectSettings.WindowRect;
+import io.github.sosgames.engine.core.WindowRect;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -79,7 +85,7 @@ class WindowChromeTest {
         assertEquals(0.25f, f.y(), 1e-6f);
         assertEquals(0.5f, f.w(), 1e-6f);
         assertEquals(0.5f, f.h(), 1e-6f);
-        float[] px = UiScale.fractionRect(f, 800f, 600f);
+        float[] px = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(f.x(), f.y(), f.w(), f.h()), 800f, 600f);
         assertEquals(200f, px[0], 0f);
         assertEquals(150f, px[1], 0f);
         assertEquals(400f, px[2], 0f);
@@ -123,8 +129,8 @@ class WindowChromeTest {
         Group window = new Group();
         window.setSize(200f, 150f);
         window.setPosition(100f, 100f);
-        InputListener listener = WindowChrome.dragListener(window, Window.MAP, store,
-                () -> WindowRectSettings.load(store, Window.MAP), () -> 800f, () -> 600f);
+        InputListener listener = WindowChrome.dragListener(window, new WindowRectStore(store, Window.MAP), "map",
+                () -> 800f, () -> 600f);
 
         assertTrue(listener.touchDown(event(130f, 220f), 130f, 220f, 0, 0));
         listener.touchDragged(event(230f, 270f), 230f, 270f, 0);
@@ -151,8 +157,7 @@ class WindowChromeTest {
         Group window = new Group();
         window.setSize(200f, 150f);
         window.setPosition(100f, 100f);
-        InputListener listener = WindowChrome.dragListener(window, Window.MAP, store,
-                null, () -> 800f, () -> 600f);
+        InputListener listener = WindowChrome.dragListener(window, new WindowRectStore(store, Window.MAP), "map",  () -> 800f, () -> 600f);
 
         assertTrue(listener.touchDown(event(130f, 220f), 130f, 220f, 0, 0));
         listener.touchDragged(event(2000f, 2000f), 2000f, 2000f, 0);
@@ -174,8 +179,7 @@ class WindowChromeTest {
         Group window = new Group();
         window.setSize(200f, 150f);
         window.setPosition(100f, 100f);
-        InputListener listener = WindowChrome.dragListener(window, Window.MAP, null,
-                null, () -> 800f, () -> 600f);
+        InputListener listener = WindowChrome.dragListener(window, null, "map",  () -> 800f, () -> 600f);
 
         assertFalse(listener.touchDown(event(130f, 220f), 130f, 220f, 0, 1));
         listener.touchDragged(event(230f, 270f), 230f, 270f, 0);
@@ -202,8 +206,7 @@ class WindowChromeTest {
         Group window = new Group();
         window.setSize(200f, 150f);
         window.setPosition(100f, 100f);
-        InputListener listener = WindowChrome.dragListener(window, Window.MAP, store,
-                null, () -> 800f, () -> 600f);
+        InputListener listener = WindowChrome.dragListener(window, new WindowRectStore(store, Window.MAP), "map",  () -> 800f, () -> 600f);
 
         assertTrue(listener.touchDown(event(130f, 220f), 130f, 220f, 0, 0));
         listener.touchUp(event(130f, 220f), 130f, 220f, 0, 0);

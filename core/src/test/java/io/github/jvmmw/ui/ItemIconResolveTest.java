@@ -1,5 +1,7 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiTestSupport;
+
 import io.github.jvmmw.resource.TestData;
 
 import org.junit.jupiter.api.Assumptions;

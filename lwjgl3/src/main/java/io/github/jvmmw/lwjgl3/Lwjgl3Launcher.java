@@ -61,7 +61,17 @@ public final class Lwjgl3Launcher {
             Object lock = new Object();
             System.setOut(newTee(System.out, fileOut, lock));
             System.setErr(newTee(System.err, fileOut, lock));
-            fileOut.println("===== JVM-MW launch " + new java.util.Date() + " =====");
+            // Fatal startup errors on any thread land in the log with a
+            // greppable marker instead of only the IDE console.
+            Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+                System.err.println("UNCAUGHT in thread \""
+                        + thread.getName() + "\" ("
+                        + thread.getState() + "): " + error);
+                error.printStackTrace(System.err);
+            });
+            fileOut.println("===== JVM-MW launch " + new java.util.Date()
+                    + " java=" + System.getProperty("java.version")
+                    + " cwd=" + new File("").getAbsolutePath() + " =====");
             System.out.println("JVM-MW log file: " + logFile.getAbsolutePath());
         } catch (IOException e) {
             System.err.println("JVM-MW: log file unavailable: " + e.getMessage());

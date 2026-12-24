@@ -1,11 +1,12 @@
 package io.github.jvmmw.debug;
 
+import io.github.sosgames.engine.core.FrameProbe;
+import io.github.sosgames.engine.core.FrameTimingCore;
 import io.github.sosgames.engine.core.SectionProfiler;
 
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryUsage;
-import java.util.Arrays;
 import java.util.Locale;
 
 /**
@@ -30,21 +31,23 @@ public final class FrameProfiler {
     public static final int HUD = 9;
     public static final int FRAME = 10;
     public static final int SECTION_COUNT = 11;
-    private static final int WINDOW = 60;
     private static final String[] NAMES = {
         "walkStep", "update", "rttRefract", "rttReflect", "sky", "terrain", "opaque", "water", "alpha", "hud"
     };
+    /** Every section name including the frame total. Defined once here and fed to the timing core and the cumulative profiler bridge. */
+    private static final String[] SECTION_NAMES = {
+        "walkStep", "update", "rttRefract", "rttReflect", "sky", "terrain", "opaque", "water", "alpha", "hud", "frame"
+    };
+    private final FrameTimingCore core = new FrameTimingCore(SECTION_NAMES, FRAME);
+
+    public FrameProfiler() {
+        FrameProbe.bind(core);
+    }
     /** Passes that submit draws. GPU times line up with these CPU sections. */
     public static final int[] GPU_SECTIONS = {
         RTT_REFRACT, RTT_REFLECT, SKY, TERRAIN, OPAQUE, WATER, ALPHA
     };
 
-    private final long[] sectionStart = new long[SECTION_COUNT];
-    private final long[] sectionNs = new long[SECTION_COUNT];
-    private final long[] lastSectionNs = new long[SECTION_COUNT];
-    private final float[] frameHist = new float[WINDOW];
-    private int histIndex;
-    private int histCount;
 
     private int draws;
     private int tris;
@@ -86,10 +89,8 @@ public final class FrameProfiler {
     public int lastCulledChunks;
     /** 95th percentile frame time over the sample window, milliseconds. */
     public float frameP95Ms;
-    private final float[] histScratch = new float[WINDOW];
     /** Slowest finished frame since {@link #resetWindow}, milliseconds. */
     public float worstFrameMs;
-    private final float[] worstSectionMs = new float[SECTION_COUNT];
     public int meshes;
     public int placed;
     public int npc;
@@ -113,7 +114,7 @@ public final class FrameProfiler {
     private boolean gpuWaterFrame;
 
     public void beginFrame() {
-        Arrays.fill(sectionNs, 0L);
+        core.beginFrame();
         draws = 0;
         tris = 0;
         drawsTerrain = 0;
@@ -134,12 +135,11 @@ public final class FrameProfiler {
         culledChunks = 0;
         rtt = false;
         PerfTrace.beginFrame();
-        begin(FRAME);
     }
 
     public void endFrame() {
-        end(FRAME);
-        System.arraycopy(sectionNs, 0, lastSectionNs, 0, SECTION_COUNT);
+        core.endFrame();
+        syncTimingFields();
         lastDraws = draws;
         lastTris = tris;
         lastDrawsTerrain = drawsTerrain;
@@ -158,65 +158,38 @@ public final class FrameProfiler {
         lastCulledFeature = culledFeature;
         lastCulledHorizon = culledHorizon;
         lastCulledChunks = culledChunks;
-        float nowMs = sectionNs[FRAME] / 1_000_000f;
-        if (nowMs > worstFrameMs) {
-            worstFrameMs = nowMs;
-            for (int i = 0; i < SECTION_COUNT; i++) {
-                worstSectionMs[i] = sectionNs[i] / 1_000_000f;
-            }
-        }
-        frameHist[histIndex] = nowMs;
-        histIndex = (histIndex + 1) % WINDOW;
-        if (histCount < WINDOW) {
-            histCount++;
-        }
-        float sum = 0f;
-        float max = 0f;
-        for (int i = 0; i < histCount; i++) {
-            sum += frameHist[i];
-            if (frameHist[i] > max) {
-                max = frameHist[i];
-            }
-        }
-        frameMs = sum / histCount;
-        frameMaxMs = max;
-        fps = frameMs > 0.01f ? 1000f / frameMs : 0f;
-        System.arraycopy(frameHist, 0, histScratch, 0, histCount);
-        Arrays.sort(histScratch, 0, histCount);
-        frameP95Ms = histScratch[Math.min(histCount - 1, (int) (histCount * 0.95f))];
         for (int i = 0; i < NAMES.length; i++) {
-            PerfTrace.add(NAMES[i], lastSectionNs[i]);
+            PerfTrace.add(NAMES[i], core.lastSectionNs(i));
         }
         PerfTrace.sealFrame();
         // After the frame clock is stored, so the overlay and Dump text do not change.
         SectionProfiler profiler = SectionProfiler.shared();
         for (int i = 0; i < NAMES.length; i++) {
-            profiler.record(NAMES[i], sectionNs[i]);
+            profiler.record(NAMES[i], core.lastSectionNs(i));
         }
-        profiler.record("frame", sectionNs[FRAME]);
+        profiler.record("frame", core.lastSectionNs(FRAME));
     }
 
     /** Forget the loading-screen samples and show 60 fps until real frames replace them. */
     public void resetWindow() {
-        float frame = 1000f / 60f;
-        for (int i = 0; i < WINDOW; i++) {
-            frameHist[i] = frame;
-        }
-        histCount = WINDOW;
-        histIndex = 0;
-        frameMs = frame;
-        frameMaxMs = frame;
-        fps = 60f;
-        worstFrameMs = 0f;
-        Arrays.fill(worstSectionMs, 0f);
+        core.resetWindow();
+        syncTimingFields();
+    }
+
+    private void syncTimingFields() {
+        fps = core.fps();
+        frameMs = core.frameMs();
+        frameMaxMs = core.frameMaxMs();
+        frameP95Ms = core.frameP95Ms();
+        worstFrameMs = core.worstFrameMs();
     }
 
     public void begin(int section) {
-        sectionStart[section] = System.nanoTime();
+        core.begin(section);
     }
 
     public void end(int section) {
-        sectionNs[section] += System.nanoTime() - sectionStart[section];
+        core.end(section);
     }
 
     public void setRtt(boolean drawingRtt) {
@@ -302,7 +275,7 @@ public final class FrameProfiler {
     }
 
     public float sectionMs(int section) {
-        return lastSectionNs[section] / 1_000_000f;
+        return core.sectionMs(section);
     }
 
     /** Latest finished GPU sample for a drawing pass, in milliseconds. */
@@ -323,10 +296,29 @@ public final class FrameProfiler {
         return NAMES[fattestIndex()];
     }
 
+    /**
+     * One row per section for the debug window Profiler tab:
+     * name, latest CPU ms, and GPU ms when timers are on. Cold
+     * path read at refresh time only, never per frame.
+     */
+    public java.util.List<String> profilerRows() {
+        java.util.List<String> rows = new java.util.ArrayList<>();
+        rows.add(String.format(Locale.US, "fps %.1f frame %.1fms draws %d",
+            fps, sectionMs(FRAME), lastDraws));
+        for (int i = 0; i < NAMES.length; i++) {
+            if (gpuOn) {
+                rows.add(String.format(Locale.US, "%s cpu %.2f gpu %.2f", NAMES[i], sectionMs(i), gpuMs[i]));
+            } else {
+                rows.add(String.format(Locale.US, "%s cpu %.2f", NAMES[i], sectionMs(i)));
+            }
+        }
+        return rows;
+    }
+
     public String hudText() {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(Locale.US, "%.0f fps  %.1f ms  max %.1f  n=%d%n",
-            fps, frameMs, frameMaxMs, histCount));
+            fps, frameMs, frameMaxMs, core.sampleCount()));
         sb.append("draws ").append(lastDraws).append("  rtt ").append(lastDrawsRtt)
             .append("  cull ").append(lastDrawsCulled).append('\n');
         sb.append("tex ").append(texGpu).append("  nif ").append(nifGpu).append('\n');
@@ -354,7 +346,7 @@ public final class FrameProfiler {
 
     public void appendDump(StringBuilder sb) {
         sb.append(String.format(Locale.US, "fps=%.1f frameMs=%.1f frameMaxMs=%.1f frameP95Ms=%.1f fpsSamples=%d frameLastMs=%.1f frameMedMs=%.1f hitches33=%d%n",
-            fps, frameMs, frameMaxMs, frameP95Ms, histCount, sectionMs(FRAME), frameMedianMs(), hitchCount33()));
+            fps, frameMs, frameMaxMs, frameP95Ms, core.sampleCount(), sectionMs(FRAME), frameMedianMs(), hitchCount33()));
         sb.append("ms");
         for (int i = 0; i < NAMES.length; i++) {
             if (i > 0) {
@@ -378,7 +370,7 @@ public final class FrameProfiler {
         sb.append("worstFrameMs=").append(String.format(Locale.US, "%.1f", worstFrameMs));
         for (int i = 0; i < NAMES.length; i++) {
             sb.append(" worst.").append(NAMES[i]).append('=')
-                .append(String.format(Locale.US, "%.1f", worstSectionMs[i]));
+                .append(String.format(Locale.US, "%.1f", core.worstSectionMs(i)));
         }
         sb.append('\n');
         if (gpuOn) {
@@ -441,27 +433,12 @@ public final class FrameProfiler {
 
     /** Window frames over 33 ms. Cold scan of the ring; no per-frame cost. */
     private int hitchCount33() {
-        int hitches = 0;
-        for (int i = 0; i < histCount; i++) {
-            if (frameHist[i] > 33.0f) {
-                hitches++;
-            }
-        }
-        return hitches;
+        return core.hitchCount33();
     }
 
     /** Median window frame, milliseconds. Cold sort into the reused scratch. */
     private float frameMedianMs() {
-        if (histCount == 0) {
-            return 0f;
-        }
-        System.arraycopy(frameHist, 0, histScratch, 0, histCount);
-        Arrays.sort(histScratch, 0, histCount);
-        int mid = histCount / 2;
-        if ((histCount & 1) == 1) {
-            return histScratch[mid];
-        }
-        return (histScratch[mid - 1] + histScratch[mid]) * 0.5f;
+        return core.medianMs();
     }
 
     /** JVM GC totals and heap at dump time. MXBeans are read here only, never per frame. */
@@ -497,14 +474,6 @@ public final class FrameProfiler {
     }
 
     private int fattestIndex() {
-        int best = UPDATE;
-        long bestNs = -1L;
-        for (int i = 0; i < NAMES.length; i++) {
-            if (lastSectionNs[i] > bestNs) {
-                bestNs = lastSectionNs[i];
-                best = i;
-            }
-        }
-        return best;
+        return core.fattestIndex();
     }
 }

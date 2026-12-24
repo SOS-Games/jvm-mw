@@ -5,6 +5,7 @@ import com.badlogic.gdx.Gdx;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,10 +23,13 @@ public final class PerfTrace {
     private static final int SLOW_KEEP = 16;
 
     private static final ThreadLocal<ArrayDeque<Open>> STACK = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<ArrayDeque<Open>> FREE = ThreadLocal.withInitial(ArrayDeque::new);
     private static final Map<String, Stat> stats = new ConcurrentHashMap<>();
-    private static final Map<String, Long> frameNs = new ConcurrentHashMap<>();
-    private static final Map<String, Long> lastFrame = new ConcurrentHashMap<>();
-    private static final Map<String, Long> loadNs = new ConcurrentHashMap<>();
+    // Frame maps are touched only on the GL thread; cells are bare
+    // longs so recording allocates nothing after a name first appears.
+    private static final Map<String, long[]> frameNs = new HashMap<>();
+    private static final Map<String, long[]> lastFrame = new HashMap<>();
+    private static final Map<String, long[]> loadNs = new ConcurrentHashMap<>();
     private static final String[] LOAD_SUM = {
         "load.parse", "load.dispose", "load.land", "load.place", "load.cook",
         "load.prep", "load.adopt", "walk.parse"
@@ -69,14 +73,21 @@ public final class PerfTrace {
     /** Freeze this frame’s spans for Dump. Call at the end of the GL frame. */
     public static void sealFrame() {
         lastFrame.clear();
-        lastFrame.putAll(frameNs);
+        for (Map.Entry<String, long[]> entry : frameNs.entrySet()) {
+            long[] cell = lastFrame.get(entry.getKey());
+            if (cell == null) {
+                lastFrame.put(entry.getKey(), new long[] {entry.getValue()[0]});
+            } else {
+                cell[0] = entry.getValue()[0];
+            }
+        }
         if (Gdx.app == null) {
             return;
         }
         long worst = 0L;
-        for (long v : lastFrame.values()) {
-            if (v > worst) {
-                worst = v;
+        for (long[] cell : lastFrame.values()) {
+            if (cell[0] > worst) {
+                worst = cell[0];
             }
         }
         if (worst >= LOG_NS) {
@@ -85,8 +96,12 @@ public final class PerfTrace {
     }
 
     public static void begin(String name) {
-        Open open = new Open();
+        Open open = FREE.get().poll();
+        if (open == null) {
+            open = new Open();
+        }
         open.name = name;
+        open.detail = null;
         open.start = System.nanoTime();
         STACK.get().push(open);
     }
@@ -106,6 +121,9 @@ public final class PerfTrace {
         }
         Open open = stack.pop();
         record(open.name, System.nanoTime() - open.start, open.detail, Thread.currentThread() == glThread);
+        open.name = null;
+        open.detail = null;
+        FREE.get().push(open);
     }
 
     /** A finished chunk from a worker, or a frame section already timed elsewhere. */
@@ -182,12 +200,28 @@ public final class PerfTrace {
         if (name == null || nanos < 0L) {
             return;
         }
-        stats.computeIfAbsent(name, Stat::new).add(nanos);
+        Stat stat = stats.get(name);
+        if (stat == null) {
+            stat = stats.computeIfAbsent(name, Stat::new);
+        }
+        stat.add(nanos);
         if (frame) {
-            frameNs.merge(name, nanos, Long::sum);
+            long[] cell = frameNs.get(name);
+            if (cell == null) {
+                frameNs.put(name, new long[] {nanos});
+            } else {
+                cell[0] += nanos;
+            }
         }
         if (loading && loadKey(name)) {
-            loadNs.merge(name, nanos, Long::sum);
+            synchronized (loadNs) {
+                long[] cell = loadNs.get(name);
+                if (cell == null) {
+                    loadNs.put(name, new long[] {nanos});
+                } else {
+                    cell[0] += nanos;
+                }
+            }
         }
         if (nanos < SLOW_NS) {
             return;
@@ -218,9 +252,9 @@ public final class PerfTrace {
         }
         long sum = 0L;
         for (String key : LOAD_SUM) {
-            Long v = loadNs.get(key);
-            if (v != null) {
-                sum += v;
+            long[] cell = loadNs.get(key);
+            if (cell != null) {
+                sum += cell[0];
             }
         }
         String parts = breakdown(loadNs);
@@ -236,19 +270,19 @@ public final class PerfTrace {
     }
 
     /** Top chunks at least 0.3ms, biggest first. Nested spans overlap, so the numbers are not a partition. */
-    private static String breakdown(Map<String, Long> map) {
-        List<Map.Entry<String, Long>> frame = new ArrayList<>(map.entrySet());
-        frame.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+    private static String breakdown(Map<String, long[]> map) {
+        List<Map.Entry<String, long[]>> frame = new ArrayList<>(map.entrySet());
+        frame.sort((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]));
         StringBuilder sb = new StringBuilder();
         int shown = 0;
-        for (Map.Entry<String, Long> e : frame) {
-            if (e.getValue() < 300_000L) {
+        for (Map.Entry<String, long[]> e : frame) {
+            if (e.getValue()[0] < 300_000L) {
                 continue;
             }
             if (shown > 0) {
                 sb.append(' ');
             }
-            sb.append(e.getKey()).append('=').append(ms(e.getValue()));
+            sb.append(e.getKey()).append('=').append(ms(e.getValue()[0]));
             if (++shown >= 8) {
                 break;
             }

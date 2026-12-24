@@ -1,5 +1,7 @@
 package io.github.jvmmw.render;
 
+import io.github.sosgames.engine.threed.VertexLayout;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -7,8 +9,9 @@ import java.util.List;
 /**
  * Pure packing of debug overlay arrays into the interleaved vertex
  * layout {@code MeshGpu} draws: position3 + normal3 + uv2 + rgba4,
- * 12 floats per vertex (offsets 0, 3, 6, 8; see MeshGpu attrib
- * pointers). No GL calls, so this runs headless in tests.
+ * 12 floats per vertex. Stride and offsets come from the shared
+ * engine-3d {@code VertexLayout} definition both sides read.
+ * No GL calls, so this runs headless in tests.
  *
  * TES arrays stay z-up Morrowind coordinates: whatever is packed here
  * must be parented under the rotated cellRoot (the PathgridDebug rule),
@@ -23,7 +26,10 @@ import java.util.List;
  * which keeps every short index positive.
  */
 public final class DebugMeshPacking {
-    public static final int STRIDE_FLOATS = 12;
+    public static final int STRIDE_FLOATS = VertexLayout.POSITION_NORMAL_UV_COLOR.strideFloats();
+    private static final int NORMAL_OFFSET = VertexLayout.POSITION_NORMAL_UV_COLOR.offsetOf("normal");
+    private static final int UV_OFFSET = VertexLayout.POSITION_NORMAL_UV_COLOR.offsetOf("uv");
+    private static final int COLOR_OFFSET = VertexLayout.POSITION_NORMAL_UV_COLOR.offsetOf("color");
     public static final int MAX_VERTS = NavmeshDebug.MAX_VERTS;
 
     private DebugMeshPacking() {
@@ -65,16 +71,16 @@ public final class DebugMeshPacking {
             out[o] = xyz[s];
             out[o + 1] = xyz[s + 1];
             out[o + 2] = xyz[s + 2];
-            out[o + 3] = 0f;
-            out[o + 4] = 0f;
-            out[o + 5] = 1f;
-            out[o + 6] = 0f;
-            out[o + 7] = 0f;
+            out[o + NORMAL_OFFSET] = 0f;
+            out[o + NORMAL_OFFSET + 1] = 0f;
+            out[o + NORMAL_OFFSET + 2] = 1f;
+            out[o + UV_OFFSET] = 0f;
+            out[o + UV_OFFSET + 1] = 0f;
             int c = i * 4;
-            out[o + 8] = rgba != null && c < rgba.length ? rgba[c] : 1f;
-            out[o + 9] = rgba != null && c + 1 < rgba.length ? rgba[c + 1] : 1f;
-            out[o + 10] = rgba != null && c + 2 < rgba.length ? rgba[c + 2] : 1f;
-            out[o + 11] = rgba != null && c + 3 < rgba.length ? rgba[c + 3] : 1f;
+            out[o + COLOR_OFFSET] = rgba != null && c < rgba.length ? rgba[c] : 1f;
+            out[o + COLOR_OFFSET + 1] = rgba != null && c + 1 < rgba.length ? rgba[c + 1] : 1f;
+            out[o + COLOR_OFFSET + 2] = rgba != null && c + 2 < rgba.length ? rgba[c + 2] : 1f;
+            out[o + COLOR_OFFSET + 3] = rgba != null && c + 3 < rgba.length ? rgba[c + 3] : 1f;
         }
         return out;
     }
@@ -212,31 +218,31 @@ public final class DebugMeshPacking {
             vertsBuf[o + 1] = data.vertices[s + 1];
             vertsBuf[o + 2] = data.vertices[s + 2];
             if (data.normals != null && tri * 3 + 2 < data.normals.length) {
-                vertsBuf[o + 3] = data.normals[tri * 3];
-                vertsBuf[o + 4] = data.normals[tri * 3 + 1];
-                vertsBuf[o + 5] = data.normals[tri * 3 + 2];
+                vertsBuf[o + NORMAL_OFFSET] = data.normals[tri * 3];
+                vertsBuf[o + NORMAL_OFFSET + 1] = data.normals[tri * 3 + 1];
+                vertsBuf[o + NORMAL_OFFSET + 2] = data.normals[tri * 3 + 2];
             } else {
-                vertsBuf[o + 3] = 0f;
-                vertsBuf[o + 4] = 0f;
-                vertsBuf[o + 5] = 1f;
+                vertsBuf[o + NORMAL_OFFSET] = 0f;
+                vertsBuf[o + NORMAL_OFFSET + 1] = 0f;
+                vertsBuf[o + NORMAL_OFFSET + 2] = 1f;
             }
             if (data.uvs != null && ref * 2 + 1 < data.uvs.length) {
-                vertsBuf[o + 6] = data.uvs[ref * 2];
-                vertsBuf[o + 7] = data.uvs[ref * 2 + 1];
+                vertsBuf[o + UV_OFFSET] = data.uvs[ref * 2];
+                vertsBuf[o + UV_OFFSET + 1] = data.uvs[ref * 2 + 1];
             } else {
-                vertsBuf[o + 6] = 0f;
-                vertsBuf[o + 7] = 0f;
+                vertsBuf[o + UV_OFFSET] = 0f;
+                vertsBuf[o + UV_OFFSET + 1] = 0f;
             }
             if (data.triColors != null && tri * 4 + 3 < data.triColors.length) {
-                vertsBuf[o + 8] = data.triColors[tri * 4];
-                vertsBuf[o + 9] = data.triColors[tri * 4 + 1];
-                vertsBuf[o + 10] = data.triColors[tri * 4 + 2];
-                vertsBuf[o + 11] = data.triColors[tri * 4 + 3];
+                vertsBuf[o + COLOR_OFFSET] = data.triColors[tri * 4];
+                vertsBuf[o + COLOR_OFFSET + 1] = data.triColors[tri * 4 + 1];
+                vertsBuf[o + COLOR_OFFSET + 2] = data.triColors[tri * 4 + 2];
+                vertsBuf[o + COLOR_OFFSET + 3] = data.triColors[tri * 4 + 3];
             } else {
-                vertsBuf[o + 8] = 1f;
-                vertsBuf[o + 9] = 1f;
-                vertsBuf[o + 10] = 1f;
-                vertsBuf[o + 11] = 1f;
+                vertsBuf[o + COLOR_OFFSET] = 1f;
+                vertsBuf[o + COLOR_OFFSET + 1] = 1f;
+                vertsBuf[o + COLOR_OFFSET + 2] = 1f;
+                vertsBuf[o + COLOR_OFFSET + 3] = 1f;
             }
         }
 

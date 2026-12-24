@@ -1,5 +1,7 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiStack;
+
 import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.ItemTooltipText;
 import io.github.jvmmw.esm.ItemTooltipText.ToolTipInfo;

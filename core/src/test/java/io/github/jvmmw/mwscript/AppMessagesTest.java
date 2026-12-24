@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.jvmmw.ui.MessageQueue;
+import io.github.sosgames.engine.ui.MessageQueue;
 
 /** AppMessages adapter checks (interpretercontext.cpp:193-201 @ f4bec41) over the real headless queue. */
 class AppMessagesTest {

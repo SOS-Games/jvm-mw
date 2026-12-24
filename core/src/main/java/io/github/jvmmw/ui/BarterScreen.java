@@ -1,5 +1,17 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.TitlePlate;
+
+import io.github.sosgames.engine.ui.Divider;
+
+import io.github.sosgames.engine.ui.UiScale;
+
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
@@ -75,11 +87,11 @@ public final class BarterScreen extends UiScreen {
             Drawable titlePlateBackground) {
         super("barter", new Group());
         inT = background == null ? 0f : background.getTopHeight();
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
+        UiWindow.Frame frame = UiWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
         titlePlate = new TitlePlate(skin, titlePlateBackground);
-        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
+        UiWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
         stock = new Table(skin);
         yours = new Table(skin);
         buyPile = new Table(skin);
@@ -291,7 +303,7 @@ public final class BarterScreen extends UiScreen {
         winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.BARTER);
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
-            io.github.jvmmw.settings.WindowRectSettings.Window.BARTER, store, () -> winSettings,
+            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.BARTER), "barter",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
     }
@@ -307,11 +319,12 @@ public final class BarterScreen extends UiScreen {
     public void onResize(float stageWidth, float stageHeight) {
         lastStageW = stageWidth;
         lastStageH = stageHeight;
-        MwWindow.packFit(window, stageWidth, stageHeight);
+        UiWindow.packFit(window, stageWidth, stageHeight);
         // Tracked-window anchor (settings-default.cfg:827-830 barter
         // x/y/w/h .6/.27/.38/.63 via trackWindow @ f4bec41): position
         // only; the fixed content size does not stretch to the rect.
-        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
+        var trackedRect = windowRect();
+        float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
         float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
         float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
             stageHeight - window.getHeight()));

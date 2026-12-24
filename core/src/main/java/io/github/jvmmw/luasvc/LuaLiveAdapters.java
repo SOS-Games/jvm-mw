@@ -1388,11 +1388,9 @@ public final class LuaLiveAdapters {
                 io.github.jvmmw.esm.EsmFaction faction = esm.factions.get(args.string(1).toLowerCase(Locale.ROOT));
                 return faction == null ? null : factionMap(faction);
             });
-            if (esm != null) {
-                for (io.github.jvmmw.esm.EsmFaction faction : esm.factions.values()) {
-                    api.entry(faction.id, factionMap(faction));
-                }
-            }
+            // No eager entry() per faction: install runs per script
+            // load. record(id) above is the per-id access (DIFFERS for
+            // direct indexing/iteration, as with dialogue stores).
         };
     }
 
@@ -1459,11 +1457,7 @@ public final class LuaLiveAdapters {
                 io.github.jvmmw.esm.RegionData region = esm.regions.get(args.string(1).toLowerCase(Locale.ROOT));
                 return region == null ? null : regionMap(region);
             });
-            if (esm != null) {
-                for (io.github.jvmmw.esm.RegionData region : esm.regions.values()) {
-                    api.entry(region.id, regionMap(region));
-                }
-            }
+            // No eager entry() per region (see factionsInstaller).
         };
     }
 
@@ -1566,13 +1560,11 @@ public final class LuaLiveAdapters {
                         io.github.jvmmw.esm.EsmDial dial = esm.dials.get(args.string(1).toLowerCase(Locale.ROOT));
                         return dial == null || dial.type != dialType ? null : dialMap(dial);
                     });
-                    if (esm != null) {
-                        for (io.github.jvmmw.esm.EsmDial dial : esm.dials.values()) {
-                            if (dial.type == dialType) {
-                                table.entry(dial.id, dialMap(dial));
-                            }
-                        }
-                    }
+                    // No eager entry() per dial: converting the whole dial
+                    // database (TR/PC-sized load orders) into Lua tables on
+                    // every script-env install hangs startup. record(id)
+                    // above is the access mods use; direct store indexing
+                    // and pair iteration stay unsupported (DIFFERS).
                 });
             }
         };
@@ -1936,11 +1928,35 @@ public final class LuaLiveAdapters {
 
     // ------------------------------------------------------------ types data
 
+    // Built type-store maps, cached per loaded ESM. typesCallbacks ran
+    // on every script-env install and rebuilt (then reconverted) every
+    // class/race/birthsign record each time.
+    private static final java.util.Map<EsmFile, java.util.Map<String, Map<String, Map<String, Object>>>>
+            TYPES_STORE_CACHE = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final java.util.Map<EsmFile, Map<String, Object>> GMSTS_CACHE =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private static Map<String, Map<String, Object>> cachedTypesStore(EsmFile esm, String store,
+            java.util.function.Supplier<Map<String, Map<String, Object>>> build) {
+        if (esm == null) {
+            return build.get();
+        }
+        java.util.Map<String, Map<String, Map<String, Object>>> byStore = TYPES_STORE_CACHE
+                .computeIfAbsent(esm, ignored -> new java.util.concurrent.ConcurrentHashMap<>());
+        Map<String, Map<String, Object>> cached = byStore.get(store);
+        if (cached == null) {
+            cached = build.get();
+            byStore.put(store, cached);
+        }
+        return cached;
+    }
+
     // OpenMW classbindings/racebindings/birthsignbindings @ f4bec41 field shapes.
     public static io.github.jvmmw.lua.TypesBindings.Callbacks typesCallbacks(Services services) {
         return new io.github.jvmmw.lua.TypesBindings.Callbacks() {
             @Override
             public Map<String, Map<String, Object>> npcClasses() {
+                return cachedTypesStore(esmOf(services), "npcClasses", () -> {
                 EsmFile esm = esmOf(services);
                 Map<String, Map<String, Object>> out = new LinkedHashMap<>();
                 if (esm == null) {
@@ -1969,16 +1985,19 @@ public final class LuaLiveAdapters {
                     out.put(record.id, map);
                 }
                 return out;
+                });
             }
 
             @Override
             public Map<String, Map<String, Object>> npcRaces() {
-                return races(esmOf(services), false);
+                return cachedTypesStore(esmOf(services), "npcRaces",
+                        () -> races(esmOf(services), false));
             }
 
             @Override
             public Map<String, Map<String, Object>> creatureRaces() {
-                return races(esmOf(services), true);
+                return cachedTypesStore(esmOf(services), "creatureRaces",
+                        () -> races(esmOf(services), true));
             }
 
             @Override
@@ -2005,6 +2024,7 @@ public final class LuaLiveAdapters {
 
             @Override
             public Map<String, Map<String, Object>> birthSigns() {
+                return cachedTypesStore(esmOf(services), "birthSigns", () -> {
                 EsmFile esm = esmOf(services);
                 Map<String, Map<String, Object>> out = new LinkedHashMap<>();
                 if (esm == null) {
@@ -2020,6 +2040,7 @@ public final class LuaLiveAdapters {
                     out.put(sign.id, map);
                 }
                 return out;
+                });
             }
         };
     }
@@ -2141,13 +2162,14 @@ public final class LuaLiveAdapters {
             @Override
             public Map<String, Object> gmsts() {
                 EsmFile esm = esmOf(services);
-                Map<String, Object> out = new LinkedHashMap<>();
-                if (esm != null) {
-                    for (Map.Entry<String, Object> entry : esm.gmsts.entrySet()) {
-                        out.put(entry.getKey(), entry.getValue());
-                    }
+                if (esm == null) {
+                    return Map.of();
                 }
-                return out;
+                // Copied once per ESM: callers only read/convert it, and
+                // a fresh copy per script-env install reconverted every
+                // GMST on every attach.
+                return GMSTS_CACHE.computeIfAbsent(esm,
+                        ignored -> new LinkedHashMap<>(esm.gmsts));
             }
         };
     }

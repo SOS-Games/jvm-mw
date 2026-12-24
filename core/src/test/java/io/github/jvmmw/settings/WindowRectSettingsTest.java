@@ -3,7 +3,7 @@ package io.github.jvmmw.settings;
 import io.github.jvmmw.settings.WindowRectSettings.Window;
 import io.github.jvmmw.settings.WindowRectSettings.WindowRect;
 import io.github.jvmmw.settings.WindowRectSettings.WindowSettings;
-import io.github.jvmmw.ui.UiScale;
+import io.github.sosgames.engine.ui.UiScale;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

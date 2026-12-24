@@ -1,5 +1,7 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.Divider;
+
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 

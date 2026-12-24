@@ -1,5 +1,7 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiScreen;
+
 import io.github.jvmmw.esm.ItemModel.ItemStack;
 
 import com.badlogic.gdx.graphics.Color;

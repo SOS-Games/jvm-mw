@@ -125,4 +125,16 @@ class WeatherStateTest {
             DebugVars.weatherForce = forcedBefore;
         }
     }
+
+    // Regression: Lua core.weather install reads weatherTable()
+    // before any evaluate()/weather() call; the getter must build
+    // the lazy fallback table instead of returning null.
+    @Test
+    void weatherTableGetterBuildsFallback() {
+        ClearCycle cycle = new ClearCycle();
+        WeatherTable table = cycle.weatherTable();
+        assertTrue(table != null, "weatherTable() returned null on a fresh cycle");
+        assertTrue(table.row(WeatherState.CLEAR) != null);
+        assertTrue(table.row(WeatherState.WEATHER_COUNT - 1) != null);
+    }
 }

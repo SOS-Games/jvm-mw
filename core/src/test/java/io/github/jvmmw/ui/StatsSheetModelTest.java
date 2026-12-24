@@ -145,4 +145,83 @@ class StatsSheetModelTest {
         int misc = lines.indexOf("Misc Skills");
         assertTrue(major < minor && minor < misc);
     }
+
+    // Plain DTO reshape: groups keep titles and found rows (known
+    // flag kept, missing ids skipped, empty lists drop the group);
+    // factions copy verbatim; levelUpTotal rides along as a value.
+    @Test
+    void toSheetDataReshapesInput() {
+        StatsSheetModel.Input input = new StatsSheetModel.Input();
+        input.playerName = "Arya";
+        input.health = 83.9f;
+        input.maxHealth = 100f;
+        input.attributeNames = new String[] {"Strength", "Agility"};
+        input.attributeModified = new int[] {50, 30};
+        input.attributeBases = new int[] {40, 30};
+        input.attributeMultipliers = new int[] {2, 1};
+        input.majorSkillIds = List.of("blade", "missing");
+        input.minorSkillIds = List.of("sneak");
+        input.skillValues.put("blade", row("blade", "Long Blade", 45f, 45f, 3f, 6f, true));
+        input.skillValues.put("sneak", row("sneak", "Sneak", 20f, 20f, 0f, 6f, false));
+        input.factions = List.of(new StatsSheetModel.FactionRow(
+            "guild", "Fighters Guild", true, false, 1, List.of("Outlander"),
+            "Strength", 40, "Endurance", 30, List.of("Long Blade"), 30, 20));
+        input.reputation = 12;
+        input.bounty = 250;
+        input.levelProgress = 3;
+        input.level = 4;
+
+        SheetData data = StatsSheetModel.toSheetData(input);
+        assertEquals("Arya", data.playerName());
+        assertEquals(83.9f, data.health(), 0f);
+        assertEquals(List.of("Strength", "Agility"), data.attributeNames());
+        assertEquals(List.of(50, 30), data.attributeModified());
+        assertEquals(List.of(40, 30), data.attributeBases());
+        assertEquals(2, data.skillGroups().size());
+        assertEquals("Major Skills", data.skillGroups().get(0).title());
+        assertEquals(1, data.skillGroups().get(0).rows().size());
+        assertEquals("Long Blade", data.skillGroups().get(0).rows().get(0).name());
+        assertTrue(data.skillGroups().get(0).rows().get(0).known());
+        assertEquals("Minor Skills", data.skillGroups().get(1).title());
+        assertFalse(data.skillGroups().get(1).rows().get(0).known());
+        assertEquals(1, data.factions().size());
+        assertTrue(data.factions().get(0).hidden());
+        assertEquals(12, data.reputation());
+        assertEquals(250, data.bounty());
+        assertEquals(3, data.levelProgress());
+        assertEquals(10, data.levelUpTotal());
+        assertEquals(4, data.level());
+
+        SheetData empty = StatsSheetModel.toSheetData(null);
+        assertEquals("", empty.playerName());
+        assertTrue(empty.skillGroups().isEmpty());
+        assertEquals(10, empty.levelUpTotal());
+    }
+
+    // The DTO formatter honors the snapshot's own level total and
+    // group titles, and skips unknown rows like the Input path.
+    @Test
+    void buildFromSheetData() {
+        SheetData data = new SheetData("Arya", "", "", "The Warrior",
+            83.9f, 100f, 0f, 0f, 150f, 150f,
+            List.of("Strength"), List.of(50), List.of(40), List.of(3),
+            List.of(new SheetData.SkillGroup("Major Skills", List.of(
+                new SheetData.SkillRow("blade", "Long Blade", 45f, 45f, 3f, 6f, true),
+                new SheetData.SkillRow("sneak", "Sneak", 20f, 20f, 0f, 6f, false)))),
+            List.of(), 12, 250, 3, 25, 0);
+        List<String> lines = StatsSheetModel.build(data);
+        assertTrue(lines.contains("Arya"));
+        assertTrue(lines.contains("Health 83/100"));
+        assertTrue(lines.contains("Strength 50"));
+        assertTrue(lines.contains("3/25"));
+        assertTrue(lines.contains("Strength x3"));
+        assertTrue(lines.contains("Major Skills"));
+        assertTrue(lines.contains("Long Blade 45 50/100"));
+        assertFalse(lines.contains("Sneak 20 0/100"));
+        assertTrue(lines.contains("The Warrior"));
+        assertTrue(lines.contains("Reputation 12"));
+        assertTrue(lines.contains("Bounty 250"));
+        assertTrue(StatsSheetModel.build((SheetData) null).isEmpty());
+        assertTrue(StatsSheetModel.build((StatsSheetModel.Input) null).isEmpty());
+    }
 }

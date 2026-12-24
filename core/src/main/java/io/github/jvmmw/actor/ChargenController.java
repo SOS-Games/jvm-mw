@@ -22,8 +22,8 @@ import io.github.jvmmw.ui.PickClassScreen;
 import io.github.jvmmw.ui.RaceDialogScreen;
 import io.github.jvmmw.ui.ReviewScreen;
 import io.github.jvmmw.ui.StatsSheetModel;
-import io.github.jvmmw.ui.UiScreen;
-import io.github.jvmmw.ui.UiStack;
+import io.github.sosgames.engine.ui.UiScreen;
+import io.github.sosgames.engine.ui.UiStack;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -367,7 +367,8 @@ public final class ChargenController {
                 if (reviewScreen != null) {
                     reviewScreen.show(identity.name, identity.raceDisplayName(racesById),
                         identity.classDisplayName(classesById),
-                        identity.birthSignDisplayName(birthSignsById), reviewInput());
+                        identity.birthSignDisplayName(birthSignsById),
+                        StatsSheetModel.toSheetData(reviewInput()));
                     uiStack.push(reviewScreen);
                 }
             }

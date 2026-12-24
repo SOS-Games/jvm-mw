@@ -22,6 +22,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -209,12 +211,35 @@ public final class AssetPrep {
                     try {
                         GpuCache.nifFile(kf);
                     } catch (Exception e) {
-                        Gdx.app.error("AssetPrep", kf, e);
+                        logFailureThrottled(kf, e);
                     }
                 }
             }
         } catch (Exception e) {
-            Gdx.app.error("AssetPrep", key, e);
+            logFailureThrottled(key, e);
+        }
+    }
+
+    // Prefetch runs over every placed mesh, so one bad record type (for
+    // example NiPixelData) used to dump a full stack per mesh and bury
+    // real startup errors. Log the first failure of each kind in full,
+    // then only a running count every 100 repeats.
+    private static final Map<String, AtomicInteger> FAILURE_COUNTS = new ConcurrentHashMap<>();
+
+    private static void logFailureThrottled(String path, Exception error) {
+        String message = String.valueOf(error.getMessage());
+        if (message.length() > 100) {
+            message = message.substring(0, 100);
+        }
+        String signature = error.getClass().getSimpleName() + ": " + message;
+        int count = FAILURE_COUNTS
+                .computeIfAbsent(signature, ignored -> new AtomicInteger())
+                .incrementAndGet();
+        if (count == 1) {
+            Gdx.app.error("AssetPrep", path, error);
+        } else if (count % 100 == 0) {
+            Gdx.app.error("AssetPrep", "suppressed " + count
+                    + " repeated failures like " + path + " (" + signature + ")");
         }
     }
 

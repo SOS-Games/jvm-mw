@@ -39,6 +39,35 @@ import java.util.logging.Logger;
 public final class LuaGameHost {
     private static final Logger LOG = Logger.getLogger(LuaGameHost.class.getName());
 
+    // Scripts that fail the same way every frame (missing API calls in
+    // onFrame/onUpdate) used to dump a full traceback per dispatch.
+    // Log the first failure of each kind in full, then a count.
+    private final java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> scriptFailureCounts =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger distinctFailuresFull =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    private void logScriptFailure(String what, LuaScriptException ex) {
+        String message = ex.getMessage() == null ? "" : ex.getMessage();
+        String firstLine = message.lines().findFirst().orElse("");
+        String key = what + "|" + firstLine;
+        int count = scriptFailureCounts
+                .computeIfAbsent(key, ignored -> new java.util.concurrent.atomic.AtomicInteger())
+                .incrementAndGet();
+        if (count == 1) {
+            // Full tracebacks only for the first few distinct failures;
+            // a cell attach can produce over a thousand distinct ones.
+            if (distinctFailuresFull.incrementAndGet() <= 20) {
+                LOG.log(Level.SEVERE, what + " failed", ex);
+            } else {
+                LOG.log(Level.SEVERE, what + " failed: " + firstLine);
+            }
+        } else if (count % 1000 == 0) {
+            LOG.log(Level.SEVERE, "suppressed " + count + " repeated failures: "
+                    + what + " (" + firstLine + ")");
+        }
+    }
+
     // OpenMW files/settings-default.cfg:1206 @ f4bec41 (instruction limit per call = 100000000),
     // applied in luamanagerimp.cpp:68-76 @ f4bec41 (createLuaStateSettings)
     public static final long OPENMW_INSTRUCTION_LIMIT_PER_CALL = 100_000_000L;
@@ -717,7 +746,7 @@ public final class LuaGameHost {
             return values.isEmpty() ? null : values.get(0);
         } catch (LuaScriptException ex) {
             errorCount++;
-            LOG.log(Level.SEVERE, script.name() + " onSave failed", ex);
+            logScriptFailure(script.name() + " onSave", ex);
             return null;
         } finally {
             context.clear();
@@ -730,7 +759,7 @@ public final class LuaGameHost {
             script.call("onLoad", state);
         } catch (LuaScriptException ex) {
             errorCount++;
-            LOG.log(Level.SEVERE, script.name() + " onLoad failed", ex);
+            logScriptFailure(script.name() + " onLoad", ex);
         } finally {
             context.clear();
         }
@@ -745,7 +774,7 @@ public final class LuaGameHost {
             script.call(handler, args);
         } catch (LuaScriptException ex) {
             errorCount++;
-            LOG.log(Level.SEVERE, script.name() + " " + handler + " failed", ex);
+            logScriptFailure(script.name() + " " + handler, ex);
         } finally {
             context.clear();
         }
@@ -862,7 +891,7 @@ public final class LuaGameHost {
                 }
             } catch (LuaScriptException ex) {
                 errorCount++;
-                LOG.log(Level.SEVERE, script.name() + " event " + event.name() + " failed", ex);
+                logScriptFailure(script.name() + " event " + event.name(), ex);
             } finally {
                 context.clear();
             }

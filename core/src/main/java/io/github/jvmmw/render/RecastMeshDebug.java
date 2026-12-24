@@ -67,7 +67,7 @@ public final class RecastMeshDebug {
         }
     }
 
-    private static final class Entry {
+    static final class Entry {
         long generation;
         long revision;
         MeshData data;
@@ -81,6 +81,7 @@ public final class RecastMeshDebug {
 
     private boolean enabled;
     private final Map<Long, Entry> groups = new HashMap<>();
+    private long version;
 
     // OpenMW apps/openmw/mwrender/recastmesh.cpp:20-26 @ f4bec41
     public RecastMeshDebug(boolean enabled) {
@@ -114,7 +115,20 @@ public final class RecastMeshDebug {
 
     // OpenMW apps/openmw/mwrender/recastmesh.cpp:102-106 @ f4bec41
     public void reset() {
-        groups.clear();
+        if (!groups.isEmpty()) {
+            groups.clear();
+            version++;
+        }
+    }
+
+    /** Bumps whenever stored tiles change; GL halves poll it instead of reflecting. */
+    public long version() {
+        return version;
+    }
+
+    /** Live stored entries for the same-package GL half (Java accessor). */
+    Map<Long, Entry> entries() {
+        return groups;
     }
 
     // OpenMW components/detournavigator/version.hpp:14-22 @ f4bec41
@@ -144,7 +158,9 @@ public final class RecastMeshDebug {
         for (TileInput tile : tiles) {
             incoming.put(tileKey(tile.tileX(), tile.tileY()), tile);
         }
+        int before = groups.size();
         groups.keySet().retainAll(incoming.keySet());
+        boolean changed = groups.size() != before;
         for (Map.Entry<Long, TileInput> e : incoming.entrySet()) {
             TileInput tile = e.getValue();
             Entry old = groups.get(e.getKey());
@@ -160,6 +176,10 @@ public final class RecastMeshDebug {
                 old.revision = tile.revision();
                 old.data = built;
             }
+            changed = true;
+        }
+        if (changed) {
+            version++;
         }
     }
 

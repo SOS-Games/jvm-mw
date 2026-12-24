@@ -49,6 +49,8 @@ import io.github.jvmmw.actor.PlayerStats;
 import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.audio.AudioBox;
 import io.github.jvmmw.ui.GameFonts;
+import io.github.jvmmw.ui.MwSkinFactory;
+import io.github.jvmmw.ui.DebugWindowScreen;
 import io.github.jvmmw.render.ContainerOpen;
 import io.github.jvmmw.render.ItemTake;
 import io.github.jvmmw.ui.CharacterScreen;
@@ -68,11 +70,11 @@ import io.github.jvmmw.ui.RechargeScreen;
 import io.github.jvmmw.ui.SoulGemScreen;
 import io.github.jvmmw.ui.ItemSelectionDialog;
 import io.github.jvmmw.ui.SpellListScreen;
-import io.github.jvmmw.ui.DebugTogglesScreen;
+import io.github.sosgames.engine.ui.DebugTogglesScreen;
 import io.github.jvmmw.ui.MapScreen;
 import io.github.jvmmw.ui.LocalMapView;
 import io.github.jvmmw.ui.ChargenNameScreen;
-import io.github.jvmmw.ui.UiScale;
+import io.github.sosgames.engine.ui.UiScale;
 import io.github.jvmmw.ui.RaceDialogScreen;
 import io.github.jvmmw.ui.ClassChoiceScreen;
 import io.github.jvmmw.ui.PickClassScreen;
@@ -95,7 +97,11 @@ import io.github.jvmmw.ui.JournalWindowScreen;
 import io.github.jvmmw.ui.BookWindowScreen;
 import io.github.jvmmw.ui.FontRegistry;
 import io.github.jvmmw.ui.MwFontMeasurer;
-import io.github.jvmmw.ui.TextColours;
+import io.github.sosgames.engine.ui.TextColours;
+import io.github.sosgames.engine.ui.UiProbe;
+import io.github.sosgames.engine.ui.RectStore;
+import io.github.sosgames.engine.core.WindowRect;
+import io.github.jvmmw.ui.WindowRectStore;
 import io.github.jvmmw.esm.InventoryStateCodec;
 import io.github.jvmmw.esm.ItemStoreFill;
 import io.github.jvmmw.esm.MerchantStoreRules;
@@ -112,18 +118,20 @@ import io.github.jvmmw.esm.JournalModel;
 import io.github.jvmmw.esm.TextEncoding;
 import io.github.jvmmw.ui.ContainerWindow;
 import io.github.jvmmw.ui.DragAndDrop;
-import io.github.jvmmw.ui.MessageBoxLayer;
-import io.github.jvmmw.ui.MessageDialog;
-import io.github.jvmmw.ui.MessageQueue;
+import io.github.sosgames.engine.ui.MessageBoxLayer;
+import io.github.sosgames.engine.ui.MessageDialog;
+import io.github.sosgames.engine.ui.MessageQueue;
 import io.github.jvmmw.esm.ItemModel;
 import io.github.jvmmw.esm.ContainerStore;
 import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.ui.MenuTextures;
-import io.github.jvmmw.ui.UiScreen;
+import io.github.sosgames.engine.ui.UiScreen;
 import io.github.jvmmw.render.NpcMannequin;
-import io.github.jvmmw.ui.UiStack;
+import io.github.sosgames.engine.ui.UiStack;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.FrameProfiler;
+import io.github.jvmmw.debug.LogRingBuffer;
+import io.github.jvmmw.debug.RingBufferLogger;
 import io.github.jvmmw.debug.GroundcoverProbe;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.CellRef;
@@ -275,7 +283,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private MessageBoxLayer messageBoxLayer;
     private DragAndDrop dragAndDrop;
     private CharacterScreen character;
-    private io.github.jvmmw.ui.ConsoleScreen consoleScreen;
+    private io.github.sosgames.engine.ui.ConsoleScreen consoleScreen;
     private DialogueWindowScreen dialogue;
     /** Conversation manager for the loaded cell's dials (rebuilt per cell). */
     private DialogueManager dialogueManager;
@@ -325,7 +333,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private io.github.jvmmw.settings.MapSettings mapSettings =
         io.github.jvmmw.settings.MapSettings.defaults();
     private io.github.jvmmw.ui.EditNoteScreen editNoteScreen;
-    private io.github.jvmmw.ui.ConfirmationScreen noteDeleteConfirm;
+    private io.github.sosgames.engine.ui.ConfirmationScreen noteDeleteConfirm;
     private CustomMarkers.Marker editingMarker;
     private CustomMarkers.Marker pendingNewMarker;
     private final java.util.Map<Long, int[]> mapExteriorRasters = new java.util.HashMap<>();
@@ -819,7 +827,14 @@ public final class JvmMwApp extends ApplicationAdapter {
     private Label aimName;
     private Label aimShadow;
     private final FrameProfiler profiler = new FrameProfiler();
+    private final LogRingBuffer logBuffer = new LogRingBuffer(500);
+    private DebugWindowScreen debugWindowScreen;
+    private int debugWindowFrames;
     private boolean perfHudOn = true;
+    private int perfHudFrame;
+    private String perfHudText = "";
+    private int sceneCountsFrame;
+    private final GroundcoverProbe.Snapshot groundcoverSnapshot = new GroundcoverProbe.Snapshot(0, 0, 0, 0);
     private float yaw = START_YAW;
     private float pitch = START_PITCH;
     private float moveScale = 180f;
@@ -859,6 +874,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     private String currentVfs = "";
     private float scrollAccum;
     private String pendingKey;
+    // "Failed to find an instance of object X" repeats every frame for
+    // scripts polling a missing ref, through both MWScript sinks.
+    private final java.util.Set<String> mwFindFailureSeen =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private long loadHeartbeatStartNs;
+    private long loadHeartbeatLastNs;
     private boolean pendingKeepAuto;
     private int pendingVisibleFrames;
     private boolean cellStepping;
@@ -980,7 +1001,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     // "goldens" arg updates the goldens instead of comparing.
     private boolean uiPreviewUpdateGoldens;
     private int uiGoldenFailures;
-    private io.github.jvmmw.ui.GeometryBatch uiPreviewGeometryBatch;
+    private io.github.sosgames.engine.ui.GeometryBatch uiPreviewGeometryBatch;
     /** Avatar-only preview (launcher arg "avatar"): render just the player body on black, capture, exit. No world, sound, or UI. */
     private boolean avatarPreview;
     private float avatarPreviewYawDeg = 180f;
@@ -1300,6 +1321,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void create() {
+        RingBufferLogger.install(logBuffer);
         if (!avatarPreview) {
             BulletWorld.initNatives();
         }
@@ -1318,8 +1340,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!avatarPreview) {
             buildUi();
         }
-        if (!uiPreview && !avatarPreview) {
+        if (!uiPreview && !avatarPreview && DebugVars.lua) {
             initLuaHost();
+        } else if (!DebugVars.lua) {
+            Gdx.app.log("JVM-MW", "Lua disabled by jvmmw.debug.lua=0");
         }
         if (DebugVars.loadOmwSave != null && !DebugVars.loadOmwSave.isBlank()) {
             // Read-only .omwsave import: convert in memory and boot
@@ -1735,7 +1759,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private boolean isLoading() {
-        return cellStepping || isCellKey(pendingKey);
+        return cellStepping || isCellKey(pendingKey) || luaAttachPending();
+    }
+
+    /** True for loggable MWScript messages; find-failures only once each. */
+    private boolean firstMwFindFailure(String msg) {
+        return msg == null || !msg.startsWith("Failed to find an instance of object ")
+                || mwFindFailureSeen.add(msg);
     }
 
     private void requestLoad(String key, boolean keepAuto) {
@@ -1744,6 +1774,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         doorArrival = false;
         keepEye = false;
         pendingKey = key;
+        luaAttachQueue.clear();
+        luaAttachIndex = 0;
+        luaAttachDone = 0;
+        luaAttachTotal = 0;
+        luaAttachExteriorPending = false;
+        loadHeartbeatStartNs = 0;
+        loadHeartbeatLastNs = 0;
         pendingKeepAuto = keepAuto;
         pendingVisibleFrames = 0;
         cellStepping = false;
@@ -1914,6 +1951,27 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void pumpLoadBody() {
+        // Startup heartbeat: a slow load and a stuck load look identical
+        // on screen. Log progress every 5 seconds while loading so the
+        // log tail shows whether loading is still moving.
+        long heartbeatNow = System.nanoTime();
+        if (isLoading()) {
+            if (loadHeartbeatStartNs == 0) {
+                loadHeartbeatStartNs = heartbeatNow;
+                loadHeartbeatLastNs = heartbeatNow;
+            } else if (heartbeatNow - loadHeartbeatLastNs >= 5_000_000_000L) {
+                loadHeartbeatLastNs = heartbeatNow;
+                Gdx.app.log("JVM-MW", "still loading " + currentVfs + " after "
+                        + (heartbeatNow - loadHeartbeatStartNs) / 1_000_000_000L
+                        + "s (cellStepping=" + cellStepping
+                        + (luaAttachTotal > 0 ? ", lua=" + luaAttachDone + "/" + luaAttachTotal : "")
+                        + ")");
+            }
+        } else {
+            loadHeartbeatStartNs = 0;
+            loadHeartbeatLastNs = 0;
+        }
+        pumpLuaAttach();
         if (cellStepping && cellBuilder != null) {
             try {
                 if (cellBuilder.step(LOAD_BUDGET_BOOT_NS)) {
@@ -1989,11 +2047,15 @@ public final class JvmMwApp extends ApplicationAdapter {
         String name = currentVfs.isEmpty() ? "Ã¢â‚¬Â¦" : currentVfs.substring(currentVfs.lastIndexOf('/') + 1);
         int tick = (int) (System.currentTimeMillis() / 400 % 4);
         String dots = ".".repeat(tick);
-        if (cellStepping && cellBuilder != null) {
-            setLoaderCaption("Loading " + name + dots + "\n" + cellBuilder.gpuPhase());
+        String phase;
+        if (luaAttachPending()) {
+            phase = "lua scripts " + luaAttachDone + "/" + luaAttachTotal;
+        } else if (cellStepping && cellBuilder != null) {
+            phase = cellBuilder.gpuPhase();
         } else {
-            setLoaderCaption("Loading " + name + dots);
+            phase = "";
         }
+        setLoaderCaption("Loading " + name + dots + (phase.isEmpty() ? "" : "\n" + phase));
         if (loaderBarCell != null) {
             loaderBarCell.width(Math.max(1f, 600f * loadingFraction()));
         }
@@ -4999,6 +5061,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
+    private void toggleDebugWindowScreen() {
+        if (debugWindowScreen == null || uiStack == null || isLoading()) {
+            return;
+        }
+        if (uiStack.topScreen() == debugWindowScreen) {
+            uiStack.pop();
+        } else {
+            uiStack.push(debugWindowScreen);
+            debugWindowScreen.show();
+            if (stage != null) {
+                debugWindowScreen.onResize(stage.getWidth(), stage.getHeight());
+            }
+        }
+    }
+
     private void togglePerfHud() {
         perfHudOn = !perfHudOn;
         if (perfHud != null) {
@@ -5882,6 +5959,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float loadingFraction() {
         if (!isLoading()) {
             return 1f;
+        }
+        if (luaAttachPending()) {
+            float luaFrac = luaAttachTotal <= 0 ? 1f : (float) luaAttachDone / luaAttachTotal;
+            return 0.9f + 0.1f * luaFrac;
         }
         if (cellStepping && cellBuilder != null) {
             return 0.25f + 0.75f * cellBuilder.loadFraction();
@@ -7211,8 +7292,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
     }
 
-    /** Attach configured local scripts to every ref of a freshly loaded cell. */
+    // Pending local-script attaches for the current cell, drained a
+    // little each frame by pumpLuaAttach. The loader stays on screen
+    // (isLoading) while this runs, so its caption can show live Lua
+    // progress; the world is not shown until attach completes.
+    private final java.util.List<Object[]> luaAttachQueue = new java.util.ArrayList<>();
+    private int luaAttachIndex;
+    private int luaAttachDone;
+    private int luaAttachTotal;
+    private boolean luaAttachExteriorPending;
+
+    /** Build the attach queue for a freshly loaded cell (no attach yet). */
     private void attachLuaLocalScripts(EsmFile.LoadedCell cell) {
+        luaAttachQueue.clear();
+        luaAttachIndex = 0;
+        luaAttachDone = 0;
+        luaAttachTotal = 0;
+        luaAttachExteriorPending = false;
         if (luaHost == null || luaHandles == null || luaConfig == null || cell == null || cell.refs == null) {
             return;
         }
@@ -7226,16 +7322,52 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (entries.isEmpty()) {
                 continue;
             }
+            luaAttachQueue.add(new Object[] {ref, entries});
+            luaAttachTotal += entries.size();
+        }
+    }
+
+    private void pumpLuaAttach() {
+        if (luaAttachIndex >= luaAttachQueue.size()) {
+            if (luaAttachExteriorPending) {
+                luaAttachExteriorPending = false;
+                if (luaHost != null) {
+                    luaHost.newExterior();
+                }
+            }
+            return;
+        }
+        long deadline = System.nanoTime() + 10_000_000L;
+        while (luaAttachIndex < luaAttachQueue.size()) {
+            Object[] work = luaAttachQueue.get(luaAttachIndex++);
+            io.github.jvmmw.esm.CellRef ref = (io.github.jvmmw.esm.CellRef) work[0];
+            @SuppressWarnings("unchecked")
+            java.util.List<io.github.jvmmw.lua.LuaScriptsConfig.Entry> entries =
+                (java.util.List<io.github.jvmmw.lua.LuaScriptsConfig.Entry>) work[1];
             long handle = luaHandles.registerRef(ref);
             String key = luaHandles.keyOfHandle(handle);
             if (key != null) {
                 luaHost.attachLocalScripts(key, handle, entries);
                 luaHost.objectAdded(key);
             }
+            luaAttachDone += entries.size();
+            if (System.nanoTime() >= deadline) {
+                break;
+            }
+        }
+        if (luaAttachIndex >= luaAttachQueue.size() && luaAttachExteriorPending) {
+            luaAttachExteriorPending = false;
+            if (luaHost != null) {
+                luaHost.newExterior();
+            }
         }
     }
 
-    /** Cell-load hook: bind stable handles, attach locals, queue OnNewExterior. */
+    private boolean luaAttachPending() {
+        return luaAttachIndex < luaAttachQueue.size();
+    }
+
+    /** Cell-load hook: bind stable handles, queue local attaches + OnNewExterior. */
     private void onLuaCellLoaded(EsmFile.LoadedCell cell) {
         if (luaHandles == null || cell == null) {
             return;
@@ -7243,7 +7375,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         luaHandles.bindCurrentCell(cell);
         attachLuaLocalScripts(cell);
         if (!cell.interior && luaHost != null) {
-            luaHost.newExterior();
+            if (luaAttachQueue.isEmpty()) {
+                luaHost.newExterior();
+            } else {
+                luaAttachExteriorPending = true;
+            }
         }
     }
 
@@ -7363,8 +7499,15 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (state.preferredThirdPersonDistance <= 0) {
             state.preferredThirdPersonDistance = state.thirdPersonDistance;
         }
-        double fovDegrees = settingsStore == null ? 65
-            : settingsStore.getFloat("fov", "Camera");
+        double fovDegrees = 65;
+        if (settingsStore != null) {
+            try {
+                fovDegrees = settingsStore.getFloat("fov", "Camera");
+            } catch (IllegalStateException missing) {
+                // No Camera/fov catalog default exists; keep the 65
+                // fallback instead of aborting the Lua frame sync.
+            }
+        }
         state.baseFieldOfView = Math.toRadians(fovDegrees);
         if (state.fieldOfView <= 0) {
             state.fieldOfView = state.baseFieldOfView;
@@ -7420,7 +7563,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 () -> playerStats);
             mwWorld = world;
             io.github.jvmmw.mwscript.AppMessages messages = new io.github.jvmmw.mwscript.AppMessages(
-                () -> messageQueue, msg -> Gdx.app.log("MWScript", msg));
+                () -> messageQueue, msg -> {
+                    if (firstMwFindFailure(msg)) {
+                        Gdx.app.log("MWScript", msg);
+                    }
+                });
             mwActivation = new io.github.jvmmw.mwscript.AppActivation(() -> mwHost, world,
                 ref -> {
                     if (mwHost == null) {
@@ -8572,7 +8719,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             };
             mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
-                messages, msg -> Gdx.app.error("MWScript", msg));
+                messages, msg -> {
+                    if (firstMwFindFailure(msg)) {
+                        Gdx.app.error("MWScript", msg);
+                    }
+                });
             mwHost.setGlobalScriptPtrResolver(new io.github.jvmmw.mwscript.GlobalScripts.PtrResolver() {
                 // OpenMW globalscripts.cpp:57-69,86-96 @ f4bec41 over the live
                 // cell: by frmr (content file ignored — one content set),
@@ -11227,7 +11378,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         pruneWorn();
-        character.show(characterSheetInput(), skin);
+        character.show(StatsSheetModel.toSheetData(characterSheetInput()), skin);
         uiStack.push(character);
         character.onResize(stage.getWidth(), stage.getHeight());
     }
@@ -11769,7 +11920,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 retainedFeedAccumulator = 0f;
                 // Mirror openCharacterPane's open-time ritual (minus push).
                 pruneWorn();
-                character.show(characterSheetInput(), skin);
+                character.show(StatsSheetModel.toSheetData(characterSheetInput()), skin);
             }
         }
     }
@@ -11799,31 +11950,6 @@ public final class JvmMwApp extends ApplicationAdapter {
         feedRetainedWindows(0f);
     }
 
-    /**
-     * Morrowind-style panel: dark blue fill, pale tan border with a darker
-     * inner line. Drawn once on a 96px tile; the nine-patch insets keep the
-     * border crisp at any size.
-     */
-    private static Drawable borderedPanel(float r, float g, float b, float a) {
-        int s = 96;
-        int border = 3;
-        Pixmap pm = new Pixmap(s, s, Pixmap.Format.RGBA8888);
-        pm.setColor(r, g, b, a);
-        pm.fill();
-        pm.setColor(0.68f, 0.58f, 0.40f, 1f);
-        pm.fillRectangle(0, 0, s, border);
-        pm.fillRectangle(0, s - border, s, border);
-        pm.fillRectangle(0, 0, border, s);
-        pm.fillRectangle(s - border, 0, border, s);
-        pm.setColor(0.30f, 0.27f, 0.18f, 1f);
-        pm.fillRectangle(border, border, s - 2 * border, 1);
-        pm.fillRectangle(border, s - border - 1, s - 2 * border, 1);
-        pm.fillRectangle(border, border, 1, s - 2 * border);
-        pm.fillRectangle(s - border - 1, border, 1, s - 2 * border);
-        Texture tex = new Texture(pm);
-        pm.dispose();
-        return new NinePatchDrawable(new NinePatch(tex, border + 1, border + 1, border + 1, border + 1));
-    }
 
     /** Avatar preview setup: census records only, build the player body, frame it on black. No world, sound, or UI. */
     private void setupAvatarPreview() {
@@ -12167,7 +12293,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         input.majorSkillIds = java.util.List.of("long_blade");
         input.minorSkillIds = java.util.List.of("athletics");
         input.miscSkillIds = java.util.List.of("acrobatics");
-        character.show(input, skin);
+        character.show(StatsSheetModel.toSheetData(input), skin);
         character.onResize(stage.getWidth(), stage.getHeight());
         character.root().setVisible(true);
         stage.getRoot().addActor(character.root());
@@ -12628,108 +12754,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             saveStore = null;
             Gdx.app.log("JVM-MW", "saves open failed: " + e.getMessage());
         }
-        fontRegistry = FontRegistry.forDataEncoding(dataEncoding);
-        try {
-            fontRegistry.loadFonts(TestData::readBytes, "magic_cards_regular", "daedric_font");
-        } catch (RuntimeException e) {
-            // A missing atlas keeps whatever loaded; skin falls back below.
-        }
-        fontMeasurer = new MwFontMeasurer(fontRegistry, () -> settingsStore.guiFontSize(),
-            path -> {
-                try {
-                    TestData.readBytes(path);
-                    return true;
-                } catch (Exception e) {
-                    return false;
-                }
-            });
-        BitmapFont font = GameFonts.loadDefault(fontRegistry, TestData::readBytes, settingsStore.guiFontSize());
-        if (font == null) {
-            font = GameFonts.loadDefault();
-        }
-        MenuTextures menuTextures = MenuTextures.load();
-        Drawable panel = menuTextures != null ? menuTextures.panel()
-            : borderedPanel(0.09f, 0.11f, 0.19f, 0.95f);
-
-        Pixmap dimPm = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
-        dimPm.setColor(0.05f, 0.06f, 0.08f, 0.78f);
-        dimPm.fill();
-        Texture dimTex = new Texture(dimPm);
-        dimPm.dispose();
-        TextureRegionDrawable dim = new TextureRegionDrawable(dimTex);
-
-        skin = new Skin();
-        skin.add("default", font);
-        skin.add("DefaultFont", font);
-        skin.add("Journalbook DefaultFont", font);
-        BitmapFont scrollFont = GameFonts.loadNamed(fontRegistry, TestData::readBytes,
-            "ScrollFont", settingsStore.guiFontSize());
-        if (scrollFont != null) {
-            skin.add("ScrollFont", scrollFont);
-            skin.add("Journalbook ScrollFont", scrollFont);
-        }
-        LabelStyle ls = new LabelStyle(font, new Color(0.90f, 0.86f, 0.74f, 1f));
-        skin.add("default", ls);
-        LabelStyle titleStyle = new LabelStyle(font, new Color(0.85f, 0.70f, 0.40f, 1f));
-        titleStyle.background = dim;
-        skin.add("title", titleStyle);
-        TextButtonStyle tbs = new TextButtonStyle();
-        tbs.font = font;
-        tbs.fontColor = new Color(0.90f, 0.82f, 0.62f, 1f);
-        tbs.overFontColor = new Color(0.98f, 0.93f, 0.76f, 1f);
-        tbs.downFontColor = new Color(0.90f, 0.82f, 0.62f, 1f);
-        tbs.up = menuTextures != null ? menuTextures.buttonUp() : borderedPanel(0.16f, 0.20f, 0.34f, 1f);
-        tbs.down = menuTextures != null ? menuTextures.buttonDown() : borderedPanel(0.10f, 0.13f, 0.24f, 1f);
-        tbs.over = menuTextures != null ? menuTextures.buttonOver() : borderedPanel(0.23f, 0.28f, 0.44f, 1f);
-        skin.add("default", tbs);
-        WindowStyle ws = new WindowStyle(font, new Color(0.85f, 0.70f, 0.40f, 1f), panel);
-        skin.add("default", ws);
-        // CountDialog and the other text fields look this style up
-        // by the name "default"; without it the app dies at startup.
-        com.badlogic.gdx.scenes.scene2d.ui.TextField.TextFieldStyle tfs =
-            new com.badlogic.gdx.scenes.scene2d.ui.TextField.TextFieldStyle();
-        tfs.font = font;
-        tfs.fontColor = new Color(0.90f, 0.86f, 0.74f, 1f);
-        tfs.background = panel;
-        tfs.cursor = dim;
-        tfs.selection = dim;
-        skin.add("default", tfs);
-        Pixmap barPm = new Pixmap(8, 6, Pixmap.Format.RGBA8888);
-        barPm.setColor(0.18f, 0.22f, 0.28f, 1f);
-        barPm.fill();
-        Texture barTex = new Texture(barPm);
-        barPm.dispose();
-        Pixmap knobPm = new Pixmap(10, 16, Pixmap.Format.RGBA8888);
-        knobPm.setColor(0.72f, 0.62f, 0.42f, 1f);
-        knobPm.fill();
-        Texture knobTex = new Texture(knobPm);
-        knobPm.dispose();
-        SliderStyle sls = new SliderStyle();
-        sls.background = new TextureRegionDrawable(barTex);
-        sls.knob = new TextureRegionDrawable(knobTex);
-        skin.add("default-horizontal", sls);
-        Pixmap fillPm = new Pixmap(8, 6, Pixmap.Format.RGBA8888);
-        fillPm.setColor(0.55f, 0.85f, 0.7f, 1f);
-        fillPm.fill();
-        Texture fillTex = new Texture(fillPm);
-        fillPm.dispose();
-        ProgressBarStyle pbs = new ProgressBarStyle();
-        pbs.background = new TextureRegionDrawable(barTex);
-        pbs.knobBefore = new TextureRegionDrawable(fillTex);
-        skin.add("default-horizontal", pbs);
-        ScrollPaneStyle sps = new ScrollPaneStyle();
-        sps.vScroll = new TextureRegionDrawable(barTex).tint(new Color(0.20f, 0.24f, 0.36f, 0.9f));
-        sps.vScrollKnob = new TextureRegionDrawable(barTex).tint(new Color(0.66f, 0.56f, 0.38f, 1f));
-        if (menuTextures != null) {
-            sps.vScroll = menuTextures.scrollTrack();
-            sps.vScrollKnob = menuTextures.scrollKnob();
-            // MW_ItemView-style framed pane with a horizontal bar
-            // (the item grid scrolls sideways).
-            // Pane border and horizontal bar are set per-pane by
-            // ItemView (the global style stays vertical-only).
-        }
-
-        skin.add("default", sps);
+        MwSkinFactory.Assembly assembly = MwSkinFactory.create(dataEncoding,
+            () -> settingsStore.guiFontSize());
+        fontRegistry = assembly.fonts();
+        fontMeasurer = assembly.measurer();
+        skin = assembly.skin();
+        MenuTextures menuTextures = assembly.menuTextures();
+        Drawable panel = assembly.panel();
+        BitmapFont font = assembly.font();
+        Drawable dim = assembly.dim();
 
         guiDpiRatio = Gdx.graphics != null && Gdx.graphics.getWidth() > 0
             ? Gdx.graphics.getBackBufferWidth() / Gdx.graphics.getWidth() : 1;
@@ -12742,7 +12775,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 Gdx.graphics.getHeight(), guiScaleFactor);
         ScreenViewport guiViewport = new ScreenViewport();
         guiViewport.setUnitsPerPixel(guiUpp);
-        uiPreviewGeometryBatch = uiPreviewGeo ? new io.github.jvmmw.ui.GeometryBatch() : null;
+        uiPreviewGeometryBatch = uiPreviewGeo ? new io.github.sosgames.engine.ui.GeometryBatch() : null;
         stage = new Stage(guiViewport,
             uiPreviewGeometryBatch != null ? uiPreviewGeometryBatch
                 : new com.badlogic.gdx.graphics.g2d.SpriteBatch());
@@ -12838,6 +12871,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 dispatchScreenResize(screen, stage.getWidth(), stage.getHeight());
             }
         });
+        UiProbe.bind(uiStack);
+        UiProbe.bindRectStore(uiProbeRectStore());
         dragAndDrop = new DragAndDrop();
         dragAndDrop.setListener(new DragAndDrop.Listener() {
             @Override
@@ -12965,8 +13000,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         });
-        consoleScreen = new io.github.jvmmw.ui.ConsoleScreen(skin, panel,
-            menuTextures == null ? null : menuTextures.divider());
+        consoleScreen = new io.github.sosgames.engine.ui.ConsoleScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider(), io.github.jvmmw.debug.EngineConsole::run);
         inventory = new InventoryWindow(skin, panel,
             menuTextures == null ? null : menuTextures.thinPanel(),
             menuTextures == null ? null : menuTextures.divider(),
@@ -13967,6 +14002,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                 uiStack.pop();
             }
         });
+        debugWindowScreen = new DebugWindowScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        debugWindowScreen.setLogProvider(() -> logBuffer.lines());
+        debugWindowScreen.setProfilerProvider(() -> profiler.profilerRows());
+        debugWindowScreen.setCloseAction(() -> {
+            if (uiStack != null) {
+                uiStack.pop();
+            }
+        });
         debugToggles.setToggles(java.util.List.of(
             new DebugTogglesScreen.Toggle("Perf HUD", () -> perfHudOn, this::togglePerfHud),
             new DebugTogglesScreen.Toggle("Pathgrid", () -> PathgridDebug.visible, this::togglePathgridDebug),
@@ -13975,17 +14019,20 @@ public final class JvmMwApp extends ApplicationAdapter {
             new DebugTogglesScreen.Toggle("Actor paths",
                 () -> io.github.jvmmw.render.ActorsPathsGlDebug.visible, this::toggleActorPathsDebug),
             new DebugTogglesScreen.Toggle("Recast mesh",
-                () -> io.github.jvmmw.render.RecastMeshGlDebug.visible, this::toggleRecastMeshDebug)));
+                () -> io.github.jvmmw.render.RecastMeshGlDebug.visible, this::toggleRecastMeshDebug),
+            new DebugTogglesScreen.Toggle("Debug window",
+                () -> debugWindowScreen != null && uiStack != null
+                    && uiStack.topScreen() == debugWindowScreen, this::toggleDebugWindowScreen)));
         // Note editor over the map (EditNoteDialog, mapwindow.cpp:859-940
         // @ f4bec41): OK updates an edited marker or adds a new one,
         // Delete asks first (sDeleteNote), Cancel closes.
         editNoteScreen = new io.github.jvmmw.ui.EditNoteScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
-        noteDeleteConfirm = new io.github.jvmmw.ui.ConfirmationScreen(skin, panel,
+        noteDeleteConfirm = new io.github.sosgames.engine.ui.ConfirmationScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
         ((Group) editNoteScreen.root()).addActor(noteDeleteConfirm.root());
         noteDeleteConfirm.placeWindow(0f, 0f);
-        noteDeleteConfirm.setListener(new io.github.jvmmw.ui.ConfirmationScreen.Listener() {
+        noteDeleteConfirm.setListener(new io.github.sosgames.engine.ui.ConfirmationScreen.Listener() {
             @Override
             public void onOk() {
                 if (editingMarker != null) {
@@ -14437,7 +14484,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         float scrollH = Math.max(48f, height - chrome);
         height = Math.min(available, chrome + scrollH);
         scrollCell.height(scrollH).minHeight(scrollH).maxHeight(scrollH);
-        float[] fit = io.github.jvmmw.ui.UiScale.fitWindow(hudWin.getPrefWidth(), height,
+        float[] fit = io.github.sosgames.engine.ui.UiScale.fitWindow(hudWin.getPrefWidth(), height,
             stage.getWidth(), stage.getHeight());
         hudWin.setSize(fit[0], fit[1]);
         hudWin.validate();
@@ -15013,6 +15060,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                 publishDebugOverlays();
                 recastMeshGl.refreshIfChanged(root);
             }
+            if (debugWindowScreen != null && uiStack != null
+                    && uiStack.topScreen() == debugWindowScreen) {
+                if (++debugWindowFrames >= 15) {
+                    debugWindowFrames = 0;
+                    debugWindowScreen.refresh();
+                }
+            } else {
+                debugWindowFrames = 0;
+            }
             cellBuilder.setPlayerAirborneState(!BulletWorld.onGround);
             cellBuilder.setPlayerSneakingState(playerSneaking);
             float avatarYaw = (float) Math.atan2(lookDir.x, -lookDir.z);
@@ -15132,10 +15188,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         updateLoader();
         updateWalkTiles();
         fillSceneCounts();
-        if (perfLabel != null && perfHudOn) {
+        if (perfLabel != null && perfHudOn && (perfHudFrame++ % 6 == 0 || perfHudText.isEmpty())) {
             String hud = profiler.hudText();
             String debug = DebugVars.hudLine();
-            perfLabel.setText(debug.isEmpty() ? hud : hud + "\n" + debug);
+            perfHudText = debug.isEmpty() ? hud : hud + "\n" + debug;
+            perfLabel.setText(perfHudText);
         }
         syncAimName();
         syncEnemyBar();
@@ -15402,6 +15459,44 @@ public final class JvmMwApp extends ApplicationAdapter {
         copySnapshot(text);
     }
 
+    private RectStore uiProbeRectStore() {
+        return new RectStore() {
+            @Override
+            public WindowRect load(String screenName) {
+                io.github.jvmmw.settings.WindowRectSettings.Window win = uiProbeWindow(screenName);
+                if (win != null && settingsStore != null) {
+                    io.github.jvmmw.settings.WindowRectSettings.WindowRect rect =
+                        io.github.jvmmw.settings.WindowRectSettings.activeRect(
+                            io.github.jvmmw.settings.WindowRectSettings.load(settingsStore, win));
+                    return new WindowRect(rect.x(), rect.y(), rect.w(), rect.h());
+                }
+                return null;
+            }
+
+            @Override
+            public void save(String screenName, WindowRect rect) {
+                io.github.jvmmw.settings.WindowRectSettings.Window win = uiProbeWindow(screenName);
+                if (win != null) {
+                    new WindowRectStore(settingsStore, win).save(screenName, rect);
+                }
+            }
+        };
+    }
+
+    private io.github.jvmmw.settings.WindowRectSettings.Window uiProbeWindow(String screenName) {
+        return switch (screenName) {
+            case "barter" -> io.github.jvmmw.settings.WindowRectSettings.Window.BARTER;
+            case "character" -> io.github.jvmmw.settings.WindowRectSettings.Window.STATS;
+            case "container" -> io.github.jvmmw.settings.WindowRectSettings.Window.CONTAINER;
+            case "dialogue" -> io.github.jvmmw.settings.WindowRectSettings.Window.DIALOGUE;
+            case "inventory" -> io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY;
+            case "map" -> io.github.jvmmw.settings.WindowRectSettings.Window.MAP;
+            case "settings" -> io.github.jvmmw.settings.WindowRectSettings.Window.SETTINGS;
+            case "spelllist" -> io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS;
+            default -> null;
+        };
+    }
+
     private void writeSnapshotFile(String text) {
         writeSnapshotFile(text, "debug-snapshot.txt");
     }
@@ -15436,6 +15531,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         long now = System.nanoTime();
         if (shotDeadlineNanos < 0 && cellBuilder != null && loadedCell != null && !isLoading()) {
             shotDeadlineNanos = now + shotWaitNanos;
+            // Capture steps on settled frames, not loading frames.
+            if (renderer != null) {
+                renderer.resetStepLatch();
+            }
         }
         boolean due = shotDeadlineNanos >= 0 && now >= shotDeadlineNanos;
         boolean arrived = shotSeq && shotWalk && shotWalkArrived;
@@ -15468,6 +15567,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void fillSceneCounts() {
+        if (sceneCountsFrame++ % 6 == 0) {
         profiler.meshes = countMeshes(root);
         if (cellBuilder != null) {
             profiler.placed = cellBuilder.placed;
@@ -15494,10 +15594,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         }
-        GroundcoverProbe.bind(new GroundcoverProbe.Snapshot(profiler.groundcoverInstances,
-            profiler.groundcoverChunks, profiler.lastGroundcoverDraws, profiler.lastGroundcoverTris));
+        groundcoverSnapshot.instances = profiler.groundcoverInstances;
+        groundcoverSnapshot.chunks = profiler.groundcoverChunks;
+        groundcoverSnapshot.draws = profiler.lastGroundcoverDraws;
+        groundcoverSnapshot.tris = profiler.lastGroundcoverTris;
+        GroundcoverProbe.bind(groundcoverSnapshot);
         profiler.texGpu = GpuCache.texGpu();
         profiler.nifGpu = GpuCache.nifGpu();
+        }
     }
 
     private static int countMeshes(SceneNode node) {

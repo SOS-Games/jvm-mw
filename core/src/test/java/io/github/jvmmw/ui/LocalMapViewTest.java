@@ -1,5 +1,7 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiTestSupport;
+
 import com.badlogic.gdx.graphics.Texture;
 import org.junit.jupiter.api.Test;
 

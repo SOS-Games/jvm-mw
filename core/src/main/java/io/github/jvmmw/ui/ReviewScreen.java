@@ -1,5 +1,9 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.Divider;
+
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
@@ -99,7 +103,7 @@ public final class ReviewScreen extends UiScreen {
      */
     // OpenMW mwgui/review.cpp:134 @ f4bec41 (onOpen)
     public void show(String playerName, String raceName, String className, String birthSignName,
-                     StatsSheetModel.Input input) {
+                     SheetData input) {
         identityRows.clear();
         addIdentityRow("Name: " + nullToEmpty(playerName), Section.NAME);
         addIdentityRow("Race: " + nullToEmpty(raceName), Section.RACE);

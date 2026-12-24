@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-import io.github.jvmmw.ui.MessageQueue;
+import io.github.sosgames.engine.ui.MessageQueue;
 
 /**
  * App-backed {@link InterpreterContextImpl.Messages} (apps/openmw/mwscript/interpretercontext.cpp:193-201

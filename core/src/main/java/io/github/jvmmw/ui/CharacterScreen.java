@@ -1,5 +1,25 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.WindowMaximizeGesture;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.TitlePlate;
+
+import io.github.sosgames.engine.ui.StatRow;
+
+import io.github.sosgames.engine.ui.DynamicStatBar;
+
+import io.github.sosgames.engine.ui.Divider;
+
+import io.github.sosgames.engine.ui.UiScale;
+
+import io.github.sosgames.engine.ui.PinState;
+
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.Batch;
@@ -19,11 +39,10 @@ import com.badlogic.gdx.utils.Align;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Character sheet, rebuilt at the literal OpenMW layout geometry
- * (root 500x342 design px). {@link #show(StatsSheetModel.Input, Skin)}
+ * (root 500x342 design px). {@link #show(SheetData, Skin)}
  * builds the pane layout from a structured snapshot; the older
  * {@link #show(List, Skin)} plain-lines mode stays as a fallback.
  * There is no Close button (OpenMW has none here): Esc / the UI
@@ -93,7 +112,7 @@ public final class CharacterScreen extends UiScreen {
     private Texture whiteTexture;
     private TextureRegion whiteRegion;
     // Last pane-mode show, for fraction relayout on resize.
-    private StatsSheetModel.Input lastInput;
+    private SheetData lastInput;
     private Skin lastSkin;
     private boolean paneMode;
     private float curW = WINDOW_W;
@@ -127,7 +146,7 @@ public final class CharacterScreen extends UiScreen {
     }
 
     /**
-     * Layout ctor with the MwWindow frame: thinBorder is the inner
+     * Layout ctor with the UiWindow frame: thinBorder is the inner
      * ring (MenuTextures.thinPanel()) around the client area.
      */
     public CharacterScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider,
@@ -139,7 +158,7 @@ public final class CharacterScreen extends UiScreen {
         this.divider = divider;
         this.pinUpArt = pinUpArt;
         this.pinDownArt = pinDownArt;
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
+        UiWindow.Frame frame = UiWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
         frame.bodyCell().expand().fill();
@@ -159,7 +178,7 @@ public final class CharacterScreen extends UiScreen {
                 }
             }
         });
-        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, pinButton);
+        UiWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, pinButton);
         ((Group) root()).addActor(window);
     }
 
@@ -214,14 +233,14 @@ public final class CharacterScreen extends UiScreen {
      * the first fraction onResize). Title plate text is the player
      * name, as the window caption in OpenMW (statswindow.cpp:163-166).
      */
-    public void show(StatsSheetModel.Input input, Skin skin) {
+    public void show(SheetData input, Skin skin) {
         Skin useSkin = skin != null ? skin : this.skin;
-        StatsSheetModel.Input data = input != null ? input : new StatsSheetModel.Input();
+        SheetData data = input != null ? input : StatsSheetModel.toSheetData(null);
         paneMode = true;
         lastInput = data;
         lastSkin = useSkin;
         buildPaneAt(curW, curH);
-        titlePlate.setText(data.playerName == null ? "" : data.playerName);
+        titlePlate.setText(data.playerName() == null ? "" : data.playerName());
     }
 
     private void buildPaneAt(float w, float h) {
@@ -238,7 +257,7 @@ public final class CharacterScreen extends UiScreen {
      * x=0 is layout x=8 and the right pane starts at local x=212
      * (layout x=220; layout:6,122).
      */
-    private Table buildPane(StatsSheetModel.Input input, Skin skin, float w, float h) {
+    private Table buildPane(SheetData input, Skin skin, float w, float h) {
         float inL = background == null ? 0f : background.getLeftWidth();
         float inR = background == null ? 0f : background.getRightWidth();
         float inT = background == null ? 0f : background.getTopHeight();
@@ -246,7 +265,7 @@ public final class CharacterScreen extends UiScreen {
         float contentW = Math.max(0f, w - inL - inR);
         float thinT = boxBackground == null ? 0f : boxBackground.getTopHeight();
         float thinB = boxBackground == null ? 0f : boxBackground.getBottomHeight();
-        float contentH = Math.max(0f, h - inT - MwWindow.CAPTION_H - inB - thinT - thinB);
+        float contentH = Math.max(0f, h - inT - UiWindow.CAPTION_H - inB - thinT - thinB);
         // statswindow.cpp:104-139 @ f4bec41 (onWindowResize pane split).
         float[] panes = UiScale.statsPanes(w);
         float leftW = panes[0];
@@ -254,7 +273,7 @@ public final class CharacterScreen extends UiScreen {
         float boxW = Math.max(60f, leftW - BOX_GAP);
         float innerW = Math.max(40f, boxW - 2f * BOX_PAD);
         float barW = Math.max(36f, innerW - VITAL_LABEL_W - 8f);
-        float designContentH = Math.max(1f, WINDOW_H - inT - MwWindow.CAPTION_H - inB - thinT - thinB);
+        float designContentH = Math.max(1f, WINDOW_H - inT - UiWindow.CAPTION_H - inB - thinT - thinB);
         float k = contentH / designContentH;
         float vitalsH = Math.max(54f, 62f * k);
         float levelH = Math.max(54f, 62f * k);
@@ -298,14 +317,14 @@ public final class CharacterScreen extends UiScreen {
      * (layout:13-68). Values follow statswindow.cpp:150-193: int
      * truncation, health/magicka current clamped at 0, fatigue raw.
      */
-    private Table buildVitalsBox(StatsSheetModel.Input input, Skin skin, float innerW, float barW) {
+    private Table buildVitalsBox(SheetData input, Skin skin, float innerW, float barW) {
         Table box = boxTable(skin, BOX_PAD, BOX_PAD, BOX_PAD, BOX_PAD);
         // OpenMW openmw_stats_window.layout:20,38,58 @ f4bec41 (sHealth/sMagic/sFatigue)
-        box.add(vitalRow(skin, "Health", Math.max(0, (int) input.health), (int) input.maxHealth,
+        box.add(vitalRow(skin, "Health", Math.max(0, (int) input.health()), (int) input.maxHealth(),
             HEALTH_R, HEALTH_G, HEALTH_B, barW)).width(innerW).height(ROW_H).row();
-        box.add(vitalRow(skin, "Magicka", Math.max(0, (int) input.magicka), (int) input.maxMagicka,
+        box.add(vitalRow(skin, "Magicka", Math.max(0, (int) input.magicka()), (int) input.maxMagicka(),
             MAGICKA_R, MAGICKA_G, MAGICKA_B, barW)).width(innerW).height(ROW_H).row();
-        box.add(vitalRow(skin, "Fatigue", (int) input.fatigue, (int) input.maxFatigue,
+        box.add(vitalRow(skin, "Fatigue", (int) input.fatigue(), (int) input.maxFatigue(),
             FATIGUE_R, FATIGUE_G, FATIGUE_B, barW)).width(innerW).height(ROW_H).row();
         return box;
     }
@@ -325,17 +344,17 @@ public final class CharacterScreen extends UiScreen {
      * left, value right-aligned (layout:73-112). Widget names map to
      * statswindow.cpp:219-232 (RaceText/ClassText/LevelText). The
      * Level value is the absolute level when set, else the
-     * progress/total fallback (StatsSheetModel.levelProgressLine).
+     * progress/total fallback carried on the snapshot.
      */
-    private Table buildLevelBox(StatsSheetModel.Input input, Skin skin, float innerW) {
+    private Table buildLevelBox(SheetData input, Skin skin, float innerW) {
         Table box = boxTable(skin, BOX_PAD, BOX_PAD, BOX_PAD, 2f);
-        String levelText = input.level > 0 ? String.valueOf(input.level)
-            : StatsSheetModel.levelProgressLine(input.levelProgress);
+        String levelText = input.level() > 0 ? String.valueOf(input.level())
+            : input.levelProgress() + "/" + input.levelUpTotal();
         box.add(infoRow(skin, "Level", levelText))
             .width(innerW).height(ROW_H).row();
-        box.add(infoRow(skin, "Race", input.raceName == null ? "" : input.raceName))
+        box.add(infoRow(skin, "Race", input.raceName() == null ? "" : input.raceName()))
             .width(innerW).height(ROW_H).padTop(2f).row();
-        box.add(infoRow(skin, "Class", input.className == null ? "" : input.className))
+        box.add(infoRow(skin, "Class", input.className() == null ? "" : input.className()))
             .width(innerW).height(ROW_H).row();
         return box;
     }
@@ -354,21 +373,18 @@ public final class CharacterScreen extends UiScreen {
      * (statswindow.cpp:174). Bonus/malus state colours need skin
      * state colours this screen is not given, so rows stay plain.
      */
-    private Table buildAttributesBox(StatsSheetModel.Input input, Skin skin, float innerW, float rowH) {
+    private Table buildAttributesBox(SheetData input, Skin skin, float innerW, float rowH) {
         Table box = boxTable(skin, BOX_PAD, BOX_PAD, BOX_PAD, BOX_PAD);
-        String[] names = input.attributeNames;
-        int[] modified = input.attributeModified;
-        int[] bases = input.attributeBases;
-        int count = 0;
-        if (names != null && modified != null) {
-            count = Math.min(names.length, modified.length);
-        }
+        List<String> names = input.attributeNames();
+        List<Integer> modified = input.attributeModified();
+        List<Integer> bases = input.attributeBases();
+        int count = Math.min(names.size(), modified.size());
         for (int i = 0; i < count; i++) {
-            String name = names[i] == null ? "" : names[i];
-            int base = bases != null && i < bases.length ? bases[i] : modified[i];
+            String name = names.get(i) == null ? "" : names.get(i);
+            int base = i < bases.size() ? bases.get(i) : modified.get(i);
             StatRow row = new StatRow(skin);
-            row.setAttributeId(name, name);
-            row.setAttributeValue(modified[i], base);
+            row.setRowId(name, name);
+            row.setValue(modified.get(i), base);
             box.add(row).width(innerW).height(rowH).row();
         }
         return box;
@@ -383,45 +399,41 @@ public final class CharacterScreen extends UiScreen {
      * Faction rank detail and skill progress live in OpenMW
      * tooltips (statswindow.cpp:612-668,282-296) and are deferred.
      */
-    private Table buildSkillContent(StatsSheetModel.Input input, Skin skin, float spanW) {
+    private Table buildSkillContent(SheetData input, Skin skin, float spanW) {
         Table content = new Table(skin);
-        boolean hasRows = addSkillGroup(content, skin, input, input.majorSkillIds,
-            StatsSheetModel.TITLE_MAJOR, false, spanW);
-        hasRows = addSkillGroup(content, skin, input, input.minorSkillIds,
-            StatsSheetModel.TITLE_MINOR, hasRows, spanW);
-        hasRows = addSkillGroup(content, skin, input, input.miscSkillIds,
-            StatsSheetModel.TITLE_MISC, hasRows, spanW);
+        boolean hasRows = false;
+        for (SheetData.SkillGroup group : input.skillGroups()) {
+            hasRows = addSkillGroup(content, skin, group, hasRows, spanW);
+        }
         hasRows = addFactionSection(content, skin, input, hasRows, spanW);
         hasRows = addSignSection(content, skin, input, hasRows, spanW);
         if (hasRows) {
             addSeparator(content, spanW);
         }
-        content.add(valueRow(skin, "Reputation", input.reputation))
+        content.add(valueRow(skin, "Reputation", input.reputation()))
             .padLeft(SKILL_X).width(spanW).row();
-        content.add(valueRow(skin, "Bounty", input.bounty))
+        content.add(valueRow(skin, "Bounty", input.bounty()))
             .padLeft(SKILL_X).width(spanW).row();
         return content;
     }
 
     // statswindow.cpp:490-539 @ f4bec41 (addSkills): heading stands
-    // when the id list is non-empty; unknown/unvalued skills skip.
-    private boolean addSkillGroup(Table content, Skin skin, StatsSheetModel.Input input,
-        List<String> skillIds, String title, boolean hasRows, float spanW) {
-        if (skillIds == null || skillIds.isEmpty()) {
-            return hasRows;
-        }
+    // when the group exists (the builder omits empty id lists);
+    // unknown skills skip.
+    private boolean addSkillGroup(Table content, Skin skin, SheetData.SkillGroup group,
+        boolean hasRows, float spanW) {
         if (hasRows) {
             addSeparator(content, spanW);
         }
-        content.add(new Label(title, skin)).width(spanW).align(Align.left).row();
-        for (String skillId : skillIds) {
-            StatsSheetModel.SkillRow skill = findSkill(input, skillId);
+        content.add(new Label(group.title() == null ? "" : group.title(), skin))
+            .width(spanW).align(Align.left).row();
+        for (SheetData.SkillRow skill : group.rows()) {
             if (skill == null || !skill.known()) {
                 continue;
             }
             StatRow row = new StatRow(skin);
-            row.setSkillId(skillId, skill.name() == null ? "" : skill.name());
-            row.setSkillValue((int) skill.modified(), (int) skill.base());
+            row.setRowId(skill.id(), skill.name() == null ? "" : skill.name());
+            row.setValue((int) skill.modified(), (int) skill.base());
             content.add(row).padLeft(SKILL_X).width(spanW).row();
         }
         return true;
@@ -430,14 +442,12 @@ public final class CharacterScreen extends UiScreen {
     // statswindow.cpp:587-670 @ f4bec41: section omitted when no
     // faction is visible; hidden factions skip (:597-598). Inline
     // rows are faction names only (:612); detail is tooltip text.
-    private boolean addFactionSection(Table content, Skin skin, StatsSheetModel.Input input,
+    private boolean addFactionSection(Table content, Skin skin, SheetData input,
         boolean hasRows, float spanW) {
-        List<StatsSheetModel.FactionRow> visible = new ArrayList<>();
-        if (input.factions != null) {
-            for (StatsSheetModel.FactionRow faction : input.factions) {
-                if (faction != null && !faction.hidden()) {
-                    visible.add(faction);
-                }
+        List<SheetData.FactionRow> visible = new ArrayList<>();
+        for (SheetData.FactionRow faction : input.factions()) {
+            if (faction != null && !faction.hidden()) {
+                visible.add(faction);
             }
         }
         if (visible.isEmpty()) {
@@ -448,7 +458,7 @@ public final class CharacterScreen extends UiScreen {
         }
         content.add(new Label(StatsSheetModel.TITLE_FACTION, skin))
             .width(spanW).align(Align.left).row();
-        for (StatsSheetModel.FactionRow faction : visible) {
+        for (SheetData.FactionRow faction : visible) {
             content.add(new Label(faction.name() == null ? "" : faction.name(), skin))
                 .padLeft(SKILL_X).align(Align.left).row();
         }
@@ -456,9 +466,9 @@ public final class CharacterScreen extends UiScreen {
     }
 
     // statswindow.cpp:672-684 @ f4bec41: omitted when no birth sign.
-    private boolean addSignSection(Table content, Skin skin, StatsSheetModel.Input input,
+    private boolean addSignSection(Table content, Skin skin, SheetData input,
         boolean hasRows, float spanW) {
-        if (input.birthSignName == null || input.birthSignName.isEmpty()) {
+        if (input.birthSignName() == null || input.birthSignName().isEmpty()) {
             return hasRows;
         }
         if (hasRows) {
@@ -466,14 +476,14 @@ public final class CharacterScreen extends UiScreen {
         }
         content.add(new Label(StatsSheetModel.TITLE_SIGN, skin))
             .width(spanW).align(Align.left).row();
-        content.add(new Label(input.birthSignName, skin)).padLeft(SKILL_X).align(Align.left).row();
+        content.add(new Label(input.birthSignName(), skin)).padLeft(SKILL_X).align(Align.left).row();
         return true;
     }
 
     private StatRow valueRow(Skin skin, String name, int value) {
         StatRow row = new StatRow(skin);
-        row.setSkillId(name, name);
-        row.setSkillValue(value, value);
+        row.setRowId(name, name);
+        row.setValue(value, value);
         return row;
     }
 
@@ -509,22 +519,6 @@ public final class CharacterScreen extends UiScreen {
         box.padRight(padRight);
         box.padBottom(padBottom);
         return box;
-    }
-
-    private static StatsSheetModel.SkillRow findSkill(StatsSheetModel.Input input, String skillId) {
-        if (skillId == null || input.skillValues == null) {
-            return null;
-        }
-        StatsSheetModel.SkillRow direct = input.skillValues.get(skillId);
-        if (direct != null) {
-            return direct;
-        }
-        for (Map.Entry<String, StatsSheetModel.SkillRow> entry : input.skillValues.entrySet()) {
-            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(skillId)) {
-                return entry.getValue();
-            }
-        }
-        return null;
     }
 
     private TextureRegion whiteRegion() {
@@ -582,7 +576,7 @@ public final class CharacterScreen extends UiScreen {
             }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
-            io.github.jvmmw.settings.WindowRectSettings.Window.STATS, store, () -> winSettings,
+            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.STATS), "character",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
         // Pin state from [Windows] (windowmanagerimp.cpp:2226-2240 @ f4bec41):
@@ -622,9 +616,10 @@ public final class CharacterScreen extends UiScreen {
      */
     public void onResize(float stageWidth, float stageHeight) {
         if (paneMode) {
-            float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
+            var trackedRect = windowRect();
+        float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
             buildPaneAt(WINDOW_W, WINDOW_H);
-            MwWindow.packFit(window, stageWidth, stageHeight, WINDOW_W, WINDOW_H);
+            UiWindow.packFit(window, stageWidth, stageHeight, WINDOW_W, WINDOW_H);
             curW = window.getWidth();
             curH = window.getHeight();
             if (curW != WINDOW_W || curH != WINDOW_H) {
@@ -634,7 +629,7 @@ public final class CharacterScreen extends UiScreen {
                 Math.max(0f, Math.min(rect[0], stageWidth - curW)),
                 Math.max(0f, Math.min(rect[1] + rect[3] - curH, stageHeight - curH)));
         } else {
-            MwWindow.packFit(window, stageWidth, stageHeight);
+            UiWindow.packFit(window, stageWidth, stageHeight);
             // Inset 12px at top so the caption plate stays on screen.
             window.setPosition(0f, stageHeight - window.getHeight() - 12f);
         }

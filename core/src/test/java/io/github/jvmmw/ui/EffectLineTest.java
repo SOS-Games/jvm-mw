@@ -4,6 +4,7 @@ import io.github.jvmmw.esm.EffectDisplayText;
 import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.MagicRules;
 
+
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -19,29 +20,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class EffectLineTest {
 
-    private static final EffectLine.Strings STRINGS = new EffectLine.Strings(
+    private static final EffectLineData.Strings STRINGS = new EffectLineData.Strings(
             "ABSORB", "DAMAGE", "DRAIN", "FORTIFY", "RESTORE",
             "point", "points", "%", "feet", "level", "levels", "to",
             "second", "seconds", "xINT", "for", "on", "self", "touch", "target");
 
-    private static EffectLine.Params params(int magnMin, int magnMax, int range, int duration, int area) {
-        return new EffectLine.Params(
+    private static EffectLineData.Params params(int magnMin, int magnMax, int range, int duration, int area) {
+        return new EffectLineData.Params(
                 MagicRules.EFFECT_FIRE_DAMAGE, 0, 0, magnMin, magnMax, range, duration, area,
                 false, false, false, true);
     }
 
-    private static EffectLine.MagicEffectInfo info(int displayType) {
-        return new EffectLine.MagicEffectInfo(
+    private static EffectLineData.MagicEffectInfo info(int displayType) {
+        return new EffectLineData.MagicEffectInfo(
                 MagicRules.EFFECT_FIRE_DAMAGE, "Fire Damage", 0, displayType, null, null);
     }
 
-    private static String compose(EffectLine.Params params, EffectLine.MagicEffectInfo info) {
+    private static String compose(EffectLineData.Params params, EffectLineData.MagicEffectInfo info) {
         return EffectLine.compose(params, info, STRINGS);
     }
 
     @Test
     void unknownEffectIsQuestionMark() {
-        EffectLine.Params unknown = new EffectLine.Params(
+        EffectLineData.Params unknown = new EffectLineData.Params(
                 MagicRules.EFFECT_FIRE_DAMAGE, 0, 0, 5, 5, EffectLine.RANGE_SELF, 60, 0,
                 false, false, false, false);
         assertEquals("?", compose(unknown, info(EffectDisplayText.MDT_POINTS)));
@@ -117,7 +118,7 @@ class EffectLineTest {
         assertEquals("Fire Damage for 60 seconds on self",
                 compose(params(0, 0, EffectLine.RANGE_SELF, 60, 0), info(EffectDisplayText.MDT_POINTS)));
         // noMagnitude suppresses even nonzero magnitudes (widgets.cpp:395).
-        EffectLine.Params suppressed = new EffectLine.Params(
+        EffectLineData.Params suppressed = new EffectLineData.Params(
                 MagicRules.EFFECT_FIRE_DAMAGE, 0, 0, 5, 5, EffectLine.RANGE_SELF, 60, 0,
                 false, false, true, true);
         assertEquals("Fire Damage for 60 seconds on self",
@@ -133,7 +134,7 @@ class EffectLineTest {
         assertEquals("Fire Damage 5 points for 1 second on self",
                 compose(params(5, 5, EffectLine.RANGE_SELF, -1, 0), info(EffectDisplayText.MDT_POINTS)));
         // AppliedOnce keeps 0, and 0 suppresses the duration text.
-        EffectLine.MagicEffectInfo appliedOnce = new EffectLine.MagicEffectInfo(
+        EffectLineData.MagicEffectInfo appliedOnce = new EffectLineData.MagicEffectInfo(
                 MagicRules.EFFECT_FIRE_DAMAGE, "Fire Damage", MagicRules.FLAG_APPLIED_ONCE,
                 EffectDisplayText.MDT_POINTS, null, null);
         assertEquals("Fire Damage 5 points on self",
@@ -145,7 +146,7 @@ class EffectLineTest {
 
     @Test
     void noDurationFlagSuppressesDurationText() {
-        EffectLine.MagicEffectInfo noDuration = new EffectLine.MagicEffectInfo(
+        EffectLineData.MagicEffectInfo noDuration = new EffectLineData.MagicEffectInfo(
                 MagicRules.EFFECT_FIRE_DAMAGE, "Fire Damage", MagicRules.FLAG_NO_DURATION,
                 EffectDisplayText.MDT_POINTS, null, null);
         assertEquals("Fire Damage 5 points on self",
@@ -155,7 +156,7 @@ class EffectLineTest {
     @Test
     void constantEffectsSuppressDurationAreaAndTarget() {
         // isConstant skips the whole duration/area/target block (widgets.cpp:442-474).
-        EffectLine.Params constant = new EffectLine.Params(
+        EffectLineData.Params constant = new EffectLineData.Params(
                 MagicRules.EFFECT_FIRE_DAMAGE, 0, 0, 5, 5, EffectLine.RANGE_TARGET, 60, 10,
                 false, true, false, true);
         assertEquals("Fire Damage 5 points", compose(constant, info(EffectDisplayText.MDT_POINTS)));
@@ -174,7 +175,7 @@ class EffectLineTest {
     @Test
     void noTargetAndUnknownRangeVariants() {
         // noTarget (potions) drops " on <range>" entirely (widgets.cpp:462).
-        EffectLine.Params potion = new EffectLine.Params(
+        EffectLineData.Params potion = new EffectLineData.Params(
                 MagicRules.EFFECT_FIRE_DAMAGE, 0, 0, 5, 5, EffectLine.RANGE_SELF, 60, 0,
                 true, false, false, true);
         assertEquals("Fire Damage 5 points for 60 seconds",
@@ -187,13 +188,13 @@ class EffectLineTest {
     @Test
     void skillAndAttributeVerbsReplaceEffectName() {
         // DrainSkill+TargetSkill: verb "DRAIN" + " " + skill name (magiceffects.cpp:194,205-208).
-        EffectLine.MagicEffectInfo drainSkill = new EffectLine.MagicEffectInfo(
+        EffectLineData.MagicEffectInfo drainSkill = new EffectLineData.MagicEffectInfo(
                 MagicRules.EFFECT_DRAIN_SKILL, "Drain Skill", EffectLine.FLAG_TARGET_SKILL,
                 EffectDisplayText.MDT_POINTS, "Destruction", null);
         assertEquals("DRAIN Destruction 5 points for 60 seconds on self",
                 compose(params(5, 5, EffectLine.RANGE_SELF, 60, 0), drainSkill));
         // FortifyAttribute+TargetAttribute: "FORTIFY" + " " + attribute name.
-        EffectLine.MagicEffectInfo fortifyAttribute = new EffectLine.MagicEffectInfo(
+        EffectLineData.MagicEffectInfo fortifyAttribute = new EffectLineData.MagicEffectInfo(
                 MagicRules.EFFECT_FORTIFY_ATTRIBUTE, "Fortify Attribute", EffectLine.FLAG_TARGET_ATTRIBUTE,
                 EffectDisplayText.MDT_POINTS, null, "Strength");
         assertEquals("FORTIFY Strength 5 points for 60 seconds on self",
@@ -203,17 +204,17 @@ class EffectLineTest {
     @Test
     void unmatchedVerbAndEmptyVerbFallBackToEffectName() {
         // DrainHealth is in no verb pair: name kept, then " "+skill appended (cpp:202-208).
-        EffectLine.MagicEffectInfo drainHealth = new EffectLine.MagicEffectInfo(
+        EffectLineData.MagicEffectInfo drainHealth = new EffectLineData.MagicEffectInfo(
                 MagicRules.EFFECT_DRAIN_HEALTH, "Drain Health", EffectLine.FLAG_TARGET_SKILL,
                 EffectDisplayText.MDT_POINTS, "Alchemy", null);
         assertEquals("Drain Health Alchemy 5 points for 60 seconds on self",
                 compose(params(5, 5, EffectLine.RANGE_SELF, 60, 0), drainHealth));
         // Empty sDrain (null -> "") leaves spellLine empty, so the name fallback fires (cpp:202-203).
-        EffectLine.Strings noDrain = new EffectLine.Strings(
+        EffectLineData.Strings noDrain = new EffectLineData.Strings(
                 "ABSORB", "DAMAGE", null, "FORTIFY", "RESTORE",
                 "point", "points", "%", "feet", "level", "levels", "to",
                 "second", "seconds", "xINT", "for", "on", "self", "touch", "target");
-        EffectLine.MagicEffectInfo drainSkill = new EffectLine.MagicEffectInfo(
+        EffectLineData.MagicEffectInfo drainSkill = new EffectLineData.MagicEffectInfo(
                 MagicRules.EFFECT_DRAIN_SKILL, "Drain Skill", EffectLine.FLAG_TARGET_SKILL,
                 EffectDisplayText.MDT_POINTS, "Destruction", null);
         assertEquals("Drain Skill Destruction 5 points for 60 seconds on self",
@@ -223,7 +224,7 @@ class EffectLineTest {
     @Test
     void defaultsMirrorCppConstructor() {
         // widgets.hpp:44-48: magnitudes/range/duration -1, area 0, known true.
-        EffectLine.Params defaults = EffectLine.Params.defaults();
+        EffectLineData.Params defaults = EffectLineData.Params.defaults();
         assertEquals(-1, defaults.magnMin());
         assertEquals(-1, defaults.magnMax());
         assertEquals(-1, defaults.range());
@@ -240,9 +241,9 @@ class EffectLineTest {
         // EsmEffect ctor: (effectId, skill, attribute, range, area, duration, magnMin, magnMax).
         EsmEffect first = new EsmEffect(MagicRules.EFFECT_FIRE_DAMAGE, 3, 0, 0, 0, 60, 5, 9);
         EsmEffect second = new EsmEffect(MagicRules.EFFECT_FORTIFY_ATTRIBUTE, 0, 7, 2, 10, 1, 1, 1);
-        List<EffectLine.Params> result = EffectLine.effectListFromEsm(List.of(first, second));
+        List<EffectLineData.Params> result = EffectLine.effectListFromEsm(List.of(first, second));
         assertEquals(2, result.size());
-        EffectLine.Params a = result.get(0);
+        EffectLineData.Params a = result.get(0);
         assertEquals(MagicRules.EFFECT_FIRE_DAMAGE, a.effectId());
         assertEquals(3, a.skill());
         assertEquals(0, a.attribute());
@@ -253,7 +254,7 @@ class EffectLineTest {
         assertEquals(0, a.area());
         assertTrue(a.known());
         assertFalse(a.isConstant());
-        EffectLine.Params b = result.get(1);
+        EffectLineData.Params b = result.get(1);
         assertEquals(7, b.attribute());
         assertEquals(2, b.range());
         assertEquals(10, b.area());

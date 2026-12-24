@@ -105,4 +105,16 @@ class FrameProfilerTest {
         assertTrue(loaded.toString().contains("groundcover=123 groundcoverChunks=4"),
             loaded.toString());
     }
+
+    @Test
+    void profilerRowsNameEverySection() {
+        FrameProfiler profiler = new FrameProfiler();
+        profiler.beginFrame();
+        profiler.endFrame();
+        java.util.List<String> rows = profiler.profilerRows();
+        assertEquals(11, rows.size());
+        assertTrue(rows.get(0).contains("fps"), rows.toString());
+        assertTrue(rows.stream().anyMatch(row -> row.startsWith("update cpu")), rows.toString());
+        assertTrue(rows.stream().anyMatch(row -> row.startsWith("hud cpu")), rows.toString());
+    }
 }

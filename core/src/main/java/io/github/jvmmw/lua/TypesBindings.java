@@ -87,6 +87,7 @@ public final class TypesBindings implements LuaBindingPackage {
                 continue;
             }
             // Arbitrary string keys (record ids like "Dark Elf") via entry().
+            // Repeat installs reuse the engine-side conversion cache.
             table.entry(id, record);
         }
     }

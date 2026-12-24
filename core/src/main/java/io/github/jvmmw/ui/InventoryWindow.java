@@ -1,5 +1,27 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.CountDialog;
+
+import io.github.sosgames.engine.ui.WindowMaximizeGesture;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiStack;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.TitlePlate;
+
+import io.github.sosgames.engine.ui.DynamicStatBar;
+
+import io.github.sosgames.engine.ui.Divider;
+
+import io.github.sosgames.engine.ui.UiScale;
+
+import io.github.sosgames.engine.ui.PinState;
+
 import io.github.jvmmw.esm.ItemModel.ItemStack;
 import io.github.jvmmw.esm.ItemSortFilter;
 import io.github.jvmmw.esm.ItemTooltipText;
@@ -221,10 +243,10 @@ public final class InventoryWindow extends UiScreen {
         this.thinT = thinBorder == null ? 0f : thinBorder.getTopHeight();
         this.thinB = thinBorder == null ? 0f : thinBorder.getBottomHeight();
         this.avatarBoxBg = avatarBoxBg;
-        // Window frame (MwWindow recipe): panel ring outside, thin
+        // Window frame (UiWindow recipe): panel ring outside, thin
         // inner ring on the body, body cell top-left. The body
         // cell gets its budget sizes at the layout below.
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
+        UiWindow.Frame frame = UiWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         Table body = frame.body();
         titlePlate = new TitlePlate(skin, titlePlateBackground);
@@ -306,7 +328,7 @@ public final class InventoryWindow extends UiScreen {
         // buttons, then FilterEdit stretching to fill the rest.
         // inventorywindow.cpp:128-135 @ f4bec41 (ctor wiring; All
         // starts selected, :135).
-        Table categories = MwWindow.tl();
+        Table categories = UiWindow.tl();
         String[] filterLabels = {"All", "Weapon", "Apparel", "Magic", "Misc"};
         // Fixed widths: auto-width buttons overflow the 350px pane at
         // the app font size (measured in the ui inventory capture).
@@ -338,9 +360,9 @@ public final class InventoryWindow extends UiScreen {
         avatarBox.add(avatarPreview).expand().fill().padLeft(1f).padTop(1f).padRight(1f).row();
         armorCell = avatarBox.add(armorRating).width(armorWidth).height(ARMOR_H);
 
-        // Top-left aligned (MwWindow.tl): the Table default center
+        // Top-left aligned (UiWindow.tl): the Table default center
         // would shift the pane right by the leftover width.
-        Table leftPane = MwWindow.tl();
+        Table leftPane = UiWindow.tl();
         encumbranceCell = leftPane.add(encumbranceBar).width(ENC_W).height(ENC_H)
             .padLeft(ENC_X).padTop(ENC_Y).align(Align.topLeft);
         leftPane.row();
@@ -348,7 +370,7 @@ public final class InventoryWindow extends UiScreen {
             .padLeft(AVATAR_X).padTop(AVATAR_TOP_GAP).align(Align.topLeft);
         leftPane.row();
 
-        Table rightPane = MwWindow.tl();
+        Table rightPane = UiWindow.tl();
         categoriesCell = rightPane.add(categories).width(RIGHT_W).height(CAT_H)
             .padTop(CAT_Y).align(Align.topLeft);
         rightPane.row();
@@ -370,7 +392,7 @@ public final class InventoryWindow extends UiScreen {
         // Fixed layout budget: body (223) plus the layout bottom
         // slack absorb the panel insets so the packed window is
         // exactly 600x300 (layout:4), whatever background is passed.
-        float spacerH = Math.max(0f, WINDOW_H - inT - MwWindow.CAPTION_H - inB - PANE_H);
+        float spacerH = Math.max(0f, WINDOW_H - inT - UiWindow.CAPTION_H - inB - PANE_H);
         float rightSlack = Math.max(0f, WINDOW_W - inL - inR - (LEFT_W + RIGHT_GAP + RIGHT_W));
         bodyCell = frame.bodyCell();
         bodyCell.width(LEFT_W + RIGHT_GAP + RIGHT_W).height(PANE_H).padRight(rightSlack);
@@ -392,7 +414,7 @@ public final class InventoryWindow extends UiScreen {
                 }
             }
         });
-        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, pinButton);
+        UiWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, pinButton);
         ((Group) root()).addActor(window);
         ((Group) root()).addActor(itemTooltip);
     }
@@ -915,7 +937,7 @@ public final class InventoryWindow extends UiScreen {
             }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
-            io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY, store, () -> winSettings,
+            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY), "inventory",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
         // Pin state from [Windows] (windowmanagerimp.cpp:2226-2240 @ f4bec41):
@@ -957,7 +979,8 @@ public final class InventoryWindow extends UiScreen {
      * units (gui-scaled viewport).
      */
     public void onResize(float stageWidth, float stageHeight) {
-        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
+        var trackedRect = windowRect();
+        float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
         // Minimum width so the filter row fits inside the frame at
         // small stage sizes: the buttons at their widest (design
         // width or text width, whichever is larger) plus a usable
@@ -980,7 +1003,7 @@ public final class InventoryWindow extends UiScreen {
         rect[3] = Math.min(stageHeight, Math.max(rect[3], WINDOW_H));
         rect[2] = Math.min(stageWidth, Math.max(rect[2], minW));
         relayout(rect[2], rect[3]);
-        MwWindow.packFit(window, stageWidth, stageHeight, minW, WINDOW_H);
+        UiWindow.packFit(window, stageWidth, stageHeight, minW, WINDOW_H);
         float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
         float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
             stageHeight - window.getHeight()));
@@ -993,7 +1016,7 @@ public final class InventoryWindow extends UiScreen {
     // heights fill the client height.
     private void relayout(float w, float h) {
         float contentW = Math.max(0f, w - inL - inR);
-        float contentH = Math.max(0f, h - inT - MwWindow.CAPTION_H - inB);
+        float contentH = Math.max(0f, h - inT - UiWindow.CAPTION_H - inB);
         float leftW = UiScale.inventoryLeftWidth(h, ARMOR_H);
         leftW = Math.max(72f, Math.min(leftW, Math.max(72f, contentW - 160f)));
         float encW = Math.max(40f, leftW - 16f);

@@ -212,67 +212,156 @@ public final class StatsSheetModel {
      * bounty, in sheet order.
      */
     public static List<String> build(Input input) {
-        List<String> lines = new ArrayList<>();
         if (input == null) {
+            return new ArrayList<>();
+        }
+        return build(toSheetData(input));
+    }
+
+    /**
+     * Same sheet lines from the plain sheet snapshot, in the
+     * same order: identity, vitals, attributes, level progress over
+     * the snapshot's own total and detail, skill groups (unknown
+     * rows skipped), factions, sign, reputation, and bounty.
+     */
+    public static List<String> build(SheetData data) {
+        List<String> lines = new ArrayList<>();
+        if (data == null) {
             return lines;
         }
-        if (!input.playerName.isEmpty()) {
-            lines.add(input.playerName);
+        if (data.playerName() != null && !data.playerName().isEmpty()) {
+            lines.add(data.playerName());
         }
-        if (!input.raceName.isEmpty()) {
-            lines.add(input.raceName);
+        if (data.raceName() != null && !data.raceName().isEmpty()) {
+            lines.add(data.raceName());
         }
-        if (!input.className.isEmpty()) {
-            lines.add(input.className);
+        if (data.className() != null && !data.className().isEmpty()) {
+            lines.add(data.className());
         }
-        lines.add(barLine("Health", input.health, input.maxHealth, true));
-        lines.add(barLine("Magicka", input.magicka, input.maxMagicka, true));
-        lines.add(barLine("Fatigue", input.fatigue, input.maxFatigue, false));
-        int attributeCount = Math.min(input.attributeNames.length, input.attributeModified.length);
+        lines.add(barLine("Health", data.health(), data.maxHealth(), true));
+        lines.add(barLine("Magicka", data.magicka(), data.maxMagicka(), true));
+        lines.add(barLine("Fatigue", data.fatigue(), data.maxFatigue(), false));
+        int attributeCount = Math.min(data.attributeNames().size(), data.attributeModified().size());
         for (int i = 0; i < attributeCount; i++) {
-            lines.add(input.attributeNames[i] + " " + input.attributeModified[i]);
+            lines.add(data.attributeNames().get(i) + " " + data.attributeModified().get(i));
         }
-        lines.add(levelProgressLine(input.levelProgress));
-        lines.addAll(levelDetailLines(input.attributeNames, input.attributeBases, input.attributeMultipliers));
-        addGroup(lines, input, input.majorSkillIds, TITLE_MAJOR);
-        addGroup(lines, input, input.minorSkillIds, TITLE_MINOR);
-        addGroup(lines, input, input.miscSkillIds, TITLE_MISC);
-        boolean factionHeader = false;
-        if (input.factions != null) {
-            for (FactionRow faction : input.factions) {
-                if (faction == null || faction.hidden()) {
+        lines.add(data.levelProgress() + "/" + data.levelUpTotal());
+        lines.addAll(levelDetailLines(
+            data.attributeNames().toArray(new String[0]),
+            data.attributeBases().stream().mapToInt(Integer::intValue).toArray(),
+            data.attributeMultipliers().stream().mapToInt(Integer::intValue).toArray()));
+        for (SheetData.SkillGroup group : data.skillGroups()) {
+            lines.add(group.title());
+            for (SheetData.SkillRow row : group.rows()) {
+                if (row == null || !row.known()) {
                     continue;
                 }
-                if (!factionHeader) {
-                    lines.add(TITLE_FACTION);
-                    factionHeader = true;
-                }
-                lines.addAll(factionLines(faction));
+                lines.add(skillLine(new SkillRow(row.id(), row.name(), row.modified(), row.base(),
+                    row.progress(), row.requirement(), row.known())));
             }
         }
-        if (!input.birthSignName.isEmpty()) {
-            lines.add(TITLE_SIGN);
-            lines.add(input.birthSignName);
+        boolean factionHeader = false;
+        for (SheetData.FactionRow faction : data.factions()) {
+            if (faction == null || faction.hidden()) {
+                continue;
+            }
+            if (!factionHeader) {
+                lines.add(TITLE_FACTION);
+                factionHeader = true;
+            }
+            lines.addAll(factionLines(new FactionRow(faction.id(), faction.name(), faction.hidden(),
+                faction.expelled(), faction.rank(), faction.rankNames(),
+                faction.attribute1Name(), faction.attribute1Requirement(),
+                faction.attribute2Name(), faction.attribute2Requirement(),
+                faction.favoriteSkillNames(), faction.primarySkillRequirement(),
+                faction.favouredSkillRequirement())));
         }
-        lines.add("Reputation " + input.reputation);
-        lines.add("Bounty " + input.bounty);
+        if (data.birthSignName() != null && !data.birthSignName().isEmpty()) {
+            lines.add(TITLE_SIGN);
+            lines.add(data.birthSignName());
+        }
+        lines.add("Reputation " + data.reputation());
+        lines.add("Bounty " + data.bounty());
         return lines;
     }
 
-    // statswindow.cpp:490-539 @ f4bec41 (addSkills): the group title
-    // stands when the id list is non-empty, even if every row skips.
-    private static void addGroup(List<String> lines, Input input, List<String> skillIds, String title) {
+    /**
+     * Fills the plain sheet snapshot from this sheet's
+     * Morrowind-typed input: a pure reshape. Skill groups keep the
+     * titled, non-empty lists and every found row (known flag kept);
+     * factions copy verbatim, hidden ones included.
+     */
+    public static SheetData toSheetData(Input input) {
+        if (input == null) {
+            return new SheetData("", "", "", "", 0f, 0f, 0f, 0f, 0f, 0f,
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                0, 0, 0, SkillRules.LEVEL_UP_TOTAL, 0);
+        }
+        List<SheetData.SkillGroup> groups = new ArrayList<>();
+        addDtoGroup(groups, input, input.majorSkillIds, TITLE_MAJOR);
+        addDtoGroup(groups, input, input.minorSkillIds, TITLE_MINOR);
+        addDtoGroup(groups, input, input.miscSkillIds, TITLE_MISC);
+        List<SheetData.FactionRow> factions = new ArrayList<>();
+        if (input.factions != null) {
+            for (FactionRow faction : input.factions) {
+                if (faction != null) {
+                    factions.add(new SheetData.FactionRow(faction.id(), faction.name(), faction.hidden(),
+                        faction.expelled(), faction.rank(), faction.rankNames(),
+                        faction.attribute1Name(), faction.attribute1Requirement(),
+                        faction.attribute2Name(), faction.attribute2Requirement(),
+                        faction.favoriteSkillNames(), faction.primarySkillRequirement(),
+                        faction.favouredSkillRequirement()));
+                }
+            }
+        }
+        return new SheetData(nz(input.playerName), nz(input.raceName), nz(input.className),
+            nz(input.birthSignName),
+            input.health, input.maxHealth, input.magicka, input.maxMagicka, input.fatigue, input.maxFatigue,
+            boxedStrings(input.attributeNames), boxedInts(input.attributeModified),
+            boxedInts(input.attributeBases), boxedInts(input.attributeMultipliers), groups, factions,
+            input.reputation, input.bounty, input.levelProgress, SkillRules.LEVEL_UP_TOTAL, input.level);
+    }
+
+    private static void addDtoGroup(List<SheetData.SkillGroup> groups, Input input,
+                                    List<String> skillIds, String title) {
         if (skillIds == null || skillIds.isEmpty()) {
             return;
         }
-        lines.add(title);
+        List<SheetData.SkillRow> rows = new ArrayList<>();
         for (String skillId : skillIds) {
             SkillRow skill = findSkill(input, skillId);
-            if (skill == null || !skill.known()) {
-                continue;
+            if (skill != null) {
+                rows.add(new SheetData.SkillRow(skillId, skill.name(), skill.modified(), skill.base(),
+                    skill.progress(), skill.requirement(), skill.known()));
             }
-            lines.add(skillLine(skill));
         }
+        groups.add(new SheetData.SkillGroup(title, rows));
+    }
+
+    private static String nz(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static List<String> boxedStrings(String[] values) {
+        if (values == null) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>(values.length);
+        for (String value : values) {
+            result.add(nz(value));
+        }
+        return result;
+    }
+
+    private static List<Integer> boxedInts(int[] values) {
+        if (values == null) {
+            return List.of();
+        }
+        List<Integer> result = new ArrayList<>(values.length);
+        for (int value : values) {
+            result.add(value);
+        }
+        return result;
     }
 
     private static SkillRow findSkill(Input input, String skillId) {

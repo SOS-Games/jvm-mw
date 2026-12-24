@@ -1,5 +1,21 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.WindowMaximizeGesture;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.TitlePlate;
+
+import io.github.sosgames.engine.ui.Divider;
+
+import io.github.sosgames.engine.ui.UiScale;
+
+import io.github.sosgames.engine.ui.PinState;
+
 import io.github.jvmmw.actor.EffectInstance;
 import io.github.jvmmw.actor.SpellListModel;
 import io.github.jvmmw.esm.EsmMagicEffect;
@@ -244,7 +260,7 @@ public final class SpellListScreen extends UiScreen {
         // strip below (three-row top stack, no overlap).
         Table captionBar = new Table(skin);
         captionBar.setBackground(titlePlateBackground);
-        Cell<?> captionCell = window.add(captionBar).fillX().height(MwWindow.CAPTION_H).align(Align.left);
+        Cell<?> captionCell = window.add(captionBar).fillX().height(UiWindow.CAPTION_H).align(Align.left);
         window.row();
         effectsCell = window.add(effectsStrip).fillX().height(EFFECTS_H).align(Align.left);
         window.row();
@@ -268,7 +284,7 @@ public final class SpellListScreen extends UiScreen {
                 }
             }
         });
-        MwWindow.captionCells(captionBar, captionCell, titlePlate, pinButton);
+        UiWindow.captionCells(captionBar, captionCell, titlePlate, pinButton);
         ((Group) root()).addActor(window);
     }
 
@@ -608,7 +624,7 @@ public final class SpellListScreen extends UiScreen {
             }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
-            io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS, store, () -> winSettings,
+            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.SPELLS), "spelllist",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
         // Pin state from [Windows] (windowmanagerimp.cpp:2226-2240 @ f4bec41):
@@ -647,8 +663,9 @@ public final class SpellListScreen extends UiScreen {
         // Outer size packs to content floored at the design
         // size; the fraction rect only anchors the position
         // (top-left corner at the rect's top-left).
-        MwWindow.packFit(window, stageWidth, stageHeight, WIN_W, WIN_H);
-        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
+        UiWindow.packFit(window, stageWidth, stageHeight, WIN_W, WIN_H);
+        var trackedRect = windowRect();
+        float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
         float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
         float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
             stageHeight - window.getHeight()));

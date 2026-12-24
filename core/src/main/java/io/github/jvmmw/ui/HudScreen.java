@@ -1,5 +1,7 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiScreen;
+
 import io.github.jvmmw.actor.ActorVitals;
 import io.github.jvmmw.resource.TestData;
 

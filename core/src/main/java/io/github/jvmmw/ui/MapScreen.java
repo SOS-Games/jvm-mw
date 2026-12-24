@@ -1,5 +1,21 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.WindowMaximizeGesture;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.TitlePlate;
+
+import io.github.sosgames.engine.ui.Divider;
+
+import io.github.sosgames.engine.ui.UiScale;
+
+import io.github.sosgames.engine.ui.PinState;
+
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
@@ -238,7 +254,7 @@ public final class MapScreen extends UiScreen {
                 }
             }
         });
-        MwWindow.captionCells(captionBar, captionCell, titlePlate, pinButton);
+        UiWindow.captionCells(captionBar, captionCell, titlePlate, pinButton);
         captionCell.height(Math.max(28f, titlePlate.getPrefHeight()));
         ((Group) root()).addActor(window);
         root().setVisible(false);
@@ -491,7 +507,7 @@ public final class MapScreen extends UiScreen {
             }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
         window.addListener(WindowChrome.dragListener(window,
-            io.github.jvmmw.settings.WindowRectSettings.Window.MAP, store, () -> winSettings,
+            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.MAP), "map",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
         // Pin state from [Windows] (mapwindow.cpp:1267-1272 @ f4bec41):
@@ -527,7 +543,8 @@ public final class MapScreen extends UiScreen {
      * size arrives in design units (gui-scaled viewport).
      */
     public void onResize(float stageWidth, float stageHeight) {
-        float[] rect = UiScale.fractionRect(windowRect(), stageWidth, stageHeight);
+        var trackedRect = windowRect();
+        float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
         float canvasW = Math.max(40f, rect[2] - 2f * CLIENT_X);
         float canvasH = Math.max(40f, rect[3] - CLIENT_X - 28f);
         float winW = canvasW + 2f * CLIENT_X;

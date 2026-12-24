@@ -28,6 +28,7 @@ import io.github.sosgames.engine.gl.GlConsoleModule;
 import io.github.sosgames.engine.physics.PhysicsConsoleModule;
 import io.github.sosgames.engine.threed.RenderConsoleModule;
 import io.github.sosgames.engine.threed.RenderProbe;
+import io.github.sosgames.engine.ui.UiConsoleModule;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -74,6 +75,7 @@ public final class EngineConsole {
         new GlConsoleModule().register(registry);
         new RenderConsoleModule().register(registry);
         new PhysicsConsoleModule().register(registry);
+        new UiConsoleModule().register(registry);
         registry.register(new GroundcoverStatsCommand());
         registry.register(new CombatAiCommand());
         registry.register(new BarterPricesCommand());
@@ -108,7 +110,7 @@ public final class EngineConsole {
     private static final class LuaScriptsCommand implements Command {
         @Override
         public String name() {
-            return "lua.scripts";
+            return "mw.lua.scripts";
         }
 
         @Override
@@ -400,10 +402,10 @@ public final class EngineConsole {
                 .put("enabled", DebugVars.groundcover)
                 .put("density", (double) DebugVars.groundcoverDensity)
                 .put("renderingDistance", (double) DebugVars.groundcoverRenderingDistance)
-                .put("instances", snapshot == null ? 0 : snapshot.instances())
-                .put("chunks", snapshot == null ? 0 : snapshot.chunks())
-                .put("draws", snapshot == null ? 0 : snapshot.draws())
-                .put("tris", snapshot == null ? 0 : snapshot.tris());
+                .put("instances", snapshot == null ? 0 : snapshot.instances)
+                .put("chunks", snapshot == null ? 0 : snapshot.chunks)
+                .put("draws", snapshot == null ? 0 : snapshot.draws)
+                .put("tris", snapshot == null ? 0 : snapshot.tris);
             return CommandResult.ok(data);
         }
     }

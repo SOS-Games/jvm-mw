@@ -1,5 +1,17 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.UiWindow;
+
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiScreen;
+
+import io.github.sosgames.engine.ui.TitlePlate;
+
+import io.github.sosgames.engine.ui.ClippedGroup;
+
+import io.github.sosgames.engine.ui.Divider;
+
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
@@ -163,11 +175,11 @@ public final class JournalWindowScreen extends UiScreen {
         this.dividerDrawable = divider;
         this.thinBorder = thinBorder;
         this.inT = background == null ? 0f : background.getTopHeight();
-        MwWindow.Frame frame = MwWindow.frame(skin, background, thinBorder, titlePlateBackground);
+        UiWindow.Frame frame = UiWindow.frame(skin, background, thinBorder, titlePlateBackground);
         window = frame.window();
         body = frame.body();
         titlePlate = new TitlePlate(skin, titlePlateBackground);
-        MwWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
+        UiWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, null);
         titlePlate.setText("Journal");
 
         leftContainer = pageContainer(BOOK_PAGE_WIDTH, BOOK_PAGE_HEIGHT);
@@ -798,7 +810,7 @@ public final class JournalWindowScreen extends UiScreen {
 
     /** Center the pane for this stage size, clamped on-stage. */
     public void onResize(float stageWidth, float stageHeight) {
-        MwWindow.packFit(window, stageWidth, stageHeight);
+        UiWindow.packFit(window, stageWidth, stageHeight);
         window.setPosition(
             WindowChrome.clampX(stageWidth * 0.5f - window.getWidth() * 0.5f,
                 window.getWidth(), stageWidth),

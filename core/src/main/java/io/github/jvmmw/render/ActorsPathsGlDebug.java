@@ -1,6 +1,5 @@
 package io.github.jvmmw.render;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
@@ -14,12 +13,10 @@ import java.util.Map;
  * changed. Rebuild-on-change only is binding: a per-frame MeshGpu
  * rebuild allocates VAOs.
  *
- * DIFFERS: OpenMW's ActorsPaths holds its OSG groups in its own map
- * (actorspaths.hpp:54-60); the frozen Java source exposes only
- * {@code get(actor)} and {@code size()}, no actor enumeration, so the
- * change fingerprint and the path list are read from its private
- * groups map reflectively. If that read fails, attach/refresh build
- * nothing rather than guessing. The strip polyline is expanded into
+ * OpenMW's ActorsPaths holds its OSG groups in its own map
+ * (actorspaths.hpp:54-60); the Java source polls changes via
+ * {@code version()} and enumerates stored paths through a
+ * package-private accessor. The strip polyline is expanded into
  * independent segment pairs because MeshGpu lines have no strip mode
  * here (PathgridDebug lines are independent pairs too).
  */
@@ -30,6 +27,7 @@ public final class ActorsPathsGlDebug {
     private final List<MeshGpu> owned = new ArrayList<>();
     private SceneNode group;
     private final IdentityHashMap<Object, Snapshot> snapshot = new IdentityHashMap<>();
+    private long seenVersion = -1L;
 
     private static final class Snapshot {
         final ActorsPathsDebug.AgentPath path;
@@ -83,6 +81,7 @@ public final class ActorsPathsGlDebug {
         cellRoot.addChild(group);
         group.moved = true;
         snapshot.putAll(current);
+        seenVersion = source.version();
         return group;
     }
 
@@ -91,11 +90,20 @@ public final class ActorsPathsGlDebug {
         if (!visible || group == null || cellRoot == null) {
             return false;
         }
+        long v = source.version();
+        if (v == seenVersion) {
+            if (snapshot.isEmpty()) {
+                detach();
+                return true;
+            }
+            return false;
+        }
         IdentityHashMap<Object, Snapshot> current = snapshotOf(source);
         if (current == null) {
             return false;
         }
         if (current.isEmpty() || source.size() == 0) {
+            seenVersion = v;
             detach();
             return true;
         }
@@ -109,6 +117,7 @@ public final class ActorsPathsGlDebug {
             buildPathMeshes(entry.path);
         }
         snapshot.putAll(current);
+        seenVersion = v;
         if (group.parent != cellRoot) {
             group.removeFromParent();
             cellRoot.addChild(group);
@@ -197,22 +206,12 @@ public final class ActorsPathsGlDebug {
     }
 
     private static IdentityHashMap<Object, Snapshot> snapshotOf(ActorsPathsDebug src) {
-        try {
-            Field groupsField = ActorsPathsDebug.class.getDeclaredField("groups");
-            groupsField.setAccessible(true);
-            Map<?, ?> groups = (Map<?, ?>) groupsField.get(src);
-            IdentityHashMap<Object, Snapshot> out = new IdentityHashMap<>();
-            for (Map.Entry<?, ?> e : groups.entrySet()) {
-                Field pathField = e.getValue().getClass().getDeclaredField("path");
-                pathField.setAccessible(true);
-                ActorsPathsDebug.AgentPath path =
-                    (ActorsPathsDebug.AgentPath) pathField.get(e.getValue());
-                out.put(e.getKey(), new Snapshot(path, lengthsOf(path)));
-            }
-            return out;
-        } catch (ReflectiveOperationException | RuntimeException ex) {
-            return null;
+        IdentityHashMap<Object, Snapshot> out = new IdentityHashMap<>();
+        for (Map.Entry<Object, ActorsPathsDebug.Entry> e : src.entries().entrySet()) {
+            ActorsPathsDebug.AgentPath path = e.getValue().path;
+            out.put(e.getKey(), new Snapshot(path, lengthsOf(path)));
         }
+        return out;
     }
 
     private static int[] lengthsOf(ActorsPathsDebug.AgentPath path) {

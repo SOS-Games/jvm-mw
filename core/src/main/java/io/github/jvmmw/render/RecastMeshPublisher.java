@@ -25,6 +25,9 @@ public final class RecastMeshPublisher {
 
     private final Map<Long, NavmeshCache.Tile> mSeen = new HashMap<>();
     private final Map<Long, Long> mGenerations = new HashMap<>();
+    // Deduped soup per tile instance: publish runs every frame while the
+    // overlay is visible, and re-deduping unchanged soups was its whole cost.
+    private final Map<Long, RecastMeshDebug.RawMesh> mMeshes = new HashMap<>();
 
     // OpenMW apps/openmw/mwrender/recastmesh.cpp:44-100 @ f4bec41 (update over the retained tiles)
     public void publish(RecastMeshDebug sink, String world) {
@@ -47,15 +50,18 @@ public final class RecastMeshPublisher {
             }
             long key = NavmeshCache.key(tile.x, tile.y);
             long generation;
+            RecastMeshDebug.RawMesh mesh;
             if (mSeen.get(key) == tile) {
                 generation = mGenerations.getOrDefault(key, 0L);
+                mesh = mMeshes.get(key);
             } else {
                 generation = mGenerations.getOrDefault(key, 0L) + 1;
                 mGenerations.put(key, generation);
                 mSeen.put(key, tile);
+                // OpenMW components/detournavigator/recastmeshbuilder.cpp:53-96 @ f4bec41 (makeMesh dedupe)
+                mesh = RecastMeshDebug.dedupeTriangles(tile.inputSoup, 0f, 0f, 0f);
+                mMeshes.put(key, mesh);
             }
-            // OpenMW components/detournavigator/recastmeshbuilder.cpp:53-96 @ f4bec41 (makeMesh dedupe)
-            RecastMeshDebug.RawMesh mesh = RecastMeshDebug.dedupeTriangles(tile.inputSoup, 0f, 0f, 0f);
             // 8192 = LandRecord.CELL_SIZE; 46f = maxSlopeDegrees from NavmeshBaker.recastConfig.
             inputs.add(new RecastMeshDebug.TileInput(tile.x, tile.y, generation, 0L,
                 mesh.vertices, mesh.indices, List.of(), LandRecord.CELL_SIZE, 46f));

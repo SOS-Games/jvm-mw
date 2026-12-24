@@ -1,6 +1,5 @@
 package io.github.jvmmw.render;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,13 +12,11 @@ import java.util.Set;
  * one {@code recastmesh-debug} triangle group under the cellRoot while
  * {@link #visible} is on, rebuilding only tiles whose version changed.
  *
- * DIFFERS: OpenMW's RecastMesh holds its tile groups and versions in
- * its own map (recastmesh.hpp:41-53); the frozen Java source exposes
- * only {@code get(tileX, tileY)} and {@code size()}, no tile
- * enumeration, so the per-tile version fingerprint is read from its
- * private groups map reflectively and compared with
- * {@code RecastMeshDebug.sameVersion}. If that read fails, attach
- * builds nothing and refresh reports no change rather than guessing.
+ * OpenMW's RecastMesh holds its tile groups and versions in
+ * its own map (recastmesh.hpp:41-53); the Java source polls changes
+ * via {@code version()}, enumerates tiles through a package-private
+ * accessor, and still compares per-tile versions with
+ * {@code RecastMeshDebug.sameVersion} after a change.
  */
 public final class RecastMeshGlDebug {
     public static boolean visible = false;
@@ -28,6 +25,7 @@ public final class RecastMeshGlDebug {
     private final List<MeshGpu> owned = new ArrayList<>();
     private final Map<Long, List<MeshGpu>> tiled = new HashMap<>();
     private final Map<Long, TileSnapshot> snapshot = new HashMap<>();
+    private long seenVersion = -1L;
     private SceneNode group;
 
     private static final class TileSnapshot {
@@ -86,12 +84,17 @@ public final class RecastMeshGlDebug {
         cellRoot.addChild(group);
         group.moved = true;
         snapshot.putAll(current);
+        seenVersion = source.version();
         return group;
     }
 
     // OpenMW apps/openmw/mwrender/recastmesh.cpp:44-100 @ f4bec41
     public boolean refreshIfChanged(SceneNode cellRoot) {
         if (!visible || group == null || cellRoot == null) {
+            return false;
+        }
+        long v = source.version();
+        if (v == seenVersion) {
             return false;
         }
         Map<Long, TileSnapshot> current = snapshotOf(source);
@@ -122,6 +125,7 @@ public final class RecastMeshGlDebug {
             snapshot.put(e.getKey(), now);
             changed = true;
         }
+        seenVersion = v;
         if (changed) {
             if (group.parent != cellRoot) {
                 group.removeFromParent();
@@ -181,27 +185,11 @@ public final class RecastMeshGlDebug {
     }
 
     private static Map<Long, TileSnapshot> snapshotOf(RecastMeshDebug src) {
-        try {
-            Field groupsField = RecastMeshDebug.class.getDeclaredField("groups");
-            groupsField.setAccessible(true);
-            Map<?, ?> groups = (Map<?, ?>) groupsField.get(src);
-            Map<Long, TileSnapshot> out = new HashMap<>();
-            for (Map.Entry<?, ?> e : groups.entrySet()) {
-                Object entry = e.getValue();
-                Field generationField = entry.getClass().getDeclaredField("generation");
-                generationField.setAccessible(true);
-                Field revisionField = entry.getClass().getDeclaredField("revision");
-                revisionField.setAccessible(true);
-                Field dataField = entry.getClass().getDeclaredField("data");
-                dataField.setAccessible(true);
-                out.put((Long) e.getKey(), new TileSnapshot(
-                    generationField.getLong(entry),
-                    revisionField.getLong(entry),
-                    (RecastMeshDebug.MeshData) dataField.get(entry)));
-            }
-            return out;
-        } catch (ReflectiveOperationException | RuntimeException ex) {
-            return null;
+        Map<Long, TileSnapshot> out = new HashMap<>();
+        for (Map.Entry<Long, RecastMeshDebug.Entry> e : src.entries().entrySet()) {
+            RecastMeshDebug.Entry entry = e.getValue();
+            out.put(e.getKey(), new TileSnapshot(entry.generation, entry.revision, entry.data));
         }
+        return out;
     }
 }
