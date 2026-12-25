@@ -1,7 +1,6 @@
 package io.github.jvmmw.render;
 
 import com.badlogic.gdx.math.Matrix4;
-import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
 
 import java.util.ArrayList;
@@ -13,7 +12,8 @@ import java.util.Locale;
  * World pose is parent’s world times local. Static pieces keep the world
  * pose from load. A direct child of the cell root is a chunk: one world
  * box around its meshes. The renderer skips a chunk that is off camera
- * instead of testing every mesh inside it.
+ * instead of testing every mesh inside it. Skinned meshes contribute
+ * their posed vertex box, so a rebuilt chunk follows the current pose.
  *
  * actor marks NPCs and creatures so water reflections skip them.
  * skipMeshes is collision or marker extra data from the .nif (not drawn).
@@ -21,7 +21,7 @@ import java.util.Locale;
  * moved means the local pose changed and this chunk needs updateWorld.
  */
 public final class SceneNode {
-    private static final Vector3 CORNER = new Vector3();
+    private static final BoundingBox SCRATCH_BOX = new BoundingBox();
 
     public String name = "";
     public SceneNode parent;
@@ -117,39 +117,28 @@ public final class SceneNode {
     private void absorb(SceneNode node) {
         if (!node.skipMeshes) {
             for (int i = 0; i < node.meshes.size(); i++) {
-                MeshGpu mesh = node.meshes.get(i).mesh;
-                if (mesh.localMin[0] > mesh.localMax[0]) {
+                SCRATCH_BOX.inf();
+                node.meshes.get(i).expandWorldAabb(node.world, SCRATCH_BOX);
+                if (SCRATCH_BOX.min.x > SCRATCH_BOX.max.x) {
                     continue;
                 }
-                Matrix4 w = node.world;
-                for (int x = 0; x < 2; x++) {
-                    for (int y = 0; y < 2; y++) {
-                        for (int z = 0; z < 2; z++) {
-                            CORNER.set(
-                                x == 0 ? mesh.localMin[0] : mesh.localMax[0],
-                                y == 0 ? mesh.localMin[1] : mesh.localMax[1],
-                                z == 0 ? mesh.localMin[2] : mesh.localMax[2]);
-                            CORNER.mul(w);
-                            if (CORNER.x < bMinX) {
-                                bMinX = CORNER.x;
-                            }
-                            if (CORNER.y < bMinY) {
-                                bMinY = CORNER.y;
-                            }
-                            if (CORNER.z < bMinZ) {
-                                bMinZ = CORNER.z;
-                            }
-                            if (CORNER.x > bMaxX) {
-                                bMaxX = CORNER.x;
-                            }
-                            if (CORNER.y > bMaxY) {
-                                bMaxY = CORNER.y;
-                            }
-                            if (CORNER.z > bMaxZ) {
-                                bMaxZ = CORNER.z;
-                            }
-                        }
-                    }
+                if (SCRATCH_BOX.min.x < bMinX) {
+                    bMinX = SCRATCH_BOX.min.x;
+                }
+                if (SCRATCH_BOX.min.y < bMinY) {
+                    bMinY = SCRATCH_BOX.min.y;
+                }
+                if (SCRATCH_BOX.min.z < bMinZ) {
+                    bMinZ = SCRATCH_BOX.min.z;
+                }
+                if (SCRATCH_BOX.max.x > bMaxX) {
+                    bMaxX = SCRATCH_BOX.max.x;
+                }
+                if (SCRATCH_BOX.max.y > bMaxY) {
+                    bMaxY = SCRATCH_BOX.max.y;
+                }
+                if (SCRATCH_BOX.max.z > bMaxZ) {
+                    bMaxZ = SCRATCH_BOX.max.z;
                 }
             }
         }
@@ -161,7 +150,7 @@ public final class SceneNode {
     public void collectAabb(BoundingBox box) {
         if (!skipMeshes) {
             for (MeshInstance inst : meshes) {
-                inst.mesh.expandWorldAabb(world, box);
+                inst.expandWorldAabb(world, box);
             }
         }
         for (SceneNode child : children) {

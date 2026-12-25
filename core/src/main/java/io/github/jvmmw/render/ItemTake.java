@@ -19,9 +19,11 @@ import java.util.Iterator;
 import java.util.List;
 
 /**
- * E on a world item: the mesh leaves the scene (no inventory) and its
- * Bullet hull goes with it. Books only log a line. Fixture lights that you
- * cannot carry stay put.
+ * E on a world item: the mesh leaves the scene and its Bullet hull goes
+ * with it. A winning book pick never reaches this take path from the E
+ * key (JvmMwApp opens the reading pane first); {@code activate} on a
+ * book only logs its line, which is what the scripted Activate default
+ * still produces. Fixture lights that you cannot carry stay put.
  */
 public final class ItemTake {
     public static final class Hit {

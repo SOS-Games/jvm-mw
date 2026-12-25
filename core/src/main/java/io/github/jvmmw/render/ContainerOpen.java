@@ -122,15 +122,11 @@ public final class ContainerOpen {
         }
 
         boolean hasOpen() {
-            return hasGroup("containeropen");
+            return hasOpenClip(kf);
         }
 
         boolean hasClose() {
-            return hasGroup("containerclose");
-        }
-
-        boolean hasGroup(String group) {
-            return kf != null && kf.play(group, "start", "stop", false) != null;
+            return hasCloseClip(kf);
         }
 
         private void index(SceneNode n) {
@@ -402,6 +398,25 @@ public final class ContainerOpen {
         return n;
     }
 
+    /**
+     * Clip selection seam: chest lids, sack morphs, and basket flaps all
+     * use the same {@code containeropen} / {@code containerclose} groups
+     * (start/stop text keys) in their extra-data KF, so one lookup serves
+     * every container kind. A null KF or a KF without the group selects
+     * no clip, and the container simply opens its loot pane unanimated.
+     */
+    static KfFile.IdleLoop clipLoop(KfFile kf, String group) {
+        return kf == null ? null : kf.play(group, "start", "stop", false);
+    }
+
+    static boolean hasOpenClip(KfFile kf) {
+        return clipLoop(kf, "containeropen") != null;
+    }
+
+    static boolean hasCloseClip(KfFile kf) {
+        return clipLoop(kf, "containerclose") != null;
+    }
+
     public Hit nearest(Vector3 origin, Vector3 direction, float maxDist) {
         ray.set(origin, direction);
         Hit best = null;
@@ -434,7 +449,7 @@ public final class ContainerOpen {
     }
 
     private String open(Placed c) {
-        KfFile.IdleLoop loop = c.kf.play("containeropen", "start", "stop", false);
+        KfFile.IdleLoop loop = clipLoop(c.kf, "containeropen");
         if (loop == null) {
             return "cont " + c.refId + " no containeropen";
         }
@@ -452,6 +467,11 @@ public final class ContainerOpen {
         if (c == null || c.closing || (!c.opened && !c.moving)) {
             return false;
         }
+        // "no containerclose" also contains the group name, so gate on
+        // the clip itself before trusting the status string from close().
+        if (!hasCloseClip(c.kf)) {
+            return false;
+        }
         return close(c).contains("containerclose");
     }
 
@@ -459,7 +479,7 @@ public final class ContainerOpen {
         if (!c.hasClose()) {
             return "cont " + c.refId + " no containerclose";
         }
-        KfFile.IdleLoop loop = c.kf.play("containerclose", "start", "stop", false);
+        KfFile.IdleLoop loop = clipLoop(c.kf, "containerclose");
         if (loop == null) {
             return "cont " + c.refId + " no containerclose";
         }

@@ -5,6 +5,8 @@ import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.nif.Skinning;
 
 import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.Vector3;
+import com.badlogic.gdx.math.collision.BoundingBox;
 
 import java.util.Map;
 
@@ -23,6 +25,8 @@ public final class MeshInstance {
     public float[] workVerts;
     public float[] workNorms;
     public float[] interleaved;
+
+    private static final Vector3 POSE_TMP = new Vector3();
 
     public MeshInstance(MeshGpu mesh) {
         this.mesh = mesh;
@@ -52,5 +56,24 @@ public final class MeshInstance {
         }
         mesh.updateVertices(interleaved);
         return skinResult;
+    }
+
+    /**
+     * World box of this instance. Skinned copies bound the posed CPU
+     * vertices {@link #reskin} last wrote (exact, no rest-pose lag);
+     * rigid copies keep the mesh's local-box corner path.
+     */
+    public void expandWorldAabb(Matrix4 world, BoundingBox box) {
+        float[] posed = workVerts;
+        if (posed != null && posed.length >= 3) {
+            for (int i = 0; i + 2 < posed.length; i += 3) {
+                POSE_TMP.set(posed[i], posed[i + 1], posed[i + 2]).mul(world);
+                box.ext(POSE_TMP);
+            }
+            return;
+        }
+        if (mesh != null) {
+            mesh.expandWorldAabb(world, box);
+        }
     }
 }
