@@ -55,10 +55,33 @@ public final class CastOnUseItem {
     }
 
     /**
+     * Cast cost shown for an enchanted item: the same
+     * {@link MagicRules#effectiveEnchantmentCastCost} the firing
+     * charge pays (spellcasting.cpp:307 @ f4bec41), which is also
+     * what upstream prices the spell-list row with
+     * (mwgui/spellmodel.cpp:155 @ f4bec41,
+     * {@code getEffectiveEnchantmentCastCost(*enchant, mActor)}).
+     * One delegation keeps display and charge identical for stored
+     * and autocalc enchantments at every Enchant skill; the
+     * creation-time {@code EnchantingRules.effectiveCastCost} over
+     * enchant points is not the item's cost and must not price the
+     * row. Null enchantment prices 0, as the provider's missing
+     * enchantment row does.
+     */
+    public static int displayCost(EsmEnchantment enchantment, EsmMagicEffect[] byIndex,
+                                  int enchantingSkill) {
+        if (enchantment == null) {
+            return 0;
+        }
+        return MagicRules.effectiveEnchantmentCastCost(enchantment, byIndex, enchantingSkill);
+    }
+
+    /**
      * Pure fire/refuse decision for one unit. The cost is the
      * skill-discounted effective cast cost
      * (spellutil.cpp:108-116 @ f4bec41 over
-     * {@link MagicRules#effectiveEnchantmentCastCost}); the charge
+     * {@link MagicRules#effectiveEnchantmentCastCost}, reached via
+     * {@link #displayCost} so display and charge stay one rule); the charge
      * test delegates to {@link EnchantmentChargeRules#canFire}
      * (projectile = false: a held-item cast is never a projectile),
      * so an untouched -1 reads as the maximum without writing it.
@@ -71,7 +94,7 @@ public final class CastOnUseItem {
         if (enchantment == null) {
             return new Decision(false, Refusal.NO_ENCHANTMENT, -1, 0, 0, false, false, "");
         }
-        int cost = MagicRules.effectiveEnchantmentCastCost(enchantment, byIndex, enchantingSkill);
+        int cost = displayCost(enchantment, byIndex, enchantingSkill);
         boolean trains = enchantment.type == EsmEnchantment.WHEN_USED;
         if (!isCastOnUseSelectable(enchantment.type)) {
             return new Decision(false, Refusal.NOT_CAST_ON_USE, enchantment.type, cost, 0, false, trains, "");

@@ -1125,10 +1125,11 @@ public final class EsmFile {
                     // services (i32 bitfield); same layout as NPC AIDT.
                     // OpenMW components/esm3/loadcrea.cpp:77-79 @ f4bec41
                     esm.getSubHeader();
+                    crea.hasAidData = true;
                     if (esm.leftSub() >= 5) {
-                        esm.skip(2);
+                        crea.aiHello = esm.getU16();
                         crea.aiFight = esm.getU8();
-                        esm.skip(1);
+                        crea.aiFlee = esm.getU8();
                         crea.aiAlarm = esm.getU8();
                     }
                     if (esm.leftSub() >= 7) {

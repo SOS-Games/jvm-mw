@@ -257,4 +257,71 @@ class CombatSoundRulesTest {
         assertEquals("", CombatSoundRules.resolveSoundGen(emptySound, "rat", null,
             CombatSoundRules.SNDG_MOAN, new Random(28L)));
     }
+
+    private static EsmMagicEffect mgef(int index, int school) {
+        EsmMagicEffect mgef = new EsmMagicEffect();
+        mgef.index = index;
+        mgef.id = "E" + index;
+        mgef.school = school;
+        return mgef;
+    }
+
+    private static EsmEnchantment enchantmentWithEffects(int... effectIds) {
+        EsmEnchantment enchantment = new EsmEnchantment();
+        enchantment.type = EsmEnchantment.WHEN_USED;
+        for (int effectId : effectIds) {
+            enchantment.effects.add(new EsmEffect(effectId, -1, -1, 0, 0, 1, 1, 1));
+        }
+        return enchantment;
+    }
+
+    private static final String[] FAILURE_BY_SCHOOL = {
+        "Alteration Fail", "Conjuration Fail", "Destruction Fail",
+        "Illusion Fail", "Mysticism Fail", "Restoration Fail",
+    };
+
+    // spellcasting.cpp:320-330 @ f4bec41: the refusal plays the
+    // failure sound of the first effect's school.
+    @Test
+    void insufficientChargeSoundUsesFirstEffectSchool() {
+        EsmMagicEffect[] byIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+        byIndex[14] = mgef(14, 2);
+        byIndex[15] = mgef(15, 3);
+        EsmEnchantment enchantment = enchantmentWithEffects(14, 15);
+        assertEquals(2, CombatSoundRules.schoolForInsufficientCharge(enchantment, byIndex));
+        assertEquals("Destruction Fail",
+            CombatSoundRules.insufficientChargeSound(enchantment, byIndex, FAILURE_BY_SCHOOL));
+    }
+
+    // spellcasting.cpp:320 @ f4bec41: no effect lines keep the
+    // Alteration default; an unknown effect id resolves there too.
+    @Test
+    void insufficientChargeSoundDefaultsAlteration() {
+        EsmMagicEffect[] byIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+        byIndex[14] = mgef(14, 5);
+        assertEquals(CombatSoundRules.SCHOOL_ALTERATION,
+            CombatSoundRules.schoolForInsufficientCharge(enchantmentWithEffects(), byIndex));
+        assertEquals("Alteration Fail", CombatSoundRules.insufficientChargeSound(
+            enchantmentWithEffects(), byIndex, FAILURE_BY_SCHOOL));
+        assertEquals("Alteration Fail", CombatSoundRules.insufficientChargeSound(
+            null, byIndex, FAILURE_BY_SCHOOL));
+        assertEquals("Alteration Fail", CombatSoundRules.insufficientChargeSound(
+            enchantmentWithEffects(99), byIndex, FAILURE_BY_SCHOOL));
+        assertEquals("Alteration Fail", CombatSoundRules.insufficientChargeSound(
+            enchantmentWithEffects(14), null, FAILURE_BY_SCHOOL));
+    }
+
+    @Test
+    void insufficientChargeSoundEmptyWithoutEntry() {
+        EsmMagicEffect[] byIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+        byIndex[14] = mgef(14, 2);
+        EsmEnchantment enchantment = enchantmentWithEffects(14);
+        assertEquals("", CombatSoundRules.insufficientChargeSound(enchantment, byIndex, null));
+        assertEquals("", CombatSoundRules.insufficientChargeSound(enchantment, byIndex,
+            new String[] {"Alteration Fail"}));
+        assertEquals("", CombatSoundRules.insufficientChargeSound(enchantment, byIndex,
+            new String[] {"Alteration Fail", "Conjuration Fail", null}));
+        assertEquals("", CombatSoundRules.insufficientChargeSound(enchantment, byIndex,
+            new String[] {"Alteration Fail", "Conjuration Fail", ""}));
+    }
 }

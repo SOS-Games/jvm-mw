@@ -1,7 +1,10 @@
 package io.github.jvmmw.actor;
 
+import io.github.jvmmw.esm.ContainerStore;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.ItemUnit;
+
+import java.util.Locale;
 
 /**
  * Condition gate and per-use wear for the player's own tools:
@@ -152,5 +155,56 @@ public final class ToolConditionRules {
             unit.setCondition(result.usesAfter());
         }
         return result;
+    }
+
+    /**
+     * First usable unit of a record in store order, or null when
+     * the store or id is null/empty, the record is absent, or
+     * every matching unit is missing or broken per {@link #decide}.
+     * Upstream hands the clicked unit itself to the repair window
+     * (mwgui/repair.cpp:123-134 @ f4bec41) behind the type-only
+     * repair-tool filter (mwgui/sortfilteritemmodel.cpp:277-278
+     * @ f4bec41); Java's picker returns only the record id over
+     * aggregated stacks, so first-match search
+     * (containerstore.cpp:952-1028 @ f4bec41) can land on a broken
+     * unit ahead of a usable one. A spent upstream tool is removed
+     * at once (mwmechanics/repair.cpp:85-89 @ f4bec41) and the next
+     * same-id unit readied is the first in store order
+     * (mwmechanics/repair.cpp:100-111 @ f4bec41); Java retains
+     * broken entries, so first means first usable here.
+     */
+    public static ItemUnit firstUsableUnit(ContainerStore store, String recordId) {
+        if (store == null || recordId == null || recordId.isEmpty()) {
+            return null;
+        }
+        String wanted = recordId.toLowerCase(Locale.ROOT);
+        for (ItemUnit entry : store.entries()) {
+            if (wanted.equals(entry.recordId) && canUse(entry)) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** Whether any unit of the record can be used now. */
+    public static boolean hasUsable(ContainerStore store, String recordId) {
+        return firstUsableUnit(store, recordId) != null;
+    }
+
+    /** Whether any unit of the record can be used now. */
+    public static boolean hasUsable(ContainerStore store, EsmObject obj) {
+        return obj != null && hasUsable(store, obj.id);
+    }
+
+    /**
+     * Resolved uses of the {@link #firstUsableUnit}: the -1
+     * sentinel reads as the record maximum (class.cpp:86-92
+     * @ f4bec41) via {@link #uses}; 0 when no usable unit exists.
+     * This is the count to hand the repair screen for a chosen
+     * record id (its {@code setTool} seam).
+     */
+    public static int resolvedUses(ContainerStore store, String recordId) {
+        ItemUnit unit = firstUsableUnit(store, recordId);
+        return unit == null ? 0 : uses(unit);
     }
 }

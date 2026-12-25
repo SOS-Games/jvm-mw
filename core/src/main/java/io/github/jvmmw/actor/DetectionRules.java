@@ -1,0 +1,130 @@
+package io.github.jvmmw.actor;
+
+/**
+ * Pure detection range decisions (actors.cpp / mechanicsmanagerimp.cpp
+ * @ f4bec41).
+ *
+ * <p>Upstream AIDT (components/esm3/aipackage.hpp:15-23 @ f4bec41) is
+ * hello (u16 greeting distance), fight/flee/alarm (u8 bytes), padding and
+ * services (i32): it carries no sight or sound range. Detection range
+ * emerges from three upstream gates instead: the actors-processing-range
+ * early-out in engageCombat (actors.cpp:627-631 @ f4bec41), line of sight
+ * at eye level (mtphysics.cpp:764-779 @ f4bec41), and the awareness roll
+ * plus fight-distance bias (mechanicsmanagerimp.cpp:1612-1683 and
+ * 1864-1909 @ f4bec41). This helper owns the distance gates; LOS and the
+ * awareness roll stay with their existing call sites.
+ *
+ * <p>Absent-AIDT defaults follow the upstream blank-then-override loads:
+ * NPC hello/fight/flee 30 (loadnpc.cpp:44 @ f4bec41), creature fight 90
+ * and flee 20 (loadcrea.cpp:30-31 @ f4bec41). The de-aggro leash keeps
+ * today's 4096 (NpcMannequin LEASH_RANGE) because upstream has no leash
+ * field; combat end rides canFight/packages upstream.
+ */
+public final class DetectionRules {
+
+    // components/settings/categories/game.hpp:30-31 @ f4bec41: clamp
+    // 3584..7168; settings-default.cfg default 7168 (see enemiesNearby).
+    public static final float PROCESSING_RANGE = 7168f;
+
+    /** Today's de-aggro leash (NpcMannequin.LEASH_RANGE), kept as fallback. */
+    public static final float LEASH_RANGE = 4096f;
+
+    // components/esm3/loadnpc.cpp:44 @ f4bec41 (blank defaults).
+    public static final int NPC_DEFAULT_HELLO = 30;
+    public static final int NPC_DEFAULT_FIGHT = 30;
+    public static final int NPC_DEFAULT_FLEE = 30;
+
+    // components/esm3/loadcrea.cpp:30-31 @ f4bec41 (blank defaults).
+    public static final int CREATURE_DEFAULT_FIGHT = 90;
+    public static final int CREATURE_DEFAULT_FLEE = 20;
+
+    // GMST iFightDistanceBase / fFightDistanceMultiplier (Morrowind.esm);
+    // combat.cpp getFightDistanceBias @ f4bec41, mirrored by
+    // CombatRules.fightDistanceBias.
+    private static final int FIGHT_DISTANCE_BASE = 20;
+    private static final float FIGHT_DISTANCE_MULTIPLIER = 0.005f;
+
+    private DetectionRules() {
+    }
+
+    /** NPC fight byte with the upstream absent-AIDT default (-1 sentinel). */
+    public static int effectiveNpcFight(int storedAiFight) {
+        return storedAiFight >= 0 ? storedAiFight : NPC_DEFAULT_FIGHT;
+    }
+
+    /** NPC hello (greeting) distance with the upstream absent-AIDT default. */
+    public static int effectiveNpcHello(int storedAiHello) {
+        return storedAiHello >= 0 ? storedAiHello : NPC_DEFAULT_HELLO;
+    }
+
+    /** NPC flee byte with the upstream absent-AIDT default. */
+    public static int effectiveNpcFlee(int storedAiFlee) {
+        return storedAiFlee >= 0 ? storedAiFlee : NPC_DEFAULT_FLEE;
+    }
+
+    /** Creature fight byte; absent AIDT reads the loadcrea.cpp:30 default. */
+    public static int effectiveCreatureFight(int storedAiFight, boolean hasAidData) {
+        return hasAidData ? storedAiFight : CREATURE_DEFAULT_FIGHT;
+    }
+
+    /** Creature flee byte; absent AIDT reads the loadcrea.cpp:31 default. */
+    public static int effectiveCreatureFlee(int storedAiFlee, boolean hasAidData) {
+        return hasAidData && storedAiFlee >= 0 ? storedAiFlee : CREATURE_DEFAULT_FLEE;
+    }
+
+    /**
+     * engageCombat processing gate (actors.cpp:630-631 @ f4bec41):
+     * squared 3D distance past the range never engages. Boundary inclusive.
+     */
+    public static boolean withinProcessingRange(float distSq3d) {
+        return distSq3d <= PROCESSING_RANGE * PROCESSING_RANGE;
+    }
+
+    /** Java de-aggro leash on squared 2D distance; boundary inclusive. */
+    public static boolean withinLeash(float distSq2d) {
+        return distSq2d <= LEASH_RANGE * LEASH_RANGE;
+    }
+
+    /** Greeting gate on the AIDT hello distance; boundary inclusive. */
+    public static boolean withinHelloRange(float distSq, int helloDistance) {
+        float range = Math.max(0, helloDistance);
+        return distSq <= range * range;
+    }
+
+    /**
+     * True when fight plus the truncated distance/disposition bias sum
+     * reaches 100 at {@code dist} (mechanicsmanagerimp.cpp:1892-1908
+     * @ f4bec41, calm/already-in-combat terms excluded).
+     */
+    public static boolean isAggressiveAt(int fight, float fightDispositionBias, float dist) {
+        float distanceBias = FIGHT_DISTANCE_BASE - FIGHT_DISTANCE_MULTIPLIER * dist;
+        int adjustedFight = fight + (int) (distanceBias + fightDispositionBias);
+        return adjustedFight >= 100;
+    }
+
+    /**
+     * Largest distance at which {@link #isAggressiveAt} still holds,
+     * capped at the processing range; -1 when even point-blank fails.
+     * The bias is monotone decreasing in distance, so binary search on
+     * the same integer-truncated formula keeps the boundary exact.
+     */
+    public static float maxAggressiveDistance(int fight, float fightDispositionBias) {
+        if (!isAggressiveAt(fight, fightDispositionBias, 0f)) {
+            return -1f;
+        }
+        float lo = 0f;
+        float hi = PROCESSING_RANGE;
+        if (isAggressiveAt(fight, fightDispositionBias, hi)) {
+            return hi;
+        }
+        for (int i = 0; i < 40; i++) {
+            float mid = (lo + hi) * 0.5f;
+            if (isAggressiveAt(fight, fightDispositionBias, mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+}

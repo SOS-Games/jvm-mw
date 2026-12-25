@@ -1,5 +1,6 @@
 package io.github.jvmmw.actor;
 
+import io.github.jvmmw.esm.ContainerStore;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.ItemUnit;
 import org.junit.jupiter.api.Test;
@@ -7,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -171,5 +173,120 @@ class ToolConditionRulesTest {
         assertEquals(-5, decision.uses());
         assertFalse(ToolConditionRules.applyWear(pick).applies());
         assertEquals(-5, pick.getCharge());
+    }
+
+    private static ContainerStore storeWith(ItemUnit... units) {
+        ContainerStore store = new ContainerStore(true);
+        for (ItemUnit unit : units) {
+            store.appendLoadedEntry(unit);
+        }
+        return store;
+    }
+
+    // The picker aggregates stacks by record id, so resolution must
+    // skip a broken first unit: upstream removes the spent tool
+    // (mwmechanics/repair.cpp:85-89 @ f4bec41) and readies the next
+    // same-id unit (:100-111 @ f4bec41), while Java retains the
+    // broken entry ahead of the usable one.
+    @Test
+    void mixedStackResolvesGoodUnit() {
+        EsmObject hammer = tool("REPA", "test hammer", 25);
+        ItemUnit broken = unit(hammer);
+        broken.setCharge(0);
+        ItemUnit good = unit(hammer);
+        good.setCharge(7);
+        ContainerStore store = storeWith(broken, good);
+
+        // First-match search still lands on the broken unit
+        // (containerstore.cpp:952-1028 @ f4bec41); usable resolution
+        // must not.
+        assertSame(broken, store.search("test hammer"));
+        assertSame(good, ToolConditionRules.firstUsableUnit(store, "test hammer"));
+        assertTrue(ToolConditionRules.hasUsable(store, "test hammer"));
+        assertTrue(ToolConditionRules.hasUsable(store, hammer));
+        assertEquals(7, ToolConditionRules.resolvedUses(store, "test hammer"));
+        // Id matching is case-insensitive, like the store search.
+        assertSame(good, ToolConditionRules.firstUsableUnit(store, "TEST HAMMER"));
+    }
+
+    // First usable in store order wins, even over a later unit with
+    // fewer uses left.
+    @Test
+    void firstUsableKeepsStoreOrder() {
+        EsmObject hammer = tool("REPA", "test hammer", 25);
+        ItemUnit first = unit(hammer);
+        first.setCharge(5);
+        ItemUnit second = unit(hammer);
+        second.setCharge(3);
+        ContainerStore store = storeWith(first, second);
+        assertSame(first, ToolConditionRules.firstUsableUnit(store, "test hammer"));
+        assertEquals(5, ToolConditionRules.resolvedUses(store, "test hammer"));
+    }
+
+    // Every unit spent: no usable unit, and the screen-facing count
+    // reads 0 (mwgui/repair.cpp:149-150 @ f4bec41 count gate).
+    @Test
+    void allBrokenRefuses() {
+        EsmObject hammer = tool("REPA", "test hammer", 25);
+        ItemUnit spentA = unit(hammer);
+        spentA.setCharge(0);
+        ItemUnit spentB = unit(hammer);
+        spentB.setCharge(0);
+        ContainerStore store = storeWith(spentA, spentB);
+        assertNull(ToolConditionRules.firstUsableUnit(store, "test hammer"));
+        assertFalse(ToolConditionRules.hasUsable(store, "test hammer"));
+        assertFalse(ToolConditionRules.hasUsable(store, hammer));
+        assertEquals(0, ToolConditionRules.resolvedUses(store, "test hammer"));
+    }
+
+    @Test
+    void emptyAndMissingRefuse() {
+        ContainerStore empty = new ContainerStore(true);
+        assertNull(ToolConditionRules.firstUsableUnit(empty, "test hammer"));
+        assertFalse(ToolConditionRules.hasUsable(empty, "test hammer"));
+        assertEquals(0, ToolConditionRules.resolvedUses(empty, "test hammer"));
+
+        assertNull(ToolConditionRules.firstUsableUnit(null, "test hammer"));
+        assertNull(ToolConditionRules.firstUsableUnit(empty, null));
+        assertNull(ToolConditionRules.firstUsableUnit(empty, ""));
+        assertFalse(ToolConditionRules.hasUsable(null, (String) null));
+        assertFalse(ToolConditionRules.hasUsable(empty, (EsmObject) null));
+        assertEquals(0, ToolConditionRules.resolvedUses(null, "test hammer"));
+
+        // A different record in the store does not count.
+        EsmObject hammer = tool("REPA", "test hammer", 25);
+        ItemUnit other = unit(tool("REPA", "other hammer", 25));
+        ContainerStore store = storeWith(other);
+        assertNull(ToolConditionRules.firstUsableUnit(store, "test hammer"));
+        assertFalse(ToolConditionRules.hasUsable(store, hammer));
+
+        // A zero-count entry is missing, never usable.
+        ItemUnit zeroCount = unit(hammer);
+        zeroCount.setCount(0);
+        assertNull(ToolConditionRules.firstUsableUnit(storeWith(zeroCount), "test hammer"));
+
+        // A non-tool record is never usable, whatever its charge.
+        EsmObject sword = new EsmObject();
+        sword.id = "test sword";
+        sword.rec = "WEAP";
+        sword.weaponType = 1;
+        sword.weaponHealth = 100;
+        assertFalse(ToolConditionRules.hasUsable(storeWith(unit(sword)), sword));
+    }
+
+    // class.cpp:86-92 @ f4bec41: the -1 sentinel reads as the record
+    // maximum, so an untouched hammer behind a broken one resolves
+    // full, and resolution never writes the sentinel back.
+    @Test
+    void sentinelReadsFullUses() {
+        EsmObject hammer = tool("REPA", "test hammer", 25);
+        ItemUnit broken = unit(hammer);
+        broken.setCharge(0);
+        ItemUnit fresh = unit(hammer);
+        assertEquals(-1, fresh.getCharge());
+        ContainerStore store = storeWith(broken, fresh);
+        assertSame(fresh, ToolConditionRules.firstUsableUnit(store, "test hammer"));
+        assertEquals(25, ToolConditionRules.resolvedUses(store, "test hammer"));
+        assertEquals(-1, fresh.getCharge());
     }
 }

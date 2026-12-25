@@ -140,7 +140,10 @@ class TrapExplodeAtTest {
         mannequin.trapExplodeAt(0f, 0f, 0f, spell, mgefs(), new MagicRules.Caster());
 
         assertSplashPair(near.effects, "near actor");
-        assertTrue(near.hostile);
+        // A trap has no actor caster to retaliate against, so splash
+        // bystanders do not turn hostile (retaliation needs an attacker
+        // actor, mechanicsmanagerimp.cpp:1531-1555 @ f4bec41).
+        assertFalse(near.hostile);
         assertTrue(far.effects.isEmpty(), "far actor");
         assertFalse(far.hostile);
         assertSplashPair(mannequin.playerEffectsLive(), "player");

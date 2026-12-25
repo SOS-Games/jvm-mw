@@ -1,13 +1,19 @@
 package io.github.jvmmw.actor;
 
 import io.github.jvmmw.esm.ContainerStore;
+import io.github.jvmmw.esm.EnchantingRules;
+import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmEnchantment;
 import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.ItemUnit;
+import io.github.jvmmw.esm.MagicRules;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -179,5 +185,83 @@ class CastOnUseItemTest {
             CastOnUseItem.decide(unit("test_wand", 1, 77f), null, NO_MGEF, 10, false).refusal());
         assertFalse(CastOnUseItem.fire(null, null, enchantment, NO_MGEF, 10, false).fired());
         assertFalse(CastOnUseItem.fire(null, unit("test_wand", 1, 77f), null, NO_MGEF, 10, false).fired());
+    }
+
+    // spellmodel.cpp:155 + spellcasting.cpp:307 @ f4bec41: the list
+    // row and the charge pay one rule (getEffectiveEnchantmentCastCost
+    // over the stored cost, spellutil.cpp:96-116). Display must equal
+    // the firing cost at every stored cost and Enchant skill.
+    @Test
+    void displayCostEqualsFiringCostAcrossStoredCostsAndSkills() {
+        for (int storedCost : new int[] {20, 37, 100, 3}) {
+            EsmEnchantment enchantment = enchantment(EsmEnchantment.WHEN_USED, storedCost, 500);
+            ItemUnit unit = unit("test_wand", 1, 500f);
+            for (int skill : new int[] {5, 10, 30, 60, 110}) {
+                int display = CastOnUseItem.displayCost(enchantment, NO_MGEF, skill);
+                assertEquals(display,
+                    CastOnUseItem.decide(unit, enchantment, NO_MGEF, skill, false).effectiveCastCost());
+                assertEquals(MagicRules.effectiveEnchantmentCastCost(enchantment, NO_MGEF, skill), display);
+            }
+        }
+        EsmEnchantment twenty = enchantment(EsmEnchantment.WHEN_USED, 20, 77);
+        assertEquals(20, CastOnUseItem.displayCost(twenty, NO_MGEF, 10));
+        assertEquals(10, CastOnUseItem.displayCost(twenty, NO_MGEF, 60));
+        EsmEnchantment hundred = enchantment(EsmEnchantment.WHEN_USED, 100, 500);
+        assertEquals(105, CastOnUseItem.displayCost(hundred, NO_MGEF, 5));
+        assertEquals(80, CastOnUseItem.displayCost(hundred, NO_MGEF, 30));
+        EsmEnchantment tiny = enchantment(EsmEnchantment.WHEN_USED, 3, 500);
+        assertEquals(1, CastOnUseItem.displayCost(tiny, NO_MGEF, 110));
+        assertEquals(0, CastOnUseItem.displayCost(null, NO_MGEF, 10));
+    }
+
+    private static EsmMagicEffect mgef(int index, float baseCost) {
+        EsmMagicEffect mgef = new EsmMagicEffect();
+        mgef.index = index;
+        mgef.id = "E" + index;
+        mgef.baseCost = baseCost;
+        return mgef;
+    }
+
+    private static List<EsmEffect> twoLines() {
+        return List.of(new EsmEffect(14, -1, -1, 0, 0, 2, 1, 1),
+            new EsmEffect(15, -1, -1, 2, 0, 2, 1, 1));
+    }
+
+    // The provider's old formula priced the row from creation-time
+    // enchant points (EnchantingRules.effectiveCastCost: 4 here,
+    // enchanting.cpp:270-283 @ f4bec41) while firing charged the
+    // stored cost 20. Display now follows the stored cost.
+    @Test
+    void displayCostUsesStoredCostNotEnchantPoints() {
+        EsmMagicEffect[] byIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+        byIndex[14] = mgef(14, 10f);
+        byIndex[15] = mgef(15, 10f);
+        assertEquals(4, EnchantingRules.effectiveCastCost(twoLines(), byIndex,
+            EsmEnchantment.WHEN_USED, 10));
+
+        EsmEnchantment enchantment = enchantment(EsmEnchantment.WHEN_USED, 20, 77);
+        enchantment.effects.addAll(twoLines());
+        assertEquals(20, CastOnUseItem.displayCost(enchantment, byIndex, 10));
+        assertEquals(20, CastOnUseItem.decide(unit("test_wand", 1, 77f), enchantment, byIndex, 10, false)
+            .effectiveCastCost());
+    }
+
+    // spellutil.cpp:110-114 @ f4bec41: an autocalc enchantment prices
+    // from its effect lines (GameEnchantment total), never the stored
+    // cost; display follows the same branch as firing.
+    @Test
+    void displayCostAutocalcIgnoresStoredCost() {
+        EsmMagicEffect[] byIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+        byIndex[14] = mgef(14, 10f);
+        byIndex[15] = mgef(15, 10f);
+        EsmEnchantment enchantment = enchantment(EsmEnchantment.WHEN_USED, 999, 500);
+        enchantment.flags = EsmEnchantment.AUTOCALC;
+        enchantment.effects.addAll(twoLines());
+        int display = CastOnUseItem.displayCost(enchantment, byIndex, 10);
+        assertEquals(MagicRules.effectiveEnchantmentCastCost(enchantment, byIndex, 10), display);
+        assertEquals(display,
+            CastOnUseItem.decide(unit("test_wand", 1, 500f), enchantment, byIndex, 10, false)
+                .effectiveCastCost());
+        assertNotEquals(999, display);
     }
 }

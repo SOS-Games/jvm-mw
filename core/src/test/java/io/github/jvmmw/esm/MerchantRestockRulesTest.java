@@ -240,6 +240,101 @@ class MerchantRestockRulesTest {
     }
 
     @Test
+    void delayParsesNumbersAndStringsWithUpstreamDefaultFallbacks() {
+        // Live FLTV arm: GmstLookup values are Float for fBarterGoldResetDelay;
+        // the string arm is the same seam fed textually (dialogue.cpp:528-532,
+        // defaultgmsts.cpp:1643 @ f4bec41).
+        assertEquals(48.0, MerchantRestockRules.parseDelayHours(48), 0.0001);
+        assertEquals(12.5, MerchantRestockRules.parseDelayHours(12.5f), 0.0001);
+        assertEquals(48.0, MerchantRestockRules.parseDelayHours("48"), 0.0001);
+        assertEquals(12.5, MerchantRestockRules.parseDelayHours(" 12.5 "), 0.0001);
+        assertEquals(0.0, MerchantRestockRules.parseDelayHours("0"), 0.0001);
+        // Finite values pass through unclamped, as upstream feeds the GMST
+        // float straight into the comparison (dialogue.cpp:535).
+        assertEquals(-6.0, MerchantRestockRules.parseDelayHours("-6"), 0.0001);
+        // Missing, blank, unparsable, non-finite and non-numeric -> 24h default.
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours(null), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours(""), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours("   "), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours("twenty-four"), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours("24h"), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours("NaN"), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours("Infinity"), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours(Double.NaN), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours(Float.POSITIVE_INFINITY), 0.0001);
+        assertEquals(DELAY, MerchantRestockRules.parseDelayHours(Boolean.TRUE), 0.0001);
+    }
+
+    @Test
+    void parsedCustomDelayDrivesDueBoundaries() {
+        double custom = MerchantRestockRules.parseDelayHours("48");
+        assertFalse(MerchantRestockRules.goldRestockDue(47.999, 0.0, custom));
+        assertTrue(MerchantRestockRules.goldRestockDue(48.0, 0.0, custom));
+        // Zero delay is due at once. A negative delay is unclamped and
+        // just moves the boundary earlier: due iff now >= last + delay
+        // (dialogue.cpp:535 @ f4bec41), so a future stamp still waits.
+        assertTrue(MerchantRestockRules.goldRestockDue(0.0, 0.0,
+            MerchantRestockRules.parseDelayHours("0")));
+        assertTrue(MerchantRestockRules.goldRestockDue(0.0, 0.0,
+            MerchantRestockRules.parseDelayHours("-6")));
+        assertFalse(MerchantRestockRules.goldRestockDue(0.0, 100.0,
+            MerchantRestockRules.parseDelayHours("-6")));
+        // Missing GMST -> default 24h boundary.
+        double fallback = MerchantRestockRules.parseDelayHours(null);
+        assertFalse(MerchantRestockRules.goldRestockDue(23.999, 0.0, fallback));
+        assertTrue(MerchantRestockRules.goldRestockDue(24.0, 0.0, fallback));
+    }
+
+    @Test
+    void neverRestedMerchantReadsAsStampedAtEpoch() {
+        // Upstream mLastRestock default-constructs to TimeStamp(0, 0)
+        // (timestamp.hpp:20 @ f4bec41): unstamped and stamped-at-epoch
+        // are the same reading, due only once now >= 0 + delay.
+        assertEquals(0.0, MerchantRestockRules.UNSTAMPED_LAST_RESTOCK_HOURS, 0.0001);
+        assertEquals(0.0, MerchantRestockRules.lastRestockTimeOrEpoch(null), 0.0001);
+        assertEquals(0.0, MerchantRestockRules.lastRestockTimeOrEpoch(0.0), 0.0001);
+        assertEquals(200.25, MerchantRestockRules.lastRestockTimeOrEpoch(200.25), 0.0001);
+
+        assertFalse(MerchantRestockRules.goldRestockDue(0.0, (Double) null, DELAY));
+        assertFalse(MerchantRestockRules.goldRestockDue(23.999, (Double) null, DELAY));
+        assertTrue(MerchantRestockRules.goldRestockDue(24.0, (Double) null, DELAY));
+        // Null (never rested) and stamped 0.0 agree at every clock reading.
+        assertEquals(MerchantRestockRules.goldRestockDue(10.0, (Double) null, DELAY),
+            MerchantRestockRules.goldRestockDue(10.0, Double.valueOf(0.0), DELAY));
+        assertEquals(MerchantRestockRules.goldRestockDue(30.0, (Double) null, DELAY),
+            MerchantRestockRules.goldRestockDue(30.0, Double.valueOf(0.0), DELAY));
+        // The former NEGATIVE_INFINITY sentinel differs exactly here: it
+        // forced a reset at first contact even at now == 0.
+        assertTrue(MerchantRestockRules.goldRestockDue(0.0, Double.NEGATIVE_INFINITY, DELAY));
+    }
+
+    @Test
+    void freshMerchantSkipsResetUntilEpochPlusDelayThenFiresAtDialogueOpen() {
+        ContainerStore merchant = new ContainerStore();
+        merchant.add(ContainerStore.GOLD_ID, 10, MAX_100);
+        double epoch = MerchantRestockRules.lastRestockTimeOrEpoch(null);
+
+        // First dialogue before the delay elapses since the epoch: no
+        // reset, pool stands, and no first-contact stamp is taken —
+        // the timer runs from the epoch, not from first contact.
+        MerchantStoreRules.RestockDecision early =
+            MerchantRestockRules.applyDialogueOpenRestock(merchant, 200, 10.0, epoch, DELAY);
+        assertFalse(early.restocked());
+        assertEquals(10, early.goldAfter());
+        assertEquals(0.0, early.lastRestockTimeHours(), 0.0001);
+        assertEquals(10, MerchantStoreRules.goldAmount(merchant));
+
+        // At epoch + delay the reset still fires at dialogue open and
+        // stamps now (dialogue.cpp:535-539 @ f4bec41).
+        MerchantStoreRules.RestockDecision due =
+            MerchantRestockRules.applyDialogueOpenRestock(merchant, 200, 24.0, epoch, DELAY);
+        assertTrue(due.restocked());
+        assertEquals(200, due.goldAfter());
+        assertEquals(24.0, due.lastRestockTimeHours(), 0.0001);
+        assertEquals(200, MerchantStoreRules.goldAmount(merchant));
+    }
+
+    @Test
     void nullAndEmptyInputsChangeNothing() {
         MerchantStoreRules.RestockDecision decision =
             MerchantRestockRules.applyDialogueOpenRestock(null, 100, 48.0, 24.0, DELAY);

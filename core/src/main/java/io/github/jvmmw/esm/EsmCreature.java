@@ -39,6 +39,11 @@ public final class EsmCreature {
     public int soul;
     /** NPDT stealth stat for awareness rolls. Zero on records under 96 bytes. */
     public int stealth;
+    /** AIDT row values. -1 when the record has no AIDT (hello/flee like EsmNpc). */
+    public int aiHello = -1;
+    public int aiFlee = -1;
+    /** True when an AIDT subrecord was present; absent fight reads the loadcrea default. */
+    public boolean hasAidData;
     /** AIDT fight and alarm bytes; zero when the record carries none. */
     public int aiFight;
     public int aiAlarm;

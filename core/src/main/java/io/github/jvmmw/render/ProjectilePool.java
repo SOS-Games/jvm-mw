@@ -413,6 +413,10 @@ public final class ProjectilePool {
                 slot.py = y0 + segDy * fActor;
                 slot.pz = z0 + segDz * fActor;
                 slot.pathLength += segLen * fActor;
+                // The mannequin accounts the spent projectile into the
+                // victim store on a connected hit (combat.cpp:296-302
+                // @ f4bec41); the slot despawns below with no ground drop
+                // (projectilemanager.cpp:569-572,636-641 @ f4bec41).
                 resolveActorHit(slot, mannequin, rng, hitPlaced, hitPlayer);
                 if (slot.bolt) {
                     spawnFlash(slot.px, slot.py, slot.pz, slot.element);

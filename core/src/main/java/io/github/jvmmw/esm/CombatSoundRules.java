@@ -241,6 +241,192 @@ public final class CombatSoundRules {
         return sound == null ? "" : sound;
     }
 
+    /** MEDT school index upstream defaults the failure school to (spellcasting.cpp:320 @ f4bec41): Alteration. */
+    public static final int SCHOOL_ALTERATION = 0;
+
+    /**
+     * School whose failure sound an insufficient-charge refusal
+     * plays (spellcasting.cpp:320-326 @ f4bec41): the school of the
+     * enchantment's first effect line, or Alteration when the
+     * enchantment carries no lines. An unknown effect id keeps the
+     * default here; upstream dereferences the store lookup.
+     */
+    public static int schoolForInsufficientCharge(EsmEnchantment enchantment, EsmMagicEffect[] byIndex) {
+        if (enchantment == null || enchantment.effects == null || enchantment.effects.isEmpty()) {
+            return SCHOOL_ALTERATION;
+        }
+        EsmMagicEffect first = MagicRules.mgefAt(byIndex, enchantment.effects.get(0).effectId);
+        return first == null ? SCHOOL_ALTERATION : first.school;
+    }
+
+    /**
+     * SOUN id played when a player cast-on-use firing refuses for
+     * insufficient charge (spellcasting.cpp:313-330 @ f4bec41):
+     * the failure sound of {@link #schoolForInsufficientCharge}'s
+     * school, the skill's {@code MagicSchool.mFailureSound}
+     * (loadskil.hpp:19-33 @ f4bec41). {@code failureSoundBySchool}
+     * is indexed by MEDT school (0 Alteration .. 5 Restoration, as
+     * in {@link EsmMagicEffect#school}); the caller fills it from
+     * the SKIL school records. A null table, a school past its
+     * end, or an empty entry resolves {@code ""}, upstream's empty
+     * RefId; playback stays with the caller ({@code playUiSound}
+     * no-ops on a missing SOUN record either way).
+     */
+    public static String insufficientChargeSound(EsmEnchantment enchantment, EsmMagicEffect[] byIndex,
+                                                 String[] failureSoundBySchool) {
+        int school = schoolForInsufficientCharge(enchantment, byIndex);
+        if (failureSoundBySchool == null || school < 0 || school >= failureSoundBySchool.length) {
+            return "";
+        }
+        String sound = failureSoundBySchool[school];
+        return sound == null ? "" : sound;
+    }
+
+    /** Min-distance fallback when the GMST defaults are absent (the no-DATA byte curve). */
+    public static final float FALLBACK_MIN_DISTANCE = 1.0f;
+    /** Max-distance fallback when the GMST defaults are absent (the no-DATA byte curve). */
+    public static final float FALLBACK_MAX_DISTANCE = 255.0f;
+
+    /**
+     * One already-resolved positional combat play: the SOUN id in
+     * canonical case ({@code ""} when {@link #resolve} is silent,
+     * e.g. a bow swing), the gain to apply on top of the record's
+     * decoded volume (distance factor times the caller's volume,
+     * {@link #swingVolume} for swishes, 1 otherwise), a pan in
+     * [-1, 1] (+1 hard right of the listener), and the pitch to
+     * request ({@link #swingPitch} for swishes, 1 otherwise).
+     * Playback stays with the caller: the Java backend's one-shot
+     * takes gain only today ({@code AudioBox.playOneShot}), so pan
+     * and pitch ride along for the step that adds them. A zero gain
+     * (beyond the record's max distance) is silence even with a
+     * non-empty id, mirroring upstream's fade-to-zero cull
+     * (soundmanagerimp.cpp:65-66, 915-919 @ f4bec41).
+     *
+     * <p>Upstream plays every combat sound through
+     * {@code playSound3D(ptr, ...)} at the acting or struck actor
+     * (character.cpp:3052, combat.cpp:144-148, 516, 522 @ f4bec41);
+     * only the player's own copy flattens to 2D
+     * (soundmanagerimp.cpp:532-542 @ f4bec41), which the unity gain
+     * at zero distance mirrors.
+     */
+    public record PositionalPlay(String soundId, float gain, float pan, float pitch) {
+        /** True when this play should reach the audio backend. */
+        public boolean audible() {
+            return soundId != null && !soundId.isEmpty() && gain > 0f;
+        }
+    }
+
+    /**
+     * Reference (min) distance for one SOUN row
+     * (soundbuffer.cpp:182-193 @ f4bec41): the raw min-range byte,
+     * or {@code defaultMinDistance} (the fAudioDefaultMinDistance
+     * GMST) when both range bytes are zero, clamped to at least 1.
+     * The GMST distance multipliers fold to 1 here; the caller
+     * passes the defaults it read. A null row decodes from the
+     * defaults alone.
+     */
+    public static float decodedMinDistance(EsmSound sound, float defaultMinDistance) {
+        float min = sound != null && !(sound.minRange == 0 && sound.maxRange == 0)
+            ? sound.minRange : defaultMinDistance;
+        return Math.max(min, 1.0f);
+    }
+
+    /**
+     * Max distance for one SOUN row (soundbuffer.cpp:183-193 @
+     * f4bec41): the raw max-range byte, or
+     * {@code defaultMaxDistance} (fAudioDefaultMaxDistance) when
+     * both range bytes are zero, never below the decoded min.
+     */
+    public static float decodedMaxDistance(EsmSound sound, float defaultMaxDistance, float minDistance) {
+        float max = sound != null && !(sound.minRange == 0 && sound.maxRange == 0)
+            ? sound.maxRange : defaultMaxDistance;
+        return Math.max(minDistance, max);
+    }
+
+    /**
+     * OpenAL inverse-distance gain at rolloff 1 with the SOUN
+     * ranges as reference/max distance (openaloutput.cpp:1150-1152
+     * @ f4bec41): 1 inside the min distance, min/distance beyond
+     * it, and 0 past the max distance (the one-shot shape of
+     * upstream's fade-to-zero cull at soundmanagerimp.cpp:65-66,
+     * 915-919 @ f4bec41; a Java one-shot cannot fade in as the
+     * listener approaches). Non-finite distances read as local
+     * (unity), matching the player-local 2D flattening.
+     */
+    public static float distanceGain(double distance, float minDistance, float maxDistance) {
+        if (!Double.isFinite(distance) || distance <= minDistance) {
+            return 1.0f;
+        }
+        if (distance > maxDistance) {
+            return 0.0f;
+        }
+        return (float) (minDistance / distance);
+    }
+
+    /**
+     * Listener-relative pan in [-1, 1] for a source at
+     * ({@code actorX}, {@code actorY}) against a listener facing
+     * ({@code listenerFwdX}, {@code listenerFwdY}) in the same
+     * plane (TES x/y here): the dot of the unit source direction
+     * with the listener's right vector (fwdY, -fwdX). Zero when
+     * the source or the facing degenerates (source on the
+     * listener, ahead, or behind).
+     */
+    public static float panFor(double listenerX, double listenerY, double listenerFwdX, double listenerFwdY,
+                               double actorX, double actorY) {
+        double dx = actorX - listenerX;
+        double dy = actorY - listenerY;
+        double len = Math.hypot(dx, dy);
+        double flen = Math.hypot(listenerFwdX, listenerFwdY);
+        if (!(len > 1e-9) || !(flen > 1e-9)) {
+            return 0f;
+        }
+        double pan = (dx / len) * (listenerFwdY / flen) + (dy / len) * (-listenerFwdX / flen);
+        return (float) Math.max(-1.0, Math.min(1.0, pan));
+    }
+
+    /**
+     * Positional form of {@link #resolve}: the same SOUN id plus
+     * the gain/pan/pitch for a source at
+     * ({@code actorX}, {@code actorY}, {@code actorZ}) heard by a
+     * listener at ({@code listenerX}, {@code listenerY},
+     * {@code listenerZ}) facing ({@code listenerFwdX},
+     * {@code listenerFwdY}), all in one coordinate frame (TES in
+     * the mannequin). {@code volume} and {@code pitch} are the
+     * caller's upstream playSound3D arguments (swish:
+     * {@link #swingVolume}/{@link #swingPitch} at the swing
+     * strength; everything else 1/1); the returned gain folds in
+     * {@link #distanceGain} over the SOUN row's decoded ranges
+     * but not its decoded volume, which playback applies as
+     * {@code playUiSound} already does. A missing SOUN row decodes
+     * from the defaults; playback then no-ops on the lookup either
+     * way. {@code defaultMinDistance}/{@code defaultMaxDistance}
+     * are the fAudioDefaultMin/MaxDistance GMST values.
+     */
+    public static PositionalPlay resolvePositional(EsmObject weapon, Kind kind, boolean bareHands, boolean werewolf,
+                                                   boolean healthDamage, EsmObject shield,
+                                                   Map<String, EsmSound> sounds, Random rng,
+                                                   double listenerX, double listenerY, double listenerZ,
+                                                   double listenerFwdX, double listenerFwdY,
+                                                   double actorX, double actorY, double actorZ,
+                                                   float volume, float pitch,
+                                                   float defaultMinDistance, float defaultMaxDistance) {
+        String soundId = resolve(weapon, kind, bareHands, werewolf, healthDamage, shield, sounds, rng);
+        if (soundId == null || soundId.isEmpty()) {
+            return new PositionalPlay("", 0f, 0f, pitch);
+        }
+        EsmSound sound = sounds == null ? null : sounds.get(soundId.toLowerCase(Locale.ROOT));
+        float minDistance = decodedMinDistance(sound, defaultMinDistance);
+        float maxDistance = decodedMaxDistance(sound, defaultMaxDistance, minDistance);
+        double dx = actorX - listenerX;
+        double dy = actorY - listenerY;
+        double dz = actorZ - listenerZ;
+        double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        float gain = distanceGain(distance, minDistance, maxDistance) * (float) clamp01(volume);
+        float pan = panFor(listenerX, listenerY, listenerFwdX, listenerFwdY, actorX, actorY);
+        return new PositionalPlay(soundId, gain, pan, pitch);
+    }
+
     private static String randomFromTier(List<SoundGen> gens, String creatureId, int type,
                                          Random rng, boolean namedTier) {
         List<SoundGen> tier = new ArrayList<>();

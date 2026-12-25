@@ -176,6 +176,37 @@ public final class MerchantSection {
         writeGold(target, state.goldPool());
     }
 
+    /**
+     * Spawn-time decision: overwrite a freshly template-seeded store
+     * with saved merchant state when one exists, else leave the seed
+     * untouched. Returns true when restored state won.
+     *
+     * <p>Upstream never reseeds a live actor: the template fill runs
+     * once inside {@code ensureCustomData} behind the null-custom-data
+     * guard ({@code Npc::ensureCustomData}, mwclass/npc.cpp:317-320
+     * and the fill at :420 @ f4bec41), a save load builds the custom
+     * data <em>without</em> filling from ESM records and reads state
+     * over it ({@code Npc::readAdditionalState}, npc.cpp:1268-1289
+     * @ f4bec41), and cell unload only drops physics/rendering while
+     * the world-owned cell store keeps every ref's data
+     * ({@code Scene::unloadCell}, mwworld/scene.cpp:363-424
+     * @ f4bec41; {@code CellStore::load} is a no-op once loaded,
+     * mwworld/cellstore.cpp:721-732 @ f4bec41). Java rebuilds the
+     * mannequin per cell entry, so this helper is the retained-store
+     * emulation at spawn: restored stock (negative restocking
+     * stacks, sold-out zeros, gold pool) beats the template fill.
+     */
+    public static boolean seedOrRestore(ContainerStore target, MerchantState restored,
+                                        Function<String, EsmObject> resolve,
+                                        Predicate<String> creatureExists) {
+        Objects.requireNonNull(target, "target");
+        if (restored == null) {
+            return false;
+        }
+        applyTo(restored, target, resolve, creatureExists);
+        return true;
+    }
+
     // Same write shape as MerchantStoreRules.restockGold
     // (MerchantStoreRules.java:207-218): the pool lands on the
     // first gold entry, any others zero, else a pile appends.

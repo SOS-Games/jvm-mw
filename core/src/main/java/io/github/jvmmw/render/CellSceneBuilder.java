@@ -220,6 +220,8 @@ public final class CellSceneBuilder {
     public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> trapSelfFireSink;
     /** App-supplied gate sound sink (decision + ref); fired on every arm whose Decision carries a sound (door.cpp/container.cpp @ f4bec41). */
     public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> soundSink;
+    /** App-supplied positional combat sound sink (resolved play); receives NPC swing/hit/block plays from the mannequin (soundmanagerimp.cpp:518-570 @ f4bec41). Null = silent. */
+    public java.util.function.Consumer<io.github.jvmmw.esm.CombatSoundRules.PositionalPlay> positionalCombatSoundSink;
     /** App-supplied werewolf flag for the bed-activation decision (activator.cpp:118-129, mechanicsmanagerimp.cpp:939-943 @ f4bec41). Null = not a werewolf. */
     public java.util.function.BooleanSupplier bedPlayerWerewolf;
     /** App-supplied enemies-nearby flag for the bed decision (mechanicsmanagerimp.cpp:945-949 @ f4bec41). Null = none nearby. */
@@ -413,6 +415,7 @@ public final class CellSceneBuilder {
         projectiles.attach(buildingRoot);
         projectiles.setBursts(bursts);
         mannequin.setParticleBursts(bursts);
+        mannequin.setPositionalCombatSoundSink(this::playPositionalCombatSound);
         bursts.attach(projectiles.holderNode());
         tileNodes.clear();
         tileByKey.clear();
@@ -1292,6 +1295,13 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Forwards one resolved positional combat play to the app sink when wired and audible (soundmanagerimp.cpp:518-570 @ f4bec41). */
+    public void playPositionalCombatSound(io.github.jvmmw.esm.CombatSoundRules.PositionalPlay play) {
+        if (play != null && play.audible() && positionalCombatSoundSink != null) {
+            positionalCombatSoundSink.accept(play);
+        }
+    }
+
     // OpenMW apps/openmw/mwworld/worldimp.cpp:883-891 @ f4bec41: the base
     // activation distance is the GMST iMaxActivateDist (192 fallback).
     private float activationBaseDistance() {
@@ -1976,6 +1986,28 @@ public final class CellSceneBuilder {
     /** Live merchant inventory store for exact-entry barter, or null. */
     public io.github.jvmmw.esm.ContainerStore merchantStoreForNpc(String npcIdLower) {
         return mannequin == null ? null : mannequin.storeForNpc(npcIdLower);
+    }
+
+    /** Saved merchant state source for respawned actors (batch 10). */
+    public void setMerchantRestorer(
+            java.util.function.Function<String, io.github.jvmmw.save.MerchantSection.MerchantState> restorer) {
+        if (mannequin != null) {
+            mannequin.setMerchantRestorer(restorer);
+        }
+    }
+
+    /** Actor activation seam for AI Activate packages (batch 12). */
+    public void setRefActivator(NpcMannequin.RefActivator activator) {
+        if (mannequin != null) {
+            mannequin.setRefActivator(activator);
+        }
+    }
+
+    /** Knockdown GMSTs for actor strikes (batch 13). */
+    public void setKnockdownGmsts(io.github.jvmmw.actor.KnockdownRules.Gmsts gmsts) {
+        if (mannequin != null) {
+            mannequin.setKnockdownGmsts(gmsts);
+        }
     }
 
     // Scripted-AI seams (aiextensions.cpp @ f4bec41; batch next29 slice 2):
@@ -2686,6 +2718,11 @@ public final class CellSceneBuilder {
     /** Player health damage from actor strikes since the last drain. Clears on read. */
     public float drainPlayerDamage() {
         return mannequin.drainPlayerDamage();
+    }
+
+    /** Per-strike player knockdown rolls since the last drain. Clears on read. */
+    public java.util.List<float[]> drainPlayerKnockdownStrikes() {
+        return mannequin.drainPlayerKnockdownStrikes();
     }
 
     /** Player magicka restored by spell absorption since the last drain. Clears on read. */

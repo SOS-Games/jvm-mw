@@ -44,6 +44,21 @@ public final class MerchantRestockRules {
     public static final double BARTER_GOLD_RESET_DELAY_HOURS =
         MerchantStoreRules.BARTER_GOLD_RESET_DELAY_HOURS;
 
+    /**
+     * Epoch reading for a merchant that has never rested: upstream
+     * {@code CreatureStats::mLastRestock} default-constructs to
+     * {@code TimeStamp(0, 0)} (creaturestats.hpp:70, timestamp.hpp:20
+     * @ f4bec41), so in elapsed-hours coordinates the unstamped
+     * reading is 0.0, identical to a stamp genuinely taken at the
+     * epoch. Our clock is forward-moved hours only
+     * (ClearCycle.hoursPassed, session origin 0), so 0.0 is the
+     * epoch here too: a fresh merchant's first reset is due only
+     * once the clock reaches the delay past 0.0, instead of the
+     * former {@code Double.NEGATIVE_INFINITY} default, which forced
+     * a reset (and a first-contact stamp) at the first dialogue.
+     */
+    public static final double UNSTAMPED_LAST_RESTOCK_HOURS = 0.0;
+
     private MerchantRestockRules() {
     }
 
@@ -96,6 +111,67 @@ public final class MerchantRestockRules {
     // OpenMW dialogue.cpp:528-535 @ f4bec41
     public static boolean goldRestockDue(double nowHours, double lastRestockTimeHours, double delayHours) {
         return MerchantStoreRules.goldRestockDue(nowHours, lastRestockTimeHours, delayHours);
+    }
+
+    /**
+     * Effective last-restock reading for a possibly unstamped
+     * merchant: null (never rested, not yet saved) reads the epoch
+     * {@link #UNSTAMPED_LAST_RESTOCK_HOURS}; any stamped value —
+     * including a genuine stamped 0.0 — passes through unchanged.
+     * Upstream has no distinct unstamped state: the field simply
+     * starts at {@code TimeStamp(0, 0)} (timestamp.hpp:20
+     * @ f4bec41), and reading a default-constructed or restored
+     * epoch stamp is the same comparison (dialogue.cpp:535
+     * @ f4bec41).
+     */
+    public static double lastRestockTimeOrEpoch(Double stampedLastRestockHours) {
+        return stampedLastRestockHours == null
+            ? UNSTAMPED_LAST_RESTOCK_HOURS
+            : stampedLastRestockHours.doubleValue();
+    }
+
+    /**
+     * Due reading through {@link #lastRestockTimeOrEpoch}: a
+     * never-rested merchant is due exactly when a merchant stamped
+     * at the epoch would be — not before the delay has elapsed
+     * since 0.0 (dialogue.cpp:535 @ f4bec41).
+     */
+    public static boolean goldRestockDue(double nowHours, Double stampedLastRestockHours, double delayHours) {
+        return goldRestockDue(nowHours, lastRestockTimeOrEpoch(stampedLastRestockHours), delayHours);
+    }
+
+    /**
+     * Delay in hours read from a raw GMST value: a {@link Number}
+     * (the FLTV arm, {@code GmstLookup} values are Float for FLTV),
+     * its string form (trimmed, parsed as a double), or anything
+     * else. Missing (null), unparsable, non-finite (NaN/infinite)
+     * and non-numeric readings fall back to the upstream default
+     * {@code fBarterGoldResetDelay} 24h (defaultgmsts.cpp:1643
+     * @ f4bec41). Finite values pass through unclamped — upstream
+     * feeds the GMST float straight into the comparison
+     * (dialogue.cpp:528-535 @ f4bec41), so a zero delay is due at
+     * once and a negative delay is always due. The non-finite
+     * fallback is this seam's own guard: a textual "NaN" would
+     * otherwise parse successfully and silently disable restock.
+     */
+    public static double parseDelayHours(Object rawGmstValue) {
+        double parsed;
+        if (rawGmstValue instanceof Number number) {
+            parsed = number.doubleValue();
+        } else if (rawGmstValue instanceof String text) {
+            String trimmed = text.trim();
+            if (trimmed.isEmpty()) {
+                return BARTER_GOLD_RESET_DELAY_HOURS;
+            }
+            try {
+                parsed = Double.parseDouble(trimmed);
+            } catch (NumberFormatException unparsable) {
+                return BARTER_GOLD_RESET_DELAY_HOURS;
+            }
+        } else {
+            return BARTER_GOLD_RESET_DELAY_HOURS;
+        }
+        return Double.isFinite(parsed) ? parsed : BARTER_GOLD_RESET_DELAY_HOURS;
     }
 
     /**

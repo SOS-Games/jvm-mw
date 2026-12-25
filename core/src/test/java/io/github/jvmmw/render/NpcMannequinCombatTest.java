@@ -248,13 +248,17 @@ class NpcMannequinCombatTest {
     }
 
     // Creatures never consult the callback: fight comes from the
-    // creature record and there is no disposition bias. A null
-    // creature record reads fight 0, so distance bias 20 alone
-    // cannot reach 100.
+    // creature record (AIDT) and there is no disposition bias. An
+    // explicit AIDT fight of 0 stays passive: distance bias 20 alone
+    // cannot reach 100. (No-AIDT records default to fight 90 upstream,
+    // loadcrea.cpp:30-31 @ f4bec41.)
     @Test
     void actorIsAggressiveCreatureIgnoresCallback() {
         NpcMannequin.NpcActor actor = new NpcMannequin.NpcActor(null, null, Map.of());
         actor.creature = true;
+        actor.creaRecord = new io.github.jvmmw.esm.EsmCreature();
+        actor.creaRecord.aiFight = 0;
+        actor.creaRecord.hasAidData = true;
         NpcMannequin m = new NpcMannequin(null);
         m.setDerivedDispositionFn(n -> 0);
         assertFalse(m.actorIsAggressive(actor, 0f));

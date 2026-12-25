@@ -9,8 +9,13 @@ import io.github.jvmmw.actor.ActorStats;
 import io.github.jvmmw.actor.EffectInstance;
 import io.github.jvmmw.actor.CreatureCast;
 import io.github.jvmmw.actor.EnemyThrowRules;
+import io.github.jvmmw.actor.FleeRules;
+import io.github.jvmmw.actor.GearWearRules;
+import io.github.jvmmw.actor.KnockdownRules;
 import io.github.jvmmw.actor.EffectInstances;
+import io.github.jvmmw.actor.ActivatePackageRules;
 import io.github.jvmmw.actor.PlayerIdentity;
+import io.github.jvmmw.actor.SpentProjectileRules;
 import io.github.jvmmw.actor.PlayerStats;
 import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.debug.DebugVars;
@@ -52,6 +57,7 @@ import io.github.jvmmw.nif.NiKeyframeController;
 import io.github.jvmmw.nif.NiKeyframeData;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
+import io.github.jvmmw.save.MerchantSection;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.PerspectiveCamera;
@@ -74,6 +80,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Function;
 import java.util.function.IntSupplier;
 
 /**
@@ -418,6 +425,8 @@ public final class NpcMannequin {
     private float playerFwdY;
     /** Actor strike results waiting for the app to drain after the cell update. */
     private float pendingPlayerDamage;
+    /** Per-strike (damage, fatigueDrained) awaiting app-side knockdown rolls. */
+    private final java.util.List<float[]> pendingPlayerKnockdownStrikes = new java.util.ArrayList<>();
     private float pendingPlayerMagicka;
     private float pendingBlockFatigue;
     /** Player blocks since the last drain, for Block skill progress. */
@@ -434,6 +443,8 @@ public final class NpcMannequin {
     int pendingShotCount;
     /** Scratch out vector for CombatRules.aimDirToMovingTarget (single threaded update). */
     final float[] aimOut = new float[3];
+    /** Scratch GL combat-target chest for aim calls. */
+    final float[] aimGlScratch = new float[3];
     final float[] pendingShotPos = new float[PENDING_SHOTS * 3];
     final float[] pendingShotVel = new float[PENDING_SHOTS * 3];
     final double[] pendingShotRaw = new double[PENDING_SHOTS];
@@ -1036,6 +1047,10 @@ public final class NpcMannequin {
         // OpenMW containerstore.cpp:709-718 @ f4bec41 (fill): the
         // rolled template inventory becomes this actor's store entries.
         seedActorStore(actor.store, inv, npc, cell);
+        // Retained merchant state (npc.cpp:317-320,:420 @ f4bec41
+        // fill-once guard): a saved/planted store for this NPC id
+        // overwrites the template seed instead of resurrecting it.
+        restoreMerchantStore(actor, npc, cell);
         actor.storeSeeded = true;
         actor.spells = new Spells(npc.spells);
         cacheNpcGear(actor, cell, inv);
@@ -1818,6 +1833,13 @@ public final class NpcMannequin {
         return drained;
     }
 
+    /** Per-strike (damage, fatigueDrained) player hits since the last drain. Clears on read. */
+    public java.util.List<float[]> drainPlayerKnockdownStrikes() {
+        java.util.List<float[]> drained = new java.util.ArrayList<>(pendingPlayerKnockdownStrikes);
+        pendingPlayerKnockdownStrikes.clear();
+        return drained;
+    }
+
     /** Player magicka restored by spell absorption since the last drain. Clears on read. */
     public float drainPlayerMagicka() {
         float drained = pendingPlayerMagicka;
@@ -1937,6 +1959,9 @@ public final class NpcMannequin {
     public void clearHostiles() {
         for (NpcActor actor : actors) {
             actor.hostile = false;
+            actor.combatTarget = null;
+            actor.lastAttacker = null;
+            actor.playerStruckMe = false;
             actor.attackCooldownLeft = 0f;
             actor.castCooldownLeft = 0f;
         }
@@ -1993,12 +2018,24 @@ public final class NpcMannequin {
             }
             if (BulletWorld.readyAt(actor.tesPos[0], actor.tesPos[1])) {
                 updateHostility(actor, dt);
-                if (actor.hostile) {
-                    combatStep(actor, dt, runScale(actor));
-                } else if (actor.arrestPending) {
-                    arrestStep(actor, dt, runScale(actor));
+                if (actor.stats != null && actor.stats.getKnockedDown()) {
+                    // KNOCKDOWN (character.cpp:2122-2123 @ f4bec41): a downed
+                    // actor does not move, fight, or run packages; the timer
+                    // ticked above is the get-up. Clearing knockdownPose on
+                    // the standing branch re-arms the fall pose next episode.
+                    actor.knockdownPose = true;
+                    actor.moving = false;
+                    actor.walking = false;
+                    actor.moved = 0f;
                 } else {
-                    wander(actor, dt, wanderScale(actor), cell);
+                    actor.knockdownPose = false;
+                    if (actorInCombat(actor)) {
+                        combatStep(actor, dt, runScale(actor));
+                    } else if (actor.arrestPending) {
+                        arrestStep(actor, dt, runScale(actor));
+                    } else {
+                        wander(actor, dt, wanderScale(actor), cell);
+                    }
                 }
                 if (needsFloor(actor, index, actorInView(actor, cam))) {
                     placeActorOnFloor(actor);
@@ -2458,22 +2495,18 @@ public final class NpcMannequin {
      * clamped to its record maximum, unequipped at zero.
      */
     private void wearActorArmor(NpcActor victim, double beforeArmor, double afterArmor) {
-        int delta = CombatRules.armorWearDelta(beforeArmor, afterArmor);
-        if (delta >= 0 || victim == null) {
+        if (victim == null) {
             return;
         }
-        int slot = CombatRules.pickRandomArmorSlot(combatRng.nextInt(100), true, victim.hasShield);
-        ItemUnit pieceUnit = victim.armorBySlot == null ? null : victim.armorBySlot.get(slot);
-        if (pieceUnit == null || pieceUnit.obj == null || !"ARMO".equals(pieceUnit.obj.rec)) {
-            return;
-        }
-        int max = CombatRules.maxItemHealth(pieceUnit.obj);
-        int current = unitHealthCurrent(pieceUnit.obj, pieceUnit);
-        int worn = Math.max(0, Math.min(max, current + delta));
-        pieceUnit.setCharge(worn);
-        if (worn == 0) {
-            unequipActorArmorSlot(victim, slot);
-        } else {
+        // combat/local.lua:178-193 @ f4bec41 (applyArmor) through
+        // GearWearRules: weighted slot pick (no shield redistribution,
+        // common.lua:36 default false) and the picked piece's wear via
+        // WearRules; the unequip-at-zero side effect stays here.
+        GearWearRules.ArmorWearOutcome outcome = GearWearRules.applyArmorWear(
+            victim.armorBySlot, combatRng.nextInt(100), victim.hasShield, beforeArmor, afterArmor);
+        if (outcome.unit() != null && outcome.result().conditionAfter() == 0) {
+            unequipActorArmorSlot(victim, outcome.slot());
+        } else if (outcome.result().applies()) {
             victim.armorRating = armorRatingFor(victim);
         }
     }
@@ -2485,7 +2518,7 @@ public final class NpcMannequin {
             return;
         }
         boolean hasShield = playerFighter != null && playerFighter.hasShield;
-        int slot = CombatRules.pickRandomArmorSlot(combatRng.nextInt(100), true, hasShield);
+        int slot = CombatRules.pickRandomArmorSlot(combatRng.nextInt(100), false, hasShield);
         EsmObject piece = playerWornObject(slot);
         if (piece == null || !"ARMO".equals(piece.rec)) {
             return;
@@ -2895,9 +2928,10 @@ public final class NpcMannequin {
 
     /**
      * Script combat-engage (mechanicsmanagerimp startCombat,
-     * aiextensions.cpp:511 @ f4bec41). Java combat targets the player
-     * only: a player target turns the actor hostile; an actor target has
-     * no mannequin surface and stays inert (ledger DIFFERS, next29).
+     * aiextensions.cpp:511 @ f4bec41; MechanicsManager::startCombat
+     * mechanicsmanagerimp.cpp:1685-1730 @ f4bec41 stacks an AiCombat
+     * on the given target). A player target turns the actor hostile;
+     * an actor target becomes the non-player combat target.
      */
     public void startCombatByRefIds(String actorId, String targetId) {
         NpcActor actor = actorByRefId(actorId);
@@ -2907,6 +2941,13 @@ public final class NpcMannequin {
         if ("player".equalsIgnoreCase(targetId)) {
             actor.hostile = true;
             actor.arrestPending = false;
+            actor.combatTarget = null;
+        } else {
+            NpcActor target = actorByRefId(targetId);
+            if (target != null && target != actor && !target.dead && !target.vitals.dead()) {
+                actor.combatTarget = target;
+                actor.arrestPending = false;
+            }
         }
     }
 
@@ -2918,15 +2959,139 @@ public final class NpcMannequin {
         }
         actor.hostile = false;
         actor.arrestPending = false;
+        actor.combatTarget = null;
+        actor.lastAttacker = null;
+        actor.playerStruckMe = false;
         stopAttack(actor);
         actor.attackCooldownLeft = 0f;
         actor.castCooldownLeft = 0f;
     }
 
-    /** Combat target id for GetCombatTarget: "player" while hostile-vs-player, else "". */
+    /** Combat target id for GetCombatTarget: the non-player target ref, "player" while hostile-vs-player, else "". */
     public String combatTargetByRefId(String refId) {
         NpcActor actor = actorByRefId(refId);
-        return actor != null && actor.hostile && !actor.dead ? "player" : "";
+        if (actor == null || actor.dead) {
+            return "";
+        }
+        if (actor.combatTarget != null && !actor.combatTarget.dead
+                && !actor.combatTarget.vitals.dead()) {
+            return combatRefId(actor.combatTarget);
+        }
+        return actor.hostile ? "player" : "";
+    }
+
+    /** Ref id of one actor for GetCombatTarget (placed name, else record id). */
+    private static String combatRefId(NpcActor actor) {
+        if (actor.placed != null && actor.placed.name != null && !actor.placed.name.isEmpty()) {
+            return actor.placed.name;
+        }
+        if (actor.npcRecord != null && actor.npcRecord.id != null && !actor.npcRecord.id.isEmpty()) {
+            return actor.npcRecord.id;
+        }
+        return actor.creaRecord != null && actor.creaRecord.id != null ? actor.creaRecord.id : "";
+    }
+
+    /** True while this actor fights anyone: the player (hostile) or a non-player combat target. */
+    private boolean actorInCombat(NpcActor actor) {
+        return actor.hostile || actor.combatTarget != null;
+    }
+
+    /**
+     * Record a landed non-player hit and refresh the victim's target
+     * (actorAttacked retaliation, mechanicsmanagerimp.cpp:1531-1555
+     * @ f4bec41). Player hits keep their existing hostile path.
+     */
+    private void noteAttacker(NpcActor victim, NpcActor attacker) {
+        if (victim == null || attacker == null || victim == attacker || victim.dead) {
+            return;
+        }
+        victim.lastAttacker = attacker;
+        refreshCombatTarget(victim);
+    }
+
+    /**
+     * Re-choose this actor's combat target via HostileTargetRules:
+     * last attacker first, then an already-engaged actor, then the
+     * player, then the nearest remaining hostile. A player choice
+     * clears the non-player target (the hostile flag owns that
+     * fight); a non-player choice engages without touching hostile,
+     * which stays the in-combat-with-the-player predicate.
+     */
+    private void refreshCombatTarget(NpcActor actor) {
+        if (actor == null || actor.dead || actor.vitals.dead()) {
+            if (actor != null) {
+                actor.combatTarget = null;
+            }
+            return;
+        }
+        java.util.List<io.github.jvmmw.actor.HostileTargetRules.Candidate> candidates =
+            new java.util.ArrayList<>();
+        if (playerKnown) {
+            float pdx = playerX - actor.tesPos[0];
+            float pdy = playerY - actor.tesPos[1];
+            float pdz = playerZ - actor.tesPos[2];
+            candidates.add(new io.github.jvmmw.actor.HostileTargetRules.Candidate(
+                "player", true,
+                (float) Math.sqrt(pdx * pdx + pdy * pdy + pdz * pdz),
+                false, false, actor.playerStruckMe && actor.lastAttacker == null, actor.hostile));
+        }
+        for (NpcActor other : actors) {
+            // Only actors already bound to this fight are candidates: the
+            // last attacker, an actor targeting me, or my current target.
+            // Mere proximity never engages upstream (actors.cpp:720-730
+            // @ f4bec41: spontaneous aggression is player-side only).
+            if (other == actor || (other != actor.lastAttacker && other.combatTarget != actor
+                    && actor.combatTarget != other)) {
+                continue;
+            }
+            float dx = other.tesPos[0] - actor.tesPos[0];
+            float dy = other.tesPos[1] - actor.tesPos[1];
+            float dz = other.tesPos[2] - actor.tesPos[2];
+            candidates.add(new io.github.jvmmw.actor.HostileTargetRules.Candidate(
+                combatRefId(other), false,
+                (float) Math.sqrt(dx * dx + dy * dy + dz * dz),
+                other.dead || other.vitals.dead(), sidingWith(actor, other),
+                other == actor.lastAttacker,
+                other.combatTarget == actor || actor.combatTarget == other));
+        }
+        io.github.jvmmw.actor.HostileTargetRules.Candidate chosen =
+            io.github.jvmmw.actor.HostileTargetRules.choose(combatRefId(actor), candidates);
+        if (chosen == null || chosen.player) {
+            actor.combatTarget = null;
+            return;
+        }
+        NpcActor picked = null;
+        for (NpcActor other : actors) {
+            if (other != actor && combatRefId(other).equalsIgnoreCase(chosen.id)) {
+                picked = other;
+                break;
+            }
+        }
+        actor.combatTarget = picked;
+    }
+
+    /**
+     * Actors::getActorsSidingWith (actors.cpp:2125-2181 @ f4bec41),
+     * local approximation: both follow the player, or one's front
+     * follow/escort package targets the other.
+     */
+    private boolean sidingWith(NpcActor a, NpcActor b) {
+        if (a == b) {
+            return true;
+        }
+        if (isPlayerFollower(a) && isPlayerFollower(b)) {
+            return true;
+        }
+        return followsActor(a, b) || followsActor(b, a);
+    }
+
+    private boolean followsActor(NpcActor follower, NpcActor leader) {
+        if (follower.packages.isEmpty()) {
+            return false;
+        }
+        AiPackage front = follower.packages.get(0);
+        return (front.kind == AiPackage.Kind.FOLLOW || front.kind == AiPackage.Kind.ESCORT)
+            && front.targetId != null && findFollowTarget(follower, front.targetId) == leader;
     }
 
     /** The actor's seeded inventory store by ref id, or null (container opcodes). */
@@ -3071,9 +3236,15 @@ public final class NpcMannequin {
         int fight;
         float dispBias = 0f;
         if (actor.creature) {
-            fight = actor.creaRecord != null ? actor.creaRecord.aiFight : 0;
+            // Absent AIDT reads the loadcrea.cpp:30 @ f4bec41 default (90).
+            fight = actor.creaRecord != null
+                ? io.github.jvmmw.actor.DetectionRules.effectiveCreatureFight(
+                    actor.creaRecord.aiFight, actor.creaRecord.hasAidData)
+                : io.github.jvmmw.actor.DetectionRules.CREATURE_DEFAULT_FIGHT;
         } else {
-            fight = actor.npcRecord != null && actor.npcRecord.aiFight >= 0 ? actor.npcRecord.aiFight : 0;
+            // Absent AIDT reads the loadnpc.cpp:44 @ f4bec41 default (30).
+            fight = io.github.jvmmw.actor.DetectionRules.effectiveNpcFight(
+                actor.npcRecord != null ? actor.npcRecord.aiFight : -1);
             int base = actor.npcRecord != null && actor.npcRecord.disposition >= 0
                 ? actor.npcRecord.disposition : 50;
             Integer derived = null;
@@ -3156,8 +3327,38 @@ public final class NpcMannequin {
         float dx = playerX - actor.tesPos[0];
         float dy = playerY - actor.tesPos[1];
         float d2 = dx * dx + dy * dy;
+        // Non-player target (HostileTargetRules): a dead target drops
+        // back to the player scan below; a live one owns the leash
+        // instead of the player distance (engageCombat pair scan,
+        // actors.cpp:1601-1609 @ f4bec41).
+        if (actor.combatTarget != null) {
+            NpcActor target = actor.combatTarget;
+            if (target.dead || target.vitals.dead()) {
+                actor.combatTarget = null;
+                if (actor.lastAttacker == target) {
+                    actor.lastAttacker = null;
+                }
+                refreshCombatTarget(actor);
+                if (actor.combatTarget != null) {
+                    return;
+                }
+            } else {
+                float tdx = target.tesPos[0] - actor.tesPos[0];
+                float tdy = target.tesPos[1] - actor.tesPos[1];
+                if (!io.github.jvmmw.actor.DetectionRules.withinLeash(tdx * tdx + tdy * tdy)) {
+                    actor.combatTarget = null;
+                    actor.lastAttacker = null;
+                    stopAttack(actor);
+                    actor.attackCooldownLeft = 0f;
+                    if (actor.walking) {
+                        beginStand(actor);
+                    }
+                }
+                return;
+            }
+        }
         if (actor.hostile) {
-            if (d2 > LEASH_RANGE * LEASH_RANGE) {
+            if (!io.github.jvmmw.actor.DetectionRules.withinLeash(d2)) {
                 actor.hostile = false;
                 stopAttack(actor);
                 actor.attackCooldownLeft = 0f;
@@ -3175,6 +3376,12 @@ public final class NpcMannequin {
             return;
         }
         if (playerHidden()) {
+            return;
+        }
+        // engageCombat processing gate (actors.cpp:627-631 @ f4bec41):
+        // squared 3D distance past the range never engages.
+        float pdz = playerZ - actor.tesPos[2];
+        if (!io.github.jvmmw.actor.DetectionRules.withinProcessingRange(d2 + pdz * pdz)) {
             return;
         }
         // Guard crime reaction (actors.cpp:1145-1172 @ f4bec41): a
@@ -3199,6 +3406,7 @@ public final class NpcMannequin {
                     crimeBountySupplier.getAsInt(), seen);
             if (reaction == io.github.jvmmw.actor.CrimeRules.GuardReaction.COMBAT) {
                 actor.hostile = true;
+                refreshCombatTarget(actor);
                 crimeAssignFn.accept(guardId);
                 return;
             }
@@ -3219,6 +3427,8 @@ public final class NpcMannequin {
         }
         if (awarenessOfPlayer(actor, true)) {
             actor.hostile = true;
+            // A landed attacker outranks the player (HostileTargetRules tier 1).
+            refreshCombatTarget(actor);
         }
     }
 
@@ -3346,15 +3556,23 @@ public final class NpcMannequin {
     /**
      * OpenMW aicombat.cpp:363-467 @ f4bec41 updateFleeing, subset: the
      * blind-run state only (Java pathing replaces the pathgrid
-     * destination pick). Entry runs the prepareNextAction flee
-     * decision (aicombataction.cpp:242 @ f4bec41) inside flee
-     * distance; the enemy is the player NPC, never a werewolf in
-     * Java state. Fleeing ends past flee distance out of sight, or
-     * healed past the AIDT flee percent.
+     * destination pick). Decisions live in FleeRules. Entry runs on
+     * reaction ticks with the prepareNextAction flee decision
+     * (aicombataction.cpp:242 @ f4bec41) inside flee distance, and
+     * takes the ActionFlee 3s cooldown (aicombataction.hpp:30
+     * @ f4bec41) so the next action pick waits; the enemy is the
+     * player NPC, never a werewolf in Java state. Fleeing ends past
+     * flee distance out of sight, or healed past the AIDT flee
+     * percent.
      * Returns true while the flee step owned this frame.
      */
-    private boolean updateFleeing(NpcActor actor, float dt, float scale, float boundsDist) {
-        if (actor.creature || actor.npcRecord == null || actor.npcRecord.aiFlee <= 0) {
+    private boolean updateFleeing(NpcActor actor, float dt, float scale, float boundsDist,
+                                  boolean reactionElapsed) {
+        int fleeSetting = actor.creature
+            ? io.github.jvmmw.actor.DetectionRules.effectiveCreatureFlee(
+                actor.creaRecord.aiFlee, actor.creaRecord.hasAidData)
+            : (actor.npcRecord == null ? 0 : actor.npcRecord.aiFlee);
+        if (fleeSetting <= 0) {
             return false;
         }
         float healthPct = actor.vitals.maxHealth() > 0f
@@ -3363,31 +3581,36 @@ public final class NpcMannequin {
         float dy = playerY - actor.tesPos[1];
         float dist = (float) Math.hypot(dx, dy);
         if (!actor.fleeing) {
+            if (!reactionElapsed) {
+                return false;
+            }
             float dzToPlayer = playerZ - actor.tesPos[2];
             float aggroDist = actorCanMoveByZ(actor) ? dist
                 : (float) Math.sqrt(dx * dx + dy * dy + dzToPlayer * dzToPlayer);
-            float fleeRating = CombatRules.vanillaRateFlee(actor.npcRecord.aiFlee,
-                healthPct / 100f, actor.npcRecord.level, true, true, playerWerewolf,
+            float fleeRating = FleeRules.fleeRating(fleeSetting,
+                healthPct / 100f, actor.creature ? actor.creaRecord.level : actor.npcRecord.level,
+                !actor.creature, true, playerWerewolf,
                 CombatRules.fightDistanceBias(aggroDist));
-            if (boundsDist > FLEE_DISTANCE
-                || !CombatRules.makeFleeDecision(fleeRating, antiFleeRating(actor), false)) {
+            if (!FleeRules.withinStartDistance(boundsDist)
+                || !FleeRules.decidesFlee(fleeRating, antiFleeRating(actor), false)) {
                 return false;
             }
             stopAttack(actor);
             actor.fleeing = true;
             actor.fleeTimer = 0f;
+            actor.actionCooldownLeft = Math.max(actor.actionCooldownLeft,
+                FleeRules.ACTION_FLEE_COOLDOWN_SECONDS);
         }
         boolean blocked = losBlockedNow(actor, actor.tesPos[2] + 64f * actor.sz);
-        if ((dist > FLEE_DISTANCE && blocked) || healthPct > actor.npcRecord.aiFlee) {
+        if (FleeRules.shouldStopFleeing(dist, blocked, healthPct, fleeSetting)) {
             actor.fleeing = false;
             return false;
         }
         actor.fleeTimer += dt;
-        if (actor.fleeTimer >= 1.0f || !actor.walking) {
+        if (FleeRules.blindRunExpired(actor.fleeTimer) || !actor.walking) {
             actor.fleeTimer = 0f;
-            float len = Math.max(1f, dist);
-            armWalkTo(actor, actor.tesPos[0] - dx / len * 384f, actor.tesPos[1] - dy / len * 384f,
-                actor.tesPos[2]);
+            float[] dest = FleeRules.blindDestination(actor.tesPos[0], actor.tesPos[1], dx, dy);
+            armWalkTo(actor, dest[0], dest[1], actor.tesPos[2]);
         }
         if (actor.walking) {
             stepPath(actor, dt, scale);
@@ -3981,9 +4204,10 @@ public final class NpcMannequin {
         float sx = actor.tesPos[0];
         float sy = actor.tesPos[2] + 64f * actor.sz;
         float sz = -actor.tesPos[1];
-        float dx = playerX - sx;
-        float dy = playerZ + 64f - sy;
-        float dz = -playerY - sz;
+        combatTargetChestGl(actor, aimGlScratch);
+        float dx = aimGlScratch[0] - sx;
+        float dy = aimGlScratch[1] - sy;
+        float dz = aimGlScratch[2] - sz;
         float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (len < 1e-6f) {
             return;
@@ -3992,11 +4216,11 @@ public final class NpcMannequin {
             MagicRules.averageMgefSpeed(spell.effects, mgefs));
         CombatRules.aimDirToMovingTarget(dx, dy, dz,
             actor.lastAimX, actor.lastAimY, actor.lastAimZ,
-            playerX, playerZ + 64f, -playerY,
+            aimGlScratch[0], aimGlScratch[1], aimGlScratch[2],
             CombatRules.AI_REACTION_TIME, (float) MagicRules.TARGET_SPELL_MAX_SPEED, aimOut);
-        actor.lastAimX = playerX;
-        actor.lastAimY = playerZ + 64f;
-        actor.lastAimZ = -playerY;
+        actor.lastAimX = aimGlScratch[0];
+        actor.lastAimY = aimGlScratch[1];
+        actor.lastAimZ = aimGlScratch[2];
         float alen = (float) Math.sqrt(aimOut[0] * aimOut[0] + aimOut[1] * aimOut[1] + aimOut[2] * aimOut[2]);
         if (alen < 1e-6f) {
             return;
@@ -4141,11 +4365,21 @@ public final class NpcMannequin {
         }
         boolean reactionElapsed = actor.reactionTimer.update(dt, combatRng)
             == DeviatingPeriodicTimer.Status.ELAPSED;
+        // Combat target position in TES coords: the non-player target
+        // when HostileTargetRules chose one, else the player. Every
+        // read below aims at this point (AiCombat target,
+        // aicombat.cpp:118 @ f4bec41).
+        NpcActor combatFoe = actor.combatTarget;
+        boolean foeIsPlayer = combatFoe == null || combatFoe.dead || combatFoe.vitals.dead();
+        float foeX = foeIsPlayer ? playerX : combatFoe.tesPos[0];
+        float foeY = foeIsPlayer ? playerY : combatFoe.tesPos[1];
+        float foeZ = foeIsPlayer ? playerZ : combatFoe.tesPos[2];
+        float foeHalfY = foeIsPlayer ? playerHalfY : combatFoe.halfY;
         if (reactionElapsed) {
             // OpenMW aicombat.cpp:275 @ f4bec41: last target position each tick.
-            actor.lastAimX = playerX;
-            actor.lastAimY = playerZ + 64f;
-            actor.lastAimZ = -playerY;
+            actor.lastAimX = foeX;
+            actor.lastAimY = foeZ + 64f * (foeIsPlayer ? 1f : combatFoe.sz);
+            actor.lastAimZ = -foeY;
         }
         if (actor.castCooldownLeft > 0f) {
             actor.castCooldownLeft -= dt;
@@ -4162,15 +4396,15 @@ public final class NpcMannequin {
                 actor.combatMoveStrafe = 0f;
             }
         }
-        float dx = playerX - actor.tesPos[0];
-        float dy = playerY - actor.tesPos[1];
+        float dx = foeX - actor.tesPos[0];
+        float dy = foeY - actor.tesPos[1];
         float reach = (float) actorReach(actor);
         float strikeRange = reach;
         // OpenMW isInMeleeReach (combat.cpp:602-606 @ f4bec41): bounds
         // distance and height difference, both strict against reach.
-        float dzToPlayer = playerZ - actor.tesPos[2];
+        float dzToPlayer = foeZ - actor.tesPos[2];
         float centerDist = (float) Math.sqrt(dx * dx + dy * dy + dzToPlayer * dzToPlayer);
-        float boundsDist = CombatRules.distanceToBounds(centerDist, actor.halfY, playerHalfY);
+        float boundsDist = CombatRules.distanceToBounds(centerDist, actor.halfY, foeHalfY);
         boolean inRange = CombatRules.isInMeleeReach(Math.abs(dzToPlayer), boundsDist, reach);
         if (actor.actionCooldownLeft > 0f) {
             actor.actionCooldownLeft -= dt;
@@ -4179,7 +4413,7 @@ public final class NpcMannequin {
             && actor.castCooldownLeft <= 0f && !hitPoseLocked(actor)) {
             selectCombatAction(actor, boundsDist);
         }
-        if (updateFleeing(actor, dt, scale, boundsDist)) {
+        if (updateFleeing(actor, dt, scale, boundsDist, reactionElapsed)) {
             return;
         }
         boolean mayFight = canFightNow(actor, boundsDist, centerDist, Math.abs(dzToPlayer));
@@ -4246,7 +4480,11 @@ public final class NpcMannequin {
                         && CombatRules.inHitArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)
                         && swingContactOk(actor)) {
                         sampleAttackStrength(actor);
-                        actorStrike(actor);
+                        if (foeIsPlayer) {
+                            actorStrike(actor);
+                        } else {
+                            actorStrikeActor(actor, combatFoe);
+                        }
                         actor.attackCooldownLeft = (float) actorCooldown(actor);
                     }
                 } else {
@@ -4363,12 +4601,12 @@ public final class NpcMannequin {
                 return;
             }
         }
-        float adx = playerX - actor.combatAimX;
-        float ady = playerY - actor.combatAimY;
+        float adx = foeX - actor.combatAimX;
+        float ady = foeY - actor.combatAimY;
         if (!actor.walking || adx * adx + ady * ady > 128f * 128f) {
-            actor.combatAimX = playerX;
-            actor.combatAimY = playerY;
-            armWalkTo(actor, playerX, playerY, playerZ);
+            actor.combatAimX = foeX;
+            actor.combatAimY = foeY;
+            armWalkTo(actor, foeX, foeY, foeZ);
         }
         if (actor.walking) {
             stepPath(actor, dt, scale);
@@ -4376,8 +4614,22 @@ public final class NpcMannequin {
         turnToward(actor, (float) Math.atan2(dx, dy), dt, TURN_EPS_MELEE);
     }
 
+    /** GL chest point of this actor's combat target (player by default), into {@code out}. */
+    private void combatTargetChestGl(NpcActor actor, float[] out) {
+        NpcActor foe = actor.combatTarget;
+        if (foe == null || foe.dead || foe.vitals.dead()) {
+            out[0] = playerX;
+            out[1] = playerZ + 64f;
+            out[2] = -playerY;
+        } else {
+            out[0] = foe.tesPos[0];
+            out[1] = foe.tesPos[2] + 64f * foe.sz;
+            out[2] = -foe.tesPos[1];
+        }
+    }
+
     /**
-     * One full-draw NPC shot at the player chest with OpenMW aim lead
+     * One full-draw NPC shot at the combat target chest with OpenMW aim lead
      * (aicombat.cpp:751-816 @ f4bec41), no gravity compensation. The shot queues here and
      * the cell builder spawns it into the pool right after this update.
      * One ammo unit leaves both this actor and the record counts, so
@@ -4410,12 +4662,20 @@ public final class NpcMannequin {
         if (!playRangedAnim(actor, actor.rangedWeaponObj, true)) {
             playRangedAnim(actor, actor.rangedWeaponObj, false);
         }
+        // character.cpp:1259-1268 @ f4bec41: bow/crossbow (Ranged) never swishes; a thrown weapon still does.
+        playPositionalCombatSound(actor.creature ? null : actor.rangedWeaponObj,
+            io.github.jvmmw.esm.CombatSoundRules.Kind.SWING, false,
+            !actor.creature && actor.stats != null && actor.stats.isWerewolf(), false, null,
+            actor.tesPos[0], actor.tesPos[1], actor.tesPos[2],
+            io.github.jvmmw.esm.CombatSoundRules.swingVolume(actor.sampledStrength),
+            io.github.jvmmw.esm.CombatSoundRules.swingPitch(actor.sampledStrength));
         float sx = actor.tesPos[0];
         float sy = actor.tesPos[2] + 64f * actor.sz;
         float sz = -actor.tesPos[1];
-        float dx = playerX - sx;
-        float dy = playerZ + 64f - sy;
-        float dz = -playerY - sz;
+        combatTargetChestGl(actor, aimGlScratch);
+        float dx = aimGlScratch[0] - sx;
+        float dy = aimGlScratch[1] - sy;
+        float dz = aimGlScratch[2] - sz;
         float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (len < 1e-6f) {
             return;
@@ -4425,11 +4685,11 @@ public final class NpcMannequin {
         float speed = (float) CombatRules.projectileSpeed(actor.sampledStrength, thrown);
         CombatRules.aimDirToMovingTarget(dx, dy, dz,
             actor.lastAimX, actor.lastAimY, actor.lastAimZ,
-            playerX, playerZ + 64f, -playerY,
+            aimGlScratch[0], aimGlScratch[1], aimGlScratch[2],
             CombatRules.AI_REACTION_TIME, speed, aimOut);
-        actor.lastAimX = playerX;
-        actor.lastAimY = playerZ + 64f;
-        actor.lastAimZ = -playerY;
+        actor.lastAimX = aimGlScratch[0];
+        actor.lastAimY = aimGlScratch[1];
+        actor.lastAimZ = aimGlScratch[2];
         float alen = (float) Math.sqrt(aimOut[0] * aimOut[0] + aimOut[1] * aimOut[1] + aimOut[2] * aimOut[2]);
         if (alen < 1e-6f) {
             return;
@@ -4526,6 +4786,14 @@ public final class NpcMannequin {
         if (delivery == CreatureCast.Delivery.SELF) {
             applyFiltered(actor.effects, spell.effects, 0, mgefs, spell.id, caster,
                 actorTarget(actor), null, null, -1, false, actorRef(actor), "", false);
+        } else if (actor.combatTarget != null && !actor.combatTarget.dead
+                && !actor.combatTarget.vitals.dead()) {
+            // Touch lines on a non-player combat target land on its list.
+            NpcActor foe = actor.combatTarget;
+            applyFiltered(foe.effects, spell.effects, 1, mgefs, spell.id, caster,
+                actorTarget(foe), actor.effects, actorTarget(actor), -1, false,
+                actorRef(actor), "", false);
+            noteAttacker(foe, actor);
         } else {
             applyFiltered(playerEffects, spell.effects, 1, mgefs, spell.id, caster,
                 playerTarget(false), actor.effects, actorTarget(actor), -1, false,
@@ -4578,9 +4846,10 @@ public final class NpcMannequin {
         float sx = actor.tesPos[0];
         float sy = actor.tesPos[2] + 64f * actor.sz;
         float sz = -actor.tesPos[1];
-        float dx = playerX - sx;
-        float dy = playerZ + 64f - sy;
-        float dz = -playerY - sz;
+        combatTargetChestGl(actor, aimGlScratch);
+        float dx = aimGlScratch[0] - sx;
+        float dy = aimGlScratch[1] - sy;
+        float dz = aimGlScratch[2] - sz;
         float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (len < 1e-6f) {
             return;
@@ -4590,11 +4859,11 @@ public final class NpcMannequin {
         // OpenMW aims spells at fTargetSpellMaxSpeed (weapType 0 branch).
         CombatRules.aimDirToMovingTarget(dx, dy, dz,
             actor.lastAimX, actor.lastAimY, actor.lastAimZ,
-            playerX, playerZ + 64f, -playerY,
+            aimGlScratch[0], aimGlScratch[1], aimGlScratch[2],
             CombatRules.AI_REACTION_TIME, (float) MagicRules.TARGET_SPELL_MAX_SPEED, aimOut);
-        actor.lastAimX = playerX;
-        actor.lastAimY = playerZ + 64f;
-        actor.lastAimZ = -playerY;
+        actor.lastAimX = aimGlScratch[0];
+        actor.lastAimY = aimGlScratch[1];
+        actor.lastAimZ = aimGlScratch[2];
         float alen = (float) Math.sqrt(aimOut[0] * aimOut[0] + aimOut[1] * aimOut[1] + aimOut[2] * aimOut[2]);
         if (alen < 1e-6f) {
             return;
@@ -4672,6 +4941,47 @@ public final class NpcMannequin {
         pendingShotCasterLuck[i] = 0f;
         pendingShotCasterFatigue[i] = 1f;
         pendingShotCasterUncapped[i] = 100f;
+    }
+
+    /** App-supplied positional combat sound sink, wired by the cell builder; null = silent. */
+    private java.util.function.Consumer<io.github.jvmmw.esm.CombatSoundRules.PositionalPlay> positionalCombatSoundSink;
+
+    public void setPositionalCombatSoundSink(
+            java.util.function.Consumer<io.github.jvmmw.esm.CombatSoundRules.PositionalPlay> sink) {
+        positionalCombatSoundSink = sink;
+    }
+
+    /**
+     * Positional combat one-shot for one NPC event (upstream
+     * playSound3D at the actor, character.cpp:3052 / combat.cpp:144-148,
+     * 516, 522 @ f4bec41): resolve through CombatSoundRules at the
+     * source TES position against the player listener and hand the
+     * play to the cell builder sink. No sink, no cell, or a silent
+     * resolve (ranged swing, landed weapon hit) plays nothing.
+     */
+    private void playPositionalCombatSound(EsmObject weapon, io.github.jvmmw.esm.CombatSoundRules.Kind kind,
+                                           boolean bareHands, boolean werewolf, boolean healthDamage,
+                                           EsmObject shield, double sourceX, double sourceY, double sourceZ,
+                                           float volume, float pitch) {
+        if (positionalCombatSoundSink == null || currentCell == null) {
+            return;
+        }
+        float defaultMin = gmstFloat("faudiodefaultmindistance",
+            io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MIN_DISTANCE);
+        float defaultMax = gmstFloat("faudiodefaultmaxdistance",
+            io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MAX_DISTANCE);
+        io.github.jvmmw.esm.CombatSoundRules.PositionalPlay play =
+            io.github.jvmmw.esm.CombatSoundRules.resolvePositional(weapon, kind, bareHands, werewolf,
+                healthDamage, shield, currentCell.sounds, combatRng, playerX, playerY, playerZ,
+                playerFwdX, playerFwdY, sourceX, sourceY, sourceZ, volume, pitch, defaultMin, defaultMax);
+        if (play.audible()) {
+            positionalCombatSoundSink.accept(play);
+        }
+    }
+
+    private float gmstFloat(String key, float fallback) {
+        Object value = currentCell == null ? null : currentCell.gmsts.get(key);
+        return value instanceof Number n ? n.floatValue() : fallback;
     }
 
     /** One actor swing at the player through the phase 79 rules. Results pend for the app drain. */
@@ -4820,6 +5130,14 @@ public final class NpcMannequin {
             : combatRng.nextInt(3);
         playAttackAnim(actor, attackType);
         double draw = actor.sampledStrength;
+        // character.cpp:1259-1268, 3034-3053 @ f4bec41: swish at the attacker.
+        playPositionalCombatSound(actor.creature ? null : actor.weaponObj,
+            io.github.jvmmw.esm.CombatSoundRules.Kind.SWING,
+            !actor.creature && actor.weaponObj == null,
+            !actor.creature && actor.stats != null && actor.stats.isWerewolf(), false, null,
+            actor.tesPos[0], actor.tesPos[1], actor.tesPos[2],
+            io.github.jvmmw.esm.CombatSoundRules.swingVolume(draw),
+            io.github.jvmmw.esm.CombatSoundRules.swingPitch(draw));
         double raw;
         if (actor.creature) {
             raw = CombatRules.creatureDamage(actor.creaRecord, attackType, draw, att.strength);
@@ -4864,7 +5182,15 @@ public final class NpcMannequin {
             resisted *= CombatRules.KO_DAMAGE_MULT;
         }
         pendingPlayerDamage += (float) strike.damage;
+        pendingPlayerKnockdownStrikes.add(new float[]{(float) strike.damage, (float) strike.blockFatigueCost});
         pendingBlockFatigue += (float) strike.blockFatigueCost;
+        // combat.cpp:516, 522 @ f4bec41: bare-hand hit sounds at the victim (the player here).
+        if (strike.hit && !strike.blocked && !actor.creature && actor.weaponObj == null) {
+            playPositionalCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.HIT, true,
+                actor.stats != null && actor.stats.isWerewolf(),
+                effectAggregate(playerEffects, MagicRules.EFFECT_PARALYZE) > 0 || playerKnockedDown, null,
+                playerX, playerY, playerZ, 1f, 1f);
+        }
         if (strike.hit) {
             // disease.hpp:26-86 @ f4bec41: contact rolls on any landed
             // swing, blocked or not (npc.cpp:705 placement).
@@ -4875,12 +5201,18 @@ public final class NpcMannequin {
             pendingBlockHits++;
             // OpenMW combat.cpp:150-156 @ f4bec41: the blocking shield wears.
             wearPlayerShield(resisted);
+            // combat.cpp:141-148 @ f4bec41: shield-class hit at the blocker (the player here).
+            ItemUnit playerShield = playerWornUnits.get(EquipRules.SLOT_CARRIED_LEFT);
+            playPositionalCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.BLOCK, false, false, false,
+                playerShield != null ? playerShield.obj : null, playerX, playerY, playerZ, 1f, 1f);
         }
         if (strike.hit && !strike.blocked && strike.damage > 0) {
             // OpenMW combat/local.lua:178-188 @ f4bec41: armor hit advances armor skill.
             pendingArmorHits++;
             // OpenMW combat/local.lua:182-192 @ f4bec41: picked armor piece wears.
-            wearPlayerArmor(resisted, CombatRules.adjustDamageForArmor(resisted, playerFighter.armorRating));
+            if (GearWearRules.armorWearApplies(actor.creature, actor.weaponObj != null, false)) {
+                wearPlayerArmor(resisted, CombatRules.adjustDamageForArmor(resisted, playerFighter.armorRating));
+            }
         }
         if (strike.hit && !strike.blocked && strike.damage > 0) {
             // OpenMW combat.cpp:346-408 @ f4bec41: the player's elemental shields burn the attacker.
@@ -4888,6 +5220,123 @@ public final class NpcMannequin {
             if (!actor.vitals.dead()) {
                 // OpenMW combat.cpp:49-69 @ f4bec41: on-strike enchantment fires.
                 applyWeaponEnchantLines(actor, playerEffects, playerTarget(false), actor.weaponObj, att, false);
+            }
+        }
+    }
+
+    /**
+     * Melee swing landing on a non-player combat target: the
+     * {@link #actorStrike} resolve with the defender snapshot in the
+     * player's place (combat.cpp:209-222, 346-408 @ f4bec41). No crime
+     * and no player skill or disease side effects; a landed hit
+     * retaliates through {@link #noteAttacker}.
+     */
+    private void actorStrikeActor(NpcActor actor, NpcActor target) {
+        if (actor == null || target == null || target.dead || target.vitals.dead()) {
+            return;
+        }
+        if (actor.weaponObj != null) {
+            actor.drawState = CombatRules.DRAW_WEAPON;
+        }
+        CombatRules.Fighter att = attackerFighter(actor);
+        int attackType = !actor.creature && actor.weaponObj != null
+            ? CombatRules.chooseBestAttack(actor.weaponObj, combatRng.nextFloat())
+            : combatRng.nextInt(3);
+        playAttackAnim(actor, attackType);
+        double draw = actor.sampledStrength;
+        // character.cpp:1259-1268, 3034-3053 @ f4bec41: swish at the attacker.
+        playPositionalCombatSound(actor.creature ? null : actor.weaponObj,
+            io.github.jvmmw.esm.CombatSoundRules.Kind.SWING,
+            !actor.creature && actor.weaponObj == null,
+            !actor.creature && actor.stats != null && actor.stats.isWerewolf(), false, null,
+            actor.tesPos[0], actor.tesPos[1], actor.tesPos[2],
+            io.github.jvmmw.esm.CombatSoundRules.swingVolume(draw),
+            io.github.jvmmw.esm.CombatSoundRules.swingPitch(draw));
+        double raw;
+        boolean targetParalyzed = effectAggregate(target.effects, MagicRules.EFFECT_PARALYZE) > 0;
+        boolean targetKnockedDown = target.stats != null && target.stats.getKnockedDown();
+        if (actor.creature) {
+            raw = CombatRules.creatureDamage(actor.creaRecord, attackType, draw, att.strength);
+        } else if (actor.weaponObj != null) {
+            ItemUnit weaponUnit = unitFor(actor, actor.weaponObj);
+            double normalized = weaponUnit != null
+                ? unitHealthNormalized(actor.weaponObj, weaponUnit)
+                : CombatRules.itemHealthNormalized(actor.weaponObj, instanceFor(actor, actor.weaponObj));
+            raw = CombatRules.weaponDamage(actor.weaponObj, attackType, draw, att.strength, normalized);
+        } else {
+            boolean attackerWerewolf = actor.stats != null && actor.stats.isWerewolf();
+            raw = CombatRules.handToHandDamage(att.skill, att.strength, draw,
+                targetParalyzed, targetKnockedDown, attackerWerewolf, 2, 1.0);
+        }
+        if (!actor.creature && target.vitals != null) {
+            raw = CombatRules.applyWerewolfSilverMult((float) raw, att.weaponFlags,
+                !target.creature && target.stats != null && target.stats.isWerewolf());
+        }
+        CombatRules.Fighter defender = snapshot(target);
+        double angle = attackAngleDeg(Math.sin(target.yaw), Math.cos(target.yaw),
+            actor.tesPos[0] - target.tesPos[0], actor.tesPos[1] - target.tesPos[1]);
+        boolean hitUnaware = targetParalyzed || targetKnockedDown;
+        CombatRules.Strike strike = CombatRules.resolve(raw, att, defender, hitUnaware,
+            CombatRules.blockAngleOk(angle) && !targetKnockedDown, false, targetKnockedDown,
+            combatRng.nextInt(100), combatRng.nextInt(100), DebugVars.balancedCombat);
+        actor.vitals.fatigue = Math.max(0f, actor.vitals.fatigue - (float) strike.fatigueCost);
+        if (!actor.creature && actor.weaponObj != null) {
+            wearActorWeapon(actor, actor.weaponObj, raw, strike.hit);
+        }
+        boolean normalWeapon = CombatRules.isNormalWeapon(att.hasWeapon, att.weaponFlags, att.weaponEnchanted);
+        double resisted = CombatRules.resistNormalWeaponDamage(raw, normalWeapon,
+            defender.resistNormalWeapons, defender.weaknessToNormalWeapons);
+        if (targetKnockedDown) {
+            resisted *= CombatRules.KO_DAMAGE_MULT;
+        }
+        if (strike.blocked) {
+            wearActorShield(target, resisted);
+            // combat.cpp:141-148 @ f4bec41: shield-class hit at the blocker.
+            ItemUnit targetShield = target.armorBySlot == null ? null
+                : target.armorBySlot.get(EquipRules.SLOT_CARRIED_LEFT);
+            playPositionalCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.BLOCK, false, false, false,
+                targetShield != null && target.hasShield ? targetShield.obj : null,
+                target.tesPos[0], target.tesPos[1], target.tesPos[2], 1f, 1f);
+        } else if (strike.hit && strike.damage > 0
+                // combat/local.lua:190-193 @ f4bec41: unarmed creature
+                // attacks do not wear the victim's armor (default).
+                && GearWearRules.armorWearApplies(actor.creature, actor.weaponObj != null, false)) {
+            wearActorArmor(target, resisted, CombatRules.adjustDamageForArmor(resisted, defender.armorRating));
+        }
+        target.vitals.fatigue = Math.max(0f, target.vitals.fatigue - (float) strike.fatigueCost);
+        if (strike.blockFatigueCost > 0) {
+            target.vitals.fatigue = Math.max(0f, target.vitals.fatigue - (float) strike.blockFatigueCost);
+        }
+        // combat.cpp:516, 522 @ f4bec41: bare-hand hit sounds at the victim.
+        if (strike.hit && !strike.blocked && !actor.creature && actor.weaponObj == null) {
+            playPositionalCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.HIT, true,
+                actor.stats != null && actor.stats.isWerewolf(), hitUnaware, null,
+                target.tesPos[0], target.tesPos[1], target.tesPos[2], 1f, 1f);
+        }
+        if (strike.hit) {
+            if (strike.damage > 0) {
+                target.vitals.damage((float) strike.damage);
+            }
+            noteAttacker(target, actor);
+            if (target.vitals.dead()) {
+                kill(target);
+            } else {
+                // KNOCKDOWN: damage roll + fatigue knockout after the
+                // pools above moved (npc.cpp:813-822,
+                // creature.cpp:444-452 @ f4bec41).
+                maybeKnockDownActor(target, (float) strike.damage,
+                    strike.fatigueCost + strike.blockFatigueCost > 0, combatRng);
+                if (strike.damage > 0
+                        && (target.stats == null || !target.stats.getKnockedDown())) {
+                    playHitAnim(target);
+                }
+            }
+            if (!strike.blocked && strike.damage > 0) {
+                burnAttackerWithShields(actor, att, target.effects, false);
+                if (!actor.vitals.dead()) {
+                    applyWeaponEnchantLines(actor, target.effects, actorTarget(target),
+                        actor.weaponObj, att, false);
+                }
             }
         }
     }
@@ -4916,6 +5365,79 @@ public final class NpcMannequin {
     public boolean targetKnockedDown(SceneNode placed) {
         NpcActor actor = byPlaced(placed);
         return actor != null && actor.stats != null && actor.stats.getKnockedDown();
+    }
+
+    // KNOCKDOWN: live GMSTs for the damage roll, pushed by the app like
+    // movementGmsts (setMovementGmsts); VANILLA until then. The roll
+    // reads npc.cpp:814-818 / creature.cpp:445-449 @ f4bec41 values
+    // fKnockDownMult, iKnockDownOddsMult, iKnockDownOddsBase.
+    private KnockdownRules.Gmsts knockdownGmsts = KnockdownRules.Gmsts.VANILLA;
+
+    public void setKnockdownGmsts(KnockdownRules.Gmsts gmsts) {
+        knockdownGmsts = gmsts == null ? KnockdownRules.Gmsts.VANILLA : gmsts;
+    }
+
+    /**
+     * KNOCKDOWN decision after a landed strike on this actor: health
+     * damage roll (npc.cpp:813-820, creature.cpp:444-452 @ f4bec41)
+     * and, when this strike drained the victim's fatigue, the fatigue
+     * knockout (character.cpp:392,436-439 @ f4bec41; knockout wins the
+     * pose, character.cpp:436-443). On a trigger the ActorStats timer
+     * stand-in starts (upstream ends the state with the animation,
+     * character.cpp:412-424 @ f4bec41) and the fall pose plays once
+     * per episode. The roll is spent only when the damage clears the
+     * agility gate, so non-qualifying hits keep the rng sequence.
+     * {@code rng} is the strike's own roll stream.
+     */
+    private void maybeKnockDownActor(NpcActor actor, float healthDamage, boolean fatigueDrained, Random rng) {
+        if (actor == null || actor.dead || actor.stats == null || actor.vitals == null
+                || actor.vitals.dead()) {
+            return;
+        }
+        boolean knockedOut = fatigueDrained
+            && KnockdownRules.isKnockedOut(actor.vitals.fatigue, actor.vitals.baseFatigue);
+        boolean knockedDown = false;
+        if (!knockedOut && healthDamage >= 0.001f) {
+            float agility = actor.stats.modifiedAttribute(CombatRules.ATTRIBUTE_AGILITY);
+            if (KnockdownRules.agilityTerm(knockdownGmsts, agility) <= healthDamage) {
+                knockedDown = KnockdownRules.knockDownFromDamage(knockdownGmsts, agility,
+                    healthDamage, true, rng.nextInt(100));
+            }
+        }
+        if (!knockedOut && !knockedDown) {
+            return;
+        }
+        if (!actor.stats.getKnockedDown()) {
+            actor.knockdownPose = false; // new episode: the fall pose may play again
+        }
+        actor.stats.setKnockedDown(KnockdownRules.knockdownDurationSeconds());
+        playKnockdownPose(actor, knockedOut);
+    }
+
+    /**
+     * KNOCKDOWN fall clip, once per down episode (hitStateToAnimGroup,
+     * character.cpp:227-237 @ f4bec41: swimknockdown/knockdown,
+     * swimknockout/knockout). A missing clip leaves the actor frozen
+     * standing for the timer: movement and attacks still stop in
+     * update, only the pose is missing.
+     */
+    private void playKnockdownPose(NpcActor actor, boolean knockedOut) {
+        if (actor.knockdownPose) {
+            return;
+        }
+        actor.knockdownPose = true;
+        boolean swimming = actorSwimmingForAnim(actor);
+        String[] groups = knockedOut
+            ? new String[]{swimming ? "swimknockout" : "knockout", swimming ? "knockout" : "swimknockout"}
+            : new String[]{swimming ? "swimknockdown" : "knockdown",
+                swimming ? "knockdown" : "swimknockdown"};
+        for (String group : groups) {
+            if (playOneShot(actor, group)) {
+                actor.specialIdle = true;
+                actor.hitClip = true;
+                return;
+            }
+        }
     }
 
     /** Live fatigue term for the NPC behind this record id, for barter pricing; full when not found. */
@@ -5072,6 +5594,12 @@ public final class NpcMannequin {
         if (strike.blocked) {
             // OpenMW combat.cpp:150-156 @ f4bec41: the blocking shield wears.
             wearActorShield(actor, resisted);
+            // combat.cpp:141-148 @ f4bec41: shield-class hit at the blocker.
+            ItemUnit actorShield = actor.armorBySlot == null ? null
+                : actor.armorBySlot.get(EquipRules.SLOT_CARRIED_LEFT);
+            playPositionalCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.BLOCK, false, false, false,
+                actorShield != null && actor.hasShield ? actorShield.obj : null,
+                actor.tesPos[0], actor.tesPos[1], actor.tesPos[2], 1f, 1f);
         } else if (strike.hit && strike.damage > 0) {
             // OpenMW combat/local.lua:182-192 @ f4bec41: picked armor piece wears.
             wearActorArmor(actor, resisted, CombatRules.adjustDamageForArmor(resisted, defender.armorRating));
@@ -5095,17 +5623,26 @@ public final class NpcMannequin {
             if (strike.damage > 0) {
                 actor.vitals.damage((float) strike.damage);
             }
+            actor.playerStruckMe = true;
             if (!actor.creature) {
                 actor.hostile = true;
             }
+            refreshCombatTarget(actor);
             // Assault/murder crime (actorAttacked/actorKilled): after
             // the friendlyHit absorb above, with the pre-hit hostile
             // snapshot (npc.cpp:720-728 @ f4bec41 order).
             fireCrimeHit(actor, wasHostile);
             if (actor.vitals.dead()) {
                 kill(actor);
-            } else if (strike.damage > 0) {
-                playHitAnim(actor);
+            } else {
+                // KNOCKDOWN: damage roll + fatigue knockout after the
+                // pools above moved (npc.cpp:813-822 @ f4bec41).
+                maybeKnockDownActor(actor, (float) strike.damage,
+                    strike.fatigueCost + strike.blockFatigueCost > 0, rng);
+                if (strike.damage > 0
+                        && (actor.stats == null || !actor.stats.getKnockedDown())) {
+                    playHitAnim(actor);
+                }
             }
             if (!strike.blocked && strike.damage > 0 && playerFighter != null && attacker != null) {
                 // OpenMW combat.cpp:346-408 @ f4bec41: the victim's elemental
@@ -5202,7 +5739,14 @@ public final class NpcMannequin {
                 actor.hostile = true;
             }
             if (byPlayer) {
+                actor.playerStruckMe = true;
+                refreshCombatTarget(actor);
                 fireCrimeHit(actor, wasHostile);
+            } else if (shooterActor != null && shooterActor != actor && !shooterActor.dead) {
+                // NPC arrow: the victim retaliates on the shooter, not the
+                // player (actorAttacked, mechanicsmanagerimp.cpp:1531-1555
+                // @ f4bec41).
+                noteAttacker(actor, shooterActor);
             }
             if (strike.damage > 0) {
                 if (shooterActor != null && shooterActor != actor && !shooterActor.dead) {
@@ -5210,24 +5754,43 @@ public final class NpcMannequin {
                 }
                 boolean appliedEnchantment = false;
                 if (!byPlayer && shooterActor != null && !shooterActor.dead) {
-                    // OpenMW combat.cpp:292 @ f4bec41: on-hit projectile enchantment.
+                    // OpenMW combat.cpp:292 @ f4bec41: on-hit projectile enchantment
+                    // (the projectile record, as in rangedHitPlayer below).
                     appliedEnchantment = applyWeaponEnchantLines(shooterActor, actor.effects,
-                        actorTarget(actor), projectile, attacker, true);
+                        actorTarget(actor), projectileRecord, attacker, true);
+                } else if (byPlayer) {
+                    // Player projectile enchantments fire after this strike in
+                    // ProjectilePool.resolveActorHit, so the store gate reads
+                    // the projectile record's WhenStrikes enchantment here
+                    // (combat.cpp:292,296-302 @ f4bec41).
+                    appliedEnchantment = projectileEnchantWouldApply(projectileRecord);
                 }
-                // OpenMW combat.cpp:294-303 @ f4bec41: non-enchanted arrows
-                // turn up in NPC victim inventories (never the player's).
-                if (!byPlayer && !appliedEnchantment && ammo != null
-                    && CombatRules.projectileStoredInInventory(false, combatRng.nextFloat())) {
+                // OpenMW combat.cpp:296-302 @ f4bec41: a non-enchanted spent
+                // projectile turns up in the (non-player) victim's inventory
+                // at the store-chance roll, whoever fired it. This victim is
+                // never the player (rangedHitPlayer owns that path), so the
+                // stored unit joins the victim store and the corpse loot
+                // projection (corpseContents). Exactly one unit per hit.
+                int spentUnits = SpentProjectileRules.unitsToStore(false, strike.damage > 0,
+                    appliedEnchantment, projectileRecord != null, combatRng.nextFloat());
+                String spentId = SpentProjectileRules.storedRecordId(
+                    projectileRecord != null ? projectileRecord.id : null, null);
+                if (spentUnits > 0 && spentId != null && projectileRecord != null) {
                     // OpenMW containerstore.cpp:409-471 @ f4bec41 (add): the stuck arrow joins the victim store.
-                    String ammoId = ammo.id.toLowerCase(Locale.ROOT);
-                    actor.store.add(new ItemUnit(ammoId, ammo, 1), 1,
+                    actor.store.add(new ItemUnit(spentId, projectileRecord, 1), spentUnits,
                         unit -> enchantMaxCharge(unit, currentCell));
                 }
             }
             if (actor.vitals.dead()) {
                 kill(actor);
             } else if (strike.damage > 0) {
-                playHitAnim(actor);
+                // KNOCKDOWN: damage roll only; a ranged hit drains no
+                // victim fatigue here, so no knockout check
+                // (npc.cpp:813-820 @ f4bec41).
+                maybeKnockDownActor(actor, (float) strike.damage, false, rng);
+                if (actor.stats == null || !actor.stats.getKnockedDown()) {
+                    playHitAnim(actor);
+                }
             }
         }
         if (byPlayer) {
@@ -5258,7 +5821,17 @@ public final class NpcMannequin {
                 projectileRecord.enchantId != null && !projectileRecord.enchantId.isEmpty());
         CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, playerFighter, false, false,
             rng.nextInt(100), DebugVars.balancedCombat, projectileNormal);
+        // OpenMW combat.cpp:248,265 @ f4bec41 (projectileHit): the launcher
+        // wears on the shot's resolution, hit or miss. rangedStrike owns
+        // the NPC-victim half; this covers shots landing on the player.
+        if (shooterPlaced != null) {
+            NpcActor shooterActor = byPlaced(shooterPlaced);
+            if (shooterActor != null && !shooterActor.dead && shooterActor.rangedWeaponObj != null) {
+                wearActorWeapon(shooterActor, shooterActor.rangedWeaponObj, raw, strike.hit);
+            }
+        }
         pendingPlayerDamage += (float) strike.damage;
+        pendingPlayerKnockdownStrikes.add(new float[]{(float) strike.damage, 0f});
         if (strike.hit && strike.damage > 0) {
             // OpenMW combat/local.lua:178-188 @ f4bec41: armor hit advances armor skill.
             pendingArmorHits++;
@@ -5266,7 +5839,12 @@ public final class NpcMannequin {
             boolean normalWeapon = projectileNormal;
             double resisted = CombatRules.resistNormalWeaponDamage(raw, normalWeapon,
                 playerFighter.resistNormalWeapons, playerFighter.weaknessToNormalWeapons);
-            wearPlayerArmor(resisted, CombatRules.adjustDamageForArmor(resisted, playerFighter.armorRating));
+            NpcActor rangedShooter = shooterPlaced == null ? null : byPlaced(shooterPlaced);
+            if (rangedShooter == null
+                    || GearWearRules.armorWearApplies(rangedShooter.creature,
+                        rangedShooter.weaponObj != null, true)) {
+                wearPlayerArmor(resisted, CombatRules.adjustDamageForArmor(resisted, playerFighter.armorRating));
+            }
         }
         if (strike.hit && strike.damage > 0 && shooterPlaced != null && projectileRecord != null) {
             // combat.cpp:291-292 @ f4bec41: a landed projectile fires its
@@ -5284,6 +5862,17 @@ public final class NpcMannequin {
             }
         }
         return strike;
+    }
+
+    /** WhenStrikes enchantment on the projectile record (combat.cpp:49-69,292 @ f4bec41). */
+    private boolean projectileEnchantWouldApply(EsmObject projectileRecord) {
+        if (projectileRecord == null || currentCell == null || projectileRecord.enchantId == null
+                || projectileRecord.enchantId.isEmpty()) {
+            return false;
+        }
+        EsmEnchantment enchant = currentCell.enchants.get(
+            projectileRecord.enchantId.toLowerCase(Locale.ROOT));
+        return enchant != null && enchant.type == EsmEnchantment.WHEN_STRIKES;
     }
 
     // Spell application: every list lives here and delivery rolls on
@@ -5481,8 +6070,17 @@ public final class NpcMannequin {
                 } else {
                     applyFiltered(other.effects, one, -1, mgefs, sourceId, caster, actorTarget(other));
                 }
-                if (!other.creature) {
-                    other.hostile = true;
+                if (casterActor != null && casterActor != other) {
+                    // Splash from an actor cast: retaliate on the caster
+                    // (actorAttacked, mechanicsmanagerimp.cpp:1531-1555
+                    // @ f4bec41), not on the player.
+                    noteAttacker(other, casterActor);
+                } else if (byPlayer) {
+                    other.playerStruckMe = true;
+                    if (!other.creature) {
+                        other.hostile = true;
+                    }
+                    refreshCombatTarget(other);
                 }
             }
             if (includePlayer) {
@@ -5518,8 +6116,16 @@ public final class NpcMannequin {
         splashArea(spell.effects, spell.id, mgefs, caster, byPlayer,
             MagicRules.spellCost(spell, mgefs), 2, actor, casterActor, !byPlayer,
             actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1]);
-        if (!actor.creature) {
-            actor.hostile = true;
+        if (byPlayer) {
+            actor.playerStruckMe = true;
+            if (!actor.creature) {
+                actor.hostile = true;
+            }
+            refreshCombatTarget(actor);
+        } else if (casterActor != null && casterActor != actor) {
+            // NPC bolt: retaliate on the caster, not the player
+            // (mechanicsmanagerimp.cpp:1531-1555 @ f4bec41).
+            noteAttacker(actor, casterActor);
         }
         if (hitListener != null && actor.cellRef != null) {
             NpcActor casterActorForHit = casterPlaced == null ? null : byPlaced(casterPlaced);
@@ -5601,9 +6207,11 @@ public final class NpcMannequin {
             actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1]);
         queueFlash(actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, -actor.tesPos[1],
             lines.isEmpty() ? 4 : ProjectilePool.elementIndex(lines.get(0).effectId));
+        actor.playerStruckMe = true;
         if (!actor.creature) {
             actor.hostile = true;
         }
+        refreshCombatTarget(actor);
         return true;
     }
 
@@ -5927,6 +6535,9 @@ public final class NpcMannequin {
             deathListener.onActorDied(actor.cellRef);
         }
         actor.hostile = false;
+        actor.combatTarget = null;
+        actor.lastAttacker = null;
+        actor.playerStruckMe = false;
         stopAttack(actor);
         actor.attackCooldownLeft = 0f;
         actor.castCooldownLeft = 0f;
@@ -6091,7 +6702,28 @@ public final class NpcMannequin {
         } else {
             counts = Map.of();
         }
+        Map<String, Integer> merged = new HashMap<>();
         for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            if (entry.getKey() != null) {
+                merged.put(entry.getKey(), entry.getValue() == null ? 0 : entry.getValue());
+            }
+        }
+        // Spent projectiles stored by a connected hit (combat.cpp:296-302
+        // @ f4bec41) landed in this actor's store after spawning. An
+        // unseeded store starts empty, so its live entries are purely
+        // post-spawn additions merged over the template counts here.
+        if (actor.store != null) {
+            for (ItemUnit entry : actor.store.liveEntries()) {
+                if (entry == null || entry.recordId == null) {
+                    continue;
+                }
+                int added = entry.getCount(false);
+                if (added > 0) {
+                    merged.merge(entry.recordId, added, Integer::sum);
+                }
+            }
+        }
+        for (Map.Entry<String, Integer> entry : merged.entrySet()) {
             String id = entry.getKey();
             int count = entry.getValue() == null ? 0 : entry.getValue();
             if (id == null || count <= 0 || "gold_001".equalsIgnoreCase(id)) {
@@ -6392,6 +7024,31 @@ public final class NpcMannequin {
     }
 
     /**
+     * Saved/planted merchant state by lowercase NPC id, consulted at
+     * spawn after the template seed. Null (the integrator unwired
+     * default) keeps every spawn on the template fill. The app owns
+     * the source (its fallback merchant stores); this seam only asks.
+     */
+    private Function<String, MerchantSection.MerchantState> merchantRestorer;
+
+    public void setMerchantRestorer(Function<String, MerchantSection.MerchantState> restorer) {
+        this.merchantRestorer = restorer;
+    }
+
+    // OpenMW mwclass/npc.cpp:1268-1289 @ f4bec41 (readAdditionalState:
+    // restore without the ESM fill) over :317-320,:420 (fill-once).
+    private void restoreMerchantStore(NpcActor actor, EsmNpc npc, EsmFile.LoadedCell cell) {
+        if (merchantRestorer == null || actor == null || actor.store == null
+                || npc == null || npc.id == null || cell == null) {
+            return;
+        }
+        MerchantSection.MerchantState restored =
+                merchantRestorer.apply(npc.id.toLowerCase(Locale.ROOT));
+        MerchantSection.seedOrRestore(actor.store, restored,
+                id -> cell.objects.get(id), id -> cell.creatures.containsKey(id));
+    }
+
+    /**
      * Seed one actor store from the rolled template inventory.
      * OpenMW containerstore.cpp:720-730 @ f4bec41 (fillNonRandom:
      * the null-roll arm): resolveInventory already rolled leveled
@@ -6574,6 +7231,8 @@ public final class NpcMannequin {
         actor.escortTight = false;
         actor.escortWait = false;
         actor.escortHeld = false;
+        actor.activateFired = false;
+        actor.activateHeld = false;
         actor.waypoints.clear();
         actor.graph = needsWalkGraph(actor, distance) && !water ? graphFor(cell, spawn) : PathgridGraph.NONE;
         actor.idleLeft = distance > 0 ? pause(0.5f, 1.5f) : 0f;
@@ -6595,6 +7254,8 @@ public final class NpcMannequin {
         actor.escortTight = false;
         actor.escortWait = false;
         actor.escortHeld = false;
+        actor.activateFired = false;
+        actor.activateHeld = false;
         actor.waypoints.clear();
         float[] spawn = new float[] { actor.spawnX, actor.spawnY, actor.spawnZ };
         actor.graph = needsWalkGraph(actor, distance) && !actor.water ? graphFor(cell, spawn) : PathgridGraph.NONE;
@@ -6766,6 +7427,10 @@ public final class NpcMannequin {
         }
         if (frontEscort(actor)) {
             escort(actor, dt, scale, cell);
+            return;
+        }
+        if (frontActivate(actor)) {
+            activate(actor, dt, scale, cell);
             return;
         }
         if (actor.wanderDistance <= 0) {
@@ -7025,6 +7690,89 @@ public final class NpcMannequin {
     }
 
     /** idle3 while the follower is too far. Plain idle when that group is missing. */
+    /** Actor-safe activation seam, wired by the app to the builder's player-E activation. */
+    public interface RefActivator {
+        String activateRef(io.github.jvmmw.esm.CellRef ref);
+    }
+
+    private RefActivator refActivator;
+
+    public void setRefActivator(RefActivator activator) {
+        this.refActivator = activator;
+    }
+
+    /**
+     * AiActivate (aiactivate.cpp:23-51 @ f4bec41): walk to the target
+     * ref and activate it in range. The package ends only when the
+     * target is gone (missing, disabled, or count zero); activating
+     * fires once per arrival and re-arms after leaving range.
+     */
+    private void activate(NpcActor actor, float dt, float scale, EsmFile.LoadedCell cell) {
+        actor.moving = false;
+        actor.moved = 0f;
+        AiPackage dest = actor.packages.get(0);
+        io.github.jvmmw.esm.CellRef target = resolveActivateTarget(actor, dest, cell);
+        float maxDist = DoorSwing.maxActivateDistance(DebugVars.activateDist,
+            cell.gmsts.get("imaxactivatedist"));
+        float dx = 0f;
+        float dy = 0f;
+        float dz = 0f;
+        if (target != null) {
+            dx = target.pos[0] - actor.tesPos[0];
+            dy = target.pos[1] - actor.tesPos[1];
+            dz = target.pos[2] - actor.tesPos[2];
+        }
+        ActivatePackageRules.Decision decision = ActivatePackageRules.decide(
+            target != null, target != null && target.enabled, target == null ? 0 : target.count,
+            dx, dy, dz, maxDist);
+        switch (decision) {
+            case END_PACKAGE -> completeActive(actor, cell);
+            case ACTIVATE -> {
+                turnToward(actor, (float) Math.atan2(dx, dy), dt);
+                if (!actor.activateFired) {
+                    actor.activateFired = true;
+                    if (refActivator != null) {
+                        refActivator.activateRef(target);
+                    }
+                }
+            }
+            case APPROACH -> {
+                actor.activateFired = false;
+                if (!actor.walking) {
+                    armWalkTo(actor, target.pos[0], target.pos[1], target.pos[2]);
+                }
+                if (actor.walking) {
+                    stepPath(actor, dt, scale);
+                }
+            }
+        }
+    }
+
+    /** Nearest live ref with the package target id in this cell, or null. */
+    private static io.github.jvmmw.esm.CellRef resolveActivateTarget(
+            NpcActor actor, AiPackage dest, EsmFile.LoadedCell cell) {
+        if (dest == null || dest.targetId == null || dest.targetId.isEmpty()
+                || cell == null || cell.refs == null) {
+            return null;
+        }
+        io.github.jvmmw.esm.CellRef best = null;
+        float bestD2 = Float.MAX_VALUE;
+        for (io.github.jvmmw.esm.CellRef ref : cell.refs) {
+            if (ref == null || ref.deleted || !dest.targetId.equalsIgnoreCase(ref.refId)) {
+                continue;
+            }
+            float dx = ref.pos[0] - actor.tesPos[0];
+            float dy = ref.pos[1] - actor.tesPos[1];
+            float dz = ref.pos[2] - actor.tesPos[2];
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = ref;
+            }
+        }
+        return best;
+    }
+
     private void waitForFollower(NpcActor actor) {
         if (actor.walking) {
             beginStand(actor);
@@ -7061,7 +7809,8 @@ public final class NpcMannequin {
     }
 
     private static boolean needsWalkGraph(NpcActor actor, int distance) {
-        return distance > 0 || frontTravel(actor) || frontFollow(actor) || frontEscort(actor);
+        return distance > 0 || frontTravel(actor) || frontFollow(actor) || frontEscort(actor)
+            || frontActivate(actor);
     }
 
     /** Pathgrid to the travel point, else the carpet, else a straight line. */
@@ -7126,6 +7875,10 @@ public final class NpcMannequin {
 
     private static boolean frontEscort(NpcActor actor) {
         return !actor.packages.isEmpty() && actor.packages.get(0).kind == AiPackage.Kind.ESCORT;
+    }
+
+    private static boolean frontActivate(NpcActor actor) {
+        return !actor.packages.isEmpty() && actor.packages.get(0).kind == AiPackage.Kind.ACTIVATE;
     }
 
     /** Close enough on the ground that the walk counts as arrived. */
@@ -8562,6 +9315,11 @@ public final class NpcMannequin {
          *  cleared by any other clip change. While it plays, fresh hits
          *  must not restart it and swings must not replace it. */
         boolean hitClip;
+        /** KNOCKDOWN: the knockdown/knockout pose was already issued for the
+         *  current down episode (or no such clip exists on this kf). Set on
+         *  trigger, cleared in update once the timer runs out, so repeat
+         *  hits extend the timer without restarting the fall. */
+        boolean knockdownPose;
         /** Holding the full-draw bow pose between shots. */
         boolean bowHeld;
         /** This stand already rolled. A gesture keeps him still until the clip ends. */
@@ -8583,12 +9341,22 @@ public final class NpcMannequin {
         boolean escortWait;
         /** A repeating escort that already finished where they stand. */
         boolean escortHeld;
+        /** Front activate already fired the seam at this arrival. */
+        boolean activateFired;
+        /** A repeating activate whose target is gone. Do not finish every frame. */
+        boolean activateHeld;
         /** Last point the follow path aimed at. */
         float followAimX;
         float followAimY;
         /** Combat: dead actors freeze (NPC) or sweep out (creature). Hostile chases the player. */
         boolean dead;
         boolean hostile;
+        /** Non-player combat target (HostileTargetRules choice); null fights the player. */
+        NpcActor combatTarget;
+        /** Last non-player actor to land a hit here (hit-attempt retaliation). */
+        NpcActor lastAttacker;
+        /** The player's hits have landed here (retaliation tier input). */
+        boolean playerStruckMe;
         /** Murdered by the player and reported (creaturestats.cpp:252-255 notifyMurder; OnMurder reads+clears). */
         boolean murdered;
         /** Guard arrest pursuit pending (actors.cpp:1154-1169 @ f4bec41): chase to dialogue, no strikes. */

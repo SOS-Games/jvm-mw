@@ -17,8 +17,9 @@ import java.util.List;
  * follow walks toward that actor when farther than 256 and stands when closer.
  * No loaded target ends it. A cell name keeps them still outside that cell.
  * A front escort leads the follower while they are within 450, and waits when
- * they lag. No destination finishes once the follower is close. Activate in
- * front leaves them standing. A front wander with a
+ * they lag. No destination finishes once the follower is close. A front
+ * activate walks to its target ref and activates it in range, ending
+ * when the target is gone. A front wander with a
  * duration above 0 ends after that many Clear hours; 0 does not end. While they
  * stand, idle2 through idle9 can play. Finishing drops the front row; if it
  * repeats, a fresh copy goes on the back.
