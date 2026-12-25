@@ -2152,22 +2152,7 @@ public final class NpcMannequin {
     private static boolean spendUnitEnchantmentCharge(ItemUnit unit, EsmEnchantment enchantment,
                                                       EsmMagicEffect[] byIndex, int castCost,
                                                       boolean isProjectile) {
-        if (unit == null || enchantment == null) {
-            return false;
-        }
-        boolean pays = enchantment.type == EsmEnchantment.WHEN_USED
-            || (enchantment.type == EsmEnchantment.WHEN_STRIKES && !isProjectile);
-        if (!pays) {
-            return true;
-        }
-        if (unit.getEnchantmentCharge() == -1f) {
-            unit.setEnchantmentCharge(MagicRules.enchantmentCharge(enchantment, byIndex));
-        }
-        if (unit.getEnchantmentCharge() < castCost) {
-            return false;
-        }
-        unit.setEnchantmentCharge(unit.getEnchantmentCharge() - castCost);
-        return true;
+        return io.github.jvmmw.actor.EnchantmentChargeRules.spend(unit, enchantment, byIndex, castCost, isProjectile);
     }
 
     /** Enchantment record on a store entry's object in this cell, or null. */
@@ -5154,6 +5139,15 @@ public final class NpcMannequin {
                 playerFighter.resistNormalWeapons, playerFighter.weaknessToNormalWeapons);
             wearPlayerArmor(resisted, CombatRules.adjustDamageForArmor(resisted, playerFighter.armorRating));
         }
+        if (strike.hit && strike.damage > 0 && shooterPlaced != null && projectileRecord != null) {
+            // combat.cpp:291-292 @ f4bec41: a landed projectile fires its
+            // WhenStrikes enchantment on the victim (the player here).
+            NpcActor shooterActor = byPlaced(shooterPlaced);
+            if (shooterActor != null && !shooterActor.dead) {
+                applyWeaponEnchantLines(shooterActor, playerEffects, playerTarget(false),
+                    projectileRecord, attacker, true);
+            }
+        }
         if (strike.hit && strike.damage > 0 && shooterPlaced != null) {
             NpcActor shooterActor = byPlaced(shooterPlaced);
             if (shooterActor != null && !shooterActor.dead) {
@@ -5316,7 +5310,7 @@ public final class NpcMannequin {
 
     /** OpenMW spellcasting.cpp:95 @ f4bec41: area radius in tes units (ceil of units-per-foot). */
     static float splashRadius(int area) {
-        return area * 23f;
+        return io.github.jvmmw.actor.AreaEffectSelection.radiusTes(area);
     }
 
     static boolean inSplashRange(float dx, float dy, float dz, int area) {
@@ -5490,6 +5484,12 @@ public final class NpcMannequin {
                                  boolean stackable) {
         applyFiltered(playerEffects, lines, rangeFilter, mgefs, sourceId, caster, playerTarget(selfCast),
             null, null, -1, false, selfCast ? "player" : "", "", stackable);
+        if (selfCast && !stackable) {
+            // RT_Self explodes around the caster (spellcasting.cpp:40-125
+            // @ f4bec41); potions/ingredients pass stackable and never splash.
+            splashArea(lines, sourceId, mgefs, caster, true, -1, 0, null, null, false,
+                playerX, playerZ + 64f, -playerY);
+        }
         if (selfCast && !lines.isEmpty()) {
             queueFlash(playerX, playerZ + 64f, -playerY,
                 ProjectilePool.elementIndex(lines.get(0).effectId));
@@ -5563,8 +5563,16 @@ public final class NpcMannequin {
         }
         int castCost = MagicRules.effectiveEnchantmentCastCost(enchant, currentCell.magicEffectsByIndex,
             playerSkills != null ? playerSkills[PlayerStats.SKILL_ENCHANT] : 10);
-        if (!MagicRules.spendEnchantmentCharge(playerInstanceFor(weapon), enchant,
-            currentCell.magicEffectsByIndex, castCost, projectileFree, false)) {
+        ItemUnit wornUnit = playerWornUnits.get(EquipRules.SLOT_CARRIED_RIGHT);
+        if (wornUnit == null && playerStore != null) {
+            wornUnit = playerStore.search(weapon.id);
+        }
+        boolean paid = wornUnit != null
+            ? io.github.jvmmw.actor.EnchantmentChargeRules.spend(wornUnit, enchant,
+                currentCell.magicEffectsByIndex, castCost, projectileFree)
+            : MagicRules.spendEnchantmentCharge(playerInstanceFor(weapon), enchant,
+                currentCell.magicEffectsByIndex, castCost, projectileFree, false);
+        if (!paid) {
             return false;
         }
         pendingEnchantStrikes++;

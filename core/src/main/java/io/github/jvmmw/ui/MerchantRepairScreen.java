@@ -4,6 +4,7 @@ import io.github.sosgames.engine.ui.UiScreen;
 
 import io.github.sosgames.engine.ui.Divider;
 
+import io.github.jvmmw.actor.MerchantRepairRules;
 import io.github.jvmmw.esm.RepairRules;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
@@ -23,7 +24,7 @@ import java.util.function.IntUnaryOperator;
 /**
  * Merchant repair window (OpenMW MerchantRepair): the player's
  * damaged weapons and armor, each priced by
- * RepairRules.merchantPrice through the injected barter offer.
+ * MerchantRepairRules through the injected barter offer.
  * Rows at full health never show. Clicking pays and restores
  * the item to full; gold movement is the listener's job.
  */
@@ -126,7 +127,11 @@ public final class MerchantRepairScreen extends UiScreen {
     }
 
     private int priceOf(DamagedRow row) {
-        return barterOffer.applyAsInt(RepairRules.merchantPrice(row.maxHealth(), row.health(), row.baseValue()));
+        // merchantrepair.cpp:69-83 @ f4bec41 via the model helper: a
+        // row that no longer lists (full condition) prices at 0
+        // instead of the damaged-only floor of 1.
+        int base = MerchantRepairRules.priceFor(row.maxHealth(), row.health(), row.baseValue());
+        return base <= 0 ? 0 : barterOffer.applyAsInt(base);
     }
 
     // OpenMW merchantrepair.cpp:40-130 @ f4bec41 (setPtr) + :147-170 (onRepairButtonClick).

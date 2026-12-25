@@ -34,14 +34,14 @@ class NpcMannequinCombatTest {
     }
 
     // spellcasting.cpp:95-97 @ f4bec41: splash radius is area times
-    // ceil(units-per-foot)=23, so area 10 reaches 230 tes units:
-    // (230,0,0) is on the edge, (231,0,0) is out, (100,200,100) has
-    // squared length 60000 > 52900, (100,100,50) has 22500 < 52900.
+    // ceil(units-per-foot)=22, so area 10 reaches 220 tes units:
+    // (220,0,0) is on the edge, (221,0,0) is out, (100,200,100) has
+    // squared length 60000 > 48400, (100,100,50) has 22500 < 48400.
     @Test
     void splashRangeBoundary() {
-        assertEquals(230f, NpcMannequin.splashRadius(10), 0.0001f);
-        assertTrue(NpcMannequin.inSplashRange(230f, 0f, 0f, 10));
-        assertFalse(NpcMannequin.inSplashRange(231f, 0f, 0f, 10));
+        assertEquals(220f, NpcMannequin.splashRadius(10), 0.0001f);
+        assertTrue(NpcMannequin.inSplashRange(220f, 0f, 0f, 10));
+        assertFalse(NpcMannequin.inSplashRange(221f, 0f, 0f, 10));
         assertFalse(NpcMannequin.inSplashRange(100f, 200f, 100f, 10));
         assertTrue(NpcMannequin.inSplashRange(100f, 100f, 50f, 10));
         assertTrue(NpcMannequin.inSplashRange(0f, 0f, 0f, 0));

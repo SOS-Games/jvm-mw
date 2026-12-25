@@ -220,6 +220,15 @@ public final class CellSceneBuilder {
     public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> trapSelfFireSink;
     /** App-supplied gate sound sink (decision + ref); fired on every arm whose Decision carries a sound (door.cpp/container.cpp @ f4bec41). */
     public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> soundSink;
+    /** App-supplied werewolf flag for the bed-activation decision (activator.cpp:118-129, mechanicsmanagerimp.cpp:939-943 @ f4bec41). Null = not a werewolf. */
+    public java.util.function.BooleanSupplier bedPlayerWerewolf;
+    /** App-supplied enemies-nearby flag for the bed decision (mechanicsmanagerimp.cpp:945-949 @ f4bec41). Null = none nearby. */
+    public java.util.function.BooleanSupplier bedEnemiesNearby;
+    /** App-supplied player faction rank by faction id for owned-bed gating (mechanicsmanagerimp.cpp:95-103 @ f4bec41); null result = not a member. Null = unknown. */
+    public java.util.function.Function<String, Integer> bedFactionRank;
+    /** App-supplied global-variable-set test for owned-bed gating (mechanicsmanagerimp.cpp:105-110 @ f4bec41). Null = no global set. */
+    public java.util.function.Predicate<String> bedGlobalSet;
+    private BedActivation.Decision lastBedSleep;
     private ContainerOpen.Placed lastOpenedContainer;
 
     /** The container opened by the last activation, or null. Clears on read. */
@@ -227,6 +236,13 @@ public final class CellSceneBuilder {
         ContainerOpen.Placed opened = lastOpenedContainer;
         lastOpenedContainer = null;
         return opened;
+    }
+
+    /** The bed sleep decision from the last standard activation, or null. Clears on read. */
+    public BedActivation.Decision consumeBedSleep() {
+        BedActivation.Decision bed = lastBedSleep;
+        lastBedSleep = null;
+        return bed;
     }
 
     private ItemTake.Placed lastOpenedBook;
@@ -1343,6 +1359,9 @@ public final class CellSceneBuilder {
         // Batch-next18 slice 1: one arbitration (worldimp.cpp:1703-1727
         // single-nearest analogue). A winning activator is NullAction
         // (activator.cpp:116-131 @ f4bec41) and blocks fallback: "".
+        // Bed slice: case 5 records a BedActivation SLEEP for the app
+        // to open the rest dialog from (scripted beds never reach here:
+        // the app tries the script first), or a refusal message.
         // Case 6 (corpse) also yields "": batch-next21 slice 1 moved
         // the E dispatch's loot arm below the scripted offer, so this
         // is unreachable via E (the loot arm returns first).
@@ -1384,7 +1403,8 @@ public final class CellSceneBuilder {
                 }
                 yield msg;
             }
-            case 5 -> "";
+            case 5 -> pick.acti == null || pick.acti.cellRef == null
+                ? "" : bedMessageFor(pick.acti.cellRef);
             case 6 -> "";
             default -> null;
         };
@@ -1614,7 +1634,10 @@ public final class CellSceneBuilder {
         for (ActiPlaced p : activators) {
             if (p.cellRef == ref) {
                 // Upstream Activator::activate is NullAction (activator.cpp:116-131 @ f4bec41).
-                return "";
+                // Bed slice: the standard-action bed fallback records a
+                // sleep decision for the app (see bedMessageFor); scripted
+                // activation already ran first in AppActivation.
+                return bedMessageFor(ref);
             }
         }
         // Batch-next21 slice 1 (A4): scripted Activate on a corpse
@@ -1629,6 +1652,58 @@ public final class CellSceneBuilder {
             }
         }
         return null;
+    }
+
+    /**
+     * Bed decision for one activator placement on the standard-action
+     * path (activateFromEPick case 5, activateRef activator arm).
+     * Scripted precedence is the caller's: the app E handler tries the
+     * attached script before activateFromEPick, and AppActivation tries
+     * it before activateRef, so a scripted bed that handled the
+     * activation never reaches this fallback. The effective script id
+     * mirrors AppWorld.scriptOf (ref-attached SCRI wins, else record).
+     */
+    private BedActivation.Decision bedDecisionFor(io.github.jvmmw.esm.CellRef ref) {
+        EsmObject obj = null;
+        if (ref != null && ref.refId != null && !ref.refId.isEmpty()
+                && cell != null && cell.objects != null) {
+            obj = cell.objects.get(ref.refId.toLowerCase(Locale.ROOT));
+        }
+        String scriptId = ref != null && ref.scriptId != null && !ref.scriptId.isEmpty()
+            ? ref.scriptId
+            : obj != null && obj.scriptId != null ? obj.scriptId : "";
+        BedActivation.PlayerContext ctx = new BedActivation.PlayerContext(
+            bedPlayerWerewolf != null && bedPlayerWerewolf.getAsBoolean(),
+            bedEnemiesNearby != null && bedEnemiesNearby.getAsBoolean(),
+            bedFactionRank, bedGlobalSet);
+        return BedActivation.decide(
+            obj != null && obj.rec != null && !obj.rec.isEmpty() ? obj.rec : "ACTI",
+            ref == null ? "" : ref.refId,
+            obj != null && obj.name != null ? obj.name : "",
+            scriptId,
+            ref == null ? "" : ref.owner,
+            ref == null ? "" : ref.faction,
+            ref == null ? -2 : ref.factionRank,
+            ref == null ? "" : ref.globalVariable,
+            ctx);
+    }
+
+    /** Standard-action result for one activator ref: records a SLEEP decision, else the refusal/empty message. */
+    private String bedMessageFor(io.github.jvmmw.esm.CellRef ref) {
+        BedActivation.Decision decision = bedDecisionFor(ref);
+        if (decision.kind() == BedActivation.Kind.SLEEP) {
+            lastBedSleep = decision;
+        }
+        return bedResultMessage(decision.kind());
+    }
+
+    /** Message line for one bed decision kind; SLEEP and fall-through stay "" (NullAction). */
+    static String bedResultMessage(BedActivation.Kind kind) {
+        return switch (kind) {
+            case REFUSE_WEREWOLF -> "#{sWerewolfRefusal}";
+            case REFUSE_ENEMIES -> "#{sNotifyMessage2}";
+            default -> "";
+        };
     }
 
     /** Remove a placed item the book window just took (same exit as ItemTake.activate). */

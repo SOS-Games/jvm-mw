@@ -529,6 +529,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         builder.setCrimeListener(
             (npcId, wasHostile, killed) -> crimeOnPlayerHit(npcId, wasHostile, killed));
+        builder.bedPlayerWerewolf = () -> playerStats.isWerewolf();
+        builder.bedEnemiesNearby = () -> enemiesNearby();
+        builder.bedFactionRank = f -> playerStats.isInFaction(f) ? playerStats.getFactionRank(f) : null;
+        builder.bedGlobalSet = name -> {
+            float value = scriptGlobals.getOrDefault(crimeKey(name), 0f);
+            if (value == 0f && loadedCell != null) {
+                value = loadedCell.globals.getOrDefault(crimeKey(name), 0f);
+            }
+            return value != 0f;
+        };
         builder.setDiseaseListener(this::onPlayerContractedDisease);
         // Lua Died/Hit local events (luamanagerimp.cpp:482-487,585-626 @ f4bec41).
         builder.setLuaDeathListener(ref -> {
@@ -1603,6 +1613,24 @@ public final class JvmMwApp extends ApplicationAdapter {
                         ItemTake.Placed openedBook = cellBuilder.consumeOpenedBook();
                         if (openedBook != null) {
                             openWorldBook(openedBook);
+                        }
+                        io.github.jvmmw.render.BedActivation.Decision bedSleep =
+                            cellBuilder.consumeBedSleep();
+                        if (bedSleep != null
+                                && bedSleep.kind() == io.github.jvmmw.render.BedActivation.Kind.SLEEP) {
+                            boolean blocked = false;
+                            if (bedSleep.owned() && DebugVars.crime) {
+                                boolean seen = commitCrime(
+                                    io.github.jvmmw.actor.CrimeRules.SLEEPING_IN_OWNED_BED,
+                                    crimeNpcRecord(bedSleep.owner()), bedSleep.faction(), 0, false);
+                                if (seen) {
+                                    queueMessage("#{sNotifyMessage64}");
+                                    blocked = true;
+                                }
+                            }
+                            if (!blocked) {
+                                openWaitDialog(bedSleep.bedId());
+                            }
                         }
                         ItemUnit takenUnit = cellBuilder.consumeTakenItemUnit();
                         if (takenUnit != null) {
@@ -3087,21 +3115,21 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void tickBreath() {
         // Submerged test is feet-based (worldimp.cpp:2095-2098 @ f4bec41);
         // Water Breathing exempts (actors.cpp:984-1023 @ f4bec41).
-        boolean underwater = loadedCell != null && !loadedCell.interior && renderer != null
-            && !(cellBuilder != null
-                && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_WATER_BREATHING) > 0)
+        boolean submerged = loadedCell != null && !loadedCell.interior && renderer != null
             && WaterRules.isSubmerged(eye.y - EYE_HEIGHT, BulletWorld.HEIGHT * 0.5f,
                 loadedCell.waterLevel, loadedCell.hasWater);
+        boolean waterBreathing = cellBuilder != null
+            && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_WATER_BREATHING) > 0;
         float dt = Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime();
-        if (underwater) {
-            breathTime -= dt;
-            if (breathTime < 0f) {
-                playerVitals.damage(3f * dt);
-            }
-        } else {
-            breathTime = 20f;
+        float hold = io.github.jvmmw.fallback.FallbackMap.f("fHoldBreathTime", 20f);
+        float suffocation = io.github.jvmmw.fallback.FallbackMap.f("fSuffocationDamage", 3f);
+        io.github.jvmmw.actor.SwimBreathRules.BreathTick tick =
+            io.github.jvmmw.actor.SwimBreathRules.tickBreath(breathTime, submerged, waterBreathing, dt, hold, suffocation);
+        breathTime = tick.breathRemaining();
+        if (tick.drownDamage() > 0f) {
+            playerVitals.damage(tick.drownDamage());
         }
-        hud.setBreath(Math.max(0f, Math.min(1f, breathTime / 20f)), underwater);
+        hud.setBreath(hold > 0f ? Math.max(0f, Math.min(1f, breathTime / hold)) : 0f, tick.submerged());
     }
 
     /** Show the cell or region name once per cell key (hud.cpp:281-291 @ f4bec41). */
@@ -5609,7 +5637,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 continue;
             }
             EsmEnchantment ench = loadedCell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
-            int maxCharge = ench == null ? 0 : ench.charge;
+            int maxCharge = ench == null ? 0
+                : (int) io.github.jvmmw.actor.EnchantmentChargeRules.maxCharge(ench, loadedCell.magicEffectsByIndex);
             float charge = unit.getEnchantmentCharge() < 0f ? maxCharge : unit.getEnchantmentCharge();
             rows.add(new RechargeScreen.RechargeableRow(unit.recordId, barterItemName(unit.recordId),
                 charge, maxCharge));

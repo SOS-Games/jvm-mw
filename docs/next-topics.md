@@ -12,7 +12,7 @@ These match what the viewer already is (walk Town, look, Dump) and were explicit
 | --- | --- |
 | **Moons** | Done (batch next23): Masser and Secunda with phase, shadow, reference reflection. |
 | **Sunglare** | Midday sun disc is there; OpenMW glare/flash is not. Deferred whole (needs the rain pass for its occlusion term). |
-| **Weather** | Done (batch next30): Overcast, Rain, and Thunderstorm rows with blends, rain streaks, thunder flash and sound, per-region picks on the game clock, teleport snap, save v11, and the sky weather script opcodes. All ten weather rows now resolve (Cloudy/Foggy/Snow/Blizzard/Ashstorm/Blight added with upstream values; Snow reuses rain streaks at slow fall). Ash/Blight/Blizzard particles spawn as pooled billboards (provisional rates; true NIF emitter playback awaits parser support). Left: NIF particle playback, two-layer cloud texture swap, precip occlusion, water ripples. |
+| **Weather** | Done (batch next30): Overcast, Rain, and Thunderstorm rows with blends, rain streaks, thunder flash and sound, per-region picks on the game clock, teleport snap, save v11, and the sky weather script opcodes. All ten weather rows now resolve (Cloudy/Foggy/Snow/Blizzard/Ashstorm/Blight added with upstream values; Snow reuses rain streaks at slow fall). Ash/Blight/Blizzard particles spawn as pooled billboards (provisional rates; true NIF emitter playback awaits parser support). Cloud decks crossfade per weather (`CloudBlend`, two layers). Left: NIF particle playback, per-layer storm-direction rotation, precip occlusion, water ripples. |
 | **Lua** | Paused by owner decision: Lua is off by default for development (`jvmmw.debug.lua`, set `=1` to re-enable) until the other systems below land. Diagnostics and the prototype cache shipped (phase95: `lua.*` commands, `mw.lua.scripts`, F11 Lua tab). Remaining Lua work afterwards: load-failure triage (904 failures at (6,-11), mostly missing APIs), REPL contexts (luam/luap/luag/luas), and `reloadlua` hot reload. |
 
 ## Interact
@@ -20,7 +20,7 @@ These match what the viewer already is (walk Town, look, Dump) and were explicit
 | Topic | Why |
 | --- | --- |
 | **Inventory for taken items** | Take unparents the mesh. A list of what you picked up. |
-| **More activate** | Beds, levers, and other `E` types beyond doors, chests, and take. |
+| **More activate** | Beds shipped (scripted beds unchanged; script-less beds fall back to sleep with werewolf, enemies-nearby, and owned-bed crime gates). Left: levers and other `E` types beyond doors, chests, take, and beds. |
 
 ## Speed (after overlapping tiles)
 

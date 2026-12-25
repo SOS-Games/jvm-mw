@@ -19,3 +19,10 @@ uitest/*
 hs_err_pid*
 .DS_Store
 Thumbs.db
+# Moved-in tooling/agent folders (local only)
+/.agents/
+/.aws/
+/.cursor/
+/.eden/
+/.hg/
+/examples/
