@@ -50,8 +50,8 @@ class DialogueStateSaveTest {
         SaveSnapshot loaded = SaveFormat.deserialize(SaveFormat.serialize(snapshot));
         assertEquals(List.of("meyena", "stuff"), loaded.knownTopics());
         assertEquals(reactions, loaded.changedFactionReactions());
-        assertEquals(16, SaveFormat.CURRENT_FORMAT_VERSION);
-        assertEquals(16, SaveFormat.serialize(snapshot)[7]);
+        assertEquals(17, SaveFormat.CURRENT_FORMAT_VERSION);
+        assertEquals(17, SaveFormat.serialize(snapshot)[7]);
     }
 
     @Test

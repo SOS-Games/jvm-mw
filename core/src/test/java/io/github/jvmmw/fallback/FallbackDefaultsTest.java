@@ -34,11 +34,11 @@ class FallbackDefaultsTest {
     }
 
     @Test
-    void seedIntoReturnsTokenCount84AndOmitsSound() {
-        // openmw.cfg:60,64-65,140-188 excl Sound,214-217,238-256,265,268-283,288.
+    void seedIntoReturnsTokenCount86AndOmitsSound() {
+        // openmw.cfg:60,64-65,140-188 excl Sound,214-217,232,238-256,257,265,268-283,288.
         FallbackMap map = new FallbackMap();
-        assertEquals(84, FallbackDefaults.seedInto(map));
-        assertEquals(84, FallbackDefaults.TOKENS.size());
+        assertEquals(86, FallbackDefaults.seedInto(map));
+        assertEquals(86, FallbackDefaults.TOKENS.size());
         assertFalse(FallbackDefaults.TOKENS.stream().anyMatch(t -> t.contains("_Sound,")));
         assertFalse(map.getNonNumericFallbackMap().containsKey("Question_1_Sound"));
     }
@@ -153,7 +153,7 @@ class FallbackDefaultsTest {
     void seedIntoValidatesThroughFallbackValidate() {
         // validate.cpp:249-270: TOKENS pass validate and classify by allowed sets.
         Map<String, String> validated = FallbackValidate.validate(FallbackDefaults.TOKENS);
-        assertEquals(84, validated.size());
+        assertEquals(86, validated.size());
         assertEquals("2.5", validated.get("Water_UnderwaterDayFog"));
         assertEquals("012,030,037", validated.get("Water_UnderwaterColor"));
     }

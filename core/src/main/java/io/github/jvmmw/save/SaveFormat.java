@@ -37,8 +37,8 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java format written by this class (v16: v15 + dialogue tail; older bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 16;
+    /** Java format written by this class (v17: v16 + merchant tail; older bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 17;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -541,6 +541,11 @@ public final class SaveFormat {
         // v15, so v1-v15 bodies stay byte-identical prefixes.
         DialogueStateSection.write(out, new DialogueStateSection.Tail(
             s.knownTopics(), s.changedFactionReactions()));
+        // v17 tail (per-merchant gold pool + trade time + stock;
+        // upstream CreatureStats GOLD/TIME over the container-store
+        // inventory, creaturestats.cpp:514-515 @ f4bec41) after v16,
+        // so v1-v16 bodies stay byte-identical prefixes.
+        MerchantSection.write(out, s.merchants());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -688,6 +693,8 @@ public final class SaveFormat {
                 ? MapSection.read(in) : MapSection.Tail.defaults();
         DialogueStateSection.Tail dialogueTail = version >= 16
                 ? DialogueStateSection.read(in) : DialogueStateSection.Tail.defaults();
+        java.util.List<MerchantSection.MerchantState> merchants = version >= 17
+                ? MerchantSection.read(in) : java.util.List.of();
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -700,7 +707,7 @@ public final class SaveFormat {
                 placedLocksByCell, crimeTail.bounty(), crimeTail.currentCrimeId(),
                 crimeTail.paidCrimeId(), crimeTail.witnesses(),
                 scriptTail.locals(), scriptTail.globals(), weatherTail, usedBooks, luaState, werewolfTail, mapTail,
-                dialogueTail.knownTopics(), dialogueTail.changedFactionReactions());
+                dialogueTail.knownTopics(), dialogueTail.changedFactionReactions(), merchants);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

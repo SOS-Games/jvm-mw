@@ -314,6 +314,7 @@ public final class ForwardRenderer {
     private final int uWaterFogStart;
     private final int uWaterFogScale;
     private final int uWaterFogColor;
+    private final int uWaterRainIntensity;
     /** Atmosphere, clouds, sun disc, stars. Follows the camera, never the cell origin. */
     private final int skyProgram;
     private final int uSkyMvp;
@@ -603,6 +604,7 @@ public final class ForwardRenderer {
         uWaterFogStart = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogStart");
         uWaterFogScale = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogScale");
         uWaterFogColor = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogColor");
+        uWaterRainIntensity = Gdx.gl.glGetUniformLocation(waterProgram, "u_rainIntensity");
         Pixmap nmPix = new Pixmap(Gdx.files.internal("textures/omw/water_nm.png"));
         waterNm = new Texture(nmPix);
         nmPix.dispose();
@@ -732,11 +734,19 @@ public final class ForwardRenderer {
             WeatherTable.Row currentRow = cycle.weatherTable().row(weather.current());
             WeatherTable.Row nextRow = weather.next() >= 0
                 ? cycle.weatherTable().row(weather.next()) : null;
+            // Per-layer storm attitudes (sky.cpp:562-568 @ f4bec41):
+            // each weather row's particle effect against the player
+            // position, here the camera in TES ground axes, the same
+            // seam the rain/particle steps below use. Identity
+            // outside Ashstorm/Blight, as upstream.
             clouds.setWeatherLayers(cycle.hour,
                 currentRow.cloudTexture, currentRow.cloudSpeed,
                 nextRow == null ? "" : nextRow.cloudTexture,
                 nextRow == null ? currentRow.cloudSpeed : nextRow.cloudSpeed,
-                weather.cloudBlend(), weather.blendFactor());
+                weather.cloudBlend(), weather.blendFactor(),
+                currentRow.particleEffect,
+                nextRow == null ? "" : nextRow.particleEffect,
+                cam.position.x, -cam.position.z);
         }
         // Moons: lazy models (fallback map seeds after construction),
         // states recomputed from day/hour every frame (batch next23 slice 2).
@@ -2495,6 +2505,11 @@ public final class ForwardRenderer {
         }
         Gdx.gl.glUniform1f(uWaterNear, cam.near);
         Gdx.gl.glUniform1f(uWaterFar, cam.far);
+        // Rain ripples (renderingmanager.cpp:657 @ f4bec41): precip alpha of the
+        // supplying weather, only exterior with the eye above the plane.
+        Gdx.gl.glUniform1f(uWaterRainIntensity, RainRipples.intensity(cycle.precipAlpha,
+                RainRipples.enabledFor(cycle.weather().precipSource()),
+                lighting != null && lighting.exterior, underwater));
         Gdx.gl.glUniform2f(uWaterScreen, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         bindFog(uWaterFogEnabled, uWaterFogStart, uWaterFogScale, uWaterFogColor, lighting, false, underwater);
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
@@ -3807,14 +3822,18 @@ public final class ForwardRenderer {
         uniform float u_fogStart;
         uniform float u_fogScale;
         uniform vec3 u_fogColor;
+        uniform float u_rainIntensity;
         out vec4 frag;
 
         const vec2 BIG_WAVES = vec2(0.1, 0.1);
         const vec2 MID_WAVES = vec2(0.1, 0.1);
+        const vec2 MID_WAVES_RAIN = vec2(0.2, 0.2);
         const vec2 SMALL_WAVES = vec2(0.1, 0.1);
+        const vec2 SMALL_WAVES_RAIN = vec2(0.3, 0.3);
         const float WAVE_CHOPPYNESS = 0.05;
         const float WAVE_SCALE = 75.0;
         const float BUMP = 0.5;
+        const float BUMP_RAIN = 2.5;
         const float REFL_BUMP = 0.10;
         const float REFR_BUMP = 0.07;
         const float SPEC_HARDNESS = 256.0;
@@ -3855,6 +3874,91 @@ public final class ForwardRenderer {
             return (n * f) / (d * (f - n) + n);
         }
 
+        // Rain ripples: lib/water/rain_ripples.glsl @ f4bec41, detail 1
+        // (settings-default.cfg rain ripple detail = 1): normal-mapped
+        // rings, two rainCombined layers (the detail-2 layers omitted).
+        const float RAIN_RIPPLE_GAPS = 10.0;
+        const float RAIN_RIPPLE_RADIUS = 0.2;
+        const float RAIN_RING_TIME_OFFSET = 1.0 / 6.0;
+
+        float scramble(float x, float z) {
+            return fract(pow(fract(x) * 3.0 + 1.0, z));
+        }
+
+        vec2 randOffset(vec2 c, float time) {
+            time = fract(time / 1000.0);
+            c = vec2(c.x * c.y / 8.0 + c.y * 0.3 + c.x * 0.2,
+                     c.x * c.y / 14.0 + c.y * 0.5 + c.x * 0.7);
+            c.x *= scramble(scramble(time + c.x / 1000.0, 4.0), 3.0) + 1.0;
+            c.y *= scramble(scramble(time + c.y / 1000.0, 3.5), 3.0) + 1.0;
+            return fract(c);
+        }
+
+        float randPhase(vec2 c) {
+            return fract((c.x * c.y) / (c.x + c.y + 0.1));
+        }
+
+        float blip(float x) {
+            x = max(0.0, 1.0 - x * x);
+            return x * x * x;
+        }
+
+        float blipDerivative(float x) {
+            x = clamp(x, -1.0, 1.0);
+            float n = x * x - 1.0;
+            return -6.0 * x * n * n;
+        }
+
+        vec4 rainCircle(vec2 coords, vec2 corner, float adjusted_time) {
+            vec2 center = vec2(0.5, 0.5) + (0.5 - RAIN_RIPPLE_RADIUS) * (2.0 * randOffset(corner, floor(adjusted_time)) - 1.0);
+            float phase = fract(adjusted_time);
+            vec2 toCenter = coords - center;
+            float r = RAIN_RIPPLE_RADIUS;
+            float d = length(toCenter);
+            float ringfollower = (phase - d / r) / RAIN_RING_TIME_OFFSET - 1.0;
+            if (ringfollower < -1.0 || ringfollower > 1.0) {
+                return vec4(0.0);
+            }
+            if (d > 1.0) {
+                toCenter /= d;
+            }
+            float height = blip(ringfollower * 2.0 + 0.5);
+            float range_limit = blip(min(0.0, ringfollower));
+            float energy = 1.0 - phase;
+            vec2 normal2d = -toCenter * blipDerivative(ringfollower) * 5.0;
+            vec3 normal = vec3(normal2d, 0.5);
+            vec4 ret = vec4(normal, height);
+            ret.xyw *= energy * energy;
+            ret.xyz = normalize(ret.xyz) * energy * range_limit;
+            ret.z *= range_limit;
+            return ret;
+        }
+
+        vec4 rainLayer(vec2 uv, float time) {
+            uv *= RAIN_RIPPLE_GAPS;
+            vec2 f_part = fract(uv);
+            vec2 i_part = floor(uv);
+            float adjusted_time = time * 1.2 + randPhase(i_part);
+            vec4 a = rainCircle(f_part, i_part, adjusted_time);
+            vec4 b = rainCircle(f_part, i_part, adjusted_time - RAIN_RING_TIME_OFFSET);
+            vec4 c = rainCircle(f_part, i_part, adjusted_time - RAIN_RING_TIME_OFFSET * 2.0);
+            vec4 d = rainCircle(f_part, i_part, adjusted_time - RAIN_RING_TIME_OFFSET * 3.0);
+            vec4 ret;
+            ret.xy = a.xy - b.xy / 2.0 + c.xy / 4.0 - d.xy / 8.0;
+            ret.z = a.z + b.z / 2.0 + c.z / 4.0 + d.z / 8.0;
+            ret.w = (a.w + c.w / 8.0) * 1.5;
+            return ret;
+        }
+
+        vec2 complexMult(vec2 a, vec2 b) {
+            return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+        }
+
+        vec4 rainCombined(vec2 uv, float time) {
+            return rainLayer(uv, time)
+                + rainLayer(complexMult(uv, vec2(0.4, 0.7)) + vec2(1.2, 3.0), time);
+        }
+
         void main() {
             vec2 UV = v_tesPos.xy / (8192.0 * 5.0) * 3.0;
             vec2 screenCoords = gl_FragCoord.xy / u_screenRes;
@@ -3865,9 +3969,22 @@ public final class ForwardRenderer {
             vec3 normal3 = 2.0 * texture(u_normalMap, normalCoords(UV, 0.5, 0.09, waterTimer, 0.03, 0.04, normal2)).rgb - 1.0;
             vec3 normal4 = 2.0 * texture(u_normalMap, normalCoords(UV, 1.0, 0.4, waterTimer, -0.02, 0.1, normal3)).rgb - 1.0;
             vec3 normal5 = 2.0 * texture(u_normalMap, normalCoords(UV, 2.0, 0.7, waterTimer, 0.1, -0.06, normal4)).rgb - 1.0;
-            vec3 normal = (normal0 * BIG_WAVES.x + normal1 * BIG_WAVES.y + normal2 * MID_WAVES.x
-                + normal3 * MID_WAVES.y + normal4 * SMALL_WAVES.x + normal5 * SMALL_WAVES.y);
-            normal = normalize(vec3(-normal.x * BUMP, -normal.y * BUMP, normal.z));
+            // Rain ripples (water.frag:114-134 @ f4bec41): procedural rings
+            // scaled by the clamped intensity, plus the rain wave/bump mixes.
+            // Upstream samples position.xy; here v_tesPos is the world XY.
+            vec4 rainRipple;
+            if (u_rainIntensity > 0.01) {
+                rainRipple = rainCombined(v_tesPos.xy / 1000.0, waterTimer) * clamp(u_rainIntensity, 0.0, 1.0);
+            } else {
+                rainRipple = vec4(0.0);
+            }
+            vec3 rippleAdd = rainRipple.xyz * 10.0;
+            vec2 midWaves = mix(MID_WAVES, MID_WAVES_RAIN, u_rainIntensity);
+            vec2 smallWaves = mix(SMALL_WAVES, SMALL_WAVES_RAIN, u_rainIntensity);
+            float bump = mix(BUMP, BUMP_RAIN, u_rainIntensity);
+            vec3 normal = (normal0 * BIG_WAVES.x + normal1 * BIG_WAVES.y + normal2 * midWaves.x
+                + normal3 * midWaves.y + normal4 * smallWaves.x + normal5 * smallWaves.y + rippleAdd);
+            normal = normalize(vec3(-normal.x * bump, -normal.y * bump, normal.z));
             vec3 sunWorldDir = normalize(u_sunDirTes);
             vec3 cameraPos = u_cameraTes;
             vec3 viewDir = normalize(v_tesPos - cameraPos);
@@ -3905,6 +4022,10 @@ public final class ForwardRenderer {
             if (underWater) {
                 specular = 0.0;
             }
+            // Fake specularity so the rain rings read (water.frag:173-176,218,224 @ f4bec41).
+            vec3 skyColorEstimate = vec3(max(0.0, mix(-0.3, 1.0, sunFade)));
+            vec3 rainSpecular = abs(rainRipple.w) * mix(skyColorEstimate, vec3(1.0), 0.05) * 0.5;
+            rainSpecular *= clamp(fresnel * 6.0 + specular, 0.0, 1.0);
             if (!underWater && realWaterDepth <= VISIBILITY_DEPTH && waterDepthDistorted > VISIBILITY_DEPTH) {
                 refrOffset = vec2(0.0);
             }
@@ -3927,7 +4048,7 @@ public final class ForwardRenderer {
                 refraction = mix(refraction, waterColor, clamp(factor, 0.0, 1.0));
             }
             vec3 rgb = mix(refraction, reflection, fresnel);
-            rgb += specular * u_sunDiffuse;
+            rgb += specular * u_sunDiffuse + rainSpecular;
             // The ring outside the dark window is this reflection. It is not in the
             // copied frame, so it still needs the underwater fog. The window itself
             // is already that fog color, and mixing toward it again stays dark.

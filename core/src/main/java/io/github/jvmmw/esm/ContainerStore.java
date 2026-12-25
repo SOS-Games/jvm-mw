@@ -711,6 +711,23 @@ public final class ContainerStore {
         }
     }
 
+    /**
+     * Merchant-restock application seam: writes the signed count the
+     * restock rules computed for an entry held by this store. An
+     * unchanged count is a complete no-op (no {@link #flagAsModified}),
+     * so weight/recharging caches and every charge pool stay untouched
+     * when restock leaves counts alone — the upstream inventory case
+     * (containeritemmodel.cpp:134-141 @ f4bec41 never decrements a
+     * restocking stack). Null or foreign entries are ignored.
+     */
+    public void applyRestockedCount(ItemUnit entry, int signedCount) {
+        if (entry == null || !entriesList.contains(entry) || entry.getCount(false) == signedCount) {
+            return;
+        }
+        entry.setCount(signedCount);
+        flagAsModified();
+    }
+
     // OpenMW recharge.cpp:23-37 @ f4bec41 (timed rechargeItem)
     private static boolean rechargeItem(ItemUnit item, float maxCharge, float duration, float rechargePerSecond) {
         float charge = item.getEnchantmentCharge();

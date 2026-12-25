@@ -18,6 +18,13 @@ import java.nio.file.Path;
  * texture, layer two the next weather's, faded in by the cloud
  * blend (see {@link CloudBlend}). Until the renderer draws layer
  * two, layer one alone keeps the shipped Clear look.
+ * <p>
+ * Each dome also carries its own storm attitude (see
+ * {@link CloudStormRotation}): upstream rotates each cloud mesh
+ * independently from the default direction toward its weather's
+ * storm direction (sky.cpp:562-568 @ f4bec41), which deviates
+ * from identity only for Ashstorm/Blight. The shared UV drift
+ * timer is untouched by that rotation (sky.cpp:548-558).
  */
 public final class SkyClouds {
     public static final String MODEL = "meshes/sky_clouds_01.nif";
@@ -49,6 +56,17 @@ public final class SkyClouds {
     public float alpha = 1f;
     /** Layer-two opacity 0..1 from the last {@link #setWeatherLayers} call. */
     public float alpha2;
+    /** Layer-one storm rotation in radians (TES3 about +Z) from the last call. */
+    public float stormAngle;
+    /** Layer-two storm rotation in radians (TES3 about +Z) from the last call. */
+    public float stormAngle2;
+    /** Builder Z-up roots (Rx -90) captured at load; attitudes premultiply these. */
+    private final Matrix4 baseLocal = new Matrix4();
+    private final Matrix4 baseLocal2 = new Matrix4();
+    private final Matrix4 rotScratch = new Matrix4();
+    private final Matrix4 identScratch = new Matrix4();
+    private float appliedAngle;
+    private float appliedAngle2;
 
     public void load() throws Exception {
         Path nifPath = TestData.ensureNif(MODEL);
@@ -66,6 +84,10 @@ public final class SkyClouds {
         nextTextureName = "";
         mark(root, texture);
         mark(root2, texture2);
+        baseLocal.set(root.local);
+        baseLocal2.set(root2.local);
+        appliedAngle = 0f;
+        appliedAngle2 = 0f;
         root.updateWorld(new Matrix4());
         root2.updateWorld(new Matrix4());
         root2.visible = false;
@@ -98,6 +120,21 @@ public final class SkyClouds {
      */
     public CloudBlend.Result setWeatherLayers(float hour, String currentTex, float currentSpeed,
             String nextTex, float nextSpeed, float cloudBlend, float blendFactor) {
+        return setWeatherLayers(hour, currentTex, currentSpeed, nextTex, nextSpeed,
+                cloudBlend, blendFactor, "", "", 0f, 0f);
+    }
+
+    /**
+     * Same crossfade as {@link #setWeatherLayers(float, String, float, String, float, float, float)}
+     * plus each layer's storm attitude from its weather's particle
+     * effect against the player position in TES ground axes
+     * (weather.cpp:48-61,1348-1349 and sky.cpp:562-568 @ f4bec41).
+     * The classic overload passes no effects, so both angles stay
+     * at the identity the shipped Clear dome uses.
+     */
+    public CloudBlend.Result setWeatherLayers(float hour, String currentTex, float currentSpeed,
+            String nextTex, float nextSpeed, float cloudBlend, float blendFactor,
+            String currentEffect, String nextEffect, float playerTesX, float playerTesY) {
         String curName = currentTex == null || currentTex.isEmpty() ? TEXTURE : currentTex;
         float curSpd = Float.isFinite(currentSpeed) && currentSpeed > 0f ? currentSpeed : cloudSpeed();
         CloudBlend.Result result =
@@ -126,7 +163,38 @@ public final class SkyClouds {
         if (root2 != null) {
             root2.visible = result.nextVisible;
         }
+        CloudStormRotation.Result rotation =
+                CloudStormRotation.compute(currentEffect, nextEffect, playerTesX, playerTesY);
+        stormAngle = rotation.currentAngle;
+        stormAngle2 = rotation.nextAngle;
+        applyRotation(root, baseLocal, stormAngle, true);
+        applyRotation(root2, baseLocal2, stormAngle2, false);
         return result;
+    }
+
+    /**
+     * Premultiplies the storm attitude onto one dome root. The
+     * TES3 angle about +Z conjugates through the builder's Rx -90
+     * Z-up root to the same angle about GL +Y, so the local pose
+     * becomes Ry(angle) * base; at angle 0 that is the base pose
+     * byte for byte. Skipped while the angle is unchanged, which
+     * keeps every non-storm frame on the shipped transform.
+     */
+    private void applyRotation(SceneNode node, Matrix4 base, float angle, boolean first) {
+        if (node == null) {
+            return;
+        }
+        if (first ? angle == appliedAngle : angle == appliedAngle2) {
+            return;
+        }
+        if (first) {
+            appliedAngle = angle;
+        } else {
+            appliedAngle2 = angle;
+        }
+        rotScratch.setToRotation(0f, 1f, 0f, (float) Math.toDegrees(angle));
+        node.local.set(rotScratch).mul(base);
+        node.updateWorld(identScratch.idt());
     }
 
     private static int loadTexture(String name) {

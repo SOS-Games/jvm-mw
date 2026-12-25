@@ -516,7 +516,7 @@ class PlacedLockByCellTest {
         List<PlacedLockByCellSection.PlacedLockByCell> records = byCellRecords();
         byte[] bytes = SaveFormat.serialize(
                 snapshot(v2Records(), v6cRecords(), v7Records(), records));
-        assertEquals(16, bytes[7]);
+        assertEquals(17, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(records, restored.placedLocksByCell());
         assertEquals(v2Records(), restored.placedLocks());
@@ -537,7 +537,7 @@ class PlacedLockByCellTest {
     void v7BodyDefaultsToEmptyByCellLocks() throws IOException {
         byte[] v8 = SaveFormat.serialize(
                 snapshot(v2Records(), v6cRecords(), v7Records(), byCellRecords()));
-        assertEquals(16, v8[7]);
+        assertEquals(17, v8[7]);
         int drop = 4 + (4 + 8) + (4 + 27) + 4 + 1 + (4 + 8) + (4 + 9) + 4 + 16 + 8;
         assertEquals(105, drop);
         byte[] v7 = Arrays.copyOf(v8, v8.length - drop);
@@ -553,7 +553,7 @@ class PlacedLockByCellTest {
     @Test
     void emptyByCellLocksSurviveV7Stamp() throws IOException {
         byte[] v8 = SaveFormat.serialize(snapshot(List.of(), List.of(), List.of(), List.of()));
-        assertEquals(16, v8[7]);
+        assertEquals(17, v8[7]);
         byte[] v7 = Arrays.copyOf(v8, v8.length - 20);
         v7[7] = 7;
         SaveSnapshot restored = SaveFormat.deserialize(v7);

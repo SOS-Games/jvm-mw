@@ -324,6 +324,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private ItemSelectionDialog itemPicker;
     private ItemSelectionDialog namePicker;
     private SpellListScreen spellList;
+    private SpellListScreen.SpellListProvider spellListProvider;
     private MapScreen mapScreen;
     private DebugTogglesScreen debugToggles;
     private final CustomMarkers customMarkers = new CustomMarkers();
@@ -2802,6 +2803,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (unit == null || cellBuilder == null) {
             return;
         }
+        // A spent pick/probe refuses silently before any roll, sound,
+        // or crime report (security.cpp:37-39 @ f4bec41).
+        if (io.github.jvmmw.actor.ToolConditionRules.decide(unit).refusal()
+                == io.github.jvmmw.actor.ToolConditionRules.Refusal.BROKEN_TOOL) {
+            return;
+        }
         io.github.jvmmw.esm.CellRef target = cellBuilder.lookedRef(eye, lookDir);
         if (target == null) {
             return;
@@ -2855,6 +2862,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (attempt.usesAfter() <= 0) {
             EquipRules.unequipUnitSlot(wornUnits, EquipRules.SLOT_CARRIED_RIGHT);
             syncWornUnitsToStore();
+            // security.cpp:75-76 @ f4bec41: the spent tool leaves the
+            // inventory instead of staying as a broken stack.
+            playerStore.remove(unit, 1);
             cellBuilder.rebuildPlayerAvatar(wornIdList());
         }
         if (attempt.message() != null) {
@@ -2934,6 +2944,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         int attackType = combatRng.nextInt(3);
         cellBuilder.playerSwingAnim(weapon, attackType);
+        // character.cpp:1249-1268 @ f4bec41: the swish plays at swing
+        // start for every class except Ranged, hit or miss.
+        playCombatSound(weapon, io.github.jvmmw.esm.CombatSoundRules.Kind.SWING,
+            !hasWeapon, false, null);
         double reach = hasWeapon
             ? CombatRules.meleeReach(true, weapon.weaponReach > 0f ? weapon.weaponReach : 1.0, true)
             : CombatRules.meleeReach(false, 0.0, true);
@@ -2965,6 +2979,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (strike == null) {
             strike = new CombatRules.Strike(false, false, 0.0,
                 CombatRules.attackFatigueCost(fighter), 0.0);
+        }
+        if (!hasWeapon && strike.hit) {
+            // combat.cpp:510-523 @ f4bec41: bare-hand landed hits sound;
+            // health-damage hits on helpless victims stay silent.
+            playCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.HIT,
+                true, victimParalyzed || victimKnockedDown, null);
         }
         // OpenMW npc.cpp:635/655 @ f4bec41: weapon wear from the post-adjust damage, hit or miss.
         if (hasWeapon && target != null) {
@@ -3008,12 +3028,40 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (uiStack == null || !"-".equals(uiStack.currentName())) {
             return;
         }
-        if (knownSpells.isEmpty()) {
+        if (spellListProvider == null) {
             return;
         }
-        java.util.List<String> known = knownSpells.getSpells();
-        knownSpells.setSelectedSpell(known.get((knownSpells.selectedIndex() + 1) % known.size()));
-        Gdx.app.log("JVM-MW", "spell selected=" + knownSpells.getSelectedSpell());
+        // spellwindow.cpp:246-303 @ f4bec41: one cycle over the unified
+        // spell + enchanted-item list, skipping stacks of the current row.
+        io.github.jvmmw.actor.SpellListModel model = io.github.jvmmw.actor.SpellListModel.build(
+            spellListProvider.spells(), spellListProvider.items(), "",
+            knownSpells.getSelectedSpell(),
+            io.github.jvmmw.actor.PlayerSpellSelection.selectedItemId(playerStore),
+            loadedCell.magicEffectsByIndex, PlayerStats.SKILL_NAMES, PlayerStats.ATTRIBUTE_NAMES);
+        if (model.getItemCount() == 0) {
+            return;
+        }
+        io.github.jvmmw.actor.PlayerSpellSelection.applyNext(knownSpells, playerStore, model, true, row -> {
+            ItemUnit current = io.github.jvmmw.actor.PlayerSpellSelection.selectedUnit(playerStore);
+            ItemUnit candidate = io.github.jvmmw.actor.PlayerSpellSelection.resolveUnit(
+                playerStore, wornUnits.values(), row.id());
+            if (current == null || candidate == null) {
+                return false;
+            }
+            return playerStore.stacks(current, candidate, stackUnit -> {
+                EsmObject stackObj = stackUnit.obj != null ? stackUnit.obj
+                    : loadedCell.objects.get(stackUnit.recordId.toLowerCase(java.util.Locale.ROOT));
+                if (stackObj == null || stackObj.enchantId == null) {
+                    return 0f;
+                }
+                EsmEnchantment stackEnchant = loadedCell.enchants.get(
+                    stackObj.enchantId.toLowerCase(java.util.Locale.ROOT));
+                return stackEnchant == null ? 0f
+                    : MagicRules.enchantmentCharge(stackEnchant, loadedCell.magicEffectsByIndex);
+            });
+        });
+        Gdx.app.log("JVM-MW", "spell selected=" + knownSpells.getSelectedSpell()
+            + " item=" + io.github.jvmmw.actor.PlayerSpellSelection.selectedItemId(playerStore));
     }
 
     private static boolean spellHasRange(EsmSpell spell, int range) {
@@ -3230,6 +3278,75 @@ public final class JvmMwApp extends ApplicationAdapter {
      * guarantee the roll: the cast roll is the hit roll (phase 84).
      * Delivery runs self, then touch, then target.
      */
+    /** Armed enchanted item firing (spellcasting.cpp:276-368 @ f4bec41). */
+    private void castSelectedItem(ItemUnit unit) {
+        EsmObject obj = unit.obj != null ? unit.obj
+            : loadedCell.objects.get(unit.recordId.toLowerCase(java.util.Locale.ROOT));
+        if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
+            return;
+        }
+        EsmEnchantment enchant = loadedCell.enchants.get(
+            obj.enchantId.toLowerCase(java.util.Locale.ROOT));
+        EsmMagicEffect[] mgefs = loadedCell.magicEffectsByIndex;
+        io.github.jvmmw.actor.CastOnUseItem.Result result =
+            io.github.jvmmw.actor.CastOnUseItem.fire(playerStore, unit, enchant, mgefs,
+                playerStats.skill(PlayerStats.SKILL_ENCHANT), false);
+        if (!result.fired()) {
+            String key = result.decision().messageKey();
+            if (key != null && !key.isEmpty()) {
+                queueMessage(key);
+            }
+            Gdx.app.log("JVM-MW", "item cast refused item=" + unit.recordId);
+            return;
+        }
+        if (result.decision().trainsEnchantUse()) {
+            playerSkillUsed(PlayerStats.SKILL_ENCHANT, SkillRules.USE_ENCHANT_USE_MAGIC_ITEM, 1f);
+        }
+        pruneWorn();
+        syncWornUnitsToStore();
+        EsmSpell spell = new EsmSpell();
+        spell.id = obj.id;
+        spell.type = EsmSpell.TYPE_SPELL;
+        if (enchant != null) {
+            spell.effects.addAll(enchant.effects);
+        }
+        String typeName = "target";
+        if (!spell.effects.isEmpty()) {
+            String range = MagicRules.rangeName(spell.effects.get(0).range);
+            if (!"?".equals(range)) {
+                typeName = range;
+            }
+        }
+        cellBuilder.playerCastAnim(typeName);
+        cellBuilder.spawnFlash(eye.x + lookDir.x * 64f, eye.y + lookDir.y * 64f,
+            eye.z + lookDir.z * 64f, io.github.jvmmw.render.ProjectilePool.spellElement(spell));
+        lastCastInfo = "cast-ok";
+        double willpower = playerStats.attribute(2);
+        double luck = playerStats.luck();
+        double fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
+        MagicRules.Caster caster = new MagicRules.Caster(willpower, luck, fatigueTerm, 100.0);
+        if (spellHasRange(spell, 0)) {
+            cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, true, false);
+            cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+        }
+        if (spellHasRange(spell, 1)) {
+            float reach = (float) CombatRules.meleeReach(false, 0.0);
+            SceneNode target = cellBuilder.meleeTarget(reach, eye, lookDir.x, -lookDir.z);
+            if (target != null) {
+                cellBuilder.touchStrike(target, spell.effects, mgefs, spell.id, caster);
+            }
+        }
+        if (spellHasRange(spell, 2)) {
+            float vel = (float) MagicRules.boltSpeed(MagicRules.TARGET_SPELL_MAX_SPEED,
+                MagicRules.averageMgefSpeed(spell.effects, mgefs));
+            cellBuilder.spawnBolt(
+                eye.x + lookDir.x * 48f, eye.y + lookDir.y * 48f, eye.z + lookDir.z * 48f,
+                lookDir.x * vel, lookDir.y * vel, lookDir.z * vel, spell, mgefs,
+                (float) willpower, (float) luck, (float) fatigueTerm, 100f);
+        }
+        Gdx.app.log("JVM-MW", "cast item=" + obj.id);
+    }
+
     private void castSelectedSpell() {
         if (cellBuilder == null || loadedCell == null || isLoading()) {
             return;
@@ -3243,7 +3360,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         String spellId = knownSpells.getSelectedSpell();
         EsmSpell spell = loadedCell.spells.get(spellId);
         if (spell == null) {
-            Gdx.app.log("JVM-MW", "unknown spell " + spellId);
+            // worldimp.cpp:2946-2964 @ f4bec41: with no spell selected,
+            // the armed enchanted item casts instead (no roll, no magicka).
+            ItemUnit armedItem = io.github.jvmmw.actor.PlayerSpellSelection.selectedUnit(playerStore);
+            if (armedItem != null) {
+                castSelectedItem(armedItem);
+            } else {
+                Gdx.app.log("JVM-MW", "unknown spell " + spellId);
+            }
             return;
         }
         EsmMagicEffect[] mgefs = loadedCell.magicEffectsByIndex;
@@ -3832,6 +3956,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         for (int i = 0; i < blocks; i++) {
             playerSkillUsed(CombatRules.SKILL_BLOCK, SkillRules.USE_BLOCK_SUCCESS, 1f);
         }
+        if (blocks > 0) {
+            // combat.cpp:141-148 @ f4bec41: shield-class hit sound.
+            ItemUnit shieldUnit = wornUnits.get(EquipRules.SLOT_CARRIED_LEFT);
+            playCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.BLOCK,
+                false, false, shieldUnit != null ? shieldUnit.obj : null);
+        }
         float damage = cellBuilder.drainPlayerDamage();
         if (damage > 0f) {
             playerVitals.damage(damage);
@@ -4209,6 +4339,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (cellBuilder != null) {
             ContainerStore live = cellBuilder.merchantStoreForNpc(key);
             if (live != null) {
+                // Register so a save captures this merchant even when
+                // no fallback store or restock entry exists yet.
+                merchantFallbackStores.putIfAbsent(key, live);
                 return live;
             }
         }
@@ -4254,8 +4387,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             ? Math.round(DebugVars.merchantGold) : Math.max(0, npc.gold);
         double now = renderer.cycle.hoursPassed;
         double last = merchantLastRestock.getOrDefault(key, Double.NEGATIVE_INFINITY);
-        MerchantStoreRules.RestockDecision decision = MerchantStoreRules.restockGold(store,
-            baseGold, now, last, MerchantStoreRules.BARTER_GOLD_RESET_DELAY_HOURS);
+        MerchantStoreRules.RestockDecision decision =
+            io.github.jvmmw.esm.MerchantRestockRules.applyDialogueOpenRestock(store,
+                baseGold, now, last, MerchantStoreRules.BARTER_GOLD_RESET_DELAY_HOURS);
         if (decision.restocked()) {
             merchantLastRestock.put(key, decision.lastRestockTimeHours());
         }
@@ -4554,6 +4688,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             .knownTopics(knownTopicsSnapshot())
             .changedFactionReactions(factionReactionStore == null ? java.util.Map.of()
                 : factionReactionStore.exportOverrides())
+            .merchants(merchantStates())
             .feet((float) eye.x, (float) -eye.z, (float) (eye.y - EYE_HEIGHT))
             .yaw(yaw)
             .pitch(pitch)
@@ -4579,6 +4714,23 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         return io.github.jvmmw.save.PlacedLockSection.collect(refs);
+    }
+
+    /** Merchant gold, stock, and restock times for the save tail. */
+    private java.util.List<io.github.jvmmw.save.MerchantSection.MerchantState> merchantStates() {
+        java.util.Map<String, ContainerStore> stores = new java.util.HashMap<>(merchantFallbackStores);
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        ids.addAll(merchantFallbackStores.keySet());
+        ids.addAll(merchantLastRestock.keySet());
+        if (cellBuilder != null) {
+            for (String id : ids) {
+                ContainerStore live = cellBuilder.merchantStoreForNpc(id);
+                if (live != null) {
+                    stores.put(id, live);
+                }
+            }
+        }
+        return io.github.jvmmw.save.MerchantSection.captureAll(stores, merchantLastRestock);
     }
 
     /** Script-disabled refs of the current cell for the v6c save tail (presence = disabled). */
@@ -4930,6 +5082,28 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         playerStore.setWornUnits(wornUnits.values());
+        // Merchant state: live actor stores win when seeded; otherwise
+        // plant the saved stock as the fallback so trading resumes it
+        // instead of reseeding from the template.
+        merchantFallbackStores.clear();
+        merchantLastRestock.clear();
+        for (io.github.jvmmw.save.MerchantSection.MerchantState m : s.merchants()) {
+            merchantLastRestock.put(m.merchantId(), m.lastRestockHours());
+            ContainerStore live = cellBuilder == null ? null
+                : cellBuilder.merchantStoreForNpc(m.merchantId());
+            if (live != null) {
+                io.github.jvmmw.save.MerchantSection.applyTo(m, live,
+                    id -> loadedCell == null ? null : loadedCell.objects.get(id),
+                    id -> loadedCell != null && loadedCell.creatures.containsKey(id));
+                merchantFallbackStores.putIfAbsent(m.merchantId(), live);
+            } else {
+                ContainerStore planted = new ContainerStore(true);
+                io.github.jvmmw.save.MerchantSection.applyTo(m, planted,
+                    id -> loadedCell == null ? null : loadedCell.objects.get(id),
+                    id -> loadedCell != null && loadedCell.creatures.containsKey(id));
+                merchantFallbackStores.put(m.merchantId(), planted);
+            }
+        }
         // The restored worn set is authoritative: mark the template
         // starting outfit as already seeded so seedAvatarWorn cannot
         // overwrite the saved equipment with free starter gear.
@@ -6086,6 +6260,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         barter.show(heading, stockRows, yourRows, buyRows, sellRows,
             "Your gold: " + playerGoldNow(), heading + "'s gold: " + merchantGoldNow(),
             balanceText, barterStatus, skin);
+        barter.setHaggleContext(balance, playerGoldNow(), merchantGoldNow());
     }
 
     private void addToPile(boolean buying, int index) {
@@ -6155,6 +6330,11 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Execute the piles at the computed balance, or say why not. */
     private void offerBarter() {
+        offerBarter(0, false);
+    }
+
+    /** Execute the piles at the player offer (list price when not haggling). */
+    private void offerBarter(int signedOffer, boolean haggle) {
         if (barterStock == null || barterActorId == null) {
             return;
         }
@@ -6175,32 +6355,39 @@ public final class JvmMwApp extends ApplicationAdapter {
         int net = sellTotal - buyTotal;
         int[] merchantGold = {merchantGoldNow()};
         int[] playerGold = {playerGoldNow()};
-        if (net < 0 && playerGold[0] < -net) {
+        // OpenMW tradewindow.cpp:447-463 @ f4bec41: the haggle gate plus the
+        // disposition delta. The plain Offer path submits the merchant price,
+        // so its roll accepts exactly as before; Haggle submits the player offer.
+        int dispositionNow = dispositionBase(barterNpc);
+        io.github.jvmmw.ui.BarterHaggleRules.Terms terms =
+            new io.github.jvmmw.ui.BarterHaggleRules.Terms(derivedDisposition(barterNpc),
+                playerStats.mercantile(), playerStats.luck(), playerStats.personality(),
+                barterSellerMercantile(), barterSellerLuck(), barterSellerPersonality(),
+                barterPlayerFatigueTerm(), barterSellerFatigueTerm(), true);
+        int haggleRoll = combatRng.nextInt(100) + 1;
+        io.github.jvmmw.ui.BarterHaggleRules.Outcome outcome = haggle
+            ? io.github.jvmmw.ui.BarterHaggleRules.evaluate(net, signedOffer,
+                playerGold[0], merchantGold[0], terms, haggleRoll)
+            : io.github.jvmmw.ui.BarterHaggleRules.evaluateAtMerchantOffer(net,
+                playerGold[0], merchantGold[0], terms, haggleRoll);
+        int settled = outcome.playerOffer();
+        if (settled < 0 && playerGold[0] < -settled) {
             barterStatus = "You haven't the gold.";
             refreshBarter();
             return;
         }
-        if (net > 0 && merchantGold[0] < net) {
+        if (settled > 0 && merchantGold[0] < settled) {
             barterStatus = "The merchant hasn't enough gold.";
             refreshBarter();
             return;
         }
-        // OpenMW tradewindow.cpp:447-463 @ f4bec41: the haggle gate plus the
-        // disposition delta. The Java window offers no gold haggle input, so
-        // the player offer equals the merchant offer and the roll never engages.
-        int dispositionNow = dispositionBase(barterNpc);
-        boolean accepted = BarterRules.haggle(net, net, true, derivedDisposition(barterNpc),
-            playerStats.mercantile(), playerStats.luck(), playerStats.personality(),
-            barterSellerMercantile(), barterSellerLuck(), barterSellerPersonality(),
-            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), combatRng.nextInt(100) + 1);
-        int barterDelta = accepted
-            ? BarterRules.BARTER_SUCCESS_DISPOSITION : BarterRules.BARTER_FAIL_DISPOSITION;
+        int barterDelta = outcome.dispositionDelta();
         if (dialogueManager != null) {
             dialogueManager.applyBarterDispositionChange(barterDelta);
         } else {
             storeDisposition(dispositionNow + barterDelta);
         }
-        if (!accepted) {
+        if (!outcome.accepted()) {
             barterStatus = "The merchant refuses your offer.";
             refreshBarter();
             return;
@@ -6208,7 +6395,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         // OpenMW tradewindow.cpp:99-113 @ f4bec41: mercantile gain scales with
         // the haggle saving; at list prices the scale is 0 and nothing trains.
         playerSkillUsed(PlayerStats.SKILL_MERCANTILE, SkillRules.USE_MERCANTILE_SUCCESS,
-            BarterRules.mercantileSkillGain(net, net));
+            outcome.mercantileSkillGain());
         Map<String, Integer> yours = playerCounts();
         for (Map.Entry<String, Integer> e : new ArrayList<>(buyPile.entrySet())) {
             for (int i = 0; i < e.getValue(); i++) {
@@ -6247,12 +6434,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                 }
             }
-            if (net > 0) {
+            if (settled > 0) {
                 MerchantStoreRules.transferGoldToPlayer(barterMerchantStore, playerStore,
-                    net, maxCharge);
-            } else if (net < 0) {
+                    settled, maxCharge);
+            } else if (settled < 0) {
                 MerchantStoreRules.transferGoldToMerchant(playerStore, barterMerchantStore,
-                    -net, maxCharge);
+                    -settled, maxCharge);
             }
         }
         pruneWorn();
@@ -10659,6 +10846,19 @@ public final class JvmMwApp extends ApplicationAdapter {
         messageQueue.createMessageBox(shown);
     }
 
+    /** Combat one-shot resolved upstream-style; flat playback (no pitch or distance yet). */
+    private void playCombatSound(EsmObject weapon, io.github.jvmmw.esm.CombatSoundRules.Kind kind,
+                                 boolean bareHands, boolean healthDamage, EsmObject shield) {
+        if (loadedCell == null || audio == null) {
+            return;
+        }
+        String soundId = io.github.jvmmw.esm.CombatSoundRules.resolve(weapon, kind, bareHands,
+            playerStats.isWerewolf(), healthDamage, shield, loadedCell.sounds, combatRng);
+        if (soundId != null && !soundId.isEmpty()) {
+            playUiSound(soundId);
+        }
+    }
+
     /** WindowManager::playSound one-shot (SOUN record to file at decoded volume). */
     private void playUiSound(String soundId) {
         if (audio == null || loadedCell == null || soundId == null) {
@@ -13431,6 +13631,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
 
             @Override
+            public void onHaggleOffer(int haggleOffer) {
+                offerBarter(haggleOffer, true);
+            }
+
+            @Override
             public void onCancel() {
                 buyPile.clear();
                 sellPile.clear();
@@ -13868,8 +14073,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
                 if (pendingRepairToolId != null) {
                     ItemUnit toolUnit = findPlayerUnit(pendingRepairToolId);
-                    if (toolUnit != null) {
+                    // A broken hammer spends nothing (repair.cpp zero-use
+                    // refusal, mwgui/repair.cpp:149-150 @ f4bec41).
+                    if (toolUnit != null && io.github.jvmmw.actor.ToolConditionRules.decide(toolUnit).usable()) {
                         toolUnit.setCharge(toolUsesAfter);
+                    } else {
+                        toolUnit = null;
                     }
                     // repair.cpp:84-112 @ f4bec41: spent tool is removed
                     // with the sNotifyMessage51 notice, then the next
@@ -14034,7 +14243,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             menuTextures == null ? null : menuTextures.titlePlate(),
             menuTextures == null ? null : menuTextures.pinUp(),
             menuTextures == null ? null : menuTextures.pinDown());
-        spellList.setProvider(new SpellListScreen.SpellListProvider() {
+        spellListProvider = new SpellListScreen.SpellListProvider() {
             @Override
             public java.util.List<io.github.jvmmw.actor.SpellListModel.SpellInput> spells() {
                 java.util.List<io.github.jvmmw.actor.SpellListModel.SpellInput> out =
@@ -14110,7 +14319,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public String selectedItemId() {
-                return "";
+                return io.github.jvmmw.actor.PlayerSpellSelection.selectedItemId(playerStore);
             }
 
             @Override
@@ -14134,11 +14343,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             public boolean showEffectDuration() {
                 return true;
             }
-        });
+        };
+        spellList.setProvider(spellListProvider);
         spellList.setListener(new SpellListScreen.Listener() {
             @Override
             public void onSpellSelected(String spellId) {
-                knownSpells.setSelectedSpell(spellId);
+                io.github.jvmmw.actor.PlayerSpellSelection.selectSpell(knownSpells, playerStore, spellId);
             }
 
             @Override
@@ -14146,6 +14356,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 EsmObject obj = barterObject(itemId);
                 if (obj != null && EquipRules.slotFor(obj) >= 0) {
                     equipFromInventory(itemId);
+                }
+                // spellwindow.cpp:120-151 @ f4bec41: arm after equipping;
+                // an unresolved unit leaves the selection untouched.
+                ItemUnit armed = io.github.jvmmw.actor.PlayerSpellSelection.resolveUnit(
+                    playerStore, wornUnits.values(), itemId);
+                if (armed != null) {
+                    io.github.jvmmw.actor.PlayerSpellSelection.selectItem(
+                        knownSpells, playerStore, armed);
                 }
             }
 

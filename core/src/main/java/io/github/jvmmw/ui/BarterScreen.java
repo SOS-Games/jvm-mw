@@ -19,6 +19,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
+import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 import com.badlogic.gdx.utils.Align;
@@ -27,10 +28,11 @@ import java.util.List;
 
 /**
  * Barter pane: merchant stock and your goods side by side, the buy
- * and sell piles under them, gold totals, and Offer and Cancel. The
- * app owns the stock, goods, and piles; this screen only shows row
- * labels and reports clicks. Rows are pushed in on show (rebuild on
- * show only, never per frame).
+ * and sell piles under them, gold totals, an offer row for haggling
+ * over the pile total, and Offer and Cancel. The app owns the stock,
+ * goods, and piles; this screen only shows row labels and reports
+ * clicks. Rows are pushed in on show (rebuild on show only, never
+ * per frame).
  */
 public final class BarterScreen extends UiScreen {
     public interface Listener {
@@ -42,6 +44,15 @@ public final class BarterScreen extends UiScreen {
         void onPileRow(boolean buying, int index);
         /** The Offer button was clicked. */
         void onOffer();
+        /**
+         * The Haggle button was clicked with this signed player
+         * offer (negative: the player is buying). The default
+         * keeps the list-price Offer path for listeners that do
+         * not haggle yet.
+         */
+        default void onHaggleOffer(int signedOffer) {
+            onOffer();
+        }
         /** The Cancel button was clicked: pop this screen off the stack. */
         void onCancel();
         /** This screen left the stack, by button or Esc. */
@@ -66,6 +77,12 @@ public final class BarterScreen extends UiScreen {
     private final Label merchantGold;
     private final Label balance;
     private final Label status;
+    private final TextField offerField;
+    private int haggleMerchantOffer;
+    private int haggleSignedOffer;
+    private int hagglePlayerGold;
+    private int haggleMerchantGold;
+    private boolean haggleContextSet;
     private Listener listener;
 
     /** Place the window's bottom-left corner (preview mode). */
@@ -100,6 +117,13 @@ public final class BarterScreen extends UiScreen {
         merchantGold = new Label("", skin);
         balance = new Label("", skin);
         status = new Label("", skin);
+        offerField = new TextField("0", skin);
+        offerField.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                syncOfferFromField();
+            }
+        });
 
         ScrollPane stockList = new ScrollPane(stock, skin);
         stockList.setFadeScrollBars(false);
@@ -165,6 +189,38 @@ public final class BarterScreen extends UiScreen {
             }
         });
 
+        TextButton decrease = new TextButton("-", skin);
+        decrease.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                stepHaggleOffer(false);
+            }
+        });
+        TextButton increase = new TextButton("+", skin);
+        increase.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                stepHaggleOffer(true);
+            }
+        });
+        TextButton haggle = new TextButton("Haggle", skin);
+        haggle.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                syncOfferFromField();
+                if (listener != null) {
+                    listener.onHaggleOffer(haggleSignedOffer);
+                }
+            }
+        });
+
+        Table haggleRow = new Table(skin);
+        haggleRow.add(new Label("Offer:", skin)).padRight(4f);
+        haggleRow.add(offerField).width(70f).padRight(4f);
+        haggleRow.add(decrease).padRight(4f);
+        haggleRow.add(increase).padRight(8f);
+        haggleRow.add(haggle);
+
         Table buttons = new Table();
         buttons.add(offer).padRight(6f);
         buttons.add(cancel);
@@ -177,6 +233,7 @@ public final class BarterScreen extends UiScreen {
         body.add(gold).fillX().padBottom(2f).row();
         body.add(balance).align(Align.center).padBottom(2f).row();
         body.add(status).align(Align.center).padBottom(6f).row();
+        body.add(haggleRow).align(Align.center).padBottom(6f).row();
         body.add(buttons).align(Align.center);
         window.pack();
         ((Group) root()).addActor(window);
@@ -186,8 +243,72 @@ public final class BarterScreen extends UiScreen {
         this.listener = listener;
     }
 
+    /**
+     * Feed the haggle row its settling numbers: the signed
+     * merchant (list-price) net of both piles and both gold
+     * purses. The first call seats the offer at the merchant
+     * price; later calls carry the player's adjustment over by
+     * the merchant change, as upstream (tradewindow.cpp:641-644
+     * @ f4bec41). Until this is called the offer steps without a
+     * gold clamp.
+     */
+    public void setHaggleContext(int merchantOffer, int playerGold, int merchantGold) {
+        int previousMerchantOffer = haggleMerchantOffer;
+        haggleMerchantOffer = merchantOffer;
+        hagglePlayerGold = playerGold;
+        haggleMerchantGold = merchantGold;
+        haggleSignedOffer = haggleContextSet
+            ? BarterHaggleRules.retargetOffer(previousMerchantOffer, haggleSignedOffer, merchantOffer,
+                playerGold, merchantGold)
+            : BarterHaggleRules.clampOffer(merchantOffer, playerGold, merchantGold);
+        haggleContextSet = true;
+        syncOfferField();
+    }
+
+    /** The standing signed player offer (negative: buying). */
+    public int haggleOffer() {
+        return haggleSignedOffer;
+    }
+
+    /** Set the offer by amount on its current side; a zero amount clears it to even. */
+    public void setHaggleOfferMagnitude(int magnitude) {
+        haggleSignedOffer = clampHaggle(BarterHaggleRules.withMagnitude(haggleSignedOffer, magnitude));
+        syncOfferField();
+    }
+
+    private int clampHaggle(int signedOffer) {
+        return BarterHaggleRules.clampOffer(signedOffer,
+            haggleContextSet ? hagglePlayerGold : Integer.MAX_VALUE,
+            haggleContextSet ? haggleMerchantGold : Integer.MAX_VALUE);
+    }
+
+    private void stepHaggleOffer(boolean increase) {
+        syncOfferFromField();
+        haggleSignedOffer = BarterHaggleRules.stepOffer(haggleSignedOffer, increase,
+            haggleContextSet ? hagglePlayerGold : Integer.MAX_VALUE,
+            haggleContextSet ? haggleMerchantGold : Integer.MAX_VALUE);
+        syncOfferField();
+    }
+
+    private void syncOfferFromField() {
+        haggleSignedOffer = clampHaggle(
+            BarterHaggleRules.parseEnteredOffer(offerField.getText(), haggleSignedOffer));
+    }
+
+    private void syncOfferField() {
+        offerField.setText(Integer.toString(BarterHaggleRules.magnitudeOf(haggleSignedOffer)));
+    }
+
+    private void resetHaggleOffer() {
+        haggleSignedOffer = 0;
+        haggleMerchantOffer = 0;
+        haggleContextSet = false;
+        syncOfferField();
+    }
+
     @Override
     public void onExit() {
+        resetHaggleOffer();
         if (listener != null) {
             listener.onPaneClosed();
         }
@@ -286,6 +407,15 @@ public final class BarterScreen extends UiScreen {
                 });
                 sellPile.add(row).align(Align.left).expandX().padLeft(4f).row();
             }
+        }
+
+        // Nothing piled means nothing to haggle over
+        // (tradewindow.cpp:589-592 @ f4bec41); a standing typed
+        // offer otherwise survives the rebuild untouched.
+        if (buyPileRows.isEmpty() && sellPileRows.isEmpty()) {
+            haggleSignedOffer = 0;
+            haggleMerchantOffer = 0;
+            syncOfferField();
         }
 
         window.pack();

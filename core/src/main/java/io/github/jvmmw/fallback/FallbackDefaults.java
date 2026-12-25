@@ -131,7 +131,10 @@ public final class FallbackDefaults {
             "Weather_Clear_Sun_Sunset_Color,255,114,079",
             "Weather_Clear_Sun_Night_Color,059,097,176",
             // files/openmw.cfg:288 @ f4bec41
-            "Weather_Clear_Cloud_Speed,1.25");
+            "Weather_Clear_Cloud_Speed,1.25",
+            // files/openmw.cfg:232,257 @ f4bec41
+            "Weather_Rain_Ripples,1",
+            "Weather_Snow_Ripples,0");
 
     // OpenMW components/fallback/validate.cpp:249-270 @ f4bec41
     // (validate tokens) + components/fallback/fallback.cpp:18-31 @ f4bec41 (init)

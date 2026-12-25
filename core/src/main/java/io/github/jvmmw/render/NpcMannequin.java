@@ -7,6 +7,8 @@ package io.github.jvmmw.render;
 
 import io.github.jvmmw.actor.ActorStats;
 import io.github.jvmmw.actor.EffectInstance;
+import io.github.jvmmw.actor.CreatureCast;
+import io.github.jvmmw.actor.EnemyThrowRules;
 import io.github.jvmmw.actor.EffectInstances;
 import io.github.jvmmw.actor.PlayerIdentity;
 import io.github.jvmmw.actor.PlayerStats;
@@ -3756,7 +3758,7 @@ public final class NpcMannequin {
                 actor.selectedSpellId = "";
             }
         }
-        if (!actor.creature && actor.spells != null && !actor.spells.isEmpty()) {
+        if (actor.spells != null && !actor.spells.isEmpty()) {
             fillSchoolScratch(actor);
             double willpower = npcWillpower(actor);
             double luck = npcLuck(actor);
@@ -3824,7 +3826,12 @@ public final class NpcMannequin {
         return att;
     }
 
-    /** Repoint the held gear fields at the selected weapon (thrown swings as melee; no thrown execution yet). */
+    /**
+     * Repoint the held gear fields at the selected weapon. A thrown
+     * weapon rides the ranged fields as its own projectile and
+     * ammunition (weaponanimation.cpp:137-143 @ f4bec41), so the bow
+     * fire path throws it and spends one stack unit per throw.
+     */
     private void equipSelectedWeapon(NpcActor actor) {
         EsmObject weapon = actor.selectedWeaponObj;
         ItemUnit weaponUnit = actor.selectedWeaponUnit;
@@ -3839,13 +3846,25 @@ public final class NpcMannequin {
             syncActorWornUnits(actor);
             return;
         }
-        if (CombatRules.weaponClassFor(weapon.weaponType) == CombatRules.WEAPON_CLASS_RANGED) {
+        int weaponClass = CombatRules.weaponClassFor(weapon.weaponType);
+        if (weaponClass == CombatRules.WEAPON_CLASS_RANGED
+                || weaponClass == CombatRules.WEAPON_CLASS_THROWN) {
             actor.rangedWeaponObj = weapon;
             actor.rangedWeaponUnit = weaponUnit;
-            actor.ammoObj = actor.selectedAmmoObj;
-            if (actor.selectedAmmoObj != null) {
-                actor.ammoItemId = actor.selectedAmmoObj.id.toLowerCase(Locale.ROOT);
+            if (weaponClass == CombatRules.WEAPON_CLASS_THROWN) {
+                // weaponanimation.cpp:137-143 @ f4bec41: the thrown
+                // weapon is both projectile and ammunition; one unit
+                // leaves the stack per throw (fireRanged consumes
+                // ammoItemId, which names the weapon record here).
+                actor.ammoObj = weapon;
+                actor.ammoItemId = weapon.id.toLowerCase(Locale.ROOT);
                 actor.ammoLeft = itemCount(actor, actor.ammoItemId);
+            } else {
+                actor.ammoObj = actor.selectedAmmoObj;
+                if (actor.selectedAmmoObj != null) {
+                    actor.ammoItemId = actor.selectedAmmoObj.id.toLowerCase(Locale.ROOT);
+                    actor.ammoLeft = itemCount(actor, actor.ammoItemId);
+                }
             }
         } else {
             actor.weaponObj = weapon;
@@ -4030,11 +4049,19 @@ public final class NpcMannequin {
             }
         } else if (actor.selectedActionKind == CombatRules.ACTION_WEAPON) {
             weapon = actor.selectedWeaponObj;
-            if (weapon != null
-                && CombatRules.weaponClassFor(weapon.weaponType) == CombatRules.WEAPON_CLASS_RANGED) {
-                ranged = true;
-                if (actor.selectedAmmoObj != null) {
-                    ammoSpeed = actor.selectedAmmoObj.weaponSpeed;
+            if (weapon != null) {
+                // aicombataction.cpp:397-405 @ f4bec41: every non-melee
+                // weapon, thrown included, takes the projectile band;
+                // the ammo speed term needs an ammo-slot item, which
+                // a thrown stack never has.
+                int selectedClass = CombatRules.weaponClassFor(weapon.weaponType);
+                if (selectedClass == CombatRules.WEAPON_CLASS_RANGED
+                        || selectedClass == CombatRules.WEAPON_CLASS_THROWN) {
+                    ranged = true;
+                    if (selectedClass == CombatRules.WEAPON_CLASS_RANGED
+                            && actor.selectedAmmoObj != null) {
+                        ammoSpeed = actor.selectedAmmoObj.weaponSpeed;
+                    }
                 }
             }
         }
@@ -4197,6 +4224,23 @@ public final class NpcMannequin {
             // on a tick, fire when the cooldown ran out, else step it
             // by the nominal reaction time. Frozen between ticks.
             if (reactionElapsed) {
+                if (actor.creature && actor.castCooldownLeft <= 0f && currentCell != null
+                        && actor.selectedActionKind == CombatRules.ACTION_SPELL) {
+                    // aicombataction.cpp:256-289 @ f4bec41: touch/self
+                    // spells fire inside rangeAttack, ahead of the strike.
+                    EsmSpell creatureSpell = currentCell.spells.get(
+                        actor.selectedSpellId.toLowerCase(Locale.ROOT));
+                    if (creatureSpell != null) {
+                        CreatureCast.Delivery delivery = CreatureCast.primaryDelivery(
+                            MagicRules.getRangeTypes(creatureSpell.effects));
+                        if (delivery == CreatureCast.Delivery.TOUCH
+                                || delivery == CreatureCast.Delivery.SELF) {
+                            fireCreatureCast(actor, creatureSpell);
+                            actor.castCooldownLeft = CAST_COOLDOWN_SECONDS;
+                            return;
+                        }
+                    }
+                }
                 if (actor.attackCooldownLeft <= 0f) {
                     if (!hitPoseLocked(actor)
                         && CombatRules.inHitArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)
@@ -4211,10 +4255,10 @@ public final class NpcMannequin {
             }
             return;
         }
-        if (!actor.creature && mayFight && actor.castCooldownLeft <= 0f && actor.npcRecord != null
-            && currentCell != null
+        if (mayFight && actor.castCooldownLeft <= 0f && currentCell != null
             && (actor.selectedActionKind == CombatRules.ACTION_SPELL
-                || actor.selectedActionKind == CombatRules.ACTION_ENCHANTED_ITEM)) {
+                || (!actor.creature && actor.npcRecord != null
+                    && actor.selectedActionKind == CombatRules.ACTION_ENCHANTED_ITEM))) {
             float dist2 = dx * dx + dy * dy;
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
             boolean viaSpell = actor.selectedActionKind == CombatRules.ACTION_SPELL;
@@ -4253,7 +4297,11 @@ public final class NpcMannequin {
                     if (reactionElapsed && !hitPoseLocked(actor)
                         && CombatRules.inArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)) {
                         if (viaSpell) {
-                            fireCast(actor, spell);
+                            if (actor.creature) {
+                                fireCreatureCast(actor, spell);
+                            } else {
+                                fireCast(actor, spell);
+                            }
                         } else {
                             fireEnchantCast(actor, enchant, actor.selectedItemId);
                         }
@@ -4275,11 +4323,22 @@ public final class NpcMannequin {
             float chestZ = actor.tesPos[2] + 64f * actor.sz;
             // OpenMW aicombataction.cpp:315-426 @ f4bec41
             // getMaxAttackDistance, ranged branch: fProjectileMaxSpeed
-            // times the ammunition speed.
-            float maxAttack = CombatRules.maxAttackDistance(actor.rangedWeaponObj.weaponReach, true,
-                actor.ammoObj != null ? actor.ammoObj.weaponSpeed : 1f, false, 0f, false, false);
+            // times the ammunition speed. A thrown stack has no ammo
+            // slot item, so its band carries no speed term
+            // (aicombataction.cpp:397-405 @ f4bec41).
+            boolean thrown = CombatRules.isThrownWeaponType(actor.rangedWeaponObj.weaponType);
+            float maxAttack = thrown ? EnemyThrowRules.thrownMaxAttackDistance()
+                : CombatRules.maxAttackDistance(actor.rangedWeaponObj.weaponReach, true,
+                    actor.ammoObj != null ? actor.ammoObj.weaponSpeed : 1f, false, 0f, false, false);
+            // EnemyThrowRules owns the throw verdict (band, stack,
+            // line of sight); anything but THROW falls through to the
+            // chase below, and a spent stack re-selects next tick.
+            boolean mayThrow = !thrown || EnemyThrowRules.decide(
+                actor.rangedWeaponObj.weaponType, actor.ammoLeft, boundsDist,
+                Math.abs(dzToPlayer), maxAttack, !losBlockedNow(actor, chestZ), inRange).action
+                == EnemyThrowRules.Action.THROW;
             boolean clear = standClear(actor, chestZ, dist2, strikeRange, maxAttack);
-            if (clear) {
+            if (clear && mayThrow) {
                 if (shouldBackUp(actor, boundsDist)) {
                     backUpStep(actor, dt, scale, dx, dy);
                     return;
@@ -4335,8 +4394,17 @@ public final class NpcMannequin {
                 : CombatRules.itemHealthNormalized(actor.rangedWeaponObj,
                     instanceFor(actor, actor.rangedWeaponObj)))
             : 1.0;
-        double raw = CombatRules.rangedDamage(actor.rangedWeaponObj, actor.ammoObj,
-            actor.sampledStrength, att.strength, normalized);
+        // combat.cpp:253-261 @ f4bec41: projectileHit sums the
+        // weapon and projectile chop interpolations; for a thrown
+        // weapon the two are the same record (weaponanimation.cpp:
+        // 137-143 @ f4bec41), so its chop applies twice.
+        boolean thrown = actor.rangedWeaponObj != null
+            && CombatRules.isThrownWeaponType(actor.rangedWeaponObj.weaponType);
+        double raw = thrown
+            ? CombatRules.thrownDamage(actor.rangedWeaponObj,
+                actor.sampledStrength, att.strength)
+            : CombatRules.rangedDamage(actor.rangedWeaponObj, actor.ammoObj,
+                actor.sampledStrength, att.strength, normalized);
         actor.vitals.fatigue = Math.max(0f,
             actor.vitals.fatigue - (float) CombatRules.attackFatigueCost(att));
         if (!playRangedAnim(actor, actor.rangedWeaponObj, true)) {
@@ -4352,7 +4420,9 @@ public final class NpcMannequin {
         if (len < 1e-6f) {
             return;
         }
-        float speed = (float) CombatRules.projectileSpeed(actor.sampledStrength, false);
+        // weaponanimation.cpp:133-135 @ f4bec41: thrown speed rides
+        // the fThrownWeapon band; bows ride fProjectileMin/MaxSpeed.
+        float speed = (float) CombatRules.projectileSpeed(actor.sampledStrength, thrown);
         CombatRules.aimDirToMovingTarget(dx, dy, dz,
             actor.lastAimX, actor.lastAimY, actor.lastAimZ,
             playerX, playerZ + 64f, -playerY,
@@ -4369,6 +4439,9 @@ public final class NpcMannequin {
         float uz = aimOut[2] / alen;
         queueShot(actor, sx + ux * 48f, sy + uy * 48f, sz + uz * 48f,
             ux * speed, uy * speed, uz * speed, raw, att);
+        // weaponanimation.cpp:143 @ f4bec41: one unit leaves per
+        // throw (thrown: the weapon stack itself, named by ammoItemId
+        // since equipSelectedWeapon folds it into the ammo fields).
         actor.ammoLeft = Math.max(0, actor.ammoLeft - 1);
         if (!actor.ammoItemId.isEmpty()) {
             consumeLootUnit(actor, actor.ammoItemId);
@@ -4402,6 +4475,62 @@ public final class NpcMannequin {
             }
         }
         return null;
+    }
+
+    /**
+     * Creature cast firing (aicombataction.cpp @ f4bec41): bolt-range
+     * spells reuse the NPC fireCast path; self lines land on the caster
+     * and touch lines on the player, each behind the same pay and roll.
+     */
+    private void fireCreatureCast(NpcActor actor, EsmSpell spell) {
+        CreatureCast.Delivery delivery = CreatureCast.primaryDelivery(
+            MagicRules.getRangeTypes(spell.effects));
+        if (delivery == null) {
+            return;
+        }
+        if (delivery == CreatureCast.Delivery.BOLT) {
+            fireCast(actor, spell);
+            return;
+        }
+        EsmMagicEffect[] mgefs = currentCell.magicEffectsByIndex;
+        fillSchoolScratch(actor);
+        double willpower = npcWillpower(actor);
+        double luck = npcLuck(actor);
+        double fatigueTerm = CombatRules.fatigueTerm(actor.vitals.fatigue, actor.vitals.baseFatigue);
+        double sound = effectAggregate(actor.effects, MagicRules.EFFECT_SOUND);
+        double silence = effectAggregate(actor.effects, MagicRules.EFFECT_SILENCE);
+        double magicka = actor.vitals.magicka;
+        int cost = MagicRules.spellCost(spell, mgefs);
+        boolean powerReady = spell.type != EsmSpell.TYPE_POWER || actor.spells == null
+            || actor.spells.canUsePower(spell.id, hoursPassedNow);
+        double chance = MagicRules.castChance(spell, mgefs, schoolScratch, willpower, luck,
+            fatigueTerm, sound, silence, magicka, powerReady);
+        actor.vitals.magicka = Math.max(0f, actor.vitals.magicka - cost);
+        float castFatigueLoss = cost * (MagicRules.FATIGUE_SPELL_BASE + 0f * MagicRules.FATIGUE_SPELL_MULT);
+        actor.vitals.fatigue = Math.max(0f, actor.vitals.fatigue - castFatigueLoss);
+        playCastAnim(actor, firstRangeName(spell));
+        float castFx = (float) Math.sin(actor.yaw);
+        float castFz = -(float) Math.cos(actor.yaw);
+        float fx = actor.tesPos[0] + castFx * 48f;
+        float fy = actor.tesPos[2] + 64f * actor.sz;
+        float fz = -actor.tesPos[1] + castFz * 48f;
+        if (combatRng.nextInt(100) >= chance) {
+            queueFizzle(fx, fy, fz);
+            return;
+        }
+        if (spell.type == EsmSpell.TYPE_POWER && actor.spells != null) {
+            actor.spells.usePower(spell.id, hoursPassedNow);
+        }
+        queueFlash(fx, fy, fz, ProjectilePool.spellElement(spell));
+        MagicRules.Caster caster = new MagicRules.Caster(willpower, luck, fatigueTerm, 100.0);
+        if (delivery == CreatureCast.Delivery.SELF) {
+            applyFiltered(actor.effects, spell.effects, 0, mgefs, spell.id, caster,
+                actorTarget(actor), null, null, -1, false, actorRef(actor), "", false);
+        } else {
+            applyFiltered(playerEffects, spell.effects, 1, mgefs, spell.id, caster,
+                playerTarget(false), actor.effects, actorTarget(actor), -1, false,
+                actorRef(actor), "", false);
+        }
     }
 
     /**

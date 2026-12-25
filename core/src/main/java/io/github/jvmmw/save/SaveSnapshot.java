@@ -29,11 +29,17 @@ import java.util.Set;
  * fallback surface for collectors that have no store body yet.
  * When {@code inventory} is non-empty it supersedes them.
  *
- * <p>Excluded (disclosed omissions): merchant stock/gold,
- * talked-to set, effect instances, active spells on actors, and
- * world/cell object state beyond {@code placedLocks} (v2: current-cell
- * door/container lock state by takeKey; other placed-object changes
- * reset on load because cells reload from ESM).
+ * <p>{@code merchants} (v17) carries per-merchant gold pool,
+ * last-restock hours, and stock entries (see
+ * {@link MerchantSection}); upstream keeps the first two on
+ * creature stats, outside the inventory (creaturestats.cpp:
+ * 514-515 @ f4bec41).
+ *
+ * <p>Excluded (disclosed omissions): talked-to set, effect
+ * instances, active spells on actors, and world/cell object
+ * state beyond {@code placedLocks} (v2: current-cell
+ * door/container lock state by takeKey; other placed-object
+ * changes reset on load because cells reload from ESM).
  * {@code attributes} holds 8 pools
  * and {@code skills} 27 in live use; the serializer is
  * size-agnostic and round-trips any count. Pool bases carry the
@@ -92,7 +98,8 @@ public record SaveSnapshot(
         WerewolfSection.Tail werewolf,
         MapSection.Tail mapState,
         List<String> knownTopics,
-        Map<String, Map<String, Integer>> changedFactionReactions) {
+        Map<String, Map<String, Integer>> changedFactionReactions,
+        List<MerchantSection.MerchantState> merchants) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -184,6 +191,7 @@ public record SaveSnapshot(
         knownTopics = knownTopics == null ? List.of() : List.copyOf(knownTopics);
         changedFactionReactions = changedFactionReactions == null ? Map.of()
             : copyReactions(changedFactionReactions);
+        merchants = merchants == null ? List.of() : List.copyOf(merchants);
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -247,6 +255,7 @@ public record SaveSnapshot(
         private MapSection.Tail mapState = MapSection.Tail.defaults();
         private List<String> knownTopics = List.of();
         private Map<String, Map<String, Integer>> changedFactionReactions = Map.of();
+        private List<MerchantSection.MerchantState> merchants = List.of();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -346,6 +355,9 @@ public record SaveSnapshot(
         public Builder changedFactionReactions(Map<String, Map<String, Integer>> value) {
             changedFactionReactions = value; return this;
         }
+        public Builder merchants(List<MerchantSection.MerchantState> value) {
+            merchants = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -356,7 +368,7 @@ public record SaveSnapshot(
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
                     playerReputation, factionRanks, factionReputations,
                     expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
-                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf, mapState, knownTopics, changedFactionReactions);
+                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf, mapState, knownTopics, changedFactionReactions, merchants);
         }
     }
 
