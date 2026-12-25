@@ -292,23 +292,20 @@ public final class ContainerStore {
         return -1f;
     }
 
-    // Health queries ride CombatRules (class.cpp:81-92 @ f4bec41 via
-    // weapon/armor overrides); tool records (LOCK/PROB/REPA) carry
-    // health in OpenMW but CombatRules has no such surface yet.
+    // Health queries read the unit's condition model (class.cpp:81-92
+    // @ f4bec41 via CombatRules); tool records (LOCK/PROB/REPA) carry
+    // health in OpenMW but CombatRules has no such gate for them yet.
     private static boolean hasItemHealth(ItemUnit unit) {
-        return unit.obj != null && CombatRules.hasItemHealth(unit.obj);
+        return unit.hasCondition();
     }
 
     private static int itemMaxHealth(ItemUnit unit) {
-        return unit.obj == null ? 0 : CombatRules.maxItemHealth(unit.obj);
+        return unit.maxCondition();
     }
 
     // OpenMW class.cpp:86-92 @ f4bec41 (getItemHealth): -1 reads as maximum.
     private static int itemHealth(ItemUnit unit) {
-        if (unit.getCharge() == -1) {
-            return itemMaxHealth(unit);
-        }
-        return unit.getCharge();
+        return unit.condition();
     }
 
     /**

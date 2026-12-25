@@ -728,7 +728,15 @@ public final class ForwardRenderer {
             sun.placeTes(cycle.sunPosTes[0], cycle.sunPosTes[1], cycle.sunPosTes[2]);
         }
         if (clouds != null) {
-            clouds.setFromHour(cycle.hour);
+            WeatherState weather = cycle.weather();
+            WeatherTable.Row currentRow = cycle.weatherTable().row(weather.current());
+            WeatherTable.Row nextRow = weather.next() >= 0
+                ? cycle.weatherTable().row(weather.next()) : null;
+            clouds.setWeatherLayers(cycle.hour,
+                currentRow.cloudTexture, currentRow.cloudSpeed,
+                nextRow == null ? "" : nextRow.cloudTexture,
+                nextRow == null ? currentRow.cloudSpeed : nextRow.cloudSpeed,
+                weather.cloudBlend(), weather.blendFactor());
         }
         // Moons: lazy models (fallback map seeds after construction),
         // states recomputed from day/hour every frame (batch next23 slice 2).
@@ -2755,9 +2763,14 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform1i(uSkyPass, SkyClouds.PASS);
             Gdx.gl.glUniform3f(uSkyEmission, cycle.cloudEmission[0], cycle.cloudEmission[1], cycle.cloudEmission[2]);
             Gdx.gl.glUniform3f(uSkyFog, cycle.fog[0], cycle.fog[1], cycle.fog[2]);
-            Gdx.gl.glUniform1f(uSkyOpacity, cycle.cloudOpacity);
+            Gdx.gl.glUniform1f(uSkyOpacity, clouds.alpha * cycle.cloudOpacity);
             Gdx.gl.glUniform1f(uSkyScroll, clouds.timer);
             drawSkyNode(clouds.root, reflection);
+            if (clouds.nextVisible()) {
+                Gdx.gl.glUniform1f(uSkyOpacity, clouds.alpha2 * cycle.cloudOpacity);
+                Gdx.gl.glUniform1f(uSkyScroll, clouds.timer2);
+                drawSkyNode(clouds.root2, reflection);
+            }
         }
         Gdx.gl.glDisable(GL20.GL_BLEND);
         Gdx.gl.glDepthMask(true);

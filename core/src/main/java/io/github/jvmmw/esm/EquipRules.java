@@ -304,6 +304,11 @@ public final class EquipRules {
         if ("WEAP".equals(unit.obj.rec) && isAmmo(unit.obj.weaponType)) {
             return false;
         }
+        // Refuse a spent condition pool. Zero-maximum records carry no
+        // condition data, so they stay equippable (normalized reads 0).
+        if (unit.isBroken() && unit.maxCondition() > 0) {
+            return false;
+        }
         if (worn == null || worn.isEmpty()) {
             return true;
         }

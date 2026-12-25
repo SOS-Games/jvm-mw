@@ -269,6 +269,23 @@ class EquipRulesTest {
     }
 
     @Test
+    void equipUnitRefusesSpentConditionPool() {
+        EsmObject helmObj = armor("worn helm", EsmObject.ARMO_HELMET);
+        helmObj.armorHealth = 50;
+        ItemUnit spent = unit("worn helm", helmObj, 1);
+        spent.setCondition(0);
+        assertTrue(spent.isBroken());
+        Map<Integer, ItemUnit> worn = new HashMap<>();
+        assertFalse(EquipRules.canEquipUnit(worn, spent));
+        assertNull(EquipRules.equipUnit(worn, spent));
+        assertTrue(worn.isEmpty());
+        // A fresh copy of the same record equips normally.
+        ItemUnit fresh = unit("worn helm", helmObj, 1);
+        assertTrue(EquipRules.equipUnit(worn, fresh).isEmpty());
+        assertSame(fresh, worn.get(EquipRules.SLOT_HELMET));
+    }
+
+    @Test
     void equipUnitRingsLeftRightThenRefuse() {
         ItemUnit ringA = unit("ring a", cloth("ring a", EsmObject.CLOT_RING), 1);
         ItemUnit ringB = unit("ring b", cloth("ring b", EsmObject.CLOT_RING), 1);

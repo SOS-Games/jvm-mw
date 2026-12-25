@@ -127,6 +127,16 @@ public final class ItemUnit {
         return getEnchantmentCharge() / maxCharge;
     }
 
+    /**
+     * The live enchantment charge with the -1 untouched sentinel
+     * resolved to the maximum, without writing it back. The
+     * condition pool ({@code chargeInt}) is a separate field and is
+     * never consulted here.
+     */
+    public float resolvedEnchantmentCharge(float maxCharge) {
+        return getEnchantmentCharge() == -1f ? maxCharge : getEnchantmentCharge();
+    }
+
     // OpenMW cellref.cpp:163-176 @ f4bec41 (setEnchantmentCharge)
     public void setEnchantmentCharge(float charge) {
         if (charge != getEnchantmentCharge()) {
@@ -183,6 +193,52 @@ public final class ItemUnit {
             if (chargeInt < 0) {
                 chargeInt = 0;
             }
+        }
+    }
+
+    // OpenMW class.cpp:81-84 @ f4bec41 (hasItemHealth): weapons of
+    // types 0-10 and all armor carry condition; other records do not.
+    public boolean hasCondition() {
+        return obj != null && CombatRules.hasItemHealth(obj);
+    }
+
+    /** Record maximum condition (getItemMaxHealth); 0 with no record. */
+    public int maxCondition() {
+        return obj == null ? 0 : CombatRules.maxItemHealth(obj);
+    }
+
+    // OpenMW class.cpp:86-92 @ f4bec41 (getItemHealth): the -1
+    // untouched sentinel reads as the record maximum.
+    public int condition() {
+        return getCharge() == -1 ? maxCondition() : getCharge();
+    }
+
+    // OpenMW class.cpp:94-104 @ f4bec41 (getItemNormalizedHealth):
+    // a zero maximum reads 0.
+    public double normalizedCondition() {
+        int max = maxCondition();
+        return max == 0 ? 0.0 : (double) condition() / (double) max;
+    }
+
+    /**
+     * Whether the condition is spent. Upstream refuses broken gear
+     * on equip and unequips it at zero (combat.cpp:155-156,
+     * :441-442 @ f4bec41); items without condition never break.
+     */
+    public boolean isBroken() {
+        return hasCondition() && condition() == 0;
+    }
+
+    /**
+     * Writes a condition value. Condition-carrying items clamp to
+     * the record pool [0, maximum]; other items keep plain charge
+     * semantics, since uses and light time ride the same field.
+     */
+    public void setCondition(int condition) {
+        if (hasCondition()) {
+            setCharge(Math.max(0, Math.min(maxCondition(), condition)));
+        } else {
+            setCharge(condition);
         }
     }
 
