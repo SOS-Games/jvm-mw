@@ -126,6 +126,117 @@ class WeatherStateTest {
         }
     }
 
+    // Slice E rows (files/openmw.cfg Cloudy/Foggy/Snow/Blizzard blocks
+    // and Morrowind.ini [Weather Ashstorm]/[Weather Blight] @ f4bec41):
+    // hand-checked spot values from those blocks.
+    @Test
+    void sliceERowsResolveWithSaneParameters() {
+        WeatherTable table = WeatherTable.fromFallback();
+        int[] sliceE = {WeatherState.CLOUDY, WeatherState.FOGGY, WeatherState.ASHSTORM,
+            WeatherState.BLIGHT, WeatherState.SNOW, WeatherState.BLIZZARD};
+        for (int w : sliceE) {
+            WeatherTable.Row row = table.row(w);
+            assertTrue(row != null, "row " + w);
+            assertEquals(4, row.colors.length);
+            for (int ch = 0; ch < 4; ch++) {
+                assertEquals(4, row.colors[ch].length);
+                for (int ph = 0; ph < 4; ph++) {
+                    assertEquals(3, row.colors[ch][ph].length);
+                    for (float c : row.colors[ch][ph]) {
+                        assertTrue(Float.isFinite(c) && c >= 0f && c <= 1f,
+                                "colour w=" + w + " ch=" + ch + " ph=" + ph + " c=" + c);
+                    }
+                }
+            }
+            assertTrue(row.transitionDelta > 0f, "delta w=" + w);
+            assertTrue(row.cloudsMax > 0f, "cloudsMax w=" + w);
+            assertTrue(row.fogDepthDay >= 0f && row.fogDepthNight >= 0f, "fog w=" + w);
+            assertTrue(row.glareView >= 0f && row.glareView <= 1f, "glare w=" + w);
+            assertTrue(row.cloudTexture != null && !row.cloudTexture.isEmpty(), "texture w=" + w);
+            assertTrue(row.cloudSpeed > 0f, "cloudSpeed w=" + w);
+            assertEquals(0f, row.thunderFrequency, 1e-6f);
+        }
+        // Spot values transcribed from the source blocks.
+        WeatherTable.Row cloudy = table.row(WeatherState.CLOUDY);
+        assertEquals(0.72f, cloudy.fogDepthDay, 1e-6f);
+        assertEquals(1f, cloudy.glareView, 1e-6f);
+        assertEquals(245 / 255f, cloudy.colors[1][1][0], 1e-6f);
+        WeatherTable.Row foggy = table.row(WeatherState.FOGGY);
+        assertEquals(1.0f, foggy.fogDepthDay, 1e-6f);
+        assertEquals(1.9f, foggy.fogDepthNight, 1e-6f);
+        assertEquals(0.25f, foggy.glareView, 1e-6f);
+        assertEquals(0f, foggy.windSpeed, 1e-6f);
+        WeatherTable.Row ash = table.row(WeatherState.ASHSTORM);
+        assertEquals(0.035f, ash.transitionDelta, 1e-6f);
+        assertEquals(0.8f, ash.windSpeed, 1e-6f);
+        assertEquals(124 / 255f, ash.colors[1][1][0], 1e-6f);
+        assertEquals("meshes/ashcloud.nif", ash.particleEffect);
+        WeatherTable.Row blight = table.row(WeatherState.BLIGHT);
+        assertEquals(0.040f, blight.transitionDelta, 1e-6f);
+        assertEquals(128 / 255f, blight.colors[1][1][0], 1e-6f);
+        assertEquals(19 / 255f, blight.colors[1][1][1], 1e-6f);
+        assertEquals("meshes/blightcloud.nif", blight.particleEffect);
+        WeatherTable.Row snow = table.row(WeatherState.SNOW);
+        assertTrue(snow.usingPrecip);
+        assertEquals(800f, snow.rainDiameter, 1e-6f);
+        assertEquals(400f, snow.rainMinHeight, 1e-6f);
+        assertEquals(700f, snow.rainMaxHeight, 1e-6f);
+        assertEquals(0.5f, snow.rainThreshold, 1e-6f);
+        assertEquals(6f, snow.rainEntranceSpeed, 1e-6f);
+        assertEquals(750, snow.maxRaindrops);
+        assertEquals(0.1f, snow.precipGravityScale, 1e-6f);
+        WeatherTable.Row blizzard = table.row(WeatherState.BLIZZARD);
+        assertEquals(2.8f, blizzard.fogDepthDay, 1e-6f);
+        assertEquals(3.0f, blizzard.fogDepthNight, 1e-6f);
+        assertEquals(0.030f, blizzard.transitionDelta, 1e-6f);
+        assertEquals(7.5f, blizzard.cloudSpeed, 1e-6f);
+        assertEquals("meshes/blizzard.nif", blizzard.particleEffect);
+        // Non-precip slice E rows stay dry in the rain emitter gate.
+        assertFalse(cloudy.usingPrecip);
+        assertFalse(foggy.usingPrecip);
+        assertFalse(ash.usingPrecip);
+        assertFalse(blight.usingPrecip);
+        assertFalse(blizzard.usingPrecip);
+    }
+
+    @Test
+    void blendsTowardSliceETypesStayFinite() {
+        int[] sliceE = {WeatherState.CLOUDY, WeatherState.FOGGY, WeatherState.ASHSTORM,
+            WeatherState.BLIGHT, WeatherState.SNOW, WeatherState.BLIZZARD};
+        int forcedBefore = DebugVars.weatherForce;
+        try {
+            for (int target : sliceE) {
+                ClearCycle cycle = new ClearCycle();
+                cycle.hour = 13f;
+                cycle.evaluate();
+                DebugVars.weatherForce = target;
+                float delta = WeatherTable.fromFallback().transitionDelta(target);
+                cycle.tickWeather(0.5f / delta);
+                cycle.evaluate();
+                for (float[] ch : new float[][] {cycle.sky, cycle.fog, cycle.ambient, cycle.sun}) {
+                    for (float c : ch) {
+                        assertTrue(Float.isFinite(c), "finite colour target=" + target);
+                    }
+                }
+                assertTrue(Float.isFinite(cycle.fogDensity) && cycle.fogDensity >= 0f,
+                        "fogDensity target=" + target + " v=" + cycle.fogDensity);
+                assertTrue(Float.isFinite(cycle.glareView)
+                        && cycle.glareView >= 0f && cycle.glareView <= 1f,
+                        "glareView target=" + target);
+                assertTrue(Float.isFinite(cycle.precipAlpha)
+                        && cycle.precipAlpha >= 0f && cycle.precipAlpha <= 1f,
+                        "precipAlpha target=" + target);
+                // Finish: promotion lands exactly on the target.
+                cycle.tickWeather(2f / delta);
+                cycle.evaluate();
+                assertEquals(target, cycle.weather().current());
+                assertTrue(Float.isFinite(cycle.fogDensity) && cycle.fogDensity >= 0f);
+            }
+        } finally {
+            DebugVars.weatherForce = forcedBefore;
+        }
+    }
+
     // Regression: Lua core.weather install reads weatherTable()
     // before any evaluate()/weather() call; the getter must build
     // the lazy fallback table instead of returning null.

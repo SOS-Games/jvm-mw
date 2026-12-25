@@ -115,6 +115,38 @@ class RegionWeatherTest {
         assertEquals(WeatherState.CLEAR, state.queued());
     }
 
+    // Slice E: region chances are already ten wide (RegionData WEAT
+    // bytes 0..9), so a 100-weight region must pick its type at every
+    // roll, including through the WeatherRegions queue path.
+    @Test
+    void pickCanProduceEverySliceEType() {
+        int[] sliceE = {WeatherState.CLOUDY, WeatherState.FOGGY, WeatherState.ASHSTORM,
+            WeatherState.BLIGHT, WeatherState.SNOW, WeatherState.BLIZZARD};
+        for (int w : sliceE) {
+            int[] c = new int[10];
+            c[w] = 100;
+            assertEquals(w, RegionWeather.pick(c, 1));
+            assertEquals(w, RegionWeather.pick(c, 50));
+            assertEquals(w, RegionWeather.pick(c, 100));
+        }
+    }
+
+    @Test
+    void regionRollQueuesSliceEWeather() {
+        WeatherState state = new WeatherState(WeatherTable.fromFallback(), new Random(23));
+        WeatherRegions regions = new WeatherRegions(state, new Random(23), 20f);
+        int[] snowOnly = new int[10];
+        snowOnly[WeatherState.SNOW] = 100;
+        int[] blightOnly = new int[10];
+        blightOnly[WeatherState.BLIGHT] = 100;
+        regions.seed(Map.of("velothi mountains", snowOnly, "molag mar", blightOnly));
+        regions.onPlayerRegion("Velothi Mountains");
+        assertEquals(WeatherState.SNOW, state.next());
+        regions.playerTeleported("Molag Mar");
+        assertEquals(WeatherState.BLIGHT, state.current());
+        assertFalse(state.inTransition());
+    }
+
     @Test
     void snapshotRestoreRoundTrip() {
         WeatherState state = new WeatherState(WeatherTable.fromFallback(), new Random(17));

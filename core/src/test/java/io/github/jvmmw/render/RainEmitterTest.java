@@ -80,6 +80,36 @@ class RainEmitterTest {
         assertEquals(16, ParticleBursts.BURST_SLOTS);
     }
 
+    // Slice E: Snow reuses the streak system on the Snow_* keys
+    // (800/400/700, entrance 6, max 750) at gravity scale .1, so the
+    // fall speed is a tenth of rain at the same wind.
+    @Test
+    void snowSpawnsAtSnowRateWithSlowFall() {
+        WeatherTable.Row snow = WeatherTable.fromFallback().row(WeatherState.SNOW);
+        assertEquals(750f / 6f * 20f, RainEmitter.emissionRate(snow), 1e-3f);
+        float[] v = RainEmitter.rainVelocity(0f, 575f * snow.precipGravityScale, new float[3]);
+        assertEquals(-57.5f, v[2], 1e-3f);
+        RainEmitter emitter = new RainEmitter(new Random(11));
+        // Rate 2500/s; dt 0.05 spawns ~125.
+        emitter.step(0.05f, 0f, 0f, 1000f, 0f, 1f, 0f, snow, 1f, 0f, 575f, true);
+        int spawned = emitter.liveCount();
+        assertTrue(spawned >= 120 && spawned <= 130, "spawned " + spawned);
+    }
+
+    @Test
+    void ashBlightBlizzardRowsStayDry() {
+        // No diameter/count keys upstream: the emitter gate stays shut
+        // (particle NIF spawning is deferred, recorded on the row).
+        WeatherTable table = WeatherTable.fromFallback();
+        int[] dry = {WeatherState.ASHSTORM, WeatherState.BLIGHT, WeatherState.BLIZZARD};
+        for (int w : dry) {
+            RainEmitter emitter = new RainEmitter(new Random(13));
+            emitter.step(0.05f, 0f, 0f, 1000f, 0f, 1f, 0f, table.row(w), 1f, 0f, 575f, true);
+            assertEquals(0, emitter.liveCount(), "weather " + w);
+            assertTrue(!table.row(w).particleEffect.isEmpty(), "particleEffect w=" + w);
+        }
+    }
+
     @Test
     void inactiveEmitterSpawnsNothing() {
         WeatherTable.Row rain = WeatherTable.fromFallback().row(WeatherState.RAIN);

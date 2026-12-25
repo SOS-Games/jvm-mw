@@ -35,7 +35,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -63,7 +65,9 @@ import java.util.Set;
  * load/unload stay with the integrator, since JournalBooks exposes
  * neither. The options overlay replaces the whole spread here
  * instead of covering the right page (upstream's own TODO at
- * journalwindow.cpp:318-319).
+ * journalwindow.cpp:318-319). Spread cursor and quest-index
+ * math live in {@link JournalPaging}; this screen typesets
+ * entries into pages and renders the current spread.
  */
 public final class JournalWindowScreen extends UiScreen {
     /** Maps JournalBooks interactive ids / topic names back to topic ids. */
@@ -85,11 +89,16 @@ public final class JournalWindowScreen extends UiScreen {
     }
 
     private static final class DisplayState {
-        int page;
         BookTypeset.TypesetBook book;
+        JournalPaging paging;
 
-        DisplayState(BookTypeset.TypesetBook book) {
+        DisplayState(BookTypeset.TypesetBook book, JournalPaging paging) {
             this.book = book;
+            this.paging = paging;
+        }
+
+        int page() {
+            return paging.currentLeftPage();
         }
     }
 
@@ -346,9 +355,8 @@ public final class JournalWindowScreen extends UiScreen {
         states.clear();
         if (books != null) {
             BookTypeset.TypesetBook journalBook = journalEmpty ? books.createEmptyJournalBook() : books.createJournalBook();
-            pushBook(journalBook);
-            DisplayState top = states.peek();
-            top.page = JournalModel.lastPageStart(top.book.pageCount());
+            states.push(new DisplayState(journalBook, pagingFor(journalBook, true)));
+            states.peek().paging.goToLastSpread();
         }
         setBookMode();
         updateShowingPages();
@@ -419,7 +427,7 @@ public final class JournalWindowScreen extends UiScreen {
 
     // OpenMW journalwindow.cpp:331-339 @ f4bec41 (pushBook).
     public void pushBook(BookTypeset.TypesetBook book) {
-        states.push(new DisplayState(book));
+        states.push(new DisplayState(book, pagingFor(book, false)));
         updateShowingPages();
         updateCloseJournalButton();
     }
@@ -432,7 +440,7 @@ public final class JournalWindowScreen extends UiScreen {
         }
         DisplayState top = states.peek();
         top.book = book;
-        top.page = 0;
+        top.paging = pagingFor(book, false);
         updateShowingPages();
     }
 
@@ -447,6 +455,43 @@ public final class JournalWindowScreen extends UiScreen {
 
     public int bookStackDepth() {
         return states.size();
+    }
+
+    // Journal books carry one typeset section per entry
+    // (JournalBooks.addJournalEntry ends each entry with a
+    // section break), so an entry sits on every page whose
+    // window overlaps its section rect, the same overlap test
+    // TypesetBook.visitRuns uses. Topic and quest books get
+    // entry-free pages: only their spread cursor matters.
+    private JournalPaging pagingFor(BookTypeset.TypesetBook book, boolean journalBook) {
+        if (!journalBook || model == null) {
+            List<List<Integer>> pages = new ArrayList<>(book.pageCount());
+            for (int page = 0; page < book.pageCount(); page++) {
+                pages.add(List.of());
+            }
+            return new JournalPaging(List.of(), pages);
+        }
+        List<String> questOfEntry = new ArrayList<>();
+        model.visitJournalEntries("", view -> questOfEntry.add(view.entry.questId()));
+        Map<String, List<Integer>> byQuest = new LinkedHashMap<>();
+        for (int entry = 0; entry < questOfEntry.size(); entry++) {
+            byQuest.computeIfAbsent(questOfEntry.get(entry), quest -> new ArrayList<>()).add(entry);
+        }
+        List<JournalPaging.Quest> quests = new ArrayList<>();
+        byQuest.forEach((questId, indices) -> quests.add(new JournalPaging.Quest(questId, indices)));
+        List<List<Integer>> pages = new ArrayList<>(book.pageCount());
+        int sections = Math.min(questOfEntry.size(), book.sections().size());
+        for (BookTypeset.Page page : book.pages()) {
+            List<Integer> onPage = new ArrayList<>();
+            for (int section = 0; section < sections; section++) {
+                BookTypeset.Rect rect = book.sections().get(section).rect;
+                if (rect.top < page.second() && rect.bottom > page.first()) {
+                    onPage.add(section);
+                }
+            }
+            pages.add(onPage);
+        }
+        return new JournalPaging(quests, pages);
     }
 
     // OpenMW journalwindow.cpp:356-361 @ f4bec41
@@ -465,10 +510,10 @@ public final class JournalWindowScreen extends UiScreen {
     private void updateShowingPages() {
         DisplayState top = states.peek();
         int pageCount = top != null ? top.book.pageCount() : 0;
-        int page = top != null ? top.page : 0;
+        int page = top != null ? top.page() : 0;
         int relPages = pageCount - page;
-        nextButton.setVisible(JournalModel.nextPageVisible(relPages));
-        prevButton.setVisible(JournalModel.prevPageVisible(page));
+        nextButton.setVisible(top != null && top.paging.canNext());
+        prevButton.setVisible(top != null && top.paging.canPrev());
         pageOneNum.setVisible(relPages > 0);
         pageTwoNum.setVisible(relPages > 1);
         pageOneNum.setText(String.valueOf(page + 1));
@@ -681,16 +726,14 @@ public final class JournalWindowScreen extends UiScreen {
     }
 
     // OpenMW journalwindow.cpp:667-684 @ f4bec41 (notifyNextPage),
-    // bounds via JournalModel.nextPage (journalwindow.cpp:676).
+    // bounds via the JournalPaging cursor (journalwindow.cpp:676).
     private void notifyNextPage() {
         if (optionsMode || states.isEmpty()) {
             return;
         }
         DisplayState top = states.peek();
-        int next = JournalModel.nextPage(top.page, top.book.pageCount());
-        if (next != top.page) {
+        if (top.paging.next()) {
             sound.play("book page");
-            top.page = next;
             updateShowingPages();
         }
     }
@@ -701,10 +744,8 @@ public final class JournalWindowScreen extends UiScreen {
             return;
         }
         DisplayState top = states.peek();
-        int prev = JournalModel.prevPage(top.page);
-        if (prev != top.page) {
+        if (top.paging.prev()) {
             sound.play("book page");
-            top.page = prev;
             updateShowingPages();
         }
     }

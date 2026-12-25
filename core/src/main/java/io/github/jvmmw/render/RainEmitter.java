@@ -24,6 +24,7 @@ public final class RainEmitter {
     /**
      * Pool covers the fastest emission: Thunderstorm
      * 650/5*20 = 2600/s at 1 s life (openmw.cfg Rain blocks @ f4bec41).
+     * Snow peaks lower: 750/6*20 = 2500/s (openmw.cfg Snow block).
      */
     public static final int MAX_DROPS = 2600;
     private static final float HALF_WIDTH = 1.1f;
@@ -140,7 +141,10 @@ public final class RainEmitter {
             age[s] = 0f;
         }
 
-        float[] vel = rainVelocity(windSpeed, gravity, new float[3]);
+        // Per-row fall scale: Snow drifts at Weather_Snow_Gravity_Scale
+        // (.1, files/openmw.cfg:262 @ f4bec41); rain rows carry 1.
+        float scale = row.precipGravityScale > 0f ? row.precipGravityScale : 1f;
+        float[] vel = rainVelocity(windSpeed, gravity * scale, new float[3]);
         float dx = hasPrevCam ? camX - prevCamX : 0f;
         float dy = hasPrevCam ? camY - prevCamY : 0f;
         float dz = hasPrevCam ? camZ - prevCamZ : 0f;
