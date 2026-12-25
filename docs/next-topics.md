@@ -4,6 +4,8 @@ Pick one, then say **proceed** to spec that slice. This is the **small** queue.
 
 Big holes (occlusion, combat, shadows, full UI, …) live in [big-topics.md](big-topics.md). Do not spec those here.
 
+Bundled parallel-batch queue: [future-batches.md](future-batches.md).
+
 ## Strong next slices
 
 These match what the viewer already is (walk Town, look, Dump) and were explicitly left out of recent phases.
