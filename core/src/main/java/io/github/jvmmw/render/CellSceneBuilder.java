@@ -229,6 +229,15 @@ public final class CellSceneBuilder {
         return opened;
     }
 
+    private ItemTake.Placed lastOpenedBook;
+
+    /** The book opened by the last scripted activation, or null. Clears on read. */
+    public ItemTake.Placed consumeOpenedBook() {
+        ItemTake.Placed opened = lastOpenedBook;
+        lastOpenedBook = null;
+        return opened;
+    }
+
     private String lastTakenItem;
     private ItemUnit lastTakenUnit;
 
@@ -1586,6 +1595,13 @@ public final class CellSceneBuilder {
         }
         for (ItemTake.Placed p : items.items) {
             if (p.cellRef == ref) {
+                if (p.book) {
+                    // Scripted Activate on a book re-enters the read
+                    // action; the app opens the pane from
+                    // lastOpenedBook like the container arm above.
+                    lastOpenedBook = p;
+                    return "";
+                }
                 String msg = items.activate(new ItemTake.Hit(p, 0f), lighting);
                 if (!p.book && p.takeKey != null) {
                     takenKeys.add(p.takeKey);
@@ -2451,7 +2467,7 @@ public final class CellSceneBuilder {
     }
 
     /** Worn constant effects and spell-store grants for the player. */
-    public void refreshPlayerConstantEffects(java.util.Map<String, java.util.List<EsmEffect>> worn,
+    public void refreshPlayerConstantEffects(java.util.List<io.github.jvmmw.actor.WornConstantEffects.Grant> worn,
                                              java.util.Map<String, EsmSpell> known,
                                              EsmMagicEffect[] mgefs) {
         if (mannequin != null) {

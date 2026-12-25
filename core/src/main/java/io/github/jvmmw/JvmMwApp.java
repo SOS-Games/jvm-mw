@@ -423,6 +423,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private BookWindowScreen book;
     /** World book currently open for reading; its Take button takes it. */
     private ItemTake.Placed pendingBookPlaced;
+    /** Container book currently open for reading; its Take button takes one unit. */
+    private ItemModel.ItemStack pendingContainerBook;
     /** Interactive message box (companion negative-profit warning). */
     private MessageDialog messageDialog;
     /** Settings slice-1 store; owns the GUI font size for font consumers. */
@@ -1486,12 +1488,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (cellBuilder != null && !isLoading()) {
                         io.github.jvmmw.render.CellSceneBuilder.EPick pick =
                             cellBuilder.scanE(eye, lookDir);
-                        // OpenMW npc.cpp:850-862 and creature.cpp:461-467
-                        // @ f4bec41: a werewolf player cannot activate
-                        // NPCs or creatures (the WolfNPC sound has no
-                        // Java play site here).
+                        // OpenMW npc.cpp:850-862, creature.cpp:461-467 and
+                        // book.cpp:55-71 @ f4bec41: a werewolf player cannot
+                        // activate NPCs, creatures, or books (the WolfNPC /
+                        // WolfItem sounds have no Java play site here).
                         if (playerStats.isWerewolf()
-                                && (pick.winner == 1 || pick.winner == 6)) {
+                                && (pick.winner == 1 || pick.winner == 6
+                                    || (pick.winner == 4 && pick.book != null))) {
                             queueMessage("#{sWerewolfRefusal}");
                             return true;
                         }
@@ -1559,6 +1562,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                             if (scriptOpened != null) {
                                 openLootPane(scriptOpened);
                             }
+                            ItemTake.Placed scriptBook = cellBuilder.consumeOpenedBook();
+                            if (scriptBook != null) {
+                                openWorldBook(scriptBook);
+                            }
                             return true;
                         }
                         if (looked != null && mwActivation != null
@@ -1567,6 +1574,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                                 cellBuilder.consumeOpenedContainer();
                             if (scriptOpened != null) {
                                 openLootPane(scriptOpened);
+                            }
+                            ItemTake.Placed scriptBook = cellBuilder.consumeOpenedBook();
+                            if (scriptBook != null) {
+                                openWorldBook(scriptBook);
                             }
                             return true;
                         }
@@ -1588,6 +1599,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                         ContainerOpen.Placed opened = cellBuilder.consumeOpenedContainer();
                         if (opened != null) {
                             openLootPane(opened);
+                        }
+                        ItemTake.Placed openedBook = cellBuilder.consumeOpenedBook();
+                        if (openedBook != null) {
+                            openWorldBook(openedBook);
                         }
                         ItemUnit takenUnit = cellBuilder.consumeTakenItemUnit();
                         if (takenUnit != null) {
@@ -3699,27 +3714,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         return worn;
     }
 
-    /** Constant-effect lines of worn items, keyed by lowercase item id (activespells.cpp:312-349 @ f4bec41). */
-    private java.util.Map<String, java.util.List<io.github.jvmmw.esm.EsmEffect>> playerWornConstant() {
-        java.util.Map<String, java.util.List<io.github.jvmmw.esm.EsmEffect>> out = new java.util.HashMap<>();
+    /** Per-unit constant grants of worn items (activespells.cpp:312-349 @ f4bec41). */
+    private java.util.List<io.github.jvmmw.actor.WornConstantEffects.Grant> playerWornConstant() {
         if (loadedCell == null) {
-            return out;
+            return java.util.List.of();
         }
-        for (ItemUnit wornUnit : wornUnits.values()) {
-            if (wornUnit == null) {
-                continue;
-            }
-            String lower = wornUnit.recordId.toLowerCase(java.util.Locale.ROOT);
-            EsmObject obj = wornUnit.obj != null ? wornUnit.obj : loadedCell.objects.get(lower);
-            if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
-                continue;
-            }
-            EsmEnchantment ench = loadedCell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
-            if (ench != null && ench.type == EsmEnchantment.CONSTANT_EFFECT) {
-                out.put(lower, ench.effects);
-            }
-        }
-        return out;
+        return io.github.jvmmw.actor.WornConstantEffects.desired(
+            io.github.jvmmw.actor.WornConstantEffects.fromUnits(wornUnits.values(),
+                u -> u.obj != null ? u.obj
+                    : loadedCell.objects.get(u.recordId.toLowerCase(java.util.Locale.ROOT)),
+                id -> loadedCell.enchants.get(id)));
     }
 
     /** Known spell-store records in the loaded cell, keyed by lowercase spell id. */
@@ -7503,6 +7507,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (ref != null) {
             String msg = cellBuilder.activateRef(ref);
             Gdx.app.log("JVM-MW", "Lua activate " + ref.refId + ": " + msg);
+            ContainerOpen.Placed opened = cellBuilder.consumeOpenedContainer();
+            if (opened != null) {
+                openLootPane(opened);
+            }
+            ItemTake.Placed openedBook = cellBuilder.consumeOpenedBook();
+            if (openedBook != null) {
+                openWorldBook(openedBook);
+            }
         }
     }
 
@@ -11332,11 +11344,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell == null || book == null || uiStack == null || placed == null) {
             return;
         }
-        EsmObject obj = loadedCell.objects.get(placed.refId.toLowerCase(Locale.ROOT));
+        // The placement's unit already carries the resolved record, so a
+        // map miss must not silently swallow the read; fall back to it.
+        EsmObject obj = placed.unit != null ? placed.unit.obj : null;
+        if (obj == null || !"BOOK".equals(obj.rec)) {
+            obj = loadedCell.objects.get(placed.refId.toLowerCase(Locale.ROOT));
+        }
         if (obj == null) {
             return;
         }
         pendingBookPlaced = placed;
+        pendingContainerBook = null;
         applyBookSkillGain(obj);
         book.showMarkup(barterItemName(placed.refId), obj.bookText == null ? "" : obj.bookText, true, false);
         uiStack.push(book);
@@ -11355,7 +11373,25 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         applyBookSkillGain(obj);
+        pendingContainerBook = null;
         book.showMarkup(barterItemName(itemId), obj.bookText == null ? "" : obj.bookText, false, false);
+        uiStack.push(book);
+        book.onResize(stage.getWidth(), stage.getHeight());
+    }
+
+    /** Container book read (actionread.cpp:30-38 @ f4bec41): ungated outside own inventory; pane Take takes one unit. */
+    private void openContainerBook(ItemModel.ItemStack stack) {
+        if (stack == null || book == null || uiStack == null) {
+            return;
+        }
+        EsmObject obj = stack.obj != null ? stack.obj : barterObject(stack.recordId);
+        if (obj == null || !"BOOK".equals(obj.rec)) {
+            return;
+        }
+        pendingBookPlaced = null;
+        pendingContainerBook = stack;
+        applyBookSkillGain(obj);
+        book.showMarkup(barterItemName(stack.recordId), obj.bookText == null ? "" : obj.bookText, true, false);
         uiStack.push(book);
         book.onResize(stage.getWidth(), stage.getHeight());
     }
@@ -13005,6 +13041,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
 
             @Override
+            public void onReadItem(ItemModel.ItemStack stack) {
+                openContainerBook(stack);
+            }
+
+            @Override
             public void onDragItem(ItemModel.ItemStack stack, int count) {
                 takeFromContainer(stack, count);
             }
@@ -13305,6 +13346,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             @Override
             public void onCloseRequest() {
                 pendingBookPlaced = null;
+                pendingContainerBook = null;
                 if ("book".equals(uiStack.currentName())) {
                     uiStack.pop();
                 }
@@ -13312,7 +13354,11 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onTake() {
-                if (pendingBookPlaced != null && cellBuilder != null) {
+                if (pendingContainerBook != null) {
+                    ItemModel.ItemStack stack = pendingContainerBook;
+                    pendingContainerBook = null;
+                    takeFromContainer(stack, 1);
+                } else if (pendingBookPlaced != null && cellBuilder != null) {
                     ItemTake.Placed placed = pendingBookPlaced;
                     pendingBookPlaced = null;
                     if (cellBuilder.takePlaced(placed)) {

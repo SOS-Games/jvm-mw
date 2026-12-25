@@ -88,6 +88,8 @@ public final class EffectInstances {
         public boolean equipment;
         public boolean spellStore;
         public boolean ignoreResistances;
+        /** Permanent while live (upstream mDuration -1): never expires by time, only by removal. */
+        public boolean permanent;
 
         public Ctx() {
         }
@@ -128,6 +130,7 @@ public final class EffectInstances {
         normalized.equipment = ctx.equipment;
         normalized.spellStore = ctx.spellStore;
         normalized.ignoreResistances = ctx.ignoreResistances;
+        normalized.permanent = ctx.permanent;
         double casterUncapped = caster == null ? 100.0 : caster.uncappedChance;
         double targetWillpower = target == null ? 0.0 : target.willpower;
         double targetLuck = target == null ? 0.0 : target.luck;
@@ -255,7 +258,14 @@ public final class EffectInstances {
         instance.flags = mgef.flags;
         instance.harmful = (mgef.flags & MagicRules.FLAG_HARMFUL) != 0;
         instance.sourceId = source;
-        instance.durationTotal = (mgef.flags & MagicRules.FLAG_NO_DURATION) != 0 ? 1f : line.duration;
+        // Permanent grants (equipment, spell store) carry upstream
+        // mDuration -1 (activespells.cpp:69-70 @ f4bec41): the line
+        // duration is ignored and only removal ends them. The -1 pair
+        // is the same permanent sentinel StuntedMagickaDuration reads;
+        // the tick branches on the permanent flag, not the clock.
+        instance.permanent = ctx.permanent;
+        instance.durationTotal = ctx.permanent ? -1f
+            : (mgef.flags & MagicRules.FLAG_NO_DURATION) != 0 ? 1f : line.duration;
         instance.timeLeft = instance.durationTotal;
         instance.casterRef = ctx.casterRef;
         instance.itemRef = ctx.itemRef;
@@ -340,7 +350,7 @@ public final class EffectInstances {
             boolean appliedOnce = (instance.flags & MagicRules.FLAG_APPLIED_ONCE) != 0;
             // Zero-duration kinds land in full once, like the wrapper's
             // duration==0 path (spelleffects.cpp:1360 @ f4bec41).
-            boolean onceKind = appliedOnce || instance.durationTotal <= 0f;
+            boolean onceKind = appliedOnce || (!instance.permanent && instance.durationTotal <= 0f);
             boolean pending = onceKind && !instance.appliedOnceDone;
             float rolled = instance.lastRolled;
             if (rng != null && !appliedOnce) {
@@ -385,7 +395,8 @@ public final class EffectInstances {
             // OpenMW spelleffects.cpp:1251-1255 @ f4bec41: a landed applied-once
             // effect is not applied again while it stays active.
             float amount = onceKind && !pending ? 0f
-                : MagicRules.tickAmount(rolled, dt, instance.timeLeft, pending);
+                : MagicRules.tickAmount(rolled, dt,
+                    instance.permanent ? Float.POSITIVE_INFINITY : instance.timeLeft, pending);
             if (amount != 0f && isCureKind(instance.effectId)) {
                 // Cure and dispel purges run after the apply loop so list
                 // removals cannot shift the iteration (spelleffects.cpp:439-469).
@@ -414,6 +425,9 @@ public final class EffectInstances {
             EffectInstance instance = list.get(i);
             if (instance == null) {
                 list.remove(i);
+                continue;
+            }
+            if (instance.permanent) {
                 continue;
             }
             instance.timeLeft = Math.max(0f, instance.timeLeft - dt);
@@ -833,11 +847,60 @@ public final class EffectInstances {
     }
 
     /**
-     * OpenMW activespells.cpp:312-349 @ f4bec41: constant effects of
-     * worn items. Groups whose item is no longer worn are removed
-     * with reversal; worn items not yet represented land their
-     * self-range lines. {@code wornConstantByItem} keys are
-     * lowercase item ids.
+     * OpenMW activespells.cpp:312-349 and 442-470 @ f4bec41: constant
+     * effects of worn items, keyed by physical unit. Groups whose
+     * unit is no longer worn are removed with reversal; worn units
+     * not yet represented land their self-range lines permanently
+     * (upstream mDuration -1, activespells.cpp:69-70). Two worn
+     * copies of one record are two units and land two groups.
+     * {@code grants} comes from
+     * {@link WornConstantEffects#desired}.
+     */
+    public static void refreshEquipmentUnits(List<EffectInstance> list, ActorStats stats, String selfRef,
+                                             List<WornConstantEffects.Grant> grants,
+                                             EsmMagicEffect[] mgefs, java.util.Random rng) {
+        if (list == null || grants == null) {
+            return;
+        }
+        java.util.Set<String> desiredKeys = new java.util.HashSet<>();
+        for (WornConstantEffects.Grant grant : grants) {
+            if (grant != null) {
+                desiredKeys.add(grant.unitKey);
+            }
+        }
+        for (int i = list.size() - 1; i >= 0; i--) {
+            EffectInstance instance = list.get(i);
+            if (instance != null && instance.equipment && !desiredKeys.contains(instance.itemRef)) {
+                if (stats != null && instance.appliedOnceDone) {
+                    reverseKind(instance, stats);
+                }
+                list.remove(i);
+            }
+        }
+        for (WornConstantEffects.Grant grant : grants) {
+            if (grant == null || grant.unitKey.isEmpty()) {
+                continue;
+            }
+            boolean active = false;
+            for (EffectInstance instance : list) {
+                if (instance != null && instance.equipment && grant.unitKey.equals(instance.itemRef)) {
+                    active = true;
+                    break;
+                }
+            }
+            if (!active) {
+                Ctx ctx = new Ctx(selfRef, grant.unitKey, false);
+                ctx.equipment = true;
+                applySelfLines(list, grant.lines, mgefs, grant.recordId, ctx, rng);
+            }
+        }
+    }
+
+    /**
+     * Record-keyed form of {@link #refreshEquipmentUnits}: the unit
+     * key and the source are both the lowercase item id, so two worn
+     * copies of one record share one group. Kept for callers that
+     * still build the worn map by record id.
      */
     public static void refreshEquipment(List<EffectInstance> list, ActorStats stats, String selfRef,
                                         Map<String, List<EsmEffect>> wornConstantByItem,
@@ -845,31 +908,12 @@ public final class EffectInstances {
         if (list == null || wornConstantByItem == null) {
             return;
         }
-        for (int i = list.size() - 1; i >= 0; i--) {
-            EffectInstance instance = list.get(i);
-            if (instance != null && instance.equipment
-                && !wornConstantByItem.containsKey(instance.itemRef)) {
-                if (stats != null && instance.appliedOnceDone) {
-                    reverseKind(instance, stats);
-                }
-                list.remove(i);
-            }
-        }
+        List<WornConstantEffects.Grant> grants = new ArrayList<>();
         for (Map.Entry<String, List<EsmEffect>> entry : wornConstantByItem.entrySet()) {
             String itemId = entry.getKey() == null ? "" : entry.getKey().toLowerCase(Locale.ROOT);
-            boolean active = false;
-            for (EffectInstance instance : list) {
-                if (instance != null && instance.equipment && itemId.equals(instance.itemRef)) {
-                    active = true;
-                    break;
-                }
-            }
-            if (!active) {
-                Ctx ctx = new Ctx(selfRef, itemId, false);
-                ctx.equipment = true;
-                applySelfLines(list, entry.getValue(), mgefs, itemId, ctx, rng);
-            }
+            grants.add(new WornConstantEffects.Grant(itemId, itemId, entry.getValue()));
         }
+        refreshEquipmentUnits(list, stats, selfRef, grants, mgefs, rng);
     }
 
     /**
@@ -918,7 +962,11 @@ public final class EffectInstances {
         }
     }
 
-    /** Lands the self-range lines of a constant grant, rolling magnitudes from {@code rng} when present. */
+    /**
+     * Lands the self-range lines of a constant grant, rolling
+     * magnitudes from {@code rng} when present. Grants are
+     * permanent while live (upstream mDuration -1).
+     */
     private static void applySelfLines(List<EffectInstance> list, List<EsmEffect> lines,
                                        EsmMagicEffect[] mgefs, String sourceId, Ctx ctx,
                                        java.util.Random rng) {
@@ -942,6 +990,7 @@ public final class EffectInstances {
             magnitudeRolls[i] = rng == null || span == 0 ? 0 : rng.nextInt(span + 1);
             resistRolls[i] = rng == null ? 0f : rng.nextFloat() * 100f;
         }
+        ctx.permanent = true;
         applyLinesEx(list, self, mgefs, sourceId, null, null, magnitudeRolls, resistRolls, ctx);
     }
 

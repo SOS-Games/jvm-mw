@@ -349,7 +349,7 @@ F3 (`debugSnapshot`, `1434`): log, clipboard (`Gdx` clipboard, else AWT), `build
 
 F5 `PathgridDebug.toggleVisible`. F6 `NavmeshDebug.toggleVisible`. F7 `BulletColliderDebug.toggleVisible` (yellow land, orange objects). Meshes for those overlays are built only while the toggle is on.
 
-Lua startup: once the first cell attach queue drains, `JvmMwApp` logs one `lua startup summary:` line (config flags, per-stage instances/paths, LOCAL by type, require reads, unique vs attempted paths, instances, cache hits/misses, failure and missing counts) plus the 20 slowest paths with read/compile/exec/env splits. `jvmmw.debug.luaProfile=1` turns on the per-call profiler behind `lua.profile` (default off). The F11 debug window has a read-only Lua tab fed by `LuaProbe`. `jvmmw.debug.lua=0` disables Lua entirely; env var overrides `local.properties`. Numbers at (6,-11) and the optimization notes live in [phase95](phases/phase95-lua-compile-cache.md).
+Lua startup: once the first cell attach queue drains, `JvmMwApp` logs one `lua startup summary:` line (config flags, per-stage instances/paths, LOCAL by type, require reads, unique vs attempted paths, instances, cache hits/misses, failure and missing counts) plus the 20 slowest paths with read/compile/exec/env splits. `jvmmw.debug.luaProfile=1` turns on the per-call profiler behind `lua.profile` (default off). The F11 debug window has a read-only Lua tab fed by `LuaProbe`. `jvmmw.debug.lua` defaults off for development (Lua work paused until the other systems land; set `=1` to re-enable); env var overrides `local.properties`. Numbers at (6,-11) and the optimization notes live in [phase95](phases/phase95-lua-compile-cache.md).
 
 ## Port header vs unmarked
 

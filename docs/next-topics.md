@@ -12,24 +12,19 @@ These match what the viewer already is (walk Town, look, Dump) and were explicit
 | --- | --- |
 | **Moons** | Done (batch next23): Masser and Secunda with phase, shadow, reference reflection. |
 | **Sunglare** | Midday sun disc is there; OpenMW glare/flash is not. Deferred whole (needs the rain pass for its occlusion term). |
-| **Weather** | Done (batch next30): Overcast, Rain, and Thunderstorm rows with blends, rain streaks, thunder flash and sound, per-region picks on the game clock, teleport snap, save v11, and the sky weather script opcodes. Left: Foggy/Snow/Blizzard/Ash/Blight rows, cloud texture swap, precip occlusion, water ripples. |
-| **Lua REPL and hot reload** | Deferred. Diagnostics shipped (phase95: `lua.*` commands, `mw.lua.scripts`, F11 Lua tab, prototype cache). Interactive per-context eval (luam/luap/luag/luas) and `reloadlua` hot reload still need clean wiring without risking script state. |
+| **Weather** | Done (batch next30): Overcast, Rain, and Thunderstorm rows with blends, rain streaks, thunder flash and sound, per-region picks on the game clock, teleport snap, save v11, and the sky weather script opcodes. All ten weather rows now resolve (Cloudy/Foggy/Snow/Blizzard/Ashstorm/Blight added with upstream values; Snow reuses rain streaks at slow fall). Ash/Blight/Blizzard particles spawn as pooled billboards (provisional rates; true NIF emitter playback awaits parser support). Left: NIF particle playback, two-layer cloud texture swap, precip occlusion, water ripples. |
+| **Lua** | Paused by owner decision: Lua is off by default for development (`jvmmw.debug.lua`, set `=1` to re-enable) until the other systems below land. Diagnostics and the prototype cache shipped (phase95: `lua.*` commands, `mw.lua.scripts`, F11 Lua tab). Remaining Lua work afterwards: load-failure triage (904 failures at (6,-11), mostly missing APIs), REPL contexts (luam/luap/luag/luas), and `reloadlua` hot reload. |
 
 ## Interact
 
 | Topic | Why |
 | --- | --- |
-| **Books** | **E** on a book logs only. A simple read pane (no inventory). |
-| **Journal book format** | The journal is a flat scrolling list today. OpenMW shows an open book: two pages, page buttons, and a quest index page. Restyle later; data is already right. |
 | **Inventory for taken items** | Take unparents the mesh. A list of what you picked up. |
-| **Sacks / baskets open** | Chests with extra-data kf already lid; sacks do not. |
 | **More activate** | Beds, levers, and other `E` types beyond doors, chests, and take. |
 
 ## Speed (after overlapping tiles)
 
-| Topic | Why |
-| --- | --- |
-| **Skinned bound updates** | NPC AABB is rest-pose. Idle motion can pop in/out of cull. |
+Done: skinned bounds now use posed vertices (`MeshInstance.expandWorldAabb`), sacks and baskets animate with their pack clips like chests, and the shadow pass culls hidden subtrees, empty meshes, duplicate land layers, and pose-outside casters (`RedrawCull`). Reflection redraws at long view are mostly legitimate (water on screen); remaining levers are the parked ones in [fps-improvement.md](fps-improvement.md).
 
 When a topic ships, delete its row here.
 

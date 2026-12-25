@@ -351,6 +351,8 @@ public final class ForwardRenderer {
     public final ClearCycle cycle = new ClearCycle();
     /** Persistent rain streaks (batch next30 slice 2); own storage, never the burst slots. */
     private final RainEmitter rain = new RainEmitter();
+    /** Pooled ash/blight/blizzard weather particles; own storage. */
+    private final WeatherParticles weatherParticles = new WeatherParticles();
     public FrameProfiler profiler;
     /** Last frame's eye Y and the two underwater flags, for the F3 line. */
     public float surfaceEyeY;
@@ -785,6 +787,12 @@ public final class ForwardRenderer {
                     cam.direction.x, -cam.direction.z, cam.direction.y,
                     cycle.precipRow, cycle.precipAlpha, cycle.windSpeed, cycle.precipGravity,
                     lighting != null && lighting.exterior && !underwater);
+            weatherParticles.attach(root);
+            weatherParticles.step(frameDt,
+                    cam.position.x, -cam.position.z, cam.position.y,
+                    cam.direction.x, -cam.direction.z, cam.direction.y,
+                    cycle.precipRow, cycle.precipAlpha, cycle.windSpeed,
+                    lighting != null && lighting.exterior && !underwater);
             occlusion.advanceFrame();
             PerfTrace.begin("water.query");
             try {
@@ -797,8 +805,9 @@ public final class ForwardRenderer {
                 holdWater(false);
             }
             // Until the first answer, a plane inside the camera still gets a mirror.
-            boolean seeSurface = plane && (waterShown || !occlusion.supported() || !occlusionKnown);
-            boolean seeReflect = seeSurface && !underwater;
+            boolean surfaceVisible = waterShown || !occlusion.supported() || !occlusionKnown;
+            boolean seeSurface = plane && surfaceVisible;
+            boolean seeReflect = RedrawCull.shouldRenderReflection(water, plane, underwater, surfaceVisible);
             if (frameShadows) {
                 long shadowStart = System.nanoTime();
                 renderShadowPass(cam, root, lighting);
@@ -1184,17 +1193,23 @@ public final class ForwardRenderer {
 
     /** True when the world box overlaps the shadow ortho box in light view space. */
     private boolean inShadowViewBox(BoundingBox box) {
-        return shadowMap.intersectsBox(box.min.x, box.min.y, box.min.z,
-            box.max.x, box.max.y, box.max.z);
+        return RedrawCull.worldBoxInShadowView(shadowMap.viewMatrix(),
+            box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z,
+            shadowMap.halfSize(), shadowMap.near(), shadowMap.far());
     }
 
     /**
      * Caster walk: terrain (near and far chunks) and opaque meshes whose
      * world box meets the shadow box, plus alpha-tested cutouts drawn with
      * the cutout depth program. Water, sky, blended, and debug draws skip.
+     * Hidden subtrees skip too, matching the main walk. A mesh with no
+     * indices draws nothing, and a repeat terrain layer on one node (the
+     * same shared geometry under another texture) writes the same depths
+     * again, so both skip. The per-mesh box is the instance's posed-vertex
+     * box, which sits inside the rest-pose corner box.
      */
     private void castShadowNode(SceneNode node) {
-        if (node.debugDraw) {
+        if (!node.visible || node.debugDraw) {
             return;
         }
         if ("pathgrid-debug".equals(node.name) && !PathgridDebug.visible) {
@@ -1215,8 +1230,13 @@ public final class ForwardRenderer {
             }
         }
         if (!node.skipMeshes) {
+            float[] castTerrainVerts = null;
+            short[] castTerrainIndices = null;
+            int castTerrainPrimitive = 0;
+            boolean castTerrainCull = true;
             for (int i = 0; i < node.meshes.size(); i++) {
-                MeshGpu mesh = node.meshes.get(i).mesh;
+                MeshInstance inst = node.meshes.get(i);
+                MeshGpu mesh = inst.mesh;
                 // Groundcover casts no shadow in v1 (batch next25).
                 if (mesh.waterShader || mesh.skyShader || mesh.groundcover) {
                     continue;
@@ -1224,14 +1244,25 @@ public final class ForwardRenderer {
                 if (mesh.alphaBlend && !mesh.terrainPass) {
                     continue;
                 }
-                if (mesh.localMin[0] <= mesh.localMax[0]) {
-                    cullBox.inf();
-                    mesh.expandWorldAabb(node.world, cullBox);
-                    if (!inShadowViewBox(cullBox)) {
-                        continue;
-                    }
+                if (mesh.terrainPass && castTerrainVerts == mesh.verts
+                        && castTerrainIndices == mesh.indices
+                        && mesh.primitive == castTerrainPrimitive && mesh.cull == castTerrainCull) {
+                    continue;
+                }
+                cullBox.inf();
+                inst.expandWorldAabb(node.world, cullBox);
+                boolean boxValid = cullBox.isValid();
+                boolean overlaps = boxValid && inShadowViewBox(cullBox);
+                if (!RedrawCull.casterKept(boxValid, overlaps, mesh.indexCount)) {
+                    continue;
                 }
                 drawDepthMesh(node, mesh);
+                if (mesh.terrainPass) {
+                    castTerrainVerts = mesh.verts;
+                    castTerrainIndices = mesh.indices;
+                    castTerrainPrimitive = mesh.primitive;
+                    castTerrainCull = mesh.cull;
+                }
             }
         }
         for (int i = 0; i < node.children.size(); i++) {
@@ -2993,6 +3024,7 @@ public final class ForwardRenderer {
             clouds = null;
         }
         rain.dispose();
+        weatherParticles.dispose();
         if (gpuTimer != null) {
             gpuTimer.dispose();
         }

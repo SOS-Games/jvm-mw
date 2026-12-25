@@ -1979,7 +1979,7 @@ public final class NpcMannequin {
             if (actor.stats != null) {
                 actor.stats.tickKnockdown(dt);
             }
-            EffectInstances.refreshEquipment(actor.effects, actor.stats, actorRef(actor),
+            EffectInstances.refreshEquipmentUnits(actor.effects, actor.stats, actorRef(actor),
                 wornConstantEffects(actor, cell), cell.magicEffectsByIndex, combatRng);
             EffectInstances.refreshSpellStore(actor.effects, actor.stats, actorRef(actor),
                 actorSpellStore(actor, cell), cell.magicEffectsByIndex, combatRng);
@@ -5624,32 +5624,34 @@ public final class NpcMannequin {
         return MagicRules.sunDamageScale(ClearCycle.sunPercentage(hoursPassedNow), sunVisibilityNow);
     }
 
-    private final Map<String, List<EsmEffect>> wornScratch = new java.util.HashMap<>();
+    private final java.util.List<io.github.jvmmw.actor.WornConstantEffects.Grant> wornScratch = new java.util.ArrayList<>();
+    private final java.util.List<io.github.jvmmw.actor.WornConstantEffects.WornUnit> wornUnitScratch = new java.util.ArrayList<>();
     private final Map<String, EsmSpell> spellStoreScratch = new java.util.HashMap<>();
 
-    /** Constant-effect lines of everything the actor wears or holds, keyed by lowercase item id. */
-    private Map<String, List<EsmEffect>> wornConstantEffects(NpcActor actor, EsmFile.LoadedCell cell) {
+    /** Per-unit constant grants of everything the actor wears or holds. */
+    private java.util.List<io.github.jvmmw.actor.WornConstantEffects.Grant> wornConstantEffects(NpcActor actor, EsmFile.LoadedCell cell) {
         wornScratch.clear();
         if (cell != null) {
+            wornUnitScratch.clear();
             if (actor.armorBySlot != null) {
-                for (ItemUnit worn : actor.armorBySlot.values()) {
-                    putConstant(wornScratch, worn == null ? null : worn.obj, cell);
-                }
+                wornUnitScratch.addAll(io.github.jvmmw.actor.WornConstantEffects.fromUnits(actor.armorBySlot.values(),
+                    u -> u.obj != null ? u.obj
+                        : cell.objects.get(u.recordId.toLowerCase(java.util.Locale.ROOT)),
+                    id -> cell.enchants.get(id)));
             }
-            putConstant(wornScratch, actor.weaponObj, cell);
-            putConstant(wornScratch, actor.rangedWeaponObj, cell);
+            wornUnitScratch.add(weaponConstant(actor.weaponObj, "weapon:right", cell));
+            wornUnitScratch.add(weaponConstant(actor.rangedWeaponObj, "weapon:ranged", cell));
+            wornScratch.addAll(io.github.jvmmw.actor.WornConstantEffects.desired(wornUnitScratch));
         }
         return wornScratch;
     }
 
-    private static void putConstant(Map<String, List<EsmEffect>> out, EsmObject obj, EsmFile.LoadedCell cell) {
-        if (obj == null || obj.enchantId == null || obj.enchantId.isEmpty()) {
-            return;
+    private static io.github.jvmmw.actor.WornConstantEffects.WornUnit weaponConstant(EsmObject obj, String key, EsmFile.LoadedCell cell) {
+        EsmEnchantment ench = null;
+        if (obj != null && obj.enchantId != null && !obj.enchantId.isEmpty()) {
+            ench = cell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
         }
-        EsmEnchantment ench = cell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
-        if (ench != null && ench.type == EsmEnchantment.CONSTANT_EFFECT) {
-            out.put(obj.id.toLowerCase(java.util.Locale.ROOT), ench.effects);
-        }
+        return new io.github.jvmmw.actor.WornConstantEffects.WornUnit(key, obj == null ? "" : obj.id, ench);
     }
 
     /** The actor's spell-store records present in this cell, keyed by lowercase spell id. */
@@ -5680,10 +5682,10 @@ public final class NpcMannequin {
     private Map<String, EsmSpell> playerKnownSpells;
 
     /** Worn constant effects and spell-store grants for the player (activespells.cpp:245-349 @ f4bec41). */
-    public void refreshPlayerConstantEffects(Map<String, List<EsmEffect>> worn,
+    public void refreshPlayerConstantEffects(java.util.List<io.github.jvmmw.actor.WornConstantEffects.Grant> worn,
                                              Map<String, EsmSpell> known, EsmMagicEffect[] mgefs) {
         playerKnownSpells = known;
-        EffectInstances.refreshEquipment(playerEffects, playerEffectStats, "player", worn, mgefs, combatRng);
+        EffectInstances.refreshEquipmentUnits(playerEffects, playerEffectStats, "player", worn, mgefs, combatRng);
         EffectInstances.refreshSpellStore(playerEffects, playerEffectStats, "player", known, mgefs, combatRng);
     }
 

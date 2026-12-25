@@ -182,8 +182,10 @@ public final class DebugVars {
     /** Crime system (bounty, witness memory, guard arrest, jail) on/off. Off records nothing. */
     public static boolean crime = b("crime", true);
 
-    /** Lua mod runtime on/off. Off skips Lua host init entirely (testing). */
-    public static boolean lua = b("lua", true);
+    /** Lua mod runtime on/off. Off skips Lua host init entirely. Development
+     * default is off while other systems land; Lua work resumes after.
+     * Set jvmmw.debug.lua=1 to re-enable. */
+    public static boolean lua = b("lua", false);
 
     /** Heavy per-call Lua profiler hook on/off (lua.profile rows). Default off. */
     public static boolean luaProfile = b("luaProfile", false);

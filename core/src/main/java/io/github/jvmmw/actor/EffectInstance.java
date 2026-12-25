@@ -33,7 +33,12 @@ public final class EffectInstance {
     public boolean appliedOnceDone;
     /** Lowercase caster identity ("player" or the actor placed identity); merge and purge key. */
     public String casterRef = "";
-    /** Lowercase enchanted-item id for equipment effects and item casts; empty otherwise. */
+    /**
+     * Equipment identity: the per-physical-unit key for worn-constant
+     * grants (see WornConstantEffects.unitKeyOf), the lowercase item
+     * record id on the legacy map refresh, and the item id for item
+     * casts; empty otherwise.
+     */
     public String itemRef = "";
     /** OpenMW Flag_Temporary: a landed spell effect still ticking. */
     public boolean temporary = true;
@@ -45,6 +50,8 @@ public final class EffectInstance {
     public boolean spellStore;
     /** OpenMW Flag_Ignore_Resistances (spell-store grants). */
     public boolean ignoreResistances;
+    /** Permanent while live (upstream mDuration -1): durationTotal and timeLeft read -1 and the tick never expires it. */
+    public boolean permanent;
     /** Set on reflected copies; blocks re-absorption. */
     public boolean ignoreAbsorb;
     /** Resistance-scaled magnitude range; per-tick protections scale these in place. */

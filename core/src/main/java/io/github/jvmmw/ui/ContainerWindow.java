@@ -29,6 +29,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 import com.badlogic.gdx.utils.Align;
+import com.badlogic.gdx.utils.TimeUtils;
 
 import java.util.List;
 
@@ -48,6 +49,16 @@ public final class ContainerWindow extends UiScreen {
         Pickpocket
     }
 
+    /** Container row click decision (see {@link #decideClickAction}). */
+    public enum ClickAction {
+        TAKE,
+        READ,
+        NONE
+    }
+
+    /** Second click within this window on the same row is a double-click (0.4s, LocalMapView tap counting). */
+    public static final long DOUBLE_CLICK_WINDOW_MS = 400L;
+
     public interface Listener {
         void onCloseRequest();
         /** This screen left the stack, by button or Esc (onClose :208-222). */
@@ -56,6 +67,13 @@ public final class ContainerWindow extends UiScreen {
         void onTakeItem(ItemStack stack, int count);
         /** dragItem branch (:112-123) when no controller is bound. */
         void onDragItem(ItemStack stack, int count);
+        /**
+         * Second click on a BOOK row: read in place without taking
+         * (Book::use -> ActionRead, mwclass/book.cpp:155-158 @
+         * f4bec41). Default no-op so existing listeners keep working.
+         */
+        default void onReadItem(ItemStack stack) {
+        }
         /** onTakeAllButtonClicked (:229-278) transfers; this window closes after. */
         void onTakeAll();
         /** onDisposeCorpseButtonClicked (:280-341), corpse mode only. */
@@ -95,6 +113,9 @@ public final class ContainerWindow extends UiScreen {
     private List<ItemStack> source = List.of();
     private List<ItemStack> displayed = List.of();
     private ItemStack selected;
+    private int lastClickedIndex = -1;
+    private long lastClickMs;
+    private String lastClickedRecordId = "";
     private Mode mode = Mode.Loot;
     private boolean treatNextOpenAsLoot;
     private boolean updateNextFrame;
@@ -143,7 +164,7 @@ public final class ContainerWindow extends UiScreen {
         itemView.setListener(new ItemView.Listener() {
             @Override
             public void onItemClicked(int index) {
-                onItemSelected(index, shiftPressed(), controlPressed(), altPressed());
+                onItemClickedTracked(index, shiftPressed(), controlPressed(), altPressed());
             }
 
             @Override
@@ -273,6 +294,7 @@ public final class ContainerWindow extends UiScreen {
         disposeCorpseButton.setVisible(loot);
         titlePlate.setText(heading == null ? "" : heading);
         source = stacks == null ? List.of() : List.copyOf(stacks);
+        clearLastClick();
         refreshView();
         itemView.resetScrollBars();
         window.pack();
@@ -284,6 +306,7 @@ public final class ContainerWindow extends UiScreen {
         disposeCorpseButton.setVisible(corpse);
         titlePlate.setText(heading == null ? "" : heading);
         source = stacks == null ? List.of() : List.copyOf(stacks);
+        clearLastClick();
         refreshView();
         itemView.resetScrollBars();
         window.pack();
@@ -299,6 +322,7 @@ public final class ContainerWindow extends UiScreen {
         source = List.of();
         displayed = List.of();
         selected = null;
+        clearLastClick();
         itemView.setModel(List.of());
     }
 
@@ -317,6 +341,82 @@ public final class ContainerWindow extends UiScreen {
         if (listener != null) {
             listener.onCloseRequest();
         }
+    }
+
+    // Double-click read inside the loot pane (docs/next-topics.md,
+    // "Books in containers"): a second plain click on the same BOOK
+    // row within DOUBLE_CLICK_WINDOW_MS reads in place instead of
+    // the drop/cancel that second click otherwise gets. OpenMW
+    // container.cpp:69-110 @ f4bec41 has no double-click branch (one
+    // click takes or drags); the read itself is Book::use ->
+    // ActionRead (mwclass/book.cpp:155-158 @ f4bec41). Shift/Alt
+    // stay explicit take gestures, a bound item keeps the refusal
+    // in onItemSelected, and a click dropping some other dragged
+    // item keeps the drop path.
+    private void onItemClickedTracked(int index, boolean shift, boolean ctrl, boolean alt) {
+        if (index < 0 || index >= displayed.size()) {
+            clearLastClick();
+            return;
+        }
+        ItemStack item = displayed.get(index);
+        long nowMs = TimeUtils.millis();
+        boolean plain = !shift && !alt;
+        ClickAction action = plain && !item.isBound()
+            ? decideClickAction(index, isBook(item), lastClickedIndex, lastClickMs, nowMs)
+            : ClickAction.TAKE;
+        if (action == ClickAction.READ && item.recordId != null
+                && item.recordId.equals(lastClickedRecordId) && !isDraggingOther(item)) {
+            clearLastClick();
+            if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop()) {
+                dragAndDrop.finish();
+            }
+            if (listener != null) {
+                listener.onReadItem(item);
+            }
+            return;
+        }
+        lastClickedIndex = index;
+        lastClickMs = nowMs;
+        lastClickedRecordId = item.recordId == null ? "" : item.recordId;
+        onItemSelected(index, shift, ctrl, alt);
+    }
+
+    private boolean isDraggingOther(ItemStack item) {
+        if (dragAndDrop == null || !dragAndDrop.isOnDragAndDrop()) {
+            return false;
+        }
+        ItemStack dragged = dragAndDrop.draggedItem();
+        return dragged == null || dragged.recordId == null
+            || !dragged.recordId.equals(item.recordId);
+    }
+
+    private void clearLastClick() {
+        lastClickedIndex = -1;
+        lastClickMs = 0L;
+        lastClickedRecordId = "";
+    }
+
+    /**
+     * Pure row-click decision: READ only for a second click on the
+     * same BOOK row inside {@link #DOUBLE_CLICK_WINDOW_MS}; every
+     * other valid click keeps the existing take/drag path (TAKE),
+     * and an out-of-range row does nothing (NONE).
+     */
+    public static ClickAction decideClickAction(int clickedIndex, boolean clickedIsBook,
+            int lastClickedIndex, long lastClickMs, long nowMs) {
+        if (clickedIndex < 0) {
+            return ClickAction.NONE;
+        }
+        if (clickedIsBook && lastClickedIndex == clickedIndex && lastClickedIndex >= 0
+                && nowMs >= lastClickMs && nowMs - lastClickMs <= DOUBLE_CLICK_WINDOW_MS) {
+            return ClickAction.READ;
+        }
+        return ClickAction.TAKE;
+    }
+
+    /** BOOK records only (scrolls are BOOK with mIsScroll); a null record is not a book. */
+    static boolean isBook(ItemStack stack) {
+        return stack != null && stack.obj != null && "BOOK".equals(stack.obj.rec);
     }
 
     // OpenMW container.cpp:69-110 @ f4bec41 (onItemSelected). The
