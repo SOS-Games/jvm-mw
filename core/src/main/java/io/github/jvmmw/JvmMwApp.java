@@ -428,6 +428,9 @@ public final class JvmMwApp extends ApplicationAdapter {
     private double timePlayedSeconds;
     private String barterActorId;
     private EsmNpc barterNpc;
+    private io.github.jvmmw.esm.EsmCreature barterCreature;
+    private final Map<String, io.github.jvmmw.esm.CreatureMerchantRules.PoolState>
+        creatureGoldPools = new HashMap<>();
     private Map<String, Integer> barterStock;
     private final Map<String, Integer> buyPile = new LinkedHashMap<>();
     private final Map<String, Integer> sellPile = new LinkedHashMap<>();
@@ -4711,14 +4714,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         return value;
     }
 
-    // OpenMW mechanicsmanagerimp.cpp:574-601 @ f4bec41 (getBarterOffer).
-    // Java barter only opens for NPC merchants, so the creature branch stays false.
+    // OpenMW mechanicsmanagerimp.cpp:574-601 @ f4bec41 (getBarterOffer);
+    // creature merchants price at base (mechanicsmanagerimp.cpp:578-579).
     private int barterBuyPrice(String itemId) {
         return BarterRules.buyPrice(barterBaseValue(itemId), playerStats.mercantile(),
             barterSellerMercantile(),
             derivedDisposition(barterNpc), playerStats.luck(), playerStats.personality(),
             barterSellerLuck(), barterSellerPersonality(),
-            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
+            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), barterCreature != null);
     }
 
     private int barterSellPrice(String itemId) {
@@ -4726,7 +4729,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             barterSellerMercantile(),
             derivedDisposition(barterNpc), playerStats.luck(), playerStats.personality(),
             barterSellerLuck(), barterSellerPersonality(),
-            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
+            barterPlayerFatigueTerm(), barterSellerFatigueTerm(), barterCreature != null);
     }
 
     private int barterSellerMercantile() {
@@ -4766,6 +4769,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private int merchantGoldNow() {
+        if (barterCreature != null) {
+            String key = barterCreature.id == null ? ""
+                : barterCreature.id.toLowerCase(java.util.Locale.ROOT);
+            return creatureGoldPools.getOrDefault(key,
+                    io.github.jvmmw.esm.CreatureMerchantRules.PoolState.fresh()).goldPool();
+        }
         return barterMerchantStore == null ? 0 : MerchantStoreRules.goldAmount(barterMerchantStore);
     }
 
@@ -4966,6 +4975,48 @@ public final class JvmMwApp extends ApplicationAdapter {
         return merchantFallbackStores.computeIfAbsent(key, k -> seedMerchantFallbackStore(npc));
     }
 
+    /** Live creature actor store when present, else the seeded fallback. */
+    private ContainerStore merchantStoreFor(io.github.jvmmw.esm.EsmCreature creature) {
+        if (creature == null || creature.id == null || creature.id.isEmpty()) {
+            return null;
+        }
+        String key = creature.id.toLowerCase(java.util.Locale.ROOT);
+        if (cellBuilder != null) {
+            ContainerStore live = cellBuilder.actorStoreForRefId(creature.id);
+            if (live != null) {
+                merchantFallbackStores.put(key, live);
+                return live;
+            }
+        }
+        return merchantFallbackStores.computeIfAbsent(key,
+            k -> seedMerchantFallbackStore(creature));
+    }
+
+    /** Template-seeded creature merchant store (creature inventory counts). */
+    private ContainerStore seedMerchantFallbackStore(io.github.jvmmw.esm.EsmCreature creature) {
+        ContainerStore store = new ContainerStore(true);
+        if (loadedCell == null || creature.inventoryCounts == null) {
+            return store;
+        }
+        java.util.List<EsmObject.ContItem> items = new java.util.ArrayList<>();
+        for (Map.Entry<String, Integer> e : creature.inventoryCounts.entrySet()) {
+            items.add(new EsmObject.ContItem(e.getKey(), e.getValue()));
+        }
+        ItemStoreFill.Resolver resolver = new ItemStoreFill.Resolver() {
+            @Override
+            public EsmObject resolve(String recordId) {
+                return loadedCell.objects.get(recordId);
+            }
+
+            @Override
+            public io.github.jvmmw.esm.EsmLevi levelledList(String recordId) {
+                return loadedCell.levi.get(recordId);
+            }
+        };
+        ItemStoreFill.fillNonRandom(store, items, creature.id, resolver, playerMaxCharge());
+        return store;
+    }
+
     /** Template-seeded merchant store (containerstore.cpp:720-730 @ f4bec41 fill arm). */
     private ContainerStore seedMerchantFallbackStore(EsmNpc npc) {
         ContainerStore store = new ContainerStore(true);
@@ -5015,6 +5066,26 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (decision.restocked()) {
             merchantLastRestock.put(key, decision.lastRestockTimeHours());
         }
+    }
+
+    /** Sellable creature counts: store available, gold excluded (no worn picks). */
+    private Map<String, Integer> merchantStockCounts(io.github.jvmmw.esm.EsmCreature creature,
+            ContainerStore store) {
+        Map<String, Integer> counts = new HashMap<>();
+        if (store != null) {
+            for (ItemUnit entry : store.entries()) {
+                if (ContainerStore.GOLD_ID.equals(entry.recordId)) {
+                    continue;
+                }
+                int avail = MerchantStoreRules.availableCount(entry);
+                if (avail > 0) {
+                    counts.merge(entry.recordId, avail, Integer::sum);
+                }
+            }
+        } else if (creature != null) {
+            counts.putAll(BarterRules.sellableStock(creature.inventoryCounts, Set.of()));
+        }
+        return counts;
     }
 
     /** Sellable counts from the merchant store: available minus worn picks, gold excluded. */
@@ -6013,12 +6084,29 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Open barter for the talking actor (dialogue stays open underneath). */
     private void openBarter() {
-        if (barter == null || uiStack == null || talkNpc == null || loadedCell == null) {
+        if (barter == null || uiStack == null
+                || (talkNpc == null && talkCreature == null) || loadedCell == null) {
+            return;
+        }
+        if (talkCreature != null) {
+            barterCreature = talkCreature;
+            barterNpc = null;
+            barterActorId = talkCreature.id == null ? ""
+                : talkCreature.id.toLowerCase(java.util.Locale.ROOT);
+            barterMerchantStore = merchantStoreFor(talkCreature);
+            barterStock = merchantStockCounts(talkCreature, barterMerchantStore);
+            buyPile.clear();
+            sellPile.clear();
+            barterStatus = "";
+            refreshBarter();
+            uiStack.push(barter);
+            barter.onResize(stage.getWidth(), stage.getHeight());
             return;
         }
         String key = talkNpc.id == null ? "" : talkNpc.id.toLowerCase(java.util.Locale.ROOT);
         barterActorId = key;
         barterNpc = talkNpc;
+        barterCreature = null;
         // Phase 8: exact-entry merchant store (live actor store when
         // present); timed gold restock fires at dialogue open
         // (dialogue.cpp:522 @ f4bec41).
@@ -6906,7 +6994,8 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Rebuild every barter row label from the piles and counts. */
     private void refreshBarter() {
-        if (barter == null || barterStock == null || barterNpc == null) {
+        if (barter == null || barterStock == null
+                || (barterNpc == null && barterCreature == null)) {
             return;
         }
         barterStockIds = new ArrayList<>();
@@ -6954,8 +7043,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         int balance = sellTotal - buyTotal;
         String balanceText = balance > 0 ? "Merchant owes you " + balance + "g"
             : balance < 0 ? "You owe " + (-balance) + "g" : "Evened up";
-        String heading = barterNpc.name == null || barterNpc.name.isEmpty()
-            ? barterNpc.id : barterNpc.name;
+        String heading = barterNpc != null
+            ? (barterNpc.name == null || barterNpc.name.isEmpty() ? barterNpc.id : barterNpc.name)
+            : (barterCreature.name == null || barterCreature.name.isEmpty()
+                ? barterCreature.id : barterCreature.name);
         barter.show(heading, stockRows, yourRows, buyRows, sellRows,
             "Your gold: " + playerGoldNow(), heading + "'s gold: " + merchantGoldNow(),
             balanceText, barterStatus, skin);
@@ -7062,7 +7153,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             new io.github.jvmmw.ui.BarterHaggleRules.Terms(derivedDisposition(barterNpc),
                 playerStats.mercantile(), playerStats.luck(), playerStats.personality(),
                 barterSellerMercantile(), barterSellerLuck(), barterSellerPersonality(),
-                barterPlayerFatigueTerm(), barterSellerFatigueTerm(), true);
+                barterPlayerFatigueTerm(), barterSellerFatigueTerm(), barterNpc != null);
         int haggleRoll = combatRng.nextInt(100) + 1;
         io.github.jvmmw.ui.BarterHaggleRules.Outcome outcome = haggle
             ? io.github.jvmmw.ui.BarterHaggleRules.evaluate(net, signedOffer,
@@ -7133,7 +7224,24 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                 }
             }
-            if (settled > 0) {
+            if (barterCreature != null) {
+                // Creature pool is separate from inventory
+                // (tradewindow.cpp:469-475 @ f4bec41): move only the
+                // player's gold, then shift the pool by the balance.
+                String poolKey = barterCreature.id == null ? ""
+                    : barterCreature.id.toLowerCase(java.util.Locale.ROOT);
+                io.github.jvmmw.esm.CreatureMerchantRules.PoolState pool = creatureGoldPools
+                    .getOrDefault(poolKey,
+                        io.github.jvmmw.esm.CreatureMerchantRules.PoolState.fresh());
+                if (pool.canAffordBalance(settled)) {
+                    if (settled > 0) {
+                        playerStore.add(ContainerStore.GOLD_ID, settled, maxCharge);
+                    } else if (settled < 0) {
+                        playerStore.remove(ContainerStore.GOLD_ID, -settled);
+                    }
+                    creatureGoldPools.put(poolKey, pool.afterBalance(settled));
+                }
+            } else if (settled > 0) {
                 MerchantStoreRules.transferGoldToPlayer(barterMerchantStore, playerStore,
                     settled, maxCharge);
             } else if (settled < 0) {
@@ -11581,6 +11689,19 @@ public final class JvmMwApp extends ApplicationAdapter {
         talkNpc = null;
         talkCreature = creature;
         talkActorId = creature.id;
+        // Creature gold-pool restock at dialogue open (dialogue.cpp:522,
+        // 525-541 @ f4bec41): pool resets to NPDT base gold when due.
+        if (creature.id != null && renderer != null && renderer.cycle != null) {
+            String poolKey = creature.id.toLowerCase(java.util.Locale.ROOT);
+            double delay = io.github.jvmmw.esm.MerchantRestockRules.parseDelayHours(
+                gmstFloatOr("fBarterGoldResetDelay",
+                    (float) io.github.jvmmw.esm.MerchantRestockRules.BARTER_GOLD_RESET_DELAY_HOURS));
+            io.github.jvmmw.esm.CreatureMerchantRules.PoolState pool = creatureGoldPools
+                .getOrDefault(poolKey,
+                    io.github.jvmmw.esm.CreatureMerchantRules.PoolState.fresh());
+            creatureGoldPools.put(poolKey, pool.onDialogueOpen(
+                Math.max(0, creature.gold), renderer.cycle.hoursPassed, delay));
+        }
         String heading = creature.name == null || creature.name.isEmpty() ? creature.id : creature.name;
         dialogue.openConversation(heading, talkServices(creature), "", "");
         if (dialogueManager != null) {
@@ -12121,6 +12242,78 @@ public final class JvmMwApp extends ApplicationAdapter {
         audio.playOneShot(
             io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
             sound.decodedVolume() * gain, pan, 1f);
+    }
+
+    private float ambientRegionTimer;
+    private final java.util.Random ambientRng = new java.util.Random();
+
+    /** Ambient mix (Batch AJ): weather ambient/rain loops, the
+     *  underwater loop, and timed region one-shots. The near-water
+     *  loop stays deferred (terrain-grid sampling upstream). */
+    private void driveAmbientMix(float dt, boolean interior, boolean underwater) {
+        if (audio == null || loadedCell == null || renderer == null || renderer.cycle == null) {
+            return;
+        }
+        io.github.jvmmw.render.WeatherState weather = renderer.cycle.weather();
+        io.github.jvmmw.render.WeatherTable table = weather.table();
+        io.github.jvmmw.render.WeatherTable.Row cur = table.row(weather.current());
+        boolean exterior = !interior;
+        io.github.jvmmw.esm.AmbientMixRules.LoopIds curIds =
+            new io.github.jvmmw.esm.AmbientMixRules.LoopIds(
+                cur.ambientLoopSoundId, cur.rainLoopSoundId);
+        io.github.jvmmw.esm.AmbientMixRules.LoopIds nextIds = null;
+        float threshold = io.github.jvmmw.esm.AmbientMixRules.FALLBACK_RAIN_THRESHOLD;
+        if (weather.next() >= 0) {
+            io.github.jvmmw.render.WeatherTable.Row nxt = table.row(weather.next());
+            nextIds = new io.github.jvmmw.esm.AmbientMixRules.LoopIds(
+                nxt.ambientLoopSoundId, nxt.rainLoopSoundId);
+            threshold = nxt.rainThreshold;
+        }
+        io.github.jvmmw.esm.AmbientMixRules.WeatherDecision decision =
+            io.github.jvmmw.esm.AmbientMixRules.weatherLoops(exterior, curIds, nextIds,
+                weather.blendFactor(), threshold);
+        updateAmbientLoop("weatherAmbient", decision.ambientId(), decision.volume());
+        updateAmbientLoop("weatherRain", decision.rainId(), decision.volume());
+        updateAmbientLoop("underwater",
+            io.github.jvmmw.esm.AmbientMixRules.underwaterLoop(underwater), 1f);
+        io.github.jvmmw.esm.RegionData region = loadedCell.region == null
+            || loadedCell.region.isEmpty() || loadedCell.regions == null ? null
+            : loadedCell.regions.get(loadedCell.region.toLowerCase(java.util.Locale.ROOT));
+        if (exterior && region != null && !region.sounds.isEmpty()) {
+            ambientRegionTimer -= dt;
+            if (ambientRegionTimer <= 0f) {
+                ambientRegionTimer = io.github.jvmmw.esm.AmbientMixRules.nextEnvDelay(
+                    io.github.jvmmw.fallback.FallbackMap.f(
+                        "Weather_Minimum_Time_Between_Environmental_Sounds", 1f),
+                    io.github.jvmmw.fallback.FallbackMap.f(
+                        "Weather_Maximum_Time_Between_Environmental_Sounds", 5f),
+                    ambientRng);
+                String pick = io.github.jvmmw.esm.AmbientMixRules.pickRegionSound(
+                    region.sounds, ambientRng);
+                if (pick != null && !pick.isEmpty()) {
+                    io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+                        pick.toLowerCase(java.util.Locale.ROOT));
+                    if (sound != null) {
+                        audio.playOneShot(
+                            io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+                            sound.decodedVolume() * DebugVars.ambientVolume, 0f, 1f);
+                    }
+                }
+            }
+        }
+    }
+
+    private void updateAmbientLoop(String key, String soundId, float volumeScale) {
+        io.github.jvmmw.esm.EsmSound sound = soundId == null || soundId.isEmpty()
+            || loadedCell == null ? null
+            : loadedCell.sounds.get(soundId.toLowerCase(java.util.Locale.ROOT));
+        if (sound == null) {
+            audio.updateLoop(key, "", 0f, 0f);
+            return;
+        }
+        audio.updateLoop(key,
+            io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+            sound.decodedVolume() * DebugVars.ambientVolume * volumeScale, 0f);
     }
 
     /** Positional voice play (dialoguemanagerimp.cpp:657-658 @ f4bec41):
@@ -15123,6 +15316,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 sellPile.clear();
                 barterActorId = null;
                 barterNpc = null;
+                barterCreature = null;
                 barterMerchantStore = null;
                 barterStock = null;
             }
@@ -17196,6 +17390,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             boolean interior = loadedCell != null && loadedCell.interior;
             boolean underwater = mood != null && mood.exterior && WaterMesh.eyeBelow(eye.y);
             audio.update(null, interior, underwater, Gdx.graphics.getDeltaTime());
+            audio.setLegacyAmbient(false);
+            driveAmbientMix(Gdx.graphics.getDeltaTime(), interior, underwater);
         }
         if (hud != null) {
             hud.root().setVisible(DebugVars.hud);

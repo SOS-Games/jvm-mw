@@ -158,6 +158,10 @@ public final class WeatherState {
         return factor < threshold ? current : next;
     }
 
+    public WeatherTable table() {
+        return table;
+    }
+
     public int current() {
         return current;
     }

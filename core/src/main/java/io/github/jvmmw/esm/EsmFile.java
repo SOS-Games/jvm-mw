@@ -1500,6 +1500,7 @@ public final class EsmFile {
                         for (int i = 0; i < crea.attacks.length; i++) {
                             crea.attacks[i] = esm.getI32();
                         }
+                        crea.gold = esm.getI32();
                         crea.hasStats = true;
                     } else if (esm.leftSub() >= 52) {
                         esm.skip(40);
@@ -1978,6 +1979,22 @@ public final class EsmFile {
                 case "NAME" -> region.id = esm.getHString();
                 case "FNAM" -> region.name = esm.getHString();
                 case "BNAM" -> region.sleepList = esm.getHString();
+                case "SNAM" -> {
+                    // Region sound (loadregn.cpp:52-60 @ f4bec41): 32-byte
+                    // null-padded sound id, then a chance byte.
+                    esm.getSubHeader();
+                    int nameBytes = Math.min(32, esm.leftSub());
+                    StringBuilder sb = new StringBuilder(nameBytes);
+                    for (int i = 0; i < nameBytes; i++) {
+                        int b = esm.getU8();
+                        if (b != 0) {
+                            sb.append((char) b);
+                        }
+                    }
+                    int chance = esm.leftSub() > 0 ? esm.getU8() : 0;
+                    region.sounds.add(new AmbientMixRules.SoundRef(sb.toString().trim(), chance));
+                    esm.skipRestOfSub();
+                }
                 case "WEAT" -> {
                     esm.getSubHeader();
                     int size = esm.leftSub();

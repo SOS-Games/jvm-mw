@@ -41,6 +41,8 @@ public final class EsmCreature {
     public int soul;
     /** NPDT stealth stat for awareness rolls. Zero on records under 96 bytes. */
     public int stealth;
+    /** NPDT gold pool (loadcrea.cpp:14-15 @ f4bec41). Zero under 96 bytes. */
+    public int gold;
     /** AIDT row values. -1 when the record has no AIDT (hello/flee like EsmNpc). */
     public int aiHello = -1;
     public int aiFlee = -1;

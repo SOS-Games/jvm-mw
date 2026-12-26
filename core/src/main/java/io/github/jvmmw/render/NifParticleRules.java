@@ -43,11 +43,26 @@ import java.util.Random;
  * and the stored initial particle state carried by the
  * controller/data records.
  * Retained but exposed only (see {@link Definition}):
- * rotation modifiers, colliders, spawn-on-death fields, the
- * BSPArrayController at-vertex geometry emitter, and PSys emitter
- * records (unreachable in VER_MW files). Where MW data lacks a
- * field the loader leaves the upstream default in place; the two
- * Java-side pool caps in NifParticlePlayer are marked provisional.
+ * rotation modifiers, colliders, the BSPArrayController
+ * at-vertex geometry emitter, and PSys emitter records
+ * (unreachable in VER_MW files). The spawn-on-death generation
+ * fields are likewise exposed only, and that matches the pin:
+ * upstream parses them (NiParticleSystemController fields,
+ * components/nif/controller.cpp:209-213 @ f4bec41; the PSys
+ * NiPSysAgeDeathModifier/NiPSysSpawnModifier records,
+ * components/nif/particle.cpp:286-292,431-443 @ f4bec41) but
+ * the loader never plays them (handleParticleEmitter,
+ * components/nifosg/nifloader.cpp:1296-1338 @ f4bec41;
+ * handleParticlePrograms, :1171-1236 @ f4bec41;
+ * ParticleSystemController, components/nifosg/controller.cpp:
+ * 588-613 @ f4bec41); the fields have no reader outside
+ * components/nif. Spawning child particles on particle death
+ * would be Gamebryo behaviour the pin does not implement, and
+ * actor death spawns no particle effect upstream either
+ * (Actors::killDeadActors, apps/openmw/mwmechanics/actors.cpp:
+ * 1783-1838 @ f4bec41). Where MW data lacks a field the loader
+ * leaves the upstream default in place; the two Java-side pool
+ * caps in NifParticlePlayer are marked provisional.
  */
 public final class NifParticleRules {
 
@@ -144,7 +159,8 @@ public final class NifParticleRules {
         /** Flat copies of the resolved curve (times ascending, RGBA flattened); null = constant initialColor. Set by bind, or directly by a hand-supplied caller (played LINEAR). */
         public float[] colorKeyTimes;
         public float[] colorKeyColors;
-        // Retained-but-not-played this slice (exposed for the next slice).
+        // Retained-but-not-played (pin-faithful: upstream parses the
+        // generation fields and never plays them, see class javadoc).
         // hasBomb mirrors !bombs.isEmpty() for boolean-only callers.
         public boolean hasBomb;
         public boolean hasRotation;

@@ -59,6 +59,10 @@ public final class WeatherTable {
         public final float flashDecrement;
         /** Thunder sound record ids by distance 0..3; empty without thunder. */
         public final String[] thunderSoundIds;
+        /** Ambient loop SOUN id (weather.cpp:204-218 @ f4bec41); "" = silent. */
+        public final String ambientLoopSoundId;
+        /** Rain loop SOUN id (weather.cpp:204-218 @ f4bec41); "" = silent. */
+        public final String rainLoopSoundId;
         /** Weather_&lt;Name&gt;_Cloud_Texture (weather.cpp:150); "" on hand-built stubs. */
         public final String cloudTexture;
         /** Weather_&lt;Name&gt;_Cloud_Speed (weather.cpp:173); 0 on hand-built stubs. */
@@ -91,7 +95,7 @@ public final class WeatherTable {
                     usingPrecip, rainDiameter, rainMinHeight, rainMaxHeight,
                     rainThreshold, rainEntranceSpeed, maxRaindrops,
                     thunderFrequency, thunderThreshold, flashDecrement, thunderSoundIds,
-                    "", 0f, "", 1f);
+                    "", 0f, "", 1f, "", "");
         }
 
         public Row(float[][][] colors, float fogDepthDay, float fogDepthNight, float windSpeed,
@@ -100,7 +104,8 @@ public final class WeatherTable {
                    float rainThreshold, float rainEntranceSpeed, int maxRaindrops,
                    float thunderFrequency, float thunderThreshold, float flashDecrement,
                    String[] thunderSoundIds, String cloudTexture, float cloudSpeed,
-                   String particleEffect, float precipGravityScale) {
+                   String particleEffect, float precipGravityScale,
+                   String ambientLoopSoundId, String rainLoopSoundId) {
             this.colors = colors;
             this.fogDepthDay = fogDepthDay;
             this.fogDepthNight = fogDepthNight;
@@ -123,6 +128,8 @@ public final class WeatherTable {
             this.cloudSpeed = cloudSpeed;
             this.particleEffect = particleEffect == null ? "" : particleEffect;
             this.precipGravityScale = precipGravityScale;
+            this.ambientLoopSoundId = ambientLoopSoundId == null ? "" : ambientLoopSoundId;
+            this.rainLoopSoundId = rainLoopSoundId == null ? "" : rainLoopSoundId;
         }
     }
 
@@ -305,7 +312,9 @@ public final class WeatherTable {
             cloudTextureOf(name, cloudTexture),
             FallbackMap.f(base + "Cloud_Speed", cloudSpeed),
             particleEffect,
-            gravityScale);
+            gravityScale,
+            loopIdsOf(name, true).ambientId(),
+            loopIdsOf(name, true).rainId());
     }
 
     private static Row load(String name, int[][] defaults, float fogDay, float fogNight,
@@ -333,7 +342,19 @@ public final class WeatherTable {
             0f, 0f, 0f, new String[0],
             cloudTextureOf(name, cloudTexture),
             FallbackMap.f("Weather_" + name + "_Cloud_Speed", cloudSpeed),
-            particleEffect, 1f);
+            particleEffect, 1f,
+            loopIdsOf(name, false).ambientId(),
+            loopIdsOf(name, false).rainId());
+    }
+
+    /** Ambient/rain loop ids for a weather (weather.cpp:204-218 @ f4bec41). */
+    private static io.github.jvmmw.esm.AmbientMixRules.LoopIds loopIdsOf(String name,
+            boolean usingPrecip) {
+        java.util.Map<String, String> map = FallbackMap.shared().getNonNumericFallbackMap();
+        return io.github.jvmmw.esm.AmbientMixRules.normalizeLoopIds(
+            map.get("Weather_" + name + "_Ambient_Loop_Sound_ID"),
+            map.get("Weather_" + name + "_Rain_Loop_Sound_ID"),
+            usingPrecip);
     }
 
     /** Cloud texture name for a weather (weather.cpp:150), cfg value over the shipped default. */

@@ -75,6 +75,8 @@ public final class AudioBox {
     private boolean enabled = true;
     private float musicVolume = DEFAULT_MUSIC_VOLUME;
     private float ambientVolume = DEFAULT_AMBIENT_VOLUME;
+    /** Legacy keyword wind loop; off once weather loops drive ambient (Batch AJ). */
+    private boolean legacyAmbient = true;
     private boolean disposed;
 
     private Set<String> pathsCache;
@@ -190,6 +192,10 @@ public final class AudioBox {
 
     public float ambientVolume() {
         return ambientVolume;
+    }
+
+    public void setLegacyAmbient(boolean v) {
+        legacyAmbient = v;
     }
 
     /** Track name for the F3 dump, or {@code -} when no music should be audible. */
@@ -501,7 +507,7 @@ public final class AudioBox {
     }
 
     private void updateAmbient(boolean interior, boolean underwater) {
-        String want = interior || !enabled || ambientVolume <= 0f
+        String want = !legacyAmbient || interior || !enabled || ambientVolume <= 0f
             ? null
             : (underwater ? ambientWet : ambientDry);
         if (!Objects.equals(want, ambientPath)) {

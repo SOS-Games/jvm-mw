@@ -13,4 +13,6 @@ public final class RegionData {
     public final int[] chances = new int[10];
     /** BNAM sleep creature-list id (loadregn.cpp:46-48 @ f4bec41); empty when none. */
     public String sleepList = "";
+    /** SNAM region sounds with chance rolls (loadregn.cpp:52-60 @ f4bec41). */
+    public final java.util.List<AmbientMixRules.SoundRef> sounds = new java.util.ArrayList<>();
 }
