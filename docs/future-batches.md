@@ -71,41 +71,82 @@ hit-key detection. Left behind: knockout loop-restart while fatigue
 stays zero, critical-hit sound at NPC sites, broken-armor visuals
 until avatar rebuild, and spell-damage armor wear.
 
-### Batch 14 — crafting stations
+### Batch 14 — shipped, mostly already there
 
-| Piece | What |
-| --- | --- |
-| Spellmaking rules | Pure cost/effect validation for made-to-order spells. |
-| Spellmaking screen | The station UI: pick effects, magnitude, duration, target; pay gold; learn the spell. |
-| Enchanting station | Put an enchantment on an item at a table: soul gem captured, charge sized, item stamped. Charge rules already ship. |
-| Alchemy station flow | Brew at a station through the shipped potion rules; the flow and screens are the missing half. |
+Spellmaking rules, screen, and dialogue service already shipped in
+an earlier batch; verified end to end, nothing added. Enchanting
+screen and self-enchant flow also already shipped; the batch added
+`EnchantingStationRules` (eligibility matrix, gem gates) and wired
+its plan so thrown/ammo creations split the gem charge per item.
+Alchemy screen, potion math, and inventory entry already shipped;
+the batch added `AlchemyStationRules` and wired previous-tool
+retention, the NO_EFFECTS one-set spend, the plan-driven brew loop,
+and fresh-potion mesh/icon fill. Upstream has no placed-station
+activation for any of the three, so none was added. Left behind:
+brewing while invisible does not break invisibility (no seam),
+spellmaking price multiplier ignores plugin GMSTs, slider maxima
+unverified against upstream layout bounds, and the settings
+projectiles-enchant multiplier is hardcoded at 1.
 
-### Batch 15 — character creation and menus
+### Batch 15 — shipped, mostly already there
 
-| Piece | What |
-| --- | --- |
-| Chargen picks | Race, class, and birthsign choice at new game, feeding the player stats and starting gear. |
-| Player body race/sex | The third-person body uses the chosen race and sex instead of a cloned NPC record. |
-| Load-order screen | Pick which plugins load and in what order, replacing data-folder discovery alone. |
-| Paper doll | Drag equipment onto body slots in the inventory preview; the worn-body preview already renders. |
+Chargen picks already shipped in an earlier batch (`ChargenController`
+over the race, class, birthsign, and question dialogs, with
+`PlayerBuildRules` applying the build); verified end to end, with only
+the missing `RACE` dispatch in the generic `EsmFile.load()` added. The
+third-person body now uses the chosen race and sex (`PlayerBodyRules`
+plus a `CellSceneBuilder` identity feed wired at interior load,
+exterior load, walk swap, and save load; no feed or empty race falls
+back to the old heuristic unchanged). The load-order screen ships:
+discovery enumerates the cfg data dirs plus the test data root with
+header `MAST` parsing, the screen opens from the main menu Data Files
+button, and enable/order changes persist to the `[Game]` content list
+in `settings.cfg`. The paper doll ships: drops onto the avatar preview
+resolve to slot rects (`PaperDollRules`), clicking a worn rect
+unequips, and the authoritative equip re-resolves broken and
+already-worn cases at integration. Left behind: records proper still
+load single-file (multi-plugin loading in saved order is future work),
+the GMST merge still reads `openmw.cfg` content order directly, no
+Socucius dialogue sequencing (dialogs are pushed directly), `BODY`
+records still undispatched in generic `load()`, paper-doll rects map
+over the whole avatar box pending a visual pass, and the count-dialog
+drag route bypasses the paper doll. All four pieces are VISUAL-
+unverified in a GL run.
 
-### Batch 16 — world services and map
+### Batch 16 — shipped, with seams left
 
-| Piece | What |
-| --- | --- |
-| Creature-carrier travel | Silt-strider and boat rides through creature dialogue, priced and clocked like guild travel. |
-| Detect-spell map marks | Detect-life/enemy effects leave marks on the local map. |
-| Book-format journal | Journal pages typeset like book pages instead of the list layout. |
-| Actor capsules | Bullet capsules for actors, replacing floor-snap placement. |
+Travel offers now open from NPCs and creature carriers alike: the
+dialogue gate reads the transport lists (`CreatureTravelRules`) and
+creature dialogue opens for the travel service, with pricing and
+clocking shared. Detect Animal/Enchantment/Key effects mark matching
+references on the local map (`DetectMarksRules` feed). Actors near
+the player carry solid hull bodies (`ActorHullRules` in
+`BulletWorld`: mesh-derived cylinder or box, kinematic, removed when
+far or dead) while floor placement stays raycast. Digit quickkeys
+dispatch for spells and items, the F1 assignment menu assigns items
+and spells, and slots persist in saves; the book-format journal
+already shipped, freeing its slot. Left behind: creature dialogue
+has no greeting/disposition and neutral seller pricing terms,
+detect marks reuse the door diamond until per-kind glyphs land,
+magic-item quickkey assignment has no picker (restored slots work),
+NPC-versus-NPC hull collision does not run, and the quickkey
+USE_ITEM equip sequencing for worn equippables is approximate. All
+four pieces are VISUAL-unverified in a GL run.
 
-### Batch 17 — creature and projectile leftovers
+### Batch 17 — shipped, with seams left
 
-| Piece | What |
-| --- | --- |
-| Creature school skills | Capture `NPDT` magic skills in the creature parser so casters rate schools from data, not fallbacks. |
-| Bolt hit centering | Bolt impact at the exact hit point instead of the stepped swept point. |
-| Trap-touch bystander flag | A trapped touch strike reports the player-bystander case upstream distinguishes. |
-| Quickkeys item path | Select cast-on-use items through quickkeys, mirroring the spell quickkey path. |
+Creature casters now rate schools from the parsed `NPDT` magic field
+instead of a flat fallback. Bolt splash centers on the exact hit
+point for both actor and player impacts, with the chest center kept
+as the no-point fallback. Trap touch strikes run as non-player
+strikes: the player can splash as a bystander and takes no false
+hostility or crime blame, while player touch casts are unchanged.
+The quickkey magic dialog now also lists carried cast-on-use and
+cast-once enchanted items for `MAGIC_ITEM` assignment. Left behind:
+trap touch still reaches the looked-at actor rather than the
+activator upstream targets, melee-enchant splash is not hit-point
+centered, the magic dialog keeps feed order without icons or costs,
+and all four pieces are VISUAL-unverified in a GL run.
 
 ## Lua batch (owner-gated, runs last)
 
@@ -114,10 +155,10 @@ Lua is off by default for development until the other systems land
 
 | Piece | What |
 | --- | --- |
-| Load-failure triage | 904 script load failures at cell (6,-11), mostly missing APIs. Group by missing API, fill the largest groups. |
-| REPL contexts | `luam` / `luap` / `luag` / `luas` console contexts over the live containers. |
-| `reloadlua` | Hot-reload scripts without a restart. |
-| Kinematic movers | Script/Lua-driven kinematic bodies for animated mod objects; needs the Lua movers first. |
+| Load-failure triage | 904 script load failures at cell (6,-11) with details exposed and 313 APIs bound; grouping failures by missing API and recounting on a fresh boot remain. |
+| REPL contexts | `luam` / `luap` / `luag` / `luas` console contexts over the live containers; no omw/console builtin, no dispatch, and the mode setter is a no-op today. |
+| `reloadlua` | End-to-end reload ships; script-data preservation, prototype-cache invalidation, and the MWScript opcode remain. |
+| Kinematic movers | Platforms ship by teleporting static bodies; engine kinematic targets exist but Lua/mod movers never call them. |
 
 ## Piece pool by system
 
@@ -127,11 +168,12 @@ topic row in [big-topics.md](big-topics.md) or [next-topics.md](next-topics.md).
 ### Combat and magic
 
 - Bow and projectile sounds (draw, loose, hit) for player and NPCs.
-- Arrow sticking in targets and the world, VISUAL.
-- Rain and dust world particles, VISUAL. Spell-hit bursts already ship.
+- Rain and storm particles ship as substitutes; true NIF emission remains, VISUAL. Dust has no upstream system.
 - Creature minor lines for mixed-range spell lists (batch 7 deferral).
-- SKIL school failure sounds (parser): `MagicSchool.mFailureSound` per
-  school, which un-silences the cast-on-use refusal sound from batch 10.
+- SKIL school failure sounds: fill the school sound table with the
+  synthesized failure names upstream builds; the resolver ships but
+  the caller passes an empty table, so batch 10 refusals stay silent.
+  No SKIL school subrecord exists upstream to parse.
 - Rain ripple detail level 2 and actor-caused ripple impulses
   (`WaterRipples` is still unwired), VISUAL.
 - Visual confirmations left open by batches 8–9:
@@ -140,23 +182,20 @@ topic row in [big-topics.md](big-topics.md) or [next-topics.md](next-topics.md).
 
 ### AI, dialogue, and quests
 
-- General MWScript flow: attached object scripts and locals beyond the
-  dialogue-result subset.
-- Quest stage logic helpers beyond journal stage writes.
-- Dialogue service entry-point completeness (remaining services beyond
-  barter, repair, travel, training).
+- General MWScript flow: attached cell scripts run per frame with
+  per-ref locals; player-held inventory scripts are deferred and
+  identical takeKeys share locals.
 
 ### Rendering, world, and physics
 
-- Sunglare: sun glare and flash. Deferred whole; needs the rain
-  occlusion term first.
+- Sunglare: glare factors compute and drive the sun disc; the glare
+  quad and sun occlusion callback remain, after precip occlusion.
 - Precip occlusion: rain and particles hidden behind roofs and terrain.
 - NIF particle emitter playback. Blocked on parser support.
 - Simple-water fallback mode (shader-off water as a setting).
 - First-person depth-cleared pass with its own field of view, VISUAL.
 - GPU skinning. CPU reskin per actor today; this is a renderer project.
 - Postprocessing chain (AA, AO). Renderer project.
-- General object occlusion. Own project; OpenMW 0.51 does not do it.
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 
 ### Sound
@@ -178,8 +217,6 @@ their own design first, plus a discovery loop that mints new slices.
 
 Big projects, not slices:
 
-- General scene occlusion. Own project, and upstream 0.51 does not do
-  it, so parity gives no target.
 - GPU skinning and the postprocessing chain (AA, AO). Renderer
   projects; CPU reskin and the plain passes ship today.
 - NIF particle emitter playback. Parser support first, then playback
@@ -201,8 +238,7 @@ Discovery loop, mints new slices forever:
 - Shared engine work in `jvm-engine` when Lua resumes (engine-lua and
   engine-3d surfaces the game binds to).
 
-Sizing honesty: batches 10–17 are small to medium. Trainer service,
-chargen picks, the spellmaking screen, and actor capsules may each
+Sizing honesty: batches 10–17 are small to medium. Actor capsules may
 split into two slices when specced. A batch stays three or four slices
 either way.
 
