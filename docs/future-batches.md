@@ -503,6 +503,21 @@ Left behind: grass shadow casting and reflection, cell-qualified
 locals keys, the save families beyond PLAY/GLOB/JOUR/WTHR, and
 everything VISUAL-unverified until a GL run.
 
+### Batch AM — shipped, with seams left
+
+Grass shadow casting closed faithful: the pin's groundcover
+nodes set castShadow false and shadow maps take no groundcover
+casters at all, so the existing skip stands (depth wind parity
+stays open). Grass reflection: the pass collection gates are now
+one predicate matching upstream — transparent and far meshes
+always skip, groundcover joins the mirror only at reflection
+detail 5 (default 2, so the shipped look is unchanged). Hull
+center posing: Hull carries the scaled Bounding Box center, hull
+bodies pose with that offset, and the creature box path now
+applies the record scale as upstream does. Left behind: NCC-camera
+and AvoidNode body routing, skinned-geometry collision shapes,
+depth wind parity; all VISUAL-unverified until a GL run.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -523,11 +538,10 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- Collider remainders: hull center-offset posing, NCC-camera and
-  AvoidNode routing, skinned-geometry shapes (static colliders,
-  Bounding Box hulls, and switch gating shipped in Batch AK). M
-- Grass: shadow casting, reflection (instanced draws shipped in
-  Batch AH, eviction in Batch AI, wind/stomp/fade in Batch AL). M each
+- Collider remainders: NCC-camera and AvoidNode routing,
+  skinned-geometry shapes (static colliders, Bounding Box hulls,
+  switch gating, and center-offset posing shipped in Batches
+  AK/AM). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
