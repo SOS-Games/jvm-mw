@@ -681,8 +681,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         };
         // Gate sounds (door.cpp:162-181 / container.cpp:182-209 +
         // soundbuffer.cpp:181,196 @ f4bec41): resolve the SOUN record,
-        // prefix its file the upstream way, play at the pow10-decoded
-        // volume only (no master/sfx base factor in Java). A missing
+        // prefix its file the upstream way, play positionally at
+        // the ref (decoded volume folded with the SOUN distance
+        // gain; no master/sfx base factor in Java). A missing
         // SOUN record or file stays silent.
         builder.soundSink = (decision, ref) -> {
             if (audio == null || loadedCell == null || decision.sound() == null) {
@@ -693,13 +694,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (sound == null) {
                 return;
             }
-            audio.playOneShot(
-                io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
-                sound.decodedVolume());
+            playPositionalSound(sound, ref.pos[0], ref.pos[1], ref.pos[2]);
         };
-        // Positional NPC combat sounds (batch 13): flat gain playback
-        // until the backend grows pan/pitch surfaces. The gain already
-        // folds distance and caller volume; do not re-multiply.
+        // Positional NPC combat sounds (batch 13): pan/pitch ride
+        // the libGDX Sound backend (pan is mono-only on desktop).
+        // The gain already folds distance and caller volume; do
+        // not re-multiply.
         builder.positionalCombatSoundSink = play -> {
             if (audio == null || loadedCell == null || play.soundId() == null) {
                 return;
@@ -711,7 +711,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             audio.playOneShot(
                 io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
-                sound.decodedVolume() * play.gain());
+                sound.decodedVolume() * play.gain(), play.pan(), play.pitch());
         };
     }
     /** Scripted refs of the current cell, diffed against the live refs each frame. */
@@ -3162,14 +3162,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         // Attempt sound (character.cpp:1742-1746 / 1759-1762 @ f4bec41):
-        // the SOUN record at its decoded volume, like the gate sounds.
+        // the SOUN record positionally at the target, like the gate sounds.
         if (audio != null && loadedCell != null && attempt.sound() != null) {
             io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
                 attempt.sound().toLowerCase(java.util.Locale.ROOT));
             if (sound != null) {
-                audio.playOneShot(
-                    io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
-                    sound.decodedVolume());
+                playPositionalSound(sound, target.pos[0], target.pos[1], target.pos[2]);
             }
         }
         // unlockAttempted (mechanicsmanagerimp.cpp:964-975 @ f4bec41):
@@ -7445,14 +7443,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                         if (sound != null) {
                             audio.playOneShot(
                                 io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
-                                volume);
+                                volume, 0f, pitch);
                         }
                     }
 
                     @Override
                     public void playSoundFile(String path, float volume, float pitch) {
                         if (audio != null) {
-                            audio.playOneShot(path, volume);
+                            audio.playOneShot(path, volume, 0f, pitch);
                         }
                     }
 
@@ -9681,8 +9679,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             };
             // PlaySound (soundextensions.cpp @ f4bec41): SOUN record ->
-            // corrected path at decoded volume scaled by the script volume.
-            // Pitch and the 3D/loop/say/music surface stay inert (ledger).
+            // corrected path at decoded volume scaled by the script volume,
+            // pitch forwarded. The 3D/loop/say/music surface stays inert (ledger).
             scriptCallbacks.sound = new io.github.jvmmw.mwscript.SoundExtensions.Callbacks() {
                 @Override
                 public void playSound(String soundId, float volume, float pitch) {
@@ -9696,7 +9694,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                     audio.playOneShot(
                         io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
-                        sound.decodedVolume() * volume);
+                        sound.decodedVolume() * volume, 0f, pitch);
                 }
             };
             mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
@@ -11548,6 +11546,48 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (soundId != null && !soundId.isEmpty()) {
             playUiSound(soundId);
         }
+    }
+
+    /**
+     * Positional one-shot at a TES source point (door/container
+     * gate sounds, trap attempts): the SOUN row's decoded ranges
+     * give the distance gain and the listener facing gives the
+     * pan, mirroring the combat positional plays. Past the
+     * record's max distance the play is silent.
+     */
+    private void playPositionalSound(io.github.jvmmw.esm.EsmSound sound,
+                                     double sx, double sy, double sz) {
+        if (audio == null || sound == null) {
+            return;
+        }
+        float minDistance = io.github.jvmmw.esm.CombatSoundRules.decodedMinDistance(
+            sound, audioGmst("faudiodefaultmindistance",
+                io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MIN_DISTANCE));
+        float maxDistance = io.github.jvmmw.esm.CombatSoundRules.decodedMaxDistance(
+            sound, audioGmst("faudiodefaultmaxdistance",
+                io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MAX_DISTANCE), minDistance);
+        double lx = eye.x;
+        double ly = -eye.z;
+        double lz = eye.y - EYE_HEIGHT;
+        double dx = sx - lx;
+        double dy = sy - ly;
+        double dz = sz - lz;
+        float gain = io.github.jvmmw.esm.CombatSoundRules.distanceGain(
+            Math.sqrt(dx * dx + dy * dy + dz * dz), minDistance, maxDistance);
+        if (gain <= 0f) {
+            return;
+        }
+        float pan = camera == null ? 0f
+            : io.github.jvmmw.esm.CombatSoundRules.panFor(
+                lx, ly, camera.direction.x, -camera.direction.z, sx, sy);
+        audio.playOneShot(
+            io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
+            sound.decodedVolume() * gain, pan, 1f);
+    }
+
+    private float audioGmst(String id, float fallback) {
+        Object v = loadedCell == null ? null : loadedCell.gmsts.get(id);
+        return v instanceof Number n ? n.floatValue() : fallback;
     }
 
     /** WindowManager::playSound one-shot (SOUN record to file at decoded volume). */

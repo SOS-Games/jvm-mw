@@ -24,6 +24,8 @@ public final class GdxAudioBackend implements AudioBackend {
 
     private final Map<String, Path> tempByPath = new HashMap<>();
     private final List<Path> tempFiles = new ArrayList<>();
+    /** Positional one-shots decoded once by VFS path; disposed with the backend. */
+    private final Map<String, com.badlogic.gdx.audio.Sound> soundsByPath = new HashMap<>();
     private Path tempDir;
     private boolean disposed;
 
@@ -44,9 +46,52 @@ public final class GdxAudioBackend implements AudioBackend {
         }
     }
 
+    /**
+     * Fire-and-forget positional play through a cached libGDX
+     * {@code Sound} ({@code Gdx.audio.newSound} on the same temp file
+     * {@link #load} writes). {@code Sound.play(volume, pitch, pan)}
+     * does not clamp and desktop panning only affects mono sounds;
+     * values are clamped here (gain [0, 1], pan [-1, 1], pitch
+     * [0.5, 2.0]) and the returned source id is dropped: each play
+     * obtains its own OpenAL source, so concurrent plays of one
+     * cached sound overlap independently, and {@code Sound} has no
+     * per-play completion signal to prune on. The cached sound (not
+     * the per-play source) is the retained resource and is disposed
+     * in {@link #dispose}. Every failure is silent, like {@link #load}.
+     */
+    @Override
+    public synchronized void playPositional(String vfsPath, float gain, float pan, float pitch) {
+        if (disposed || vfsPath == null || vfsPath.isEmpty() || Gdx.audio == null) {
+            return;
+        }
+        try {
+            com.badlogic.gdx.audio.Sound sound = soundsByPath.get(vfsPath);
+            if (sound == null) {
+                Path file = tempFileFor(vfsPath);
+                sound = Gdx.audio.newSound(new FileHandle(file.toFile()));
+                if (sound == null) {
+                    return;
+                }
+                soundsByPath.put(vfsPath, sound);
+            }
+            sound.play(AudioBackend.clampGain(gain), AudioBackend.clampPitch(pitch),
+                AudioBackend.clampPan(pan));
+        } catch (Exception ignored) {
+            // Missing, undecodable, or no device: stay silent.
+        }
+    }
+
     @Override
     public synchronized void dispose() {
         disposed = true;
+        for (com.badlogic.gdx.audio.Sound sound : soundsByPath.values()) {
+            try {
+                sound.dispose();
+            } catch (RuntimeException ignored) {
+                // Keep disposing the rest.
+            }
+        }
+        soundsByPath.clear();
         for (Path f : tempFiles) {
             try {
                 Files.deleteIfExists(f);
@@ -87,6 +132,8 @@ public final class GdxAudioBackend implements AudioBackend {
     private static final class GdxVoice implements Voice {
         private final com.badlogic.gdx.audio.Music music;
         private boolean disposed;
+        /** Last applied gain; {@code Music.setPan} takes pan and gain together. */
+        private float volume = 1f;
 
         GdxVoice(com.badlogic.gdx.audio.Music music) {
             this.music = music;
@@ -109,9 +156,21 @@ public final class GdxAudioBackend implements AudioBackend {
         @Override
         public void setVolume(float volume) {
             if (!disposed) {
-                music.setVolume(Math.max(0f, Math.min(1f, volume)));
+                this.volume = AudioBackend.clampGain(volume);
+                music.setVolume(this.volume);
             }
         }
+
+        @Override
+        public void setPan(float pan) {
+            if (!disposed) {
+                music.setPan(AudioBackend.clampPan(pan), volume);
+            }
+        }
+
+        // No setPitch override: Music has no pitch input, so the
+        // Voice default no-op applies. Pitch reaches audio only
+        // through the Sound-based playPositional path above.
 
         @Override
         public void setLooping(boolean looping) {

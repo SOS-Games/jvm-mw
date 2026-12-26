@@ -528,8 +528,34 @@ public final class AudioBox {
         }
         quietSetLooping(voice, false);
         quietSetVolume(voice, clamp01(gain));
+        quietSetPan(voice, 0f);
+        quietSetPitch(voice, 1f);
         quietPlay(voice);
         oneShots.add(voice);
+    }
+
+    /**
+     * Plays one non-looping sound at the given gain, pan and pitch
+     * (combat sounds: the values {@code CombatSoundRules.PositionalPlay}
+     * already computed). Gain clamps to [0, 1] and pan to [-1, 1] as
+     * in {@link #clamp01}; pitch clamps to the libGDX-range
+     * [0.5, 2.0] (combat swing pitches sit inside it), with
+     * non-finite or non-positive pitch reading as 1. Missing files and a
+     * disposed or absent backend are silent no-ops.
+     *
+     * <p>Unlike {@link #playOneShot(String, float)} the voice is not
+     * retained in {@link #oneShots}: the backend plays these
+     * fire-and-forget through a cached libGDX {@code Sound}, whose
+     * per-play sources have no completion signal for
+     * {@link #pruneOneShots} to observe, and the cached sound itself
+     * lives as long as the backend. Nothing here leaks into the
+     * retention list.
+     */
+    public void playOneShot(String path, float gain, float pan, float pitch) {
+        if (disposed || backend == null || path == null || path.isEmpty()) {
+            return;
+        }
+        quietPlayPositional(path, clamp01(gain), clampPan(pan), clampPitch(pitch));
     }
 
     /** Releases one-shot voices that finished after having played (start-latency guard). */
@@ -598,6 +624,30 @@ public final class AudioBox {
         }
     }
 
+    private void quietPlayPositional(String path, float gain, float pan, float pitch) {
+        try {
+            backend.playPositional(path, gain, pan, pitch);
+        } catch (RuntimeException ignored) {
+            // Positional playback is best effort, like loadQuietly.
+        }
+    }
+
+    private static void quietSetPan(AudioBackend.Voice voice, float pan) {
+        try {
+            voice.setPan(pan);
+        } catch (RuntimeException ignored) {
+            // Pan is best effort.
+        }
+    }
+
+    private static void quietSetPitch(AudioBackend.Voice voice, float pitch) {
+        try {
+            voice.setPitch(pitch);
+        } catch (RuntimeException ignored) {
+            // Pitch is best effort.
+        }
+    }
+
     private static void quietSetLooping(AudioBackend.Voice voice, boolean looping) {
         try {
             voice.setLooping(looping);
@@ -611,6 +661,27 @@ public final class AudioBox {
             return 0f;
         }
         return Math.max(0f, Math.min(1f, v));
+    }
+
+    /** Pan in [-1, 1] (+1 hard right); non-finite reads as center. */
+    private static float clampPan(float v) {
+        if (!Float.isFinite(v)) {
+            return 0f;
+        }
+        return Math.max(-1f, Math.min(1f, v));
+    }
+
+    /**
+     * Pitch in [0.5, 2.0], the documented libGDX Sound range
+     * (combat swing pitches from {@code CombatSoundRules.swingPitch}
+     * sit inside it; script pitches pass through); non-finite or
+     * non-positive pitch reads as 1 (the recorded speed).
+     */
+    private static float clampPitch(float v) {
+        if (!Float.isFinite(v) || v <= 0f) {
+            return 1f;
+        }
+        return Math.max(0.5f, Math.min(2.0f, v));
     }
 
     private static Properties localPropsCache;
