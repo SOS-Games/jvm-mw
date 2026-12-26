@@ -5569,6 +5569,38 @@ public final class NpcMannequin {
     }
 
     /**
+     * Player melee critical-strike gate (npc.cpp:677-687 @ f4bec41):
+     * the hit roll succeeded and the victim is unaware. Blocked hits
+     * still count: upstream plays the sound before blockMeleeAttack
+     * (npc.cpp:699) zeroes the damage. The audible result still
+     * rides the healthdmg gate in CombatSoundRules.
+     */
+    static boolean isCriticalStrike(boolean hit, boolean unaware) {
+        return hit && unaware;
+    }
+
+    /**
+     * Upstream healthdmg for the melee crit sound (npc.cpp:683-687;
+     * combat.cpp:482, 497-499 @ f4bec41): weapon hits always count;
+     * bare hands count only on a paralyzed or knocked-down victim,
+     * or from a werewolf attacker.
+     */
+    static boolean criticalHealthDamage(boolean hasWeapon, boolean paralyzed, boolean knockedDown,
+                                         boolean attackerWerewolf) {
+        return hasWeapon || paralyzed || knockedDown || attackerWerewolf;
+    }
+
+    /**
+     * Player ranged critical-strike gate (combat.cpp:277-288 @
+     * f4bec41): the shot landed, the victim is unaware, and the
+     * victim is not knocked down (a knocked-down victim takes the
+     * KO multiplier silently).
+     */
+    static boolean isRangedCriticalStrike(boolean hit, boolean unaware, boolean knockedDown) {
+        return hit && unaware && !knockedDown;
+    }
+
+    /**
      * The player's swing landing on one actor, resolved here where the defender
      * snapshot lives. Damage, fatigue, hostility, and death apply at once.
      * Returns null when the target is gone or already dead.
@@ -5604,6 +5636,15 @@ public final class NpcMannequin {
             defender.resistNormalWeapons, defender.weaknessToNormalWeapons);
         if (knockedDown) {
             resisted *= CombatRules.KO_DAMAGE_MULT;
+        }
+        // npc.cpp:683-687 @ f4bec41: critical damage sound at the victim,
+        // played before the block check below zeroes the damage (npc.cpp:699).
+        if (isCriticalStrike(strike.hit, unaware)) {
+            boolean bareHands = attacker == null || !attacker.hasWeapon;
+            playPositionalCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.CRITICAL,
+                bareHands, playerWerewolf,
+                criticalHealthDamage(!bareHands, paralyzed, knockedDown, playerWerewolf), null,
+                actor.tesPos[0], actor.tesPos[1], actor.tesPos[2], 1f, 1f);
         }
         if (strike.blocked) {
             // OpenMW combat.cpp:150-156 @ f4bec41: the blocking shield wears.
@@ -5726,6 +5767,13 @@ public final class NpcMannequin {
                 projectileRecord.enchantId != null && !projectileRecord.enchantId.isEmpty());
         CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, defender, hitUnaware, knockout,
             rng.nextInt(100), DebugVars.balancedCombat, projectileNormal);
+        // combat.cpp:281-288 @ f4bec41: unaware (not knocked-down) victim
+        // takes the critical damage sound; healthDamage=true carries the
+        // resolver gate only (upstream ranged has no healthdmg term).
+        if (isRangedCriticalStrike(strike.hit, unaware, knockedDown)) {
+            playPositionalCombatSound(null, io.github.jvmmw.esm.CombatSoundRules.Kind.CRITICAL, false, false,
+                true, null, actor.tesPos[0], actor.tesPos[1], actor.tesPos[2], 1f, 1f);
+        }
         // OpenMW combat.cpp:248/265 @ f4bec41: bow wear from the post-adjust damage.
         NpcActor shooterActor = shooterPlaced == null ? null : byPlaced(shooterPlaced);
         if (shooterActor != null && shooterActor != actor && !shooterActor.dead

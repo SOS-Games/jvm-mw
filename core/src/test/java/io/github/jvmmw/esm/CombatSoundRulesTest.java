@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -323,5 +324,97 @@ class CombatSoundRulesTest {
             new String[] {"Alteration Fail", "Conjuration Fail", null}));
         assertEquals("", CombatSoundRules.insufficientChargeSound(enchantment, byIndex,
             new String[] {"Alteration Fail", "Conjuration Fail", ""}));
+    }
+
+    // store.cpp:889-894, 923-927 @ f4bec41: upstream synthesizes
+    // "Spell Failure " + lowercase school id per MagicSchool; no
+    // SKIL subrecord carries these names. Order is MEDT
+    // (loadskil.cpp:148-155): Alteration..Restoration.
+    @Test
+    void schoolFailureSoundsMatchUpstreamSynthesis() {
+        assertEquals(6, CombatSoundRules.SCHOOL_COUNT);
+        assertArrayEquals(new String[] {
+            "Spell Failure alteration", "Spell Failure conjuration",
+            "Spell Failure destruction", "Spell Failure illusion",
+            "Spell Failure mysticism", "Spell Failure restoration",
+        }, CombatSoundRules.schoolFailureSounds());
+        assertEquals("Spell Failure alteration",
+            CombatSoundRules.schoolFailureSound(CombatSoundRules.SCHOOL_ALTERATION));
+        assertEquals("Spell Failure destruction",
+            CombatSoundRules.schoolFailureSound(CombatSoundRules.SCHOOL_DESTRUCTION));
+        assertEquals("Spell Failure restoration",
+            CombatSoundRules.schoolFailureSound(CombatSoundRules.SCHOOL_RESTORATION));
+        // Bounds: outside 0..5 resolves "" (MagicSchool lookup bounds).
+        assertEquals("", CombatSoundRules.schoolFailureSound(-1));
+        assertEquals("", CombatSoundRules.schoolFailureSound(6));
+        assertEquals("", CombatSoundRules.schoolFailureSound(99));
+        // Fresh array per call: caller mutation must not leak.
+        String[] table = CombatSoundRules.schoolFailureSounds();
+        table[0] = "bogus";
+        assertEquals("Spell Failure alteration", CombatSoundRules.schoolFailureSounds()[0]);
+    }
+
+    @Test
+    void insufficientChargeSoundAcceptsBuiltTable() {
+        // spellcasting.cpp:320-330 @ f4bec41 with the synthesized table.
+        EsmMagicEffect[] byIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+        byIndex[14] = mgef(14, 2);
+        assertEquals("Spell Failure destruction",
+            CombatSoundRules.insufficientChargeSound(enchantmentWithEffects(14), byIndex,
+                CombatSoundRules.schoolFailureSounds()));
+        assertEquals("Spell Failure alteration",
+            CombatSoundRules.insufficientChargeSound(enchantmentWithEffects(), byIndex,
+                CombatSoundRules.schoolFailureSounds()));
+    }
+
+    // weapontype.cpp:99-341 + loadweap.hpp:120-121 @ f4bec41: base
+    // per weapon type plus " Up"/" Down"; weapon.cpp:123-135 reads
+    // them by type. Axe and thrown types carry the Blunt base.
+    @Test
+    void weaponEquipSoundsFollowWeaponTypeTable() {
+        assertEquals("Item Weapon Bow Up", CombatSoundRules.weaponEquipUpSound(9));
+        assertEquals("Item Weapon Bow Down", CombatSoundRules.weaponEquipDownSound(9));
+        assertEquals("Item Weapon Crossbow Up", CombatSoundRules.weaponEquipUpSound(10));
+        assertEquals("Item Weapon Crossbow Down", CombatSoundRules.weaponEquipDownSound(10));
+        assertEquals("Item Ammo Up", CombatSoundRules.weaponEquipUpSound(12));
+        assertEquals("Item Ammo Down", CombatSoundRules.weaponEquipDownSound(13));
+        assertEquals("Item Weapon Blunt Up", CombatSoundRules.weaponEquipUpSound(11));
+        assertEquals("Item Weapon Blunt Up", CombatSoundRules.weaponEquipUpSound(7));
+        assertEquals("Item Weapon Blunt Down", CombatSoundRules.weaponEquipDownSound(8));
+        assertEquals("Item Weapon Longblade Up", CombatSoundRules.weaponEquipUpSound(1));
+        assertEquals("Item Weapon Longblade Up", CombatSoundRules.weaponEquipUpSound(2));
+        assertEquals("Item Weapon Spear Up", CombatSoundRules.weaponEquipUpSound(6));
+        assertEquals("Item Weapon Shortblade Up", CombatSoundRules.weaponEquipUpSound(0));
+        // Soundless pseudo types: PickProbe, HandToHand, Spell, None.
+        for (int type : new int[] {-4, -3, -2, -1}) {
+            assertEquals("", CombatSoundRules.weaponEquipUpSound(type), "type " + type);
+            assertEquals("", CombatSoundRules.weaponEquipDownSound(type), "type " + type);
+        }
+        // Unknown types take the ShortBlade fallback (weapontype.cpp:419).
+        assertEquals("Item Weapon Shortblade Up", CombatSoundRules.weaponEquipUpSound(99));
+        assertEquals("Item Weapon Shortblade Down", CombatSoundRules.weaponEquipDownSound(-5));
+        assertEquals("Item Weapon Bow", CombatSoundRules.ITEM_WEAPON_BOW);
+        assertEquals("Item Weapon Crossbow", CombatSoundRules.ITEM_WEAPON_CROSSBOW);
+        assertEquals("Item Ammo", CombatSoundRules.ITEM_AMMO);
+    }
+
+    // character.cpp:1017-1021 @ f4bec41: bowstring draw/loose are
+    // NIF "sound:" text keys, not record fields; pinned unresolved.
+    @Test
+    void bowLooseSoundStaysUnresolved() {
+        assertEquals("", CombatSoundRules.bowLooseSound(9));
+        assertEquals("", CombatSoundRules.bowLooseSound(10));
+        assertEquals("", CombatSoundRules.bowLooseSound(1));
+    }
+
+    // combat.cpp:224-308, 281-288 @ f4bec41: projectileHit plays
+    // no generic hit sound; only the unaware-victim critical.
+    @Test
+    void projectileHitSoundOnlyCriticalOnUnaware() {
+        assertEquals("critical damage", CombatSoundRules.projectileHitSound(true, true, false));
+        assertEquals("", CombatSoundRules.projectileHitSound(true, false, false));
+        assertEquals("", CombatSoundRules.projectileHitSound(true, true, true));
+        assertEquals("", CombatSoundRules.projectileHitSound(false, true, false));
+        assertEquals("", CombatSoundRules.projectileHitSound(false, false, false));
     }
 }

@@ -226,6 +226,8 @@ public final class CellSceneBuilder {
     public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> soundSink;
     /** App-supplied positional combat sound sink (resolved play); receives NPC swing/hit/block plays from the mannequin (soundmanagerimp.cpp:518-570 @ f4bec41). Null = silent. */
     public java.util.function.Consumer<io.github.jvmmw.esm.CombatSoundRules.PositionalPlay> positionalCombatSoundSink;
+    /** App-supplied bolt hit-sound sink (GL hit point + slot effects); null = silent. */
+    public ProjectilePool.ImpactSoundSink boltHitSoundSink;
     /** App-supplied werewolf flag for the bed-activation decision (activator.cpp:118-129, mechanicsmanagerimp.cpp:939-943 @ f4bec41). Null = not a werewolf. */
     public java.util.function.BooleanSupplier bedPlayerWerewolf;
     /** App-supplied enemies-nearby flag for the bed decision (mechanicsmanagerimp.cpp:945-949 @ f4bec41). Null = none nearby. */
@@ -447,6 +449,11 @@ public final class CellSceneBuilder {
         mannequin.pendingShotCount = 0;
         projectiles.attach(buildingRoot);
         projectiles.setBursts(bursts);
+        projectiles.setImpactSoundSink((px, py, pz, element, mgefs) -> {
+            if (boltHitSoundSink != null) {
+                boltHitSoundSink.onImpact(px, py, pz, element, mgefs);
+            }
+        });
         projectiles.setEmitterResolver(this::hitEmitter);
         mannequin.setParticleBursts(bursts);
         mannequin.setPositionalCombatSoundSink(this::playPositionalCombatSound);

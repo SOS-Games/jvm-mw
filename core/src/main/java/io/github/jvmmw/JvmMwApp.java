@@ -696,6 +696,25 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             playPositionalSound(sound, ref.pos[0], ref.pos[1], ref.pos[2]);
         };
+        // Bolt hit sounds (spellcasting.cpp:559-569 @ f4bec41): the
+        // first effect line carrying a hit sound plays positionally
+        // at the GL hit point (converted to TES here).
+        builder.boltHitSoundSink = (px, py, pz, element, mgefs) -> {
+            if (audio == null || loadedCell == null || mgefs == null) {
+                return;
+            }
+            for (io.github.jvmmw.esm.EsmMagicEffect mgef : mgefs) {
+                if (mgef == null || mgef.hitSound == null || mgef.hitSound.isEmpty()) {
+                    continue;
+                }
+                io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+                    mgef.hitSound.toLowerCase(java.util.Locale.ROOT));
+                if (sound != null) {
+                    playPositionalSound(sound, px, -pz, py);
+                }
+                break;
+            }
+        };
         // Positional NPC combat sounds (batch 13): pan/pitch ride
         // the libGDX Sound backend (pan is mono-only on desktop).
         // The gain already folds distance and caller volume; do
@@ -3637,11 +3656,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 queueMessage(key);
             }
             // spellcasting.cpp:320-330 @ f4bec41: the school failure
-            // sound plays. Silent until SKIL school sounds are parsed.
+            // sound plays (synthesized per-school table, store.cpp:889-894).
             if (result.decision().refusal()
                     == io.github.jvmmw.actor.CastOnUseItem.Refusal.INSUFFICIENT_CHARGE) {
                 String failId = io.github.jvmmw.esm.CombatSoundRules.insufficientChargeSound(
-                    enchant, mgefs, new String[0]);
+                    enchant, mgefs, io.github.jvmmw.esm.CombatSoundRules.schoolFailureSounds());
                 if (!failId.isEmpty()) {
                     playUiSound(failId);
                 }
@@ -12176,6 +12195,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (EquipRules.equipUnit(wornUnits, unit) == null) {
             return;
         }
+        // Weapon draw sound by weapon type (character.cpp:1474-1478 @ f4bec41).
+        String upSound = io.github.jvmmw.esm.CombatSoundRules.weaponEquipUpSound(unit.obj.weaponType);
+        if (!upSound.isEmpty()) {
+            playUiSound(upSound);
+        }
         syncWornUnitsToStore();
         refreshAvatarDressing();
         refreshInventoryPane();
@@ -12195,6 +12219,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         for (int slot = 0; slot < EquipRules.SLOT_NAMES.length; slot++) {
             if (wornUnits.get(slot) == unit) {
                 EquipRules.unequipUnitSlot(wornUnits, slot);
+                // Weapon sheathe sound by weapon type (character.cpp:1415-1417 @ f4bec41).
+                if (unit.obj != null) {
+                    String downSound = io.github.jvmmw.esm.CombatSoundRules.weaponEquipDownSound(
+                        unit.obj.weaponType);
+                    if (!downSound.isEmpty()) {
+                        playUiSound(downSound);
+                    }
+                }
                 syncWornUnitsToStore();
                 refreshAvatarDressing();
                 break;

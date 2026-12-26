@@ -23,7 +23,12 @@ import java.util.Random;
  * landed weapon hit is silent, and SOUND_GEN (loadsndg.hpp:26-36)
  * holds creature foot/vocal sounds only. This class mirrors those
  * three mechanisms separately: {@link #resolve} for combat events,
- * {@link #resolveSoundGen} for creature soundgen rows.
+ * {@link #resolveSoundGen} for creature soundgen rows. Bow equip
+ * (draw/sheathe) and projectile-impact sounds resolve by weapon
+ * type and hit state ({@link #weaponEquipUpSound},
+ * {@link #projectileHitSound}); the bowstring draw/loose sounds
+ * have no record source upstream and stay unresolved (see
+ * {@link #bowLooseSound}).
  */
 public final class CombatSoundRules {
     /** Combat event kinds a caller can already distinguish at a strike site. */
@@ -241,8 +246,48 @@ public final class CombatSoundRules {
         return sound == null ? "" : sound;
     }
 
-    /** MEDT school index upstream defaults the failure school to (spellcasting.cpp:320 @ f4bec41): Alteration. */
+    /** MEDT school indices (loadskil.cpp:148-155 @ f4bec41): Alteration, Conjuration, Destruction, Illusion, Mysticism, Restoration. */
     public static final int SCHOOL_ALTERATION = 0;
+    public static final int SCHOOL_CONJURATION = 1;
+    public static final int SCHOOL_DESTRUCTION = 2;
+    public static final int SCHOOL_ILLUSION = 3;
+    public static final int SCHOOL_MYSTICISM = 4;
+    public static final int SCHOOL_RESTORATION = 5;
+    /** {@code MagicSchool::Length} (loadskil.hpp:29 @ f4bec41). */
+    public static final int SCHOOL_COUNT = 6;
+
+    /** Lowercase school ids upstream synthesizes sound names from (store.cpp:889-894 @ f4bec41), in MEDT order. */
+    private static final String[] SCHOOL_SOUND_IDS = {
+        "alteration", "conjuration", "destruction", "illusion", "mysticism", "restoration",
+    };
+
+    /**
+     * Per-school failure SOUN ids in MEDT order (0 Alteration ..
+     * 5 Restoration), ready to hand to {@link #insufficientChargeSound}.
+     * Upstream synthesizes them with no SKIL subrecord involved:
+     * {@code "Spell Failure " + id} where {@code id} is the lowercase
+     * school name (store.cpp:889-894, 926 @ f4bec41; the {@code
+     * MagicSchool} fields are declared at loadskil.hpp:19-33), e.g.
+     * {@code "Spell Failure alteration"}. The same synthesis builds
+     * the area/bolt/cast/hit sounds (store.cpp:923-927). A fresh
+     * array each call, so callers may keep or mutate it freely.
+     */
+    public static String[] schoolFailureSounds() {
+        String[] sounds = new String[SCHOOL_COUNT];
+        for (int school = 0; school < SCHOOL_COUNT; school++) {
+            sounds[school] = "Spell Failure " + SCHOOL_SOUND_IDS[school];
+        }
+        return sounds;
+    }
+
+    /**
+     * Failure SOUN id for one MEDT school index, or {@code ""} for
+     * a school outside 0..5 (upstream's {@code MagicSchool} lookup
+     * bounds, loadskil.cpp:157-162 @ f4bec41).
+     */
+    public static String schoolFailureSound(int school) {
+        return school < 0 || school >= SCHOOL_COUNT ? "" : "Spell Failure " + SCHOOL_SOUND_IDS[school];
+    }
 
     /**
      * School whose failure sound an insufficient-charge refusal
@@ -266,8 +311,9 @@ public final class CombatSoundRules {
      * school, the skill's {@code MagicSchool.mFailureSound}
      * (loadskil.hpp:19-33 @ f4bec41). {@code failureSoundBySchool}
      * is indexed by MEDT school (0 Alteration .. 5 Restoration, as
-     * in {@link EsmMagicEffect#school}); the caller fills it from
-     * the SKIL school records. A null table, a school past its
+     * in {@link EsmMagicEffect#school}); pass {@link #schoolFailureSounds()},
+     * since upstream synthesizes the names and no SKIL subrecord
+     * carries them. A null table, a school past its
      * end, or an empty entry resolves {@code ""}, upstream's empty
      * RefId; playback stays with the caller ({@code playUiSound}
      * no-ops on a missing SOUN record either way).
@@ -280,6 +326,96 @@ public final class CombatSoundRules {
         }
         String sound = failureSoundBySchool[school];
         return sound == null ? "" : sound;
+    }
+
+    /** Weapon-type sound bases for the equip up/down ids (weapontype.cpp @ f4bec41): bow, crossbow, and ammo. */
+    public static final String ITEM_WEAPON_BOW = "Item Weapon Bow";
+    public static final String ITEM_WEAPON_CROSSBOW = "Item Weapon Crossbow";
+    public static final String ITEM_AMMO = "Item Ammo";
+
+    /**
+     * Sound id played when a weapon of this type is drawn/equipped
+     * (the "Up" sound, weapon.cpp:123-128 @ f4bec41), keyed purely
+     * by weapon type: the type's base id (weapontype.cpp:261 for
+     * the bow, 279 crossbow, 315/333 ammo) plus {@code " Up"}
+     * (loadweap.hpp:120-121). For a bow this is the draw-from-
+     * inventory sound ({@code "Item Weapon Bow Up"}), played at the
+     * actor on equip (character.cpp:1474-1478, only for a real
+     * weapon) and, for thrown weapons, again at shoot-attach
+     * (weaponanimation.cpp:70-77 @ f4bec41; type 11 resolves the
+     * Blunt base there). Types whose base is empty upstream
+     * (PickProbe -4, HandToHand -3, Spell -2, None -1) resolve
+     * {@code ""}; unknown types take the ShortBlade fallback
+     * (weapontype.cpp:419), as in {@link CombatRules#weaponClassFor}.
+     * This is not the bowstring pull: see {@link #bowLooseSound}.
+     */
+    public static String weaponEquipUpSound(int weaponType) {
+        String base = weaponSoundBase(weaponType);
+        return base.isEmpty() ? "" : base + " Up";
+    }
+
+    /**
+     * Sound id played when a weapon of this type is sheathed/put
+     * away (the "Down" sound, weapon.cpp:130-135 @ f4bec41): the
+     * type's base id plus {@code " Down"} (loadweap.hpp:120), at the
+     * actor on unequip (character.cpp:1308-1313, 1415-1417 @
+     * f4bec41). Same type table and {@code ""} cases as
+     * {@link #weaponEquipUpSound}.
+     */
+    public static String weaponEquipDownSound(int weaponType) {
+        String base = weaponSoundBase(weaponType);
+        return base.isEmpty() ? "" : base + " Down";
+    }
+
+    /**
+     * Bowstring loose (and string-draw) sound: always {@code ""}
+     * here, because upstream resolves no record field for it. The
+     * bow/crossbow animation carries {@code sound: <SOUN id>} text
+     * keys that the character controller plays verbatim at the
+     * actor (character.cpp:1017-1021 @ f4bec41), for player and NPC
+     * bows alike; the {@code shoot release} key itself only looses
+     * the projectile (character.cpp:1154-1161, weaponanimation.cpp:
+     * 102-173, neither plays a ranged sound). Until the Java KF
+     * text-key dispatch plays {@code sound:} keys, no pure resolver
+     * can name this sound; this method pins that gap at the release
+     * site so wiring stays in one place.
+     */
+    public static String bowLooseSound(int weaponType) {
+        return "";
+    }
+
+    /**
+     * Sound of a physical projectile landing (arrow, bolt, or
+     * thrown weapon): upstream plays no generic hit sound
+     * (projectileHit, combat.cpp:224-308 @ f4bec41, and the launch
+     * in projectilemanager.cpp:364-386 is silent too); the only
+     * impact sound is {@code "critical damage"} when the shot
+     * lands on a victim unaware of the player attacker and not
+     * knocked down (combat.cpp:281-288). {@code unaware} already
+     * carries the player-attacker condition upstream
+     * (combat.cpp:278-279), matching the ranged gate the mannequin
+     * applies before playing {@link Kind#CRITICAL}. Everything
+     * else, including a miss (combat.cpp:244-250) and a knocked-
+     * down victim, resolves {@code ""}. Thrown-weapon whooshes are
+     * not this method's concern: they already ship through
+     * {@link #swingSound} (Thrown is never the Ranged exclusion).
+     */
+    public static String projectileHitSound(boolean hit, boolean unaware, boolean knockedDown) {
+        return hit && unaware && !knockedDown ? CRITICAL_DAMAGE : "";
+    }
+
+    /** Per-weapon-type equip sound base (the weapontype.cpp statics @ f4bec41); empty for the soundless pseudo types. */
+    private static String weaponSoundBase(int weaponType) {
+        return switch (weaponType) {
+            case 9 -> ITEM_WEAPON_BOW;
+            case 10 -> ITEM_WEAPON_CROSSBOW;
+            case 12, 13 -> ITEM_AMMO;
+            case 1, 2 -> "Item Weapon Longblade";
+            case 6 -> "Item Weapon Spear";
+            case 3, 4, 5, 7, 8, 11 -> "Item Weapon Blunt";
+            case -4, -3, -2, -1 -> "";
+            default -> "Item Weapon Shortblade";
+        };
     }
 
     /** Min-distance fallback when the GMST defaults are absent (the no-DATA byte curve). */

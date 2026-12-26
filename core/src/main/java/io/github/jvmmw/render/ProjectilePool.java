@@ -49,7 +49,7 @@ public final class ProjectilePool {
     /** Element index of the grey failed-cast fizzle puff. */
     public static final int FIZZLE_KIND = 5;
 
-    private static final class Slot {
+    static final class Slot {
         boolean active;
         float px;
         float py;
@@ -114,6 +114,30 @@ public final class ProjectilePool {
         this.bursts = bursts;
     }
 
+    /**
+     * Spell-bolt impact notification for hit-sound playback: fired
+     * once per forwardBurst at the interpolated GL hit point with
+     * the slot element and effect lines, mirroring burst forwarding
+     * beside it. Upstream resolves and plays each line's hit sound
+     * after inflict centers on the hit position
+     * (projectilemanager.cpp:598,612 @ f4bec41;
+     * spellcasting.cpp:559-569 @ f4bec41); resolution stays with
+     * the integrator, the pool only forwards slot data. Fires
+     * whether or not bursts are wired; null keeps today's
+     * behaviour exactly.
+     */
+    @FunctionalInterface
+    public interface ImpactSoundSink {
+        void onImpact(float px, float py, float pz, int element, EsmMagicEffect[] mgefs);
+    }
+
+    /** Spell-bolt impact-sound owner; null until the cell builder wires it. */
+    private ImpactSoundSink impactSoundSink;
+
+    public void setImpactSoundSink(ImpactSoundSink sink) {
+        this.impactSoundSink = sink;
+    }
+
     /** Hit-NIF emitter definitions by magic effect (null: provisional bursts). */
     private Function<EsmMagicEffect, NifParticleRules.Definition> emitterResolver;
 
@@ -133,7 +157,10 @@ public final class ProjectilePool {
         return new float[] {0f, 0f, 0f};
     }
 
-    private void forwardBurst(Slot slot) {
+    void forwardBurst(Slot slot) {
+        if (impactSoundSink != null) {
+            impactSoundSink.onImpact(slot.px, slot.py, slot.pz, slot.element, slot.mgefs);
+        }
         if (bursts == null) {
             return;
         }
