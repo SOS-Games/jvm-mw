@@ -2598,6 +2598,20 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Proximity greeting dispatch (actors.cpp:541-548 @ f4bec41). */
+    public void setGreetingListener(NpcMannequin.GreetingListener listener) {
+        if (mannequin != null) {
+            mannequin.setGreetingListener(listener);
+        }
+    }
+
+    /** Player death for the greeting poll, handed in per frame. */
+    public void setPlayerDead(boolean dead) {
+        if (mannequin != null) {
+            mannequin.setPlayerDead(dead);
+        }
+    }
+
     /** Player werewolf form and claw multiplier, handed in per frame. */
     public void setPlayerWerewolf(boolean werewolf, float clawMult) {
         if (mannequin != null) {

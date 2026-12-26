@@ -122,4 +122,156 @@ class DetectionRulesTest {
         assertTrue(DetectionRules.withinHelloRange(0f, -5));
         assertFalse(DetectionRules.withinHelloRange(1f, -5));
     }
+
+    // ---- Proximity greeting (actors.cpp:477-573 @ f4bec41) ----
+    // Vanilla: hello 30 * multiplier 6 = 180 range, reset 512,
+    // duration 4s / 0.25s poll = 16 ticks, first dispatch on poll 2.
+
+    private static final float HELLO_RANGE = 180f;
+    private static final float RESET_RANGE = 512f;
+    private static final int DURATION_TICKS = 16;
+    private static final float NEAR_SQ = 100f * 100f;
+
+    private static boolean poll(DetectionRules.GreetingTracker tracker,
+                                boolean eligible, float distSq) {
+        return tracker.updateTick(eligible, distSq, HELLO_RANGE, RESET_RANGE, DURATION_TICKS);
+    }
+
+    @Test
+    void greetingDistanceTimesMultiplierWithClamps() {
+        // actors.cpp:523-524 @ f4bec41; defaultgmsts.cpp:1929-1930 @ f4bec41.
+        assertEquals(180f, DetectionRules.greetingDistance(30, 6), 0f);
+        assertEquals(180f, DetectionRules.greetingDistance(
+            DetectionRules.effectiveNpcHello(-1),
+            DetectionRules.GREET_DISTANCE_MULTIPLIER_DEFAULT), 0f);
+        assertEquals(0f, DetectionRules.greetingDistance(0, 6), 0f);
+        assertEquals(0f, DetectionRules.greetingDistance(-5, 6), 0f);
+        assertEquals(0f, DetectionRules.greetingDistance(30, 0), 0f);
+        assertEquals(0f, DetectionRules.greetingDistance(30, -2), 0f);
+        assertEquals(16, DetectionRules.greetingDurationTicks(4));
+        assertEquals(4, DetectionRules.greetingDurationTicks(1));
+        assertEquals(0, DetectionRules.greetingDurationTicks(0));
+        assertEquals(0.25f, DetectionRules.GREETING_POLL_SECONDS, 0f);
+        assertEquals(2, DetectionRules.GREETING_INITIAL_DELAY_TICKS);
+    }
+
+    @Test
+    void greetingFiresOnSecondEligiblePollOnly() {
+        DetectionRules.GreetingTracker tracker = new DetectionRules.GreetingTracker();
+        assertEquals(DetectionRules.GreetingState.NONE, tracker.state());
+        assertEquals(0, tracker.timer());
+        // Poll 1: timer 0 -> 1, below the initial delay of 2.
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertEquals(DetectionRules.GreetingState.NONE, tracker.state());
+        assertEquals(1, tracker.timer());
+        // Poll 2: dispatch; the same poll's InProgress step sets timer 1.
+        assertTrue(poll(tracker, true, NEAR_SQ));
+        assertEquals(DetectionRules.GreetingState.IN_PROGRESS, tracker.state());
+        assertEquals(1, tracker.timer());
+        tracker.dispatchOutcome(true);
+        assertEquals(DetectionRules.GreetingState.IN_PROGRESS, tracker.state());
+        assertEquals(1, tracker.timer());
+    }
+
+    @Test
+    void greetingRangeBoundaryIsInclusive() {
+        DetectionRules.GreetingTracker atEdge = new DetectionRules.GreetingTracker();
+        assertFalse(poll(atEdge, true, HELLO_RANGE * HELLO_RANGE));
+        assertTrue(poll(atEdge, true, HELLO_RANGE * HELLO_RANGE));
+
+        DetectionRules.GreetingTracker pastEdge = new DetectionRules.GreetingTracker();
+        for (int i = 0; i < 3; i++) {
+            assertFalse(poll(pastEdge, true, 181f * 181f));
+        }
+        assertEquals(DetectionRules.GreetingState.NONE, pastEdge.state());
+        assertEquals(0, pastEdge.timer());
+    }
+
+    @Test
+    void greetingBlockedPollHoldsNoneTimer() {
+        // LOS blocked / unaware polls neither advance nor clear the
+        // held timer (actors.cpp:536-539 @ f4bec41 increments only).
+        DetectionRules.GreetingTracker tracker = new DetectionRules.GreetingTracker();
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertFalse(poll(tracker, false, NEAR_SQ));
+        assertEquals(1, tracker.timer());
+        assertTrue(poll(tracker, true, NEAR_SQ));
+    }
+
+    @Test
+    void greetingNoneTimerSurvivesExcursionPastReset() {
+        // The >= reset clear skips None state (actors.cpp:565 @ f4bec41),
+        // so one held poll fires on the first poll back in range.
+        DetectionRules.GreetingTracker tracker = new DetectionRules.GreetingTracker();
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertFalse(poll(tracker, false, 600f * 600f));
+        assertEquals(DetectionRules.GreetingState.NONE, tracker.state());
+        assertEquals(1, tracker.timer());
+        assertTrue(poll(tracker, true, NEAR_SQ));
+    }
+
+    @Test
+    void greetingInProgressExpiresToDoneAndStaysQuiet() {
+        DetectionRules.GreetingTracker tracker = new DetectionRules.GreetingTracker();
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertTrue(poll(tracker, true, NEAR_SQ));
+        tracker.dispatchOutcome(true);
+        // Fire poll left timer 1; polls 2..16 of 16 still in progress.
+        for (int i = 0; i < 15; i++) {
+            assertFalse(poll(tracker, true, NEAR_SQ));
+            assertEquals(DetectionRules.GreetingState.IN_PROGRESS, tracker.state());
+        }
+        // Timer 17 > 16: expires to Done (actors.cpp:555-562 @ f4bec41).
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertEquals(DetectionRules.GreetingState.DONE, tracker.state());
+        // Standing in range never re-fires from Done.
+        for (int i = 0; i < 5; i++) {
+            assertFalse(poll(tracker, true, NEAR_SQ));
+        }
+        assertEquals(DetectionRules.GreetingState.DONE, tracker.state());
+    }
+
+    @Test
+    void greetingFailedDispatchLandsDoneAtOnce() {
+        // say() false -> Done (actors.cpp:545-546 @ f4bec41).
+        DetectionRules.GreetingTracker tracker = new DetectionRules.GreetingTracker();
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertTrue(poll(tracker, true, NEAR_SQ));
+        tracker.dispatchOutcome(false);
+        assertEquals(DetectionRules.GreetingState.DONE, tracker.state());
+        assertEquals(0, tracker.timer());
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertFalse(poll(tracker, true, NEAR_SQ));
+    }
+
+    @Test
+    void greetingReapproachRefiresAfterResetDistance() {
+        DetectionRules.GreetingTracker tracker = new DetectionRules.GreetingTracker();
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertTrue(poll(tracker, true, NEAR_SQ));
+        tracker.dispatchOutcome(false);
+        assertEquals(DetectionRules.GreetingState.DONE, tracker.state());
+        // Just inside the reset distance Done survives (clear is >=).
+        assertFalse(poll(tracker, false, 511f * 511f));
+        assertEquals(DetectionRules.GreetingState.DONE, tracker.state());
+        // At the reset distance the approach rearms (actors.cpp:565 @ f4bec41).
+        assertFalse(poll(tracker, false, RESET_RANGE * RESET_RANGE));
+        assertEquals(DetectionRules.GreetingState.NONE, tracker.state());
+        assertEquals(0, tracker.timer());
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertTrue(poll(tracker, true, NEAR_SQ));
+    }
+
+    @Test
+    void greetingHardResetRearmsFromHeldTimer() {
+        // Hostile/fighting entry resets in the mannequin
+        // (actors.cpp:487-494 @ f4bec41); the held poll is discarded.
+        DetectionRules.GreetingTracker tracker = new DetectionRules.GreetingTracker();
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        tracker.reset();
+        assertEquals(DetectionRules.GreetingState.NONE, tracker.state());
+        assertEquals(0, tracker.timer());
+        assertFalse(poll(tracker, true, NEAR_SQ));
+        assertTrue(poll(tracker, true, NEAR_SQ));
+    }
 }

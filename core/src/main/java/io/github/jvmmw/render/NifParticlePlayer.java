@@ -75,6 +75,11 @@ public final class NifParticlePlayer {
     // Gravity specs mapped into caller space at spawn (parallel to def.gravities).
     private float[][] gravityPos = new float[0][];
     private float[][] gravityDir = new float[0][];
+    // Bomb specs mapped into caller space at spawn (parallel to def.bombs).
+    private float[][] bombPos = new float[0][];
+    private float[][] bombDir = new float[0][];
+    /** Seconds since spawn; gates bomb windows (spawn epoch, as in ParticleBursts). */
+    private float elapsedSinceSpawn;
 
     private SceneNode root;
     private SceneNode[] nodes;
@@ -179,9 +184,11 @@ public final class NifParticlePlayer {
         }
         spawned = true;
         emitAcc = 0f;
+        elapsedSinceSpawn = 0f;
         nextSlot = 0;
         killAll();
         mapGravities();
+        mapBombs();
         seedStored();
     }
 
@@ -196,6 +203,20 @@ public final class NifParticlePlayer {
             gravityPos[i][1] += origin[1];
             gravityPos[i][2] += origin[2];
             applyBasis(spec.direction, gravityDir[i]);
+        }
+    }
+
+    private void mapBombs() {
+        int n = def.bombs.size();
+        bombPos = new float[n][3];
+        bombDir = new float[n][3];
+        for (int i = 0; i < n; i++) {
+            NifParticleRules.BombSpec spec = def.bombs.get(i);
+            applyBasis(spec.position, bombPos[i]);
+            bombPos[i][0] += origin[0];
+            bombPos[i][1] += origin[1];
+            bombPos[i][2] += origin[2];
+            applyBasis(spec.direction, bombDir[i]);
         }
     }
 
@@ -285,6 +306,7 @@ public final class NifParticlePlayer {
         if (dt <= 0f || !spawned) {
             return;
         }
+        elapsedSinceSpawn += dt;
         if (DebugVars.particles && def.rate > 0f) {
             emitAcc += def.rate * dt;
             int spawn = (int) emitAcc;
@@ -307,6 +329,20 @@ public final class NifParticlePlayer {
                 vx[slot] += scratchDv[0];
                 vy[slot] += scratchDv[1];
                 vz[slot] += scratchDv[2];
+            }
+            for (int b = 0; b < def.bombs.size(); b++) {
+                NifParticleRules.BombSpec spec = def.bombs.get(b);
+                if (elapsedSinceSpawn >= spec.startTime
+                        && elapsedSinceSpawn < spec.startTime + spec.duration) {
+                    NifParticleRules.bombDeltaVel(spec.decayType, spec.symmetryType,
+                        spec.range, spec.strength,
+                        bombPos[b][0], bombPos[b][1], bombPos[b][2],
+                        bombDir[b][0], bombDir[b][1], bombDir[b][2],
+                        px[slot], py[slot], pz[slot], dt, scratchDv);
+                    vx[slot] += scratchDv[0];
+                    vy[slot] += scratchDv[1];
+                    vz[slot] += scratchDv[2];
+                }
             }
             px[slot] += vx[slot] * dt;
             py[slot] += vy[slot] * dt;

@@ -186,4 +186,108 @@ public final class DetectionRules {
         }
         return lo;
     }
+
+    // ---- Proximity greeting (actors.cpp:477-573 @ f4bec41) ----
+
+    /** actors.cpp:240 @ f4bec41: greeting state polls every 0.25s. */
+    public static final float GREETING_POLL_SECONDS = 0.25f;
+
+    /** actors.cpp:541 @ f4bec41: qualifying polls before the "hello" dispatch. */
+    public static final int GREETING_INITIAL_DELAY_TICKS = 2;
+
+    // Vanilla GMST defaults (defaultgmsts.cpp:1929-1930, :1730 @ f4bec41):
+    // iGreetDistanceMultiplier 6, iGreetDuration 4, fGreetDistanceReset 512.
+    public static final int GREET_DISTANCE_MULTIPLIER_DEFAULT = 6;
+    public static final int GREET_DURATION_DEFAULT_SECONDS = 4;
+    public static final float GREET_DISTANCE_RESET_DEFAULT = 512f;
+
+    /**
+     * Greeting voice range (actors.cpp:523-524 @ f4bec41): the AIDT
+     * hello setting times the GMST multiplier. Negative inputs clamp
+     * to zero, as no negative range can admit a distance.
+     */
+    public static float greetingDistance(int effectiveHello, int multiplier) {
+        return Math.max(0, effectiveHello) * (float) Math.max(0, multiplier);
+    }
+
+    /** In-progress length in polls (actors.cpp:555 @ f4bec41). */
+    public static int greetingDurationTicks(int durationSeconds) {
+        return (int) (durationSeconds / GREETING_POLL_SECONDS);
+    }
+
+    /** GreetingState (greetingstate.hpp:6-11 @ f4bec41). */
+    public enum GreetingState { NONE, IN_PROGRESS, DONE }
+
+    /**
+     * Per-actor greeting decision (actors.cpp:532-569 @ f4bec41), one
+     * poll per {@link #updateTick} call. The caller owns the hard
+     * gates (combat, swimming, package, paralysis — actors.cpp:487-494
+     * @ f4bec41) via {@link #reset}, the 3D distance squared, and the
+     * eligible verdict (range handled here; player-dead, hidden, LOS
+     * and awareness upstream at :536-539 @ f4bec41 arrive folded into
+     * {@code eligible}). Returns true exactly on the dispatch poll:
+     * the caller then makes the say("hello") call (actors.cpp:545
+     * @ f4bec41) and reports it through {@link #dispatchOutcome}.
+     */
+    public static final class GreetingTracker {
+        private GreetingState state = GreetingState.NONE;
+        private int timer;
+
+        public GreetingState state() {
+            return state;
+        }
+
+        public int timer() {
+            return timer;
+        }
+
+        /** Hard-gate reset (actors.cpp:491-493 @ f4bec41). */
+        public void reset() {
+            state = GreetingState.NONE;
+            timer = 0;
+        }
+
+        /**
+         * One 0.25s poll in upstream order: a None-state increment
+         * may dispatch, an InProgress timer may expire to Done, then
+         * the >= reset distance returns any non-None state to None
+         * (:565-569 @ f4bec41). A None timer held across lapses or
+         * excursions is upstream behavior, not a bug: only the reset
+         * above and {@link #reset} clear it.
+         */
+        public boolean updateTick(boolean eligible, float distSq, float helloRange,
+                                  float resetRange, int durationTicks) {
+            boolean fired = false;
+            if (state == GreetingState.NONE) {
+                if (eligible && distSq <= helloRange * helloRange) {
+                    timer++;
+                }
+                if (timer >= GREETING_INITIAL_DELAY_TICKS) {
+                    state = GreetingState.IN_PROGRESS;
+                    fired = true;
+                    timer = 0;
+                }
+            }
+            if (state == GreetingState.IN_PROGRESS) {
+                timer++;
+                if (timer > durationTicks) {
+                    state = GreetingState.DONE;
+                    timer = 0;
+                }
+            }
+            if (state != GreetingState.NONE && distSq >= resetRange * resetRange) {
+                state = GreetingState.NONE;
+                timer = 0;
+            }
+            return fired;
+        }
+
+        /** say() returned false: the dispatch lands Done at once (:545-546 @ f4bec41). */
+        public void dispatchOutcome(boolean said) {
+            if (!said && state == GreetingState.IN_PROGRESS) {
+                state = GreetingState.DONE;
+                timer = 0;
+            }
+        }
+    }
 }

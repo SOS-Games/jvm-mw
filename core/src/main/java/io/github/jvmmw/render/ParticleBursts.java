@@ -27,7 +27,12 @@ import java.util.Random;
  * nifloader.cpp:1296-1335 @ f4bec41 (ParticleShooter math in
  * particle.cpp:203-217 @ f4bec41), with no emitter data bound
  * the provisional Java constants below remain the fallback,
- * unchanged. Burst life/size/speed kinds were provisional
+ * unchanged. Retained NiParticleBomb modifiers on the bound
+ * definition play as timed force windows in {@link #step}
+ * (particle.cpp:384-425 @ f4bec41; window from
+ * nifloader.cpp:1198-1200 @ f4bec41, epoch = burst spawn);
+ * definitions without bombs step exactly as before. Burst
+ * life/size/speed kinds were provisional
  * because upstream values lived in uninspected VFX NIF assets;
  * they are never MGEF-derived. Rotation is omitted: upstream
  * leaves NiParticleRotation unused (nifloader.cpp:1212-1215
@@ -105,6 +110,7 @@ public final class ParticleBursts {
     private int nextSlot;
     private NifParticleRules.Definition boundEmitter;
     private final Random rng = new Random(1234L);
+    private final float[] scratchDv = new float[3];
 
     private SceneNode root;
     private SceneNode[] nodes;
@@ -366,6 +372,26 @@ public final class ParticleBursts {
                     } else {
                         vy[p] -= dv;
                     }
+                    if (def != null && !def.bombs.isEmpty()) {
+                        // ParticleBomb windows (nifloader.cpp:1198-1200
+                        // @ f4bec41): force applies only while the
+                        // burst age is inside [startTime,
+                        // startTime+duration). Spec position/direction
+                        // share the gravity specs' pool space above.
+                        for (NifParticleRules.BombSpec bomb : def.bombs) {
+                            if (slotAge[slot] >= bomb.startTime
+                                    && slotAge[slot] < bomb.startTime + bomb.duration) {
+                                NifParticleRules.bombDeltaVel(bomb.decayType,
+                                    bomb.symmetryType, bomb.range, bomb.strength,
+                                    bomb.position[0], bomb.position[1], bomb.position[2],
+                                    bomb.direction[0], bomb.direction[1], bomb.direction[2],
+                                    px[p], py[p], pz[p], dt, scratchDv);
+                                vx[p] += scratchDv[0];
+                                vy[p] += scratchDv[1];
+                                vz[p] += scratchDv[2];
+                            }
+                        }
+                    }
                     px[p] += vx[p] * dt;
                     py[p] += vy[p] * dt;
                     pz[p] += vz[p] * dt;
@@ -376,6 +402,20 @@ public final class ParticleBursts {
                 slotActive[slot] = false;
             }
         }
+    }
+
+    /** Pool-space velocity of particle {@code p} (slot * PARTS_PER_BURST + index). */
+    public void velocity(int p, float[] out) {
+        out[0] = vx[p];
+        out[1] = vy[p];
+        out[2] = vz[p];
+    }
+
+    /** Pool-space position of particle {@code p} (slot * PARTS_PER_BURST + index). */
+    public void position(int p, float[] out) {
+        out[0] = px[p];
+        out[1] = py[p];
+        out[2] = pz[p];
     }
 
     public int liveParticleCount() {

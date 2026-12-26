@@ -561,6 +561,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             return value != 0f;
         };
         builder.setDiseaseListener(this::onPlayerContractedDisease);
+        // Proximity greeting dispatch (actors.cpp:541-548 @ f4bec41).
+        builder.setGreetingListener((ref, npcId) -> {
+            EsmNpc npc = loadedCell == null || npcId == null ? null
+                : loadedCell.npcs.get(npcId.toLowerCase(java.util.Locale.ROOT));
+            return npc != null && dialogueManager != null
+                && dialogueManager.say(crimeSayActor(npc, false), "hello");
+        });
         // Lua Died/Hit local events (luamanagerimp.cpp:482-487,585-626 @ f4bec41).
         builder.setLuaDeathListener(ref -> {
             if (luaHost != null && luaHandles != null && ref != null) {
@@ -16654,6 +16661,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.setPlayerContactState(-(float) Math.sin(Math.toRadians(pitch)),
                 properSwimming || DebugVars.travelMode);
             cellBuilder.setPlayerSwimming(properSwimming);
+            cellBuilder.setPlayerDead(playerVitals.dead());
         cellBuilder.setCrimeGmsts(crimeGmsts());
             cellBuilder.setMovementGmsts(movementGmsts());
             cellBuilder.setKnockdownGmsts(knockdownGmsts());

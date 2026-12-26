@@ -325,6 +325,22 @@ public final class NpcMannequin {
     private DiseaseListener diseaseListener;
     public void setDiseaseListener(DiseaseListener listener) { this.diseaseListener = listener; }
 
+    /**
+     * Proximity "hello" voice dispatch (actors.cpp:545 @ f4bec41:
+     * DialogueManager->say(actor, "hello")): the app-side seam plays
+     * the line and returns the say() result, false when no line
+     * played. Null listener reads false, so an unwired builder
+     * advances the greeting state to Done without firing again.
+     */
+    public interface GreetingListener { boolean onProximityGreeting(CellRef ref, String npcId); }
+    private GreetingListener greetingListener;
+    public void setGreetingListener(GreetingListener listener) { this.greetingListener = listener; }
+
+    /** Shared hello poll clock (actors.cpp:240,1505-1506,1655 @ f4bec41). */
+    private float helloPollTimer;
+    /** Player dead, handed in per frame (actors.cpp:536 @ f4bec41 gate). */
+    private boolean playerDeadGreeting;
+
     /** Live actor list for the debug path publisher (actorspaths.cpp @ f4bec41). */
     public List<NpcActor> actors() {
         return actors;
@@ -2008,6 +2024,11 @@ public final class NpcMannequin {
         playerSwimming = swimming;
     }
 
+    /** Player death for the greeting poll (actors.cpp:536 @ f4bec41), handed in per frame. */
+    public void setPlayerDead(boolean dead) {
+        playerDeadGreeting = dead;
+    }
+
     /** Player werewolf form and claw multiplier global, handed in per frame. */
     public void setPlayerWerewolf(boolean werewolf, float clawMult) {
         playerWerewolf = werewolf;
@@ -2220,6 +2241,12 @@ public final class NpcMannequin {
         hoursPassedNow = hoursPassed;
         navBudget = 4;
         frameIndex++;
+        helloPollTimer += dt;
+        boolean helloPollDue =
+            helloPollTimer >= io.github.jvmmw.actor.DetectionRules.GREETING_POLL_SECONDS;
+        if (helloPollDue) {
+            helloPollTimer = 0f;
+        }
         updateSneaking(dt);
         int index = 0;
         Iterator<NpcActor> it = actors.iterator();
@@ -2274,6 +2301,9 @@ public final class NpcMannequin {
             }
             if (BulletWorld.readyAt(actor.tesPos[0], actor.tesPos[1])) {
                 updateHostility(actor, dt);
+                if (helloPollDue) {
+                    updateGreetingState(actor);
+                }
                 if (actor.stats != null && actor.stats.getKnockedDown()) {
                     // KNOCKDOWN (character.cpp:2122-2123 @ f4bec41): a downed
                     // actor does not move, fight, or run packages; the timer
@@ -3843,6 +3873,66 @@ public final class NpcMannequin {
             // A landed attacker outranks the player (HostileTargetRules tier 1).
             refreshCombatTarget(actor);
         }
+    }
+
+    /**
+     * Proximity greeting (actors.cpp:477-573 @ f4bec41), polled on the
+     * shared 0.25s hello clock. Hard gates reset the actor's tracker
+     * (actors.cpp:487-494 @ f4bec41): in combat (hostile or a
+     * non-player target here), swimming, paralyzed, or a front
+     * package outside Wander/Travel/None. The eligible verdict folds
+     * the remaining upstream terms (actors.cpp:536-539 @ f4bec41):
+     * player alive, not magically hidden, chest LOS, and the cached
+     * awareness roll; the range test itself rides the tracker. On
+     * the dispatch poll the app plays say("hello") through the
+     * greeting listener. DIFFERS: the between-poll turn-to-player
+     * and idle2 replay (actors.cpp:497-515 @ f4bec41) and GMST-fed
+     * ranges stay unwired; vanilla GMST defaults ride instead.
+     * Creatures never greet: they carry no AIDT hello setting here.
+     */
+    private void updateGreetingState(NpcActor actor) {
+        if (!playerKnown) {
+            return;
+        }
+        if (actor.greeting == null) {
+            actor.greeting = new io.github.jvmmw.actor.DetectionRules.GreetingTracker();
+        }
+        if (actor.creature || actor.npcRecord == null || actor.dead
+                || (actor.vitals != null && actor.vitals.dead())
+                || actorInCombat(actor) || actor.arrestPending
+                || actorSwimmingForAnim(actor)
+                || effectAggregate(actor.effects, MagicRules.EFFECT_PARALYZE) > 0
+                || !greetingPackageAllowed(actor)) {
+            actor.greeting.reset();
+            return;
+        }
+        float dx = playerX - actor.tesPos[0];
+        float dy = playerY - actor.tesPos[1];
+        float dz = playerZ - actor.tesPos[2];
+        float distSq = dx * dx + dy * dy + dz * dz;
+        float chestZ = actor.tesPos[2] + 64f * actor.sz;
+        boolean eligible = !playerDeadGreeting && !playerHidden()
+            && !losBlockedNow(actor, chestZ) && awarenessOfPlayer(actor, true);
+        float helloRange = io.github.jvmmw.actor.DetectionRules.greetingDistance(
+            io.github.jvmmw.actor.DetectionRules.effectiveNpcHello(actor.npcRecord.aiHello),
+            io.github.jvmmw.actor.DetectionRules.GREET_DISTANCE_MULTIPLIER_DEFAULT);
+        if (actor.greeting.updateTick(eligible, distSq, helloRange,
+                io.github.jvmmw.actor.DetectionRules.GREET_DISTANCE_RESET_DEFAULT,
+                io.github.jvmmw.actor.DetectionRules.greetingDurationTicks(
+                    io.github.jvmmw.actor.DetectionRules.GREET_DURATION_DEFAULT_SECONDS))) {
+            boolean said = greetingListener != null
+                && greetingListener.onProximityGreeting(actor.cellRef, combatRefId(actor));
+            actor.greeting.dispatchOutcome(said);
+        }
+    }
+
+    /** Wander/Travel/None front packages admit greetings (actors.cpp:488-489 @ f4bec41). */
+    private static boolean greetingPackageAllowed(NpcActor actor) {
+        if (actor.packages.isEmpty()) {
+            return true;
+        }
+        AiPackage.Kind kind = actor.packages.get(0).kind;
+        return kind == AiPackage.Kind.WANDER || kind == AiPackage.Kind.TRAVEL;
     }
 
     /**
@@ -5490,14 +5580,71 @@ public final class NpcMannequin {
             for (String id : actor.kf.crossedSoundIds(prevTime, actor.idle.loopStop)) {
                 playKfSound(id, actor);
             }
+            emitFootsteps(actor, prevTime, actor.idle.loopStop);
             for (String id : actor.kf.crossedSoundIds(
                     Math.nextDown(actor.idle.loopStart), actor.idle.time)) {
                 playKfSound(id, actor);
             }
+            emitFootsteps(actor, Math.nextDown(actor.idle.loopStart), actor.idle.time);
         } else {
             for (String id : actor.kf.crossedSoundIds(prevTime, actor.idle.time)) {
                 playKfSound(id, actor);
             }
+            emitFootsteps(actor, prevTime, actor.idle.time);
+        }
+    }
+
+    /** KF {@code soundgen:} stride keys in (fromExclusive, toInclusive]. */
+    private void emitFootsteps(NpcActor actor, float fromExclusive, float toInclusive) {
+        for (io.github.jvmmw.esm.FootstepRules.SoundGenKey key
+                : io.github.jvmmw.esm.FootstepRules.crossedSoundGenKeys(
+                    actor.kf.textKeys, fromExclusive, toInclusive)) {
+            playFootstep(key, actor);
+        }
+    }
+
+    /**
+     * Footstep resolution + positional play (character.cpp:1025-1064,
+     * npc.cpp:1184-1241 @ f4bec41). Stance-run is not sourced (no
+     * per-actor run-stance state here); water surface reads as
+     * swimming (no depth split); creatures stay silent until
+     * SOUND_GEN rows are parsed. Fail-open throughout.
+     */
+    private void playFootstep(io.github.jvmmw.esm.FootstepRules.SoundGenKey key, NpcActor actor) {
+        if (key == null || key.silent() || positionalCombatSoundSink == null
+                || currentCell == null || actor == null) {
+            return;
+        }
+        boolean avatar = actor == playerAvatar || actor == firstPersonAvatar;
+        boolean swimming = actorSwimmingForAnim(actor);
+        if (actor.creature) {
+            String id = io.github.jvmmw.esm.FootstepRules.resolveCreatureSound(
+                null, null, null, key.name(), false, swimming, !swimming, combatRng);
+            if (!id.isEmpty()) {
+                playKfSound(id, actor);
+            }
+            return;
+        }
+        boolean flying = avatar && playerAirborne && !swimming;
+        boolean werewolf = avatar ? playerWerewolf
+            : actor.stats != null && actor.stats.isWerewolf();
+        EsmObject boots = avatar ? playerWornObject(SLOT_BOOTS)
+            : actor.armorBySlot == null ? null
+            : (actor.armorBySlot.get(SLOT_BOOTS) == null ? null
+                : actor.armorBySlot.get(SLOT_BOOTS).obj);
+        boolean weaponNone = avatar
+            ? playerWornObject(io.github.jvmmw.esm.EquipRules.SLOT_CARRIED_RIGHT) == null
+            : actor.weaponObj == null;
+        var play = io.github.jvmmw.esm.FootstepRules.resolvePositionalNpc(key,
+            flying, swimming, swimming, !flying, werewolf, false, weaponNone, boots,
+            currentCell.sounds, playerX, playerY, playerZ, playerFwdX, playerFwdY,
+            actor.tesPos[0], actor.tesPos[1], actor.tesPos[2],
+            gmstFloat("faudiodefaultmindistance",
+                io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MIN_DISTANCE),
+            gmstFloat("faudiodefaultmaxdistance",
+                io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MAX_DISTANCE));
+        if (play != null && play.audible()) {
+            positionalCombatSoundSink.accept(play);
         }
     }
 
@@ -10582,6 +10729,8 @@ public final class NpcMannequin {
         int awarenessRoll = -1;
         /** Engage scan timer (actor.hpp:77-78 @ f4bec41), created lazily with the combat rng. */
         DeviatingPeriodicTimer engageTimer;
+        /** Proximity greeting decision (actors.cpp:532-569 @ f4bec41); null until first poll. */
+        io.github.jvmmw.actor.DetectionRules.GreetingTracker greeting;
         /** AiCombat reaction timer (aitimer.hpp @ f4bec41), created lazily with the combat rng. */
         DeviatingPeriodicTimer reactionTimer;
         /** Rolled attack strength for the next swing (aicombat.cpp:659 @ f4bec41 mStrength). */

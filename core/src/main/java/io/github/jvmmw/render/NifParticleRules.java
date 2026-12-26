@@ -35,11 +35,12 @@ import java.util.Random;
  * <p>Played this slice: constant-rate emission (birth rate or the
  * loader auto-rate), box-placer spawn offsets, cone shooter
  * velocity, lifetime with variation, grow/fade size, wind/point
- * gravity, constant initial colour, and the stored initial
- * particle state carried by the controller/data records.
+ * gravity, particle-bomb force windows, constant initial colour,
+ * and the stored initial particle state carried by the
+ * controller/data records.
  * Retained but exposed only (see {@link Definition}): colour-key
  * curves (NiColorData keys are still discarded by the parser's
- * ControllerDataStub, NifFile.java @ HEAD), particle bombs,
+ * ControllerDataStub, NifFile.java @ HEAD),
  * rotation modifiers, colliders, spawn-on-death fields, the
  * BSPArrayController at-vertex geometry emitter, and PSys emitter
  * records (unreachable in VER_MW files). Where MW data lacks a
@@ -63,6 +64,37 @@ public final class NifParticleRules {
             decay = src.decay;
             force = src.force;
             type = src.type;
+            System.arraycopy(src.position, 0, position, 0, 3);
+            System.arraycopy(src.direction, 0, direction, 0, 3);
+        }
+    }
+
+    /**
+     * One retained NiParticleBomb, copied by value
+     * (particle.hpp:68-80 @ f4bec41). The bomb is a timed force
+     * operator on existing particles, never an emitter: upstream
+     * runs it in its own ModularProgram window
+     * (nifloader.cpp:1198-1200 @ f4bec41) and
+     * {@link #bombDeltaVel} mirrors the operate() math
+     * (particle.cpp:384-425 @ f4bec41).
+     */
+    public static final class BombSpec {
+        public float range;
+        public float duration;
+        public float strength;
+        public float startTime;
+        public int decayType;
+        public int symmetryType;
+        public final float[] position = new float[3];
+        public final float[] direction = new float[3];
+
+        BombSpec(NiParticleBomb src) {
+            range = src.range;
+            duration = src.duration;
+            strength = src.strength;
+            startTime = src.startTime;
+            decayType = src.decayType;
+            symmetryType = src.symmetryType;
             System.arraycopy(src.position, 0, position, 0, 3);
             System.arraycopy(src.direction, 0, direction, 0, 3);
         }
@@ -101,12 +133,15 @@ public final class NifParticleRules {
         public float fadeTime;
         /** Played gravity modifiers, in chain order (particle.cpp:314-347 @ f4bec41). */
         public final List<GravitySpec> gravities = new ArrayList<>();
+        /** Played particle bombs, in chain order; each fires only inside its [startTime, startTime+duration) window (nifloader.cpp:1198-1200, particle.cpp:384-425 @ f4bec41). */
+        public final List<BombSpec> bombs = new ArrayList<>();
         /** NiColorData record index from NiParticleColorModifier, -1 = none. Keys are not retained yet; curve is constant colour until the parser keeps them. */
         public int colorModifierData = -1;
         /** Optional colour keys (times ascending, RGBA flattened); null = constant initialColor. Set only when a caller has real keys. */
         public float[] colorKeyTimes;
         public float[] colorKeyColors;
         // Retained-but-not-played this slice (exposed for the next slice).
+        // hasBomb mirrors !bombs.isEmpty() for boolean-only callers.
         public boolean hasBomb;
         public boolean hasRotation;
         public boolean hasCollider;
@@ -264,8 +299,9 @@ public final class NifParticleRules {
                 def.gravities.add(new GravitySpec(gravity));
             } else if (rec instanceof NiParticleColorModifier color) {
                 def.colorModifierData = color.data;
-            } else if (rec instanceof NiParticleBomb) {
+            } else if (rec instanceof NiParticleBomb bomb) {
                 def.hasBomb = true;
+                def.bombs.add(new BombSpec(bomb));
             } else if (rec instanceof NiParticleRotation) {
                 def.hasRotation = true;
             } else if (rec instanceof NiParticleCollider) {
@@ -416,6 +452,109 @@ public final class NifParticleRules {
         out[0] = ux * scale;
         out[1] = uy * scale;
         out[2] = uz * scale;
+    }
+
+    /**
+     * Bomb decay factor by distance (particle.cpp:393-406 @ f4bec41;
+     * DecayType particle.hpp:43-48 @ f4bec41): None = 1, Linear =
+     * 1 - distance/range, Exponential = exp(-distance/range).
+     * Callers treat a non-positive decay as no force (the upstream
+     * early-out at particle.cpp:405-406).
+     */
+    public static float bombDecay(int decayType, float distance, float range) {
+        switch (decayType) {
+            case NiParticleBomb.DECAY_LINEAR:
+                return 1f - distance / range;
+            case NiParticleBomb.DECAY_EXPONENTIAL:
+                return (float) Math.exp(-distance / range);
+            default:
+                return 1f;
+        }
+    }
+
+    /**
+     * Bomb velocity delta for one particle (ParticleBomb::operate,
+     * particle.cpp:384-425 @ f4bec41): explosion direction by
+     * symmetry (Spherical = away from the bomb position,
+     * Cylindrical = perpendicular to the cached axis, Planar =
+     * along the cached axis, flipped to the particle's side),
+     * scaled by strength * decay * dt. Unlike gravity there is no
+     * 1.6 magic (particle.cpp:424). The bomb direction is the
+     * cached world direction (beginOperate normalises it,
+     * particle.cpp:377-381 @ f4bec41); positions must already be in
+     * the integrator's space. The caller gates on the bomb window
+     * [startTime, startTime+duration) (nifloader.cpp:1198-1200).
+     */
+    public static void bombDeltaVel(int decayType, int symmetryType, float range,
+                                    float strength,
+                                    float bx, float by, float bz,
+                                    float dx, float dy, float dz,
+                                    float px, float py, float pz,
+                                    float dt, float[] out) {
+        float dirX = px - bx;
+        float dirY = py - by;
+        float dirZ = pz - bz;
+        float distance = (float) Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
+        if (distance > 0f) {
+            dirX /= distance;
+            dirY /= distance;
+            dirZ /= distance;
+        }
+        float decay = bombDecay(decayType, distance, range);
+        if (decay <= 0f) {
+            out[0] = out[1] = out[2] = 0f;
+            return;
+        }
+        float ex = 0f;
+        float ey = 0f;
+        float ez = 0f;
+        switch (symmetryType) {
+            case NiParticleBomb.SYMMETRY_SPHERICAL:
+                ex = dirX;
+                ey = dirY;
+                ez = dirZ;
+                break;
+            case NiParticleBomb.SYMMETRY_CYLINDRICAL: {
+                float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (len > 0f) {
+                    dx /= len;
+                    dy /= len;
+                    dz /= len;
+                }
+                float dot = dx * dirX + dy * dirY + dz * dirZ;
+                ex = dirX - dx * dot;
+                ey = dirY - dy * dot;
+                ez = dirZ - dz * dot;
+                float elen = (float) Math.sqrt(ex * ex + ey * ey + ez * ez);
+                if (elen > 0f) {
+                    ex /= elen;
+                    ey /= elen;
+                    ez /= elen;
+                } else {
+                    ex = ey = ez = 0f;
+                }
+                break;
+            }
+            case NiParticleBomb.SYMMETRY_PLANAR: {
+                float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (len > 0f) {
+                    dx /= len;
+                    dy /= len;
+                    dz /= len;
+                }
+                float sign = (dx * dirX + dy * dirY + dz * dirZ) < 0f ? -1f : 1f;
+                ex = dx * sign;
+                ey = dy * sign;
+                ez = dz * sign;
+                break;
+            }
+            default:
+                break;
+        }
+        float scale = strength * decay * dt;
+        out[0] = ex * scale;
+        out[1] = ey * scale;
+        out[2] = ez * scale;
     }
 
     /**
