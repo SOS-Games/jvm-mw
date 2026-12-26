@@ -14,13 +14,28 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * GMST overrides from the OpenMW content list
- * ({@code openmw.cfg} data/content lines), merged in content order so
- * later plugins win, exactly as the store layers them for
+ * GMST overrides from the OpenMW content list, merged in content
+ * order so later plugins win, exactly as the store layers them for
  * {@code core.gmst} readers (loadgmst.cpp:8-15 @ f4bec41 shape: Float
- * for FLTV, Integer for INTV, String for STRV, lowercase keys). Only
- * GMST records are read; plugin records proper stay single-ESM for
- * now. The base file already in the map is skipped by path.
+ * for FLTV, Integer for INTV, String for STRV, lowercase keys).
+ * Upstream loads every content file through one loader in list
+ * order (worldimp.cpp:2769-2798 {@code loadContentFiles} @ f4bec41,
+ * registering .esm/.esp/.omwgame/.omwaddon/.project at :2775-2779;
+ * esmloader.cpp:31-58 stores each file in turn), so GMSTs merge
+ * with everything else, later-wins. Only GMST records are read;
+ * plugin records proper stay single-ESM for now. The base file
+ * already in the map is skipped by path.
+ *
+ * <p>Two entry points share one merge: the cfg-based
+ * {@link #applyOverrides(Map, Path, List, Path)} (cfg {@code content=}
+ * order) and {@link #applyOverrides(Map, List, List, Path)} taking
+ * an explicit ordered name list — the saved load order persisted
+ * by the load-order screen — plus the data dirs names resolve
+ * against. One deliberate divergence from upstream (which throws
+ * on a missing content file, worldimp.cpp:2792-2796): names that
+ * resolve to no regular file in any data dir are skipped, and
+ * missing data dirs are tolerated, so a stale saved order never
+ * breaks boot.
  */
 public final class PluginGmsts {
 
@@ -54,6 +69,8 @@ public final class PluginGmsts {
      * resolve against cfg data dirs in order, then extraDataDirs.
      * skipFile (the base ESM already in the map) is not re-walked.
      * Missing cfg or unreadable plugins degrade to what was merged.
+     * Kept source-compatible; delegates to the ordered-names merge
+     * with the cfg {@code content=} order.
      */
     public static Result applyOverrides(Map<String, Object> gmsts, Path cfgFile,
                                         List<Path> extraDataDirs, Path skipFile) {
@@ -63,7 +80,6 @@ public final class PluginGmsts {
         }
         CfgParse parsed = parseCfg(cfgFile);
         List<Path> dataDirs = new ArrayList<>(parsed.dataDirs());
-        List<String> content = parsed.content();
         if (extraDataDirs != null) {
             for (Path dir : extraDataDirs) {
                 if (dir != null && !dataDirs.contains(dir)) {
@@ -71,23 +87,55 @@ public final class PluginGmsts {
                 }
             }
         }
+        return mergeInOrder(start, gmsts, parsed.content(), dataDirs, skipFile);
+    }
+
+    /**
+     * Merge GMSTs from contentNames into gmsts, later names winning,
+     * resolving each name against dataDirs in order (first regular
+     * file wins). This is the saved-load-order entry point: pass the
+     * persisted {@code [Game] content=} names when the caller has
+     * them. Only plugin files participate
+     * ({@link PluginLoadOrder#isPluginFile}: .esm/.esp/.omwaddon/
+     * .omwgame/.project); other names (.omwscripts, notes) are
+     * ignored. Names that resolve to no file are skipped (see class
+     * doc), missing data dirs are tolerated, and skipFile (the base
+     * ESM already in the map) is not re-walked. Null/empty inputs
+     * merge nothing.
+     */
+    public static Result applyOverrides(Map<String, Object> gmsts, List<String> contentNames,
+                                        List<Path> dataDirs, Path skipFile) {
+        return mergeInOrder(System.nanoTime(), gmsts, contentNames, dataDirs, skipFile);
+    }
+
+    private static Result mergeInOrder(long start, Map<String, Object> gmsts,
+                                       List<String> contentNames, List<Path> dataDirs,
+                                       Path skipFile) {
+        if (gmsts == null || contentNames == null || contentNames.isEmpty()) {
+            return new Result(0, 0, elapsedMs(start));
+        }
         Path skip = skipFile == null ? null : skipFile.toAbsolutePath().normalize();
         int files = 0;
         int settings = 0;
-        for (String name : content) {
-            String lower = name.toLowerCase(Locale.ROOT);
-            if (!lower.endsWith(".esm") && !lower.endsWith(".esp") && !lower.endsWith(".omwaddon")) {
+        for (String name : contentNames) {
+            if (name == null || name.isBlank() || !PluginLoadOrder.isPluginFile(name)) {
                 continue;
             }
             Path resolved = null;
-            for (Path dir : dataDirs) {
-                Path candidate = dir.resolve(name);
-                if (Files.isRegularFile(candidate)) {
-                    resolved = candidate;
-                    break;
+            if (dataDirs != null) {
+                for (Path dir : dataDirs) {
+                    if (dir == null) {
+                        continue;
+                    }
+                    Path candidate = dir.resolve(name);
+                    if (Files.isRegularFile(candidate)) {
+                        resolved = candidate;
+                        break;
+                    }
                 }
             }
             if (resolved == null) {
+                // Unresolved name: skipped by design (class doc).
                 continue;
             }
             if (skip != null && resolved.toAbsolutePath().normalize().equals(skip)) {

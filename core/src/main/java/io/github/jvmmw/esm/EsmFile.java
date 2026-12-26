@@ -7,9 +7,12 @@ package io.github.jvmmw.esm;
 
 import io.github.jvmmw.debug.DebugVars;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -51,8 +54,13 @@ public final class EsmFile {
     public final Map<String, EsmEnchantment> enchants = new LinkedHashMap<>();
     /** {@code MGEF} id (lowercase) → effect row. */
     public final Map<String, EsmMagicEffect> magicEffects = new LinkedHashMap<>();
-    /** {@code MGEF} INDX → effect row. Length is the effect count; out-of-range indexes never land. */
-    public final EsmMagicEffect[] magicEffectsByIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
+    /**
+     * {@code MGEF} INDX → effect row, sized to the largest index loaded so
+     * far (grown on demand, later record wins per index; OpenMW
+     * {@code IndexedStore::load} insert_or_assign, store.cpp:73-81
+     * @ f4bec41). Not final: growth replaces the array.
+     */
+    public EsmMagicEffect[] magicEffectsByIndex = new EsmMagicEffect[MagicRules.EFFECT_COUNT];
     public final Map<String, EsmRace> races = new LinkedHashMap<>();
     /** {@code BSGN} id (lowercase) → birthsign record. */
     public final Map<String, EsmBirthSign> birthSigns = new LinkedHashMap<>();
@@ -70,6 +78,18 @@ public final class EsmFile {
     public final Map<Long, String> exteriorNames = new LinkedHashMap<>();
     /** Exterior CELL RGNN string by packed grid, retained during cell scans. */
     public final Map<Long, String> exteriorRegions = new LinkedHashMap<>();
+    /**
+     * Merged CELL winners by lowercase interior name, filled by
+     * {@link #loadAll}: a later content file's CELL replaces the earlier
+     * record wholesale (refs included). Divergence from OpenMW, which
+     * merges every file's refs into one cell via contexts
+     * ({@code Store<ESM::Cell>::load}, store.cpp:643-724 @ f4bec41).
+     */
+    public final Map<String, LoadedCell> interiorCells = new LinkedHashMap<>();
+    /** Merged CELL winners by packed exterior grid ({@link #gridKey}); see {@link #interiorCells}. */
+    public final Map<Long, LoadedCell> exteriorCells = new LinkedHashMap<>();
+    /** Merged LAND winners by packed grid; last plugin wins (Store&lt;Land&gt;::load, store.cpp:455-474 @ f4bec41). */
+    public final Map<Long, LandRecord> lands = new LinkedHashMap<>();
     public final Map<String, CellRef> inboundSpawns = new LinkedHashMap<>();
     /** All teleport doors into a cell (lowercase destCell), in file order. */
     private final Map<String, List<CellRef>> inboundCandidates = new HashMap<>();
@@ -80,7 +100,12 @@ public final class EsmFile {
      * ones for the same origin ref.
      */
     private final Map<String, LinkedHashMap<String, CellRef>> leasedByTarget = new HashMap<>();
-    /** {@code LTEX} INTV index → DATA path. First index wins (OpenMW {@code emplace}). */
+    /**
+     * {@code LTEX} INTV index → DATA path. Later records win by index in
+     * this flat map; OpenMW keys textures by (plugin, index) instead
+     * ({@code Store<LandTexture>::load} emplace per pair plus
+     * {@code mStatic[id]} assign, store.cpp:399-415 @ f4bec41).
+     */
     public final Map<Integer, String> landTextures = new HashMap<>();
     /** {@code DIAL} string id (lowercase) → dialogue record with its INFO lines. */
     public final Map<String, EsmDial> dials = new LinkedHashMap<>();
@@ -118,59 +143,175 @@ public final class EsmFile {
         };
     }
 
+    /** Single-file load; delegates to {@link #loadAll} of one reader. */
     public static EsmFile load(EsmReader esm) {
+        return loadAll(List.of(esm));
+    }
+
+    /**
+     * Merged load of ordered content files in saved load order: every
+     * record map is later-wins by key (OpenMW
+     * {@code TypedDynamicStore::load} insert_or_assign,
+     * store.cpp:205-215 @ f4bec41), CELL and LAND winners are retained
+     * for {@link #loadInterior(String...)} / {@link #loadExterior(int, int)},
+     * and {@code MGEF} rows win per INDX with the index array grown to
+     * the largest index seen. Each reader is consumed in order; a parse
+     * failure aborts the load naming the file. DIAL/INFO keep OpenMW
+     * semantics across files: a repeated DIAL reuses its entry and INFO
+     * records append to the current dialogue even across a file boundary
+     * (esmloader.cpp:25-26, esmstore.cpp:411-464 @ f4bec41).
+     */
+    public static EsmFile loadAll(List<? extends EsmReader> readers) {
         EsmFile file = new EsmFile();
-        while (esm.hasMoreRecs()) {
-            String rec = esm.getRecName();
-            esm.getRecHeader();
-            if (isPlaceable(rec)) {
-                file.readObject(esm, rec);
-            } else if ("SCPT".equals(rec)) {
-                file.readScript(esm);
-            } else if ("SSCR".equals(rec)) {
-                file.readSscr(esm);
-            } else if ("DIAL".equals(rec)) {
-                file.readDial(esm);
-            } else if ("INFO".equals(rec)) {
-                file.readInfo(esm);
-            } else if ("GLOB".equals(rec)) {
-                file.readGlob(esm);
-            } else if ("GMST".equals(rec)) {
-                file.readGmst(esm);
-            } else if ("SKIL".equals(rec)) {
-                file.readSkill(esm);
-            } else if ("CLAS".equals(rec)) {
-                file.readClass(esm);
-            } else if ("BSGN".equals(rec)) {
-                file.readBirthSign(esm);
-            } else if ("RACE".equals(rec)) {
-                file.readRace(esm);
-            } else if ("LEVC".equals(rec)) {
-                file.readLevc(esm);
-            } else if ("LEVI".equals(rec)) {
-                file.readLevi(esm);
-            } else if ("SPEL".equals(rec)) {
-                file.readSpell(esm);
-            } else if ("SOUN".equals(rec)) {
-                file.readSound(esm);
-            } else if ("REGN".equals(rec)) {
-                file.readRegion(esm);
-            } else if ("FACT".equals(rec)) {
-                file.readFaction(esm);
-            } else if ("ENCH".equals(rec)) {
-                file.readEnchantment(esm);
-            } else if ("MGEF".equals(rec)) {
-                file.readMagicEffect(esm);
-            } else if ("NPC_".equals(rec)) {
-                file.readNpc(esm);
-            } else if ("CREA".equals(rec)) {
-                file.readCreature(esm);
-            } else {
-                esm.skipRecord();
+        for (int i = 0; i < readers.size(); i++) {
+            file.readMergedFile(readers.get(i), "content file #" + (i + 1) + " of " + readers.size());
+        }
+        file.finishMergedLoad();
+        return file;
+    }
+
+    /**
+     * {@link #loadAll} over content-file paths ({@code .esm} /
+     * {@code .esp} / {@code .omwaddon} / {@code .omwgame}): each path is
+     * opened and TES3-checked via {@link EsmReader#open} in list order,
+     * and any open or parse failure aborts naming the path.
+     */
+    public static EsmFile loadAllPaths(List<Path> paths) {
+        EsmFile file = new EsmFile();
+        for (Path path : paths) {
+            EsmReader reader;
+            try {
+                reader = EsmReader.open(path);
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot open content file " + path + ": " + e.getMessage(), e);
+            }
+            file.readMergedFile(reader, "content file " + path);
+        }
+        file.finishMergedLoad();
+        return file;
+    }
+
+    /** One content file into the merged maps; CELL/LAND later-wins by cell key. */
+    private void readMergedFile(EsmReader esm, String label) {
+        try {
+            while (esm.hasMoreRecs()) {
+                String rec = esm.getRecName();
+                esm.getRecHeader();
+                if (isPlaceable(rec)) {
+                    readObject(esm, rec);
+                } else if ("SCPT".equals(rec)) {
+                    readScript(esm);
+                } else if ("SSCR".equals(rec)) {
+                    readSscr(esm);
+                } else if ("DIAL".equals(rec)) {
+                    readDial(esm);
+                } else if ("INFO".equals(rec)) {
+                    readInfo(esm);
+                } else if ("GLOB".equals(rec)) {
+                    readGlob(esm);
+                } else if ("GMST".equals(rec)) {
+                    readGmst(esm);
+                } else if ("SKIL".equals(rec)) {
+                    readSkill(esm);
+                } else if ("CLAS".equals(rec)) {
+                    readClass(esm);
+                } else if ("BSGN".equals(rec)) {
+                    readBirthSign(esm);
+                } else if ("RACE".equals(rec)) {
+                    readRace(esm);
+                } else if ("LEVC".equals(rec)) {
+                    readLevc(esm);
+                } else if ("LEVI".equals(rec)) {
+                    readLevi(esm);
+                } else if ("SPEL".equals(rec)) {
+                    readSpell(esm);
+                } else if ("SOUN".equals(rec)) {
+                    readSound(esm);
+                } else if ("REGN".equals(rec)) {
+                    readRegion(esm);
+                } else if ("FACT".equals(rec)) {
+                    readFaction(esm);
+                } else if ("ENCH".equals(rec)) {
+                    readEnchantment(esm);
+                } else if ("MGEF".equals(rec)) {
+                    readMagicEffect(esm);
+                } else if ("NPC_".equals(rec)) {
+                    readNpc(esm);
+                } else if ("CREA".equals(rec)) {
+                    readCreature(esm);
+                } else if ("BODY".equals(rec)) {
+                    readBody(esm);
+                } else if ("LTEX".equals(rec)) {
+                    readLandTexture(esm);
+                } else if ("PGRD".equals(rec)) {
+                    readPathgrid(esm);
+                } else if ("CELL".equals(rec)) {
+                    LoadedCell cell = readCell(esm, null, 0, 0, 0, 0, true);
+                    if (cell != null) {
+                        if (cell.interior) {
+                            forgetReplacedCell(interiorCells.put(
+                                cell.name.toLowerCase(Locale.ROOT), cell));
+                        } else {
+                            forgetReplacedCell(exteriorCells.put(gridKey(cell.gridX, cell.gridY), cell));
+                        }
+                    }
+                } else if ("LAND".equals(rec)) {
+                    LandRecord parsed = readLand(esm, 0, 0, Integer.MAX_VALUE);
+                    if (parsed != null) {
+                        lands.put(gridKey(parsed.gridX, parsed.gridY), parsed);
+                    }
+                } else {
+                    esm.skipRecord();
+                }
+            }
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Failed to load " + label + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** End-of-load merges: bind pathgrids against the full interior set, lease moved refs into winners, prune dials. */
+    private void finishMergedLoad() {
+        bindPathgrids();
+        for (LoadedCell cell : interiorCells.values()) {
+            appendLeasedRefs(cell);
+        }
+        for (LoadedCell cell : exteriorCells.values()) {
+            appendLeasedRefs(cell);
+        }
+        finishDials();
+    }
+
+    /**
+     * Drops spawn/lease state harvested from a superseded cell version so
+     * extraction sees winner-only refs. Moved refs leased OUT of the old
+     * version are removed; inbound-door candidates keep refs from cells
+     * that were not replaced.
+     */
+    private void forgetReplacedCell(LoadedCell replaced) {
+        if (replaced == null) {
+            return;
+        }
+        String origin = originKey(replaced.interior, replaced.name, replaced.gridX, replaced.gridY) + "#";
+        for (LinkedHashMap<String, CellRef> leases : leasedByTarget.values()) {
+            leases.keySet().removeIf(key -> key.startsWith(origin));
+        }
+        if (!replaced.refs.isEmpty()) {
+            Set<CellRef> refs = Collections.newSetFromMap(new IdentityHashMap<>());
+            refs.addAll(replaced.refs);
+            for (List<CellRef> candidates : inboundCandidates.values()) {
+                candidates.removeIf(refs::contains);
+            }
+            inboundCandidates.entrySet().removeIf(entry -> entry.getValue().isEmpty());
+            inboundSpawns.entrySet().removeIf(entry -> refs.contains(entry.getValue()));
+            for (Map.Entry<String, List<CellRef>> entry : inboundCandidates.entrySet()) {
+                if (!entry.getValue().isEmpty()) {
+                    inboundSpawns.putIfAbsent(entry.getKey(), entry.getValue().get(0));
+                }
+            }
+            if (censusExit != null && refs.contains(censusExit)) {
+                censusExit = null;
             }
         }
-        file.finishDials();
-        return file;
     }
 
     /**
@@ -198,6 +339,38 @@ public final class EsmFile {
             }
         }
         return out;
+    }
+
+    /** Points a loaded cell at this file's merged record maps (shared references, not copies). */
+    private void attachTo(LoadedCell cell) {
+        cell.objects = objects;
+        cell.npcs = npcs;
+        cell.creatures = creatures;
+        cell.levc = levc;
+        cell.levi = levi;
+        cell.spells = spells;
+        cell.sounds = sounds;
+        cell.regions = regions;
+        cell.exteriorNames = exteriorNames;
+        cell.exteriorRegions = exteriorRegions;
+        cell.interiorNameSet = interiorNameSet;
+        cell.factions = factions;
+        cell.enchants = enchants;
+        cell.magicEffects = magicEffects;
+        cell.magicEffectsByIndex = magicEffectsByIndex;
+        cell.races = races;
+        cell.birthSigns = birthSigns;
+        cell.skills = skills;
+        cell.skillsByIndex = skillsByIndex;
+        cell.classes = classes;
+        cell.bodies = bodies;
+        cell.actorIds = actorIds;
+        cell.landTextures = landTextures;
+        cell.dials = dials;
+        cell.scripts = scripts;
+        cell.globals = globals;
+        cell.globalTypes = globalTypes;
+        cell.gmsts = gmsts;
     }
 
     public static LoadedCell loadInterior(EsmReader esm, String... wanted) {
@@ -275,33 +448,7 @@ public final class EsmFile {
             throw new IllegalStateException("No interior CELL matching " + java.util.Arrays.toString(wanted)
                 + ". Interiors matching Census/Prison: " + file.hintNames());
         }
-        found.objects = file.objects;
-        found.npcs = file.npcs;
-        found.creatures = file.creatures;
-        found.levc = file.levc;
-        found.levi = file.levi;
-        found.spells = file.spells;
-        found.sounds = file.sounds;
-        found.regions = file.regions;
-        found.exteriorNames = file.exteriorNames;
-        found.exteriorRegions = file.exteriorRegions;
-        found.interiorNameSet = file.interiorNameSet;
-        found.factions = file.factions;
-        found.enchants = file.enchants;
-        found.magicEffects = file.magicEffects;
-        found.magicEffectsByIndex = file.magicEffectsByIndex;
-        found.races = file.races;
-        found.birthSigns = file.birthSigns;
-        found.skills = file.skills;
-        found.skillsByIndex = file.skillsByIndex;
-        found.classes = file.classes;
-        found.bodies = file.bodies;
-        found.actorIds = file.actorIds;
-        found.dials = file.dials;
-        found.scripts = file.scripts;
-        found.globals = file.globals;
-        found.globalTypes = file.globalTypes;
-        found.gmsts = file.gmsts;
+        file.attachTo(found);
         file.appendLeasedRefs(found);
         file.bindPathgrids();
         found.pathgrid = file.pathgridForInterior(found.name);
@@ -398,39 +545,26 @@ public final class EsmFile {
         for (LoadedCell part : farCells.values()) {
             file.appendLeasedRefs(part);
         }
-        center.objects = file.objects;
-        center.npcs = file.npcs;
-        center.creatures = file.creatures;
-        center.levc = file.levc;
-        center.levi = file.levi;
-        center.spells = file.spells;
-        center.sounds = file.sounds;
-    center.regions = file.regions;
-        center.exteriorNames = file.exteriorNames;
-        center.exteriorRegions = file.exteriorRegions;
-        center.interiorNameSet = file.interiorNameSet;
-        center.factions = file.factions;
-        center.enchants = file.enchants;
-        center.magicEffects = file.magicEffects;
-        center.magicEffectsByIndex = file.magicEffectsByIndex;
-        center.races = file.races;
-        center.birthSigns = file.birthSigns;
-        center.skills = file.skills;
-        center.skillsByIndex = file.skillsByIndex;
-        center.classes = file.classes;
-        center.bodies = file.bodies;
-        center.actorIds = file.actorIds;
-        center.landTextures = file.landTextures;
-        center.dials = file.dials;
-        center.scripts = file.scripts;
-        center.globals = file.globals;
-        center.globalTypes = file.globalTypes;
-        center.gmsts = file.gmsts;
+        file.attachTo(center);
+        Map<Long, LoadedCell> allCells = new HashMap<>(cells);
+        allCells.putAll(farCells);
+        file.buildExteriorGrid(center, gridX, gridY, radius, farRadius, allCells, lands);
+        file.finishDials();
+        return center;
+    }
+
+    /**
+     * Builds the exterior tile grid on {@code center} from per-grid cell
+     * and land winners: near tiles take winner refs, far tiles are
+     * land-gated visual rings, then coarse/edge flags and pathgrids.
+     */
+    private void buildExteriorGrid(LoadedCell center, int gridX, int gridY, int radius, int farRadius,
+                                   Map<Long, LoadedCell> cellsByKey, Map<Long, LandRecord> landsByKey) {
         List<CellRef> ordered = new ArrayList<>();
         for (int x = gridX - farRadius; x <= gridX + farRadius; x++) {
             for (int y = gridY - farRadius; y <= gridY + farRadius; y++) {
                 long key = gridKey(x, y);
-                LandRecord land = lands.get(key);
+                LandRecord land = landsByKey.get(key);
                 if (!inCellGrid(x, y, gridX, gridY, radius)) {
                     if (land == null) {
                         continue;
@@ -440,7 +574,7 @@ public final class EsmFile {
                     farTile.gridY = y;
                     farTile.far = true;
                     farTile.refStart = ordered.size();
-                    LoadedCell farPart = farCells.get(key);
+                    LoadedCell farPart = cellsByKey.get(key);
                     if (farPart != null) {
                         farTile.refs = farPart.refs.size();
                         ordered.addAll(farPart.refs);
@@ -453,7 +587,7 @@ public final class EsmFile {
                 if (land == null) {
                     land = LandRecord.flat(x, y);
                 }
-                LoadedCell part = cells.get(key);
+                LoadedCell part = cellsByKey.get(key);
                 GridTile tile = new GridTile();
                 tile.gridX = x;
                 tile.gridY = y;
@@ -502,14 +636,129 @@ public final class EsmFile {
         }
         center.refs.clear();
         center.refs.addAll(ordered);
-        file.bindPathgrids();
+        bindPathgrids();
         for (GridTile tile : center.tiles) {
-            tile.pathgrid = file.pathgridForGrid(tile.gridX, tile.gridY);
+            tile.pathgrid = pathgridForGrid(tile.gridX, tile.gridY);
         }
-        center.pathgrid = file.pathgridForGrid(center.gridX, center.gridY);
-        file.applyCensusExitSpawn(center);
-        file.finishDials();
+        center.pathgrid = pathgridForGrid(center.gridX, center.gridY);
+        applyCensusExitSpawn(center);
+    }
+
+    /**
+     * Merged interior extraction: the winner CELL for the first wanted
+     * name present, as a fresh {@link LoadedCell} sharing this file's
+     * merged maps (refs are the winner's own plus leased moved refs).
+     */
+    public LoadedCell loadInterior(String... wanted) {
+        LoadedCell found = null;
+        if (wanted != null) {
+            for (String name : wanted) {
+                if (name != null) {
+                    found = interiorCells.get(name.toLowerCase(Locale.ROOT));
+                    if (found != null) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (found == null) {
+            throw new IllegalStateException("No interior CELL matching " + java.util.Arrays.toString(wanted)
+                + ". Interiors matching Census/Prison: " + hintNames());
+        }
+        LoadedCell cell = copyCell(found);
+        attachTo(cell);
+        bindPathgrids();
+        cell.pathgrid = pathgridForInterior(cell.name);
+        applySpawn(cell);
+        return cell;
+    }
+
+    /** Merged exterior extraction at {@link #CELL_GRID_RADIUS}; see {@link #loadExterior(int, int, int)}. */
+    public LoadedCell loadExterior(int gridX, int gridY) {
+        return loadExterior(gridX, gridY, CELL_GRID_RADIUS);
+    }
+
+    /**
+     * Merged exterior extraction: a fresh center cell built from the
+     * per-grid CELL/LAND winners around ({@code gridX}, {@code gridY}),
+     * sharing this file's merged maps. Throws when the center grid has
+     * no winner CELL.
+     */
+    public LoadedCell loadExterior(int gridX, int gridY, int radius) {
+        LoadedCell winner = exteriorCells.get(gridKey(gridX, gridY));
+        if (winner == null) {
+            throw new IllegalStateException("No exterior CELL at (" + gridX + ", " + gridY + ")");
+        }
+        int farRadius = Math.min(radius + 12, Math.max(radius + 1,
+            (int) Math.ceil(DebugVars.exteriorViewDistance / (double) LandRecord.CELL_SIZE)));
+        LoadedCell center = copyCell(winner);
+        attachTo(center);
+        buildExteriorGrid(center, gridX, gridY, radius, farRadius, exteriorCells, lands);
         return center;
+    }
+
+    /** Merged interior listing: one summary per winner interior, first-appearance order, spawn applied. */
+    public List<InteriorSummary> listInteriors() {
+        List<InteriorSummary> out = new ArrayList<>();
+        for (LoadedCell cell : interiorCells.values()) {
+            InteriorSummary summary = new InteriorSummary();
+            summary.name = cell.name;
+            summary.fogDensity = cell.fogDensity;
+            System.arraycopy(cell.fogColor, 0, summary.fogColor, 0, 3);
+            int own = cell.mergedOwnRefs >= 0 ? cell.mergedOwnRefs : cell.refs.size();
+            summary.refs = own;
+            float minX = Float.POSITIVE_INFINITY;
+            float minY = Float.POSITIVE_INFINITY;
+            float minZ = Float.POSITIVE_INFINITY;
+            float maxX = Float.NEGATIVE_INFINITY;
+            float maxY = Float.NEGATIVE_INFINITY;
+            float maxZ = Float.NEGATIVE_INFINITY;
+            for (int i = 0; i < own && i < cell.refs.size(); i++) {
+                CellRef ref = cell.refs.get(i);
+                minX = Math.min(minX, ref.pos[0]);
+                minY = Math.min(minY, ref.pos[1]);
+                minZ = Math.min(minZ, ref.pos[2]);
+                maxX = Math.max(maxX, ref.pos[0]);
+                maxY = Math.max(maxY, ref.pos[1]);
+                maxZ = Math.max(maxZ, ref.pos[2]);
+            }
+            if (summary.refs > 0 && minX <= maxX) {
+                summary.dx = maxX - minX;
+                summary.dy = maxY - minY;
+                summary.dz = maxZ - minZ;
+                summary.span = Math.max(summary.dx, Math.max(summary.dy, summary.dz));
+            }
+            out.add(summary);
+        }
+        for (InteriorSummary summary : out) {
+            applySpawn(summary);
+        }
+        return out;
+    }
+
+    /** Shallow extraction copy: scalar/array/list fields cloned, record maps attached by the caller. */
+    private static LoadedCell copyCell(LoadedCell src) {
+        LoadedCell cell = new LoadedCell();
+        cell.name = src.name;
+        cell.interior = src.interior;
+        cell.gridX = src.gridX;
+        cell.gridY = src.gridY;
+        cell.waterLevel = src.waterLevel;
+        cell.hasWater = src.hasWater;
+        cell.noSleep = src.noSleep;
+        cell.region = src.region;
+        cell.hasSpawn = src.hasSpawn;
+        cell.spawnCandidates.addAll(src.spawnCandidates);
+        cell.fogDensity = src.fogDensity;
+        cell.pathgrid = src.pathgrid;
+        cell.mergedOwnRefs = src.mergedOwnRefs;
+        System.arraycopy(src.ambient, 0, cell.ambient, 0, 3);
+        System.arraycopy(src.sunlight, 0, cell.sunlight, 0, 3);
+        System.arraycopy(src.fogColor, 0, cell.fogColor, 0, 3);
+        System.arraycopy(src.spawnPos, 0, cell.spawnPos, 0, 3);
+        System.arraycopy(src.spawnRot, 0, cell.spawnRot, 0, 3);
+        cell.refs.addAll(src.refs);
+        return cell;
     }
 
     /**
@@ -1399,13 +1648,15 @@ public final class EsmFile {
                 default -> esm.skipHSub();
             }
         }
-        if (!hasIndex || effect.index < 0 || effect.index >= MagicRules.EFFECT_COUNT) {
+        if (!hasIndex || effect.index < 0) {
             return;
         }
         // Legacy format: only the modifiable bits survive the record,
-        // the rest is the fixed per-effect table.
+        // the rest is the fixed per-effect table (indexes past the
+        // vanilla table are mod-added effects with no hardcoded bits).
         effect.flags = (storedFlags & MagicRules.FLAG_MODIFIABLE_MASK)
-            | MagicRules.HARDCODED_FLAGS[effect.index];
+            | (effect.index < MagicRules.HARDCODED_FLAGS.length
+                ? MagicRules.HARDCODED_FLAGS[effect.index] : 0);
         // OpenMW loadmgef.cpp:793-799 @ f4bec41 (getColor): int32
         // channels over 255; NegativeLight (0x800) inverts.
         effect.red = rawRed / 255f;
@@ -1421,6 +1672,9 @@ public final class EsmFile {
             if (canonical != null) {
                 effect.id = canonical;
             }
+        }
+        if (effect.index >= magicEffectsByIndex.length) {
+            magicEffectsByIndex = java.util.Arrays.copyOf(magicEffectsByIndex, effect.index + 1);
         }
         magicEffectsByIndex[effect.index] = effect;
         if (!effect.id.isEmpty()) {
@@ -2301,6 +2555,11 @@ public final class EsmFile {
     }
 
     private LoadedCell readCell(EsmReader esm, String[] wanted, int gridX, int gridY, int radius, int farRadius) {
+        return readCell(esm, wanted, gridX, gridY, radius, farRadius, false);
+    }
+
+    private LoadedCell readCell(EsmReader esm, String[] wanted, int gridX, int gridY, int radius, int farRadius,
+                                 boolean takeAll) {
         CellHead head = readCellHead(esm);
         boolean interior = (head.flags & CELL_INTERIOR) != 0;
         if (interior && !head.name.isEmpty()) {
@@ -2319,11 +2578,12 @@ public final class EsmFile {
                 exteriorRegions.put(gridKey, head.region);
             }
         }
-        boolean takeInterior = interior && wanted != null && matchWanted(wanted, head.name);
-        boolean takeExterior = !interior && wanted == null
+        boolean takeInterior = interior && (takeAll ? !head.name.isEmpty()
+            : wanted != null && matchWanted(wanted, head.name));
+        boolean takeExterior = !interior && (takeAll || (wanted == null
             && (inCellGrid(head.gridX, head.gridY, gridX, gridY, radius)
                 || (farRadius > radius && Math.abs(head.gridX - gridX) <= farRadius
-                    && Math.abs(head.gridY - gridY) <= farRadius));
+                    && Math.abs(head.gridY - gridY) <= farRadius))));
         if (!takeInterior && !takeExterior) {
             harvestRefs(esm, head.name, interior, originKey(interior, head.name, head.gridX, head.gridY));
             return null;
@@ -2360,6 +2620,7 @@ public final class EsmFile {
             cell.refs.add(ref);
             noteRef(head.name, interior, ref);
         }
+        cell.mergedOwnRefs = cell.refs.size();
         return cell;
     }
 
@@ -2844,7 +3105,7 @@ public final class EsmFile {
                 esm.skipHSub();
             }
         }
-        landTextures.putIfAbsent(lt.index, lt.texture);
+        landTextures.put(lt.index, lt.texture);
     }
 
     /** CELL DATA flag: the cell carries a water surface (loadcell.hpp:91 @ f4bec41). */
@@ -2870,6 +3131,8 @@ public final class EsmFile {
         public final List<LandRecord> lands = new ArrayList<>();
         public final List<GridTile> tiles = new ArrayList<>();
         public final List<CellRef> refs = new ArrayList<>();
+        /** Own (non-leased) ref count when parsed by the merged loader; -1 otherwise. */
+        int mergedOwnRefs = -1;
         /**
          * Groundcover instances by grid key, from separate content files
          * (GroundcoverStore). Empty unless the caller attaches a store;

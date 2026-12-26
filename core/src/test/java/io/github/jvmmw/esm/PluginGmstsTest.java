@@ -72,6 +72,80 @@ class PluginGmstsTest {
     }
 
     @Test
+    void orderedNamesLaterWinsBothDirections(@TempDir Path tmp) throws IOException {
+        Path dataDir = Files.createDirectories(tmp.resolve("data"));
+        Files.write(dataDir.resolve("first.esm"), plugin(gmstFloat("fX", 1f)));
+        Files.write(dataDir.resolve("second.esp"), plugin(gmstFloat("fX", 2f)));
+        Map<String, Object> forward = new LinkedHashMap<>();
+        PluginGmsts.Result r1 = PluginGmsts.applyOverrides(forward,
+            List.of("first.esm", "second.esp"), List.of(dataDir), null);
+        assertEquals(2f, forward.get("fx"));
+        assertEquals(2, r1.files());
+        assertEquals(2, r1.settings());
+        Map<String, Object> reverse = new LinkedHashMap<>();
+        PluginGmsts.applyOverrides(reverse,
+            List.of("second.esp", "first.esm"), List.of(dataDir), null);
+        assertEquals(1f, reverse.get("fx"));
+    }
+
+    @Test
+    void orderedNamesOmwgameParticipates(@TempDir Path tmp) throws IOException {
+        Path dataDir = Files.createDirectories(tmp.resolve("data"));
+        Files.write(dataDir.resolve("base.esm"), plugin(gmstFloat("fX", 1f)));
+        Files.write(dataDir.resolve("game.omwgame"), plugin(gmstFloat("fX", 7f)));
+        Map<String, Object> gmsts = new LinkedHashMap<>();
+        PluginGmsts.Result result = PluginGmsts.applyOverrides(gmsts,
+            List.of("base.esm", "game.omwgame"), List.of(dataDir), null);
+        assertEquals(7f, gmsts.get("fx"));
+        assertEquals(2, result.files());
+        // The cfg entry point delegates to the same merge, so a
+        // cfg content= .omwgame participates there too.
+        Path cfg = tmp.resolve("openmw.cfg");
+        Files.writeString(cfg, "data=\"" + dataDir + "\"\ncontent=game.omwgame\n");
+        Map<String, Object> viaCfg = new LinkedHashMap<>();
+        PluginGmsts.applyOverrides(viaCfg, cfg, List.of(), null);
+        assertEquals(7f, viaCfg.get("fx"));
+    }
+
+    @Test
+    void orderedNamesUnresolvedSkipped(@TempDir Path tmp) throws IOException {
+        Path dataDir = Files.createDirectories(tmp.resolve("data"));
+        Files.write(dataDir.resolve("real.esp"), plugin(gmstFloat("fX", 5f)));
+        Files.write(dataDir.resolve("notes.omwscripts"), plugin(gmstFloat("fX", 9f)));
+        Map<String, Object> gmsts = new LinkedHashMap<>();
+        // Missing dir tolerated; missing.esm / notes.omwscripts skipped;
+        // null and blank names skipped; real.esp still merges.
+        java.util.List<String> names = new java.util.ArrayList<>(
+            List.of("missing.esm", "notes.omwscripts", " ", "real.esp"));
+        names.add(null);
+        PluginGmsts.Result result = PluginGmsts.applyOverrides(gmsts, names,
+            List.of(tmp.resolve("no-such-dir"), dataDir), null);
+        assertEquals(5f, gmsts.get("fx"));
+        assertEquals(1, result.files());
+        assertEquals(1, result.settings());
+        // Null / empty inputs merge nothing.
+        Map<String, Object> untouched = new LinkedHashMap<>();
+        assertEquals(0, PluginGmsts.applyOverrides(untouched, (List<String>) null, List.of(dataDir), null).files());
+        assertEquals(0, PluginGmsts.applyOverrides(untouched, List.of(), List.of(dataDir), null).files());
+        assertEquals(0, PluginGmsts.applyOverrides(untouched,
+            List.of("real.esp"), null, null).files());
+        assertTrue(untouched.isEmpty());
+    }
+
+    @Test
+    void orderedNamesSkipFileNotRewalked(@TempDir Path tmp) throws IOException {
+        Path dataDir = Files.createDirectories(tmp.resolve("data"));
+        Files.write(dataDir.resolve("base.esm"), plugin(gmstFloat("fX", 1f)));
+        Files.write(dataDir.resolve("mod.esp"), plugin(gmstFloat("fX", 2f)));
+        Map<String, Object> gmsts = new LinkedHashMap<>();
+        gmsts.put("fx", 1f);
+        PluginGmsts.Result result = PluginGmsts.applyOverrides(gmsts,
+            List.of("base.esm", "mod.esp"), List.of(dataDir), dataDir.resolve("base.esm"));
+        assertEquals(2f, gmsts.get("fx"));
+        assertEquals(1, result.files());
+    }
+
+    @Test
     void contentListParsesContentLines(@TempDir Path tmp) throws IOException {
         Path cfg = tmp.resolve("openmw.cfg");
         Files.writeString(cfg, "# comment\n"

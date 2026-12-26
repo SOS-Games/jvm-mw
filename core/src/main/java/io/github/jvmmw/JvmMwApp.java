@@ -461,6 +461,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final io.github.jvmmw.fallback.FallbackMap fallbackMap = io.github.jvmmw.fallback.FallbackMap.shared();
     /** ESM records loaded once for Lua/MWScript services (hoisted from initLuaHost). */
     private EsmFile luaEsm;
+    /** Session merged content ESM (multi-plugin S2): all enabled files later-wins. */
+    private EsmFile mergedContent;
+    private String contentLoadError;
+    private java.util.List<String> orderedContentNames = java.util.List.of();
     /** MWScript globals store mirroring scriptGlobals (parent wiring). */
     private io.github.jvmmw.mwscript.MwGlobalsStore mwGlobals;
     /** MWScript host (fires global and scripted-ref scripts per frame). */
@@ -1928,16 +1932,168 @@ public final class JvmMwApp extends ApplicationAdapter {
         worker.start();
     }
 
+    /**
+     * Session merged content load (multi-plugin S2): discover enabled
+     * files in saved order, validate masters (abort naming violations,
+     * esmloader.cpp:50-55 @ f4bec41), then loadAllPaths later-wins.
+     * Lazy so UI-preview boots never pay it. Null only after abort.
+     */
+    private EsmFile mergedContent() {
+        EsmFile merged = mergedContent;
+        if (merged != null) {
+            return merged;
+        }
+        java.util.List<PluginLoadOrder.Plugin> discovered = discoverContentPlugins();
+        java.util.List<String> saved = savedContentNames();
+        java.util.List<PluginLoadOrder.Plugin> display =
+            PluginLoadOrder.mergeSavedOrder(discovered, saved);
+        java.util.List<PluginLoadOrder.Plugin> enabled = new java.util.ArrayList<>();
+        if (saved.isEmpty()) {
+            enabled.addAll(display);
+        } else {
+            java.util.Set<String> enabledNames = new java.util.LinkedHashSet<>();
+            for (String name : saved) {
+                if (name != null && !name.isBlank()) {
+                    enabledNames.add(name.toLowerCase(java.util.Locale.ROOT));
+                }
+            }
+            for (PluginLoadOrder.Plugin plugin : display) {
+                if (enabledNames.contains(plugin.name().toLowerCase(java.util.Locale.ROOT))) {
+                    enabled.add(plugin);
+                }
+            }
+            for (String name : enabledNames) {
+                boolean found = false;
+                for (PluginLoadOrder.Plugin plugin : discovered) {
+                    if (plugin.name().equalsIgnoreCase(name)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    Gdx.app.log("JVM-MW", "Saved content file not found, skipped: " + name);
+                }
+            }
+        }
+        enabled.removeIf(plugin -> !isLoadableContentKind(plugin.name()));
+        PluginLoadOrder.Validation validation = PluginLoadOrder.validate(enabled);
+        if (!validation.isValid()) {
+            StringBuilder problems = new StringBuilder();
+            for (PluginLoadOrder.Violation violation : validation.violations()) {
+                if (problems.length() > 0) {
+                    problems.append("; ");
+                }
+                problems.append(violation.kind()).append(' ')
+                    .append(violation.plugin()).append(" <- ").append(violation.master());
+            }
+            contentLoadError = validation.violations().size() + " load-order problem(s): " + problems;
+            Gdx.app.error("JVM-MW", "Cannot load content: " + contentLoadError);
+            Gdx.app.exit();
+            return null;
+        }
+        java.util.Map<String, java.nio.file.Path> pathsByName = contentPathsByName();
+        java.util.List<java.nio.file.Path> ordered = new java.util.ArrayList<>();
+        java.util.List<String> orderedNames = new java.util.ArrayList<>();
+        for (PluginLoadOrder.Plugin plugin : enabled) {
+            java.nio.file.Path path = pathsByName.get(
+                plugin.name().toLowerCase(java.util.Locale.ROOT));
+            if (path == null) {
+                Gdx.app.log("JVM-MW", "Content file vanished during discovery, skipped: " + plugin.name());
+                continue;
+            }
+            ordered.add(path);
+            orderedNames.add(plugin.name());
+        }
+        if (ordered.isEmpty()) {
+            ordered.add(TestData.esmPath());
+            orderedNames.add(TestData.esmPath().getFileName().toString());
+        }
+        orderedContentNames = java.util.List.copyOf(orderedNames);
+        merged = EsmFile.loadAllPaths(ordered);
+        mergedContent = merged;
+        Gdx.app.log("JVM-MW", "Loaded " + ordered.size() + " content files in load order: " + orderedNames);
+        return merged;
+    }
+
+    private static boolean isLoadableContentKind(String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".esm") || lower.endsWith(".esp")
+            || lower.endsWith(".omwaddon") || lower.endsWith(".omwgame");
+    }
+
+    /** Name (lowercase) to path over the discovery roots, first root wins. */
+    private java.util.Map<String, java.nio.file.Path> contentPathsByName() {
+        java.util.LinkedHashSet<java.nio.file.Path> roots = new java.util.LinkedHashSet<>();
+        try {
+            roots.addAll(io.github.jvmmw.esm.PluginGmsts.dataDirs(
+                io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
+        } catch (Exception ignored) {
+        }
+        try {
+            roots.add(TestData.dataRoot());
+        } catch (Exception ignored) {
+        }
+        java.util.LinkedHashMap<String, java.nio.file.Path> byName = new java.util.LinkedHashMap<>();
+        java.util.HashSet<String> seenRoots = new java.util.HashSet<>();
+        for (java.nio.file.Path root : roots) {
+            if (root == null) {
+                continue;
+            }
+            String key;
+            try {
+                key = root.toAbsolutePath().normalize().toString();
+            } catch (Exception e) {
+                continue;
+            }
+            if (!seenRoots.add(key) || !java.nio.file.Files.isDirectory(root)) {
+                continue;
+            }
+            try (java.util.stream.Stream<java.nio.file.Path> stream = java.nio.file.Files.list(root)) {
+                stream.filter(java.nio.file.Files::isRegularFile)
+                    .filter(p -> isLoadableContentKind(p.getFileName().toString()))
+                    .sorted(java.util.Comparator.comparing(
+                        p -> p.getFileName().toString().toLowerCase(java.util.Locale.ROOT)))
+                    .forEach(p -> byName.putIfAbsent(
+                        p.getFileName().toString().toLowerCase(java.util.Locale.ROOT), p));
+            } catch (Exception ignored) {
+            }
+        }
+        return byName;
+    }
+
+    private EsmFile.LoadedCell loadInteriorMerged(String... names) {
+        EsmFile merged = mergedContent();
+        if (merged == null) {
+            throw new IllegalStateException("content load aborted: " + contentLoadError);
+        }
+        synchronized (merged) {
+            return merged.loadInterior(names);
+        }
+    }
+
+    private EsmFile.LoadedCell loadExteriorMerged(int gridX, int gridY) {
+        EsmFile merged = mergedContent();
+        if (merged == null) {
+            throw new IllegalStateException("content load aborted: " + contentLoadError);
+        }
+        synchronized (merged) {
+            return merged.loadExterior(gridX, gridY);
+        }
+    }
+
     private EsmFile.LoadedCell parseCellKey(String key) throws Exception {
         if (key.startsWith(CELL_PREFIX)) {
             String wanted = key.substring(CELL_PREFIX.length());
             String[] names = wanted.equalsIgnoreCase(TestData.CENSUS_CELL)
                 ? new String[] { TestData.CENSUS_CELL, TestData.PRISON_SHIP }
                 : new String[] { wanted };
-            return EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), names);
+            return loadInteriorMerged(names);
         }
         int[] xy = parseGrid(key.substring(EXT_PREFIX.length()));
-        EsmFile.LoadedCell cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), xy[0], xy[1]);
+        EsmFile.LoadedCell cell = loadExteriorMerged(xy[0], xy[1]);
         attachGroundcover(cell);
         return cell;
     }
@@ -2421,7 +2577,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         Thread worker = new Thread(() -> {
             try {
                 long parseStart = System.nanoTime();
-                EsmFile.LoadedCell cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
+                EsmFile.LoadedCell cell = loadExteriorMerged(gx, gy);
                 attachGroundcover(cell);
                 long parseNs = System.nanoTime() - parseStart;
                 PerfTrace.add("walk.parse", parseNs);
@@ -7073,12 +7229,22 @@ public final class JvmMwApp extends ApplicationAdapter {
             luaHandles = handles;
             luaEsm = null;
             try {
-                luaEsm = EsmFile.load(EsmReader.open(TestData.esmPath()));
-                // OpenMW content GMSTs layer over the base file in cfg order.
+                luaEsm = mergedContent();
+                if (luaEsm == null) {
+                    throw new IllegalStateException("content load failed: " + contentLoadError);
+                }
+                // GMSTs layer in the same saved order the records merged in
+                // (merged luaEsm.gmsts already carries them; the re-walk in
+                // names order is value-identical).
+                java.util.List<java.nio.file.Path> gmstDirs = new java.util.ArrayList<>(
+                    io.github.jvmmw.esm.PluginGmsts.dataDirs(io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
+                java.nio.file.Path extraRoot = TestData.dataRoot();
+                if (extraRoot != null && !gmstDirs.contains(extraRoot)) {
+                    gmstDirs.add(extraRoot);
+                }
                 io.github.jvmmw.esm.PluginGmsts.Result gmstOverrides =
                     io.github.jvmmw.esm.PluginGmsts.applyOverrides(luaEsm.gmsts,
-                        io.github.jvmmw.esm.PluginGmsts.defaultCfg(),
-                        java.util.List.of(TestData.dataRoot()), TestData.esmPath());
+                        orderedContentNames, gmstDirs, null);
                 Gdx.app.log("JVM-MW", "GMST overrides: " + gmstOverrides.settings() + " settings from "
                     + gmstOverrides.files() + " content files (" + gmstOverrides.millis() + " ms)");
                 // Gameplay GMST lookup must not depend on Lua init finishing below.
@@ -12830,7 +12996,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Avatar preview setup: census records only, build the player body, frame it on black. No world, sound, or UI. */
     private void setupAvatarPreview() {
         try {
-            EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), TestData.CENSUS_CELL);
+            EsmFile.LoadedCell cell = loadInteriorMerged(TestData.CENSUS_CELL);
             avatarMannequin = new NpcMannequin(TestData.testdataRoot());
             SceneNode placed = avatarMannequin.buildPlayerAvatar(cell);
             avatarRoot = new SceneNode();

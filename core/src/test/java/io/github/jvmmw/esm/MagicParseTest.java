@@ -139,7 +139,8 @@ class MagicParseTest {
             mgefRecord(14, "FireDamage", 2, 3.0f, 0xFFFF, 1.5f),
             mgefRecord(0, null, 0, 1.0f, 0, 1.0f),
             mgefRecord(200, "Bogus", 1, 2.0f, 0xFFFF, 2.0f));
-        assertEquals(143, file.magicEffectsByIndex.length);
+        // Indexes past the vanilla table grow the array (IndexedStore, store.cpp:73-81 @ f4bec41).
+        assertEquals(201, file.magicEffectsByIndex.length);
         EsmMagicEffect fire = file.magicEffectsByIndex[14];
         assertNotNull(fire);
         assertEquals(14, fire.index);
@@ -154,8 +155,13 @@ class MagicParseTest {
         assertNotNull(water);
         assertEquals(0x11C8, water.flags);
         assertEquals("WaterBreathing", water.id);
-        assertNull(file.magicEffects.get("bogus"));
-        assertEquals(2, file.magicEffects.size());
+        EsmMagicEffect bogus = file.magicEffectsByIndex[200];
+        assertNotNull(bogus);
+        assertEquals("Bogus", bogus.id);
+        // (0xFFFF & 0xE00) with no hardcoded bits past the vanilla table.
+        assertEquals(0xE00, bogus.flags);
+        assertEquals(bogus, file.magicEffects.get("bogus"));
+        assertEquals(3, file.magicEffects.size());
     }
 
     // OpenMW loadmgef.cpp:190-246,793-799 @ f4bec41: VFX subrecords
