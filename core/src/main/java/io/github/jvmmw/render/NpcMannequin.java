@@ -982,6 +982,7 @@ public final class NpcMannequin {
         SceneNode placed = new SceneNode();
         placed.name = npc.id;
         placed.actor = true;
+        placed.firstPerson = firstPerson;
         placed.addChild(skeleton);
         skeleton.updateWorld(id);
         Map<String, Matrix4> boneWorld = new HashMap<>();
@@ -9405,6 +9406,7 @@ public final class NpcMannequin {
         n.local.set(src.local);
         n.skipMeshes = src.skipMeshes;
         n.actor = src.actor;
+        n.firstPerson = src.firstPerson;
         for (MeshInstance inst : src.meshes) {
             MeshInstance copy = new MeshInstance(inst.mesh);
             copy.frontClockwise = inst.frontClockwise;

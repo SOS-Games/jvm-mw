@@ -31,6 +31,8 @@ public final class SceneNode {
     public final List<MeshInstance> meshes = new ArrayList<>();
     public boolean skipMeshes;
     public boolean actor;
+    /** First-person subtree root (player hands/weapon). Drawn depth-cleared with its own FOV. */
+    public boolean firstPerson;
     /** False hides this subtree from every draw walk (the first-person player body). */
     public boolean visible = true;
     /** Pathgrid / navmesh overlays. Water cameras skip these. */

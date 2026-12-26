@@ -500,6 +500,24 @@ public final class ForwardRenderer {
     /** One walk fills the pool. Reflection and the main view each collect, then draw. */
     private final Array<Visible> pool = new Array<>(512);
     private int pooled;
+    /**
+     * First-person pool: meshes from {@code SceneNode.firstPerson} subtrees,
+     * filled only by the main-view collect while the FP pass is on. Kept out
+     * of the main pool, so the SSAO prepass (which walks the main pool right
+     * after collect) never sees FP meshes, and reflection/preview collects
+     * drop them instead of listing them.
+     */
+    private final Array<Visible> fpPool = new Array<>(64);
+    private int fpPooled;
+    /** Scratch camera carrying the FP projection; reconfigured per FP draw. */
+    private final PerspectiveCamera fpCam = new PerspectiveCamera();
+    private final Matrix4 fpSavedCombined = new Matrix4();
+    /** Latched once the FP pass throws; collect then falls back to today's main-pool draw. */
+    private boolean firstPersonBroken;
+    /** True while the preview target collects, so FP meshes stay out of its list. */
+    private boolean previewCollect;
+    /** FP submits in the last frame (0 while the pass is off or nothing was collected). */
+    public int firstPersonDraws;
     /** Engine-3d list filled from the pool after each walk. Items stay in walk order. */
     private final FlatRenderList flatList = new FlatRenderList();
     private final RenderPipeline pipeline = FramePasses.create();
@@ -843,6 +861,7 @@ public final class ForwardRenderer {
         pipeline.recordDraws(FramePasses.SKY, 0);
         pipeline.recordDraws(FramePasses.WATER, 0);
         ssaoPrimed = false;
+        firstPersonDraws = 0;
         RenderInspectProbe.beginFrame();
         MeshGpu.drawClock++;
         float frameDt = Gdx.graphics.getDeltaTime();
@@ -1185,6 +1204,18 @@ public final class ForwardRenderer {
             }
             chkGl("alpha");
             dumpStep("05-alpha");
+            // First-person pass: depth-cleared draw into the still-bound
+            // scene target after every main draw. Before runSsaoPass on
+            // purpose: the framebuffer is still the scene target and the
+            // world programs are still prepared, so no rebind/re-prepare
+            // is needed; the MSAA resolve inside runSsaoPass then carries
+            // FP pixels into the composite exactly like upstream, where
+            // FBO_FirstPerson shares the scene colour target.
+            if (fpPooled > 0 && FirstPersonRules.shouldSeparate(
+                    DebugVars.firstPersonPass && !firstPersonBroken, false)) {
+                drawFirstPersonPass(cam, lighting);
+            }
+            dumpStep("05b-firstperson");
             if (ssaoPrimed) {
                 runSsaoPass(cam);
             }
@@ -1795,11 +1826,13 @@ public final class ForwardRenderer {
             // leaves holding the main camera; without this the preview
             // body projects through the wrong camera and lands off-frame.
             refreshDrawCombined(cam);
+            previewCollect = true;
             collectVisible(cam, root, false);
             drawCollected(cam, 1, null, false);
             drawCollected(cam, 0, null, false);
             drawCollected(cam, 2, null, false);
         } finally {
+            previewCollect = false;
             previewFbo.end();
             Gdx.gl.glDisable(GL_CLIP_DISTANCE0);
             Gdx.gl.glFrontFace(GL20.GL_CCW);
@@ -1907,6 +1940,7 @@ public final class ForwardRenderer {
      */
     private void collectVisible(PerspectiveCamera cam, SceneNode root, boolean reflection) {
         pooled = 0;
+        fpPooled = 0;
         sortEye.set(cam.position);
         if (reflection) {
             sortEye.y = 2f * WaterMesh.HEIGHT - sortEye.y;
@@ -1915,7 +1949,13 @@ public final class ForwardRenderer {
         if (tanHalfFov < 1e-4f) {
             tanHalfFov = 1e-4f;
         }
-        collectNode(cam, root, reflection);
+        // FP routing: separate into fpPool only for the main-view collect
+        // while the pass is on (never reflection or preview). A latched
+        // FP failure turns the split off, restoring today's main-pool draw.
+        boolean passOn = DebugVars.firstPersonPass && !firstPersonBroken;
+        boolean splitFp = FirstPersonRules.shouldSeparate(passOn, reflection) && !previewCollect;
+        boolean skipFp = passOn && (reflection || previewCollect);
+        collectNode(cam, root, reflection, false, splitFp, skipFp);
         fillFlatList();
     }
 
@@ -1940,7 +1980,8 @@ public final class ForwardRenderer {
         }
     }
 
-    private void collectNode(PerspectiveCamera cam, SceneNode node, boolean reflection) {
+    private void collectNode(PerspectiveCamera cam, SceneNode node, boolean reflection,
+                             boolean inFp, boolean splitFp, boolean skipFp) {
         if (!node.visible) {
             return;
         }
@@ -1957,6 +1998,31 @@ public final class ForwardRenderer {
             return;
         }
         if ("bullet-debug".equals(node.name) && !BulletColliderDebug.visible) {
+            return;
+        }
+        // First-person routing, before any culling: the FP camera has its
+        // own FOV, so main-frustum and chunk tests must not drop hands.
+        // The subtree is small and camera-bound, so collect it whole.
+        boolean fp = inFp || node.firstPerson;
+        if (fp && skipFp) {
+            return;
+        }
+        if (fp && splitFp) {
+            if (!node.skipMeshes) {
+                for (MeshInstance inst : node.meshes) {
+                    MeshGpu mesh = inst.mesh;
+                    if (mesh.waterShader || mesh.skyShader) {
+                        continue;
+                    }
+                    Visible vis = takeFpVisible();
+                    vis.node = node;
+                    vis.inst = inst;
+                    vis.sortKey = 0f;
+                }
+            }
+            for (SceneNode child : node.children) {
+                collectNode(cam, child, reflection, true, splitFp, skipFp);
+            }
             return;
         }
         if (chunkCulled(cam, node, reflection)) {
@@ -1991,8 +2057,20 @@ public final class ForwardRenderer {
             }
         }
         for (SceneNode child : node.children) {
-            collectNode(cam, child, reflection);
+            collectNode(cam, child, reflection, false, splitFp, skipFp);
         }
+    }
+
+    private Visible takeFpVisible() {
+        Visible vis;
+        if (fpPooled < fpPool.size) {
+            vis = fpPool.get(fpPooled);
+        } else {
+            vis = new Visible();
+            fpPool.add(vis);
+        }
+        fpPooled++;
+        return vis;
     }
 
     private Visible takeVisible() {
@@ -2021,6 +2099,66 @@ public final class ForwardRenderer {
         for (int i = 0; i < n; i++) {
             Visible vis = pool.get(flatList.mesh(passOrder[i]));
             submitMesh(cam, vis.node, vis.inst, pass, lighting, reflection);
+        }
+    }
+
+    /**
+     * First-person pass (OpenMW FBO_FirstPerson, postprocessor.cpp:495-534
+     * @ f4bec41): the FP list draws into the still-bound scene target with
+     * depth cleared (reversed-Z far is 0), so hands and weapons never clip
+     * walls, through the same world programs and lighting as the opaque
+     * draws (skinned FP meshes keep GPU skinning via submitMesh). Only the
+     * projection differs: a scratch camera sharing the main camera's
+     * position, direction, up, near, and far, with the clamped FP FOV.
+     * Runs after the alpha pass and before runSsaoPass (see the call site):
+     * framebuffer and prepared programs are already right, and the SSAO
+     * prepass never saw these meshes because they are not in the main pool.
+     * Any failure latches {@link #firstPersonBroken} and restores the main
+     * combined matrix; collectVisible then falls back to today's draw.
+     */
+    private void drawFirstPersonPass(PerspectiveCamera cam, CellLighting lighting) {
+        firstPersonDraws = 0;
+        fpSavedCombined.set(drawCombined);
+        try {
+            fpCam.position.set(cam.position);
+            fpCam.direction.set(cam.direction);
+            fpCam.up.set(cam.up);
+            fpCam.near = cam.near;
+            fpCam.far = cam.far;
+            fpCam.fieldOfView = FirstPersonRules.clampFov(DebugVars.firstPersonFov);
+            fpCam.viewportWidth = Math.max(cam.viewportWidth, 1f);
+            fpCam.viewportHeight = Math.max(cam.viewportHeight, 1f);
+            fpCam.update();
+            refreshDrawCombined(fpCam);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glClearDepthf(0f);
+            Gdx.gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
+            // Opaque/cutout first, alpha-blended last, mirroring the main passes.
+            meshUniformValid = false;
+            lastModelNode = null;
+            lightSelector.resetPick();
+            world = null;
+            dirtyTextureUnits();
+            for (int sweep = 0; sweep < 2; sweep++) {
+                for (int i = 0; i < fpPooled; i++) {
+                    Visible vis = fpPool.get(i);
+                    MeshGpu mesh = vis.inst.mesh;
+                    boolean alpha = !mesh.terrainPass && mesh.alphaBlend;
+                    if ((sweep == 1) != alpha) {
+                        continue;
+                    }
+                    int pass = mesh.terrainPass ? 1 : alpha ? 2 : 0;
+                    submitMesh(cam, vis.node, vis.inst, pass, lighting, false);
+                    firstPersonDraws++;
+                }
+            }
+        } catch (RuntimeException e) {
+            firstPersonBroken = true;
+            Gdx.app.log("ForwardRenderer", "first-person pass: " + e.getMessage());
+        } finally {
+            drawCombined.set(fpSavedCombined);
+            lastModelNode = null;
+            meshUniformValid = false;
         }
     }
 

@@ -103,6 +103,22 @@ public final class DebugVars {
     /** SSAO strength, 0..2 (SsaoRules.DEFAULT_STRENGTH). Live. */
     public static float ssaoStrength = f("ssaoStrength", io.github.jvmmw.render.SsaoRules.DEFAULT_STRENGTH);
 
+    /**
+     * First-person depth-cleared pass on/off. On by default: FP-avatar
+     * meshes leave the main pool and draw after the alpha pass into the
+     * scene target with depth cleared and their own FOV, so hands and
+     * weapons never clip walls (FBO_FirstPerson, postprocessor.cpp:
+     * 495-534 @ f4bec41). Off keeps the old main-pool draw exactly.
+     */
+    public static boolean firstPersonPass = b("firstPersonPass", true);
+
+    /**
+     * First-person field of view in degrees (settings-default.cfg:27
+     * @ f4bec41, default 60, separate from the main FOV). Clamped via
+     * FirstPersonRules at write and at use. Live.
+     */
+    public static float firstPersonFov = f("firstPersonFov", io.github.jvmmw.render.FirstPersonRules.DEFAULT_FOV);
+
     /** Land isolation for renderer debugging: draw only terrain-pass meshes. */
     public static boolean landOnly = b("landOnly", false);
     /** Land isolation: draw only coarse (stride-4) terrain meshes. */
@@ -353,6 +369,8 @@ public final class DebugVars {
         shared.register("ssao", () -> ssao ? "1" : "0", DebugVars::writeSsao);
         shared.register("ssaoRadius", () -> Float.toString(ssaoRadius), DebugVars::writeSsaoRadius);
         shared.register("ssaoStrength", () -> Float.toString(ssaoStrength), DebugVars::writeSsaoStrength);
+        shared.register("firstPersonPass", () -> firstPersonPass ? "1" : "0", DebugVars::writeFirstPersonPass);
+        shared.register("firstPersonFov", () -> Float.toString(firstPersonFov), DebugVars::writeFirstPersonFov);
         shared.register("reflectionDistance", () -> Float.toString(reflectionDistance),
                 DebugVars::writeReflectionDistance);
         shared.register("weatherForce", () -> Integer.toString(weatherForce),
@@ -440,6 +458,18 @@ public final class DebugVars {
     private static void writeSsaoStrength(String raw) {
         try {
             ssaoStrength = io.github.jvmmw.render.SsaoRules.clampStrength(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeFirstPersonPass(String raw) {
+        firstPersonPass = parseOn(raw);
+    }
+
+    private static void writeFirstPersonFov(String raw) {
+        try {
+            firstPersonFov = io.github.jvmmw.render.FirstPersonRules.clampFov(Float.parseFloat(raw.trim()));
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
@@ -776,6 +806,8 @@ public final class DebugVars {
             .append(" ssao=").append(ssao ? 1 : 0)
             .append(" ssaoRadius=").append(ssaoRadius)
             .append(" ssaoStrength=").append(ssaoStrength)
+            .append(" firstPersonPass=").append(firstPersonPass ? 1 : 0)
+            .append(" firstPersonFov=").append(firstPersonFov)
             .append(" mercantile=").append(mercantile)
             .append(" merchantGold=").append(merchantGold)
             .append(" activateDist=").append(activateDist)

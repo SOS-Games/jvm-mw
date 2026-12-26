@@ -10,8 +10,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * First-person pure seams (npcanimation.cpp, actorutil.cpp,
@@ -109,5 +111,27 @@ class FirstPersonAvatarTest {
         EsmBodyPart[] tp = NpcMannequin.racialSkin(npc(false), cell, false);
         assertSame(chest3p, tp[NpcMannequin.PRT_CUIRASS]);
         assertSame(fore3p, tp[NpcMannequin.PRT_RFOREARM]);
+    }
+
+    @Test
+    void firstPersonFlagDefaultsOffAndCloneCarries() {
+        SceneNode root = new SceneNode();
+        assertFalse(root.firstPerson);
+        root.firstPerson = true;
+        SceneNode child = new SceneNode();
+        child.firstPerson = true;
+        root.addChild(child);
+
+        SceneNode clone = NpcMannequin.cloneTree(root);
+        assertTrue(clone.firstPerson);
+        assertEquals(1, clone.children.size());
+        assertTrue(clone.children.get(0).firstPerson);
+        assertSame(clone, clone.children.get(0).parent);
+
+        SceneNode plain = new SceneNode();
+        plain.addChild(new SceneNode());
+        SceneNode plainClone = NpcMannequin.cloneTree(plain);
+        assertFalse(plainClone.firstPerson);
+        assertFalse(plainClone.children.get(0).firstPerson);
     }
 }
