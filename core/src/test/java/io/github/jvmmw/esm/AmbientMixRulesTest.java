@@ -244,6 +244,110 @@ class AmbientMixRulesTest {
     }
 
     @Test
+    void nearWaterDefaultsMatchOpenMwCfg() {
+        // files/openmw.cfg:51-52, 55-56 @ f4bec41.
+        assertEquals(1000, AmbientMixRules.DEFAULT_NEAR_WATER_RADIUS);
+        assertEquals(8, AmbientMixRules.DEFAULT_NEAR_WATER_POINTS);
+        assertEquals(512f, AmbientMixRules.DEFAULT_NEAR_WATER_INDOOR_TOLERANCE, EPS);
+        assertEquals(1024f, AmbientMixRules.DEFAULT_NEAR_WATER_OUTDOOR_TOLERANCE, EPS);
+    }
+
+    @Test
+    void nearWaterDistIsAbsoluteWaterLevelGap() {
+        // watersoundupdater.cpp:39: abs(waterLevel - pos.z()).
+        assertEquals(60f, AmbientMixRules.nearWaterDist(100f, 40f), EPS);
+        assertEquals(60f, AmbientMixRules.nearWaterDist(40f, 100f), EPS);
+        assertEquals(0f, AmbientMixRules.nearWaterDist(-10f, -10f), EPS);
+        // Non-finite propagates; nearWater fail-opens on it.
+        assertTrue(Float.isNaN(AmbientMixRules.nearWaterDist(Float.NaN, 0f)));
+        assertTrue(Float.isNaN(AmbientMixRules.nearWaterDist(0f, Float.NaN)));
+    }
+
+    @Test
+    void countSubmergedPointsSamplesRadiusGrid() {
+        // watersoundupdater.cpp:46-62: step = radius*2/(points-1),
+        // grid listener +/- radius, height < 0 counts. Listener
+        // (1000, 2000), radius 100, points 3: step 100, xs and ys
+        // at -100/0/+100 offsets.
+        // Height = tesX - 1000: only the x=900 column is below 0,
+        // 3 samples (one per y).
+        assertEquals(3, AmbientMixRules.countSubmergedPoints(
+            1000f, 2000f, 100f, 3, (x, y) -> x - 1000f));
+        // Height = tesY - 2000: only the y=1900 row, 3 samples.
+        assertEquals(3, AmbientMixRules.countSubmergedPoints(
+            1000f, 2000f, 100f, 3, (x, y) -> y - 2000f));
+        // All below / none below / exactly zero (strict < 0).
+        assertEquals(9, AmbientMixRules.countSubmergedPoints(
+            1000f, 2000f, 100f, 3, (x, y) -> -1f));
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            1000f, 2000f, 100f, 3, (x, y) -> 1f));
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            1000f, 2000f, 100f, 3, (x, y) -> 0f));
+        // Radius 0 collapses every sample onto the listener.
+        assertEquals(16, AmbientMixRules.countSubmergedPoints(
+            5f, 6f, 0f, 4, (x, y) -> -5f));
+    }
+
+    @Test
+    void countSubmergedPointsGuardsAndMissingLand() {
+        AmbientMixRules.TerrainHeightAt submerged = (x, y) -> -1f;
+        // points <= 1 never reaches the grid upstream (:43-44).
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            0f, 0f, 100f, 1, submerged));
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            0f, 0f, 100f, 0, submerged));
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            0f, 0f, 100f, -2, submerged));
+        // Null sampler and non-finite geometry fail open to 0.
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            0f, 0f, 100f, 3, null));
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            Float.NaN, 0f, 100f, 3, submerged));
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            0f, Float.POSITIVE_INFINITY, 100f, 3, submerged));
+        assertEquals(0, AmbientMixRules.countSubmergedPoints(
+            0f, 0f, Float.NaN, 3, submerged));
+        // Missing land: upstream Storage::getHeightAt returns
+        // DEFAULT_HEIGHT -2048 (storage.cpp:576, loadland.hpp:77
+        // @ f4bec41), below zero, so it counts; the indexed-land
+        // sampler here returns NaN for missing land, which counts
+        // the same way. Points 2, radius 10 around (0, 0): the
+        // y=-10 row is NaN (2 samples), the y=+10 row is dry.
+        assertEquals(2, AmbientMixRules.countSubmergedPoints(
+            0f, 0f, 10f, 2, (x, y) -> y < 0f ? Float.NaN : 5f));
+        assertEquals(4, AmbientMixRules.countSubmergedPoints(
+            0f, 0f, 10f, 2, (x, y) -> Float.NaN));
+    }
+
+    @Test
+    void sampledGridFeedsNearWaterVolume() {
+        // Default cfg shape: radius 1000, points 8, step 2000/7.
+        // Height = tesX around listener x=0: grid xs are
+        // -1000, -714.3, -428.6, -142.9, +142.9, ... so 4 of 8
+        // columns are below 0: 32 of 64 points submerged.
+        int half = AmbientMixRules.countSubmergedPoints(
+            0f, 0f, AmbientMixRules.DEFAULT_NEAR_WATER_RADIUS,
+            AmbientMixRules.DEFAULT_NEAR_WATER_POINTS, (x, y) -> x);
+        assertEquals(32, half);
+        assertEquals(1f, AmbientMixRules.nearWater(
+            true, false, true, 0f, half, 8,
+            AmbientMixRules.DEFAULT_NEAR_WATER_INDOOR_TOLERANCE,
+            AmbientMixRules.DEFAULT_NEAR_WATER_OUTDOOR_TOLERANCE,
+            "in", "out").volume(), EPS); // 32*2/64
+        // Height = tesX + 500: below 0 only for x < -500, the
+        // -1000 and -714.3 columns: 16 of 64 points.
+        int quarter = AmbientMixRules.countSubmergedPoints(
+            0f, 0f, AmbientMixRules.DEFAULT_NEAR_WATER_RADIUS,
+            AmbientMixRules.DEFAULT_NEAR_WATER_POINTS, (x, y) -> x + 500f);
+        assertEquals(16, quarter);
+        assertEquals(0.5f, AmbientMixRules.nearWater(
+            true, false, true, 0f, quarter, 8,
+            AmbientMixRules.DEFAULT_NEAR_WATER_INDOOR_TOLERANCE,
+            AmbientMixRules.DEFAULT_NEAR_WATER_OUTDOOR_TOLERANCE,
+            "in", "out").volume(), EPS); // 16*2/64
+    }
+
+    @Test
     void nearWaterUnderwaterIsFullEvenWithoutCellWater() {
         // watersoundupdater.cpp:30-31, checked before hasWater.
         AmbientMixRules.NearWater d = AmbientMixRules.nearWater(

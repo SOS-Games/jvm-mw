@@ -342,7 +342,7 @@ public final class LandMesh {
         return ids.size();
     }
 
-    static Map<Long, LandRecord> indexLands(List<LandRecord> allLands) {
+    public static Map<Long, LandRecord> indexLands(List<LandRecord> allLands) {
         Map<Long, LandRecord> byGrid = new HashMap<>();
         if (allLands != null) {
             for (LandRecord land : allLands) {

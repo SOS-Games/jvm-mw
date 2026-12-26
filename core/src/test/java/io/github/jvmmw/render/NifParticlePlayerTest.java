@@ -6,6 +6,7 @@ import io.github.jvmmw.nif.NiGravity;
 import io.github.jvmmw.nif.NiParticleColorModifier;
 import io.github.jvmmw.nif.NiParticleGrowFade;
 import io.github.jvmmw.nif.NiParticleNode;
+import io.github.jvmmw.nif.NiParticleRotation;
 import io.github.jvmmw.nif.NiParticleSystemController;
 import io.github.jvmmw.nif.NiParticlesData;
 import io.github.jvmmw.nif.NiSourceTexture;
@@ -310,6 +311,48 @@ class NifParticlePlayerTest {
         // No particle controller in chain: unbound.
         NiParticleNode bare = new NiParticleNode();
         assertNull(NifParticleRules.bind(records, bare));
+    }
+
+    @Test
+    void rotationModifierBindsPresenceOnlyAndChainContinues() {
+        // Upstream parses NiParticleRotation (particle.hpp:111-118,
+        // particle.cpp:100-107 @ f4bec41; parser fields pinned in
+        // NifParticleTest) but the loader branch is an explicit
+        // no-op (nifloader.cpp:1212-1215 @ f4bec41): bind retains
+        // only the presence flag, never plays axis/speed, and the
+        // chain walk continues past the rotation record.
+        // Records layout: 0 node, 1 controller, 2 rotation, 3 gravity.
+        NiParticleNode node = new NiParticleNode();
+        NiParticleSystemController ctrl = new NiParticleSystemController();
+        ctrl.lifetime = 2f;
+        ctrl.initialSize = 4f;
+        ctrl.modifier = 2;
+        NiParticleRotation rot = new NiParticleRotation();
+        rot.randomInitialAxis = true;
+        rot.initialAxis[1] = 1f;
+        rot.rotationSpeed = 2.5f;
+        rot.next = 3;
+        NiGravity gravity = new NiGravity();
+        gravity.force = 12f;
+        gravity.type = NiGravity.FORCE_POINT;
+
+        List<NifRecord> records = new ArrayList<>(List.of(node, ctrl, rot, gravity));
+        node.controller = 1;
+        node.data = -1;
+
+        NifParticleRules.Definition def = NifParticleRules.bind(records, node);
+        assertNotNull(def);
+        assertTrue(def.hasRotation);
+        assertFalse(def.hasBomb || def.hasCollider);
+        assertEquals(1, def.gravities.size());
+        // Fields stay on the retained record, untouched by bind.
+        assertTrue(rot.randomInitialAxis);
+        assertEquals(1f, rot.initialAxis[1], 1e-6f);
+        assertEquals(2.5f, rot.rotationSpeed, 1e-6f);
+        // Defaults: no rotation record anywhere above sets the flag.
+        assertFalse(new NifParticleRules.Definition().hasRotation);
+        assertFalse(pointDef(1f, 1f).hasRotation);
+        assertFalse(NifParticleRules.fromController(ctrl, null).hasRotation);
     }
 
     @Test

@@ -46,6 +46,11 @@ public final class AmbientMixRules {
     public static final float DEFAULT_MAX_ENV_SECONDS = 5f;
     /** Rain threshold when the next weather carries none (weather.cpp:1377-1378 @ f4bec41). */
     public static final float FALLBACK_RAIN_THRESHOLD = 0.5f;
+    /** Near-water settings defaults (files/openmw.cfg:51-52, 55-56 @ f4bec41). */
+    public static final int DEFAULT_NEAR_WATER_RADIUS = 1000;
+    public static final int DEFAULT_NEAR_WATER_POINTS = 8;
+    public static final float DEFAULT_NEAR_WATER_INDOOR_TOLERANCE = 512f;
+    public static final float DEFAULT_NEAR_WATER_OUTDOOR_TOLERANCE = 1024f;
 
     private AmbientMixRules() {
     }
@@ -237,7 +242,8 @@ public final class AmbientMixRules {
      * everything else 0. {@code dist} is the absolute gap between
      * the water level and the listener height; {@code underwaterPoints}
      * and {@code points} are the caller's terrain sample counts
-     * over its radius grid. The result clamps to [0, 1] (upstream
+     * over its radius grid ({@link #countSubmergedPoints} computes
+     * the count from sampled heights). The result clamps to [0, 1] (upstream
      * clamps with a plain {@code min(1, ...)} at
      * watersoundupdater.cpp:23 @ f4bec41; negative or NaN inputs
      * fail open to 0 here).
@@ -267,6 +273,73 @@ public final class AmbientMixRules {
             volume = 0f;
         }
         return new NearWater(id, clamp01(volume));
+    }
+
+    /**
+     * Terrain height lookup at a TES ({@code tesX}, {@code tesY})
+     * point, the {@code World::getTerrainHeightAt} analog the
+     * integrator supplies from indexed lands (upstream
+     * watersoundupdater.cpp:56-57 @ f4bec41, through
+     * renderingmanager.cpp:1387-1390 to terrain
+     * {@code Storage::getHeightAt}, storage.cpp:568 @ f4bec41).
+     * Heights are TES z values; upstream returns
+     * {@code DEFAULT_HEIGHT} (-2048) for a missing land or missing
+     * VHGT data (storage.cpp:576-580, loadland.hpp:77 @ f4bec41).
+     */
+    @FunctionalInterface
+    public interface TerrainHeightAt {
+        float heightAt(float tesX, float tesY);
+    }
+
+    /**
+     * Absolute gap between the cell water level and the listener
+     * height (watersoundupdater.cpp:38-39 @ f4bec41:
+     * {@code abs(cell.getWaterLevel() - pos.z())}), the {@code dist}
+     * {@link #nearWater} gates on. Non-finite inputs propagate as
+     * NaN, which {@code nearWater} reads as out of tolerance
+     * (silence off-water, full volume underwater).
+     */
+    public static float nearWaterDist(float waterLevel, float listenerZ) {
+        return Math.abs(waterLevel - listenerZ);
+    }
+
+    /**
+     * Submerged-point count over the listener's radius grid
+     * (watersoundupdater.cpp:46-62 @ f4bec41): step
+     * {@code radius*2/(points-1)}, samples at
+     * {@code listener +/- radius} on both axes, counting a sample
+     * whose terrain height is below zero. Upstream compares
+     * against literal 0, not the cell water level (:59); exterior
+     * cells gate the grid call on {@code dist < outdoorTolerance}
+     * first (:41), and the single-point case never reaches the
+     * grid (:43-44), so this returns 0 for {@code points <= 1}.
+     * A NaN sample counts as submerged: upstream's missing-land
+     * height is -2048 (storage.cpp:576-580 @ f4bec41), below zero,
+     * and the indexed-land sampler in this codebase signals
+     * missing land with NaN, so {@code !(height >= 0)} reproduces
+     * the upstream count for both. Null sampler or non-finite
+     * listener/radius resolve 0 (fail open to the linear branch's
+     * discard in {@link #nearWater}).
+     */
+    public static int countSubmergedPoints(float listenerX, float listenerY, float radius,
+                                           int points, TerrainHeightAt sampler) {
+        if (sampler == null || points <= 1
+                || !Float.isFinite(listenerX) || !Float.isFinite(listenerY)
+                || !Float.isFinite(radius)) {
+            return 0;
+        }
+        float step = radius * 2f / (points - 1);
+        int underwaterPoints = 0;
+        for (int x = 0; x < points; x++) {
+            for (int y = 0; y < points; y++) {
+                float terrainX = listenerX - radius + x * step;
+                float terrainY = listenerY - radius + y * step;
+                if (!(sampler.heightAt(terrainX, terrainY) >= 0f)) {
+                    underwaterPoints++;
+                }
+            }
+        }
+        return underwaterPoints;
     }
 
     private static String noneToEmpty(String raw) {

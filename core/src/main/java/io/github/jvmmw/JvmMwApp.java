@@ -12247,9 +12247,9 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float ambientRegionTimer;
     private final java.util.Random ambientRng = new java.util.Random();
 
-    /** Ambient mix (Batch AJ): weather ambient/rain loops, the
-     *  underwater loop, and timed region one-shots. The near-water
-     *  loop stays deferred (terrain-grid sampling upstream). */
+    /** Ambient mix (Batch AJ + near-water seam): weather
+     *  ambient/rain loops, the underwater loop, timed region
+     *  one-shots, and the terrain-sampled near-water loop. */
     private void driveAmbientMix(float dt, boolean interior, boolean underwater) {
         if (audio == null || loadedCell == null || renderer == null || renderer.cycle == null) {
             return;
@@ -12276,6 +12276,43 @@ public final class JvmMwApp extends ApplicationAdapter {
         updateAmbientLoop("weatherRain", decision.rainId(), decision.volume());
         updateAmbientLoop("underwater",
             io.github.jvmmw.esm.AmbientMixRules.underwaterLoop(underwater), 1f);
+        // Near-water loop: upstream samples the terrain grid only
+        // within the outdoor tolerance (watersoundupdater.cpp:41-64
+        // @ f4bec41); the sampled count feeds nearWater, and a 0
+        // volume stops the voice through updateAmbientLoop.
+        float nearWaterDist = io.github.jvmmw.esm.AmbientMixRules.nearWaterDist(
+            loadedCell.waterLevel, eye.y);
+        int nearWaterRadius = fallbackMap.getInt("Water_NearWaterRadius");
+        if (nearWaterRadius <= 0) {
+            nearWaterRadius = io.github.jvmmw.esm.AmbientMixRules.DEFAULT_NEAR_WATER_RADIUS;
+        }
+        int nearWaterPoints = fallbackMap.getInt("Water_NearWaterPoints");
+        if (nearWaterPoints <= 0) {
+            nearWaterPoints = io.github.jvmmw.esm.AmbientMixRules.DEFAULT_NEAR_WATER_POINTS;
+        }
+        float nearWaterIndoorTol = io.github.jvmmw.fallback.FallbackMap.f(
+            "Water_NearWaterIndoorTolerance",
+            io.github.jvmmw.esm.AmbientMixRules.DEFAULT_NEAR_WATER_INDOOR_TOLERANCE);
+        float nearWaterOutdoorTol = io.github.jvmmw.fallback.FallbackMap.f(
+            "Water_NearWaterOutdoorTolerance",
+            io.github.jvmmw.esm.AmbientMixRules.DEFAULT_NEAR_WATER_OUTDOOR_TOLERANCE);
+        int nearWaterUnderwaterPoints = 0;
+        if (exterior && loadedCell.hasWater && !underwater && nearWaterPoints > 1
+                && nearWaterDist < nearWaterOutdoorTol) {
+            java.util.Map<Long, io.github.jvmmw.esm.LandRecord> landsByGrid =
+                io.github.jvmmw.render.LandMesh.indexLands(loadedCell.lands);
+            nearWaterUnderwaterPoints = io.github.jvmmw.esm.AmbientMixRules.countSubmergedPoints(
+                eye.x, -eye.z, nearWaterRadius, nearWaterPoints,
+                (tesX, tesY) -> io.github.jvmmw.render.LandMesh.heightAtTes(landsByGrid, tesX, tesY));
+        }
+        io.github.jvmmw.esm.AmbientMixRules.NearWater nearWater =
+            io.github.jvmmw.esm.AmbientMixRules.nearWater(
+                exterior, underwater, loadedCell.hasWater, nearWaterDist,
+                nearWaterUnderwaterPoints, nearWaterPoints,
+                nearWaterIndoorTol, nearWaterOutdoorTol,
+                fallbackMap.getString("Water_NearWaterIndoorID"),
+                fallbackMap.getString("Water_NearWaterOutdoorID"));
+        updateAmbientLoop("nearWater", nearWater.soundId(), nearWater.volume());
         io.github.jvmmw.esm.RegionData region = loadedCell.region == null
             || loadedCell.region.isEmpty() || loadedCell.regions == null ? null
             : loadedCell.regions.get(loadedCell.region.toLowerCase(java.util.Locale.ROOT));

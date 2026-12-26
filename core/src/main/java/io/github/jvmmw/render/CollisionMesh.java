@@ -6,6 +6,7 @@ import io.github.jvmmw.nif.NiStringExtraData;
 import io.github.jvmmw.nif.NiSwitchNode;
 import io.github.jvmmw.nif.NiTriBasedGeom;
 import io.github.jvmmw.nif.NiTriShapeData;
+import io.github.jvmmw.nif.NifCollisionRules;
 import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.nif.NifRecord;
 import io.github.jvmmw.resource.TexturePaths;
@@ -145,6 +146,12 @@ public final class CollisionMesh {
 
     private static void walk(NifFile nif, NiAvObject av, Matrix4 parent, boolean autogen, boolean inCol,
         boolean markers, List<Float> out) {
+        // bulletnifloader.cpp:195 @ f4bec41: an inactive
+        // NiCollisionSwitch contributes no shapes (rendering keeps
+        // the subtree; only its collision is off).
+        if (!NifCollisionRules.collisionSwitchActive(av)) {
+            return;
+        }
         if ("AvoidNode".equals(av.recordName)) {
             return;
         }
@@ -165,7 +172,10 @@ public final class CollisionMesh {
             // collision shapes exist.
             if (av instanceof NiSwitchNode sw) {
                 if (!group.children.isEmpty()) {
-                    int pick = Math.max(0, Math.min(sw.initialIndex, group.children.size() - 1));
+                    // Upstream bullet loader takes the first child for both
+                    // NiSwitchNode and NiFltAnimationNode (bulletnifloader.cpp:262-263 @ f4bec41).
+                    int pick = av instanceof io.github.jvmmw.nif.NiFltAnimationNode ? 0
+                        : Math.max(0, Math.min(sw.initialIndex, group.children.size() - 1));
                     NifRecord rec = nif.get(group.children.get(pick));
                     if (rec instanceof NiAvObject child) {
                         walk(nif, child, world, autogen, colHere, markers, out);

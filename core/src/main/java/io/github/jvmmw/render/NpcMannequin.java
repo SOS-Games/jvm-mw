@@ -9517,6 +9517,19 @@ public final class NpcMannequin {
         // Mesh extents first (upstream collision derivation); the
         // skeleton half extents already include mannequin scale.
         if (actor.creature) {
+            io.github.jvmmw.nif.NifCollisionRules.CollisionBox cbox = collisionBoxOf(
+                actor.creaRecord == null ? null : actor.creaRecord.model);
+            if (cbox != null) {
+                io.github.jvmmw.actor.ActorHullRules.Hull cmesh =
+                    io.github.jvmmw.actor.ActorHullRules.fromMesh(
+                        io.github.jvmmw.actor.ActorHullRules.Kind.CREATURE,
+                        cbox.extents()[0], cbox.extents()[1], cbox.extents()[2],
+                        cbox.center()[0], cbox.center()[1],
+                        actor.cellRef == null ? 1f : actor.cellRef.scale, false);
+                if (cmesh != null) {
+                    return cmesh;
+                }
+            }
             io.github.jvmmw.actor.ActorHullRules.Hull mesh = io.github.jvmmw.actor.ActorHullRules.fromMesh(
                 io.github.jvmmw.actor.ActorHullRules.Kind.CREATURE,
                 actor.halfX, actor.halfY, actor.halfZ, 0f, 0f, 1f, false);
@@ -9531,6 +9544,19 @@ public final class NpcMannequin {
             race = cell.races.get(actor.npcRecord.race.toLowerCase(java.util.Locale.ROOT));
         }
         boolean beast = race != null && race.beast();
+        io.github.jvmmw.nif.NifCollisionRules.CollisionBox nbox = collisionBoxOf(
+            actor.npcRecord == null ? null : skeletonPath(actor.npcRecord, cell));
+        if (nbox != null) {
+            io.github.jvmmw.actor.ActorHullRules.Hull nmesh =
+                io.github.jvmmw.actor.ActorHullRules.fromMesh(
+                    io.github.jvmmw.actor.ActorHullRules.Kind.NPC,
+                    nbox.extents()[0], nbox.extents()[1], nbox.extents()[2],
+                    nbox.center()[0], nbox.center()[1],
+                    actor.cellRef == null ? 1f : actor.cellRef.scale, beast);
+            if (nmesh != null) {
+                return nmesh;
+            }
+        }
         io.github.jvmmw.actor.ActorHullRules.Hull mesh = io.github.jvmmw.actor.ActorHullRules.fromMesh(
             io.github.jvmmw.actor.ActorHullRules.Kind.NPC,
             actor.halfX, actor.halfY, actor.halfZ, 0f, 0f, 1f, beast);
@@ -9539,6 +9565,19 @@ public final class NpcMannequin {
         }
         return io.github.jvmmw.actor.ActorHullRules.forNpc(actor.npcRecord, race,
             actor.cellRef == null ? 1f : actor.cellRef.scale);
+    }
+
+    /** Named Bounding Box collision box for a skeleton/model path, or null. */
+    private io.github.jvmmw.nif.NifCollisionRules.CollisionBox collisionBoxOf(String path) {
+        if (path == null || path.isEmpty()) {
+            return null;
+        }
+        try {
+            return io.github.jvmmw.nif.NifCollisionRules.resolveCollisionBox(
+                GpuCache.nifFile(path));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void syncWalkAnim(NpcActor actor) {

@@ -43,9 +43,15 @@ import java.util.Random;
  * and the stored initial particle state carried by the
  * controller/data records.
  * Retained but exposed only (see {@link Definition}):
- * rotation modifiers, colliders, the BSPArrayController
- * at-vertex geometry emitter, and PSys emitter records
- * (unreachable in VER_MW files). The spawn-on-death generation
+ * colliders, the BSPArrayController at-vertex geometry
+ * emitter, and PSys emitter records (unreachable in VER_MW
+ * files). Rotation modifiers are presence-only: the parser
+ * retains NiParticleRotation (particle.hpp:111-118,
+ * particle.cpp:100-107 @ f4bec41) and bind copies just
+ * {@link Definition#hasRotation}; the axis and speed fields
+ * are never read, matching the pin loader's explicit no-op
+ * branch (nifloader.cpp:1212-1215 @ f4bec41). The
+ * spawn-on-death generation
  * fields are likewise exposed only, and that matches the pin:
  * upstream parses them (NiParticleSystemController fields,
  * components/nif/controller.cpp:209-213 @ f4bec41; the PSys
@@ -163,6 +169,7 @@ public final class NifParticleRules {
         // generation fields and never plays them, see class javadoc).
         // hasBomb mirrors !bombs.isEmpty() for boolean-only callers.
         public boolean hasBomb;
+        /** Presence of a chained NiParticleRotation; axis/speed stay on the parsed record (upstream branch unused, nifloader.cpp:1212-1215 @ f4bec41). */
         public boolean hasRotation;
         public boolean hasCollider;
         public int emitterIndex = -1;
@@ -324,6 +331,11 @@ public final class NifParticleRules {
                 def.hasBomb = true;
                 def.bombs.add(new BombSpec(bomb));
             } else if (rec instanceof NiParticleRotation) {
+                // Presence only: upstream parses the fields
+                // (particle.cpp:100-107 @ f4bec41) but its loader
+                // branch is an explicit no-op
+                // (nifloader.cpp:1212-1215 @ f4bec41); axis and
+                // speed stay on the retained record.
                 def.hasRotation = true;
             } else if (rec instanceof NiParticleCollider) {
                 def.hasCollider = true;
