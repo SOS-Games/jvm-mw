@@ -284,6 +284,25 @@ transform re-dress for placed NPCs is not wired. Left behind:
 `soundgen:` dispatch, and werewolf bodypart existence is
 fail-open until real ESM data confirms the ids.
 
+### Batch Z — shipped, with seams left
+
+The bow NIF-sound premise was false: upstream has no separate
+weapon-NIF sound channel (one winning animation source per group,
+keys only from its KF), and shipped bow NIFs carry no text keys
+at all — the release sounds live in `xbase_anim.kf` and already
+fire through Batch Y dispatch. One real gap did surface and
+landed: the segment-begin burst, so a key exactly at a segment
+start (bowshoot at release start) fires when the segment begins.
+The werewolf overlay ships in the HUD: fullscreen fader gated on
+player werewolf form and the bound `GUI/werewolf overlay` setting
+(default on), fail-open without the Bloodmoon texture. Debug
+probes now read merged content: disk-loading probes go through
+`ProbeContent`, bound to the merged load and its live reloads,
+failing open to the old single-file read when unbound. Left
+behind: the headless `DebugCli` path stays single-file until
+merged discovery is bound there; overlay pixels are
+VISUAL-unverified.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -294,7 +313,6 @@ VISUAL need a GL run to confirm.
 
 ### Combat and magic
 
-- Bow release sounds from NIF `sound:` animation keys. M
 - Swing-timing wiring: `SwingTimingRules` exist; press, release, and
   hit moment into player and NPC swings (anim-segment splits). M
 
@@ -339,10 +357,9 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - Socucius dialogue sequencing in chargen. M
-- Plugin seams: groundcover/avatar caches rebuilt on load-order
-  change; debug probes read merged content. S each
-- Werewolf overlay, wolf sounds, projectile silver (melee
-  silver shipped). S each
+- Plugin seam: groundcover/avatar caches rebuilt on load-order
+  change. S
+- Wolf sounds, projectile silver (melee silver shipped). S each
 - Vampire contraction particle. S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
