@@ -43,10 +43,13 @@ import java.util.Random;
  * vitals, and avatar rebuilds happen there from the build
  * result).
  *
- * <p>Disclosed deviations from upstream: the ESM chargen script
- * does not run, so the first pass pushes the next dialog itself
- * where upstream banks the stage for the script's next
- * Enable*Menu (R-1); the quiz tallies inside
+ * <p>Disclosed deviations from upstream: while script
+ * sequencing is off (the default) the first pass pushes the
+ * next dialog itself where upstream banks the stage for the
+ * script's next Enable*Menu (R-1); the integrator-seated
+ * script path turns banking on through
+ * {@link #setScriptSequencingEnabled} and advances with
+ * {@link #showScriptMode}; the quiz tallies inside
  * ClassQuestionScreen where upstream counts in
  * onClassQuestionChosen; review rows render through
  * StatsSheetModel snapshots instead of live setters. Menu
@@ -129,6 +132,7 @@ public final class ChargenController {
     private boolean hasPreview;
     private String generatedClassId;
     private boolean quizResultShown;
+    private boolean scriptSequencingEnabled;
     private EsmMagicEffect[] effectsByIndex;
 
     /**
@@ -254,6 +258,27 @@ public final class ChargenController {
         return lastBuild;
     }
 
+    /**
+     * Integrator seam for script-driven sequencing: when
+     * enabled, a banked dialog completion pushes nothing
+     * (upstream handleDialogDone :718-721 @ f4bec41) and the
+     * chargen script's Enable*Menu advances creation through
+     * {@link #showScriptMode}. Off by default: completions push
+     * the next dialog directly, as before.
+     */
+    public void setScriptSequencingEnabled(boolean enabled) {
+        scriptSequencingEnabled = enabled;
+    }
+
+    public boolean isScriptSequencingEnabled() {
+        return scriptSequencingEnabled;
+    }
+
+    /** Script-driven advance (pushGuiMode -> spawnDialog, windowmanagerimp.cpp:726-735 @ f4bec41): floors the stage and shows {@code mode}; null is a no-op. */
+    public void showScriptMode(ChargenRules.GuiMode mode) {
+        pushMode(mode);
+    }
+
     // OpenMW mainmenu.cpp:150-154 @ f4bec41 (onNewGameConfirmed:
     // remove the menu, then StateManager::newGame) with
     // charactercreation.cpp:84-104 @ f4bec41 (fresh stage). The
@@ -376,16 +401,21 @@ public final class ChargenController {
     }
 
     // OpenMW charactercreation.cpp:707-722 @ f4bec41
-    // (handleDialogDone). Deviation (R-1): when upstream banks
-    // the stage and pushes nothing for the chargen script's
-    // next Enable*Menu, this controller pushes the next dialog
-    // itself, since no script runs here.
+    // (handleDialogDone). Deviation (R-1) while script
+    // sequencing is off: when upstream banks the stage and
+    // pushes nothing for the chargen script's next
+    // Enable*Menu, this controller pushes the next dialog
+    // itself. With sequencing on, the banked case pops only
+    // (:718-721) and the script advance shows the next dialog.
     private void handleDialogDone(ChargenRules.CreationStage completed, ChargenRules.GuiMode nextMode) {
         ChargenRules.NextDialog next = ChargenRules.nextAfterDone(stage, completed, nextMode);
         if (uiStack != null) {
             uiStack.pop();
         }
         stage = next.stage();
+        if (next.mode() == null && scriptSequencingEnabled) {
+            return;
+        }
         pushMode(next.mode() != null ? next.mode() : nextMode);
     }
 

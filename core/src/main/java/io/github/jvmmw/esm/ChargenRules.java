@@ -3,6 +3,7 @@ package io.github.jvmmw.esm;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -262,6 +263,46 @@ public final class ChargenRules {
     // is reached.
     public static boolean showNextButton(CreationStage current, CreationStage chosen) {
         return current != null && chosen != null && current.ordinal() >= chosen.ordinal();
+    }
+
+    // apps/openmw/mwscript/guiextensions.cpp:215-220 @ f4bec41
+    // (OpShowDialogue installs): EnableNameMenu -> GM_Name,
+    // EnableRaceMenu -> GM_Race, EnableClassMenu -> GM_Class,
+    // EnableBirthMenu -> GM_Birth, EnableStatsReviewMenu ->
+    // GM_Review. The GM_* spellings are the mode names the Java
+    // GuiExtensions opcodes carry to pushGuiMode; the class
+    // sub-dialogs ride the class-choice dialog and have no
+    // Enable* opcode upstream. Unknown input (null, empty,
+    // EnableLevelupMenu) is null: no chargen dialog.
+    public static GuiMode modeForEnableMenu(String menu) {
+        if (menu == null) {
+            return null;
+        }
+        switch (menu.trim().toLowerCase(Locale.ROOT)) {
+            case "enablenamemenu":
+            case "gm_name":
+                return GuiMode.GM_NAME;
+            case "enableracemenu":
+            case "gm_race":
+                return GuiMode.GM_RACE;
+            case "enableclassmenu":
+            case "gm_class":
+                return GuiMode.GM_CLASS;
+            case "gm_classpick":
+                return GuiMode.GM_CLASS_PICK;
+            case "gm_classcreate":
+                return GuiMode.GM_CLASS_CREATE;
+            case "gm_classgenerate":
+                return GuiMode.GM_CLASS_GENERATE;
+            case "enablebirthmenu":
+            case "gm_birth":
+                return GuiMode.GM_BIRTH;
+            case "enablestatreviewmenu":
+            case "gm_review":
+                return GuiMode.GM_REVIEW;
+            default:
+                return null;
+        }
     }
 
     // race.cpp:324-344 @ f4bec41 (RaceDialog::getBodyParts): playable

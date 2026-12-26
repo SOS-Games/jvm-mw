@@ -379,4 +379,126 @@ class SkinBoneRulesTest {
         assertFalse(bare.feedGpuSkinBones(posedWorlds()));
         assertNull(bare.skinBones16);
     }
+
+    // Batch AF W1: creature skeletons take the same GPU feed as NPCs.
+    // Hand-computed two-bone quadruped-style skin (skinT identity):
+    // body invBind (-10,0,0), head invBind (-20,0,0); pose body
+    // T(15,0,0), head T(26,4,0)*Rz90. Final slots: body T(5,0,0);
+    // head translation (26,-16,0) with Rz90 rotation.
+    private static Fixture creatureFixture() {
+        Fixture f = new Fixture();
+        f.bone("Netch_cowbody", 10, 0, 0);
+        f.bone("Netch_head", 20, 0, 0);
+        f.finish();
+        f.dataBone(-10, 0, 0, 0, 0.5f);
+        f.dataBone(-20, 0, 0, 0, 0.5f, 1, 1f);
+        return f;
+    }
+
+    private static Map<String, Matrix4> creaturePose() {
+        Map<String, Matrix4> worlds = new HashMap<>();
+        worlds.put("netch_cowbody", new Matrix4().setToTranslation(15, 0, 0));
+        Matrix4 rz90 = new Matrix4().setToRotation(0, 0, 1, 90f);
+        worlds.put("netch_head", new Matrix4().setToTranslation(26, 4, 0).mul(rz90));
+        return worlds;
+    }
+
+    @Test
+    void creatureSkinBakesMatchHandComputedAndCpu() {
+        Fixture f = creatureFixture();
+        SkinWeights sw = SkinWeights.extract(f.nif, f.geom, 2);
+        assertEquals(2, sw.boneCount);
+        assertTrue(SkinBoneRules.canGpuSkin(sw, creaturePose()));
+
+        float[] baked = new float[SkinBoneRules.MAX_FLOATS];
+        assertEquals(2, SkinBoneRules.bake(sw, creaturePose(), baked));
+        // Slot 0: T(15,0,0) * T(-10,0,0) = T(5,0,0).
+        assertEquals(5f, baked[12], EPS);
+        assertEquals(0f, baked[13], EPS);
+        // Slot 1: T(26,4,0)*Rz90 * T(-20,0,0) -> translation (26,-16,0).
+        int s1 = 16;
+        assertEquals(26f, baked[s1 + 12], EPS);
+        assertEquals(-16f, baked[s1 + 13], EPS);
+        assertEquals(0f, baked[s1 + 14], EPS);
+        assertEquals(1f, baked[s1 + 1], EPS);
+        assertEquals(-1f, baked[s1 + 4], EPS);
+
+        float[] bind = {10, 2, 0, 20, 3, 0};
+        float[] bindNorms = {1, 0, 0, 0, 1, 0};
+        float[] gpuBoth = gpuBlend(sw, baked, bind, bindNorms);
+        // v0 (10,2,0), half body / half head: .5*(15,2,0)+.5*(24,-6,0).
+        assertEquals(19.5f, gpuBoth[0], EPS);
+        assertEquals(-2f, gpuBoth[1], EPS);
+        assertEquals(0f, gpuBoth[2], EPS);
+        // v1 (20,3,0), head only: Rz90*(20,3,0) + (26,-16,0) = (23,4,0).
+        assertEquals(23f, gpuBoth[3], EPS);
+        assertEquals(4f, gpuBoth[4], EPS);
+        // Normals: v0 .5*(1,0,0)+.5*Rz90*(1,0,0) = (.5,.5,0); v1 Rz90*(0,1,0)=(-1,0,0).
+        assertEquals(0.5f, gpuBoth[6], EPS);
+        assertEquals(0.5f, gpuBoth[7], EPS);
+        assertEquals(-1f, gpuBoth[9], EPS);
+        assertEquals(0f, gpuBoth[10], EPS);
+
+        float[] cpuVerts = bind.clone();
+        float[] cpuNorms = bindNorms.clone();
+        assertEquals(2, Skinning.apply(f.nif, f.geom, cpuVerts, cpuNorms, creaturePose()));
+        for (int i = 0; i < bind.length; i++) {
+            assertEquals(cpuVerts[i], gpuBoth[i], 1e-4f, "vertex component " + i);
+            assertEquals(cpuNorms[i], gpuBoth[bind.length + i], 1e-4f, "normal component " + i);
+        }
+    }
+
+    @Test
+    void creatureMeshInstanceFeedAndMissingBoneFallback() {
+        Fixture f = creatureFixture();
+        SkinWeights sw = SkinWeights.extract(f.nif, f.geom, 2);
+        MeshInstance inst = new MeshInstance(bareMesh(sw, true));
+        assertTrue(inst.feedGpuSkinBones(creaturePose()));
+        assertEquals(SkinBoneRules.MAX_FLOATS, inst.skinBones16.length);
+        assertEquals(26f, inst.skinBones16[16 + 12], EPS);
+        assertEquals(-16f, inst.skinBones16[16 + 13], EPS);
+
+        Map<String, Matrix4> partial = new HashMap<>(creaturePose());
+        partial.remove("netch_head");
+        assertFalse(inst.feedGpuSkinBones(partial));
+        assertNull(inst.skinBones16, "creature fallback tick clears the holder");
+    }
+
+    @Test
+    void creatureCapacityBoundary64Fits65StaysCpu() {
+        for (int count : new int[] {64, 65}) {
+            Fixture f = new Fixture();
+            for (int i = 0; i < count; i++) {
+                f.bone("CreaBone" + i, 0, 0, 0);
+            }
+            f.finish();
+            for (int i = 0; i < count; i++) {
+                if (i == count - 1) {
+                    f.dataBone(0, 0, 0, 0, 1f);
+                } else {
+                    f.dataBone(0, 0, 0);
+                }
+            }
+            SkinWeights sw = SkinWeights.extract(f.nif, f.geom, 1);
+            assertEquals(count, sw.boneCount);
+            Map<String, Matrix4> worlds = new HashMap<>();
+            for (int i = 0; i < count; i++) {
+                worlds.put("creabone" + i, new Matrix4().setToTranslation(i, 0, 0));
+            }
+            if (count == 64) {
+                assertTrue(SkinBoneRules.canGpuSkin(sw, worlds));
+                float[] baked = new float[SkinBoneRules.MAX_FLOATS];
+                assertEquals(64, SkinBoneRules.bake(sw, worlds, baked));
+                // Last slot: T(63,0,0) * identity invBind.
+                assertEquals(63f, baked[63 * 16 + 12], EPS);
+                MeshInstance inst = new MeshInstance(bareMesh(sw, true));
+                assertTrue(inst.feedGpuSkinBones(worlds));
+            } else {
+                assertFalse(SkinBoneRules.canGpuSkin(sw, worlds));
+                MeshInstance inst = new MeshInstance(bareMesh(sw, true));
+                assertFalse(inst.feedGpuSkinBones(worlds));
+                assertNull(inst.skinBones16, "over-cap creature skin stays on the CPU path");
+            }
+        }
+    }
 }

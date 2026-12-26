@@ -124,6 +124,12 @@ public final class WeatherParticles {
         new NifParticleRules.Definition[4];
     private NifParticleRules.Definition activeDef;
     private PrecipOccluder occluder;
+    // Live-retest stamps (column + frame of the last visible test)
+    // and the round-robin budget; only consulted with an occluder.
+    private final long[] retestCell = new long[MAX_PARTICLES];
+    private final int[] retestFrame = new int[MAX_PARTICLES];
+    private final PrecipOccluder.Retester retester = new PrecipOccluder.Retester();
+    private int frame;
 
     private SceneNode node;
     private MeshGpu mesh;
@@ -179,9 +185,12 @@ public final class WeatherParticles {
     /**
      * Spawn-time occlusion test ({@link PrecipOccluder}); null
      * (the default) never occludes and keeps the exact
-     * pre-occlusion spawn/RNG path. Particles already falling
-     * are not retested when they drift under a roof
-     * (spawn-time only, the documented remainder).
+     * pre-occlusion spawn/RNG path. With an occluder, live
+     * particles are also retested on entering a new column (or
+     * periodically in-column) under a per-frame budget, and
+     * occluded particles are killed — the CPU mirror of
+     * upstream's per-frame depth discard. Retests draw no RNG,
+     * so the visible path matches the null path exactly.
      */
     public void setOccluder(PrecipOccluder occluder) {
         this.occluder = occluder;
@@ -317,6 +326,7 @@ public final class WeatherParticles {
                 tintB = colors[1][1][2];
             }
         }
+        frame++;
         float stepDt = Math.min(dt, DT_CAP);
         float[] storm = stormDirection(currentEffect, camX, camY, stormScratch);
         stormX = storm[0];
@@ -385,6 +395,8 @@ public final class WeatherParticles {
             age[s] = 0f;
             life[s] = ParticleBursts.burstLifetime(lifeBase, lifeVar, rng.nextFloat());
             size[s] = sizeBase * (0.6f + 0.7f * rng.nextFloat());
+            retestCell[s] = PrecipOccluder.cellKey(sx, sy);
+            retestFrame[s] = frame;
         }
 
         float dx = hasPrevCam ? camX - prevCamX : 0f;
@@ -408,6 +420,33 @@ public final class WeatherParticles {
         prevCamY = camY;
         prevCamZ = camZ;
         hasPrevCam = true;
+
+        // Live retest (CPU mirror of the per-frame depth discard):
+        // particles that drifted/wrapped under a roof die here
+        // instead of falling visibly through it. Fail-open
+        // throughout via occludedSpawn; skipped entirely with no
+        // occluder, which keeps the gate-off path byte-identical.
+        if (occluder != null) {
+            retester.beginFrame(MAX_PARTICLES);
+            int s;
+            while ((s = retester.nextCandidate()) >= 0) {
+                if (age[s] >= life[s]) {
+                    continue;
+                }
+                if (!PrecipOccluder.retestDue(retestCell[s], retestFrame[s], px[s], py[s], frame)) {
+                    continue;
+                }
+                retester.admit();
+                if (occludedSpawn(px[s], py[s], pz[s])) {
+                    age[s] = life[s];
+                    liveCount--;
+                } else {
+                    retestCell[s] = PrecipOccluder.cellKey(px[s], py[s]);
+                    retestFrame[s] = frame;
+                }
+            }
+            retester.endFrame();
+        }
 
         rebuildMesh(precipAlpha, fwdX, fwdY, fwdZ, camX, camY, camZ);
     }

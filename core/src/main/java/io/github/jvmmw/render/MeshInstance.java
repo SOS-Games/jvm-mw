@@ -84,8 +84,8 @@ public final class MeshInstance {
      * when the mesh carries GPU bone buffers and
      * {@link SkinBoneRules#canGpuSkin} passes. Returns false — leaving
      * the holder null so the caller runs the CPU {@link #reskin} path —
-     * for meshes without bone buffers (creatures, over-cap skins) and
-     * for poses missing a named bone.
+     * for meshes without bone buffers (over-cap skins, flag-off builds)
+     * and for poses missing a named bone.
      */
     public boolean feedGpuSkinBones(Map<String, Matrix4> boneWorld) {
         SkinWeights weights = mesh == null ? null : mesh.skinWeights;

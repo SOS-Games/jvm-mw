@@ -14,10 +14,13 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Spawn-time precip occlusion (CPU equivalent of the depth-map
- * pass in precipitationocclusion.cpp:123-152 @ f4bec41):
- * predicate boundary, occluder seams, and emitter behaviour
- * driven headless like RainEmitterTest/WeatherParticlesTest.
+ * Precip occlusion (CPU equivalent of the depth-map pass in
+ * precipitationocclusion.cpp:123-152 @ f4bec41): predicate
+ * boundary, occluder seams, emitter behaviour driven headless
+ * like RainEmitterTest/WeatherParticlesTest, and the live
+ * retest (column-change / interval due-ness, round-robin budget,
+ * mid-flight kills) mirroring upstream's per-frame discard
+ * (sky.cpp:575, objects.frag:120 @ f4bec41).
  */
 class PrecipOcclusionTest {
 
@@ -233,5 +236,164 @@ class PrecipOcclusionTest {
         assertTrue(half.liveCount() > 0, "west spawns survive " + half.liveCount());
         assertTrue(half.liveCount() < full.liveCount(),
                 "east spawns hidden half=" + half.liveCount() + " full=" + full.liveCount());
+    }
+
+    // ---- Live retest (Batch AF W2) ----
+
+    @Test
+    void retestCellKeysFloorByColumn() {
+        // 256-unit columns, floored (negatives round down, not toward 0).
+        assertEquals(0L, PrecipOccluder.cellKey(0f, 0f));
+        assertEquals(0L, PrecipOccluder.cellKey(255f, 255f));
+        assertEquals(1L << 32, PrecipOccluder.cellKey(256f, 0f));
+        assertEquals(0xFFFFFFFFL, PrecipOccluder.cellKey(0f, -256f));
+        assertEquals(-1L << 32, PrecipOccluder.cellKey(-256f, 0f));
+        assertEquals(-1L, PrecipOccluder.cellKey(-256f, -256f));
+        // -1 floors into column -1, with -256: not truncating cast.
+        assertEquals(PrecipOccluder.cellKey(-256f, 0f), PrecipOccluder.cellKey(-1f, 0f));
+        assertTrue(PrecipOccluder.cellKey(-1f, 0f) != PrecipOccluder.cellKey(0f, 0f));
+    }
+
+    @Test
+    void retestDueOnColumnChangeOrInterval() {
+        long home = PrecipOccluder.cellKey(10f, 10f);
+        assertEquals(0L, home);
+        assertFalse(PrecipOccluder.retestDue(home, 100, 10f, 10f, 100));
+        assertFalse(PrecipOccluder.retestDue(home, 100, 200f, 10f, 129), "29 frames in-column");
+        assertTrue(PrecipOccluder.retestDue(home, 100, 10f, 10f, 130), "30 frames in-column");
+        assertTrue(PrecipOccluder.retestDue(home, 100, 300f, 10f, 100), "east column");
+        assertTrue(PrecipOccluder.retestDue(home, 100, 10f, -300f, 100), "south column");
+        assertTrue(PrecipOccluder.retestDue(home, 100, -10f, 10f, 100), "west column (floored)");
+    }
+
+    @Test
+    void retesterBudgetCapsAndRoundRobins() {
+        assertEquals(192, PrecipOccluder.RETEST_BUDGET_PER_FRAME);
+        assertEquals(30, PrecipOccluder.RETEST_INTERVAL_FRAMES);
+        PrecipOccluder.Retester r = new PrecipOccluder.Retester(2);
+        // Frame 1: budget admits slots 0,1 then stops mid-sweep.
+        r.beginFrame(5);
+        assertEquals(0, r.nextCandidate());
+        r.admit();
+        assertEquals(1, r.nextCandidate());
+        r.admit();
+        assertEquals(-1, r.nextCandidate(), "budget spent");
+        assertEquals(2, r.examined());
+        r.endFrame();
+        // Frame 2 resumes at slot 2, admits 2,3.
+        r.beginFrame(5);
+        assertEquals(2, r.nextCandidate());
+        r.admit();
+        assertEquals(3, r.nextCandidate());
+        r.admit();
+        assertEquals(-1, r.nextCandidate());
+        r.endFrame();
+        // Frame 3 examines all five (no admits) and wraps the cursor.
+        r.beginFrame(5);
+        assertEquals(4, r.nextCandidate());
+        assertEquals(0, r.nextCandidate());
+        assertEquals(1, r.nextCandidate());
+        assertEquals(2, r.nextCandidate());
+        assertEquals(3, r.nextCandidate());
+        assertEquals(-1, r.nextCandidate(), "full sweep examined");
+        assertEquals(5, r.examined());
+        r.endFrame();
+        r.beginFrame(5);
+        assertEquals(4, r.nextCandidate(), "cursor wrapped past end");
+        r.endFrame();
+        // Default budget admits exactly the constant per frame.
+        PrecipOccluder.Retester def = new PrecipOccluder.Retester();
+        def.beginFrame(300);
+        int admitted = 0;
+        int slot;
+        while ((slot = def.nextCandidate()) >= 0) {
+            def.admit();
+            admitted++;
+        }
+        assertEquals(PrecipOccluder.RETEST_BUDGET_PER_FRAME, admitted);
+        assertEquals(PrecipOccluder.RETEST_BUDGET_PER_FRAME, def.admitted());
+        def.endFrame();
+        // No sweep begun / empty pool fails safe.
+        assertEquals(-1, new PrecipOccluder.Retester(1).nextCandidate());
+        PrecipOccluder.Retester empty = new PrecipOccluder.Retester(1);
+        empty.beginFrame(0);
+        assertEquals(-1, empty.nextCandidate());
+        empty.endFrame();
+    }
+
+    private static void stepRainAt(RainEmitter emitter, WeatherTable.Row rain, float camX) {
+        emitter.step(0.05f, camX, 0f, 1000f, 0f, 1f, 0f, rain, 1f, 0f, 575f, true);
+    }
+
+    @Test
+    void rainRetestKillsDropsThatWrapUnderRoof() {
+        // Hidden east of x=10000. Frame 1 spawns west (visible); the
+        // camera teleport wraps the live drops into hidden columns,
+        // where the column-change retest kills them (64 drops, inside
+        // one frame's budget). Null/visible twins keep matching.
+        WeatherTable.Row rain = WeatherTable.fromFallback().row(WeatherState.RAIN);
+        RainEmitter plain = new RainEmitter(new Random(7));
+        RainEmitter visible = new RainEmitter(new Random(7));
+        visible.setOccluder(visibleAll());
+        RainEmitter eastHidden = new RainEmitter(new Random(7));
+        eastHidden.setOccluder(new PrecipOccluder((x, y) -> x > 10000f ? FAR : -FAR,
+                (x, y, from) -> Float.NaN));
+        stepRainAt(plain, rain, 0f);
+        stepRainAt(visible, rain, 0f);
+        stepRainAt(eastHidden, rain, 0f);
+        assertEquals(plain.liveCount(), visible.liveCount());
+        assertEquals(plain.liveCount(), eastHidden.liveCount(), "spawn frame unaffected");
+        assertTrue(plain.liveCount() > 0);
+        stepRainAt(plain, rain, 20000f);
+        stepRainAt(visible, rain, 20000f);
+        stepRainAt(eastHidden, rain, 20000f);
+        assertEquals(plain.liveCount(), visible.liveCount(), "visible retest keeps drops");
+        assertTrue(plain.liveCount() > 0, "null twin survives teleport " + plain.liveCount());
+        assertEquals(0, eastHidden.liveCount(), "wrapped-under-roof drops retest-killed");
+    }
+
+    @Test
+    void rainRetestFailsOpenOnThrowingOccluder() {
+        WeatherTable.Row rain = WeatherTable.fromFallback().row(WeatherState.RAIN);
+        RainEmitter plain = new RainEmitter(new Random(7));
+        RainEmitter broken = new RainEmitter(new Random(7));
+        broken.setOccluder(new PrecipOccluder((x, y) -> {
+            throw new IllegalStateException("boom");
+        }, (x, y, from) -> {
+            throw new IllegalStateException("boom");
+        }));
+        stepRainAt(plain, rain, 0f);
+        stepRainAt(broken, rain, 0f);
+        stepRainAt(plain, rain, 20000f);
+        stepRainAt(broken, rain, 20000f);
+        assertEquals(plain.liveCount(), broken.liveCount(), "throwing occluder never kills");
+        assertTrue(broken.liveCount() > 0);
+    }
+
+    private static void stepAshAt(WeatherParticles emitter, WeatherTable.Row ash, float camX) {
+        emitter.step(0.05f, camX, 0f, 1000f, 0f, 1f, 0f, ash, 1f, 10f, true);
+    }
+
+    @Test
+    void weatherRetestKillsParticlesThatWrapUnderRoof() {
+        WeatherTable.Row ash = WeatherTable.fromFallback().row(WeatherState.ASHSTORM);
+        WeatherParticles plain = new WeatherParticles(new Random(7));
+        WeatherParticles visible = new WeatherParticles(new Random(7));
+        visible.setOccluder(visibleAll());
+        WeatherParticles eastHidden = new WeatherParticles(new Random(7));
+        eastHidden.setOccluder(new PrecipOccluder((x, y) -> x > 10000f ? FAR : -FAR,
+                (x, y, from) -> Float.NaN));
+        stepAshAt(plain, ash, 0f);
+        stepAshAt(visible, ash, 0f);
+        stepAshAt(eastHidden, ash, 0f);
+        assertEquals(plain.liveCount(), visible.liveCount());
+        assertEquals(plain.liveCount(), eastHidden.liveCount(), "spawn frame unaffected");
+        assertTrue(plain.liveCount() > 0);
+        stepAshAt(plain, ash, 20000f);
+        stepAshAt(visible, ash, 20000f);
+        stepAshAt(eastHidden, ash, 20000f);
+        assertEquals(plain.liveCount(), visible.liveCount(), "visible retest keeps particles");
+        assertTrue(plain.liveCount() > 0);
+        assertEquals(0, eastHidden.liveCount(), "wrapped-under-roof particles retest-killed");
     }
 }

@@ -44,6 +44,12 @@ public final class RainEmitter {
     private boolean hasPrevCam;
     private int liveCount;
     private PrecipOccluder occluder;
+    // Live-retest stamps (column + frame of the last visible test)
+    // and the round-robin budget; only consulted with an occluder.
+    private final long[] retestCell = new long[MAX_DROPS];
+    private final int[] retestFrame = new int[MAX_DROPS];
+    private final PrecipOccluder.Retester retester = new PrecipOccluder.Retester();
+    private int frame;
 
     private SceneNode node;
     private MeshGpu mesh;
@@ -69,9 +75,12 @@ public final class RainEmitter {
     /**
      * Spawn-time occlusion test ({@link PrecipOccluder}); null
      * (the default) never occludes and keeps the exact
-     * pre-occlusion spawn/RNG path. Drops already falling are
-     * not retested when they drift under a roof (spawn-time
-     * only, the documented remainder).
+     * pre-occlusion spawn/RNG path. With an occluder, live drops
+     * are also retested on entering a new column (or periodically
+     * in-column) under a per-frame budget, and occluded drops are
+     * killed — the CPU mirror of upstream's per-frame depth
+     * discard. Retests draw no RNG, so the visible path matches
+     * the null path exactly.
      */
     public void setOccluder(PrecipOccluder occluder) {
         this.occluder = occluder;
@@ -152,6 +161,7 @@ public final class RainEmitter {
             }
             return;
         }
+        frame++;
         float stepDt = Math.min(dt, DT_CAP);
         float rangeX = row.rainDiameter;
         float rangeY = row.rainDiameter;
@@ -177,6 +187,8 @@ public final class RainEmitter {
             py[s] = sy;
             pz[s] = sz;
             age[s] = 0f;
+            retestCell[s] = PrecipOccluder.cellKey(sx, sy);
+            retestFrame[s] = frame;
         }
 
         // Per-row fall scale: Snow drifts at Weather_Snow_Gravity_Scale
@@ -207,6 +219,33 @@ public final class RainEmitter {
         prevCamY = camY;
         prevCamZ = camZ;
         hasPrevCam = true;
+
+        // Live retest (CPU mirror of the per-frame depth discard):
+        // drops that drifted/wrapped under a roof die here instead
+        // of falling visibly through it. Fail-open throughout via
+        // occludedSpawn; skipped entirely with no occluder, which
+        // keeps the gate-off path byte-identical.
+        if (occluder != null) {
+            retester.beginFrame(MAX_DROPS);
+            int s;
+            while ((s = retester.nextCandidate()) >= 0) {
+                if (age[s] > LIFE) {
+                    continue;
+                }
+                if (!PrecipOccluder.retestDue(retestCell[s], retestFrame[s], px[s], py[s], frame)) {
+                    continue;
+                }
+                retester.admit();
+                if (occludedSpawn(px[s], py[s], pz[s])) {
+                    age[s] = LIFE + 1f;
+                    liveCount--;
+                } else {
+                    retestCell[s] = PrecipOccluder.cellKey(px[s], py[s]);
+                    retestFrame[s] = frame;
+                }
+            }
+            retester.endFrame();
+        }
 
         rebuildMesh(row, precipAlpha, vel, fwdX, fwdY, fwdZ, camX, camY, camZ);
     }

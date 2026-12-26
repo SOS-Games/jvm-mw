@@ -1318,6 +1318,7 @@ public final class NpcMannequin {
         actor.cellRef = ref;
         actor.spells = new Spells(crea.spells);
         collectSkins(placed, actor.skins);
+        attachCreatureGpuSkinning(actor.skins);
         if (crea.bipedal()) {
             addAnimSource(actor, XBASE);
         }
@@ -1335,6 +1336,56 @@ public final class NpcMannequin {
         actor.creature = true;
         actor.refKey = ref.takeKey();
         return placed;
+    }
+
+    /**
+     * Attaches GPU skin bone buffers to a creature's skinned copies
+     * (Batch AF W1): the same upload NPC/player parts get in
+     * {@code NifSceneBuilder.uploadSkinned}, applied here because
+     * {@code copyCreatureGeometry} uploads creature geometry CPU-only.
+     * Behind the same {@code gpuSkinning} flag as the NPC/player path.
+     * A skin over the 64-bone uniform cap, or with no valid extraction,
+     * fails open: {@link MeshGpu#setSkinBones} leaves it unattached and
+     * {@code pose} keeps its per-frame CPU reskin. On attach the VBO is
+     * repacked with raw bind verts, which GPU draws blend over; a later
+     * CPU tick is undone by {@code MeshInstance} on the next fed tick.
+     */
+    private static void attachCreatureGpuSkinning(List<MeshInstance> skins) {
+        if (!gpuSkinningEnabled()) {
+            return;
+        }
+        for (MeshInstance skin : skins) {
+            if (skin.skinNif == null || skin.skinGeom == null || skin.mesh == null
+                    || skin.bindVerts == null || skin.interleaved == null) {
+                continue;
+            }
+            int n = skin.bindVerts.length / 3;
+            if (n <= 0 || skin.interleaved.length < n * MeshGpu.STRIDE_FLOATS) {
+                continue;
+            }
+            io.github.jvmmw.nif.SkinWeights weights =
+                io.github.jvmmw.nif.SkinWeights.extract(skin.skinNif, skin.skinGeom, n);
+            if (weights == null || !skin.mesh.setSkinBones(weights) || !skin.mesh.hasSkinBones()) {
+                continue;
+            }
+            boolean hasNorms = skin.bindNorms != null && skin.bindNorms.length == n * 3;
+            for (int i = 0; i < n; i++) {
+                int o = i * MeshGpu.STRIDE_FLOATS;
+                skin.interleaved[o] = skin.bindVerts[i * 3];
+                skin.interleaved[o + 1] = skin.bindVerts[i * 3 + 1];
+                skin.interleaved[o + 2] = skin.bindVerts[i * 3 + 2];
+                if (hasNorms) {
+                    skin.interleaved[o + 3] = skin.bindNorms[i * 3];
+                    skin.interleaved[o + 4] = skin.bindNorms[i * 3 + 1];
+                    skin.interleaved[o + 5] = skin.bindNorms[i * 3 + 2];
+                } else {
+                    skin.interleaved[o + 3] = 0f;
+                    skin.interleaved[o + 4] = 1f;
+                    skin.interleaved[o + 5] = 0f;
+                }
+            }
+            skin.mesh.updateVertices(skin.interleaved);
+        }
     }
 
     /**
@@ -10393,12 +10444,14 @@ public final class NpcMannequin {
         collectWorlds(actor.skeleton, actor.boneWorld);
         PerfTrace.begin("update.skin");
         // GPU-fed skins skip the CPU blend/re-upload and carry final
-        // bone matrices in MeshInstance.skinBones16 instead. Creatures
-        // never attach bone buffers (copyCreatureGeometry), so they
-        // always take the CPU branch; the creature flag is a second
-        // guard. Throttling is unchanged: callers gate pose() itself
-        // (update skinThisFrame/actorInView, driveAvatar visible).
-        boolean gpuFeed = gpuSkinningEnabled() && !actor.creature;
+        // bone matrices in MeshInstance.skinBones16 instead. Creature
+        // skins attach the same bone buffers at build
+        // (attachCreatureGpuSkinning); skins over the 64-bone cap or
+        // with a bone missing this tick fail feedGpuSkinBones and take
+        // the CPU branch below, creatures included. Throttling is
+        // unchanged: callers gate pose() itself (update
+        // skinThisFrame/actorInView, driveAvatar visible).
+        boolean gpuFeed = gpuSkinningEnabled();
         for (MeshInstance skin : actor.skins) {
             if (gpuFeed && skin.feedGpuSkinBones(actor.boneWorld)) {
                 continue;

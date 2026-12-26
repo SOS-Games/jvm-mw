@@ -8774,6 +8774,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                 public void pushGuiMode(String mode) {
                     if ("GM_Levelup".equals(mode)) {
                         openLevelUpMenu();
+                        return;
+                    }
+                    var m = io.github.jvmmw.esm.ChargenRules.modeForEnableMenu(mode);
+                    if (m != null && chargenController != null) {
+                        chargenController.setScriptSequencingEnabled(true);
+                        chargenController.showScriptMode(m);
                     }
                 }
             };
@@ -16383,7 +16389,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Run this cell's scripted refs (parent wiring; by-ref activation itself deferred). */
     private void runMwScriptedRefs() {
-        if (mwHost == null || mwWorld == null || loadedCell == null || chargenActive || isLoading()) {
+        if (mwHost == null || mwWorld == null || loadedCell == null || isLoading()) {
             return;
         }
         try {
@@ -16503,7 +16509,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Runs the started global scripts (globalscripts.cpp:174-185 @ f4bec41). */
     private void runMwGlobalScripts() {
-        if (mwHost == null || isLoading() || chargenActive) {
+        if (mwHost == null || isLoading()) {
             return;
         }
         try {
@@ -16545,7 +16551,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
             }
         }
-        if (mwHost != null && !isLoading() && !chargenActive) {
+        if (mwHost != null && !isLoading()) {
             // OpenMW engine.cpp:196 @ f4bec41: frameDuration set once before any
             // script runs this frame. The runs themselves sit after the world
             // update (locals, then globals, then markCellAsUnchanged:
@@ -16576,7 +16582,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         pumpWalkLoad();
         profiler.end(FrameProfiler.WALK_STEP);
         feedChargenStoresOnce();
-        if (loadedCell != null && !isLoading() && !chargenActive) {
+        if (loadedCell != null && !isLoading()) {
             timePlayedSeconds += Gdx.graphics.getDeltaTime();
         }
         // Batch-next19 slice 2: apply persisted window pins once (fresh

@@ -18,9 +18,19 @@ import java.util.Map;
  * never occlude and every failure fails open (visible), so
  * with no Bullet world and no lands this always returns
  * false. Interior gating stays the caller's (the emitters'
- * step active flag); particles already falling are not
- * retested when they drift under a roof — the documented
- * remainder of the spawn-time test.
+ * step active flag). Upstream needs no retest cadence: its
+ * depth pass re-renders every frame (sky.cpp:575 @ f4bec41)
+ * and the shader discards per fragment (objects.frag:120,
+ * lib/particle/occlusion.glsl:4-13 @ f4bec41), so a particle
+ * vanishing under a roof mid-flight is hidden the same frame.
+ * The CPU form instead retests live particles in the emitters
+ * (see {@link #retestDue} and {@link Retester}): on entering a
+ * new {@link #RETEST_CELL} column, or every
+ * {@link #RETEST_INTERVAL_FRAMES} frames, at most
+ * {@link #RETEST_BUDGET_PER_FRAME} retests per emitter per
+ * frame, killing particles found occluded. With no occluder
+ * installed (the precipOcclusion gate off) emitters skip the
+ * retest entirely and keep the spawn-only path.
  *
  * <p>Per-cell use: build from the cell's lands with
  * {@link #fromLands} at cell load and hand to the emitters
@@ -77,6 +87,100 @@ public final class PrecipOccluder {
     /** Ray origin height above the particle this occluder casts from. */
     public float range() {
         return range;
+    }
+
+    /** XZ column size for the live-particle retest trigger, in TES units. */
+    public static final float RETEST_CELL = 256f;
+    /** Frames between forced retests of a live particle in an unchanged column. */
+    public static final int RETEST_INTERVAL_FRAMES = 30;
+    /** Max live-particle retests per emitter per frame (round-robin). */
+    public static final int RETEST_BUDGET_PER_FRAME = 192;
+
+    /** Packed XZ column of {@code (tesX, tesY)} at {@link #RETEST_CELL} resolution. */
+    public static long cellKey(float tesX, float tesY) {
+        long cx = (long) Math.floor(tesX / RETEST_CELL);
+        long cy = (long) Math.floor(tesY / RETEST_CELL);
+        return (cx << 32) | (cy & 0xffffffffL);
+    }
+
+    /**
+     * True when a live particle stamped at {@code lastCell}/{@code lastFrame}
+     * must be retested at {@code (tesX, tesY)} on {@code frame}: its column
+     * changed, or {@link #RETEST_INTERVAL_FRAMES} frames passed in-column
+     * (covers world changes under a stationary particle). Pure: the caller
+     * stamps {@link #cellKey} and the frame after a visible retest.
+     */
+    public static boolean retestDue(long lastCell, int lastFrame, float tesX, float tesY, int frame) {
+        if (cellKey(tesX, tesY) != lastCell) {
+            return true;
+        }
+        return frame - lastFrame >= RETEST_INTERVAL_FRAMES;
+    }
+
+    /**
+     * Round-robin retest admission for one emitter: each frame examines
+     * slots starting where the last frame stopped and admits at most
+     * {@code budget} actual retests, so a camera teleport (every live
+     * particle due at once) spreads the raycasts over several frames
+     * instead of stalling one. One instance per emitter; state lives
+     * with the emitter, not the (per-cell, per-frame swapped) occluder.
+     */
+    public static final class Retester {
+        private final int budget;
+        private int cursor;
+        private int start;
+        private int examined;
+        private int admitted;
+        private int slotCount;
+
+        public Retester() {
+            this(RETEST_BUDGET_PER_FRAME);
+        }
+
+        public Retester(int budget) {
+            this.budget = budget > 0 ? budget : RETEST_BUDGET_PER_FRAME;
+        }
+
+        /** Starts a frame's sweep over {@code slotCount} slots at the round-robin cursor. */
+        public void beginFrame(int slotCount) {
+            this.slotCount = slotCount;
+            this.start = slotCount > 0 ? Math.floorMod(cursor, slotCount) : 0;
+            this.examined = 0;
+            this.admitted = 0;
+        }
+
+        /** Next slot to consider this frame, or -1 when the sweep is done or the budget is spent. */
+        public int nextCandidate() {
+            if (slotCount <= 0 || examined >= slotCount || admitted >= budget) {
+                return -1;
+            }
+            int slot = start + examined;
+            if (slot >= slotCount) {
+                slot -= slotCount;
+            }
+            examined++;
+            return slot;
+        }
+
+        /** Records one performed retest against this frame's budget. */
+        public void admit() {
+            admitted++;
+        }
+
+        /** Ends the sweep; the next frame resumes after the last examined slot. */
+        public void endFrame() {
+            cursor = slotCount > 0 ? start + examined : 0;
+        }
+
+        /** Retests admitted so far this frame. */
+        public int admitted() {
+            return admitted;
+        }
+
+        /** Slots considered so far this frame. */
+        public int examined() {
+            return examined;
+        }
     }
 
     /**

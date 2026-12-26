@@ -195,4 +195,70 @@ class ChargenRulesTest {
         assertFalse(ChargenRules.isValidCustomClass(favored, majors, new int[] {5, 7, 8, 9, 10}));
         assertFalse(ChargenRules.isValidCustomClass(null, majors, minors));
     }
+
+    // guiextensions.cpp:215-220 @ f4bec41: the five Enable*Menu
+    // commands in intro feed order, plus the GM_* mode-name
+    // spellings the Java opcodes carry. Class sub-dialogs ride
+    // the class-choice dialog upstream (no Enable* opcode).
+    @Test
+    void enableMenuFeedOrder() {
+        assertEquals(ChargenRules.GuiMode.GM_NAME, ChargenRules.modeForEnableMenu("EnableNameMenu"));
+        assertEquals(ChargenRules.GuiMode.GM_RACE, ChargenRules.modeForEnableMenu("enableracemenu"));
+        assertEquals(ChargenRules.GuiMode.GM_CLASS, ChargenRules.modeForEnableMenu("EnableClassMenu"));
+        assertEquals(ChargenRules.GuiMode.GM_BIRTH, ChargenRules.modeForEnableMenu("enablebirthmenu"));
+        assertEquals(ChargenRules.GuiMode.GM_REVIEW, ChargenRules.modeForEnableMenu("EnableStatReviewMenu"));
+        assertEquals(ChargenRules.GuiMode.GM_NAME, ChargenRules.modeForEnableMenu("GM_Name"));
+        assertEquals(ChargenRules.GuiMode.GM_REVIEW, ChargenRules.modeForEnableMenu(" gm_review "));
+        assertEquals(ChargenRules.GuiMode.GM_CLASS_PICK, ChargenRules.modeForEnableMenu("GM_ClassPick"));
+        assertNull(ChargenRules.modeForEnableMenu("EnableLevelupMenu"));
+        assertNull(ChargenRules.modeForEnableMenu("enableinventorymenu"));
+        assertNull(ChargenRules.modeForEnableMenu(""));
+        assertNull(ChargenRules.modeForEnableMenu(null));
+    }
+
+    // charactercreation.cpp:707-722 @ f4bec41 (handleDialogDone)
+    // with spawnDialog floors: the script-paced walk. Each
+    // completion banks because the live stage sits below the
+    // completed stage; the script's Enable*Menu then spawns
+    // the next dialog, whose entry floors the stage.
+    @Test
+    void bankedScriptAdvanceSequence() {
+        ChargenRules.CreationStage stage = ChargenRules.CreationStage.CSE_NOT_STARTED;
+        // Name done -> banked at CSE_NAME_CHOSEN, nothing pushed.
+        ChargenRules.NextDialog next = ChargenRules.nextAfterDone(stage,
+            ChargenRules.CreationStage.CSE_NAME_CHOSEN, ChargenRules.GuiMode.GM_RACE);
+        assertNull(next.mode());
+        stage = next.stage();
+        assertEquals(ChargenRules.CreationStage.CSE_NAME_CHOSEN, stage);
+        // EnableRaceMenu spawns GM_Race; its floor is CSE_NAME_CHOSEN.
+        stage = ChargenRules.stageAfterSpawn(stage, ChargenRules.GuiMode.GM_RACE);
+        assertEquals(ChargenRules.CreationStage.CSE_NAME_CHOSEN, stage);
+        // Race done -> banked; EnableClassMenu floors CSE_RACE_CHOSEN.
+        next = ChargenRules.nextAfterDone(stage,
+            ChargenRules.CreationStage.CSE_RACE_CHOSEN, ChargenRules.GuiMode.GM_CLASS);
+        assertNull(next.mode());
+        stage = ChargenRules.stageAfterSpawn(next.stage(), ChargenRules.GuiMode.GM_CLASS);
+        assertEquals(ChargenRules.CreationStage.CSE_RACE_CHOSEN, stage);
+        // Class done -> banked; EnableBirthMenu floors CSE_CLASS_CHOSEN.
+        next = ChargenRules.nextAfterDone(stage,
+            ChargenRules.CreationStage.CSE_CLASS_CHOSEN, ChargenRules.GuiMode.GM_BIRTH);
+        assertNull(next.mode());
+        stage = ChargenRules.stageAfterSpawn(next.stage(), ChargenRules.GuiMode.GM_BIRTH);
+        assertEquals(ChargenRules.CreationStage.CSE_CLASS_CHOSEN, stage);
+        // Birth done -> banked; EnableStatsReviewMenu floors
+        // CSE_BIRTH_SIGN_CHOSEN.
+        next = ChargenRules.nextAfterDone(stage,
+            ChargenRules.CreationStage.CSE_BIRTH_SIGN_CHOSEN, ChargenRules.GuiMode.GM_REVIEW);
+        assertNull(next.mode());
+        stage = ChargenRules.stageAfterSpawn(next.stage(), ChargenRules.GuiMode.GM_REVIEW);
+        assertEquals(ChargenRules.CreationStage.CSE_BIRTH_SIGN_CHOSEN, stage);
+        // Re-talk stability: re-entering an earlier dialog
+        // never lowers the banked stage, and a review jump
+        // still returns to the review.
+        stage = ChargenRules.stageAfterSpawn(stage, ChargenRules.GuiMode.GM_NAME);
+        assertEquals(ChargenRules.CreationStage.CSE_BIRTH_SIGN_CHOSEN, stage);
+        assertEquals(ChargenRules.GuiMode.GM_REVIEW, ChargenRules.nextAfterDone(
+            ChargenRules.CreationStage.CSE_REVIEW_NEXT,
+            ChargenRules.CreationStage.CSE_NAME_CHOSEN, ChargenRules.GuiMode.GM_RACE).mode());
+    }
 }
