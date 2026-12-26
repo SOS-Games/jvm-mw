@@ -79,6 +79,30 @@ public final class DebugVars {
      */
     public static float textureAnisotropy = f("textureAnisotropy", 4f);
 
+    /**
+     * MSAA samples for the scene target (OpenMW [General] antialiasing,
+     * default 0 upstream; files/settings-default.cfg:645 @ f4bec41).
+     * On by default here (4). Accepted steps are 0/1/2/4/8 with 0 or 1
+     * off; other values snap down at use in ForwardRenderer. Live: the
+     * scene target is recreated when the effective count changes.
+     */
+    public static int msaa = i("msaa", 4);
+
+    /**
+     * Screen-space ambient occlusion on/off. On by default: an opaque
+     * normal+depth prepass feeds a 16-tap hemisphere SSAO pass whose
+     * result multiplies the scene color at present. Off keeps the plain
+     * MSAA-resolving blit. Any SSAO target/program failure also falls
+     * back to that blit (see ForwardRenderer).
+     */
+    public static boolean ssao = b("ssao", true);
+
+    /** SSAO sample radius in TES units (SsaoRules.DEFAULT_RADIUS). Live. */
+    public static float ssaoRadius = f("ssaoRadius", io.github.jvmmw.render.SsaoRules.DEFAULT_RADIUS);
+
+    /** SSAO strength, 0..2 (SsaoRules.DEFAULT_STRENGTH). Live. */
+    public static float ssaoStrength = f("ssaoStrength", io.github.jvmmw.render.SsaoRules.DEFAULT_STRENGTH);
+
     /** Land isolation for renderer debugging: draw only terrain-pass meshes. */
     public static boolean landOnly = b("landOnly", false);
     /** Land isolation: draw only coarse (stride-4) terrain meshes. */
@@ -325,6 +349,10 @@ public final class DebugVars {
                 DebugVars::writeDistantLandFogEnd);
         shared.register("textureAnisotropy", () -> Float.toString(textureAnisotropy),
                 DebugVars::writeTextureAnisotropy);
+        shared.register("msaa", () -> Integer.toString(msaa), DebugVars::writeMsaa);
+        shared.register("ssao", () -> ssao ? "1" : "0", DebugVars::writeSsao);
+        shared.register("ssaoRadius", () -> Float.toString(ssaoRadius), DebugVars::writeSsaoRadius);
+        shared.register("ssaoStrength", () -> Float.toString(ssaoStrength), DebugVars::writeSsaoStrength);
         shared.register("reflectionDistance", () -> Float.toString(reflectionDistance),
                 DebugVars::writeReflectionDistance);
         shared.register("weatherForce", () -> Integer.toString(weatherForce),
@@ -384,6 +412,34 @@ public final class DebugVars {
             if (Float.isFinite(value)) {
                 textureAnisotropy = Math.max(0f, Math.min(16f, value));
             }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeMsaa(String raw) {
+        try {
+            msaa = Math.max(0, Math.min(8, Integer.parseInt(raw.trim())));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeSsao(String raw) {
+        ssao = parseOn(raw);
+    }
+
+    private static void writeSsaoRadius(String raw) {
+        try {
+            ssaoRadius = io.github.jvmmw.render.SsaoRules.clampRadius(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeSsaoStrength(String raw) {
+        try {
+            ssaoStrength = io.github.jvmmw.render.SsaoRules.clampStrength(Float.parseFloat(raw.trim()));
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
@@ -716,6 +772,10 @@ public final class DebugVars {
             .append(" groundcoverRenderingDistance=").append(groundcoverRenderingDistance)
             .append(" kinematic=").append(kinematic ? 1 : 0)
             .append(" shadows=").append(shadows ? 1 : 0)
+            .append(" msaa=").append(msaa)
+            .append(" ssao=").append(ssao ? 1 : 0)
+            .append(" ssaoRadius=").append(ssaoRadius)
+            .append(" ssaoStrength=").append(ssaoStrength)
             .append(" mercantile=").append(mercantile)
             .append(" merchantGold=").append(merchantGold)
             .append(" activateDist=").append(activateDist)

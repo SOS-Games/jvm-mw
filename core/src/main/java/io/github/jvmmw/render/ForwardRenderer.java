@@ -81,6 +81,12 @@ import java.util.List;
  * variants sample it with 3x3 PCF. The shadow target keeps standard depth
  * (less-than, clear 1) under its own clip mode. Off or interior frames use
  * the plain programs, byte-identical to the pre-shadow text.
+ *
+ * SSAO (default on, {@code jvmmw.debug.ssao}) runs an opaque-only
+ * normal+depth prepass into its own target after the main visible walk,
+ * a 16-tap hemisphere pass into an AO target after the alpha step, and
+ * a composite present (scene color times AO) in place of the blit.
+ * Any SSAO failure latches off and the blit present keeps running.
  */
 public final class ForwardRenderer {
     /** Morrowind/OpenMW cap: eight dynamic lights per drawable. */
@@ -401,6 +407,46 @@ public final class ForwardRenderer {
     private boolean depthLogged;
     private final FboBackend fboBackend = new FboBackend();
     private RenderTarget sceneTarget;
+    /** Effective MSAA samples the live sceneTarget was created with. */
+    private int lastMsaa = -1;
+    /** Single-sample scratch that resolves MSAA targets for shot dumps. */
+    private RenderTarget dumpResolveTarget;
+    /** SSAO prepass target: view-space normal color over a depth texture. */
+    private RenderTarget prepassTarget;
+    /** SSAO output: per-pixel occlusion, broadcast to all channels. */
+    private RenderTarget aoTarget;
+    /** Single-sample scene color for the SSAO composite when the scene target is multisample. */
+    private RenderTarget resolveTarget;
+    /** Latched once SSAO setup fails; the blit present runs from then on. */
+    private boolean ssaoBroken;
+    /** True this frame when the prepass and AO pass finished for the composite present. */
+    private boolean ssaoPrimed;
+    /** Opaque normal/depth prepass programs (solid/cutout, plain/skinned). */
+    private NormalProg nSolid;
+    private NormalProg nCutout;
+    private NormalProg nSolidSkin;
+    private NormalProg nCutoutSkin;
+    private int ssaoProgram;
+    private int uSsaoGNormal;
+    private int uSsaoGDepth;
+    private int uSsaoKernel;
+    private int uSsaoNearFar;
+    private int uSsaoTanAspect;
+    private int uSsaoRadius;
+    private int uSsaoStrength;
+    private int uSsaoBias;
+    private int compositeProgram;
+    private int uCompositeScene;
+    private int uCompositeAo;
+    /** Fullscreen triangle VAO/VBO shared by the SSAO and composite passes. */
+    private int fsVao;
+    private int fsVbo;
+    private boolean ssaoProgsReady;
+    /** Prepass draws in the last SSAO frame (visible-list opaque subset). */
+    public int ssaoDraws;
+    /** Scratch for the SSAO kernel upload (16 taps x vec3). */
+    private final FloatBuffer ssaoKernelBuf =
+        BufferUtils.newFloatBuffer(SsaoRules.KERNEL_TAPS * 3);
     private RenderTarget reflectTarget;
     private RenderTarget refractTarget;
     // Inventory avatar preview target (app feeds its texture to the UI box).
@@ -600,6 +646,47 @@ public final class ForwardRenderer {
         }
     }
 
+    /**
+     * One SSAO prepass variant: a world vertex shader (VERT or VERT_SKIN,
+     * so skinned actors land at their posed depth) over a fragment that
+     * writes the view-space normal. The cutout fragment alpha-tests first,
+     * like the shadow depth programs. {@code u_view} already exists on
+     * both vertex shaders; the fragment reads it from here.
+     */
+    private static final class NormalProg {
+        final int program;
+        final int uMvp;
+        final int uModel;
+        final int uView;
+        final int uClipPlane;
+        final int uBones;
+        final int uBase;
+        final int uUvScale;
+        final int uMatAlpha;
+        final int uAlphaFunc;
+        final int uAlphaRef;
+        final int uColorMode;
+        final boolean cutout;
+        final boolean skinning;
+
+        NormalProg(boolean cutout, boolean skinning) {
+            this.cutout = cutout;
+            this.skinning = skinning;
+            program = compile(skinning ? VERT_SKIN : VERT, cutout ? NORMAL_FRAG_CUTOUT : NORMAL_FRAG);
+            uMvp = Gdx.gl.glGetUniformLocation(program, "u_mvp");
+            uModel = Gdx.gl.glGetUniformLocation(program, "u_model");
+            uView = Gdx.gl.glGetUniformLocation(program, "u_view");
+            uClipPlane = Gdx.gl.glGetUniformLocation(program, "u_clipPlane");
+            uBones = skinning ? Gdx.gl.glGetUniformLocation(program, "u_bones[0]") : -1;
+            uBase = cutout ? Gdx.gl.glGetUniformLocation(program, "u_base") : -1;
+            uUvScale = cutout ? Gdx.gl.glGetUniformLocation(program, "u_uvScale") : -1;
+            uMatAlpha = cutout ? Gdx.gl.glGetUniformLocation(program, "u_matAlpha") : -1;
+            uAlphaFunc = cutout ? Gdx.gl.glGetUniformLocation(program, "u_alphaFunc") : -1;
+            uAlphaRef = cutout ? Gdx.gl.glGetUniformLocation(program, "u_alphaRef") : -1;
+            uColorMode = cutout ? Gdx.gl.glGetUniformLocation(program, "u_colorMode") : -1;
+        }
+    }
+
     public ForwardRenderer() {
         RenderProbe.bind(pipeline);
         RenderProbe.bindSteps(steps);
@@ -755,6 +842,7 @@ public final class ForwardRenderer {
         pipeline.recordDraws(FramePasses.REFLECTION_SKY, 0);
         pipeline.recordDraws(FramePasses.SKY, 0);
         pipeline.recordDraws(FramePasses.WATER, 0);
+        ssaoPrimed = false;
         RenderInspectProbe.beginFrame();
         MeshGpu.drawClock++;
         float frameDt = Gdx.graphics.getDeltaTime();
@@ -936,6 +1024,10 @@ public final class ForwardRenderer {
             beginTimed(FrameProfiler.TERRAIN);
             try {
                 collectVisible(cam, root, false);
+                // SSAO prepass over the just-collected opaque subset. It
+                // rebinds the scene target before returning, so the terrain
+                // draws below see the same state as without SSAO.
+                ssaoPrimed = prepareSsaoFrame(cam);
                 if (steps.anyArmed(DebugVars.dumpSteps, "02a-terrain-nofog", "02b-terrain-fog",
                         "02c-terrain-nolights", "02d-terrain-albedo", "02e-terrain-weightsum",
                         "02f-terrain-tiles", "02g-terrain-layers")) {
@@ -1093,6 +1185,9 @@ public final class ForwardRenderer {
             }
             chkGl("alpha");
             dumpStep("05-alpha");
+            if (ssaoPrimed) {
+                runSsaoPass(cam);
+            }
             Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
             Gdx.gl.glFrontFace(GL20.GL_CCW);
             if (glCache.bindProgram(0)) {
@@ -1756,6 +1851,9 @@ public final class ForwardRenderer {
         Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, read);
         Gdx.gl30.glReadBuffer(read == 0 ? GL20.GL_BACK : GL30.GL_COLOR_ATTACHMENT0);
         Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboBackend.fbo(refractTarget.handle()));
+        // COLOR|DEPTH blit: an MSAA scene target resolves into these
+        // single-sample textures (color averages samples; depth takes the
+        // nearest sample, there is no depth average).
         Gdx.gl30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
             GL30.GL_COLOR_BUFFER_BIT | GL30.GL_DEPTH_BUFFER_BIT, GL30.GL_NEAREST);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,
@@ -2245,6 +2343,26 @@ public final class ForwardRenderer {
         Gdx.gl.glViewport(0, 0, Math.max(w, 1), Math.max(h, 1));
     }
 
+    /** Blit a multisample target into the single-sample scratch for readback. Plain targets read directly. */
+    private int resolveForDump(io.github.sosgames.engine.gl.RenderTarget target, int fbo, boolean color) {
+        if (target.desc().samples() <= 1) {
+            return fbo;
+        }
+        if (dumpResolveTarget == null) {
+            dumpResolveTarget = RenderTargetFactory.create(fboBackend,
+                RenderTargetDesc.rgba("dump-resolve", 1, 1).depthTexture(true));
+        }
+        dumpResolveTarget.resize(target.width(), target.height());
+        int scratch = fboBackend.fbo(dumpResolveTarget.handle());
+        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fbo);
+        Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, scratch);
+        int mask = color ? GL30.GL_COLOR_BUFFER_BIT : GL30.GL_DEPTH_BUFFER_BIT;
+        Gdx.gl30.glBlitFramebuffer(0, 0, target.width(), target.height(),
+            0, 0, target.width(), target.height(), mask, GL30.GL_NEAREST);
+        return scratch;
+    }
+
     private void dumpColorTarget(io.github.sosgames.engine.gl.RenderTarget target, String path) {
         if (target == null) {
             return;
@@ -2259,7 +2377,8 @@ public final class ForwardRenderer {
             int h = target.height();
             java.nio.ByteBuffer pixels = java.nio.ByteBuffer.allocateDirect(w * h * 4)
                 .order(java.nio.ByteOrder.nativeOrder());
-            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+            int readFbo = resolveForDump(target, fbo, true);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, readFbo);
             Gdx.gl30.glReadPixels(0, 0, w, h, GL30.GL_RGBA, GL30.GL_UNSIGNED_BYTE, pixels);
             Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             Pixmap pixmap = new Pixmap(w, h, Pixmap.Format.RGBA8888);
@@ -2297,7 +2416,8 @@ public final class ForwardRenderer {
             int h = target.height();
             FloatBuffer pixels = java.nio.ByteBuffer.allocateDirect(w * h * 4)
                 .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
-            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+            int readFbo = resolveForDump(target, fbo, false);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, readFbo);
             Gdx.gl30.glReadPixels(0, 0, w, h, GL30.GL_DEPTH_COMPONENT, GL30.GL_FLOAT, pixels);
             Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             float min = Float.POSITIVE_INFINITY;
@@ -3354,6 +3474,47 @@ public final class ForwardRenderer {
         if (sceneTarget != null) {
             sceneTarget.dispose();
         }
+        if (dumpResolveTarget != null) {
+            dumpResolveTarget.dispose();
+            dumpResolveTarget = null;
+        }
+        if (nSolid != null) {
+            Gdx.gl.glDeleteProgram(nSolid.program);
+        }
+        if (nCutout != null) {
+            Gdx.gl.glDeleteProgram(nCutout.program);
+        }
+        if (nSolidSkin != null) {
+            Gdx.gl.glDeleteProgram(nSolidSkin.program);
+        }
+        if (nCutoutSkin != null) {
+            Gdx.gl.glDeleteProgram(nCutoutSkin.program);
+        }
+        if (ssaoProgram != 0) {
+            Gdx.gl.glDeleteProgram(ssaoProgram);
+        }
+        if (compositeProgram != 0) {
+            Gdx.gl.glDeleteProgram(compositeProgram);
+        }
+        if (fsVao != 0) {
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, fsVao);
+            Gdx.gl30.glDeleteVertexArrays(1, ids);
+        }
+        if (fsVbo != 0) {
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, fsVbo);
+            Gdx.gl.glDeleteBuffers(1, ids);
+        }
+        if (prepassTarget != null) {
+            prepassTarget.dispose();
+        }
+        if (aoTarget != null) {
+            aoTarget.dispose();
+        }
+        if (resolveTarget != null) {
+            resolveTarget.dispose();
+        }
         if (previewFbo != null) {
             previewFbo.dispose();
             previewFbo = null;
@@ -3471,13 +3632,38 @@ public final class ForwardRenderer {
         }
     }
 
+    /** DebugVars.msaa snapped to the accepted steps: <=1 off, then 2/4/8. */
+    private static int effectiveMsaa() {
+        int msaa = DebugVars.msaa;
+        if (msaa <= 1) {
+            return 1;
+        }
+        if (msaa <= 3) {
+            return 2;
+        }
+        if (msaa <= 7) {
+            return 4;
+        }
+        return 8;
+    }
+
     private boolean ensureScene(int w, int h) {
         if (sceneBroken) {
             return false;
         }
+        int samples = effectiveMsaa();
         try {
-            if (sceneTarget == null) {
-                sceneTarget = RenderTargetFactory.create(fboBackend, RenderTargetDesc.rgba("scene", w, h));
+            if (sceneTarget == null || samples != lastMsaa) {
+                if (sceneTarget != null) {
+                    sceneTarget.dispose();
+                    sceneTarget = null;
+                }
+                RenderTargetDesc desc = RenderTargetDesc.rgba("scene", w, h);
+                if (samples > 1) {
+                    desc = desc.samples(samples);
+                }
+                sceneTarget = RenderTargetFactory.create(fboBackend, desc);
+                lastMsaa = samples;
             } else {
                 sceneTarget.resize(w, h);
             }
@@ -3490,15 +3676,396 @@ public final class ForwardRenderer {
     }
 
     private void presentScene() {
+        boolean primed = ssaoPrimed;
+        ssaoPrimed = false;
         if (!floatDepth || sceneTarget == null || sceneTarget.handle() < 0) {
+            return;
+        }
+        if (primed && !ssaoBroken && aoTarget != null && compositeProgram != 0 && fsVao != 0) {
+            presentComposite();
             return;
         }
         Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
         Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
         Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
+        // The COLOR blit resolves MSAA samples into the single-sample window.
         Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
                 0, 0, sceneTarget.width(), sceneTarget.height(), GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+    }
+
+    /**
+     * Composite present: scene color times SSAO, one fullscreen triangle to
+     * the window. Scene color comes from the MSAA resolve target when the
+     * scene target is multisample, else straight from its color texture.
+     * AO lives in every channel of the AO target; this reads the red one.
+     */
+    private void presentComposite() {
+        int w = Math.max(Gdx.graphics.getWidth(), 1);
+        int h = Math.max(Gdx.graphics.getHeight(), 1);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        Gdx.gl.glViewport(0, 0, w, h);
+        Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+        Gdx.gl.glDepthMask(false);
+        Gdx.gl.glDisable(GL20.GL_BLEND);
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        if (glCache.bindProgram(compositeProgram)) {
+            Gdx.gl.glUseProgram(compositeProgram);
+        }
+        dirtyTextureUnits();
+        int sceneTex = sceneTarget.desc().samples() > 1 && resolveTarget != null
+            ? fboBackend.color(resolveTarget.handle())
+            : fboBackend.color(sceneTarget.handle());
+        bindUnit(GL20.GL_TEXTURE0, sceneTex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+        bindUnit(GL20.GL_TEXTURE1, fboBackend.color(aoTarget.handle()),
+            GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+        Gdx.gl.glUniform1i(uCompositeScene, 0);
+        Gdx.gl.glUniform1i(uCompositeAo, 1);
+        Gdx.gl30.glBindVertexArray(fsVao);
+        Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+        Gdx.gl30.glBindVertexArray(0);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+    }
+
+    /**
+     * SSAO gate for this frame: flag on, float-depth scene path live, and
+     * programs plus targets ready, then the prepass draw. Any failure
+     * latches SSAO off (see {@link #ensureSsaoPrograms} /
+     * {@link #ensureSsaoSize}) and today's blit present runs unchanged.
+     * Runs right after the main visible walk, so the pool still holds the
+     * main-view list; the reflection walk already finished earlier.
+     */
+    private boolean prepareSsaoFrame(PerspectiveCamera cam) {
+        if (!DebugVars.ssao || ssaoBroken || !floatDepth || sceneTarget == null) {
+            return false;
+        }
+        int w = Gdx.graphics.getWidth();
+        int h = Gdx.graphics.getHeight();
+        if (w < 1 || h < 1) {
+            return false;
+        }
+        if (!ensureSsaoPrograms() || !ensureSsaoSize(w, h)) {
+            return false;
+        }
+        try {
+            runSsaoPrepass(cam);
+        } catch (RuntimeException e) {
+            ssaoBroken = true;
+            Gdx.app.log("ForwardRenderer", "ssao prepass: " + e.getMessage());
+            rebindSceneTarget();
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Compile the prepass variants, the SSAO and composite programs, and
+     * the fullscreen triangle, once. Lazy like the shadow set: a failure
+     * latches SSAO off for the session and the blit present keeps running.
+     */
+    private boolean ensureSsaoPrograms() {
+        if (ssaoProgsReady) {
+            return true;
+        }
+        if (ssaoBroken) {
+            return false;
+        }
+        NormalProg solidN = null;
+        NormalProg cutN = null;
+        NormalProg solidSkinN = null;
+        NormalProg cutSkinN = null;
+        int ssaoP = 0;
+        int compP = 0;
+        int vao = 0;
+        int vbo = 0;
+        try {
+            solidN = new NormalProg(false, false);
+            cutN = new NormalProg(true, false);
+            solidSkinN = new NormalProg(false, true);
+            cutSkinN = new NormalProg(true, true);
+            ssaoP = compile(FS_VERT, SSAO_FRAG);
+            compP = compile(FS_VERT, COMPOSITE_FRAG);
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            Gdx.gl30.glGenVertexArrays(1, ids);
+            vao = ids.get(0);
+            Gdx.gl30.glBindVertexArray(vao);
+            Gdx.gl.glGenBuffers(1, ids);
+            vbo = ids.get(0);
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, vbo);
+            FloatBuffer verts = BufferUtils.newFloatBuffer(6);
+            verts.put(new float[] {-1f, -1f, 3f, -1f, -1f, 3f});
+            verts.flip();
+            Gdx.gl.glBufferData(GL20.GL_ARRAY_BUFFER, 24, verts, GL20.GL_STATIC_DRAW);
+            Gdx.gl.glEnableVertexAttribArray(0);
+            Gdx.gl.glVertexAttribPointer(0, 2, GL20.GL_FLOAT, false, 0, 0);
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
+            Gdx.gl30.glBindVertexArray(0);
+            nSolid = solidN;
+            nCutout = cutN;
+            nSolidSkin = solidSkinN;
+            nCutoutSkin = cutSkinN;
+            ssaoProgram = ssaoP;
+            compositeProgram = compP;
+            fsVao = vao;
+            fsVbo = vbo;
+            uSsaoGNormal = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_gNormal");
+            uSsaoGDepth = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_gDepth");
+            uSsaoKernel = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_kernel[0]");
+            uSsaoNearFar = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_nearFar");
+            uSsaoTanAspect = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_tanAspect");
+            uSsaoRadius = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_radius");
+            uSsaoStrength = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_strength");
+            uSsaoBias = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_bias");
+            uCompositeScene = Gdx.gl.glGetUniformLocation(compositeProgram, "u_scene");
+            uCompositeAo = Gdx.gl.glGetUniformLocation(compositeProgram, "u_ao");
+            ssaoProgsReady = true;
+            return true;
+        } catch (RuntimeException e) {
+            ssaoBroken = true;
+            Gdx.app.log("ForwardRenderer", "ssao programs unavailable", e);
+            if (solidN != null) {
+                Gdx.gl.glDeleteProgram(solidN.program);
+            }
+            if (cutN != null) {
+                Gdx.gl.glDeleteProgram(cutN.program);
+            }
+            if (solidSkinN != null) {
+                Gdx.gl.glDeleteProgram(solidSkinN.program);
+            }
+            if (cutSkinN != null) {
+                Gdx.gl.glDeleteProgram(cutSkinN.program);
+            }
+            if (ssaoP != 0) {
+                Gdx.gl.glDeleteProgram(ssaoP);
+            }
+            if (compP != 0) {
+                Gdx.gl.glDeleteProgram(compP);
+            }
+            if (vao != 0) {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, vao);
+                Gdx.gl30.glDeleteVertexArrays(1, ids);
+            }
+            if (vbo != 0) {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, vbo);
+                Gdx.gl.glDeleteBuffers(1, ids);
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Prepass (normal color + depth texture), AO, and — only while the
+     * scene target is multisample — the single-sample resolve target,
+     * each at window size. Created/resized like the scene target; a
+     * failure latches SSAO off. Called after bindMainTarget, so
+     * {@link #floatDepth} already picks the 32F depth texture format.
+     */
+    private boolean ensureSsaoSize(int w, int h) {
+        if (ssaoBroken) {
+            return false;
+        }
+        try {
+            if (prepassTarget == null) {
+                prepassTarget = RenderTargetFactory.create(fboBackend,
+                    RenderTargetDesc.rgba("ssao-prepass", w, h).depthTexture(true));
+            } else {
+                prepassTarget.resize(w, h);
+            }
+            if (aoTarget == null) {
+                aoTarget = RenderTargetFactory.create(fboBackend,
+                    RenderTargetDesc.rgba("ssao-ao", w, h));
+            } else {
+                aoTarget.resize(w, h);
+            }
+            if (sceneTarget != null && sceneTarget.desc().samples() > 1) {
+                if (resolveTarget == null) {
+                    resolveTarget = RenderTargetFactory.create(fboBackend,
+                        RenderTargetDesc.rgba("ssao-resolve", w, h));
+                } else {
+                    resolveTarget.resize(w, h);
+                }
+            }
+        } catch (RuntimeException e) {
+            ssaoBroken = true;
+            Gdx.app.log("ForwardRenderer", "ssao targets: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /** Rebind the scene target and window viewport after a pass that borrowed the framebuffer. */
+    private void rebindSceneTarget() {
+        int w = Math.max(Gdx.graphics.getWidth(), 1);
+        int h = Math.max(Gdx.graphics.getHeight(), 1);
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,
+            floatDepth && sceneTarget != null ? fboBackend.fbo(sceneTarget.handle()) : 0);
+        Gdx.gl.glViewport(0, 0, w, h);
+        dirtyTextureUnits();
+    }
+
+    /**
+     * Opaque normal+depth prepass into {@link #prepassTarget}. Subjects are
+     * the pooled visible list minus blended meshes: terrain base chunks and
+     * the opaque bucket, cutouts alpha-tested, skinned actors through the
+     * skin variants when GPU skinning is active. Sky, water, and alpha
+     * meshes never reach the pool subset, matching the opaque-depth rule.
+     * Cleared depth is 0 (reversed-Z far), so sky pixels read as far away
+     * and the SSAO pass leaves them unoccluded. Restores the scene target
+     * binding, viewport, and texture-unit cache before returning.
+     */
+    private void runSsaoPrepass(PerspectiveCamera cam) {
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(prepassTarget.handle()));
+        Gdx.gl.glViewport(0, 0, prepassTarget.width(), prepassTarget.height());
+        // Encoded (0,0,1) view normal; the depth clear to 0 does the rest.
+        Gdx.gl.glClearColor(0.5f, 0.5f, 1f, 1f);
+        clearColorAndDepth();
+        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
+        Gdx.gl.glDepthMask(true);
+        Gdx.gl.glDisable(GL20.GL_BLEND);
+        Gdx.gl.glEnable(GL20.GL_CULL_FACE);
+        Gdx.gl.glCullFace(GL20.GL_BACK);
+        ssaoDraws = 0;
+        for (int i = 0; i < pooled; i++) {
+            Visible vis = pool.get(i);
+            MeshGpu mesh = vis.inst.mesh;
+            if (mesh.alphaBlend) {
+                continue;
+            }
+            // Land isolation filters, mirroring submitMesh.
+            if (DebugVars.landOnly && !mesh.terrainPass) {
+                continue;
+            }
+            if (mesh.terrainPass) {
+                if (DebugVars.landCoarseOnly && !mesh.landCoarse) {
+                    continue;
+                }
+                if (DebugVars.landFullOnly && mesh.landCoarse) {
+                    continue;
+                }
+                if (DebugVars.landNoAdditive && mesh.landAdditive) {
+                    continue;
+                }
+                if (DebugVars.landTileGx != 99999 && DebugVars.landTileGy != 99999) {
+                    long want = ((long) DebugVars.landTileGx << 32)
+                        ^ (DebugVars.landTileGy & 0xffffffffL);
+                    if (mesh.landTileKey != want) {
+                        continue;
+                    }
+                }
+            }
+            boolean land = mesh.landBlend;
+            boolean cut = mesh.alphaTest && !land;
+            boolean skin = !land && gpuSkinActive(vis.inst);
+            NormalProg prog = land ? nSolid
+                : cut ? (skin ? nCutoutSkin : nCutout)
+                : (skin ? nSolidSkin : nSolid);
+            if (glCache.bindProgram(prog.program)) {
+                Gdx.gl.glUseProgram(prog.program);
+            }
+            mvp.set(drawCombined).mul(vis.node.world);
+            upload(prog.uMvp, mvp);
+            upload(prog.uModel, vis.node.world);
+            upload(prog.uView, cam.view);
+            if (prog.uClipPlane >= 0) {
+                Gdx.gl.glUniform4f(prog.uClipPlane, 0f, 0f, 0f, 1f);
+            }
+            if (skin) {
+                uploadSkinBones(prog.uBones, vis.inst.skinBones16);
+            }
+            if (cut) {
+                Gdx.gl.glUniform1i(prog.uBase, 0);
+                Gdx.gl.glUniform1f(prog.uUvScale, mesh.uvScale);
+                Gdx.gl.glUniform1f(prog.uMatAlpha, mesh.matAlpha);
+                Gdx.gl.glUniform1i(prog.uAlphaFunc, mesh.alphaFunc);
+                Gdx.gl.glUniform1f(prog.uAlphaRef, mesh.alphaRef);
+                Gdx.gl.glUniform1i(prog.uColorMode, mesh.colorMode);
+                bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
+            }
+            if (mesh.cull && !DebugVars.noCullFace) {
+                Gdx.gl.glEnable(GL20.GL_CULL_FACE);
+            } else {
+                Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+            }
+            Gdx.gl.glFrontFace(vis.inst.frontClockwise ? GL20.GL_CW : GL20.GL_CCW);
+            if (mesh.terrainPass) {
+                Gdx.gl.glEnable(GL20.GL_POLYGON_OFFSET_FILL);
+                Gdx.gl.glPolygonOffset(-1f, -1f);
+            } else {
+                Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+            }
+            Gdx.gl30.glBindVertexArray(mesh.vao);
+            Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+            ssaoDraws++;
+        }
+        Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+        Gdx.gl.glFrontFace(GL20.GL_CCW);
+        rebindSceneTarget();
+    }
+
+    /**
+     * Hemisphere SSAO into {@link #aoTarget} from the prepass normal and
+     * depth, then the MSAA scene resolve when needed. View positions are
+     * reconstructed analytically from near/far plus the camera half-FOV
+     * (reversed-Z linearization, same form as the water shader). On any
+     * failure SSAO latches off and {@link #ssaoPrimed} clears, so present
+     * falls back to the blit this same frame.
+     */
+    private void runSsaoPass(PerspectiveCamera cam) {
+        if (prepassTarget == null || aoTarget == null || ssaoProgram == 0 || fsVao == 0) {
+            ssaoPrimed = false;
+            return;
+        }
+        try {
+            int w = aoTarget.width();
+            int h = aoTarget.height();
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(aoTarget.handle()));
+            Gdx.gl.glViewport(0, 0, w, h);
+            Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glDepthMask(false);
+            Gdx.gl.glDisable(GL20.GL_BLEND);
+            Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+            if (glCache.bindProgram(ssaoProgram)) {
+                Gdx.gl.glUseProgram(ssaoProgram);
+            }
+            dirtyTextureUnits();
+            bindUnit(GL20.GL_TEXTURE0, fboBackend.color(prepassTarget.handle()),
+                GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            bindUnit(GL20.GL_TEXTURE1, fboBackend.depth(prepassTarget.handle()),
+                GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glUniform1i(uSsaoGNormal, 0);
+            Gdx.gl.glUniform1i(uSsaoGDepth, 1);
+            ssaoKernelBuf.clear();
+            ssaoKernelBuf.put(SsaoRules.kernel());
+            ssaoKernelBuf.flip();
+            Gdx.gl.glUniform3fv(uSsaoKernel, SsaoRules.KERNEL_TAPS, ssaoKernelBuf);
+            Gdx.gl.glUniform2f(uSsaoNearFar, cam.near, cam.far);
+            float tanHalf = (float) Math.tan(Math.toRadians(cam.fieldOfView) * 0.5);
+            float aspect = h > 0 ? (float) w / h : 1f;
+            Gdx.gl.glUniform2f(uSsaoTanAspect, tanHalf * aspect, tanHalf);
+            Gdx.gl.glUniform1f(uSsaoRadius, SsaoRules.clampRadius(DebugVars.ssaoRadius));
+            Gdx.gl.glUniform1f(uSsaoStrength, SsaoRules.clampStrength(DebugVars.ssaoStrength));
+            Gdx.gl.glUniform1f(uSsaoBias, SsaoRules.BIAS);
+            Gdx.gl30.glBindVertexArray(fsVao);
+            Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+            Gdx.gl30.glBindVertexArray(0);
+            if (sceneTarget != null && sceneTarget.desc().samples() > 1 && resolveTarget != null) {
+                Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
+                Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+                Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboBackend.fbo(resolveTarget.handle()));
+                Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
+                    0, 0, resolveTarget.width(), resolveTarget.height(),
+                    GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
+            }
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        } catch (RuntimeException e) {
+            ssaoBroken = true;
+            ssaoPrimed = false;
+            Gdx.app.log("ForwardRenderer", "ssao pass: " + e.getMessage());
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
     }
 
     /** Near is window depth 1, far is 0. The camera matrix itself is left alone for culling. */
@@ -3573,6 +4140,46 @@ public final class ForwardRenderer {
         return rb;
     }
 
+    /** MSAA sample count clamped to what the context offers (1 = plain target). */
+    private static int clampSamples(int samples) {
+        if (samples <= 1) {
+            return 1;
+        }
+        IntBuffer buf = BufferUtils.newIntBuffer(1);
+        Gdx.gl30.glGetIntegerv(GL30.GL_MAX_SAMPLES, buf);
+        int max = buf.get(0);
+        return max >= 1 ? Math.min(samples, max) : samples;
+    }
+
+    /** Multisample color renderbuffer for an MSAA frame target (resolved by blit). */
+    private static int allocMsaaColor(int w, int h, int samples) {
+        IntBuffer ids = BufferUtils.newIntBuffer(1);
+        Gdx.gl30.glGenRenderbuffers(1, ids);
+        int rb = ids.get(0);
+        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, rb);
+        Gdx.gl30.glRenderbufferStorageMultisample(GL30.GL_RENDERBUFFER, samples, GL30.GL_RGBA8, w, h);
+        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
+        return rb;
+    }
+
+    /** Multisample depth renderbuffer; same 32F format as the plain depth buffer. */
+    private static int allocMsaaDepth(int w, int h, int samples) {
+        IntBuffer ids = BufferUtils.newIntBuffer(1);
+        Gdx.gl30.glGenRenderbuffers(1, ids);
+        int rb = ids.get(0);
+        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, rb);
+        Gdx.gl30.glRenderbufferStorageMultisample(GL30.GL_RENDERBUFFER, samples,
+            GL30.GL_DEPTH_COMPONENT32F, w, h);
+        Gdx.gl30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
+        return rb;
+    }
+
+    private static void deleteRenderbuffer(int rb) {
+        IntBuffer ids = BufferUtils.newIntBuffer(1);
+        ids.put(0, rb);
+        Gdx.gl30.glDeleteRenderbuffers(1, ids);
+    }
+
     /** Depth texture for refraction so the water shader can read seafloor distance. */
     private int allocTargetDepthTex(int w, int h) {
         int tex = Gdx.gl.glGenTexture();
@@ -3596,6 +4203,9 @@ public final class ForwardRenderer {
      * GL backend for the frame targets. A handle indexes a slot holding the
      * framebuffer, color texture, depth object, and depth-kind flag. Resize
      * recreates every id; callers read ids through the accessors each frame.
+     * A multisample slot (samples > 1) holds color and depth renderbuffers
+     * instead of textures; its ids must not be bound as textures. Resolve
+     * it with a blit (presentScene, the refraction copy, the shot dumps).
      */
     private final class FboBackend implements RenderTargetBackend {
         private final ArrayList<int[]> slots = new ArrayList<>();
@@ -3604,21 +4214,31 @@ public final class ForwardRenderer {
 
         @Override
         public int create(RenderTargetDesc desc, int w, int h) {
-            int color = allocTargetColor(desc, w, h);
-            int depth = desc.depthTexture() ? allocTargetDepthTex(w, h) : allocDepth(w, h);
+            int samples = clampSamples(desc.samples());
+            boolean msaa = samples > 1;
+            boolean depthTexture = !msaa && desc.depthTexture();
+            int color = msaa ? allocMsaaColor(w, h, samples) : allocTargetColor(desc, w, h);
+            // Multisample depth cannot back a sampled texture, so a
+            // multisample target always stores depth in a renderbuffer.
+            int depth = msaa ? allocMsaaDepth(w, h, samples)
+                : depthTexture ? allocTargetDepthTex(w, h) : allocDepth(w, h);
             int fbo;
             try {
-                fbo = allocFbo(color, depth, desc.depthTexture());
+                fbo = allocFbo(color, depth, msaa, depthTexture);
             } catch (RuntimeException e) {
-                Gdx.gl.glDeleteTexture(color);
-                glCache.forgetTexture(color);
-                deleteDepth(depth, desc.depthTexture());
-                if (desc.depthTexture()) {
+                if (msaa) {
+                    deleteRenderbuffer(color);
+                } else {
+                    Gdx.gl.glDeleteTexture(color);
+                    glCache.forgetTexture(color);
+                }
+                deleteDepth(depth, depthTexture);
+                if (depthTexture) {
                     glCache.forgetTexture(depth);
                 }
                 throw e;
             }
-            int[] slot = new int[] {fbo, color, depth, desc.depthTexture() ? 1 : 0};
+            int[] slot = new int[] {fbo, color, depth, depthTexture ? 1 : 0, samples};
             int index;
             if (freeCount > 0) {
                 index = freeSlots[--freeCount];
@@ -3644,11 +4264,17 @@ public final class ForwardRenderer {
             IntBuffer ids = BufferUtils.newIntBuffer(1);
             ids.put(0, slot[0]);
             Gdx.gl30.glDeleteFramebuffers(1, ids);
-            Gdx.gl.glDeleteTexture(slot[1]);
-            glCache.forgetTexture(slot[1]);
-            deleteDepth(slot[2], slot[3] == 1);
-            if (slot[3] == 1) {
-                glCache.forgetTexture(slot[2]);
+            if (slot[4] > 1) {
+                // Multisample slots hold color and depth renderbuffers.
+                deleteRenderbuffer(slot[1]);
+                deleteRenderbuffer(slot[2]);
+            } else {
+                Gdx.gl.glDeleteTexture(slot[1]);
+                glCache.forgetTexture(slot[1]);
+                deleteDepth(slot[2], slot[3] == 1);
+                if (slot[3] == 1) {
+                    glCache.forgetTexture(slot[2]);
+                }
             }
         }
 
@@ -3675,24 +4301,29 @@ public final class ForwardRenderer {
             if (isTexture) {
                 Gdx.gl.glDeleteTexture(depth);
             } else {
-                IntBuffer ids = BufferUtils.newIntBuffer(1);
-                ids.put(0, depth);
-                Gdx.gl30.glDeleteRenderbuffers(1, ids);
+                deleteRenderbuffer(depth);
             }
         }
     }
 
-    private static int allocFbo(int color, int depth, boolean depthIsTexture) {
+    private static int allocFbo(int color, int depth, boolean msaa, boolean depthIsTexture) {
         IntBuffer ids = BufferUtils.newIntBuffer(1);
         Gdx.gl30.glGenFramebuffers(1, ids);
         int fbo = ids.get(0);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
-        Gdx.gl30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL20.GL_TEXTURE_2D, color, 0);
-        if (depthIsTexture) {
-            Gdx.gl30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL20.GL_TEXTURE_2D, depth, 0);
+        if (msaa) {
+            Gdx.gl30.glFramebufferRenderbuffer(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0,
+                GL30.GL_RENDERBUFFER, color);
+            Gdx.gl30.glFramebufferRenderbuffer(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT,
+                GL30.GL_RENDERBUFFER, depth);
         } else {
-            Gdx.gl30.glFramebufferRenderbuffer(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL30.GL_RENDERBUFFER,
-                depth);
+            Gdx.gl30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL20.GL_TEXTURE_2D, color, 0);
+            if (depthIsTexture) {
+                Gdx.gl30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL20.GL_TEXTURE_2D, depth, 0);
+            } else {
+                Gdx.gl30.glFramebufferRenderbuffer(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL30.GL_RENDERBUFFER,
+                    depth);
+            }
         }
         int status = Gdx.gl30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
@@ -4072,6 +4703,142 @@ public final class ForwardRenderer {
                 a *= v_color.a;
             }
             if (!depthAlphaPass(a, u_alphaRef, u_alphaFunc)) discard;
+        }
+        """;
+
+    /** SSAO prepass fragment, solid meshes: view-space normal, encoded 0..1. Depth lands in the depth texture. */
+    private static final String NORMAL_FRAG = """
+        #version 330
+        in vec3 v_normal;
+        uniform mat4 u_view;
+        out vec4 frag;
+        void main() {
+            vec3 worldNormal = normalize(v_normal);
+            vec3 viewNormal = normalize((u_view * vec4(worldNormal, 0.0)).xyz);
+            frag = vec4(viewNormal * 0.5 + 0.5, 1.0);
+        }
+        """;
+
+    /** SSAO prepass fragment, alpha-tested meshes: same output, cutout shapes only. */
+    private static final String NORMAL_FRAG_CUTOUT = """
+        #version 330
+        in vec3 v_normal;
+        in vec2 v_uv;
+        in vec4 v_color;
+        uniform mat4 u_view;
+        uniform sampler2D u_base;
+        uniform float u_uvScale;
+        uniform float u_matAlpha;
+        uniform int u_alphaFunc;
+        uniform float u_alphaRef;
+        uniform int u_colorMode;
+        out vec4 frag;
+        bool normalAlphaPass(float a, float r, int f) {
+            if (f == 0) return true;
+            if (f == 1) return a < r;
+            if (f == 2) return abs(a - r) < 1e-5;
+            if (f == 3) return a <= r;
+            if (f == 4) return a > r;
+            if (f == 5) return abs(a - r) >= 1e-5;
+            if (f == 6) return a >= r;
+            if (f == 7) return false;
+            return a <= r;
+        }
+        void main() {
+            float a = texture(u_base, v_uv * u_uvScale).a * u_matAlpha;
+            if (u_colorMode == 2) {
+                a *= v_color.a;
+            }
+            if (!normalAlphaPass(a, u_alphaRef, u_alphaFunc)) discard;
+            vec3 worldNormal = normalize(v_normal);
+            vec3 viewNormal = normalize((u_view * vec4(worldNormal, 0.0)).xyz);
+            frag = vec4(viewNormal * 0.5 + 0.5, 1.0);
+        }
+        """;
+
+    /** Fullscreen triangle vertex: clip position in, screen UV out. Shared by SSAO and composite. */
+    private static final String FS_VERT = """
+        #version 330
+        layout(location = 0) in vec2 a_pos;
+        out vec2 v_uv;
+        void main() {
+            v_uv = a_pos * 0.5 + 0.5;
+            gl_Position = vec4(a_pos, 0.0, 1.0);
+        }
+        """;
+
+    /**
+     * Hemisphere SSAO. View positions are rebuilt analytically: the
+     * reversed-Z depth linearizes with near/far (same form as the water
+     * depthToView), and x/y scale by tan(half FOV) times aspect. Far
+     * pixels (depth 0 in reversed-Z: sky and background) stay at AO 1.
+     * Output is greyscale AO in every channel; the composite reads red.
+     */
+    private static final String SSAO_FRAG = """
+        #version 330
+        in vec2 v_uv;
+        uniform sampler2D u_gNormal;
+        uniform sampler2D u_gDepth;
+        uniform vec3 u_kernel[16];
+        uniform vec2 u_nearFar;
+        uniform vec2 u_tanAspect;
+        uniform float u_radius;
+        uniform float u_strength;
+        uniform float u_bias;
+        out vec4 frag;
+        float linearDepth(float d) {
+            float n = max(u_nearFar.x, 1e-4);
+            float f = max(u_nearFar.y, n + 1e-4);
+            return (n * f) / max(d * (f - n) + n, 1e-6);
+        }
+        void main() {
+            float centerDepth = texture(u_gDepth, v_uv).x;
+            float ao = 1.0;
+            if (centerDepth > 0.001) {
+                float centerDist = linearDepth(centerDepth);
+                vec2 ndc = v_uv * 2.0 - 1.0;
+                vec3 centerPos = vec3(ndc.x * u_tanAspect.x * centerDist,
+                    ndc.y * u_tanAspect.y * centerDist, -centerDist);
+                vec3 normal = normalize(texture(u_gNormal, v_uv).rgb * 2.0 - 1.0);
+                vec3 tangent = normalize(abs(normal.z) > 0.99
+                    ? vec3(1.0, 0.0, 0.0) : cross(vec3(0.0, 0.0, 1.0), normal));
+                vec3 bitangent = cross(normal, tangent);
+                float occluded = 0.0;
+                for (int i = 0; i < 16; i++) {
+                    vec3 offset = (tangent * u_kernel[i].x + bitangent * u_kernel[i].y
+                        + normal * u_kernel[i].z) * u_radius;
+                    vec3 samplePos = centerPos + offset;
+                    if (samplePos.z >= -1e-4) {
+                        continue;
+                    }
+                    vec2 sampleUv = (samplePos.xy / (-samplePos.z * u_tanAspect)) * 0.5 + 0.5;
+                    if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) {
+                        continue;
+                    }
+                    float sampleDist = linearDepth(texture(u_gDepth, sampleUv).x);
+                    float rangeCheck = smoothstep(0.0, 1.0,
+                        u_radius / max(abs(centerDist - sampleDist), 1e-5));
+                    if (sampleDist < -samplePos.z - u_bias) {
+                        occluded += rangeCheck;
+                    }
+                }
+                ao = clamp(1.0 - u_strength * (occluded / 16.0), 0.0, 1.0);
+            }
+            frag = vec4(ao);
+        }
+        """;
+
+    /** Composite present: resolved scene color times AO (red channel). */
+    private static final String COMPOSITE_FRAG = """
+        #version 330
+        in vec2 v_uv;
+        uniform sampler2D u_scene;
+        uniform sampler2D u_ao;
+        out vec4 frag;
+        void main() {
+            vec3 scene = texture(u_scene, v_uv).rgb;
+            float ao = texture(u_ao, v_uv).r;
+            frag = vec4(scene * ao, 1.0);
         }
         """;
 
