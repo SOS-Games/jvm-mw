@@ -96,6 +96,8 @@ public final class CellSceneBuilder {
     private int groundcoverTileIndex;
     private final Map<String, Float> groundcoverRadiusByModel = new HashMap<>();
     private final List<MeshGpu> farChunkMeshes = new ArrayList<>();
+    /** Grass batch key prefixes baked by this builder (Batch AI eviction). */
+    private final java.util.Set<String> grassBatchPrefixes = new java.util.HashSet<>();
     /** Stage 2 retained far records by tile key and by ref identity (no GL held). */
     private final Map<Long, List<FarPlacement>> farRetainedByTile = new HashMap<>();
     private final IdentityHashMap<CellRef, FarPlacement> farRetainedByRef = new IdentityHashMap<>();
@@ -3856,6 +3858,7 @@ public final class CellSceneBuilder {
                     return false;
                 }
                 batches.add(batch);
+                grassBatchPrefixes.add(model + "|" + tileKey + "|");
             }
             SceneNode host = tileNodes.getOrDefault(tileKey, buildingRoot);
             if (host == null) {
@@ -4649,6 +4652,10 @@ public final class CellSceneBuilder {
         pathgridDebug.dispose();
         colliderDebug.dispose();
         landMesh.dispose();
+        for (String prefix : grassBatchPrefixes) {
+            GpuCache.evictGrassBatchesWithPrefix(prefix);
+        }
+        grassBatchPrefixes.clear();
         for (MeshGpu mesh : farChunkMeshes) {
             mesh.dispose();
         }

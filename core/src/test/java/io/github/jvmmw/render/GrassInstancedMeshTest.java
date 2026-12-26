@@ -7,12 +7,16 @@ import io.github.jvmmw.esm.CellRef;
 
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -182,5 +186,72 @@ class GrassInstancedMeshTest {
         GpuCache.evictGrassBatch(null);
         assertEquals(0, GpuCache.grassBatchCount());
         assertTrue(Arrays.equals(new float[0], GrassInstancedMesh.packEntries(List.of())));
+    }
+
+    // Prefix eviction (cell unload): headless upload caches nothing, so
+    // zero-id batches are injected straight into the cache map; dispose
+    // on them touches no GL (deleteBuffers skips zero ids).
+    private static GrassInstancedMesh fakeBatch() throws Exception {
+        Constructor<GrassInstancedMesh> ctor = GrassInstancedMesh.class.getDeclaredConstructor(
+            int.class, int.class, int.class, int.class,
+            float[].class, short[].class, float[].class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(0, 0, 0, 0,
+            new float[MeshGpu.STRIDE_FLOATS], new short[] {0, 0, 0}, new float[32]);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, GrassInstancedMesh> grassBatches() throws Exception {
+        Field field = GpuCache.class.getDeclaredField("grassBatches");
+        field.setAccessible(true);
+        return (Map<String, GrassInstancedMesh>) field.get(null);
+    }
+
+    private static void clearInjected() throws Exception {
+        grassBatches().keySet().removeIf(k -> k.startsWith("w3evict/"));
+    }
+
+    @Test
+    void prefixEvictionEvictsOnlyMatchingKeys() throws Exception {
+        Map<String, GrassInstancedMesh> batches = grassBatches();
+        try {
+            batches.put("w3evict/modelA|7|0|sig", fakeBatch());
+            batches.put("w3evict/modelA|7|1|sig", fakeBatch());
+            batches.put("w3evict/modelA|12|0|sig", fakeBatch());
+            batches.put("w3evict/modelB|7|0|sig", fakeBatch());
+            int before = GpuCache.grassBatchCount();
+
+            // One model on one tile: the trailing "|" keeps tile 12 out.
+            assertEquals(2, GpuCache.evictGrassBatchesWithPrefix("w3evict/modelA|7|"));
+            assertNull(GpuCache.grassBatch("w3evict/modelA|7|0|sig"));
+            assertNull(GpuCache.grassBatch("w3evict/modelA|7|1|sig"));
+            assertNotNull(GpuCache.grassBatch("w3evict/modelA|12|0|sig"));
+            assertNotNull(GpuCache.grassBatch("w3evict/modelB|7|0|sig"));
+            assertEquals(before - 2, GpuCache.grassBatchCount());
+
+            // A full key used as its own prefix evicts exactly that batch.
+            assertEquals(1, GpuCache.evictGrassBatchesWithPrefix("w3evict/modelB|7|0|sig"));
+            assertNull(GpuCache.grassBatch("w3evict/modelB|7|0|sig"));
+            assertNotNull(GpuCache.grassBatch("w3evict/modelA|12|0|sig"));
+        } finally {
+            clearInjected();
+        }
+    }
+
+    @Test
+    void prefixEvictionMissingNullEmptyAreNoOps() throws Exception {
+        Map<String, GrassInstancedMesh> batches = grassBatches();
+        try {
+            batches.put("w3evict/modelA|7|0|sig", fakeBatch());
+            int before = GpuCache.grassBatchCount();
+
+            assertEquals(0, GpuCache.evictGrassBatchesWithPrefix("w3evict/nope|"));
+            assertEquals(0, GpuCache.evictGrassBatchesWithPrefix(null));
+            assertEquals(0, GpuCache.evictGrassBatchesWithPrefix(""));
+            assertNotNull(GpuCache.grassBatch("w3evict/modelA|7|0|sig"));
+            assertEquals(before, GpuCache.grassBatchCount());
+        } finally {
+            clearInjected();
+        }
     }
 }

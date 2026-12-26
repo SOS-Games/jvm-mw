@@ -284,6 +284,32 @@ public final class GpuCache {
         }
     }
 
+    /**
+     * Drop and dispose every grass batch whose key starts with
+     * {@code prefix} (cell unload: batch keys are
+     * model|tileKey|submesh|signature, so "model|tileKey|" evicts one
+     * tile's batches for that model); returns how many were evicted.
+     * Null, empty, or unmatched prefixes evict nothing. Callers keep
+     * the trailing "|" so tileKey 1 cannot match tileKey 12.
+     */
+    public static int evictGrassBatchesWithPrefix(String prefix) {
+        if (prefix == null || prefix.isEmpty()) {
+            return 0;
+        }
+        int evicted = 0;
+        for (String key : grassBatches.keySet()) {
+            if (!key.startsWith(prefix)) {
+                continue;
+            }
+            GrassInstancedMesh batch = grassBatches.remove(key);
+            if (batch != null) {
+                batch.dispose();
+                evicted++;
+            }
+        }
+        return evicted;
+    }
+
     /** Live grass instanced batches held by this cache. */
     public static int grassBatchCount() {
         return grassBatches.size();

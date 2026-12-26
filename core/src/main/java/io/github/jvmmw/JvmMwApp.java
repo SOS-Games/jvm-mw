@@ -7413,7 +7413,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         public void saySound(String actorId, String soundPath) {
             lastSayMs.put(actorId == null ? "" : actorId.toLowerCase(java.util.Locale.ROOT),
                 System.currentTimeMillis());
-            playUiSound(soundPath);
+            playVoice(actorId, soundPath, false, false);
         }
     };
 
@@ -9874,6 +9874,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                         io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
                         sound.decodedVolume() * volume, 0f, pitch);
                 }
+
+                @Override
+                public void say(String id, String soundPath) {
+                    // OpSay already corrected the path once
+                    // (SoundExtensions.java); play as-is, positionally.
+                    playVoice(id, soundPath, "player".equalsIgnoreCase(id), true);
+                }
             };
             mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
                 messages, msg -> {
@@ -12114,6 +12121,50 @@ public final class JvmMwApp extends ApplicationAdapter {
         audio.playOneShot(
             io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
             sound.decodedVolume() * gain, pan, 1f);
+    }
+
+    /** Positional voice play (dialoguemanagerimp.cpp:657-658 @ f4bec41):
+     *  the INFO SNAM filename at the actor over the voice GMST ranges.
+     *  Script Say paths arrive already corrected once and pass
+     *  alreadyCorrected; dialogue say paths arrive raw. */
+    private void playVoice(String actorId, String soundPath, boolean playerActor,
+            boolean alreadyCorrected) {
+        if (audio == null || loadedCell == null || soundPath == null || soundPath.isEmpty()) {
+            return;
+        }
+        double lx = eye.x;
+        double ly = -eye.z;
+        double lz = eye.y - EYE_HEIGHT;
+        double ax = lx;
+        double ay = ly;
+        double az = lz;
+        if (!playerActor && actorId != null) {
+            for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+                if (!ref.deleted && actorId.equalsIgnoreCase(ref.refId)) {
+                    ax = ref.pos[0];
+                    ay = ref.pos[1];
+                    az = ref.pos[2];
+                    break;
+                }
+            }
+        }
+        io.github.jvmmw.esm.VoiceRules.VoicePlay play =
+            io.github.jvmmw.esm.VoiceRules.resolvePositionalVoice(soundPath, playerActor,
+                lx, ly, lz,
+                camera == null ? 1 : camera.direction.x,
+                camera == null ? 0 : -camera.direction.z,
+                ax, ay, az,
+                audioGmst("faudiovoicedefaultmindistance",
+                    io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MIN_DISTANCE),
+                audioGmst("faudiovoicedefaultmaxdistance",
+                    io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MAX_DISTANCE),
+                audioGmst("faudiomindistancemult", 1f),
+                audioGmst("faudiomaxdistancemult", 1f));
+        if (play.audible()) {
+            audio.playOneShot(alreadyCorrected ? play.path()
+                : io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(play.path()),
+                play.gain(), play.pan(), play.pitch());
+        }
     }
 
     private float audioGmst(String id, float fallback) {

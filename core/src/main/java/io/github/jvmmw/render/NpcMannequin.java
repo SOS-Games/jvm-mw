@@ -8775,6 +8775,31 @@ public final class NpcMannequin {
             if (ndx * ndx + ndy * ndy >= dist * dist) {
                 break;
             }
+            // NPC-vs-NPC hull sweep (Batch AI): clip this step against
+            // every other living actor hull already computed this cell
+            // (ActorHullPairRules mirrors the upstream sweep + slide).
+            if (actor.hull != null) {
+                for (NpcActor other : actors) {
+                    if (other == actor || other.hull == null || other.dead) {
+                        continue;
+                    }
+                    float odx = other.tesPos[0] - actor.tesPos[0];
+                    float ody = other.tesPos[1] - actor.tesPos[1];
+                    float reach = Math.max(actor.hull.radius(), Math.max(actor.hull.halfX(), actor.hull.halfY()))
+                        + Math.max(other.hull.radius(), Math.max(other.hull.halfX(), other.hull.halfY()))
+                        + step;
+                    if (odx * odx + ody * ody > reach * reach) {
+                        continue;
+                    }
+                    io.github.jvmmw.actor.ActorHullPairRules.ResolvedMove rm =
+                        io.github.jvmmw.actor.ActorHullPairRules.resolveMove(
+                            actor.hull, actor.tesPos[0], actor.tesPos[1], nx, ny,
+                            actor.tesPos[2], other.hull, other.tesPos[0], other.tesPos[1],
+                            other.tesPos[2]);
+                    nx = rm.x();
+                    ny = rm.y();
+                }
+            }
             actor.tesPos[0] = nx;
             actor.tesPos[1] = ny;
             remaining -= step;
