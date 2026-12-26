@@ -265,6 +265,25 @@ simple-water program and dialog icons are VISUAL-unverified, and
 simple-water frames still fill the reflection/refraction
 targets (the weak-hardware saving is only partial).
 
+### Batch Y — shipped, with seams left
+
+KF `sound:` text-key dispatch now plays during animation advance
+for NPCs and the player avatar (retention already existed;
+`KfFile.crossedSoundIds` windows fire through a raw-id positional
+play at the actor, loop-wrap included). The segment-begin burst
+at an exact segment start is not wired. Quickkey `USE_ITEM`
+sequencing now matches upstream: a worn equippable is a silent
+no-op, a refused equip consumes nothing, and a landed equip is
+the use (no remove-and-re-add churn). Ring cycle-shift on full
+ring slots and partial-equip excess unequip remain unmodeled.
+Werewolf NPC meshes at build time mirror upstream form swaps:
+wolf skeleton skin first, custom model ignored, WerewolfHead and
+WerewolfHair bodyparts, no racial skins; the player form gets the
+same meshes through the existing identity seam. A runtime
+transform re-dress for placed NPCs is not wired. Left behind:
+`soundgen:` dispatch, and werewolf bodypart existence is
+fail-open until real ESM data confirms the ids.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -275,8 +294,6 @@ VISUAL need a GL run to confirm.
 
 ### Combat and magic
 
-- Bow draw/loose sounds via KF `sound:` text-key dispatch
-  (bowstring sounds have no record source upstream). M
 - Bow release sounds from NIF `sound:` animation keys. M
 - Swing-timing wiring: `SwingTimingRules` exist; press, release, and
   hit moment into player and NPC swings (anim-segment splits). M
@@ -324,10 +341,8 @@ VISUAL need a GL run to confirm.
 - Socucius dialogue sequencing in chargen. M
 - Plugin seams: groundcover/avatar caches rebuilt on load-order
   change; debug probes read merged content. S each
-- Quickkey `USE_ITEM` equip sequencing for worn equippables
-  (approximate today). S
 - Werewolf overlay, wolf sounds, projectile silver (melee
-  silver shipped), NPC meshes. S each
+  silver shipped). S each
 - Vampire contraction particle. S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
