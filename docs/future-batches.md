@@ -454,6 +454,23 @@ no longer leak across cell loads. Left behind: voice-type volume
 folding and per-actor voice interruption; hulls computed on demand
 for far pairs; all three are VISUAL-unverified in a GL run.
 
+### Batch AJ — shipped, with seams left
+
+Creature barter opens: the Barter row now trades with creature
+merchants at base price (haggle rejected), stock from the live
+creature store or a template-seeded fallback, and gold settled
+against the NPDT gold pool with timed restock at dialogue open
+(the creature record now parses its trailing gold int). Ambient
+mix: weather ambient and rain loops follow the upstream
+transition dip, region SNAM one-shots fire on the environmental
+timer, and the underwater loop plays by immersion; the legacy
+keyword wind loop is retired. Spawn-on-death playback was
+premise-false: the pin parses generation-spawn fields but never
+plays them, and actor death spawns no effect, so the comments now
+record the pin-faithful no-spawn decision. Left behind: the
+near-water loop (terrain-grid sampling), voice-type volume, and
+all of it VISUAL-unverified until a GL run.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -467,17 +484,13 @@ VISUAL need a GL run to confirm.
 
 ### AI, dialogue, and quests
 
-- Creature barter opening over the creature speaker state (greeting
-  and disposition shipped in Batch AH; merchant store and
-  creatureMerchant pricing terms remain). M
 - General MWScript flow: attached cell scripts run per frame with
   per-ref locals; player-held inventory scripts are deferred and
   identical takeKeys share locals. M
 
 ### Rendering, world, and physics
 
-- Rotation modifiers, colliders, spawn-on-death playback
-  (retained, not played). M each
+- Rotation modifiers, colliders. M each
 - Grass: wind/stomp/fade shaders, shadow casting, reflection
   (instanced draws shipped in Batch AH, eviction in Batch AI). M each
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
@@ -488,7 +501,8 @@ VISUAL need a GL run to confirm.
 
 ### Sound
 
-- Full ambient mix parity beyond region music and FX gains. M
+- Near-water ambient loop (terrain-grid sampling; the rest of the
+  ambient mix shipped in Batch AJ). S
 
 ### Systems and correctness
 
