@@ -417,4 +417,47 @@ class CombatSoundRulesTest {
         assertEquals("", CombatSoundRules.projectileHitSound(false, true, false));
         assertEquals("", CombatSoundRules.projectileHitSound(false, false, false));
     }
+
+    // character.cpp:1483-1491 @ f4bec41: after transforming with a
+    // weapon type change (draw reset, mechanicsmanagerimp.cpp:
+    // 1947-1948), a random WolfEquip* record plays once. Unarmed
+    // transform, transform back, and same-form re-trigger (no type
+    // change left) are silent; no record fails open to "".
+    @Test
+    void werewolfEquipSoundOnlyOnWerewolfWeaponTypeChange() {
+        assertEquals("WolfEquip", CombatSoundRules.WOLF_EQUIP_PREFIX);
+        Map<String, EsmSound> wolf = sounds("WolfEquip 1", "WolfEquip 2");
+        for (long seed = 0; seed < 20; seed++) {
+            String id = CombatSoundRules.werewolfEquipSound(true, true, wolf, new Random(seed));
+            assertTrue(id.equals("WolfEquip 1") || id.equals("WolfEquip 2"), id);
+        }
+        // Single candidate resolves exactly, any seed, null rng included.
+        Map<String, EsmSound> one = sounds("WolfEquipA");
+        assertEquals("WolfEquipA", CombatSoundRules.werewolfEquipSound(true, true, one, new Random(31L)));
+        assertEquals("WolfEquipA", CombatSoundRules.werewolfEquipSound(true, true, one, null));
+        // Transform back off: silent even with a type change.
+        assertEquals("", CombatSoundRules.werewolfEquipSound(false, true, wolf, new Random(32L)));
+        // Already werewolf, no fresh type change: no re-trigger.
+        assertEquals("", CombatSoundRules.werewolfEquipSound(true, false, wolf, new Random(33L)));
+        // Unknown sound id data fails open to silence.
+        assertEquals("", CombatSoundRules.werewolfEquipSound(true, true, Map.of(), new Random(34L)));
+        assertEquals("", CombatSoundRules.werewolfEquipSound(true, true, null, new Random(35L)));
+        assertEquals("", CombatSoundRules.werewolfEquipSound(true, true,
+            sounds("Weapon Swish", "WolfSwing 1"), new Random(36L)));
+    }
+
+    // character.cpp:1506-1516 @ f4bec41: the fixed WolfRun id
+    // loops positional while werewolf + running + not swimming +
+    // weapon type None (-1); every other state resolves "" (stop).
+    @Test
+    void werewolfRunSoundLoopsOnlyRunningUnarmedDry() {
+        assertEquals("WolfRun", CombatSoundRules.WOLF_RUN);
+        assertEquals("WolfRun", CombatSoundRules.werewolfRunSound(true, true, false, -1));
+        assertEquals("", CombatSoundRules.werewolfRunSound(false, true, false, -1));
+        assertEquals("", CombatSoundRules.werewolfRunSound(true, false, false, -1));
+        assertEquals("", CombatSoundRules.werewolfRunSound(true, true, true, -1));
+        assertEquals("", CombatSoundRules.werewolfRunSound(true, true, false, -3));
+        assertEquals("", CombatSoundRules.werewolfRunSound(true, true, false, 1));
+        assertEquals("", CombatSoundRules.werewolfRunSound(true, true, false, 9));
+    }
 }

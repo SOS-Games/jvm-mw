@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -406,6 +407,89 @@ class GroundcoverParseTest {
         assertEquals(2, cell.refActiveMask().length);
         assertTrue(cell.refActiveMask()[0]);
         assertTrue(cell.refActiveMask()[1]);
+        assertEquals(List.of(1), frmrs(refsAt(store, 0, 0)));
+    }
+
+    @Test
+    void t9GenerationStampMismatchClearsInPlaceAndRestamps() throws Exception {
+        // Batch AA W2: a store built under generation A must not keep
+        // serving its registry/placements once the merged content is
+        // rebuilt as generation B (load-order change). Hand-computed:
+        // storeFor(1.0, data) holds registry size 1 ('rem_wg_grass_01')
+        // and frmrs [1] at (0,0). Same-stamp invalidate keeps both;
+        // B-stamp invalidate clears both maps in place (same Map
+        // objects, now empty), restamps, and a repeat at B is a no-op.
+        byte[] data = concat(
+            record("TES3", new byte[0]),
+            statRecord(GRASS_ID, GRASS_MODEL),
+            exteriorCellRecord(0, 0, refsSubsConcat(
+                placedRef(1, GRASS_ID, 10f, 20f, 30f))));
+        EsmFile genA = EsmFile.load(new EsmReader(data));
+        EsmFile genB = EsmFile.load(new EsmReader(data));
+
+        GroundcoverStore store = storeFor(1.0f, data);
+        Map<String, String> registryRef = store.meshByStatId;
+        Map<Long, List<CellRef>> placementsRef = store.groundcoverByGrid;
+        store.bindContent(genA);
+
+        assertFalse(store.isStaleFor(genA));
+        assertFalse(store.invalidateFor(genA));
+        assertEquals(1, registryRef.size());
+        assertEquals(List.of(1), frmrs(refsAt(store, 0, 0)));
+
+        assertTrue(store.isStaleFor(genB));
+        assertTrue(store.invalidateFor(genB));
+        assertTrue(registryRef.isEmpty());
+        assertTrue(placementsRef.isEmpty());
+        assertEquals(0, store.instanceCount());
+        assertEquals(genB, store.contentStamp());
+
+        assertFalse(store.isStaleFor(genB));
+        assertFalse(store.invalidateFor(genB));
+    }
+
+    @Test
+    void t10UnstampedStoreStaysFailOpen() throws Exception {
+        // Never bound (legacy/test builds): no generation reads stale,
+        // invalidate never clears, content intact.
+        byte[] data = concat(
+            record("TES3", new byte[0]),
+            statRecord(GRASS_ID, GRASS_MODEL),
+            exteriorCellRecord(0, 0, refsSubsConcat(
+                placedRef(1, GRASS_ID, 10f, 20f, 30f))));
+        EsmFile genB = EsmFile.load(new EsmReader(data));
+
+        GroundcoverStore store = storeFor(1.0f, data);
+        assertEquals(null, store.contentStamp());
+        assertFalse(store.isStaleFor(genB));
+        assertFalse(store.invalidateFor(genB));
+        assertEquals("meshes/grass/rem_wg_grass_01.nif",
+            store.meshByStatId.get("rem_wg_grass_01"));
+        assertEquals(List.of(1), frmrs(refsAt(store, 0, 0)));
+
+        // Binding then clearing the stamp returns to fail-open.
+        store.bindContent(genB);
+        store.bindContent(null);
+        assertFalse(store.isStaleFor(genB));
+        assertFalse(store.invalidateFor(genB));
+        assertEquals(1, store.instanceCount());
+    }
+
+    @Test
+    void t11NullCurrentGenerationReadsCurrent() throws Exception {
+        // Stamped store vs null current: fail-open, nothing cleared.
+        byte[] data = concat(
+            record("TES3", new byte[0]),
+            statRecord(GRASS_ID, GRASS_MODEL),
+            exteriorCellRecord(0, 0, refsSubsConcat(
+                placedRef(1, GRASS_ID, 10f, 20f, 30f))));
+        EsmFile genA = EsmFile.load(new EsmReader(data));
+
+        GroundcoverStore store = storeFor(1.0f, data);
+        store.bindContent(genA);
+        assertFalse(store.isStaleFor(null));
+        assertFalse(store.invalidateFor(null));
+        assertEquals(1, store.meshByStatId.size());
         assertEquals(List.of(1), frmrs(refsAt(store, 0, 0)));
     }
 }

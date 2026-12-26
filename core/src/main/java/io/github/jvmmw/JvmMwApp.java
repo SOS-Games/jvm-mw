@@ -2036,6 +2036,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         merged = EsmFile.loadAllPaths(ordered);
         mergedContent = merged;
         io.github.jvmmw.debug.ProbeContent.bind(merged);
+        io.github.jvmmw.render.GpuCache.bindContent(merged);
         Gdx.app.log("JVM-MW", "Loaded " + ordered.size() + " content files in load order: " + orderedNames);
         return merged;
     }
@@ -2184,6 +2185,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 saveSettingsUser();
                 mergedContent = rebuilt;
                 io.github.jvmmw.debug.ProbeContent.bind(rebuilt);
+                io.github.jvmmw.render.GpuCache.bindContent(rebuilt);
+                if (previewMannequin != null) {
+                    previewMannequin.invalidatePlayerAvatarFor(rebuilt);
+                }
+                previewWornSig = null;
                 orderedContentNames = java.util.List.copyOf(plan.orderedNames());
                 luaEsm = rebuilt;
                 if (plan.reapplyGmsts()) {
@@ -2242,12 +2248,14 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private synchronized io.github.jvmmw.esm.GroundcoverStore groundcoverStore(
             java.util.Collection<io.github.jvmmw.esm.EsmObject> mainStatics) {
-        if (groundcoverStore != null) {
+        if (groundcoverStore != null && !groundcoverStore.isStaleFor(mergedContent)) {
             return groundcoverStore;
         }
+        groundcoverStore = null;
         try {
             groundcoverStore = io.github.jvmmw.esm.GroundcoverStore.load(
                 TestData.groundcoverFiles(), DebugVars.groundcoverDensity, mainStatics);
+            groundcoverStore.bindContent(mergedContent);
         } catch (Exception e) {
             Gdx.app.error("JVM-MW", "groundcover load failed", e);
             return null;
@@ -12162,7 +12170,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (playerStats.isWerewolf() == werewolf) {
             return;
         }
+        boolean hadWeaponDrawn = werewolf
+            && wornUnits.get(EquipRules.SLOT_CARRIED_RIGHT) != null;
         playerStats.setWerewolf(werewolf);
+        if (werewolf) {
+            String wolfId = io.github.jvmmw.esm.CombatSoundRules.werewolfEquipSound(
+                true, hadWeaponDrawn, loadedCell == null ? null : loadedCell.sounds, combatRng);
+            if (!wolfId.isEmpty()) {
+                playUiSound(wolfId);
+            }
+        }
         if (werewolf) {
             unequipAllWornUnits();
             equipWerewolfRobe();

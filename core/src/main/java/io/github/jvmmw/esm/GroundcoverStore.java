@@ -32,6 +32,53 @@ public final class GroundcoverStore {
     public final Map<String, String> meshByStatId = new HashMap<>();
     /** Exterior grid key -> surviving instances, frmr order within a cell. */
     public final Map<Long, List<CellRef>> groundcoverByGrid = new HashMap<>();
+    /**
+     * Merged-content generation this store was built under (identity
+     * stamp; the {@code ProbeContent.bind} idiom for this holder). The
+     * registry pass consumes the main ESM's STATs, which are the
+     * load-order winners in the merged content (upstream
+     * {@code GroundcoverStore::init(statics, ...)} @ f4bec41), so a
+     * live load-order rebuild changes what this store should hold.
+     * Null when never bound (legacy/test builds): reads stay fail-open.
+     */
+    private volatile EsmFile contentStamp;
+
+    /** Stamp this store with the merged content it was built under; null clears. */
+    public void bindContent(EsmFile content) {
+        contentStamp = content;
+    }
+
+    /** The stamped merged content, or null when unbound. */
+    public EsmFile contentStamp() {
+        return contentStamp;
+    }
+
+    /**
+     * True only when bound to a different non-null generation than
+     * {@code current}. Either side null reads as current: an unstamped
+     * store keeps its pre-stamp behaviour instead of losing groundcover.
+     */
+    public boolean isStaleFor(EsmFile current) {
+        return contentStamp != null && current != null && contentStamp != current;
+    }
+
+    /**
+     * Clear-on-generation-change, in place: the same two maps the app
+     * already aliases into loaded cells read empty afterwards, so no
+     * frame can render tufts from the previous load order through a
+     * held reference. Restamps to {@code current}; a second call at the
+     * same generation is a no-op. Returns true when it cleared.
+     * Call at the content-swap point only, never mid-draw.
+     */
+    public boolean invalidateFor(EsmFile current) {
+        if (!isStaleFor(current)) {
+            return false;
+        }
+        meshByStatId.clear();
+        groundcoverByGrid.clear();
+        contentStamp = current;
+        return true;
+    }
 
     /** groundcoverstore.cpp:27-33 @ f4bec41: normalize first, then the prefix check. */
     public static boolean isGroundcoverModel(String model) {

@@ -11,8 +11,9 @@ package io.github.jvmmw.actor;
  * early-out in engageCombat (actors.cpp:627-631 @ f4bec41), line of sight
  * at eye level (mtphysics.cpp:764-779 @ f4bec41), and the awareness roll
  * plus fight-distance bias (mechanicsmanagerimp.cpp:1612-1683 and
- * 1864-1909 @ f4bec41). This helper owns the distance gates; LOS and the
- * awareness roll stay with their existing call sites.
+ * 1864-1909 @ f4bec41). This helper owns the distance gates and the
+ * LOS refresh decision; the raycasts and awareness roll stay with
+ * their existing call sites.
  *
  * <p>Absent-AIDT defaults follow the upstream blank-then-override loads:
  * NPC hello/fight/flee 30 (loadnpc.cpp:44 @ f4bec41), creature fight 90
@@ -123,6 +124,22 @@ public final class DetectionRules {
     public static boolean withinHelloRange(float distSq, int helloDistance) {
         float range = Math.max(0, helloDistance);
         return distSq <= range * range;
+    }
+
+    /** AiCombat LOS refresh cadence (aicombat.cpp:353 @ f4bec41). */
+    public static final float LOS_UPDATE_SECONDS = 0.5f;
+
+    /**
+     * AiCombat updateLOS expiry (aicombat.cpp:354-357 @ f4bec41) plus
+     * the per-target key: a verdict cached against another target
+     * (or the player) never answers for this one, so a target switch
+     * refreshes even inside the 0.5s window. Upstream keys its
+     * package storage by target the same way (aicombat.cpp:350-356
+     * @ f4bec41) and its physics LOS cache by unordered actor pair
+     * (mtphysics.cpp:681-696 @ f4bec41).
+     */
+    public static boolean losRefreshDue(boolean sameTarget, float losTimer) {
+        return !sameTarget || losTimer <= 0f;
     }
 
     /**

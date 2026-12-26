@@ -6,6 +6,7 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.debug.DebugVars;
+import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.nif.NifFile;
 import io.github.sosgames.engine.gl.GlStateCache;
 import io.github.sosgames.engine.gl.DdsImage;
@@ -41,6 +42,39 @@ public final class GpuCache {
     private static final Map<String, NifSceneBuilder> nifs = new ConcurrentHashMap<>();
     private static final Map<String, SceneNode> meshTemplates = new ConcurrentHashMap<>();
     private static final Map<String, SceneNode> boneTemplates = new ConcurrentHashMap<>();
+    /**
+     * Merged-content generation last bound by the app (the
+     * {@code ProbeContent.bind} idiom). Recorded only: binding never
+     * clears the caches. Every key here is a VFS path and the VFS is
+     * built once in fixed config order ({@code TestData.vfs()},
+     * BSA + cfg data dirs + extra dirs, later wins), independent of
+     * the esm/esp load order, so the bytes behind a path do not
+     * change when the load order changes; which path a record selects
+     * is re-read from the merged content at build time. Clearing
+     * instead would orphan GL handles live scenes still reference.
+     * {@link #dispose()} at exit stays the only teardown.
+     */
+    private static volatile EsmFile contentStamp;
+
+    /** Record the current merged-content generation; clears nothing. */
+    public static void bindContent(EsmFile content) {
+        contentStamp = content;
+    }
+
+    /** The last bound merged content, or null when never bound. */
+    public static EsmFile contentStamp() {
+        return contentStamp;
+    }
+
+    /**
+     * True only when bound to a different non-null generation than
+     * {@code current}; either side null reads as current (fail-open).
+     * Informational until a consumer needs the generation: no cache
+     * entry is dropped on a mismatch, per the field note above.
+     */
+    public static boolean isContentStaleFor(EsmFile current) {
+        return contentStamp != null && current != null && contentStamp != current;
+    }
     private static int whiteTex;
     /** Upload-time filter/wrap memory for the white texture. Invalidated when it is deleted. */
     private static final GlStateCache UPLOAD_CACHE = new GlStateCache(1);

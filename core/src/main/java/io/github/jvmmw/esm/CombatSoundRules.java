@@ -66,6 +66,10 @@ public final class CombatSoundRules {
     /** Werewolf swing/hit sounds are random SOUN records under these prefixes. */
     public static final String WOLF_SWING_PREFIX = "WolfSwing";
     public static final String WOLF_HIT_PREFIX = "WolfHit";
+    /** Werewolf equip sound: random SOUN records under this prefix. */
+    public static final String WOLF_EQUIP_PREFIX = "WolfEquip";
+    /** Werewolf run loop: one fixed SOUN id, played looping (character.cpp:1508 @ f4bec41). */
+    public static final String WOLF_RUN = "WolfRun";
 
     private CombatSoundRules() {
     }
@@ -402,6 +406,54 @@ public final class CombatSoundRules {
      */
     public static String projectileHitSound(boolean hit, boolean unaware, boolean knockedDown) {
         return hit && unaware && !knockedDown ? CRITICAL_DAMAGE : "";
+    }
+
+    /**
+     * Werewolf equip one-shot (character.cpp:1483-1491 @ f4bec41):
+     * a random {@code WolfEquip*} SOUN (store searchRandom prefix,
+     * store.cpp:162-179 @ f4bec41), played positional at the actor
+     * when the actor is a werewolf and the weapon type just changed
+     * (the transition block at character.cpp:1427, inside
+     * {@code updateWeaponState} at character.cpp:1273). The
+     * transformation itself plays nothing: {@code setWerewolf}
+     * (mechanicsmanagerimp.cpp:1936-2034 @ f4bec41) has no sound
+     * call, only the unchanged-state early return (1941-1942), the
+     * draw-state reset to Nothing (1947-1948), and the player
+     * overlay (1992; windowmanagerimp.cpp:2305-2312 @ f4bec41 is
+     * alpha only). Transforming while a weapon or spell was drawn
+     * therefore fires this once on the next equipment update (the
+     * reset makes the type change to None); transforming unarmed,
+     * transforming back, and re-setting the same form are silent.
+     * {@code werewolf} is the form after the change and
+     * {@code weaponTypeChanged} whether the current weapon type
+     * differs from the previous frame's; the caller owns that
+     * dedup, as upstream rewrites its weapon type after firing.
+     * No {@code WolfEquip*} record resolves {@code ""}, upstream's
+     * null searchRandom result. Playback is a positional one-shot
+     * at the actor, volume and pitch 1 (character.cpp:1489).
+     */
+    public static String werewolfEquipSound(boolean werewolf, boolean weaponTypeChanged,
+                                            Map<String, EsmSound> sounds, Random rng) {
+        return werewolf && weaponTypeChanged ? randomByPrefix(WOLF_EQUIP_PREFIX, sounds, rng) : "";
+    }
+
+    /**
+     * Werewolf run loop id (character.cpp:1506-1516 @ f4bec41):
+     * the fixed {@code "WolfRun"} record, played positional at the
+     * actor with {@code PlayMode::Loop} while the werewolf actor
+     * is running, not swimming, and its current weapon type is
+     * None ({@code -1} in the Java weapon-type mapping, see
+     * {@link #weaponSoundBase}); otherwise {@code ""}, which the
+     * caller reads as stop the loop (upstream stopSound3D at
+     * character.cpp:1515, evaluated only inside the werewolf
+     * branch, so an integrator should also stop on transform-off).
+     * The id is not prefix-random and is returned whether or not
+     * the data carries the record; playback no-ops on a missing
+     * SOUN row. No other while-transformed sound exists upstream:
+     * vocals while werewolf are the swing/hit prefixes above.
+     */
+    public static String werewolfRunSound(boolean werewolf, boolean running, boolean swimming, int weaponType) {
+        return werewolf && running && !swimming && weaponType == -1 ? WOLF_RUN : "";
     }
 
     /** Per-weapon-type equip sound base (the weapontype.cpp statics @ f4bec41); empty for the soundless pseudo types. */

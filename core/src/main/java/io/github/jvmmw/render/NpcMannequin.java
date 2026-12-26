@@ -21,6 +21,7 @@ import io.github.jvmmw.actor.PlayerStats;
 import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.debug.PerfTrace;
+import io.github.jvmmw.debug.ProbeContent;
 import io.github.jvmmw.esm.AiPackage;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.BarterRules;
@@ -452,6 +453,52 @@ public final class NpcMannequin {
     private NpcActor playerAvatar;
     /** Template starting clothes by item id, kept when the player re-dresses. */
     private List<String> avatarSeedIds;
+    /**
+     * Merged-content generation the built player avatar (and its seed
+     * list) were dressed under; stamped from {@code ProbeContent} at
+     * build time, the same bind {@code buildAvatar}'s cell came from.
+     * The path-keyed {@code parts}/{@code kfs} caches need no stamp:
+     * they wrap {@code GpuCache} templates keyed by VFS path, and the
+     * VFS does not follow the content load order. Null (headless, or
+     * never built) reads fail-open as current.
+     */
+    private volatile EsmFile avatarContentStamp;
+
+    /** Stamp the player avatar against this merged content; null clears. */
+    public void bindContent(EsmFile content) {
+        avatarContentStamp = content;
+    }
+
+    /** The stamped merged content for the built avatar, or null. */
+    public EsmFile avatarContentStamp() {
+        return avatarContentStamp;
+    }
+
+    /**
+     * True only when stamped to a different non-null generation than
+     * {@code current}; either side null reads as current (fail-open).
+     */
+    public boolean playerAvatarStaleFor(EsmFile current) {
+        return avatarContentStamp != null && current != null && avatarContentStamp != current;
+    }
+
+    /**
+     * Drop the built player avatar and its seed list when the stamp
+     * predates {@code current}, and restamp. The next build/re-dress
+     * re-reads race/head/hair and BODP selections from a cell of the
+     * new merge. Returns true when the generation had moved (whether
+     * or not a body was built). Call at the content-swap point only,
+     * never mid-draw: disposal frees the body's skinned meshes.
+     */
+    public boolean invalidatePlayerAvatarFor(EsmFile current) {
+        if (!playerAvatarStaleFor(current)) {
+            return false;
+        }
+        disposePlayerAvatar();
+        avatarSeedIds = null;
+        avatarContentStamp = current;
+        return true;
+    }
 
 
 
@@ -1369,8 +1416,9 @@ public final class NpcMannequin {
      * against that body — the buildPlayer unequipAll + autoEquip
      * analogue (mechanicsmanagerimp.cpp:241-246 @ f4bec41), so slot
      * losses such as beast-race boots fall out on the new race.
-     * {@code avatarSeedIds} is only ever seeded once and never cleared,
-     * so the worn-seed starting clothes survive race-change rebuilds.
+     * {@code avatarSeedIds} is seeded once per content generation
+     * (cleared only by {@link #invalidatePlayerAvatarFor}), so the
+     * worn-seed starting clothes survive race-change rebuilds.
      */
     public SceneNode rebuildPlayerAvatar(EsmFile.LoadedCell cell, PlayerIdentity identity,
                                          java.util.Collection<String> wornIds) throws Exception {
@@ -1614,6 +1662,9 @@ public final class NpcMannequin {
             playerAvatar.hostile = false;
             playerAvatar.dead = false;
         }
+        // Stamp the generation this build dressed under (the bind the
+        // cell was parsed from); null headless stays fail-open.
+        avatarContentStamp = ProbeContent.merged();
         if (firstPersonAvatar != null) {
             firstPersonAvatar.hostile = false;
             firstPersonAvatar.dead = false;
@@ -3097,7 +3148,16 @@ public final class NpcMannequin {
     public void setActorWerewolf(String refId, boolean werewolf) {
         NpcActor actor = actorByRefId(refId);
         if (actor != null && !actor.creature) {
+            boolean changed = actor.stats.isWerewolf() != werewolf;
+            boolean hadWeapon = actor.weaponObj != null;
             actor.stats.setWerewolf(werewolf);
+            if (changed && werewolf) {
+                String id = io.github.jvmmw.esm.CombatSoundRules.werewolfEquipSound(
+                    true, hadWeapon, currentCell == null ? null : currentCell.sounds, combatRng);
+                if (!id.isEmpty()) {
+                    playKfSound(id, actor);
+                }
+            }
         }
     }
 
@@ -3713,18 +3773,16 @@ public final class NpcMannequin {
     }
 
     /**
-     * True when a shot fired from this actor's chest toward the player
-     * chest reaches the player. The chest segment alone can graze a
-     * building corner the arrow itself hits; then the archer would stand
-     * and shoot the wall forever instead of chasing around it.
+     * True when a shot fired from this actor's chest toward the target
+     * chest ({@code tx, ty, tz} in GL coords) reaches it. The chest
+     * segment alone can graze a building corner the arrow itself hits;
+     * then the archer would stand and shoot the wall forever instead of
+     * chasing around it.
      */
-    private boolean shotClear(NpcActor actor, float chestZ) {
+    private boolean shotClear(NpcActor actor, float chestZ, float tx, float ty, float tz) {
         float sx = actor.tesPos[0];
         float sy = chestZ;
         float sz = -actor.tesPos[1];
-        float tx = playerX;
-        float ty = playerZ + 64f;
-        float tz = -playerY;
         float dx = tx - sx;
         float dy = ty - sy;
         float dz = tz - sz;
@@ -3741,17 +3799,31 @@ public final class NpcMannequin {
     }
 
     /**
-     * Effective stand-and-shoot clearance: sight segment and shot sweep
-     * both reach the player, and after any recent blockage the actor
-     * keeps closing to the action's stand-off range before standing, so a
-     * corner graze does not leave him sniping at a wall.
+     * OpenMW aicombat.cpp:350-361 @ f4bec41 updateLOS: sight refreshes
+     * on a 0.5s timer against the package target. The single cache
+     * slot below is keyed by target identity (null = player): a target
+     * switch refreshes at once, mirroring upstream's per-target
+     * storage and per-pair physics LOS cache (mtphysics.cpp:681-696
+     * @ f4bec41) instead of answering an actor-versus-actor sight
+     * question with the cached player verdict. A dead target reads as
+     * the player, as in combatStep. Player-sense callers (engage,
+     * guard, arrest, sneak, flee-stop, crime witnesses) keep the
+     * two-arg form; combat callers pass the combat foe.
      */
-    /** OpenMW aicombat.cpp:350-361 @ f4bec41 updateLOS: sight refreshes on a 0.5s timer. */
     private boolean losBlockedNow(NpcActor actor, float chestZ) {
-        if (actor.losTimer <= 0f) {
+        return losBlockedNow(actor, chestZ, null);
+    }
+
+    private boolean losBlockedNow(NpcActor actor, float chestZ, NpcActor target) {
+        NpcActor foe = target != null && !target.dead && !target.vitals.dead() ? target : null;
+        if (io.github.jvmmw.actor.DetectionRules.losRefreshDue(actor.losTarget == foe, actor.losTimer)) {
+            float tx = foe == null ? playerX : foe.tesPos[0];
+            float ty = foe == null ? playerZ + 64f : foe.tesPos[2] + 64f * foe.sz;
+            float tz = foe == null ? -playerY : -foe.tesPos[1];
             actor.losBlocked = BulletWorld.blockedSegment(actor.tesPos[0], chestZ, -actor.tesPos[1],
-                playerX, playerZ + 64f, -playerY) || !shotClear(actor, chestZ);
-            actor.losTimer = 0.5f;
+                tx, ty, tz) || !shotClear(actor, chestZ, tx, ty, tz);
+            actor.losTarget = foe;
+            actor.losTimer = io.github.jvmmw.actor.DetectionRules.LOS_UPDATE_SECONDS;
             if (actor.losBlocked) {
                 actor.losBlockedLeft = 2.5f;
             }
@@ -3759,11 +3831,17 @@ public final class NpcMannequin {
         return actor.losBlocked;
     }
 
+    /**
+     * Effective stand-and-shoot clearance: sight segment and shot sweep
+     * both reach the combat target, and after any recent blockage the
+     * actor keeps closing to the action's stand-off range before
+     * standing, so a corner graze does not leave him sniping at a wall.
+     */
     private boolean standClear(NpcActor actor, float chestZ, float dist2, float strikeRange, float standoff) {
         if (dist2 <= strikeRange * strikeRange || dist2 > LEASH_RANGE * LEASH_RANGE) {
             return false;
         }
-        if (losBlockedNow(actor, chestZ)) {
+        if (losBlockedNow(actor, chestZ, actor.combatTarget)) {
             return false;
         }
         return actor.losBlockedLeft <= 0f || dist2 <= standoff * standoff;
@@ -4623,7 +4701,7 @@ public final class NpcMannequin {
         maxAtk = CombatRules.maxAttackDistance(reach, ranged, ammoSpeed, spellDraw, targetSpeed,
             hasSpellAndEnchant, false);
         float chestZ = actor.tesPos[2] + 64f * actor.sz;
-        boolean losClear = !losBlockedNow(actor, chestZ);
+        boolean losClear = !losBlockedNow(actor, chestZ, actor.combatTarget);
         boolean hidden = effectAggregate(playerEffects, MagicRules.EFFECT_INVISIBILITY) > 0
             || effectAggregate(playerEffects, MagicRules.EFFECT_CHAMELEON) >= 75;
         boolean pureWater = actor.creature && actor.creaRecord != null && actor.creaRecord.pureWater();
@@ -4903,7 +4981,7 @@ public final class NpcMannequin {
             // chase below, and a spent stack re-selects next tick.
             boolean mayThrow = !thrown || EnemyThrowRules.decide(
                 actor.rangedWeaponObj.weaponType, actor.ammoLeft, boundsDist,
-                Math.abs(dzToPlayer), maxAttack, !losBlockedNow(actor, chestZ), inRange).action
+                Math.abs(dzToPlayer), maxAttack, !losBlockedNow(actor, chestZ, combatFoe), inRange).action
                 == EnemyThrowRules.Action.THROW;
             boolean clear = standClear(actor, chestZ, dist2, strikeRange, maxAttack);
             if (clear && mayThrow) {
@@ -7490,17 +7568,27 @@ public final class NpcMannequin {
             || effectAggregate(actor.effects, MagicRules.EFFECT_LEVITATE) > 0;
     }
 
-    /** Vertical angles and line of sight for an NPC swing (combat.cpp:665-682 @ f4bec41). */
+    /**
+     * Vertical angles and line of sight for an NPC swing
+     * (combat.cpp:665-682 @ f4bec41), against the combat foe when
+     * HostileTargetRules chose an actor, else the player.
+     */
     private boolean swingContactOk(NpcActor actor) {
+        NpcActor foe = actor.combatTarget;
+        boolean foeIsPlayer = foe == null || foe.dead || foe.vitals.dead();
+        float tx = foeIsPlayer ? playerX : foe.tesPos[0];
+        float ty = foeIsPlayer ? playerY : foe.tesPos[1];
+        float tz = foeIsPlayer ? playerZ : foe.tesPos[2];
+        float tHalfZ = foeIsPlayer ? playerHalfZ : foe.halfZ;
         if (!actorCanMoveByZ(actor)) {
             float eyeZ = actor.tesPos[2] + actor.halfZ * 2f * 0.85f;
             if (!verticalContactOk(0f, actor.tesPos[0], actor.tesPos[1], eyeZ,
-                    playerX, playerY, playerZ, playerHalfZ)) {
+                    tx, ty, tz, tHalfZ)) {
                 return false;
             }
         }
         return !BulletWorld.blockedSegment(actor.tesPos[0], actor.tesPos[2] + actor.halfZ * 1.9f,
-            -actor.tesPos[1], playerX, playerZ + playerHalfZ * 1.9f, -playerY);
+            -actor.tesPos[1], tx, tz + tHalfZ * 1.9f, -ty);
     }
 
     /** Vertical half of getHitContact (combat.cpp:665-678 @ f4bec41). */
@@ -10101,6 +10189,8 @@ public final class NpcMannequin {
         /** Cached LOS with the 0.5s update timer (aicombat.cpp:350-361 @ f4bec41). */
         float losTimer;
         boolean losBlocked;
+        /** Target the cached LOS verdict was raycast against; null = player. */
+        NpcActor losTarget;
         /** Live spell and enchantment instances on this actor, ticked in update. */
         final List<EffectInstance> effects = new ArrayList<>();
         float combatAimX;

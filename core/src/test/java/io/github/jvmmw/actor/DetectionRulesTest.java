@@ -101,6 +101,21 @@ class DetectionRulesTest {
     }
 
     @Test
+    void losRefreshDueFollowsTimerAndTargetKey() {
+        // aicombat.cpp:350-361 @ f4bec41: 0.5s cadence, verdict per target.
+        assertEquals(0.5f, DetectionRules.LOS_UPDATE_SECONDS, 0f);
+        // Same target: only the expired timer refreshes.
+        assertFalse(DetectionRules.losRefreshDue(true, 0.25f));
+        assertTrue(DetectionRules.losRefreshDue(true, 0f));
+        assertTrue(DetectionRules.losRefreshDue(true, -1f));
+        // Target switch refreshes even with time left: hostile-vs-hostile
+        // must never reuse the player-cached verdict (and back).
+        assertTrue(DetectionRules.losRefreshDue(false, 0.25f));
+        assertTrue(DetectionRules.losRefreshDue(false, 0.5f));
+        assertTrue(DetectionRules.losRefreshDue(false, 0f));
+    }
+
+    @Test
     void helloRangeBoundaryIsInclusiveAndClamped() {
         assertTrue(DetectionRules.withinHelloRange(100f * 100f, 100));
         assertFalse(DetectionRules.withinHelloRange(101f * 101f, 100));
