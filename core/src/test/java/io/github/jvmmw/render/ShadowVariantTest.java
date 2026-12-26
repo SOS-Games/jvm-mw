@@ -16,7 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Shadows-off shader text must stay byte-identical to the pre-shadow
  * programs (docs/shadows.md). Hashes were taken from the world fragment
  * variants before the SHADOWS splice existed; rebaselined when the
- * additive-terrain fog fade (u_fogAdditive) and the 16-light cap landed.
+ * additive-terrain fog fade (u_fogAdditive), the 16-light cap, and
+ * the grass fade uniforms (u_grassFade*, Batch AL) landed.
  */
 class ShadowVariantTest {
     private static String sha256(String text) {
@@ -50,9 +51,9 @@ class ShadowVariantTest {
             Files.writeString(Path.of(rebaseline), String.join("\n", hashes) + "\n");
             return;
         }
-        assertEquals("ac5248506506114979be46ab08d1014a7478f420a18cec05a6f421270b961399", hashes[0]);
-        assertEquals("0aab2573f6b06ae7d6a076554a07f6026bda7ec8177399a7372fbab057a4bc04", hashes[1]);
-        assertEquals("af5e2b6d834c02286fed8df0852bc88d1ac34fd6feb7c9cb5583571f1e346f8a", hashes[2]);
+        assertEquals("54f7ec496a48f25ad1f55db4c7f78713a847de5be44e76bfc37ef92db54b0a43", hashes[0]);
+        assertEquals("90b7d32b05e28b9ec964fd9e244028b53cc6a1fab0246bb0d1520facfd7001ff", hashes[1]);
+        assertEquals("0ca6d482b4e126bb86cb673f6585942cd0bf8df09cf2e1b0dccdcab063588124", hashes[2]);
     }
 
     @Test

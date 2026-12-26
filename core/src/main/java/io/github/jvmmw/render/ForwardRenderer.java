@@ -752,6 +752,15 @@ public final class ForwardRenderer {
         final int uShadowEnabled;
         /** u_bones[64] base location; -1 unless this is a skinning variant. */
         final int uBones;
+        /** Grass wind/stomp/fade locations; -1 unless instanced variant. */
+        final int uGrassTime;
+        final int uGrassWindSpeed;
+        final int uGrassPlayerPos;
+        final int uGrassStompRange;
+        final int uGrassStompDistance;
+        final int uGrassStompHeight;
+        final int uGrassFadeEnd;
+        final int uGrassFadeStart;
         final boolean skinning;
 
         WorldProg(boolean alphaTest, boolean landBlend, boolean shadows, boolean skinning) {
@@ -822,6 +831,14 @@ public final class ForwardRenderer {
             uShadowBias = Gdx.gl.glGetUniformLocation(program, "u_shadowBias");
             uShadowEnabled = Gdx.gl.glGetUniformLocation(program, "u_shadowEnabled");
             uBones = skinning ? Gdx.gl.glGetUniformLocation(program, "u_bones[0]") : -1;
+            uGrassTime = instanced ? Gdx.gl.glGetUniformLocation(program, "u_grassTime") : -1;
+            uGrassWindSpeed = instanced ? Gdx.gl.glGetUniformLocation(program, "u_grassWindSpeed") : -1;
+            uGrassPlayerPos = instanced ? Gdx.gl.glGetUniformLocation(program, "u_grassPlayerPos") : -1;
+            uGrassStompRange = instanced ? Gdx.gl.glGetUniformLocation(program, "u_grassStompRange") : -1;
+            uGrassStompDistance = instanced ? Gdx.gl.glGetUniformLocation(program, "u_grassStompDistance") : -1;
+            uGrassStompHeight = instanced ? Gdx.gl.glGetUniformLocation(program, "u_grassStompHeight") : -1;
+            uGrassFadeEnd = instanced ? Gdx.gl.glGetUniformLocation(program, "u_grassFadeEnd") : -1;
+            uGrassFadeStart = instanced ? Gdx.gl.glGetUniformLocation(program, "u_grassFadeStart") : -1;
         }
     }
 
@@ -1783,6 +1800,16 @@ public final class ForwardRenderer {
         lastModelNode = null;
         lightSelector.resetPick();
         upload(uView, cam.view);
+        if (prog.uGrassTime >= 0) {
+            Gdx.gl.glUniform1f(prog.uGrassTime, waterTime);
+            Gdx.gl.glUniform1f(prog.uGrassWindSpeed, cycle.windSpeed);
+            Gdx.gl.glUniform3f(prog.uGrassPlayerPos, cam.position.x, -cam.position.z, cam.position.y);
+            Gdx.gl.glUniform1f(prog.uGrassStompRange, GrassWindRules.stompRangeFor(DebugVars.groundcoverStompMode, DebugVars.groundcoverStompIntensity));
+            Gdx.gl.glUniform1f(prog.uGrassStompDistance, GrassWindRules.stompDistanceFor(DebugVars.groundcoverStompMode, DebugVars.groundcoverStompIntensity));
+            Gdx.gl.glUniform1f(prog.uGrassStompHeight, GrassWindRules.stompHeightSensitive(DebugVars.groundcoverStompMode) ? 1f : 0f);
+            Gdx.gl.glUniform1f(prog.uGrassFadeEnd, DebugVars.groundcoverRenderingDistance);
+            Gdx.gl.glUniform1f(prog.uGrassFadeStart, GrassWindRules.fadeStartFor(DebugVars.groundcoverRenderingDistance));
+        }
         Gdx.gl.glUniform4f(uClipPlane, cx, cy, cz, cw);
         bindLighting(lighting, fogOff, underwater);
         if (DebugVars.dumpSteps && fogUniformLog < 9 && lighting != null) {
@@ -5750,6 +5777,7 @@ public final class ForwardRenderer {
         out vec3 v_normal;
         out vec3 v_worldPos;
         out float v_viewZ;
+        out float v_euclideanDepth;
         out vec2 v_uv;
         out vec4 v_color;
         void main() {
@@ -5758,6 +5786,7 @@ public final class ForwardRenderer {
             vec4 world = u_model * vec4(a_pos, 1.0);
             v_worldPos = world.xyz;
             v_viewZ = (u_view * world).z;
+            v_euclideanDepth = length((u_view * world).xyz);
             v_normal = mat3(u_model) * a_normal;
             gl_Position = u_mvp * vec4(a_pos, 1.0);
             // Zero clip plane (main view) always passes. Water cameras pass ax+by+cz+d.
@@ -5790,6 +5819,7 @@ public final class ForwardRenderer {
         out vec3 v_normal;
         out vec3 v_worldPos;
         out float v_viewZ;
+        out float v_euclideanDepth;
         out vec2 v_uv;
         out vec4 v_color;
         void main() {
@@ -5808,6 +5838,7 @@ public final class ForwardRenderer {
             vec4 world = u_model * skinned;
             v_worldPos = world.xyz;
             v_viewZ = (u_view * world).z;
+            v_euclideanDepth = length((u_view * world).xyz);
             v_normal = mat3(u_model) * skinNormal;
             gl_Position = u_mvp * skinned;
             // Zero clip plane (main view) always passes. Water cameras pass ax+by+cz+d.
@@ -5823,6 +5854,7 @@ public final class ForwardRenderer {
         in vec3 v_normal;
         in vec3 v_worldPos;
         in float v_viewZ;
+        in float v_euclideanDepth;
         in vec2 v_uv;
         in vec4 v_color;
         uniform sampler2D u_base;
@@ -5865,6 +5897,8 @@ public final class ForwardRenderer {
         uniform vec3 u_landLayerColors[8];
         uniform float u_uvScale;
         uniform int u_adjustCoverage;
+        uniform float u_grassFadeStart;
+        uniform float u_grassFadeEnd;
         out vec4 frag;
         float quickstep(float x) {
             x = clamp(x, 0.0, 1.0);
@@ -5952,6 +5986,9 @@ public final class ForwardRenderer {
             #ifdef ALPHA_TEST
             if (!alphaPass(tex.a, u_alphaRef, u_alphaFunc)) discard;
             #endif
+            if (u_grassFadeEnd > 0.0 && v_euclideanDepth > u_grassFadeStart) {
+                tex.a *= 1.0 - smoothstep(u_grassFadeStart, u_grassFadeEnd, v_euclideanDepth);
+            }
             if (u_useDetail != 0) {
                 tex.rgb *= texture(u_detail, baseUV).rgb * 2.0;
             }

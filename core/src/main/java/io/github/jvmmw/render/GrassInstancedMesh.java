@@ -291,11 +291,32 @@ public final class GrassInstancedMesh {
      * merged bake applies placement then node world. Normals use the
      * upper 3x3 with no inverse-transpose, matching FarMerger.
      * Integrator: compile as the cutout variant's program.
+     *
+     * <p>Wind/stomp/fade (batch W1) mirror upstream's groundcover
+     * displacement (groundcover.vert:62-102 @ f4bec41) and vertex fade
+     * collapse (groundcover.vert:145-148 @ f4bec41), computed in
+     * {@code placed} space — already TES cell space here (template
+     * verts are raw NIF z-up, instance matrices raw ESM; the cell root
+     * converts once via u_model) — so the upstream xy-ground/z-up
+     * formula transfers verbatim with h = a_pos.z. All seven grass
+     * uniforms default to 0 in GL and ForwardRenderer uploads none yet,
+     * so an unwired program renders exactly as before:
+     * {@code u_grassWindSpeed} zero gates wind off (a deliberate
+     * fail-open deviation: upstream still sways at windSpeed 0 via its
+     * +0.1 displace base, vert:66-69 @ f4bec41), zero stomp range
+     * disables stomp, non-positive fade end disables the collapse.
+     * {@code u_grassPlayerPos} is TES (see GrassWindRules). The
+     * fragment smoothstep fade (groundcover.frag:56-57 @ f4bec41) stays
+     * an integrator seam on the shared FRAG; v_euclideanDepth is
+     * exported here for it.
      */
     public static final String VERT_INSTANCED = """
         #version 330
         // World-mesh vertex, instanced (groundcover): per-instance matrix
         // at locations 7-10 (divisor 1), then the node transform.
+        // placed space is TES cell space (z up): wind/stomp displace
+        // placed.xy by groundcoverDisplacement (groundcover.vert
+        // @ f4bec41), h = a_pos.z. Zero grass uniforms = no motion.
         layout(location = 0) in vec3 a_pos;
         layout(location = 1) in vec3 a_normal;
         layout(location = 2) in vec2 a_uv;
@@ -308,21 +329,60 @@ public final class GrassInstancedMesh {
         uniform mat4 u_model;
         uniform mat4 u_view;
         uniform vec4 u_clipPlane;
+        uniform float u_grassTime;
+        uniform float u_grassWindSpeed;
+        uniform vec3 u_grassPlayerPos;
+        uniform float u_grassStompRange;
+        uniform float u_grassStompDistance;
+        uniform float u_grassStompHeight;
+        uniform float u_grassFadeEnd;
         out vec3 v_normal;
         out vec3 v_worldPos;
         out float v_viewZ;
+        out float v_euclideanDepth;
         out vec2 v_uv;
         out vec4 v_color;
+        vec2 groundcoverDisplacement(in vec3 worldpos, float h)
+        {
+            vec2 windDirection = vec2(1.0);
+            vec3 footPos = u_grassPlayerPos;
+            vec3 windVec = vec3(u_grassWindSpeed * windDirection, 1.0);
+            float v = length(windVec);
+            vec2 displace = vec2(2.0 * windVec + 0.1);
+            vec2 harmonics = vec2(0.0);
+            harmonics += vec2((1.0 - 0.10*v) * sin(1.0*u_grassTime + worldpos.xy / 1100.0));
+            harmonics += vec2((1.0 - 0.04*v) * cos(2.0*u_grassTime + worldpos.xy / 750.0));
+            harmonics += vec2((1.0 + 0.14*v) * sin(3.0*u_grassTime + worldpos.xy / 500.0));
+            harmonics += vec2((1.0 + 0.28*v) * sin(5.0*u_grassTime + worldpos.xy / 200.0));
+            float windGate = u_grassWindSpeed > 0.0 ? 1.0 : 0.0;
+            vec2 stomp = vec2(0.0);
+            if (u_grassStompRange > 0.0 && u_grassStompDistance > 0.0) {
+                float d = length(worldpos.xy - footPos.xy);
+                if (d < u_grassStompRange && d > 0.0)
+                    stomp = (u_grassStompDistance / d - u_grassStompDistance / u_grassStompRange) * (worldpos.xy - footPos.xy);
+                if (u_grassStompHeight > 0.5) {
+                    stomp *= clamp((worldpos.z - footPos.z) / max(h, 1e-4), 0.0, 1.0);
+                }
+            }
+            return clamp(0.02 * h, 0.0, 1.0) * (harmonics * displace * windGate + stomp);
+        }
         void main() {
             v_uv = a_uv;
             v_color = a_color;
             mat4 inst = mat4(a_inst0, a_inst1, a_inst2, a_inst3);
             vec4 placed = inst * vec4(a_pos, 1.0);
+            placed.xy += groundcoverDisplacement(placed.xyz, a_pos.z);
             vec4 world = u_model * placed;
             v_worldPos = world.xyz;
             v_viewZ = (u_view * world).z;
+            v_euclideanDepth = length((u_view * world).xyz);
             v_normal = mat3(u_model) * (mat3(inst) * a_normal);
             gl_Position = u_mvp * placed;
+            if (u_grassFadeEnd > 0.0) {
+                vec3 originView = (u_view * (u_model * vec4(a_inst3.xyz, 1.0))).xyz;
+                if (length(originView) > u_grassFadeEnd)
+                    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+            }
             gl_ClipDistance[0] = length(u_clipPlane.xyz) < 1e-6 ? 1.0 : dot(vec4(world.xyz, 1.0), u_clipPlane);
         }
         """;

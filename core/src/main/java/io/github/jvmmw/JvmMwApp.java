@@ -759,6 +759,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Container-held scripted item units of the current cell (identity-keyed). */
     private final java.util.List<Object> mwScriptedItemUnits = new java.util.ArrayList<>();
     private final java.util.IdentityHashMap<Object, Boolean> mwScriptedItemSet = new java.util.IdentityHashMap<>();
+    /** Player-held scripted units: locals survive cell changes (Batch AL). */
+    private final java.util.IdentityHashMap<Object, Boolean> mwPlayerScriptedItemSet = new java.util.IdentityHashMap<>();
     private final java.util.IdentityHashMap<Object, Boolean> mwItemScanSet = new java.util.IdentityHashMap<>();
     private final java.util.List<io.github.jvmmw.esm.ItemUnit> mwItemCandidates = new java.util.ArrayList<>();
     private EsmFile.LoadedCell lastMwCell;
@@ -17049,9 +17051,13 @@ public final class JvmMwApp extends ApplicationAdapter {
                 mwScriptedRefs.clear();
                 mwScriptedSet.clear();
                 // Item units do not survive a cell rebuild (new store
-                // objects), so their identity-keyed locals end here.
+                // objects), so their identity-keyed locals end here —
+                // except player-held units, whose RefData persists
+                // upstream across cell changes (worldimp.cpp:854-880).
                 for (Object unit : mwScriptedItemUnits) {
-                    mwHost.forgetRef(unit);
+                    if (!mwPlayerScriptedItemSet.containsKey(unit)) {
+                        mwHost.forgetRef(unit);
+                    }
                 }
                 mwScriptedItemUnits.clear();
                 mwScriptedItemSet.clear();
@@ -17098,9 +17104,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     /**
      * Runs scripted items held in placed containers and actor inventories
      * of the active cell (localscripts.cpp:39-67,121-130 @ f4bec41: each
-     * contents item is its own instance). DIFFERS: unfilled placed stores
-     * are empty until first opened (lazy template fill), and player-held
-     * items are not collected (inventory half deferred, next29).
+     * contents item is its own instance). Player-held units run too
+     * (Batch AL); their locals survive cell changes, upstream only
+     * re-registering them (worldimp.cpp:854-880 @ f4bec41). DIFFERS:
+     * unfilled placed stores are empty until first opened (lazy
+     * template fill).
      */
     private void runMwScriptedItems() {
         if (cellBuilder == null || loadedCell == null) {
@@ -17112,11 +17120,25 @@ public final class JvmMwApp extends ApplicationAdapter {
             mwItemCandidates.addAll(placed.store.entries());
         }
         mwItemCandidates.addAll(cellBuilder.scriptedActorItems(loadedCell));
+        java.util.IdentityHashMap<Object, Boolean> playerUnits = new java.util.IdentityHashMap<>();
+        for (io.github.jvmmw.esm.ItemUnit unit : playerStore.liveEntries()) {
+            if (unit != null) {
+                playerUnits.put(unit, Boolean.TRUE);
+            }
+        }
+        // Worn player units sit in the same entry list (marked worn
+        // inside the store), so liveEntries already covers them.
+        mwItemCandidates.addAll(playerUnits.keySet().stream()
+            .map(u -> (io.github.jvmmw.esm.ItemUnit) u).toList());
+        mwPlayerScriptedItemSet.keySet().retainAll(playerUnits.keySet());
         for (io.github.jvmmw.esm.ItemUnit unit : mwItemCandidates) {
             if (unit == null || itemScriptId(unit).isEmpty()) {
                 continue;
             }
             mwItemScanSet.put(unit, Boolean.TRUE);
+            if (playerUnits.containsKey(unit)) {
+                mwPlayerScriptedItemSet.put(unit, Boolean.TRUE);
+            }
             if (!mwScriptedItemSet.containsKey(unit)) {
                 mwScriptedItemSet.put(unit, Boolean.TRUE);
                 mwScriptedItemUnits.add(unit);
@@ -17127,6 +17149,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (!mwItemScanSet.containsKey(unit)) {
                 it.remove();
                 mwScriptedItemSet.remove(unit);
+                mwPlayerScriptedItemSet.remove(unit);
                 mwHost.forgetRef(unit);
             }
         }

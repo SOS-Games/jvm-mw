@@ -173,6 +173,39 @@ class GrassInstancedMeshTest {
     }
 
     @Test
+    void shaderWindStompFadeTermsFailOpen() {
+        // Batch W1 pins: uniform names (GL zero-init = today's look until
+        // the integrator uploads), the upstream displacement core
+        // (groundcover.vert:62-102 @ f4bec41), its placed-space call,
+        // and the vertex fade collapse (groundcover.vert:145-148).
+        String vert = GrassInstancedMesh.VERT_INSTANCED;
+        assertTrue(vert.contains("uniform float u_grassTime;"));
+        assertTrue(vert.contains("uniform float u_grassWindSpeed;"));
+        assertTrue(vert.contains("uniform vec3 u_grassPlayerPos;"));
+        assertTrue(vert.contains("uniform float u_grassStompRange;"));
+        assertTrue(vert.contains("uniform float u_grassStompDistance;"));
+        assertTrue(vert.contains("uniform float u_grassStompHeight;"));
+        assertTrue(vert.contains("uniform float u_grassFadeEnd;"));
+        assertTrue(vert.contains("vec2 groundcoverDisplacement(in vec3 worldpos, float h)"));
+        assertTrue(vert.contains("sin(1.0*u_grassTime + worldpos.xy / 1100.0)"));
+        assertTrue(vert.contains("cos(2.0*u_grassTime + worldpos.xy / 750.0)"));
+        assertTrue(vert.contains("sin(3.0*u_grassTime + worldpos.xy / 500.0)"));
+        assertTrue(vert.contains("sin(5.0*u_grassTime + worldpos.xy / 200.0)"));
+        assertTrue(vert.contains("u_grassWindSpeed > 0.0 ? 1.0 : 0.0"));
+        assertTrue(vert.contains("return clamp(0.02 * h, 0.0, 1.0) * (harmonics * displace * windGate + stomp);"));
+        assertTrue(vert.contains("placed.xy += groundcoverDisplacement(placed.xyz, a_pos.z);"));
+        assertTrue(vert.contains("out float v_euclideanDepth;"));
+        assertTrue(vert.contains("v_euclideanDepth = length((u_view * world).xyz);"));
+        assertTrue(vert.contains("if (length(originView) > u_grassFadeEnd)"));
+        assertTrue(vert.contains("gl_Position = vec4(0.0, 0.0, 0.0, 1.0);"));
+        // No per-instance wind/stomp attributes: upstream feeds placement
+        // only (aOffset/aRotation, groundcover.cpp:251-252 @ f4bec41);
+        // locations stay 0-3 verts + 7-10 matrix.
+        assertFalse(vert.contains("layout(location = 4)"));
+        assertFalse(vert.contains("layout(location = 11)"));
+    }
+
+    @Test
     void gpuCacheGrassLookupHeadless() {
         assertNull(GpuCache.grassBatch("grass/missing"));
         assertNull(GpuCache.grassBatch(null));

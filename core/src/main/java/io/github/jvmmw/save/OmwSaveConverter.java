@@ -25,8 +25,9 @@ import java.util.Set;
  * ({@code savedgame.cpp:17-45}), the {@code PLAY} player record
  * (position, inventory with worn links, attributes, skills, vitals,
  * factions, crime, known spells, birthsign, player cell), changed
- * {@code GLOB} globals, {@code JOUR} journal/topic entries, and the
- * {@code WTHR} weather state.
+ * {@code GLOB} globals, {@code JOUR} journal/topic entries, the
+ * {@code WTHR} weather state, and per-faction reputation
+ * ({@code FARE}, {@code npcstats.cpp:32,93-94 @ f4bec41}).
  * Inventory and spell entries whose RefId is not a plain string
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
@@ -286,6 +287,7 @@ public final class OmwSaveConverter {
         private final Map<Integer, Integer> wornByIndex = new LinkedHashMap<>();
         private Integer selectedEnchant;
         private final Map<String, Integer> factionRanks = new LinkedHashMap<>();
+        private final Map<String, Integer> factionReputations = new LinkedHashMap<>();
         private final Set<String> expelled = new LinkedHashSet<>();
         private final List<SaveSnapshot.SkillPool> skills = new ArrayList<>();
         private final List<SaveSnapshot.AttributePool> attributes = new ArrayList<>();
@@ -796,10 +798,15 @@ public final class OmwSaveConverter {
                 String id = refidString(cursor.next());
                 Integer expelledFlag = optInt(cursor, "FAEX");
                 Integer rank = optInt(cursor, "FARA");
-                optFloat(cursor, "FARE");
+                // FARE is int32 reputation (npcstats.hpp:27 @ f4bec41),
+                // written only when nonzero (npcstats.cpp:93-94).
+                Integer rep = optInt(cursor, "FARE");
                 if (!id.isEmpty()) {
                     if (rank != null) {
                         factionRanks.put(id, rank);
+                    }
+                    if (rep != null && rep != 0) {
+                        factionReputations.put(id, rep);
                     }
                     if (expelledFlag != null && expelledFlag != 0) {
                         expelled.add(id);
@@ -994,6 +1001,7 @@ public final class OmwSaveConverter {
                 .scriptGlobals(globals)
                 .playerReputation(reputation)
                 .factionRanks(factionRanks)
+                .factionReputations(factionReputations)
                 .expelledFactions(expelled)
                 .bounty(bounty)
                 .currentCrimeId(tailCrimeId != null ? tailCrimeId : npcCrimeId)
@@ -1022,7 +1030,8 @@ public final class OmwSaveConverter {
                 + " worn=" + wornByIndex.size());
             notes.add("spells kept=" + spells.size() + " skipped=" + skippedSpells);
             notes.add("globals=" + globals.size() + " journal=" + journal.size()
-                + " topics=" + knownTopics.size() + " journalSkipped=" + journalSkipped);
+                + " topics=" + knownTopics.size() + " journalSkipped=" + journalSkipped
+                + " factionReps=" + factionReputations.size());
             if (weatherTail != null) {
                 notes.add("weather current=" + weatherTail.current()
                     + " region=" + weatherTail.currentRegion()

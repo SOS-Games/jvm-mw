@@ -267,7 +267,22 @@ public final class MwScriptHost {
         Object key = refKey(ref);
         Locals cached = mRefLocals.get(key);
         if (cached != null) {
-            return cached;
+            // A cached entry configured for another script (the world now
+            // reports a different attached script for this key) must not be
+            // handed out: its arrays are sized for the old declarations.
+            // Null world / empty script cannot validate, so keep the entry
+            // (restore-before-load relies on that).
+            if (mWorld != null) {
+                String current = mWorld.scriptOf(ref);
+                if (current != null && !current.isEmpty() && !current.equals(mRefScriptIds.get(key))) {
+                    mRefLocals.remove(key);
+                    mRefScriptIds.remove(key);
+                    cached = null;
+                }
+            }
+            if (cached != null) {
+                return cached;
+            }
         }
         if (mWorld == null) {
             throw new IllegalStateException("world not available in this context");
@@ -300,14 +315,66 @@ public final class MwScriptHost {
         }
         Object key = refKey(unit);
         Locals cached = mRefLocals.get(key);
-        if (cached != null) {
+        if (cached != null && scriptId.equals(mRefScriptIds.get(key))) {
             return cached;
         }
+        // Cache miss, or a unit now asked under a different script: configure
+        // fresh for scriptId (arrays sized by its declarations).
         Locals locals = new Locals(mLocalsSource);
         locals.configure(scriptId, mManager.getLocals(scriptId));
         mRefLocals.put(key, locals);
         mRefScriptIds.put(key, scriptId);
         return locals;
+    }
+
+    /**
+     * One per-frame tick of the attached script for ref (engine.cpp:177-188
+     * {@code executeLocalScripts} @ f4bec41, one {@code ScriptManager::run}
+     * per registered Ptr with that Ptr's RefData locals). Fail-open: a null
+     * ref, no world, no attached script, a missing script record, or a
+     * failed run returns false instead of throwing into the frame loop;
+     * script errors are already logged and deactivated by
+     * {@link MwScriptManager#run} (scriptmanagerimp.cpp:87-127 @ f4bec41).
+     * The strict {@link #localsForRef} contract is unchanged for callers
+     * that resolve locals themselves.
+     */
+    public boolean runAttachedScript(Object ref) {
+        if (ref == null || mWorld == null) {
+            return false;
+        }
+        String scriptId;
+        try {
+            scriptId = mWorld.scriptOf(ref);
+        } catch (RuntimeException e) {
+            return false;
+        }
+        if (scriptId == null || scriptId.isEmpty()) {
+            return false;
+        }
+        try {
+            return mManager.run(scriptId, contextFor(localsForRef(ref), ref));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * One per-frame tick of a held item unit's script (localscripts.cpp:39-67
+     * container-item registration @ f4bec41; engine.cpp:185-186 run @
+     * f4bec41). Holder-agnostic: the caller feeds units from any holder
+     * (placed container, actor inventory, player inventory); each unit
+     * keeps its own locals via {@link #localsForItemUnit}. Fail-open like
+     * {@link #runAttachedScript}: null/blank/missing script returns false.
+     */
+    public boolean runItemScript(Object unit, String scriptId) {
+        if (unit == null || scriptId == null || scriptId.isEmpty()) {
+            return false;
+        }
+        try {
+            return mManager.run(scriptId, contextFor(localsForItemUnit(unit, scriptId), unit));
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** One takeKey-keyed locals snapshot row (save v10 tail). */

@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmFile;
+import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmScript;
 
@@ -469,5 +470,118 @@ class MwScriptHostTest {
         MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), null, null);
         assertTrue(host.manager().compile("issue3725"));
         assertTrue(host.manager().compile("issue2991"));
+    }
+
+    /**
+     * Per-frame tick surface (engine.cpp:177-188 @ f4bec41: one run per
+     * registered Ptr with that Ptr's RefData locals). Hand arithmetic:
+     * counter ticks A,B,A,A leave A.x=3 and B.x=1 — same script, per-ref
+     * locals stay independent across interleaved frames.
+     */
+    @Test
+    void runAttachedScriptTicksPerRefLocalsIndependently() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "counter", "Begin counter\nshort x\nset x to x + 1\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        Object refA = new Object();
+        Object refB = new Object();
+        world.register(refA, "refa", "counter");
+        world.register(refB, "refb", "counter");
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+
+        assertTrue(host.runAttachedScript(refA));
+        assertTrue(host.runAttachedScript(refB));
+        assertTrue(host.runAttachedScript(refA));
+        assertTrue(host.runAttachedScript(refA));
+        assertEquals(3, host.localsForRef(refA).mShorts[0]);
+        assertEquals(1, host.localsForRef(refB).mShorts[0]);
+    }
+
+    /**
+     * Held-item tick (localscripts.cpp:39-67 @ f4bec41): each unit ticks
+     * its own locals regardless of holder — the host is holder-agnostic,
+     * the app feed decides whose units arrive. Hand arithmetic: unit1
+     * ticked twice -> 2, sibling unit2 ticked once -> 1.
+     */
+    @Test
+    void runItemScriptTicksEachUnitIndependently() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "itemscript", "Begin itemscript\nshort x\nset x to x + 1\nEnd\n");
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), new FakeWorld(), null);
+        ItemUnit unit1 = new ItemUnit("itemrec", null, 1);
+        ItemUnit unit2 = new ItemUnit("itemrec", null, 1);
+
+        assertTrue(host.runItemScript(unit1, "itemscript"));
+        assertTrue(host.runItemScript(unit1, "itemscript"));
+        assertTrue(host.runItemScript(unit2, "itemscript"));
+        assertEquals(2, host.localsForItemUnit(unit1, "itemscript").mShorts[0]);
+        assertEquals(1, host.localsForItemUnit(unit2, "itemscript").mShorts[0]);
+    }
+
+    /**
+     * Fail-open ticks: no script, null handles, and a missing script
+     * record return false without throwing (localscripts.cpp:117-118
+     * missing-record skip @ f4bec41); neighbouring refs still tick.
+     */
+    @Test
+    void runTicksFailOpenWithoutScriptOrRecord() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "counter", "Begin counter\nshort x\nset x to x + 1\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        Object bare = new Object();
+        world.register(bare, "bare", null);
+        Object ghostRef = new Object();
+        world.register(ghostRef, "ghostref", "ghostscript");
+        Object good = new Object();
+        world.register(good, "goodref", "counter");
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+
+        assertFalse(host.runAttachedScript(null));
+        assertFalse(host.runAttachedScript(bare));
+        assertFalse(host.runAttachedScript(ghostRef));
+        assertFalse(host.runItemScript(null, "counter"));
+        assertFalse(host.runItemScript(new ItemUnit("itemrec", null, 1), ""));
+        assertFalse(host.runItemScript(new ItemUnit("itemrec", null, 1), "ghostscript"));
+        assertTrue(host.runAttachedScript(good));
+        assertEquals(1, host.localsForRef(good).mShorts[0]);
+    }
+
+    /**
+     * A cached entry configured for scripta (short x) must not be handed
+     * out once the ref's attached script is scriptb (long y): fresh
+     * zero-init sized for scriptb. Same for a unit asked under a new
+     * script id. Hand values: old x=5 discarded; new arrays lengths
+     * (0 shorts, 1 long), y=0.
+     */
+    @Test
+    void cachedLocalsReconfigureWhenScriptChanges() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "scripta", "Begin scripta\nshort x\nEnd\n");
+        addScript(esm, "scriptb", "Begin scriptb\nlong y\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        Object ref = new Object();
+        world.register(ref, "swapref", "scripta");
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+
+        Locals first = host.localsForRef(ref);
+        first.mShorts[0] = 5;
+        assertSame(first, host.localsForRef(ref));
+        world.register(ref, "swapref", "scriptb");
+        Locals swapped = host.localsForRef(ref);
+        assertNotSame(first, swapped);
+        assertEquals(0, swapped.mShorts.length);
+        assertEquals(1, swapped.mLongs.length);
+        assertEquals(0, swapped.mLongs[0]);
+        assertEquals("scriptb", swapped.getScriptId());
+
+        ItemUnit unit = new ItemUnit("itemrec", null, 1);
+        Locals unitFirst = host.localsForItemUnit(unit, "scripta");
+        unitFirst.mShorts[0] = 5;
+        assertSame(unitFirst, host.localsForItemUnit(unit, "scripta"));
+        Locals unitSwapped = host.localsForItemUnit(unit, "scriptb");
+        assertNotSame(unitFirst, unitSwapped);
+        assertEquals(0, unitSwapped.mShorts.length);
+        assertEquals(1, unitSwapped.mLongs.length);
+        assertEquals(0, unitSwapped.mLongs[0]);
     }
 }

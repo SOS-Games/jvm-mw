@@ -243,6 +243,12 @@ public final class DebugVars {
      */
     public static float groundcoverRenderingDistance = f("groundcoverRenderingDistance", 6144f);
 
+    /** Groundcover stomp mode 0..2 (categories/groundcover.hpp:24-26 @ f4bec41); 0 = off. */
+    public static int groundcoverStompMode = i("groundcoverStompMode", 0);
+
+    /** Groundcover stomp intensity 0..2 (categories/groundcover.hpp:24-26 @ f4bec41). */
+    public static int groundcoverStompIntensity = i("groundcoverStompIntensity", 0);
+
     /**
      * Script-driven object motion (Move/Rotate) freeze for A/B checks
      * (batch next26; docs/kinematic-objects.md promise). Off = scripts
@@ -462,6 +468,10 @@ public final class DebugVars {
                 DebugVars::writeGroundcoverDensity);
         shared.register("groundcoverRenderingDistance", () -> Float.toString(groundcoverRenderingDistance),
                 DebugVars::writeGroundcoverRenderingDistance);
+        shared.register("groundcoverStompMode", () -> Integer.toString(groundcoverStompMode),
+                DebugVars::writeGroundcoverStompMode);
+        shared.register("groundcoverStompIntensity", () -> Integer.toString(groundcoverStompIntensity),
+                DebugVars::writeGroundcoverStompIntensity);
         shared.register("kinematic", () -> kinematic ? "1" : "0", DebugVars::writeKinematic);
         shared.register("shadows", () -> shadows ? "1" : "0", DebugVars::writeShadows);
         shared.register("landOnly", () -> landOnly ? "1" : "0", DebugVars::writeLandOnly);
@@ -761,6 +771,26 @@ public final class DebugVars {
             if (Float.isFinite(value)) {
                 groundcoverRenderingDistance = Math.max(0f, value);
             }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    /** Groundcover stomp mode clamp 0..2 (categories/groundcover.hpp:24-26 @ f4bec41). */
+    private static void writeGroundcoverStompMode(String raw) {
+        try {
+            int value = Integer.parseInt(raw.trim());
+            groundcoverStompMode = Math.max(0, Math.min(2, value));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    /** Groundcover stomp intensity clamp 0..2 (categories/groundcover.hpp:24-26 @ f4bec41). */
+    private static void writeGroundcoverStompIntensity(String raw) {
+        try {
+            int value = Integer.parseInt(raw.trim());
+            groundcoverStompIntensity = Math.max(0, Math.min(2, value));
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
