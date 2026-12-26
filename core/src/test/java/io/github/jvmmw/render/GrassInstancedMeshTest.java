@@ -173,6 +173,18 @@ class GrassInstancedMeshTest {
     }
 
     @Test
+    void shaderCarriesReflectionClipPlane() {
+        // The instanced program must clip at the water plane like the
+        // merged world VERT: zero plane keeps everything, otherwise
+        // keep the world.y side the mirror plane selects. Collection
+        // gating lives in GrassReflectionRulesTest.
+        String vert = GrassInstancedMesh.VERT_INSTANCED;
+        assertTrue(vert.contains("uniform vec4 u_clipPlane;"));
+        assertTrue(vert.contains(
+            "gl_ClipDistance[0] = length(u_clipPlane.xyz) < 1e-6 ? 1.0 : dot(vec4(world.xyz, 1.0), u_clipPlane);"));
+    }
+
+    @Test
     void shaderWindStompFadeTermsFailOpen() {
         // Batch W1 pins: uniform names (GL zero-init = today's look until
         // the integrator uploads), the upstream displacement core
@@ -285,6 +297,33 @@ class GrassInstancedMeshTest {
             assertEquals(before, GpuCache.grassBatchCount());
         } finally {
             clearInjected();
+        }
+    }
+
+    @Test
+    void grassReceivesButNeverCastsShadowsPin() {
+        // Upstream @ f4bec41: groundcover chunk nodeMask is
+        // Mask_Groundcover (groundcover.cpp:457, vismask.hpp:58) and
+        // neither shadow-casting traversal mask sets that bit
+        // (renderingmanager.cpp:173-186; shadow.cpp:202,211), while
+        // receiving uses mask ~0u (shadow.cpp:40) and the groundcover
+        // shaders sample shadows (groundcover.vert:42,180-182;
+        // groundcover.frag:42,72). ForwardRenderer's caster skip
+        // (mesh.groundcover) and plain-VERT depth programs are
+        // therefore faithful, and this class must not grow a depth
+        // twin: VERT_INSTANCED stays the full world/receiving shader
+        // (fragment varyings + wind), never a depth-only variant.
+        // If casting is ever wired deliberately, update this pin and
+        // the ForwardRenderer seams it guards.
+        String vert = GrassInstancedMesh.VERT_INSTANCED;
+        assertTrue(vert.contains("out vec3 v_normal;"));
+        assertTrue(vert.contains("out vec3 v_worldPos;"));
+        assertTrue(vert.contains("out float v_viewZ;"));
+        assertTrue(vert.contains("out vec4 v_color;"));
+        assertTrue(vert.contains("uniform float u_grassWindSpeed;"));
+        for (Field f : GrassInstancedMesh.class.getDeclaredFields()) {
+            assertFalse(f.getName().contains("DEPTH"),
+                "unexpected depth shader constant: " + f.getName());
         }
     }
 }

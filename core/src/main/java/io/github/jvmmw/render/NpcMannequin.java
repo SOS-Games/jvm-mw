@@ -8787,6 +8787,8 @@ public final class NpcMannequin {
                     float ody = other.tesPos[1] - actor.tesPos[1];
                     float reach = Math.max(actor.hull.radius(), Math.max(actor.hull.halfX(), actor.hull.halfY()))
                         + Math.max(other.hull.radius(), Math.max(other.hull.halfX(), other.hull.halfY()))
+                        + (float) Math.hypot(actor.hull.centerX(), actor.hull.centerY())
+                        + (float) Math.hypot(other.hull.centerX(), other.hull.centerY())
                         + step;
                     if (odx * odx + ody * ody > reach * reach) {
                         continue;
@@ -9525,7 +9527,8 @@ public final class NpcMannequin {
                         io.github.jvmmw.actor.ActorHullRules.Kind.CREATURE,
                         cbox.extents()[0], cbox.extents()[1], cbox.extents()[2],
                         cbox.center()[0], cbox.center()[1],
-                        actor.cellRef == null ? 1f : actor.cellRef.scale, false);
+                        (actor.cellRef == null ? 1f : actor.cellRef.scale)
+                            * (actor.creaRecord == null ? 1f : actor.creaRecord.scale), false);
                 if (cmesh != null) {
                     return cmesh;
                 }

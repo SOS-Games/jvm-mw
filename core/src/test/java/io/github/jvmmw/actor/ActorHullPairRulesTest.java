@@ -11,12 +11,12 @@ class ActorHullPairRulesTest {
 
     private static ActorHullRules.Hull cyl(ActorHullRules.Kind kind, float radius) {
         return new ActorHullRules.Hull(kind, ActorHullRules.Shape.CYLINDER,
-            ActorHullRules.Source.MESH_EXTENTS, false, radius, 128f, radius, radius, 64f);
+            ActorHullRules.Source.MESH_EXTENTS, false, radius, 128f, radius, radius, 64f, 0f, 0f);
     }
 
     private static ActorHullRules.Hull box(ActorHullRules.Kind kind, float halfX, float halfY) {
         return new ActorHullRules.Hull(kind, ActorHullRules.Shape.BOX,
-            ActorHullRules.Source.MESH_EXTENTS, false, Math.max(halfX, halfY), 128f, halfX, halfY, 64f);
+            ActorHullRules.Source.MESH_EXTENTS, false, Math.max(halfX, halfY), 128f, halfX, halfY, 64f, 0f, 0f);
     }
 
     private static ActorHullRules.Hull npcCyl() {
@@ -35,7 +35,7 @@ class ActorHullPairRulesTest {
         assertFalse(ActorHullPairRules.pairCollides(cyl(ActorHullRules.Kind.NPC, 0f), npcCyl()));
         ActorHullRules.Hull nanHeight = new ActorHullRules.Hull(ActorHullRules.Kind.NPC,
             ActorHullRules.Shape.CYLINDER, ActorHullRules.Source.MESH_EXTENTS, false,
-            30f, Float.NaN, 30f, 30f, 64f);
+            30f, Float.NaN, 30f, 30f, 64f, 0f, 0f);
         assertFalse(ActorHullPairRules.pairCollides(nanHeight, npcCyl()));
     }
 

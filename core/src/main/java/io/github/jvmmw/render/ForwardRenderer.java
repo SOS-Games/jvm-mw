@@ -2262,10 +2262,8 @@ public final class ForwardRenderer {
                     continue;
                 }
                 int meshPass = mesh.terrainPass ? 1 : mesh.alphaBlend ? 2 : 0;
-                if (reflection && meshPass == 2) {
-                    continue;
-                }
-                if (reflection && mesh.farChunk) {
+                if (reflection && GrassReflectionRules.shouldSkipInReflection(
+                        mesh.farChunk, mesh.groundcover, meshPass, DebugVars.reflectionDetail)) {
                     continue;
                 }
                 if (frustumCulled(cam, node, mesh, reflection)) {

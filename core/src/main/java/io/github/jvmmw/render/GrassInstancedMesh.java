@@ -42,6 +42,30 @@ import java.util.List;
  * today's merged draw. The draw itself needs the instanced vertex
  * program in ForwardRenderer (see {@link #VERT_INSTANCED}); this class
  * owns only mesh production and the instanced element draw.
+ *
+ * <p>Reflection: the draw path is pass-ready — {@link #VERT_INSTANCED}
+ * carries u_clipPlane, ForwardRenderer prepares the instanced program
+ * with the mirror plane, and its grassFar distance cap already exempts
+ * the reflection pass — but its collect walk skips every farChunk mesh
+ * in reflection today, these carriers included, so nothing reflects.
+ * Upstream agrees at its default: groundcover carries Mask_Groundcover
+ * (groundcover.cpp:457 @ f4bec41) and the reflection camera mask adds
+ * it only at detail 5 (water.cpp:396-397 @ f4bec41; default detail 2,
+ * settings-default.cfg:674 @ f4bec41). {@link GrassReflectionRules}
+ * owns that decision; wiring it into the collect walk is an integrator
+ * seam in ForwardRenderer.
+ *
+ * <p>Shadows: grass receives but never casts, matching upstream
+ * @ f4bec41 — the groundcover chunk carries Mask_Groundcover
+ * (groundcover.cpp:457, vismask.hpp:58) and neither shadow-casting
+ * traversal mask ever sets that bit (renderingmanager.cpp:173-186;
+ * shadow.cpp:202,211), while receiving uses mask ~0u (shadow.cpp:40)
+ * and the groundcover shaders sample it. ForwardRenderer's caster
+ * skip and plain-VERT depth programs are therefore faithful; this
+ * class intentionally has no depth vertex variant. Casting would
+ * need a trimmed instanced depth shader (instance matrix + wind,
+ * v_uv/v_color only) wired through ForwardRenderer — see the
+ * GrassInstancedMeshTest pin.
  */
 public final class GrassInstancedMesh {
     /** First instance-matrix attribute location (vec4 column 0). */

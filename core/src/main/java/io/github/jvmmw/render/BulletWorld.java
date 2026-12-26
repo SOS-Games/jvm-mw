@@ -537,7 +537,10 @@ public final class BulletWorld {
     }
 
     private static void hullPose(HullBody live, float glX, float feetY, float glZ) {
-        tmpMat.setToTranslation(glX, feetY + live.hull.halfZ(), glZ);
+        // Bounding Box center offset (Batch AM): TES centerX along glX,
+        // TES centerY flipped onto GL z (hull bodies never yaw today).
+        tmpMat.setToTranslation(glX + live.hull.centerX(), feetY + live.hull.halfZ(),
+            glZ - live.hull.centerY());
         live.obj.setWorldTransform(tmpMat);
     }
 
@@ -545,7 +548,9 @@ public final class BulletWorld {
         return a.shape() == b.shape()
             && Math.abs(a.halfX() - b.halfX()) <= 0.01f
             && Math.abs(a.halfY() - b.halfY()) <= 0.01f
-            && Math.abs(a.halfZ() - b.halfZ()) <= 0.01f;
+            && Math.abs(a.halfZ() - b.halfZ()) <= 0.01f
+            && Math.abs(a.centerX() - b.centerX()) <= 0.01f
+            && Math.abs(a.centerY() - b.centerY()) <= 0.01f;
     }
 
     private static boolean hullFinite(float value) {

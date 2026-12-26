@@ -219,6 +219,11 @@ public final class DebugVars {
      */
     public static float reflectionDistance = f("reflectionDistance", 49152f);
 
+    /** Water reflection detail tier 0..5 (settings-default.cfg:674 @ f4bec41);
+     *  groundcover enters the mirror at 5. Default 2 matches upstream. */
+    public static int reflectionDetail = i("reflectionDetail",
+        io.github.jvmmw.render.GrassReflectionRules.DEFAULT_REFLECTION_DETAIL);
+
     /**
      * Debug weather force (batch next30): -1 = auto (Clear until the
      * weather system rolls its own), otherwise a weather index
@@ -461,6 +466,8 @@ public final class DebugVars {
         shared.register("firstPersonFov", () -> Float.toString(firstPersonFov), DebugVars::writeFirstPersonFov);
         shared.register("reflectionDistance", () -> Float.toString(reflectionDistance),
                 DebugVars::writeReflectionDistance);
+        shared.register("reflectionDetail", () -> Integer.toString(reflectionDetail),
+                DebugVars::writeReflectionDetail);
         shared.register("weatherForce", () -> Integer.toString(weatherForce),
                 DebugVars::writeWeatherForce);
         shared.register("groundcover", () -> groundcover ? "1" : "0", DebugVars::writeGroundcover);
@@ -693,6 +700,17 @@ public final class DebugVars {
         try {
             int value = Integer.parseInt(raw.trim());
             weatherForce = Math.max(-1, Math.min(9, value));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    /** Water reflection detail clamp 0..5 (GrassReflectionRules). */
+    private static void writeReflectionDetail(String raw) {
+        try {
+            int value = Integer.parseInt(raw.trim());
+            reflectionDetail =
+                io.github.jvmmw.render.GrassReflectionRules.clampReflectionDetail(value);
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }

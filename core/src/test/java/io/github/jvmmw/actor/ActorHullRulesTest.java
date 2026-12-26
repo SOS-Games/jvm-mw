@@ -146,4 +146,79 @@ class ActorHullRulesTest {
         assertEquals(ActorHullRules.Source.RECORD_FALLBACK, badMesh.source());
         assertEquals(15f, badMesh.radius(), EPS);
     }
+
+    @Test
+    void meshCenterOffsetsScaleIntoHull() {
+        // Box footprint (ratio 10/40), center (5, -8) at scale 2:
+        // extents double and so do the offsets (actor.cpp:175-178 @ f4bec41).
+        ActorHullRules.Hull hull = ActorHullRules.fromMesh(ActorHullRules.Kind.CREATURE,
+            10f, 40f, 20f, 5f, -8f, 2f, false);
+        assertEquals(ActorHullRules.Shape.BOX, hull.shape());
+        assertEquals(20f, hull.halfX(), EPS);
+        assertEquals(80f, hull.halfY(), EPS);
+        assertEquals(10f, hull.centerX(), EPS);
+        assertEquals(-16f, hull.centerY(), EPS);
+
+        // An invalid scale reads as 1 for the center too.
+        ActorHullRules.Hull unscaled = ActorHullRules.fromMesh(ActorHullRules.Kind.CREATURE,
+            10f, 40f, 20f, 5f, -8f, 0f, false);
+        assertEquals(5f, unscaled.centerX(), EPS);
+        assertEquals(-8f, unscaled.centerY(), EPS);
+    }
+
+    @Test
+    void offCenterNearSquareStaysBoxAndKeepsCenter() {
+        ActorHullRules.Hull hull = ActorHullRules.fromMesh(ActorHullRules.Kind.NPC,
+            15f, 15f, 64f, 1f, 0f, 1f, false);
+        assertEquals(ActorHullRules.Shape.BOX, hull.shape());
+        assertEquals(1f, hull.centerX(), EPS);
+        assertEquals(0f, hull.centerY(), EPS);
+    }
+
+    @Test
+    void centeredAndRecordHullsCarryZeroCenter() {
+        // Zero-center regression: centered mesh and every record
+        // fallback pose exactly as before this field existed.
+        ActorHullRules.Hull mesh = ActorHullRules.fromMesh(ActorHullRules.Kind.NPC,
+            15f, 15f, 64f, 0f, 0f, 2f, false);
+        assertEquals(ActorHullRules.Shape.CYLINDER, mesh.shape());
+        assertEquals(0f, mesh.centerX(), EPS);
+        assertEquals(0f, mesh.centerY(), EPS);
+
+        ActorHullRules.Hull npc = ActorHullRules.forNpc(npc(false), race(1.1f, 0.9f, 1.2f, 1.0f), 1f);
+        assertEquals(0f, npc.centerX(), EPS);
+        assertEquals(0f, npc.centerY(), EPS);
+
+        EsmCreature creature = new EsmCreature();
+        creature.scale = 0.5f;
+        ActorHullRules.Hull fallback = ActorHullRules.forCreature(creature, 1f, null, null);
+        assertEquals(0f, fallback.centerX(), EPS);
+        assertEquals(0f, fallback.centerY(), EPS);
+    }
+
+    @Test
+    void creatureMeshCenterScalesByRefAndCreatureScale() {
+        // Uniform scale 1.5 * 2 = 3 over the mesh center (2, -3).
+        EsmCreature creature = new EsmCreature();
+        creature.scale = 2f;
+        ActorHullRules.Hull hull = ActorHullRules.forCreature(creature, 1.5f,
+            new float[] {10f, 40f, 20f}, new float[] {2f, -3f});
+        assertEquals(ActorHullRules.Source.MESH_EXTENTS, hull.source());
+        assertEquals(ActorHullRules.Shape.BOX, hull.shape());
+        assertEquals(30f, hull.halfX(), EPS);
+        assertEquals(6f, hull.centerX(), EPS);
+        assertEquals(-9f, hull.centerY(), EPS);
+    }
+
+    @Test
+    void nonFiniteCenterStaysBoxAndSanitizesToZero() {
+        // The pick reads the raw center (NaN never equals zero, so
+        // the near-square footprint stays a box); the stored offset
+        // drops the NaN component but keeps the finite one.
+        ActorHullRules.Hull hull = ActorHullRules.fromMesh(ActorHullRules.Kind.NPC,
+            15f, 15f, 64f, Float.NaN, 5f, 1f, false);
+        assertEquals(ActorHullRules.Shape.BOX, hull.shape());
+        assertEquals(0f, hull.centerX(), EPS);
+        assertEquals(5f, hull.centerY(), EPS);
+    }
 }
