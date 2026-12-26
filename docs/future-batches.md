@@ -321,6 +321,23 @@ weapon-type change while werewolf (wired for player and NPCs)
 and the WolfRun loop while running unarmed — the loop lifecycle
 needs voice management and stays in the pool.
 
+### Batch AB — shipped, with seams left
+
+Swing timing is wired for both sides: NPC swings run the full
+wind-up, release, hit-key, and follow segments at weapon speed
+with the sampled strength, and the player swing now charges on
+hold and strikes at the hit key with the sampled strength
+instead of a flat 1.0 at press. Reach is gated at swing start
+only (upstream re-checks at prepareHit; not ported). The vampire
+contraction particle premise was false: upstream plays no
+particle at the vampirism edge (rebuild only), and the generic
+per-effect hit particle already covers first application.
+Projectile silver ships: silver projectiles multiply werewolf
+victim damage in upstream order (after normal-weapon resist,
+before the knockout multiplier), through the new 10-arg
+`resolveRanged`. Left behind: timing feel is headless-verified
+only, and projectile silver does not feed armor wear.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -331,8 +348,6 @@ VISUAL need a GL run to confirm.
 
 ### Combat and magic
 
-- Swing-timing wiring: `SwingTimingRules` exist; press, release, and
-  hit moment into player and NPC swings (anim-segment splits). M
 
 ### AI, dialogue, and quests
 
@@ -374,9 +389,7 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - Socucius dialogue sequencing in chargen. M
-- WolfRun werewolf run loop (equip one-shot shipped Batch AA),
-  projectile silver (melee silver shipped). S each
-- Vampire contraction particle. S
+- WolfRun werewolf run loop (equip one-shot shipped Batch AA). S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
 - New-game reset paths that clear per-run state, audited against
