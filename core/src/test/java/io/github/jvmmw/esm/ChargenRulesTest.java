@@ -3,6 +3,7 @@ package io.github.jvmmw.esm;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -86,6 +87,74 @@ class ChargenRulesTest {
         // Step numbers increment before the sound/key lookup (:47, :54).
         assertEquals("vo\\misc\\chargen qa10.wav",
             ChargenRules.generateClassStep(9, "Q", "A", "B", "C", 0).soundPath());
+    }
+
+    // Scripted Random: values are consumed in queue order, each
+    // reduced modulo the requested bound; draws() counts them.
+    private static final class ScriptedRandom extends Random {
+        private static final long serialVersionUID = 1L;
+        private final int[] values;
+        private int pos;
+
+        ScriptedRandom(int... values) {
+            this.values = values;
+        }
+
+        @Override
+        public int nextInt(int bound) {
+            return Math.floorMod(values[pos++], bound);
+        }
+
+        int draws() {
+            return pos;
+        }
+    }
+
+    // charactercreation.cpp:660, 61 @ f4bec41: one roll per
+    // question shown, from the shared source at show time. An
+    // interleaved draw between questions shifts only questions
+    // not yet rolled (a pre-roll would give Q2 the interleave
+    // value 4 -> order {2,0,1}).
+    @Test
+    void lazyNextQuestionInterleaved() {
+        ScriptedRandom random = new ScriptedRandom(2, 4, 0, 5);
+        ChargenRules.QuestionStep q0 = ChargenRules.nextQuestion(0, "Q0", "One", "Two", "Three", random);
+        assertEquals(1, random.draws());
+        assertEquals(1, q0.responses().get(0).specialization());
+        assertEquals(0, q0.responses().get(1).specialization());
+        assertEquals(2, q0.responses().get(2).specialization());
+        // Interleaved draw on the same source (other chargen RNG).
+        assertEquals(4, random.nextInt(100));
+        ChargenRules.QuestionStep q1 = ChargenRules.nextQuestion(1, "Q1", "One", "Two", "Three", random);
+        assertEquals(3, random.draws());
+        assertEquals(0, q1.responses().get(0).specialization());
+        assertEquals(1, q1.responses().get(1).specialization());
+        assertEquals(2, q1.responses().get(2).specialization());
+        // The earlier question is unaffected by the interleave.
+        assertEquals(1, q0.responses().get(0).specialization());
+    }
+
+    // charactercreation.cpp:544, 649 @ f4bec41: step 10 ends the
+    // quiz (result), past steps bail; neither rolls. A null
+    // Random keeps the AnswerOne/Two/Three order (roll 0).
+    @Test
+    void lazyNextQuestionTermination() {
+        ScriptedRandom random = new ScriptedRandom(5);
+        ChargenRules.QuestionStep q9 = ChargenRules.nextQuestion(9, "Q", "One", "Two", "Three", random);
+        assertEquals("vo\\misc\\chargen qa10.wav", q9.soundPath());
+        assertEquals(2, q9.responses().get(0).specialization());
+        assertEquals(1, random.draws());
+        assertNull(ChargenRules.nextQuestion(10, "Q", "One", "Two", "Three", random));
+        assertNull(ChargenRules.nextQuestion(-1, "Q", "One", "Two", "Three", random));
+        assertEquals(1, random.draws());
+        assertTrue(ChargenRules.hasNextQuestion(0));
+        assertTrue(ChargenRules.hasNextQuestion(9));
+        assertFalse(ChargenRules.hasNextQuestion(10));
+        assertFalse(ChargenRules.hasNextQuestion(-1));
+        ChargenRules.QuestionStep unrolled = ChargenRules.nextQuestion(0, "Q", "One", "Two", "Three", null);
+        assertEquals(0, unrolled.responses().get(0).specialization());
+        assertEquals(1, unrolled.responses().get(1).specialization());
+        assertEquals(2, unrolled.responses().get(2).specialization());
     }
 
     // charactercreation.cpp:531-537 @ f4bec41: chosen specialization ticks.

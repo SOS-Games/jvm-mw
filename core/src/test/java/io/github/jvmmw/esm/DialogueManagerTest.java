@@ -24,8 +24,11 @@ class DialogueManagerTest {
         int derived = 50;
         boolean detected;
         int bounty;
+        boolean creature;
+        String id = "Aldred";
         Map<String, EsmDial> dials = Map.of();
-        @Override public String actorId() { return "Aldred"; }
+        @Override public boolean isCreature() { return creature; }
+        @Override public String actorId() { return id; }
         @Override public int derivedDisposition() { return derived; }
         @Override public boolean detected() { return detected; }
         @Override public int playerBounty() { return bounty; }
@@ -36,9 +39,12 @@ class DialogueManagerTest {
         int base = 50;
         boolean dead;
         boolean talked;
+        boolean npc = true;
+        String id = "Aldred";
         int derivedMinusCharm;
         final FakeConditions conditions = new FakeConditions();
-        @Override public String actorId() { return "Aldred"; }
+        @Override public String actorId() { return id; }
+        @Override public boolean isNpc() { return npc; }
         @Override public boolean isDead() { return dead; }
         @Override public boolean hasTalkedToPlayer() { return talked; }
         @Override public void markTalkedToPlayer() { talked = true; }
@@ -125,6 +131,25 @@ class DialogueManagerTest {
 
     private static EsmDial greetingDial(String response) {
         return dial("Greeting", EsmDial.TYPE_GREETING, info("greetingInfo", response));
+    }
+
+    // Creature actor per filter.cpp:84 (type != NPC) and the
+    // dialoguemanagerimp.cpp isNpc guards: the integrator must flip
+    // both ActorState.isNpc and Conditions.isCreature together.
+    private static FakeActor creatureActor(String id) {
+        FakeActor actor = new FakeActor();
+        actor.npc = false;
+        actor.id = id;
+        actor.conditions.creature = true;
+        actor.conditions.id = id;
+        return actor;
+    }
+
+    private static EsmDial greetingDial(String id, String response, String actor, int disposition) {
+        EsmDialInfo info = info(id, response);
+        info.actor = actor;
+        info.disposition = disposition;
+        return dial("Greeting", EsmDial.TYPE_GREETING, info);
     }
 
     @Test
@@ -462,5 +487,131 @@ class DialogueManagerTest {
         DialogueManager learned = manager(dialMap(), new FakeJournal(), new FakePersuasion());
         learned.addTopic("Meyena");
         assertEquals(Set.of("meyena"), learned.knownTopics());
+    }
+
+    // Creature greeting selection (filter.cpp:92-96, :101-102,
+    // :221-222 @ f4bec41): a creature matches only INFO rows naming
+    // its own id, and the disposition gate always passes.
+    // Hand table, creature derived 0: generic (no actor) rejected;
+    // own-id row with disposition 90 accepted (an NPC at derived 0
+    // would fail 0 >= 90). First match wins after the rejection.
+    @Test
+    void creatureGreetingPicksActorSpecificInfoPastGenericAndDisposition() {
+        EsmDialInfo generic = info("genericInfo", "Generic hello");
+        EsmDialInfo own = info("ownInfo", "Creature hello");
+        own.actor = "Talker";
+        own.disposition = 90;
+        Map<String, EsmDial> dials = dialMap(
+            dial("Greeting", EsmDial.TYPE_GREETING, generic, own));
+        FakeActor actor = creatureActor("Talker");
+        actor.conditions.derived = 0;
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        RecordingSink sink = new RecordingSink();
+        assertTrue(manager.startDialogue(actor, sink));
+        assertEquals(List.of("Creature hello"), sink.texts);
+        assertTrue(actor.talked);
+        assertEquals("Greeting", manager.getLastTopic());
+    }
+
+    @Test
+    void creatureWithoutActorSpecificGreetingGetsNoResponse() {
+        // filter.cpp:92-96: with only a generic greeting row the
+        // search finds nothing and startDialogue returns false
+        // (dialoguemanagerimp.cpp:196 @ f4bec41).
+        Map<String, EsmDial> dials = dialMap(greetingDial("Generic hello"));
+        FakeActor actor = creatureActor("Talker");
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        RecordingSink sink = new RecordingSink();
+        assertFalse(manager.startDialogue(actor, sink));
+        assertTrue(sink.texts.isEmpty());
+        assertFalse(actor.talked);
+    }
+
+    // Creature disposition never swings (dialoguemanagerimp.cpp:130,
+    // :444, :585 @ f4bec41 NPC guards). Hand table against the NPC
+    // control goodbyeCommitClampsToDerivedMinusCharmRange (base 50,
+    // +60 permanent barter, zero 20 -> committed 80): the same
+    // inputs on a creature leave base 50 and the triple at zero.
+    @Test
+    void creatureDispositionNeverSwings() {
+        Map<String, EsmDial> dials = dialMap(
+            greetingDial("ownInfo", "Creature hello", "Talker", 0));
+        FakeActor actor = creatureActor("Talker");
+        actor.derivedMinusCharm = 20;
+        DialogueManager manager = manager(dials, new FakeJournal(), new FakePersuasion());
+        assertTrue(manager.startDialogue(actor, new RecordingSink()));
+        manager.updateOriginalDisposition();
+        manager.applyBarterDispositionChange(60);
+        assertEquals(0, manager.getCurrentDisposition());
+        assertEquals(0, manager.getPermanentDispositionChange());
+        assertEquals(50, actor.base);
+        manager.goodbyeSelected();
+        assertEquals(50, actor.base);
+    }
+
+    // Derived disposition reads -1 (bar hidden) for a creature
+    // (mwgui/dialogue.cpp:792 @ f4bec41; the calc itself is
+    // NPC-only, mechanicsmanagerimp.cpp:486-489), while an NPC
+    // conversation still reports the live conditions value.
+    @Test
+    void creatureDerivedDispositionHiddenWhileNpcShows() {
+        Map<String, EsmDial> dials = dialMap(greetingDial("Hello"));
+        DialogueManager npcManager = manager(dials, new FakeJournal(), new FakePersuasion());
+        assertTrue(npcManager.startDialogue(new FakeActor(), new RecordingSink()));
+        assertEquals(50, npcManager.derivedDisposition());
+
+        Map<String, EsmDial> creatureDials = dialMap(
+            greetingDial("ownInfo", "Creature hello", "Talker", 0));
+        FakeActor creature = creatureActor("Talker");
+        creature.conditions.derived = 50;
+        DialogueManager creatureManager = manager(
+            creatureDials, new FakeJournal(), new FakePersuasion());
+        assertTrue(creatureManager.startDialogue(creature, new RecordingSink()));
+        assertEquals(-1, creatureManager.derivedDisposition());
+    }
+
+    // Service refusal for creatures runs the same Filter::list
+    // gates upstream (filter.cpp:747-749 @ f4bec41): testActor
+    // first, then testDisposition. Hand table, info disposition
+    // 80, creature derived 95: a generic refusal row (no actor)
+    // is rejected by testActor (:92-96) before disposition is
+    // consulted, so no refusal shows; an own-id refusal row
+    // passes testActor and the creature disposition branch
+    // (:221-222) accepts it even though the inverted NPC gate
+    // would fail at 95 (95 < 80 is false, see
+    // serviceRefusalUsesInvertedDisposition).
+    @Test
+    void creatureServiceRefusalNeedsOwnIdRowThenIgnoresGate() {
+        EsmDialInfo genericRefusal = info("refusalInfo", "No service for you");
+        genericRefusal.disposition = 80;
+        Map<String, EsmDial> genericDials = dialMap(
+            greetingDial("ownInfo", "Creature hello", "Talker", 0),
+            dial("Service Refusal", EsmDial.TYPE_TOPIC, genericRefusal));
+        FakeActor genericActor = creatureActor("Talker");
+        genericActor.conditions.derived = 95;
+        DialogueManager genericManager = manager(
+            genericDials, new FakeJournal(), new FakePersuasion());
+        RecordingSink genericSink = new RecordingSink();
+        assertTrue(genericManager.startDialogue(genericActor, genericSink));
+        assertFalse(genericManager.checkServiceRefused(
+            genericSink, DialogueManager.ServiceType.BARTER));
+        assertEquals(1, genericSink.texts.size());
+
+        EsmDialInfo ownRefusal = info("refusalInfo", "No service for you");
+        ownRefusal.actor = "Talker";
+        ownRefusal.disposition = 80;
+        Map<String, EsmDial> ownDials = dialMap(
+            greetingDial("ownInfo", "Creature hello", "Talker", 0),
+            dial("Service Refusal", EsmDial.TYPE_TOPIC, ownRefusal));
+        FakeActor ownActor = creatureActor("Talker");
+        ownActor.conditions.derived = 95;
+        DialogueManager ownManager = manager(
+            ownDials, new FakeJournal(), new FakePersuasion());
+        RecordingSink ownSink = new RecordingSink();
+        assertTrue(ownManager.startDialogue(ownActor, ownSink));
+        assertTrue(ownManager.checkServiceRefused(
+            ownSink, DialogueManager.ServiceType.BARTER));
+        assertEquals("Service Refusal", ownSink.titles.get(1));
+        assertEquals("No service for you", ownSink.texts.get(1));
     }
 }

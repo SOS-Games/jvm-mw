@@ -3777,6 +3777,7 @@ public final class CellSceneBuilder {
                     return 0f;
                 }
             });
+            java.util.List<Matrix4> keptLocals = new java.util.ArrayList<>();
             for (GroundcoverPlacer.Entry entry : modelEntry.getValue()) {
                 float dx = entry.pos[0] - cx;
                 float dy = entry.pos[1] - cy;
@@ -3788,6 +3789,14 @@ public final class CellSceneBuilder {
                 // no height snap, no slope test.
                 Matrix4 local = new Matrix4();
                 EsmTransforms.setLocal(local, entry.pos, entry.rot, entry.scale);
+                keptLocals.add(local);
+            }
+            // Instanced draw per model when the batch gate passes (Batch AH);
+            // any failure keeps the merged FarPlacement path below.
+            if (tryInstancedGroundcover(modelEntry.getKey(), tileKey, keptLocals)) {
+                continue;
+            }
+            for (Matrix4 local : keptLocals) {
                 FarPlacement rec = new FarPlacement(modelEntry.getKey(), local, null);
                 rec.groundcover = true;
                 if (!started) {
@@ -3800,6 +3809,124 @@ public final class CellSceneBuilder {
         }
         flushFarChunk();
         return true;
+    }
+
+    /**
+     * Instanced grass for one model on one tile (Batch AH): one batch per
+     * template submesh plus a carrier MeshGpu whose local box is the union
+     * of placed instances (the renderer culls from that box, so a
+     * template-local box would cull wrong). False on any shape, GL, or
+     * morph/skin gate — the caller keeps the merged bake untouched.
+     */
+    private boolean tryInstancedGroundcover(String model, long tileKey,
+            java.util.List<Matrix4> locals) {
+        if (locals.size() < GrassInstancedMesh.MIN_INSTANCES
+                || !GrassInstancedMesh.instancingAvailable()) {
+            return false;
+        }
+        try {
+            SceneNode template = GpuCache.meshTemplate(TexturePaths.normalizeMeshPath(model));
+            if (template == null) {
+                return false;
+            }
+            java.util.List<MeshGpu> srcs = new java.util.ArrayList<>();
+            java.util.List<Matrix4> chains = new java.util.ArrayList<>();
+            collectInstancedSubmeshes(template, new Matrix4(), srcs, chains);
+            if (srcs.isEmpty()) {
+                return false;
+            }
+            java.util.List<GrassInstancedMesh> batches = new java.util.ArrayList<>();
+            for (int i = 0; i < srcs.size(); i++) {
+                MeshGpu src = srcs.get(i);
+                if (src.verts == null || src.indices == null || src.morphTargets != null
+                        || src.hasSkinBones()
+                        || !GrassInstancedMesh.useInstancing(
+                            src.verts.length / MeshGpu.STRIDE_FLOATS, src.indices.length,
+                            locals.size(), true)) {
+                    return false;
+                }
+                java.util.List<Matrix4> placed = new java.util.ArrayList<>(locals.size());
+                for (Matrix4 local : locals) {
+                    placed.add(new Matrix4(local).mul(chains.get(i)));
+                }
+                GrassInstancedMesh batch = GpuCache.grassBatch(
+                    model + "|" + tileKey + "|" + i + "|" + farSignature(src),
+                    src.verts, src.indices, GrassInstancedMesh.packMatrices(placed));
+                if (batch == null) {
+                    return false;
+                }
+                batches.add(batch);
+            }
+            SceneNode host = tileNodes.getOrDefault(tileKey, buildingRoot);
+            if (host == null) {
+                return false;
+            }
+            com.badlogic.gdx.math.Vector3 corner = new com.badlogic.gdx.math.Vector3();
+            for (int i = 0; i < srcs.size(); i++) {
+                MeshGpu src = srcs.get(i);
+                MeshGpu carrier = new MeshGpu(src.verts, src.indices);
+                carrier.farChunk = true;
+                copyFarMaterial(carrier, src);
+                // Forced cutout material, as in emitFarGroup (groundcover.cpp:357-360 @ f4bec41).
+                carrier.groundcover = true;
+                carrier.alphaTest = true;
+                carrier.alphaBlend = false;
+                carrier.alphaFunc = 6;
+                carrier.alphaRef = 128f / 255f;
+                carrier.cull = false;
+                carrier.depthWrite = true;
+                carrier.depthTest = true;
+                carrier.grass = batches.get(i);
+                carrier.localMin[0] = carrier.localMin[1] = carrier.localMin[2]
+                    = Float.POSITIVE_INFINITY;
+                carrier.localMax[0] = carrier.localMax[1] = carrier.localMax[2]
+                    = Float.NEGATIVE_INFINITY;
+                for (Matrix4 local : locals) {
+                    Matrix4 m = new Matrix4(local).mul(chains.get(i));
+                    for (int x = 0; x < 2; x++) {
+                        for (int y = 0; y < 2; y++) {
+                            for (int z = 0; z < 2; z++) {
+                                corner.set(
+                                    x == 0 ? src.localMin[0] : src.localMax[0],
+                                    y == 0 ? src.localMin[1] : src.localMax[1],
+                                    z == 0 ? src.localMin[2] : src.localMax[2]);
+                                corner.mul(m);
+                                carrier.localMin[0] = Math.min(carrier.localMin[0], corner.x);
+                                carrier.localMin[1] = Math.min(carrier.localMin[1], corner.y);
+                                carrier.localMin[2] = Math.min(carrier.localMin[2], corner.z);
+                                carrier.localMax[0] = Math.max(carrier.localMax[0], corner.x);
+                                carrier.localMax[1] = Math.max(carrier.localMax[1], corner.y);
+                                carrier.localMax[2] = Math.max(carrier.localMax[2], corner.z);
+                            }
+                        }
+                    }
+                }
+                farChunkMeshes.add(carrier);
+                farChunks++;
+                host.meshes.add(new MeshInstance(carrier));
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Template submeshes with their node-chain matrix, mirroring
+     *  appendFarTemplate: the root local never contributes (the placement
+     *  overwrites it), child locals multiply down the chain. */
+    private static void collectInstancedSubmeshes(SceneNode node, Matrix4 chainOfNode,
+            java.util.List<MeshGpu> srcs, java.util.List<Matrix4> chains) {
+        if (!node.skipMeshes) {
+            for (int i = 0; i < node.meshes.size(); i++) {
+                srcs.add(node.meshes.get(i).mesh);
+                chains.add(new Matrix4(chainOfNode));
+            }
+        }
+        for (int i = 0; i < node.children.size(); i++) {
+            SceneNode child = node.children.get(i);
+            collectInstancedSubmeshes(child, new Matrix4(chainOfNode).mul(child.local),
+                srcs, chains);
+        }
     }
 
     /** One kept far placement awaiting chunk merge (phase 67). */

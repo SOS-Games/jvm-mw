@@ -130,6 +130,8 @@ public final class ForwardRenderer {
     /** GPU-skinning variants of solid/cutout (locations 5/6, u_bones[64]); plain frags. */
     private final WorldProg solidSkin;
     private final WorldProg cutoutSkin;
+    /** Instanced cutout variant for grass carriers (Batch AH); plain frag. */
+    private final WorldProg cutoutInstanced;
     /** SHADOWS variants of the three above, compiled on first use. Null until then. */
     private WorldProg solidSh;
     private WorldProg cutoutSh;
@@ -137,6 +139,7 @@ public final class ForwardRenderer {
     /** SHADOWS skinning variants, compiled with the shadow set on first use. Null until then. */
     private WorldProg solidSkinSh;
     private WorldProg cutoutSkinSh;
+    private WorldProg cutoutInstancedSh;
     /** Program set for this frame: the shadow variants while shadows run, else the plain ones. */
     private WorldProg progSolid;
     private WorldProg progCutout;
@@ -144,6 +147,7 @@ public final class ForwardRenderer {
     /** Skinning program set for this frame, shadow variants under frameShadows like the rest. */
     private WorldProg progSolidSkin;
     private WorldProg progCutoutSkin;
+    private WorldProg progCutoutInstanced;
     private WorldProg world;
     /**
      * Shadow switches. {@link #shadowsWanted} starts from the
@@ -751,9 +755,16 @@ public final class ForwardRenderer {
         final boolean skinning;
 
         WorldProg(boolean alphaTest, boolean landBlend, boolean shadows, boolean skinning) {
+            this(alphaTest, landBlend, shadows, skinning, false);
+        }
+
+        WorldProg(boolean alphaTest, boolean landBlend, boolean shadows, boolean skinning,
+                boolean instanced) {
             this.landBlend = landBlend;
             this.skinning = skinning;
-            program = compile(skinning ? VERT_SKIN : VERT, worldFrag(alphaTest, landBlend, shadows));
+            program = compile(skinning ? VERT_SKIN
+                : instanced ? GrassInstancedMesh.VERT_INSTANCED : VERT,
+                worldFrag(alphaTest, landBlend, shadows));
             uMvp = Gdx.gl.glGetUniformLocation(program, "u_mvp");
             uModel = Gdx.gl.glGetUniformLocation(program, "u_model");
             uView = Gdx.gl.glGetUniformLocation(program, "u_view");
@@ -866,11 +877,13 @@ public final class ForwardRenderer {
         land = new WorldProg(false, true, false, false);
         solidSkin = new WorldProg(false, false, false, true);
         cutoutSkin = new WorldProg(true, false, false, true);
+        cutoutInstanced = new WorldProg(true, false, false, false, true);
         progSolid = solid;
         progCutout = cutout;
         progLand = land;
         progSolidSkin = solidSkin;
         progCutoutSkin = cutoutSkin;
+        progCutoutInstanced = cutoutInstanced;
         shadowClearOne.clear();
         shadowClearOne.put(1f);
         shadowClearOne.flip();
@@ -1077,6 +1090,7 @@ public final class ForwardRenderer {
         progLand = frameShadows ? landSh : land;
         progSolidSkin = frameShadows ? solidSkinSh : solidSkin;
         progCutoutSkin = frameShadows ? cutoutSkinSh : cutoutSkin;
+        progCutoutInstanced = frameShadows ? cutoutInstancedSh : cutoutInstanced;
         shadowsActive = frameShadows;
         if (!frameShadows) {
             ShadowProbe.recordFrame(false, 0, 0);
@@ -1490,6 +1504,7 @@ public final class ForwardRenderer {
             solidSkinProg = ssSh.program;
             WorldProg csSh = new WorldProg(true, false, true, true);
             cutoutSkinProg = csSh.program;
+            WorldProg ciSh = new WorldProg(true, false, true, false, true);
             depthSolid = compile(VERT, DEPTH_FRAG);
             depthCut = compile(VERT, DEPTH_FRAG_CUTOUT);
             depthSolidSkin = compile(VERT_SKIN, DEPTH_FRAG);
@@ -1502,6 +1517,7 @@ public final class ForwardRenderer {
             landSh = lSh;
             solidSkinSh = ssSh;
             cutoutSkinSh = csSh;
+            cutoutInstancedSh = ciSh;
             depthSolidProg = depthSolid;
             depthCutoutProg = depthCut;
             depthSolidSkinProg = depthSolidSkin;
@@ -1754,6 +1770,7 @@ public final class ForwardRenderer {
         // switches to them per mesh, and useWorld alone does not re-prepare.
         prepareOne(progSolidSkin, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
         prepareOne(progCutoutSkin, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
+        prepareOne(progCutoutInstanced, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
     }
 
     private void prepareOne(WorldProg prog, PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
@@ -2381,7 +2398,13 @@ public final class ForwardRenderer {
             }
         }
         boolean skin = !mesh.landBlend && gpuSkinActive(inst);
+        boolean instancedGrass = !mesh.landBlend && !skin && mesh.grass != null
+            && mesh.grass.vao != 0
+            && GrassInstancedMesh.useInstancing(
+                mesh.grass.verts.length / MeshGpu.STRIDE_FLOATS, mesh.grass.indexCount,
+                mesh.grass.instanceCount, GrassInstancedMesh.instancingAvailable());
         useWorld(mesh.landBlend ? progLand
+            : instancedGrass ? progCutoutInstanced
             : skin ? (mesh.alphaTest ? progCutoutSkin : progSolidSkin)
             : mesh.alphaTest ? progCutout : progSolid);
         if (skin) {
@@ -2484,8 +2507,12 @@ public final class ForwardRenderer {
         } else {
             Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
         }
-        Gdx.gl30.glBindVertexArray(mesh.vao);
-        Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+        if (instancedGrass) {
+            mesh.grass.drawInstanced(mesh.primitive);
+        } else {
+            Gdx.gl30.glBindVertexArray(mesh.vao);
+            Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+        }
         if (!reflection) {
             mesh.drawStamp = MeshGpu.drawClock;
         }

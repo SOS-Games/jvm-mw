@@ -42,6 +42,8 @@ public final class GpuCache {
     private static final Map<String, NifSceneBuilder> nifs = new ConcurrentHashMap<>();
     private static final Map<String, SceneNode> meshTemplates = new ConcurrentHashMap<>();
     private static final Map<String, SceneNode> boneTemplates = new ConcurrentHashMap<>();
+    /** Grass instanced batches by caller key (model + tile + submesh); see grassBatch. */
+    private static final Map<String, GrassInstancedMesh> grassBatches = new ConcurrentHashMap<>();
     /**
      * Merged-content generation last bound by the app (the
      * {@code ProbeContent.bind} idiom). Recorded only: binding never
@@ -238,6 +240,55 @@ public final class GpuCache {
         return template;
     }
 
+    // ---- Grass instanced batches (batch AH W2) ----
+    // One uploaded batch per key (caller builds model+tile+submesh keys);
+    // first publish wins and the loser batch is disposed, mirroring the
+    // nifs/meshTemplates putIfAbsent idiom above. Null when instancing
+    // is gated out or upload fails: the caller keeps the merged draw.
+
+    /** Cached instanced batch for key, uploading on first use; null falls back to merged. */
+    public static GrassInstancedMesh grassBatch(String key, float[] baseVerts,
+            short[] baseIndices, float[] packedInstances) {
+        if (key == null || key.isEmpty()) {
+            return null;
+        }
+        GrassInstancedMesh hit = grassBatches.get(key);
+        if (hit != null) {
+            return hit;
+        }
+        GrassInstancedMesh batch = GrassInstancedMesh.upload(baseVerts, baseIndices, packedInstances);
+        if (batch == null) {
+            return null;
+        }
+        GrassInstancedMesh prev = grassBatches.putIfAbsent(key, batch);
+        if (prev != null) {
+            batch.dispose();
+            return prev;
+        }
+        return batch;
+    }
+
+    /** Cached batch for key without uploading, or null (pure lookup; headless-safe). */
+    public static GrassInstancedMesh grassBatch(String key) {
+        return key == null ? null : grassBatches.get(key);
+    }
+
+    /** Drop and dispose one grass batch (cell unload); missing keys no-op. */
+    public static void evictGrassBatch(String key) {
+        if (key == null) {
+            return;
+        }
+        GrassInstancedMesh batch = grassBatches.remove(key);
+        if (batch != null) {
+            batch.dispose();
+        }
+    }
+
+    /** Live grass instanced batches held by this cache. */
+    public static int grassBatchCount() {
+        return grassBatches.size();
+    }
+
     public static SceneNode boneTemplate(String vfs) throws Exception {
         SceneNode hit = boneTemplates.get(vfs);
         if (hit != null) {
@@ -256,6 +307,10 @@ public final class GpuCache {
         parsed.clear();
         meshTemplates.clear();
         boneTemplates.clear();
+        for (GrassInstancedMesh batch : grassBatches.values()) {
+            batch.dispose();
+        }
+        grassBatches.clear();
         TEXTURES.disposeAll();
         if (whiteTex != 0) {
             TEXTURE_CACHE.forgetTexture(whiteTex);

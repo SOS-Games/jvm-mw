@@ -1639,7 +1639,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                         if (pick.winner == 1 && pick.npc == null && pick.ref != null && loadedCell != null) {
                             io.github.jvmmw.esm.EsmCreature carrier = loadedCell.creatures.get(
                                 pick.ref.refId.toLowerCase(java.util.Locale.ROOT));
-                            if (carrier != null && CreatureTravelRules.canOfferTravel(carrier)) {
+                            // creature.cpp:474-492 @ f4bec41: alive and not knocked
+                            // down talks regardless of travel service; dead
+                            // creatures arrive as corpse picks (winner 6).
+                            if (carrier != null && (cellBuilder == null
+                                    || !cellBuilder.actorKnockedDown(carrier.id))) {
                                 openDialogue(carrier);
                                 return true;
                             }
@@ -6847,7 +6851,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             loadedCell.spells,
             new java.util.ArrayList<>(loadedCell.spells.values()),
             loadedCell.skillsByIndex,
-            ChargenQuestionTexts.buildSteps(io.github.jvmmw.fallback.FallbackMap.shared(), combatRng));
+            java.util.List.of());
         chargenController.setPlayerRecord(loadedCell.npcs.get("player"));
         chargenController.setEffectsByIndex(loadedCell.magicEffectsByIndex);
         chargenFed = true;
@@ -10815,6 +10819,354 @@ public final class JvmMwApp extends ApplicationAdapter {
         };
     }
 
+    /** Creature speaker state (creature.cpp:485-486 @ f4bec41): non-NPC
+     *  terms; the manager guards every disposition write behind isNpc. */
+    private DialogueManager.ActorState talkActorState(io.github.jvmmw.esm.EsmCreature creature) {
+        return new DialogueManager.ActorState() {
+            @Override
+            public boolean isNpc() {
+                return false;
+            }
+
+            @Override
+            public String actorId() {
+                return creature.id == null ? "" : creature.id;
+            }
+
+            @Override
+            public boolean hasTalkedToPlayer() {
+                return talkedActorIds.contains(actorId().toLowerCase(java.util.Locale.ROOT));
+            }
+
+            @Override
+            public void markTalkedToPlayer() {
+                talkedActorIds.add(actorId().toLowerCase(java.util.Locale.ROOT));
+            }
+
+            @Override
+            public int getBaseDisposition() {
+                return 0;
+            }
+
+            @Override
+            public void setBaseDisposition(int value) {
+                // Creature disposition is never stored (manager NPC-guards).
+            }
+
+            @Override
+            public String actorName() {
+                return creature.name == null || creature.name.isEmpty() ? actorId() : creature.name;
+            }
+
+            @Override
+            public DialogueFilter.Conditions conditions() {
+                return talkConditions(creature);
+            }
+
+            @Override
+            public DialogueDefines.Context definesContext() {
+                return talkDefinesContext(creature);
+            }
+
+            @Override
+            public int derivedMinusCharm() {
+                return 0;
+            }
+        };
+    }
+
+    /** Creature filter conditions: actor terms from the record, player
+     *  terms shared with the NPC path; race/class/faction stay unset. */
+    private DialogueFilter.Conditions talkConditions(io.github.jvmmw.esm.EsmCreature creature) {
+        return new DialogueFilter.Conditions() {
+            @Override
+            public boolean isCreature() {
+                return true;
+            }
+
+            @Override
+            public String actorId() {
+                return creature.id == null ? "" : creature.id;
+            }
+
+            @Override
+            public int actorLevel() {
+                return creature.level;
+            }
+
+            @Override
+            public boolean actorWerewolf() {
+                return cellBuilder != null && cellBuilder.actorWerewolf(creature.id);
+            }
+
+            @Override
+            public int actorReputation() {
+                return reputationOf(creature.id);
+            }
+
+            @Override
+            public int playerReputation() {
+                return playerStats.getReputation();
+            }
+
+            @Override
+            public int playerBounty() {
+                return playerStats.getBounty();
+            }
+
+            @Override
+            public java.util.Map<String, Integer> playerFactionRanks() {
+                return playerStats.factionRanks();
+            }
+
+            @Override
+            public int playerFactionRank(String factionId) {
+                return playerStats.getFactionRank(factionId);
+            }
+
+            @Override
+            public boolean playerExpelled(String factionId) {
+                return playerStats.getExpelled(factionId);
+            }
+
+            @Override
+            public boolean hasFactionRankSkillRequirements(String factionId, int rank) {
+                return FactionRankRules.hasSkillRequirements(factionRecord(factionId), rank,
+                    playerBaseSkills(), playerBaseAttributes());
+            }
+
+            @Override
+            public boolean hasFactionRankReputationRequirements(String factionId, int rank) {
+                io.github.jvmmw.esm.EsmFaction faction = factionRecord(factionId);
+                if (faction == null || rank < 0 || rank >= faction.rankData.length) {
+                    return false;
+                }
+                return playerStats.getFactionReputation(factionId)
+                    >= faction.rankData[rank].factReputation;
+            }
+
+            @Override
+            public int aiSetting(int argument) {
+                return switch (argument) {
+                    case 0 -> creature.aiHello;
+                    case 1 -> creature.aiFight;
+                    case 2 -> creature.aiFlee;
+                    case 3 -> creature.aiAlarm;
+                    default -> 0;
+                };
+            }
+
+            @Override
+            public String actorCellName() {
+                return loadedCell == null ? "" : loadedCell.name;
+            }
+
+            @Override
+            public int playerLevel() {
+                return playerStats.level();
+            }
+
+            @Override
+            public String playerRace() {
+                return playerIdentity.raceId == null ? "" : playerIdentity.raceId;
+            }
+
+            @Override
+            public int playerGender() {
+                return playerIdentity.female ? 1 : 0;
+            }
+
+            @Override
+            public int playerAttribute(int argument) {
+                return playerStats.attribute(argument);
+            }
+
+            @Override
+            public int playerSkill(int argument) {
+                return playerStats.skill(argument);
+            }
+
+            @Override
+            public int playerWerewolfKills() {
+                return playerStats.getWerewolfKills();
+            }
+
+            @Override
+            public boolean playerCommonDisease() {
+                return JvmMwApp.this.playerCommonDisease();
+            }
+
+            @Override
+            public boolean playerBlightDisease() {
+                return JvmMwApp.this.playerBlightDisease();
+            }
+
+            @Override
+            public boolean playerVampire() {
+                return cellBuilder != null
+                    && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_VAMPIRISM) > 0f;
+            }
+
+            @Override
+            public float playerHealth() {
+                return playerVitals.health;
+            }
+
+            @Override
+            public float playerMagicka() {
+                return playerVitals.magicka;
+            }
+
+            @Override
+            public float playerFatigue() {
+                return playerVitals.fatigue;
+            }
+
+            @Override
+            public int playerHealthPercent() {
+                return playerVitals.baseHealth > 0f
+                    ? (int) (100f * playerVitals.health / playerVitals.baseHealth) : 0;
+            }
+
+            @Override
+            public int journalIndex(String topicId) {
+                return journalStages.getOrDefault(topicId.toLowerCase(java.util.Locale.ROOT), 0);
+            }
+
+            @Override
+            public int inventoryCount(String itemId) {
+                return itemId == null ? 0 : playerStore.count(itemId);
+            }
+
+            @Override
+            public char globalType(String name) {
+                String key = name.toLowerCase(java.util.Locale.ROOT);
+                return scriptGlobals.containsKey(key)
+                    || (loadedCell != null && loadedCell.globals.containsKey(key)) ? 'f' : ' ';
+            }
+
+            @Override
+            public float globalFloat(String name) {
+                String key = name.toLowerCase(java.util.Locale.ROOT);
+                Float value = scriptGlobals.get(key);
+                if (value == null && loadedCell != null) {
+                    value = loadedCell.globals.get(key);
+                }
+                return value == null ? 0f : value;
+            }
+
+            @Override
+            public boolean inExteriorOrQuasiExterior() {
+                return loadedCell != null && !loadedCell.interior;
+            }
+
+            @Override
+            public int currentWeather() {
+                return currentWeatherCode();
+            }
+
+            @Override
+            public String playerCellName() {
+                return loadedCell == null ? "" : loadedCell.name;
+            }
+
+            @Override
+            public int actorHealthPercent() {
+                if (cellBuilder == null) {
+                    return 100;
+                }
+                io.github.jvmmw.actor.ActorVitals vitals = cellBuilder.actorVitalsByNpcId(creature.id);
+                if (vitals == null || vitals.maxHealth() <= 0f) {
+                    return 100;
+                }
+                return (int) (vitals.health / vitals.maxHealth() * 100f);
+            }
+
+            @Override
+            public int derivedDisposition() {
+                return -1;
+            }
+
+            @Override
+            public boolean detected() {
+                return true;
+            }
+
+            @Override
+            public int factionReaction(String faction1, String faction2) {
+                return dialogueManager == null ? 0
+                    : dialogueManager.getFactionReaction(faction1, faction2);
+            }
+
+            @Override
+            public EsmDial findDialogue(String id) {
+                return loadedCell == null ? null
+                    : loadedCell.dials.get(id.toLowerCase(java.util.Locale.ROOT));
+            }
+        };
+    }
+
+    /** Creature defines context: speaker name plus shared globals. */
+    private DialogueDefines.Context talkDefinesContext(io.github.jvmmw.esm.EsmCreature creature) {
+        return new DialogueDefines.Context() {
+            @Override
+            public String getActorName() {
+                return creature.name == null ? "" : creature.name;
+            }
+
+            @Override
+            public int getPCBounty() {
+                return playerStats.getBounty();
+            }
+
+            @Override
+            public String getCurrentCellName() {
+                return loadedCell == null ? "" : loadedCell.name;
+            }
+
+            @Override
+            public List<String> getGlobals() {
+                java.util.LinkedHashSet<String> names =
+                    new java.util.LinkedHashSet<>(scriptGlobals.keySet());
+                if (loadedCell != null) {
+                    names.addAll(loadedCell.globals.keySet());
+                }
+                return new ArrayList<>(names);
+            }
+
+            private float globalValue(String name) {
+                String key = name.toLowerCase(java.util.Locale.ROOT);
+                Float value = scriptGlobals.get(key);
+                if (value == null && loadedCell != null) {
+                    value = loadedCell.globals.get(key);
+                }
+                return value == null ? 0f : value;
+            }
+
+            @Override
+            public char getGlobalType(String name) {
+                String key = name.toLowerCase(java.util.Locale.ROOT);
+                return scriptGlobals.containsKey(key)
+                    || (loadedCell != null && loadedCell.globals.containsKey(key)) ? 'f' : ' ';
+            }
+
+            @Override
+            public int getGlobalShort(String name) {
+                return (int) globalValue(name);
+            }
+
+            @Override
+            public int getGlobalLong(String name) {
+                return (int) globalValue(name);
+            }
+
+            @Override
+            public float getGlobalFloat(String name) {
+                return globalValue(name);
+            }
+        };
+    }
+
     /** Live filter conditions over current game state (no open-time snapshot). */
     private DialogueFilter.Conditions talkConditions(EsmNpc npc) {
         return new DialogueFilter.Conditions() {
@@ -11211,7 +11563,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     /**
      * Open talk with a creature carrier (dialogue.cpp:588-590
      * @ f4bec41): the travel service row only. Creatures have no
-     * greeting/disposition path here, so no manager greeting runs.
+     * greeting runs over the creature speaker state (creature.cpp:485-486
+     * @ f4bec41); disposition terms stay NPC-guarded in the manager.
      */
     private void openDialogue(io.github.jvmmw.esm.EsmCreature creature) {
         if (dialogue == null || uiStack == null || loadedCell == null || creature == null) {
@@ -11223,6 +11576,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         talkActorId = creature.id;
         String heading = creature.name == null || creature.name.isEmpty() ? creature.id : creature.name;
         dialogue.openConversation(heading, talkServices(creature), "", "");
+        if (dialogueManager != null) {
+            dialogueManager.startDialogue(talkActorState(creature), dialogue::addResponse);
+            dialogue.updateTopics();
+        }
         if (!"dialogue".equals(uiStack.currentName())) {
             uiStack.push(dialogue);
             dialogue.onResize(stage.getWidth(), stage.getHeight());
@@ -15970,7 +16327,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             mainMenuScreen,
             java.util.List.of(), java.util.List.of(), java.util.List.of(), java.util.List.of(),
             java.util.Map.of(), java.util.List.of(), null,
-            ChargenQuestionTexts.buildSteps(io.github.jvmmw.fallback.FallbackMap.shared(), combatRng),
+            java.util.List.of(),
             new ChargenController.ApplyCallback() {
                 @Override
                 public void onName(String name) {
@@ -16093,6 +16450,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     Gdx.app.exit();
                 }
             });
+        chargenController.setQuizRandom(combatRng);
         // First AWT font and the HUD batch shader are hundreds of ms. Pay that here,
         // before the frame timer starts, so the loading screen does not hitch.
         AwtText.render("Loading Ã¢â‚¬Â¦", 42);

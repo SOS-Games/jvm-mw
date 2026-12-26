@@ -754,10 +754,15 @@ public final class DialogueManager implements DialogueWindowScreen.Provider, Dia
     }
 
     // Provider: derived disposition (mechanicsmanagerimp.cpp:486-572
-    // via the live Conditions supplier); -1 hides the bar.
+    // via the live Conditions supplier); -1 hides the bar. The calc
+    // is NPC-only upstream and the bar shows for NPCs only
+    // (dialogue.cpp:792 @ f4bec41), so a creature actor reads -1.
     @Override
     public int derivedDisposition() {
-        return actorState == null ? -1 : conditionsOrEmpty().derivedDisposition();
+        if (actorState == null || !actorState.isNpc()) {
+            return -1;
+        }
+        return conditionsOrEmpty().derivedDisposition();
     }
 
     // Provider: reference availability stand-in (dead actors refuse

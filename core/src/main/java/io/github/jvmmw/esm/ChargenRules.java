@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import java.util.Set;
 
 /**
@@ -92,6 +93,28 @@ public final class ChargenRules {
                 break;
         }
         return new QuestionStep(question, responses, soundPathFor(stepNumber));
+    }
+
+    // charactercreation.cpp:660, 61 @ f4bec41 (showClassQuestionDialog
+    // calls sGenerateClassSteps(mGenerateClassStep) only when a
+    // question is shown; the shuffle roll runs inside that call):
+    // roll exactly one question from the shared source, when
+    // reached. Steps at or past GENERATE_CLASS_QUESTIONS (:544,
+    // :649) and negative steps return null and consume no roll.
+    // A null Random rolls 0, as in ChargenQuestionTexts.buildSteps.
+    public static QuestionStep nextQuestion(int step, String question,
+                                            String answerOne, String answerTwo, String answerThree,
+                                            Random random) {
+        if (step < 0 || step >= GENERATE_CLASS_QUESTIONS) {
+            return null;
+        }
+        int roll = random == null ? 0 : random.nextInt(6);
+        return generateClassStep(step, question, answerOne, answerTwo, answerThree, roll);
+    }
+
+    /** True while {@code step} still names a question to roll (charactercreation.cpp:544 @ f4bec41). */
+    public static boolean hasNextQuestion(int step) {
+        return step >= 0 && step < GENERATE_CLASS_QUESTIONS;
     }
 
     // charactercreation.cpp:54 @ f4bec41: the voice line for a 1-based

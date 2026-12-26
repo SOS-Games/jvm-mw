@@ -5,7 +5,9 @@ import io.github.sosgames.engine.ui.UiTestSupport;
 import io.github.sosgames.engine.ui.UiStack;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import io.github.jvmmw.actor.ChargenController;
 import io.github.jvmmw.actor.PlayerIdentity;
@@ -166,5 +168,127 @@ class UiChargenFlowTest {
         controller.showScriptMode(ChargenRules.GuiMode.GM_RACE);
 
         assertSame(raceScreen, stack.topScreen());
+    }
+
+    // Scripted Random: values are consumed in queue order, each
+    // reduced modulo the requested bound; draws() counts them.
+    private static final class ScriptedRandom extends Random {
+        private static final long serialVersionUID = 1L;
+        private final int[] values;
+        private int pos;
+
+        ScriptedRandom(int... values) {
+            this.values = values;
+        }
+
+        @Override
+        public int nextInt(int bound) {
+            return Math.floorMod(values[pos++], bound);
+        }
+
+        int draws() {
+            return pos;
+        }
+    }
+
+    private static void clickFirstAnswer(ClassQuestionScreen questionScreen) {
+        UiTestSupport.layout(questionScreen);
+        for (com.badlogic.gdx.scenes.scene2d.ui.TextButton button
+                : UiTestSupport.findAll(questionScreen.root(), TextButton.class)) {
+            String text = button.getText().toString();
+            if (!text.equals("Back") && !text.equals("Next")) {
+                UiTestSupport.click(button);
+                return;
+            }
+        }
+        throw new AssertionError("no answer button");
+    }
+
+    // charactercreation.cpp:660, 61, 544 @ f4bec41: each question
+    // rolls when reached, interleaved with other draws on the
+    // shared source. Queue: Q1 roll 1 (first answer Combat), an
+    // interleaved draw 4, Q2 roll 2 (first answer Magic; a
+    // pre-roll would have dealt Q2 the 4 -> first answer
+    // Stealth), then Q3..Q10 roll 0 (first answer Combat).
+    // Ten first-answer clicks tally Combat 9, Magic 1 -> Warrior
+    // (charactercreation.cpp:550-552 @ f4bec41).
+    @Test
+    void lazyQuizRollsPerQuestionThroughController() {
+        Skin skin = UiTestSupport.testSkin();
+        UiStack stack = new UiStack(new Group(), new Group());
+        PlayerIdentity identity = new PlayerIdentity();
+        ClassQuestionScreen questionScreen = new ClassQuestionScreen(skin, null, null);
+        ScriptedRandom quizRandom = new ScriptedRandom(1, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0);
+        ChargenController controller = new ChargenController(stack, identity,
+            new ChargenNameScreen(skin, null, null),
+            new RaceDialogScreen(skin, null, null),
+            new ClassChoiceScreen(skin, null, null),
+            new PickClassScreen(skin, null, null),
+            new CreateClassScreen(skin, null, null),
+            questionScreen,
+            new BirthDialogScreen(skin, null, null),
+            new ReviewScreen(skin, null, null),
+            new MainMenuScreen(skin, null, null),
+            List.of(), List.of(), List.of(), List.of(),
+            java.util.Map.of(), List.of(), null,
+            List.of(),
+            new ChargenController.ApplyCallback() {
+                @Override
+                public void onName(String name) {
+                }
+
+                @Override
+                public void onRace(String raceId, boolean female, String headId, String hairId) {
+                }
+
+                @Override
+                public void onClass(EsmClass clazz) {
+                }
+
+                @Override
+                public void onBirthsign(String birthsignId) {
+                }
+
+                @Override
+                public void onBuild(PlayerIdentity id,
+                                    io.github.jvmmw.esm.PlayerBuildRules.BuildResult result) {
+                }
+
+                @Override
+                public void onFinished() {
+                }
+            });
+        controller.setQuizRandom(quizRandom);
+
+        controller.showScriptMode(ChargenRules.GuiMode.GM_CLASS_GENERATE);
+
+        assertSame(questionScreen, stack.topScreen());
+        // Only Q1 has rolled; the other nine are untouched.
+        assertEquals(1, quizRandom.draws());
+        // Interleaved draw on the shared source between questions.
+        assertEquals(4, quizRandom.nextInt(100));
+
+        clickFirstAnswer(questionScreen);
+        // Q2 rolled after the first answer, from the post-interleave state.
+        assertEquals(3, quizRandom.draws());
+        assertEquals(List.of(1, 0, 0), questionScreen.tallies());
+
+        clickFirstAnswer(questionScreen);
+        assertEquals(4, quizRandom.draws());
+        assertEquals(List.of(1, 1, 0), questionScreen.tallies());
+
+        for (int i = 0; i < 8; i++) {
+            clickFirstAnswer(questionScreen);
+        }
+        // Ten quiz rolls + the one interleave; the result rolls nothing.
+        assertEquals(11, quizRandom.draws());
+        assertEquals(List.of(9, 1, 0), questionScreen.tallies());
+        boolean warriorShown = false;
+        for (Label label : UiTestSupport.findAll(questionScreen.root(), Label.class)) {
+            if (label.getText().toString().equals("Warrior")) {
+                warriorShown = true;
+            }
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(warriorShown);
     }
 }

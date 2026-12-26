@@ -1,0 +1,186 @@
+package io.github.jvmmw.render;
+
+import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.Vector3;
+
+import io.github.jvmmw.esm.CellRef;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Batch AH W2 instanced-grass rows: pure packing/gate seams only.
+ * GL upload/draw are compile-only headless (no GL context in JUnit);
+ * the fail-open null returns below are the observable headless half.
+ */
+class GrassInstancedMeshTest {
+    private static GroundcoverPlacer.Entry entry(float x, float y, float z, float scale) {
+        CellRef r = new CellRef();
+        r.pos[0] = x;
+        r.pos[1] = y;
+        r.pos[2] = z;
+        r.scale = scale;
+        return new GroundcoverPlacer.Entry(r);
+    }
+
+    private static float[] oneVert() {
+        // One vertex in MeshGpu layout; contents unused by the gate rows.
+        return new float[MeshGpu.STRIDE_FLOATS];
+    }
+
+    @Test
+    void packEntriesZeroAndNullAreEmpty() {
+        assertEquals(0, GrassInstancedMesh.packEntries(List.of()).length);
+        assertEquals(0, GrassInstancedMesh.packEntries(null).length);
+        assertEquals(0, GrassInstancedMesh.packMatrices(List.of()).length);
+        assertEquals(0, GrassInstancedMesh.packMatrices(null).length);
+    }
+
+    @Test
+    void packEntriesOneScaleTranslateHandComputed() {
+        // rot zero -> identity; setLocal = T(10,20,30) * R(I) * S(2).
+        // Column-major: columns 0-2 scaled by 2, column 3 untouched.
+        float[] packed = GrassInstancedMesh.packEntries(List.of(entry(10f, 20f, 30f, 2f)));
+        assertEquals(GrassInstancedMesh.INSTANCE_FLOATS, packed.length);
+        float[] want = {
+            2f, 0f, 0f, 0f,
+            0f, 2f, 0f, 0f,
+            0f, 0f, 2f, 0f,
+            10f, 20f, 30f, 1f,
+        };
+        for (int i = 0; i < want.length; i++) {
+            assertEquals(want[i], packed[i], 1e-6f, "packed[" + i + "]");
+        }
+        // The packed record places (1,2,3) at (12,24,36): scale then translate.
+        Matrix4 m = new Matrix4().set(packed);
+        Vector3 p = new Vector3(1f, 2f, 3f).mul(m);
+        assertEquals(12f, p.x, 1e-6f);
+        assertEquals(24f, p.y, 1e-6f);
+        assertEquals(36f, p.z, 1e-6f);
+    }
+
+    @Test
+    void packEntriesManyKeepOrderAndOffsets() {
+        List<GroundcoverPlacer.Entry> entries = List.of(
+            entry(100f, 0f, 0f, 1f),
+            entry(0f, 200f, 0f, 1f),
+            entry(0f, 0f, 300f, 3f));
+        float[] packed = GrassInstancedMesh.packEntries(entries);
+        assertEquals(3 * GrassInstancedMesh.INSTANCE_FLOATS, packed.length);
+        // Translation column (indices 12..14) of each 16-float record.
+        assertEquals(100f, packed[12], 1e-6f);
+        assertEquals(200f, packed[16 + 13], 1e-6f);
+        assertEquals(300f, packed[32 + 14], 1e-6f);
+        // Third record carries scale 3 on the diagonal.
+        assertEquals(3f, packed[32], 1e-6f);
+        assertEquals(3f, packed[32 + 5], 1e-6f);
+        assertEquals(3f, packed[32 + 10], 1e-6f);
+        assertEquals(1f, packed[32 + 15], 1e-6f);
+    }
+
+    @Test
+    void packMatricesIdentityAndTranslation() {
+        List<Matrix4> mats = new ArrayList<>();
+        mats.add(new Matrix4());
+        mats.add(new Matrix4().setToTranslation(7f, 8f, 9f));
+        float[] packed = GrassInstancedMesh.packMatrices(mats);
+        assertEquals(32, packed.length);
+        assertEquals(1f, packed[0], 1e-6f);
+        assertEquals(1f, packed[5], 1e-6f);
+        assertEquals(1f, packed[10], 1e-6f);
+        assertEquals(1f, packed[15], 1e-6f);
+        assertEquals(0f, packed[12], 1e-6f);
+        assertEquals(7f, packed[16 + 12], 1e-6f);
+        assertEquals(8f, packed[16 + 13], 1e-6f);
+        assertEquals(9f, packed[16 + 14], 1e-6f);
+    }
+
+    @Test
+    void fallbackGateBoundaries() {
+        // Instancing needs real geometry, >= MIN_INSTANCES placements,
+        // and an available instanced draw; every other row merges.
+        assertEquals(2, GrassInstancedMesh.MIN_INSTANCES);
+        assertTrue(GrassInstancedMesh.useInstancing(3, 3, 2, true));
+        assertTrue(GrassInstancedMesh.useInstancing(3, 3, 100, true));
+        assertFalse(GrassInstancedMesh.useInstancing(3, 3, 0, true));
+        assertFalse(GrassInstancedMesh.useInstancing(3, 3, 1, true));
+        assertFalse(GrassInstancedMesh.useInstancing(3, 3, 100, false));
+        assertFalse(GrassInstancedMesh.useInstancing(0, 3, 100, true));
+        assertFalse(GrassInstancedMesh.useInstancing(3, 0, 100, true));
+    }
+
+    @Test
+    void uploadFailsOpenHeadlessAndOnBadShape() {
+        float[] packed2 = GrassInstancedMesh.packEntries(List.of(
+            entry(0f, 0f, 0f, 1f), entry(10f, 0f, 0f, 1f)));
+        short[] tri = {0, 0, 0};
+        // No GL context under JUnit: a well-shaped batch still fails open.
+        assertNull(GrassInstancedMesh.upload(oneVert(), tri, packed2));
+        // Mis-shaped inputs fail before any GL touch.
+        assertNull(GrassInstancedMesh.upload(null, tri, packed2));
+        assertNull(GrassInstancedMesh.upload(oneVert(), null, packed2));
+        assertNull(GrassInstancedMesh.upload(oneVert(), tri, null));
+        assertNull(GrassInstancedMesh.upload(new float[0], tri, packed2));
+        assertNull(GrassInstancedMesh.upload(oneVert(), new short[0], packed2));
+        assertNull(GrassInstancedMesh.upload(oneVert(), tri, new float[17]));
+        assertNull(GrassInstancedMesh.upload(oneVert(), tri, new float[0]));
+        // One instance: gated out even before GL availability matters.
+        assertNull(GrassInstancedMesh.upload(oneVert(), tri, new float[16]));
+    }
+
+    @Test
+    void attributeLayoutConstants() {
+        // Locations 0-3 verts, 5-6 skin (MeshGpu), 4 unused: grass
+        // instance columns take 7-10 at a 64-byte stride.
+        assertEquals(7, GrassInstancedMesh.INSTANCE_ATTRIB_LOCATION);
+        assertEquals(10, GrassInstancedMesh.INSTANCE_ATTRIB_LOCATION + 3);
+        assertEquals(16, GrassInstancedMesh.INSTANCE_FLOATS);
+        assertEquals(64, GrassInstancedMesh.INSTANCE_STRIDE_BYTES);
+    }
+
+    @Test
+    void countsMatchMergedForm() {
+        // Same placements/tris as the merged bake; only vertex storage
+        // differs: 3-vert base x 4 placements bakes 12 verts merged,
+        // uploads 3 instanced, and submits 1 tri x 4 either way.
+        assertEquals(12, GrassInstancedMesh.mergedVertexCount(3, 4));
+        assertEquals(0, GrassInstancedMesh.mergedVertexCount(3, 0));
+        assertEquals(8, GrassInstancedMesh.instancedTriangles(6, 4));
+        assertEquals(0, GrassInstancedMesh.instancedTriangles(0, 4));
+    }
+
+    @Test
+    void shaderPlacesByInstanceThenNode() {
+        String vert = GrassInstancedMesh.VERT_INSTANCED;
+        assertTrue(vert.contains("layout(location = 7) in vec4 a_inst0;"));
+        assertTrue(vert.contains("layout(location = 10) in vec4 a_inst3;"));
+        assertTrue(vert.contains("mat4 inst = mat4(a_inst0, a_inst1, a_inst2, a_inst3);"));
+        assertTrue(vert.contains("vec4 placed = inst * vec4(a_pos, 1.0);"));
+        assertTrue(vert.contains("gl_Position = u_mvp * placed;"));
+        assertTrue(vert.contains("u_model * placed"));
+    }
+
+    @Test
+    void gpuCacheGrassLookupHeadless() {
+        assertNull(GpuCache.grassBatch("grass/missing"));
+        assertNull(GpuCache.grassBatch(null));
+        assertEquals(0, GpuCache.grassBatchCount());
+        // Upload path fails open headless and caches nothing.
+        float[] packed2 = GrassInstancedMesh.packEntries(List.of(
+            entry(0f, 0f, 0f, 1f), entry(10f, 0f, 0f, 1f)));
+        assertNull(GpuCache.grassBatch("grass/t", oneVert(), new short[]{0, 0, 0}, packed2));
+        assertEquals(0, GpuCache.grassBatchCount());
+        GpuCache.evictGrassBatch("grass/missing");
+        GpuCache.evictGrassBatch(null);
+        assertEquals(0, GpuCache.grassBatchCount());
+        assertTrue(Arrays.equals(new float[0], GrassInstancedMesh.packEntries(List.of())));
+    }
+}

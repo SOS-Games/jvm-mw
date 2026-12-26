@@ -90,6 +90,10 @@ public final class MeshGpu {
     public long landTileKey;
     /** Merged groundcover mesh (batch next25): forced cutout material, no shadow casting, distance-capped in the renderer. */
     public boolean groundcover;
+    /** Instanced grass batch carrier (Batch AH): when set and the renderer
+     *  gate passes, this mesh draws instanced from the batch VAO instead of
+     *  its own (template) VAO; localMin/localMax hold the placed union. */
+    public GrassInstancedMesh grass;
 
     /** Horizon culling hysteresis state: true while the last test blocked this mesh. */
     public boolean horizonBlocked;

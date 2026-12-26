@@ -25,6 +25,7 @@ import io.github.jvmmw.ui.StatsSheetModel;
 import io.github.sosgames.engine.ui.UiScreen;
 import io.github.sosgames.engine.ui.UiStack;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -117,6 +118,7 @@ public final class ChargenController {
     private List<EsmSpell> spells;
     private EsmSkill[] skillsByIndex;
     private List<ChargenRules.QuestionStep> questionSteps;
+    private Random quizRandom;
     private final ApplyCallback callback;
     private final Map<String, EsmRace> racesById = new LinkedHashMap<>();
     private final Map<String, EsmClass> classesById = new LinkedHashMap<>();
@@ -274,6 +276,23 @@ public final class ChargenController {
         return scriptSequencingEnabled;
     }
 
+    /**
+     * Shared quiz roll source (the integrator's eRandom analogue,
+     * Misc::Rng upstream): when set, each generation question
+     * rolls only when reached (charactercreation.cpp:660 @
+     * f4bec41), interleaving with other draws on the same
+     * source. Null keeps the pre-rolled {@code questionSteps}
+     * list path. Passing the source itself (seed only) replaces
+     * the old buildSteps(..., rng) pre-roll at the call site.
+     */
+    public void setQuizRandom(Random quizRandom) {
+        this.quizRandom = quizRandom;
+    }
+
+    public Random quizRandom() {
+        return quizRandom;
+    }
+
     /** Script-driven advance (pushGuiMode -> spawnDialog, windowmanagerimp.cpp:726-735 @ f4bec41): floors the stage and shows {@code mode}; null is a no-op. */
     public void showScriptMode(ChargenRules.GuiMode mode) {
         pushMode(mode);
@@ -369,13 +388,23 @@ public final class ChargenController {
             }
             case GM_CLASS_GENERATE -> {
                 // charactercreation.cpp:238-249 @ f4bec41: step
-                // and tallies reset, first question shows.
+                // and tallies reset, first question shows. With a
+                // quizRandom seated the feed is lazy: a fresh list
+                // whose step rolls on first reach (:660), so
+                // re-entry re-rolls per question from the source's
+                // current state.
                 generatedClassId = null;
                 quizResultShown = false;
                 if (questionScreen != null) {
-                    List<ChargenRules.QuestionStep> steps = questionSteps != null && !questionSteps.isEmpty()
-                        ? questionSteps : ChargenQuestionTexts.buildSteps(
+                    List<ChargenRules.QuestionStep> steps;
+                    if (quizRandom != null) {
+                        steps = new LazyQuestionSteps(quizRandom);
+                    } else if (questionSteps != null && !questionSteps.isEmpty()) {
+                        steps = questionSteps;
+                    } else {
+                        steps = ChargenQuestionTexts.buildSteps(
                             io.github.jvmmw.fallback.FallbackMap.shared(), new Random());
+                    }
                     questionScreen.showQuiz(steps);
                     uiStack.push(questionScreen);
                 }
@@ -913,6 +942,57 @@ public final class ChargenController {
         input.minorSkillIds = minorIds;
         input.miscSkillIds = miscIds;
         return input;
+    }
+
+    // charactercreation.cpp:660 @ f4bec41: one sGenerateClassSteps
+    // call per question shown. This list rolls step i on first
+    // get(i) (the question screen reads steps in order as each is
+    // reached) and caches it, so interleaved draws on the shared
+    // source between questions shift only questions not yet
+    // rolled. size() is the fixed question count and rolls
+    // nothing; texts resolve per field exactly as
+    // ChargenQuestionTexts.buildSteps does (map value, else the
+    // shipped fallback text).
+    private static final class LazyQuestionSteps extends AbstractList<ChargenRules.QuestionStep> {
+        private final Random random;
+        private final ChargenRules.QuestionStep[] cache =
+            new ChargenRules.QuestionStep[ChargenRules.GENERATE_CLASS_QUESTIONS];
+
+        LazyQuestionSteps(Random random) {
+            this.random = random;
+        }
+
+        @Override
+        public ChargenRules.QuestionStep get(int index) {
+            if (index < 0 || index >= cache.length) {
+                throw new IndexOutOfBoundsException(index);
+            }
+            if (cache[index] == null) {
+                cache[index] = rollStep(index);
+            }
+            return cache[index];
+        }
+
+        @Override
+        public int size() {
+            return cache.length;
+        }
+
+        private ChargenRules.QuestionStep rollStep(int step) {
+            ChargenQuestionTexts.QuestionText text = ChargenQuestionTexts.textForStep(step);
+            String prefix = "Question_" + (step + 1) + "_";
+            io.github.jvmmw.fallback.FallbackMap map =
+                io.github.jvmmw.fallback.FallbackMap.shared();
+            String question = map.getString(prefix + "Question");
+            String answerOne = map.getString(prefix + "AnswerOne");
+            String answerTwo = map.getString(prefix + "AnswerTwo");
+            String answerThree = map.getString(prefix + "AnswerThree");
+            return ChargenRules.nextQuestion(step,
+                question.isEmpty() ? text.question() : question,
+                answerOne.isEmpty() ? text.answerOne() : answerOne,
+                answerTwo.isEmpty() ? text.answerTwo() : answerTwo,
+                answerThree.isEmpty() ? text.answerThree() : answerThree, random);
+        }
     }
 
     // Screen listener adapters; see the seating note in the
