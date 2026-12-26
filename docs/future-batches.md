@@ -190,9 +190,14 @@ topic row in [big-topics.md](big-topics.md) or [next-topics.md](next-topics.md).
 
 ### Rendering, world, and physics
 
-- Sunglare: glare factors compute and drive the sun disc; the glare
-  quad and sun occlusion callback remain, after precip occlusion.
-- Precip occlusion: rain and particles hidden behind roofs and terrain.
+- Sunglare shipped: sunflash quad with upstream fade factors
+  and occlusion-query visibility ratio (`SkyGlareRules`,
+  `SunVisibility`); the full-screen glare wash (upstream
+  Pass::Sunglare quad) remains.
+- Precip occlusion shipped (CPU form): rain and storm spawns
+  test terrain height plus a downward Bullet ray at spawn
+  (`PrecipOccluder`). Particles that drift under a roof after
+  spawn stay visible; upstream retests per frame via depth map.
 - NIF particle remainders: colour-key curves (parser still
   discards NiColorData keys), bombs, rotation, colliders,
   spawn-on-death playback, PSys records, textured billboards,
@@ -228,8 +233,9 @@ Big projects, not slices:
 - NIF particle remainders above. Point playback shipped;
   the modifier family and colour curves are the next slices
   if a consumer needs them.
-- Precip occlusion, then sunglare. Sunglare waits on the rain
-  occlusion term.
+- Precip occlusion and sunglare shipped (CPU spawn test and
+  flash quad with visibility queries). Remaining: the
+  full-screen glare wash and per-frame precip retest.
 - Kinematic bodies for animated mod objects. Lua-gated, above.
 - Full MWScript flow (attached scripts, locals) on the Lua VM states.
   Rolls into the Lua era rather than one batch.

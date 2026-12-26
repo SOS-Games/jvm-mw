@@ -41,7 +41,7 @@ it must wait for data or another system first.
   per-region climate (REGN chances, 20 h expiry, teleport snap,
   save v11); rain streaks and thunder flash/sound are in. Still
   missing: Foggy/Snow/Blizzard/Ashstorm/Blight rows, cloud texture
-  swap, precipitation occlusion, water rain ripples, and storm
+  swap, water rain ripples, and storm
   gameplay (walk slowdown, wind push).
 - **Grass and groundcover. Large single project (bounded v1 shipped).**
   Batch next25 loads groundcover plugin files when configured

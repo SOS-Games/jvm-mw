@@ -325,7 +325,7 @@ Keys and the HUD are `JvmMwApp`, not a separate input class. Polling of WASD is 
 
 `R` (`212`): `commandEscort` on the crosshair actor. Package details: [ai-packages.md](ai-packages.md).
 
-Hour: `ClearCycle` (`render/ClearCycle.java`). Slider, `[` `]`, and Play. `hoursPassed` counts hours moved forward only. Exteriors copy the cycle into `CellLighting` via `applyExteriorCycle`. Stars after sunset. No other weather. Sunglare is not drawn (`SkySun` class comment: “No sunglare flash yet”).
+Hour: `ClearCycle` (`render/ClearCycle.java`). Slider, `[` `]`, and Play. `hoursPassed` counts hours moved forward only. Exteriors copy the cycle into `CellLighting` via `applyExteriorCycle`. Stars after sunset. No other weather. Sunglare flash is drawn (`SkySun` sunflash quad, `SkyGlareRules` fades, `SunVisibility` occlusion ratio; full-screen glare wash not built). Precipitation spawns are CPU-occluded under roofs/terrain (`PrecipOccluder`).
 
 Aim name: `syncAimName` → `CellSceneBuilder.scanE` (the single E arbitration pass) → the winning pick's caption. The old per-frame `lookName` scan was deleted in batch next22; the caption now comes from the same pick the E key uses, and `scanE` does not call `blockedSegment`, so a name can show through a wall. Whether the harbor mirror runs is an occlusion query of the water plane, not this ray.
 
