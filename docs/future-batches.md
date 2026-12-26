@@ -486,6 +486,23 @@ tolerance and plays by submerged-point share. Left behind: hull
 body center-offset posing, NCC-camera and AvoidNode body routing,
 skinned-geometry collision shapes; all VISUAL-unverified.
 
+### Batch AL — shipped, with seams left
+
+Grass wind: the instanced vertex shader now displaces by world
+position and time under the weather wind speed, stomps flat near
+the player (mode/intensity debug settings, off by default), and
+fades by euclidean depth to the rendering distance; zero wind and
+unwired fade keep the previous still look, and shadow depth does
+not yet displace. MWScript flow: attached scripts already ran per
+frame with per-ref locals, so the true gaps closed were
+player-held inventory scripts ticking per frame (locals survive
+cell changes, forgotten only on removal) and host caches
+reconfiguring when a ref's script changes. Save import: faction
+reputation (FARE) now converts instead of being read and dropped.
+Left behind: grass shadow casting and reflection, cell-qualified
+locals keys, the save families beyond PLAY/GLOB/JOUR/WTHR, and
+everything VISUAL-unverified until a GL run.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -499,17 +516,18 @@ VISUAL need a GL run to confirm.
 
 ### AI, dialogue, and quests
 
-- General MWScript flow: attached cell scripts run per frame with
-  per-ref locals; player-held inventory scripts are deferred and
-  identical takeKeys share locals. M
+- MWScript remainders: cell-qualified locals keys (identical
+  takeKeys across cells share locals today), pause/scripts-enabled
+  gate. Attached per-frame flow and player-held scripts shipped
+  in Batch AL. M
 
 ### Rendering, world, and physics
 
 - Collider remainders: hull center-offset posing, NCC-camera and
   AvoidNode routing, skinned-geometry shapes (static colliders,
   Bounding Box hulls, and switch gating shipped in Batch AK). M
-- Grass: wind/stomp/fade shaders, shadow casting, reflection
-  (instanced draws shipped in Batch AH, eviction in Batch AI). M each
+- Grass: shadow casting, reflection (instanced draws shipped in
+  Batch AH, eviction in Batch AI, wind/stomp/fade in Batch AL). M each
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -521,8 +539,10 @@ VISUAL need a GL run to confirm.
 
 ### Systems and correctness
 
-- OpenMW save import gaps beyond the read-only v1 conversion
-  (writes stay disabled by design). M
+- OpenMW save import gaps beyond the read-only v1 conversion:
+  world-state families (CSTA/QUES/DLGS/SSCR), Lua/input/window
+  state, format-version gate (faction reputation shipped in
+  Batch AL; writes stay disabled by design). M
 
 ## After batch 17
 
