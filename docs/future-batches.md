@@ -62,8 +62,10 @@ triggers ship for actors and the player (`KnockdownRules`, live
 GMSTs, fixed 2.5s stand-in duration because upstream ends the state
 with the animation). Gear condition wear now runs both ways with the
 unarmed-creature exemption. NPC swing, hit, block, and thrown sounds
-play at distance gain; pan and pitch wait on an engine backend
-surface, and bow release sounds wait on NIF `sound:` key parsing.
+play at distance gain, pan, and swing pitch (positional audio
+backend shipped on libGDX Sound; door/container and trap sounds
+positional too), and bow release sounds wait on NIF `sound:` key
+parsing.
 Hold-to-charge swing timing exists as pure rules
 (`SwingTimingRules`); wiring press, release, and hit moment into
 player and NPC swings is deferred — it needs anim-segment splits and

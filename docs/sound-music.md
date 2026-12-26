@@ -56,7 +56,19 @@ a sound device, following the headless pattern used elsewhere.
    wavs; the original timed them as one-shots from region data).
 3. One-shot sounds only if a clear first use appears (doors are the
    obvious candidate). Footsteps need terrain-type material data and
-   stay out until that exists.
+   stay out until that exists. **Done** (doors/gates, then combat).
+4. Positional one-shots. **Done**: `AudioBackend.playPositional`
+   plays cached libGDX `Sound` buffers fire-and-forget with
+   clamped gain/pan/pitch (pan is mono-only on the desktop
+   backend; stereo sources stay centred, pitch still applies).
+   `AudioBox.playOneShot(path, gain, pan, pitch)` forwards it;
+   the flat overload keeps the retained-voice path. Wired:
+   NPC combat plays (resolver pan/gain/swing pitch), door and
+   container gate sounds and trap attempts (SOUN distance gain +
+   facing pan at the ref), and pitch pass-through on the Lua and
+   MWScript sound facades. Music and ambient loops stay flat on
+   `Music`. Voice/`say`, footsteps, and combat stingers remain
+   out (see Non-goals). Not yet verified in game.
 
 ## Controls and readouts
 
@@ -80,6 +92,8 @@ a sound device, following the headless pattern used elsewhere.
 
 ## Non-goals
 
-Voice, combat stingers, footsteps, positional 3D sound, and any
-`.ess`-style audio state. Weather-driven audio waits for full
+Voice (`say`), combat stingers, footsteps, positional looping
+sources, and any `.ess`-style audio state. Positional one-shot
+playback shipped (slice 4); full 3D (listener/source positions
+through OpenAL) remains out. Weather-driven audio waits for full
 weather.
