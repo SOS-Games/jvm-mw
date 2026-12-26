@@ -96,6 +96,10 @@ public final class SettingsCatalog {
         // effect here so polarity matches DebugVars.simpleWater).
         table.add(new Entry("Water", "simple water", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, "simpleWater"));
+        // GUI/werewolf overlay (gui.hpp:34 @ f4bec41;
+        // settings-default.cfg:224 default true). Store-only read.
+        table.add(new Entry("GUI", "werewolf overlay", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, null));
         // AUDIO. Music catalog default is the cfg 0.5; the store
         // default stays the tuned DebugVars 0.24 via override.
         table.add(new Entry("Sound", "music volume", Kind.FLOAT, "0.5",

@@ -8,7 +8,6 @@ package io.github.jvmmw.debug;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmObject;
-import io.github.jvmmw.esm.EsmReader;
 import io.github.jvmmw.render.CollisionMesh;
 import io.github.jvmmw.render.EsmTransforms;
 import io.github.jvmmw.resource.TestData;
@@ -41,8 +40,8 @@ public final class CollisionDump {
     public static void run(String spec) throws Exception {
         Query q = parse(spec);
         EsmFile.LoadedCell cell = q.exterior
-            ? EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), q.gridX, q.gridY)
-            : EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), q.name);
+            ? ProbeContent.exterior(q.gridX, q.gridY)
+            : ProbeContent.interior(q.name);
         List<Hit> hits = collect(cell, q.x, q.y, q.z, q.radius);
         hits.sort(Comparator.comparingDouble(h -> h.clearance));
         System.out.println("collision cell=" + cell.name

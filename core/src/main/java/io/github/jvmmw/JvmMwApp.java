@@ -2035,6 +2035,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         orderedContentNames = java.util.List.copyOf(orderedNames);
         merged = EsmFile.loadAllPaths(ordered);
         mergedContent = merged;
+        io.github.jvmmw.debug.ProbeContent.bind(merged);
         Gdx.app.log("JVM-MW", "Loaded " + ordered.size() + " content files in load order: " + orderedNames);
         return merged;
     }
@@ -2182,6 +2183,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
                 saveSettingsUser();
                 mergedContent = rebuilt;
+                io.github.jvmmw.debug.ProbeContent.bind(rebuilt);
                 orderedContentNames = java.util.List.copyOf(plan.orderedNames());
                 luaEsm = rebuilt;
                 if (plan.reapplyGmsts()) {
@@ -16635,6 +16637,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             tickBreath();
             hud.setEquippedWeapon(equippedWeaponName(), equippedWeaponIcon());
             hud.setActiveEffects(activeEffectIcons());
+            hud.setWerewolfOverlay(playerStats.isWerewolf(),
+                settingsStore == null || settingsStore.getBool("werewolf overlay", "GUI"));
             updateCellNameToast();
             hud.tickCellName(Gdx.graphics == null ? 0f : Gdx.graphics.getDeltaTime());
         }

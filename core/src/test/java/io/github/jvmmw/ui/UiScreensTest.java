@@ -547,6 +547,40 @@ class UiScreensTest {
     }
 
     @Test
+    void werewolfOverlayDecisionTable() {
+        // windowmanagerimp.cpp:478-484,2305-2312 @ f4bec41: player werewolf
+        // form AND GUI setting on AND texture present; all else hides.
+        assertFalse(HudScreen.werewolfOverlayVisible(false, false, false));
+        assertFalse(HudScreen.werewolfOverlayVisible(false, false, true));
+        assertFalse(HudScreen.werewolfOverlayVisible(false, true, false));
+        assertFalse(HudScreen.werewolfOverlayVisible(false, true, true));
+        assertFalse(HudScreen.werewolfOverlayVisible(true, false, false));
+        assertFalse(HudScreen.werewolfOverlayVisible(true, false, true));
+        assertFalse(HudScreen.werewolfOverlayVisible(true, true, false));
+        assertTrue(HudScreen.werewolfOverlayVisible(true, true, true));
+    }
+
+    @Test
+    void hudWerewolfOverlayGating() {
+        HudScreen hud = new HudScreen();
+        UiTestSupport.layout(hud);
+        assertFalse(hud.isWerewolfOverlayVisible(), "hud: werewolf overlay visible before any push");
+        hud.setWerewolfOverlay(false, true);
+        assertFalse(hud.isWerewolfOverlayVisible(), "hud: werewolf overlay visible out of form");
+        hud.setWerewolfOverlay(true, false);
+        assertFalse(hud.isWerewolfOverlayVisible(), "hud: werewolf overlay visible with setting off");
+        hud.setWerewolfOverlay(false, false);
+        assertFalse(hud.isWerewolfOverlayVisible(), "hud: werewolf overlay visible off/off");
+        hud.setWerewolfOverlay(true, true);
+        boolean shown = hud.isWerewolfOverlayVisible();
+        hud.setWerewolfOverlay(true, true);
+        assertTrue(shown == hud.isWerewolfOverlayVisible(),
+            "hud: repeat werewolf push changed overlay visibility");
+        hud.setWerewolfOverlay(false, true);
+        assertFalse(hud.isWerewolfOverlayVisible(), "hud: werewolf overlay stayed visible after form off");
+    }
+
+    @Test
     void bookPagesCloseAndTake() {
         Skin skin = UiTestSupport.testSkin();
         BookFormatter formatter = new BookFormatter(FAKE, FAKE, FAKE);

@@ -14,7 +14,6 @@ import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.EsmNpc;
 import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.EsmPathgrid;
-import io.github.jvmmw.esm.EsmReader;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.LevelledCreatures;
 import io.github.jvmmw.nif.NifFile;
@@ -38,6 +37,8 @@ import java.util.Random;
 
 /**
  * Text dumps of the same ESM/NIF parsers the viewer uses, with no window.
+ * ESM reads go through {@link ProbeContent}: bound merged content when
+ * the app bound it, otherwise the single base file as before.
  * From the repo root: gradlew.bat :core:debugCli --args="help"
  *
  * nif — a door or wall that looks offset. cell / spawn — fog and where you
@@ -266,7 +267,7 @@ public final class DebugCli {
         }
         int gx = Integer.parseInt(parts[0]);
         int gy = Integer.parseInt(parts[1]);
-        EsmFile.LoadedCell cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
+        EsmFile.LoadedCell cell = ProbeContent.exterior(gx, gy);
         for (EsmFile.GridTile tile : cell.tiles) {
             System.out.println("grid= " + tile.gridX + " " + tile.gridY
                 + " name=" + tile.name
@@ -338,7 +339,7 @@ public final class DebugCli {
     }
 
     private static void cell(String name) throws Exception {
-        EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), name);
+        EsmFile.LoadedCell cell = ProbeContent.interior(name);
         float fogStart = fogStart(cell.fogDensity);
         System.out.println("cell=" + cell.name
             + " refs=" + cell.refs.size()
@@ -450,7 +451,7 @@ public final class DebugCli {
     }
 
     private static void npc(String id) throws Exception {
-        EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), TestData.CENSUS_CELL);
+        EsmFile.LoadedCell cell = ProbeContent.interior(TestData.CENSUS_CELL);
         EsmNpc npc = findNpc(cell, id);
         if (npc == null) {
             throw new IllegalStateException("No NPC_ matching " + id);
@@ -460,7 +461,7 @@ public final class DebugCli {
     }
 
     private static void actor(String id) throws Exception {
-        EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), TestData.CENSUS_CELL);
+        EsmFile.LoadedCell cell = ProbeContent.interior(TestData.CENSUS_CELL);
         EsmNpc npc = findNpc(cell, id);
         if (npc != null) {
             System.out.print(NpcMannequin.describe(npc, cell));
@@ -476,7 +477,7 @@ public final class DebugCli {
     }
 
     private static void crea(String id) throws Exception {
-        EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), TestData.PUNSABANIT);
+        EsmFile.LoadedCell cell = ProbeContent.interior(TestData.PUNSABANIT);
         EsmCreature crea = findCreature(cell, id);
         if (crea == null) {
             throw new IllegalStateException("No CREA matching " + id);
@@ -500,7 +501,7 @@ public final class DebugCli {
             if (needle.isEmpty()) {
                 throw new IllegalArgumentException("Usage: gear npc <substring>");
             }
-            EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), TestData.CENSUS_CELL);
+            EsmFile.LoadedCell cell = ProbeContent.interior(TestData.CENSUS_CELL);
             List<EsmNpc> matches = new ArrayList<>();
             for (EsmNpc npc : cell.npcs.values()) {
                 if (npc.id.toLowerCase(Locale.ROOT).contains(needle)
@@ -521,10 +522,9 @@ public final class DebugCli {
         Integer gx = parseIntOrNull(grid.length == 2 ? grid[0] : null);
         Integer gy = parseIntOrNull(grid.length == 2 ? grid[1] : null);
         if (gx != null && gy != null) {
-            cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
+            cell = ProbeContent.exterior(gx, gy);
         } else {
-            cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()),
-                joinTail(args, 1));
+            cell = ProbeContent.interior(joinTail(args, 1));
         }
         System.out.println("cell=" + cell.name + " interior=" + cell.interior);
         int npcs = 0;
@@ -691,7 +691,7 @@ public final class DebugCli {
     }
 
     private static void levc(String id) throws Exception {
-        EsmFile.LoadedCell cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), TestData.CENSUS_CELL);
+        EsmFile.LoadedCell cell = ProbeContent.interior(TestData.CENSUS_CELL);
         String key = id.toLowerCase(Locale.ROOT);
         EsmLevc list = cell.levc.get(key);
         if (list == null) {
@@ -717,7 +717,7 @@ public final class DebugCli {
 
     /** One or more comma-separated spell ids in a single run (ids may contain spaces). */
     private static void spell(String ids) throws Exception {
-        EsmFile file = EsmFile.load(EsmReader.open(TestData.esmPath()));
+        EsmFile file = ProbeContent.file();
         for (String part : ids.split(",")) {
             String id = part.trim();
             if (!id.isEmpty()) {
@@ -771,7 +771,7 @@ public final class DebugCli {
 
     private static void interiors(String filter) throws Exception {
         String needle = filter.toLowerCase(Locale.ROOT);
-        List<EsmFile.InteriorSummary> all = EsmFile.listInteriors(EsmReader.open(TestData.esmPath()));
+        List<EsmFile.InteriorSummary> all = ProbeContent.interiors();
         List<EsmFile.InteriorSummary> hits = new ArrayList<>();
         for (EsmFile.InteriorSummary s : all) {
             if (needle.isEmpty() || s.name.toLowerCase(Locale.ROOT).contains(needle)) {
@@ -796,7 +796,7 @@ public final class DebugCli {
     }
 
     private static void spawn(String name) throws Exception {
-        List<EsmFile.InteriorSummary> all = EsmFile.listInteriors(EsmReader.open(TestData.esmPath()));
+        List<EsmFile.InteriorSummary> all = ProbeContent.interiors();
         EsmFile.InteriorSummary hit = null;
         for (EsmFile.InteriorSummary s : all) {
             if (s.name.equalsIgnoreCase(name)) {
@@ -823,7 +823,7 @@ public final class DebugCli {
         if (parts.length >= 2 && isInt(parts[0]) && isInt(parts[1])) {
             int gx = Integer.parseInt(parts[0]);
             int gy = Integer.parseInt(parts[1]);
-            cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
+            cell = ProbeContent.exterior(gx, gy);
             grid = EsmPathgrid.NONE;
             for (EsmFile.GridTile tile : cell.tiles) {
                 if (tile.gridX == gx && tile.gridY == gy) {
@@ -832,7 +832,7 @@ public final class DebugCli {
                 }
             }
         } else {
-            cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), spec);
+            cell = ProbeContent.interior(spec);
             grid = cell.pathgrid;
         }
         System.out.println("cell=" + cell.name
@@ -861,14 +861,14 @@ public final class DebugCli {
         if (parts.length >= 2 && isInt(parts[0]) && isInt(parts[1])) {
             int gx = Integer.parseInt(parts[0]);
             int gy = Integer.parseInt(parts[1]);
-            cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
+            cell = ProbeContent.exterior(gx, gy);
             int r = EsmFile.CELL_GRID_RADIUS;
             q = NavmeshDb.queryExterior(gx - r, gy - r, gx + r, gy + r);
         } else if (parts.length >= 1) {
-            cell = EsmFile.loadInterior(EsmReader.open(TestData.esmPath()), String.join(" ", parts));
+            cell = ProbeContent.interior(String.join(" ", parts));
             q = NavmeshDb.queryInterior(cell.name.toLowerCase(Locale.ROOT));
         } else {
-            cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), TestData.TOWN_GRID_X, TestData.TOWN_GRID_Y);
+            cell = ProbeContent.exterior(TestData.TOWN_GRID_X, TestData.TOWN_GRID_Y);
             int r = EsmFile.CELL_GRID_RADIUS;
             q = NavmeshDb.queryExterior(TestData.TOWN_GRID_X - r, TestData.TOWN_GRID_Y - r,
                 TestData.TOWN_GRID_X + r, TestData.TOWN_GRID_Y + r);

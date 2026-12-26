@@ -29,14 +29,14 @@ class SettingsScreenProviderTest {
         throw new AssertionError("no entry " + id + " on tab " + tab);
     }
 
-    // Slice mapping (catalog): VIDEO 10 / AUDIO 5 / GAMEPLAY 8 /
+    // Slice mapping (catalog): VIDEO 11 / AUDIO 5 / GAMEPLAY 8 /
     // CONTROLS 3; toggles carry min==max==1 with value 0/1
     // (HUD/crosshair and Saves/autosave default true -> 1).
     @Test
     void entriesPerTabAndToggleShape() {
         SettingsScreenProvider provider =
                 new SettingsScreenProvider(new SettingsStore(SettingsCatalog.slice1()));
-        assertEquals(10, provider.entries(SettingsScreen.Tab.VIDEO).size());
+        assertEquals(11, provider.entries(SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, provider.entries(SettingsScreen.Tab.AUDIO).size());
         assertEquals(8, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, provider.entries(SettingsScreen.Tab.CONTROLS).size());
@@ -226,7 +226,7 @@ class SettingsScreenProviderTest {
                 snapshot.put(entry.id(), entry.value());
             }
         }
-        assertEquals(26, snapshot.size());
+        assertEquals(27, snapshot.size());
 
         provider.apply("GUI/menu transparency", 0.1f);
         provider.apply("GUI/font size", 13f);

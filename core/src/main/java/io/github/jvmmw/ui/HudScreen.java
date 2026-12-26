@@ -84,6 +84,13 @@ public final class HudScreen extends UiScreen {
     private TextureRegion encumbranceIcon;
     private boolean encumbranceIconTried;
     private boolean overencumbered;
+    /** Fullscreen werewolf vignette (textures\werewolfoverlay.dds @ f4bec41); player werewolf form only. */
+    private final Actor werewolfOverlay;
+    private TextureRegion werewolfOverlayRegion;
+    private boolean werewolfOverlayTried;
+    private boolean werewolfOverlayPushed;
+    private boolean werewolfOverlayForm;
+    private boolean werewolfOverlaySetting;
 
     public HudScreen() {
         super("hud", new Group());
@@ -95,6 +102,24 @@ public final class HudScreen extends UiScreen {
         whiteTex = new Texture(px);
         px.dispose();
         white = new TextureRegion(whiteTex);
+        werewolfOverlay = new Actor() {
+            @Override
+            public void draw(Batch batch, float parentAlpha) {
+                if (werewolfOverlayRegion == null) {
+                    return;
+                }
+                float oldR = batch.getColor().r;
+                float oldG = batch.getColor().g;
+                float oldB = batch.getColor().b;
+                float oldA = batch.getColor().a;
+                batch.setColor(1f, 1f, 1f, parentAlpha);
+                batch.draw(werewolfOverlayRegion, getX(), getY(), getWidth(), getHeight());
+                batch.setColor(oldR, oldG, oldB, oldA);
+            }
+        };
+        werewolfOverlay.setTouchable(Touchable.disabled);
+        werewolfOverlay.setVisible(false);
+        root.addActor(werewolfOverlay);
         for (Bar bar : new Bar[] {healthBar, magickaBar, fatigueBar}) {
             bar.setSize(BAR_W, BAR_H);
             bar.setTouchable(Touchable.disabled);
@@ -273,6 +298,7 @@ public final class HudScreen extends UiScreen {
     public void onResize(float stageWidth, float stageHeight) {
         stageW = stageWidth;
         stageH = stageHeight;
+        werewolfOverlay.setBounds(0f, 0f, stageWidth, stageHeight);
         float y = MARGIN;
         fatigueBar.setPosition(MARGIN, y, Align.bottomLeft);
         y += BAR_H + BAR_GAP;
@@ -334,6 +360,62 @@ public final class HudScreen extends UiScreen {
             }
         }
         encumbranceBox.setVisible(over);
+    }
+
+    /**
+     * Show the fullscreen werewolf overlay while the player is in
+     * werewolf form (windowmanagerimp.cpp:2305-2312 @ f4bec41): only
+     * with the GUI werewolf-overlay setting on and the texture
+     * present; a missing texture draws nothing and never crashes.
+     * Repeat calls with the same values are no-ops, so the app can
+     * push the state every frame.
+     */
+    public void setWerewolfOverlay(boolean werewolfForm, boolean settingEnabled) {
+        if (werewolfOverlayPushed && werewolfForm == werewolfOverlayForm
+                && settingEnabled == werewolfOverlaySetting) {
+            return;
+        }
+        werewolfOverlayPushed = true;
+        werewolfOverlayForm = werewolfForm;
+        werewolfOverlaySetting = settingEnabled;
+        if (werewolfForm && settingEnabled && !werewolfOverlayTried) {
+            werewolfOverlayTried = true;
+            werewolfOverlayRegion = loadWerewolfOverlay();
+        }
+        werewolfOverlay.setVisible(werewolfOverlayVisible(werewolfForm, settingEnabled,
+            werewolfOverlayRegion != null));
+    }
+
+    /** The werewolf overlay texture, loaded once through the icon cache; null when absent. */
+    private TextureRegion loadWerewolfOverlay() {
+        String path = "textures/werewolfoverlay.dds";
+        if (!TestData.vfsExists(path)) {
+            return null;
+        }
+        TextureRegion region = spellIcons.get(path);
+        if (region == null) {
+            try {
+                region = MenuTextures.region(path);
+                spellIcons.put(path, region);
+            } catch (Exception e) {
+                region = null;
+            }
+        }
+        return region;
+    }
+
+    /**
+     * Upstream gate (windowmanagerimp.cpp:478-484,2305-2312 @ f4bec41):
+     * player werewolf form, GUI setting on, and texture present are
+     * all required; anything missing hides the overlay.
+     */
+    static boolean werewolfOverlayVisible(boolean werewolfForm, boolean settingEnabled,
+        boolean textureAvailable) {
+        return werewolfForm && settingEnabled && textureAvailable;
+    }
+
+    public boolean isWerewolfOverlayVisible() {
+        return werewolfOverlay.isVisible();
     }
 
     /**

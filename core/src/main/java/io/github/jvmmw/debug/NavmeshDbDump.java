@@ -1,7 +1,6 @@
 package io.github.jvmmw.debug;
 
 import io.github.jvmmw.esm.EsmFile;
-import io.github.jvmmw.esm.EsmReader;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.render.NavmeshBaker;
 import io.github.jvmmw.render.NavmeshCache;
@@ -217,7 +216,7 @@ public final class NavmeshDbDump {
             System.out.println("after skip=no-patch");
             return;
         }
-        EsmFile.LoadedCell cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gx, gy);
+        EsmFile.LoadedCell cell = ProbeContent.exterior(gx, gy);
         System.out.println("after lands=" + cell.lands.size() + " tiles=" + cell.tiles.size()
             + " land=" + (cell.land == null ? "none" : cell.land.gridX + "," + cell.land.gridY));
         if (!cell.lands.isEmpty()) {

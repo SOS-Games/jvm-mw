@@ -166,4 +166,42 @@ class KfFileTest {
         assertEquals(List.of(), KfFile.segmentSoundIds(weaponKeys(), 1f, 9f));
         assertEquals(List.of(), KfFile.crossedSoundIds(spellcastKeys(), 289.53333f, 295.6667f));
     }
+
+    // Batch Z W1 premise check (probe-verified against shipped
+    // testdata): the bow/crossbow release sounds live in the actor
+    // KF, not in the weapon NIFs. All 159 meshes/w/*.nif were parsed:
+    // the 10 bow/crossbow NIFs carry no NiTextKeyExtraData at all
+    // (and no "Sound:" text), while xbase_anim.kf carries these
+    // sound keys inside the bowandarrow timeline. Upstream agrees:
+    // one AnimSource per group (animation.cpp:923-971 @ f4bec41),
+    // runAnimation fires only that source's keys (:1353-1395), and
+    // "sound: " plays at the actor (character.cpp:1017-1021).
+    private static List<KfFile.TextKey> shippedBowKeys() {
+        return List.of(
+            key(306.53336f, "sound: crossbowshoot"),
+            key(306.73334f, "sound: crossbowpull"),
+            key(309.0f, "bowandarrow: shoot start"),
+            key(309.73334f, "sound: bowpull"),
+            key(310.46667f, "bowandarrow: shoot release"),
+            key(310.46667f, "sound: bowshoot"),
+            key(310.93335f, "bowandarrow: shoot follow stop"));
+    }
+
+    @Test
+    void shippedBowSoundsCrossOnKfTimeline() {
+        List<KfFile.TextKey> keys = shippedBowKeys();
+        // One advance over the whole shoot span crosses pull then shoot.
+        assertEquals(List.of("bowpull", "bowshoot"),
+            KfFile.crossedSoundIds(keys, 309.0f, 310.93335f));
+        // From-exclusive: starting exactly at bowpull owes only bowshoot.
+        assertEquals(List.of("bowshoot"),
+            KfFile.crossedSoundIds(keys, 309.73334f, 310.46667f));
+        // Draw segment window is inclusive of the release boundary key.
+        assertEquals(List.of("bowpull", "bowshoot"),
+            KfFile.segmentSoundIds(keys, 309.0f, 310.46667f));
+        // Crossbow pair crosses in file order on its own KF window.
+        assertEquals(List.of("crossbowshoot", "crossbowpull"),
+            KfFile.crossedSoundIds(keys, 306.0f, 307.0f));
+        assertEquals(List.of(), KfFile.crossedSoundIds(keys, 307.0f, 309.0f));
+    }
 }

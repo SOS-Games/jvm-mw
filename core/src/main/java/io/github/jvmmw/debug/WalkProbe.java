@@ -3,11 +3,9 @@ package io.github.jvmmw.debug;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmObject;
-import io.github.jvmmw.esm.EsmReader;
 import io.github.jvmmw.render.BulletWorld;
 import io.github.jvmmw.render.CollisionMesh;
 import io.github.jvmmw.render.EsmTransforms;
-import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
 import com.badlogic.gdx.math.Matrix4;
@@ -48,7 +46,7 @@ public final class WalkProbe {
         float feetZ = q[4];
         int frames = Math.max(1, Math.round(q[5] * 60f));
         float step = q[6] * DT;
-        EsmFile.LoadedCell cell = EsmFile.loadExterior(EsmReader.open(TestData.esmPath()), gridX, gridY);
+        EsmFile.LoadedCell cell = ProbeContent.exterior(gridX, gridY);
         BulletWorld.initNatives();
         BulletWorld.rebuild();
         try {

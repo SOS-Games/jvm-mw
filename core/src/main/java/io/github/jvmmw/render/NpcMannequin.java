@@ -9704,6 +9704,15 @@ public final class NpcMannequin {
         }
         actor.kf = chosen;
         actor.idle = loop;
+        // Segment-begin burst (animation.cpp:943-951 @ f4bec41): a
+        // sound key exactly at the segment start (e.g. bowshoot at
+        // the release segment start) fires now; the advance window
+        // (prev, now] excludes it afterwards, so no double-fire.
+        if (actor.kf != null && loop != null) {
+            for (String id : actor.kf.segmentSoundIds(loop.startTime, loop.startTime)) {
+                playKfSound(id, actor);
+            }
+        }
         // Any new clip replaces a hit flinch; playHitAnim re-arms the
         // flag after its playOneShot succeeds.
         actor.hitClip = false;
