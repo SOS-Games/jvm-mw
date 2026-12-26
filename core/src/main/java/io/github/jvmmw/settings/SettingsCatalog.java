@@ -96,6 +96,16 @@ public final class SettingsCatalog {
         // effect here so polarity matches DebugVars.simpleWater).
         table.add(new Entry("Water", "simple water", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, "simpleWater"));
+        // Bloom (omwfx adaptation, bloomlinear.omwfx @ f4bec41
+        // defaults threshold 0.35 / clamp 1.0 / strength 0.25).
+        table.add(new Entry("Video", "bloom", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, "bloom"));
+        table.add(new Entry("Video", "bloom threshold", Kind.FLOAT, "0.35",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.VIDEO, "bloomThreshold"));
+        table.add(new Entry("Video", "bloom strength", Kind.FLOAT, "0.25",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.VIDEO, "bloomStrength"));
+        table.add(new Entry("Video", "bloom clamp", Kind.FLOAT, "1.0",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.VIDEO, "bloomClamp"));
         // GUI/werewolf overlay (gui.hpp:34 @ f4bec41;
         // settings-default.cfg:224 default true). Store-only read.
         table.add(new Entry("GUI", "werewolf overlay", Kind.BOOL, "true",

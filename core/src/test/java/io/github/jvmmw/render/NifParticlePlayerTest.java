@@ -383,4 +383,158 @@ class NifParticlePlayerTest {
         NifParticleRules.colorAt(def, 5f, 1f, out);
         assertEquals(1f, out[0], 0f);
     }
+
+    private static NifParticleRules.Definition stillDef() {
+        // Zero speed, zero box volume: fresh particles land exactly
+        // on the anchor origin regardless of the seeded RNG.
+        NifParticleRules.Definition def = pointDef(0f, 5f);
+        def.speedMin = 0f;
+        def.speedMax = 0f;
+        return def;
+    }
+
+    @Test
+    void followMovesEmissionNotLiveParticles() {
+        boolean was = DebugVars.particles;
+        DebugVars.particles = true;
+        try {
+            NifParticlePlayer player = new NifParticlePlayer(stillDef(), new Random(31L));
+            player.spawn(0f, 0f, 0f, NifParticlePlayer.IDENTITY_BASIS);
+            player.emitBurst(1);
+            // Mover travels +10 x: only the emission anchor follows.
+            player.follow(10f, 0f, 0f, NifParticlePlayer.IDENTITY_BASIS);
+            player.update(0.1f);
+            float[] pos = new float[3];
+            player.position(0, pos);
+            // Pre-spawned particle keeps its world trajectory (zero
+            // velocity upstream: particle.cpp:211-212 @ f4bec41) and
+            // its age is not reset by the follow.
+            assertEquals(0f, pos[0], 1e-6f);
+            assertEquals(0f, pos[1], 1e-6f);
+            assertEquals(0f, pos[2], 1e-6f);
+            assertEquals(0.1f, player.age(0), 1e-6f);
+            assertEquals(1, player.liveCount());
+            player.emitBurst(1);
+            player.position(1, pos);
+            assertEquals(10f, pos[0], 1e-6f);
+            assertEquals(0f, pos[1], 1e-6f);
+            assertEquals(0f, pos[2], 1e-6f);
+            float[] anchor = new float[3];
+            player.anchorOrigin(anchor);
+            assertEquals(10f, anchor[0], 0f);
+        } finally {
+            DebugVars.particles = was;
+        }
+    }
+
+    @Test
+    void doorSweepBasisRotatesEmissionBox() {
+        boolean was = DebugVars.particles;
+        DebugVars.particles = true;
+        try {
+            // Same seed, same local box offset; a 90-degree door
+            // swing (local +X onto caller +Y) must move the offset.
+            NifParticleRules.Definition flatDef = stillDef();
+            flatDef.halfExtents[0] = 10f;
+            NifParticlePlayer flat = new NifParticlePlayer(flatDef, new Random(42L));
+            flat.spawn(0f, 0f, 0f, NifParticlePlayer.IDENTITY_BASIS);
+            flat.emitBurst(1);
+            float[] flatPos = new float[3];
+            flat.position(0, flatPos);
+
+            NifParticleRules.Definition doorDef = stillDef();
+            doorDef.halfExtents[0] = 10f;
+            NifParticlePlayer door = new NifParticlePlayer(doorDef, new Random(42L));
+            door.spawn(0f, 0f, 0f, NifParticlePlayer.IDENTITY_BASIS);
+            float[] rz90 = {0f, -1f, 0f, 1f, 0f, 0f, 0f, 0f, 1f};
+            door.follow(0f, 0f, 0f, rz90);
+            door.emitBurst(1);
+            float[] doorPos = new float[3];
+            door.position(0, doorPos);
+            assertEquals(0f, doorPos[0], 1e-6f);
+            assertEquals(flatPos[0], doorPos[1], 1e-6f);
+            assertEquals(0f, doorPos[2], 1e-6f);
+            float[] basis = new float[9];
+            door.anchorBasis(basis);
+            for (int i = 0; i < 9; i++) {
+                assertEquals(rz90[i], basis[i], 0f);
+            }
+        } finally {
+            DebugVars.particles = was;
+        }
+    }
+
+    @Test
+    void followRemapsGravityLikeBeginOperate() {
+        boolean was = DebugVars.particles;
+        DebugVars.particles = true;
+        try {
+            // Wind gravity local -Z, force 10: dv = dir*10*dt*1.6
+            // (particle.cpp:329 @ f4bec41). Basis local +Z -> caller
+            // +X, so local -Z maps to caller -X: dv = (-1.6, 0, 0)
+            // at dt 0.1, and the same update integrates x by -0.16.
+            NiGravity gravity = new NiGravity();
+            gravity.force = 10f;
+            gravity.type = NiGravity.FORCE_WIND;
+            gravity.direction[2] = -1f;
+            NifParticleRules.Definition def = NifParticleRules.fromController(
+                new NiParticleSystemController(), null);
+            def.rate = 0f;
+            def.lifetime = 2f;
+            def.speedMin = 0f;
+            def.speedMax = 0f;
+            def.gravities.add(new NifParticleRules.GravitySpec(gravity));
+            NifParticlePlayer player = new NifParticlePlayer(def, new Random(3L));
+            player.spawn(0f, 0f, 0f, NifParticlePlayer.IDENTITY_BASIS);
+            float[] basis = {0f, 0f, 1f, 0f, 1f, 0f, -1f, 0f, 0f};
+            player.follow(0f, 0f, 0f, basis);
+            player.emitBurst(1);
+            player.update(0.1f);
+            float[] vel = new float[3];
+            player.velocity(0, vel);
+            assertEquals(-1.6f, vel[0], 1e-5f);
+            assertEquals(0f, vel[1], 1e-6f);
+            assertEquals(0f, vel[2], 1e-6f);
+            float[] pos = new float[3];
+            player.position(0, pos);
+            assertEquals(-0.16f, pos[0], 1e-5f);
+        } finally {
+            DebugVars.particles = was;
+        }
+    }
+
+    @Test
+    void followBeforeSpawnAndStaticAnchorAreNoOps() {
+        boolean was = DebugVars.particles;
+        DebugVars.particles = true;
+        try {
+            NifParticlePlayer player = new NifParticlePlayer(stillDef(), new Random(13L));
+            player.follow(99f, 0f, 0f, NifParticlePlayer.IDENTITY_BASIS);
+            player.spawn(5f, 6f, 7f, NifParticlePlayer.IDENTITY_BASIS);
+            player.emitBurst(1);
+            float[] pos = new float[3];
+            player.position(0, pos);
+            assertEquals(5f, pos[0], 1e-6f);
+            assertEquals(6f, pos[1], 1e-6f);
+            assertEquals(7f, pos[2], 1e-6f);
+            // Unchanged anchor (and null-basis identity) leaves the
+            // live particle integrating exactly as before.
+            player.follow(5f, 6f, 7f, NifParticlePlayer.IDENTITY_BASIS);
+            player.follow(5f, 6f, 7f, null);
+            player.update(0.1f);
+            player.position(0, pos);
+            assertEquals(5f, pos[0], 1e-6f);
+            assertEquals(6f, pos[1], 1e-6f);
+            assertEquals(7f, pos[2], 1e-6f);
+            assertEquals(0.1f, player.age(0), 1e-6f);
+            assertEquals(1, player.liveCount());
+            float[] basis = new float[9];
+            player.anchorBasis(basis);
+            for (int i = 0; i < 9; i++) {
+                assertEquals(NifParticlePlayer.IDENTITY_BASIS[i], basis[i], 0f);
+            }
+        } finally {
+            DebugVars.particles = was;
+        }
+    }
 }

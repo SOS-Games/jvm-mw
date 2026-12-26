@@ -329,9 +329,12 @@ public final class CellSceneBuilder {
 
     /** Hit-NIF emitter definitions by statics key (null value: no particle node found). */
     private final Map<String, NifParticleRules.Definition> hitEmitterCache = new HashMap<>();
-    private final List<NifParticlePlayer> ambientPlayers = new ArrayList<>();
+    private final List<PendingAmbient> ambientPlayers = new ArrayList<>();
     private final List<PendingAmbient> pendingAmbient = new ArrayList<>();
+    private final Matrix4 ambientWorld = new Matrix4();
+    private final float[] ambientBasis = new float[9];
 
+    /** Player plus its holder node, retained so emission can follow animated placements. */
     private static final class PendingAmbient {
         final NifParticlePlayer player;
         final SceneNode node;
@@ -931,7 +934,6 @@ public final class CellSceneBuilder {
             projectiles.step(dt, mannequin, shotRng);
         }
         bursts.step(dt);
-        tickAmbientParticles(dt);
         PerfTrace.end();
         navPath = NavmeshQuery.lastPath(navWorld);
         waterMesh.follow(eye);
@@ -939,6 +941,9 @@ public final class CellSceneBuilder {
         doors.process(dt);
         containers.process(dt);
         PerfTrace.end();
+        // After doors/containers: ambient anchors read this frame's poses.
+        tickAmbientParticles(dt);
+
         if (buildingRoot != null) {
             PerfTrace.begin("update.xform");
             refreshMoved();
@@ -4572,11 +4577,12 @@ public final class CellSceneBuilder {
 
     /**
      * Attaches a player for every particle node in a placed
-     * instance (static world emitters: torches, braziers).
+     * instance (world emitters: torches, braziers, doors).
      * Spawn is deferred to the next update tick, when the
-     * holder's world pose is composed from its local chain.
-     * Animated placements keep their spawn pose (documented
-     * remainder; doors/actors are not attached here).
+     * holder's world pose is composed from its local chain;
+     * the holder is then retained so {@link #tickAmbientParticles}
+     * re-anchors emission every tick (doors and script-driven
+     * movers rewrite their holder-chain locals per frame).
      */
     private void attachAmbientParticles(String mesh, SceneNode inst) {
         if (ambientPlayers.size() + pendingAmbient.size() >= MAX_AMBIENT_PLAYERS) {
@@ -4628,31 +4634,49 @@ public final class CellSceneBuilder {
 
     private void tickAmbientParticles(float dt) {
         if (!pendingAmbient.isEmpty()) {
-            Matrix4 world = new Matrix4();
             for (PendingAmbient pa : pendingAmbient) {
-                composeWorld(pa.node, world);
-                float[] basis = new float[9];
-                float[] v = world.val;
-                for (int row = 0; row < 3; row++) {
-                    float len = 0f;
-                    for (int col = 0; col < 3; col++) {
-                        basis[row * 3 + col] = v[col * 4 + row];
-                        len += basis[row * 3 + col] * basis[row * 3 + col];
-                    }
-                    len = (float) Math.sqrt(len);
-                    if (len > 1e-6f) {
-                        for (int col = 0; col < 3; col++) {
-                            basis[row * 3 + col] /= len;
-                        }
-                    }
-                }
-                pa.player.spawn(v[12], v[13], v[14], basis);
-                ambientPlayers.add(pa.player);
+                anchorAmbient(pa, true);
+                ambientPlayers.add(pa);
             }
             pendingAmbient.clear();
         }
-        for (NifParticlePlayer player : ambientPlayers) {
-            player.update(dt);
+        for (PendingAmbient pa : ambientPlayers) {
+            anchorAmbient(pa, false);
+            pa.player.update(dt);
+        }
+    }
+
+    /**
+     * Anchors (or re-anchors) one player from its holder's
+     * current local chain. Doors rewrite their node local in
+     * DoorSwing.rotateDoor and script movers via
+     * {@link #applyScriptedMove}; composeWorld reads those locals,
+     * so the refresh sees this frame's pose when ticked after
+     * doors/containers process. Live particles keep their world
+     * trajectory; only emission (and gravity/bomb caches) follow.
+     * Unchanged anchors are a no-op in the player (static case).
+     */
+    private void anchorAmbient(PendingAmbient pa, boolean spawn) {
+        composeWorld(pa.node, ambientWorld);
+        float[] v = ambientWorld.val;
+        float[] basis = ambientBasis;
+        for (int row = 0; row < 3; row++) {
+            float len = 0f;
+            for (int col = 0; col < 3; col++) {
+                basis[row * 3 + col] = v[col * 4 + row];
+                len += basis[row * 3 + col] * basis[row * 3 + col];
+            }
+            len = (float) Math.sqrt(len);
+            if (len > 1e-6f) {
+                for (int col = 0; col < 3; col++) {
+                    basis[row * 3 + col] /= len;
+                }
+            }
+        }
+        if (spawn) {
+            pa.player.spawn(v[12], v[13], v[14], basis);
+        } else {
+            pa.player.follow(v[12], v[13], v[14], basis);
         }
     }
 
@@ -4669,8 +4693,8 @@ public final class CellSceneBuilder {
     }
 
     private void clearAmbientParticles() {
-        for (NifParticlePlayer player : ambientPlayers) {
-            player.dispose();
+        for (PendingAmbient pa : ambientPlayers) {
+            pa.player.dispose();
         }
         ambientPlayers.clear();
         for (PendingAmbient pa : pendingAmbient) {

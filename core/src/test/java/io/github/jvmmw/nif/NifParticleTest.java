@@ -3,13 +3,18 @@ package io.github.jvmmw.nif;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 
+import io.github.jvmmw.render.NifParticleRules;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -705,6 +710,245 @@ class NifParticleTest {
         assertEquals(NifKeyMap.XYZ, data.keyMap.interpolation);
         assertTrue(data.keyMap.empty());
         assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    // ---- Colour-key playback (ParticleColorAffector,
+    // particle.cpp:269-279 @ f4bec41, over ValueInterpolator,
+    // controller.hpp:96-160 @ f4bec41) ----
+
+    private static NifKeyMap colorMap(int interpolation, float[] times, float[] values) {
+        return colorMap(interpolation, times, values, new float[0], new float[0]);
+    }
+
+    private static NifKeyMap colorMap(int interpolation, float[] times, float[] values,
+                                      float[] inTan, float[] outTan) {
+        NifKeyMap map = new NifKeyMap();
+        map.interpolation = interpolation;
+        map.stride = 4;
+        map.times = times;
+        map.values = values;
+        map.inTan = inTan;
+        map.outTan = outTan;
+        return map;
+    }
+
+    @Test
+    void interpVec4LinearMidpointClampsAndSplitsAlpha() {
+        // (1,0,0,0.2) -> (0,1,0.5,0.8) over [0,1]: plain lerp per channel.
+        NifKeyMap map = colorMap(NifKeyMap.LINEAR, new float[] {0f, 1f},
+            new float[] {1f, 0f, 0f, 0.2f, 0f, 1f, 0.5f, 0.8f});
+        float[] out = new float[4];
+        map.interpVec4(0.5f, out);
+        assertArrayEquals(new float[] {0.5f, 0.5f, 0.25f, 0.5f}, out, 1e-6f);
+        map.interpVec4(0.25f, out);
+        assertArrayEquals(new float[] {0.75f, 0.25f, 0.125f, 0.35f}, out, 1e-6f);
+        // Out-of-range clamps to the end keys (controller.hpp:103,125).
+        map.interpVec4(-1f, out);
+        assertArrayEquals(new float[] {1f, 0f, 0f, 0.2f}, out, 0f);
+        map.interpVec4(2f, out);
+        assertArrayEquals(new float[] {0f, 1f, 0.5f, 0.8f}, out, 0f);
+    }
+
+    @Test
+    void interpVec4ConstantHoldsNearerKey() {
+        // CONSTANT: fraction > 0.5 picks the high key (controller.hpp:138).
+        NifKeyMap map = colorMap(NifKeyMap.CONSTANT, new float[] {0f, 1f},
+            new float[] {1f, 0f, 0f, 1f, 0f, 0f, 1f, 0.5f});
+        float[] out = new float[4];
+        map.interpVec4(0.49f, out);
+        assertArrayEquals(new float[] {1f, 0f, 0f, 1f}, out, 0f);
+        map.interpVec4(0.5f, out);
+        assertArrayEquals(new float[] {1f, 0f, 0f, 1f}, out, 0f);
+        map.interpVec4(0.51f, out);
+        assertArrayEquals(new float[] {0f, 0f, 1f, 0.5f}, out, 0f);
+        map.interpVec4(1f, out);
+        assertArrayEquals(new float[] {0f, 0f, 1f, 0.5f}, out, 0f);
+    }
+
+    @Test
+    void interpVec4QuadraticHermiteSpotValues() {
+        // Every channel: 0 -> 1 over [0,1], outTan(0)=1, inTan(1)=0.
+        // Hermite (controller.hpp:148-155): f = v0*b1 + v1*b2 + out0*b3 + in1*b4
+        // t=0.5: b=(0.5,0.5,0.125,-0.125) -> 0.5 + 0.125 = 0.625.
+        // t=0.25: b=(0.84375,0.15625,0.140625,-0.046875) -> 0.15625+0.140625 = 0.296875.
+        NifKeyMap map = colorMap(NifKeyMap.QUADRATIC, new float[] {0f, 1f},
+            new float[] {0f, 0f, 0f, 0f, 1f, 1f, 1f, 1f},
+            new float[] {0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f},
+            new float[] {1f, 1f, 1f, 1f, 0f, 0f, 0f, 0f});
+        float[] out = new float[4];
+        map.interpVec4(0.5f, out);
+        assertArrayEquals(new float[] {0.625f, 0.625f, 0.625f, 0.625f}, out, 1e-6f);
+        map.interpVec4(0.25f, out);
+        assertArrayEquals(new float[] {0.296875f, 0.296875f, 0.296875f, 0.296875f}, out, 1e-6f);
+    }
+
+    @Test
+    void interpVec4TcbHermiteSpotValue() {
+        // TCB plays the same Hermite spline over its generated tangents
+        // (controller.hpp:139-140); hand-set tangents as in the Quadratic
+        // case so the value differs from LINEAR (0.5 at the midpoint).
+        NifKeyMap map = colorMap(NifKeyMap.TCB, new float[] {0f, 1f},
+            new float[] {0f, 0f, 0f, 0f, 1f, 1f, 1f, 1f},
+            new float[] {0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f},
+            new float[] {1f, 1f, 1f, 1f, 0f, 0f, 0f, 0f});
+        float[] out = new float[4];
+        map.interpVec4(0.5f, out);
+        assertArrayEquals(new float[] {0.625f, 0.625f, 0.625f, 0.625f}, out, 1e-6f);
+    }
+
+    @Test
+    void parsedTcbCurvePlaysGeneratedTangents() {
+        // Keys (0,0,0,0)@0, (1,1,1,1)@1, (1,1,1,1)@2, TCB params all 0
+        // (A=B=C=D=1, nifkey.hpp:165-168 @ f4bec41). Generated tangents:
+        // key0 out=1, key1 in=out=0.5, key2 = 0 (nifkey.hpp:177-203).
+        // Segment [0,1] at t=0.5: 0.5 + 1*0.125 + 0.5*(-0.125) = 0.5625.
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(3);
+        buf.putInt(NifKeyMap.TCB);
+        colorKey(buf, 0f, 0f, 0f, 0f, 0f);
+        buf.putFloat(0f).putFloat(0f).putFloat(0f);
+        colorKey(buf, 1f, 1f, 1f, 1f, 1f);
+        buf.putFloat(0f).putFloat(0f).putFloat(0f);
+        colorKey(buf, 2f, 1f, 1f, 1f, 1f);
+        buf.putFloat(0f).putFloat(0f).putFloat(0f);
+        trailingNode(buf, "after");
+
+        NiColorData data = (NiColorData) finish(buf).records.get(0);
+        float[] out = new float[4];
+        data.keyMap.interpVec4(0.5f, out);
+        assertArrayEquals(new float[] {0.5625f, 0.5625f, 0.5625f, 0.5625f}, out, 1e-6f);
+    }
+
+    private static NifParticleRules.Definition pointDefWithColor(float[] initial) {
+        NifParticleRules.Definition def = NifParticleRules.point(
+            0f, 1f, 0f, 10f, 100f, 100f, initial[0], initial[1], initial[2], initial[3]);
+        return def;
+    }
+
+    @Test
+    void colorAtHonorsCurveAndAgeFraction() {
+        // time = age/life (particle.cpp:272); alpha interpolates into
+        // out[3], the slot the player writes as vertex alpha upstream
+        // of the alpha-range split (particle.cpp:274-278).
+        NifParticleRules.Definition def = pointDefWithColor(new float[] {0.2f, 0.4f, 0.6f, 0.8f});
+        def.colorKeys = colorMap(NifKeyMap.LINEAR, new float[] {0f, 1f},
+            new float[] {1f, 0f, 0f, 0.2f, 0f, 1f, 0.5f, 0.8f});
+        float[] out = new float[4];
+        NifParticleRules.colorAt(def, 1f, 2f, out); // t = 0.5
+        assertArrayEquals(new float[] {0.5f, 0.5f, 0.25f, 0.5f}, out, 1e-6f);
+        NifParticleRules.colorAt(def, 2f, 2f, out); // t = 1: last key
+        assertArrayEquals(new float[] {0f, 1f, 0.5f, 0.8f}, out, 0f);
+    }
+
+    @Test
+    void colorAtEmptyOrZeroLifeFallsBackToInitialColor() {
+        float[] initial = {0.2f, 0.4f, 0.6f, 0.8f};
+        float[] out = new float[4];
+
+        NifParticleRules.Definition noCurve = pointDefWithColor(initial);
+        NifParticleRules.colorAt(noCurve, 0.5f, 1f, out);
+        assertArrayEquals(initial, out, 0f);
+
+        NifParticleRules.Definition emptyCurve = pointDefWithColor(initial);
+        emptyCurve.colorKeys = colorMap(NifKeyMap.LINEAR, new float[0], new float[0]);
+        NifParticleRules.colorAt(emptyCurve, 0.5f, 1f, out);
+        assertArrayEquals(initial, out, 0f);
+
+        NifParticleRules.Definition curve = pointDefWithColor(initial);
+        curve.colorKeys = colorMap(NifKeyMap.LINEAR, new float[] {0f, 1f},
+            new float[] {1f, 0f, 0f, 1f, 0f, 1f, 0f, 1f});
+        NifParticleRules.colorAt(curve, 0.5f, 0f, out); // life 0: no fraction
+        assertArrayEquals(initial, out, 0f);
+    }
+
+    /** Hand-built node/controller/modifier records; colorDataIndex -1 = no NiColorData record. */
+    private static List<NifRecord> bindRecords(int modifierData, NiColorData colorData) {
+        NiParticleNode node = new NiParticleNode();
+        node.controller = 1;
+        NiParticleSystemController ctrl = new NiParticleSystemController();
+        ctrl.modifier = 2;
+        ctrl.initialColor[0] = 0.2f;
+        ctrl.initialColor[1] = 0.4f;
+        ctrl.initialColor[2] = 0.6f;
+        ctrl.initialColor[3] = 0.8f;
+        NiParticleColorModifier mod = new NiParticleColorModifier();
+        mod.next = -1;
+        mod.data = modifierData;
+        List<NifRecord> records = new ArrayList<>(List.of(node, ctrl, mod));
+        if (colorData != null) {
+            records.add(colorData);
+        }
+        return records;
+    }
+
+    @Test
+    void bindResolvesColorCurveAndPlaysIt() {
+        NiColorData colorData = new NiColorData();
+        colorData.keyMap = colorMap(NifKeyMap.LINEAR, new float[] {0f, 1f},
+            new float[] {1f, 0f, 0f, 1f, 0f, 1f, 0.5f, 0f});
+        List<NifRecord> records = bindRecords(3, colorData);
+        NifParticleRules.Definition def = NifParticleRules.bind(records, (NiParticleNode) records.get(0));
+        assertNotNull(def);
+        assertEquals(3, def.colorModifierData);
+        assertNotNull(def.colorKeys);
+        assertArrayEquals(new float[] {0f, 1f}, def.colorKeyTimes, 0f);
+        assertArrayEquals(new float[] {1f, 0f, 0f, 1f, 0f, 1f, 0.5f, 0f}, def.colorKeyColors, 0f);
+        assertNotSame(colorData.keyMap.times, def.colorKeyTimes);
+
+        float[] out = new float[4];
+        NifParticleRules.colorAt(def, 0.5f, 1f, out);
+        assertArrayEquals(new float[] {0.5f, 0.5f, 0.25f, 0.5f}, out, 1e-6f);
+    }
+
+    @Test
+    void bindQuadraticCurvePlaysHermiteThroughColorAt() {
+        NiColorData colorData = new NiColorData();
+        colorData.keyMap = colorMap(NifKeyMap.QUADRATIC, new float[] {0f, 1f},
+            new float[] {0f, 0f, 0f, 0f, 1f, 1f, 1f, 1f},
+            new float[] {0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f},
+            new float[] {1f, 1f, 1f, 1f, 0f, 0f, 0f, 0f});
+        List<NifRecord> records = bindRecords(3, colorData);
+        NifParticleRules.Definition def = NifParticleRules.bind(records, (NiParticleNode) records.get(0));
+        assertNotNull(def);
+        float[] out = new float[4];
+        NifParticleRules.colorAt(def, 0.5f, 1f, out);
+        assertArrayEquals(new float[] {0.625f, 0.625f, 0.625f, 0.625f}, out, 1e-6f);
+    }
+
+    @Test
+    void bindColorCurveFailsOpen() {
+        float[] initial = {0.2f, 0.4f, 0.6f, 0.8f};
+        float[] out = new float[4];
+
+        // Dangling index past the record list.
+        List<NifRecord> dangling = bindRecords(99, null);
+        NifParticleRules.Definition def = NifParticleRules.bind(dangling, (NiParticleNode) dangling.get(0));
+        assertNotNull(def);
+        assertNull(def.colorKeys);
+        assertNull(def.colorKeyTimes);
+        NifParticleRules.colorAt(def, 0.5f, 1f, out);
+        assertArrayEquals(initial, out, 0f);
+
+        // Index resolves to a non-NiColorData record (the node itself).
+        List<NifRecord> wrongType = bindRecords(0, null);
+        def = NifParticleRules.bind(wrongType, (NiParticleNode) wrongType.get(0));
+        assertNotNull(def);
+        assertNull(def.colorKeys);
+        assertNull(def.colorKeyTimes);
+        NifParticleRules.colorAt(def, 0.5f, 1f, out);
+        assertArrayEquals(initial, out, 0f);
+
+        // NiColorData present but its curve is empty (count 0 / truncated).
+        NiColorData empty = new NiColorData();
+        empty.keyMap = new NifKeyMap();
+        List<NifRecord> emptyRecs = bindRecords(3, empty);
+        def = NifParticleRules.bind(emptyRecs, (NiParticleNode) emptyRecs.get(0));
+        assertNotNull(def);
+        assertNull(def.colorKeys);
+        assertNull(def.colorKeyTimes);
+        NifParticleRules.colorAt(def, 0.5f, 1f, out);
+        assertArrayEquals(initial, out, 0f);
     }
 }
 

@@ -26,7 +26,8 @@ import java.util.Random;
  * the RainEmitter accumulator + round-robin slot pattern.
  *
  * <p>Space: {@code spawn} takes an origin and a row-major 3x3
- * basis (local -&gt; caller space). Fresh spawns are placed by the
+ * basis (local -&gt; caller space); {@code follow} refreshes that
+ * anchor when the host placement animates. Fresh spawns are placed by the
  * box placer and shot by the cone in local space, then mapped
  * through origin+basis; gravity specs are mapped the same way
  * once per spawn (upstream caches world pos/dir per operator,
@@ -84,6 +85,8 @@ public final class NifParticlePlayer {
     private SceneNode root;
     private SceneNode[] nodes;
     private final Map<Integer, MeshGpu> tintMeshes = new HashMap<>();
+    /** Last quantized tint key per slot (-1 = none); gates mid-life recolour. */
+    private final int[] tintKeys;
     private final Matrix4 tmpMat = new Matrix4();
     private final float[] scratchDir = new float[3];
     private final float[] scratchOff = new float[3];
@@ -112,6 +115,8 @@ public final class NifParticlePlayer {
         age = new float[capacity];
         life = new float[capacity];
         baseSize = new float[capacity];
+        tintKeys = new int[capacity];
+        java.util.Arrays.fill(tintKeys, -1);
         for (int i = 0; i < capacity; i++) {
             life[i] = 0f;
         }
@@ -174,14 +179,7 @@ public final class NifParticlePlayer {
      * re-seeds and restarts emission from a clean accumulator.
      */
     public void spawn(float ox, float oy, float oz, float[] basis9) {
-        origin[0] = ox;
-        origin[1] = oy;
-        origin[2] = oz;
-        if (basis9 != null && basis9.length >= 9) {
-            System.arraycopy(basis9, 0, basis, 0, 9);
-        } else {
-            System.arraycopy(IDENTITY_BASIS, 0, basis, 0, 9);
-        }
+        setAnchor(ox, oy, oz, basis9);
         spawned = true;
         emitAcc = 0f;
         elapsedSinceSpawn = 0f;
@@ -190,6 +188,65 @@ public final class NifParticlePlayer {
         mapGravities();
         mapBombs();
         seedStored();
+    }
+
+    private void setAnchor(float ox, float oy, float oz, float[] basis9) {
+        origin[0] = ox;
+        origin[1] = oy;
+        origin[2] = oz;
+        if (basis9 != null && basis9.length >= 9) {
+            System.arraycopy(basis9, 0, basis, 0, 9);
+        } else {
+            System.arraycopy(IDENTITY_BASIS, 0, basis, 0, 9);
+        }
+    }
+
+    /**
+     * Re-anchors emission at a moved host pose without touching
+     * live particles: upstream re-places the emitter from the
+     * node's current world matrix on every emitParticles call
+     * (particle.cpp:470-471,563 @ f4bec41) while spawned particles
+     * integrate in absolute (world) space (nifloader.cpp:1451-1459
+     * @ f4bec41) with no emitter-velocity inheritance (the shooter
+     * sets dir*speed only, particle.cpp:211-212 @ f4bec41). Gravity
+     * and bomb specs are remapped with the anchor, mirroring the
+     * per-operate world caches in beginOperate (particle.cpp:302-312,370-382
+     * @ f4bec41). No-op before {@link #spawn} or when the anchor is
+     * unchanged, so static placements pay nothing.
+     */
+    public void follow(float ox, float oy, float oz, float[] basis9) {
+        if (!spawned) {
+            return;
+        }
+        if (ox == origin[0] && oy == origin[1] && oz == origin[2]
+                && sameBasis(basis9)) {
+            return;
+        }
+        setAnchor(ox, oy, oz, basis9);
+        mapGravities();
+        mapBombs();
+    }
+
+    private boolean sameBasis(float[] basis9) {
+        float[] other = basis9 != null && basis9.length >= 9 ? basis9 : IDENTITY_BASIS;
+        for (int i = 0; i < 9; i++) {
+            if (other[i] != basis[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Current emission anchor origin (caller space). */
+    public void anchorOrigin(float[] out) {
+        out[0] = origin[0];
+        out[1] = origin[1];
+        out[2] = origin[2];
+    }
+
+    /** Current emission anchor basis, row-major (local -&gt; caller). */
+    public void anchorBasis(float[] out) {
+        System.arraycopy(basis, 0, out, 0, 9);
     }
 
     private void mapGravities() {
@@ -348,6 +405,21 @@ public final class NifParticlePlayer {
             py[slot] += vy[slot] * dt;
             pz[slot] += vz[slot] * dt;
         }
+        if (nodes != null && (def.colorKeys != null
+                || (def.colorKeyTimes != null && def.colorKeyTimes.length > 0))) {
+            // Mid-life recolour (ParticleColorAffector operate,
+            // particle.cpp:269-279 @ f4bec41): re-tint only when the
+            // quantized colour actually changed (meshFor key steps).
+            for (int slot = 0; slot < capacity; slot++) {
+                if (life[slot] <= 0f || age[slot] >= life[slot]) {
+                    continue;
+                }
+                NifParticleRules.colorAt(def, age[slot], life[slot], scratchCol);
+                if (tintKeyOf(scratchCol) != tintKeys[slot]) {
+                    assignMesh(slot);
+                }
+            }
+        }
         if (nodes != null) {
             for (int slot = 0; slot < capacity; slot++) {
                 updateNode(slot);
@@ -428,12 +500,17 @@ public final class NifParticlePlayer {
         SceneNode node = nodes[slot];
         node.meshes.clear();
         node.meshes.add(new MeshInstance(meshFor(scratchCol)));
+        tintKeys[slot] = tintKeyOf(scratchCol);
+    }
+
+    private static int tintKeyOf(float[] color) {
+        return ((Math.round(color[0] * 32f) & 63) << 12)
+            | ((Math.round(color[1] * 32f) & 63) << 6)
+            | (Math.round(color[2] * 32f) & 63);
     }
 
     private MeshGpu meshFor(float[] color) {
-        int key = ((Math.round(color[0] * 32f) & 63) << 12)
-            | ((Math.round(color[1] * 32f) & 63) << 6)
-            | (Math.round(color[2] * 32f) & 63);
+        int key = tintKeyOf(color);
         MeshGpu mesh = tintMeshes.get(key);
         if (mesh == null) {
             mesh = octaMesh(color);

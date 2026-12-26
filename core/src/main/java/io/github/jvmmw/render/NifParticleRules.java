@@ -5,6 +5,7 @@ import io.github.jvmmw.nif.NiGravity;
 import io.github.jvmmw.nif.NiKeyframeController;
 import io.github.jvmmw.nif.NiParticleBomb;
 import io.github.jvmmw.nif.NiParticleCollider;
+import io.github.jvmmw.nif.NiColorData;
 import io.github.jvmmw.nif.NiParticleColorModifier;
 import io.github.jvmmw.nif.NiParticleGrowFade;
 import io.github.jvmmw.nif.NiParticleModifier;
@@ -14,9 +15,11 @@ import io.github.jvmmw.nif.NiParticleSystemController;
 import io.github.jvmmw.nif.NiParticlesData;
 import io.github.jvmmw.nif.NiSourceTexture;
 import io.github.jvmmw.nif.NiTexturingProperty;
+import io.github.jvmmw.nif.NifKeyMap;
 import io.github.jvmmw.nif.NifRecord;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 
@@ -35,12 +38,11 @@ import java.util.Random;
  * <p>Played this slice: constant-rate emission (birth rate or the
  * loader auto-rate), box-placer spawn offsets, cone shooter
  * velocity, lifetime with variation, grow/fade size, wind/point
- * gravity, particle-bomb force windows, constant initial colour,
+ * gravity, particle-bomb force windows, NiColorData colour-key
+ * curves over particle age (constant initial colour as fallback),
  * and the stored initial particle state carried by the
  * controller/data records.
- * Retained but exposed only (see {@link Definition}): colour-key
- * curves (NiColorData keys are still discarded by the parser's
- * ControllerDataStub, NifFile.java @ HEAD),
+ * Retained but exposed only (see {@link Definition}):
  * rotation modifiers, colliders, spawn-on-death fields, the
  * BSPArrayController at-vertex geometry emitter, and PSys emitter
  * records (unreachable in VER_MW files). Where MW data lacks a
@@ -135,9 +137,11 @@ public final class NifParticleRules {
         public final List<GravitySpec> gravities = new ArrayList<>();
         /** Played particle bombs, in chain order; each fires only inside its [startTime, startTime+duration) window (nifloader.cpp:1198-1200, particle.cpp:384-425 @ f4bec41). */
         public final List<BombSpec> bombs = new ArrayList<>();
-        /** NiColorData record index from NiParticleColorModifier, -1 = none. Keys are not retained yet; curve is constant colour until the parser keeps them. */
+        /** NiColorData record index from NiParticleColorModifier, -1 = none. Resolved at bind time into {@link #colorKeys} (plus the flat copies below) when the record is a NiColorData with keys; dangling, wrong-type, or empty stays constant initialColor (fail-open). */
         public int colorModifierData = -1;
-        /** Optional colour keys (times ascending, RGBA flattened); null = constant initialColor. Set only when a caller has real keys. */
+        /** Resolved NiColorData key map (reference, as storedParticles); null = no playable colour curve. Carries the interpolation type and Quadratic/TCB tangents {@link #colorAt} evaluates. */
+        public NifKeyMap colorKeys;
+        /** Flat copies of the resolved curve (times ascending, RGBA flattened); null = constant initialColor. Set by bind, or directly by a hand-supplied caller (played LINEAR). */
         public float[] colorKeyTimes;
         public float[] colorKeyColors;
         // Retained-but-not-played this slice (exposed for the next slice).
@@ -283,6 +287,7 @@ public final class NifParticleRules {
         Definition def = fromController(ctrl, data);
         applyModifierChain(records, ctrl.modifier, def);
         applyModifierChain(records, ctrl.collider, def);
+        resolveColorCurve(records, def);
         applyMaterialHints(records, node, def);
         return def;
     }
@@ -313,6 +318,28 @@ public final class NifParticleRules {
             }
             idx = ((NiParticleModifier) rec).next;
         }
+    }
+
+    /**
+     * Resolves the colour-modifier data link to its NiColorData
+     * curve (nifloader.cpp:1203-1210 @ f4bec41): the key map is
+     * kept by reference for interpolation/tangents, with flat
+     * copies in colorKeyTimes/colorKeyColors. Fail-open: a
+     * dangling index, a non-NiColorData record, or an empty or
+     * truncated map (the parser retains those as empty) leaves
+     * the constant initial colour in place.
+     */
+    private static void resolveColorCurve(List<NifRecord> records, Definition def) {
+        int idx = def.colorModifierData;
+        if (idx < 0 || idx >= records.size()
+                || !(records.get(idx) instanceof NiColorData colorData)
+                || colorData.keyMap == null || colorData.keyMap.empty()
+                || colorData.keyMap.values.length < colorData.keyMap.times.length * 4) {
+            return;
+        }
+        def.colorKeys = colorData.keyMap;
+        def.colorKeyTimes = Arrays.copyOf(colorData.keyMap.times, colorData.keyMap.times.length);
+        def.colorKeyColors = Arrays.copyOf(colorData.keyMap.values, colorData.keyMap.values.length);
     }
 
     private static void applyMaterialHints(List<NifRecord> records, NiParticleNode node, Definition def) {
@@ -559,19 +586,36 @@ public final class NifParticleRules {
 
     /**
      * Colour at an age fraction (ParticleColorAffector,
-     * particle.cpp:269-278 @ f4bec41): linear interpolation over
-     * the key map at time = age/life, alpha carried separately.
-     * Without retained keys (the parser still discards NiColorData
-     * keys this slice) this is the constant initial colour.
+     * particle.cpp:269-279 @ f4bec41): the NiColorData curve at
+     * time = age/life, honouring its interpolation type
+     * (CONSTANT nearest key, QUADRATIC/TCB cubic Hermite over the
+     * retained tangents, otherwise linear;
+     * controller.hpp:96-160 @ f4bec41). Upstream splits the
+     * interpolated alpha into the particle alpha range and forces
+     * colour alpha to 1 (particle.cpp:274-278); here out[3] carries
+     * that alpha (the player writes it as vertex alpha) and no
+     * size fade interacts (GrowFade is size-only,
+     * particle.cpp:246-254). Hand-supplied flat key arrays without
+     * a resolved map play LINEAR. Without a playable curve (or a
+     * non-positive life) this is the constant initial colour.
      */
     public static void colorAt(Definition def, float age, float life, float[] out) {
-        float[] times = def.colorKeyTimes;
-        float[] colors = def.colorKeyColors;
-        if (times == null || colors == null || times.length == 0 || life <= 0f) {
+        if (life <= 0f) {
             System.arraycopy(def.initialColor, 0, out, 0, 4);
             return;
         }
         float t = age / life;
+        NifKeyMap keys = def.colorKeys;
+        if (keys != null && !keys.empty()) {
+            keys.interpVec4(t, out);
+            return;
+        }
+        float[] times = def.colorKeyTimes;
+        float[] colors = def.colorKeyColors;
+        if (times == null || colors == null || times.length == 0) {
+            System.arraycopy(def.initialColor, 0, out, 0, 4);
+            return;
+        }
         int last = times.length - 1;
         if (t <= times[0]) {
             System.arraycopy(colors, 0, out, 0, 4);

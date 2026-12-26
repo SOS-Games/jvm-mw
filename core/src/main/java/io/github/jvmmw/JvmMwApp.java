@@ -4882,7 +4882,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         String raw;
         switch (key) {
             case "exteriorViewDistance", "rainRippleDetail" -> raw = Integer.toString((int) value);
-            case "hud", "useDistantFog", "simpleWater" -> raw = value > 0.5f ? "1" : "0";
+            case "hud", "useDistantFog", "simpleWater", "bloom" -> raw = value > 0.5f ? "1" : "0";
             case "guiScale" -> {
                 raw = Float.toString(value);
                 applyGuiScale(value);

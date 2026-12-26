@@ -462,10 +462,49 @@ public final class ForwardRenderer {
     private int compositeProgram;
     private int uCompositeScene;
     private int uCompositeAo;
+    private int uCompositeBloom;
+    private int uCompositeBloomStrength;
+    private int uCompositeBloomClamp;
+    private int uCompositeBloomGamma;
     /** Fullscreen triangle VAO/VBO shared by the SSAO and composite passes. */
     private int fsVao;
     private int fsVbo;
     private boolean ssaoProgsReady;
+    // Bloom post pass (DebugVars.bloom, default on like ssao/msaa):
+    // half-res bright-pass + separable blur over the resolved scene
+    // color, added at present (composite shader on the SSAO path, an
+    // additive draw on the blit path). Shape follows the pin's
+    // post-stack shader files/data/shaders/bloomlinear.omwfx
+    // @ f4bec41, adapted to this LDR pipeline (see BloomRules). Any
+    // bloom program/target failure latches bloomBroken and the plain
+    // present runs unchanged, same pattern as SSAO.
+    private RenderTarget bloomSourceTarget;
+    private RenderTarget bloomBrightTarget;
+    private RenderTarget bloomBlurATarget;
+    private RenderTarget bloomBlurBTarget;
+    private boolean bloomBroken;
+    private boolean bloomPrimed;
+    private int bloomBrightProgram;
+    private int uBloomBrightScene;
+    private int uBloomBrightThreshold;
+    private int uBloomBrightGamma;
+    private int bloomBlurProgram;
+    private int uBloomBlurTex;
+    private int uBloomBlurDir;
+    private int uBloomBlurWeights;
+    private int bloomAddProgram;
+    private int uBloomAddTex;
+    private int uBloomAddStrength;
+    private int uBloomAddClamp;
+    private int uBloomAddGamma;
+    private int bloomVao;
+    private int bloomVbo;
+    private boolean bloomProgsReady;
+    /** Scratch for the bloom blur weights upload (5 taps). */
+    private final FloatBuffer bloomWeightsBuf =
+        BufferUtils.newFloatBuffer(BloomRules.BLUR_TAPS);
+    /** Bright + blur draws in the last bloom frame (present add excluded). */
+    public int bloomDraws;
     // Sunglare full-screen wash (Pass::Sunglare, skyutil.cpp:833-869 @
     // f4bec41): dedicated program + NDC triangle, drawn on the default
     // framebuffer right after presentScene. See drawSunglareWash.
@@ -940,6 +979,7 @@ public final class ForwardRenderer {
         pipeline.recordDraws(FramePasses.SKY, 0);
         pipeline.recordDraws(FramePasses.WATER, 0);
         ssaoPrimed = false;
+        bloomPrimed = false;
         firstPersonDraws = 0;
         // Wash fade is per-frame: drawSky refills it, and frames that
         // skip drawSky entirely (interior, no water) must not wash
@@ -1308,6 +1348,10 @@ public final class ForwardRenderer {
                 Gdx.gl.glUseProgram(0);
             }
             Gdx.gl30.glBindVertexArray(0);
+            // Bloom taps the finished scene color before present, so
+            // every present path (SSAO composite, MSAA blit, plain blit)
+            // carries it; fail-open inside, like runSsaoPass.
+            runBloomPass();
             presentScene();
             // Sunglare wash: over the presented frame, under any UI the
             // app draws next. Runs on every present path (SSAO composite,
@@ -3905,6 +3949,25 @@ public final class ForwardRenderer {
         if (sunglareProgram != 0) {
             Gdx.gl.glDeleteProgram(sunglareProgram);
         }
+        if (bloomBrightProgram != 0) {
+            Gdx.gl.glDeleteProgram(bloomBrightProgram);
+        }
+        if (bloomBlurProgram != 0) {
+            Gdx.gl.glDeleteProgram(bloomBlurProgram);
+        }
+        if (bloomAddProgram != 0) {
+            Gdx.gl.glDeleteProgram(bloomAddProgram);
+        }
+        if (bloomVao != 0) {
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, bloomVao);
+            Gdx.gl30.glDeleteVertexArrays(1, ids);
+        }
+        if (bloomVbo != 0) {
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, bloomVbo);
+            Gdx.gl.glDeleteBuffers(1, ids);
+        }
         if (sunglareVao != 0) {
             IntBuffer ids = BufferUtils.newIntBuffer(1);
             ids.put(0, sunglareVao);
@@ -3923,6 +3986,18 @@ public final class ForwardRenderer {
         }
         if (resolveTarget != null) {
             resolveTarget.dispose();
+        }
+        if (bloomSourceTarget != null) {
+            bloomSourceTarget.dispose();
+        }
+        if (bloomBrightTarget != null) {
+            bloomBrightTarget.dispose();
+        }
+        if (bloomBlurATarget != null) {
+            bloomBlurATarget.dispose();
+        }
+        if (bloomBlurBTarget != null) {
+            bloomBlurBTarget.dispose();
         }
         if (previewFbo != null) {
             previewFbo.dispose();
@@ -4087,11 +4162,13 @@ public final class ForwardRenderer {
     private void presentScene() {
         boolean primed = ssaoPrimed;
         ssaoPrimed = false;
+        boolean bloom = bloomPrimed;
+        bloomPrimed = false;
         if (!floatDepth || sceneTarget == null || sceneTarget.handle() < 0) {
             return;
         }
         if (primed && !ssaoBroken && aoTarget != null && compositeProgram != 0 && fsVao != 0) {
-            presentComposite();
+            presentComposite(bloom);
             return;
         }
         Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
@@ -4101,6 +4178,9 @@ public final class ForwardRenderer {
         Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
                 0, 0, sceneTarget.width(), sceneTarget.height(), GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        if (bloom && !bloomBroken && bloomBlurBTarget != null && bloomAddProgram != 0 && bloomVao != 0) {
+            drawBloomAdd();
+        }
     }
 
     /**
@@ -4108,8 +4188,9 @@ public final class ForwardRenderer {
      * the window. Scene color comes from the MSAA resolve target when the
      * scene target is multisample, else straight from its color texture.
      * AO lives in every channel of the AO target; this reads the red one.
+     * Bloom, when primed, is added on unit 2 (see COMPOSITE_FRAG).
      */
-    private void presentComposite() {
+    private void presentComposite(boolean bloom) {
         int w = Math.max(Gdx.graphics.getWidth(), 1);
         int h = Math.max(Gdx.graphics.getHeight(), 1);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
@@ -4130,6 +4211,15 @@ public final class ForwardRenderer {
             GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
         Gdx.gl.glUniform1i(uCompositeScene, 0);
         Gdx.gl.glUniform1i(uCompositeAo, 1);
+        if (bloom && bloomBlurBTarget != null) {
+            bindUnit(GL20.GL_TEXTURE2, fboBackend.color(bloomBlurBTarget.handle()),
+                GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+        }
+        Gdx.gl.glUniform1i(uCompositeBloom, 2);
+        Gdx.gl.glUniform1f(uCompositeBloomStrength,
+            bloom ? BloomRules.clampStrength(DebugVars.bloomStrength) : 0f);
+        Gdx.gl.glUniform1f(uCompositeBloomClamp, BloomRules.clampClamp(DebugVars.bloomClamp));
+        Gdx.gl.glUniform1f(uCompositeBloomGamma, BloomRules.GAMMA);
         Gdx.gl30.glBindVertexArray(fsVao);
         Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
         Gdx.gl30.glBindVertexArray(0);
@@ -4262,6 +4352,273 @@ public final class ForwardRenderer {
         } catch (RuntimeException e) {
             sunglareBroken = true;
             Gdx.app.log("ForwardRenderer", "sunglare wash: " + e.getMessage());
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl.glDisable(GL20.GL_BLEND);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        }
+    }
+
+    /**
+     * Compile the bloom bright/blur/add programs and the fullscreen
+     * triangle, once. Lazy like the sunglare set (own VAO, so bloom
+     * works when SSAO is off and fsVao never exists): a failure latches
+     * bloom off for the session and the plain present keeps running.
+     */
+    private boolean ensureBloomPrograms() {
+        if (bloomProgsReady) {
+            return true;
+        }
+        if (bloomBroken) {
+            return false;
+        }
+        int brightP = 0;
+        int blurP = 0;
+        int addP = 0;
+        int vao = 0;
+        int vbo = 0;
+        try {
+            brightP = compile(FS_VERT, BLOOM_BRIGHT_FRAG);
+            blurP = compile(FS_VERT, BLOOM_BLUR_FRAG);
+            addP = compile(FS_VERT, BLOOM_ADD_FRAG);
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            Gdx.gl30.glGenVertexArrays(1, ids);
+            vao = ids.get(0);
+            Gdx.gl30.glBindVertexArray(vao);
+            Gdx.gl.glGenBuffers(1, ids);
+            vbo = ids.get(0);
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, vbo);
+            FloatBuffer verts = BufferUtils.newFloatBuffer(6);
+            verts.put(new float[] {-1f, -1f, 3f, -1f, -1f, 3f});
+            verts.flip();
+            Gdx.gl.glBufferData(GL20.GL_ARRAY_BUFFER, 24, verts, GL20.GL_STATIC_DRAW);
+            Gdx.gl.glEnableVertexAttribArray(0);
+            Gdx.gl.glVertexAttribPointer(0, 2, GL20.GL_FLOAT, false, 0, 0);
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
+            Gdx.gl30.glBindVertexArray(0);
+            bloomBrightProgram = brightP;
+            bloomBlurProgram = blurP;
+            bloomAddProgram = addP;
+            bloomVao = vao;
+            bloomVbo = vbo;
+            uBloomBrightScene = Gdx.gl.glGetUniformLocation(bloomBrightProgram, "u_scene");
+            uBloomBrightThreshold = Gdx.gl.glGetUniformLocation(bloomBrightProgram, "u_threshold");
+            uBloomBrightGamma = Gdx.gl.glGetUniformLocation(bloomBrightProgram, "u_gamma");
+            uBloomBlurTex = Gdx.gl.glGetUniformLocation(bloomBlurProgram, "u_tex");
+            uBloomBlurDir = Gdx.gl.glGetUniformLocation(bloomBlurProgram, "u_dir");
+            uBloomBlurWeights = Gdx.gl.glGetUniformLocation(bloomBlurProgram, "u_weights[0]");
+            uBloomAddTex = Gdx.gl.glGetUniformLocation(bloomAddProgram, "u_bloom");
+            uBloomAddStrength = Gdx.gl.glGetUniformLocation(bloomAddProgram, "u_strength");
+            uBloomAddClamp = Gdx.gl.glGetUniformLocation(bloomAddProgram, "u_clamp");
+            uBloomAddGamma = Gdx.gl.glGetUniformLocation(bloomAddProgram, "u_gamma");
+            bloomProgsReady = true;
+            return true;
+        } catch (RuntimeException e) {
+            bloomBroken = true;
+            Gdx.app.log("ForwardRenderer", "bloom programs unavailable: " + e.getMessage());
+            if (brightP != 0) {
+                Gdx.gl.glDeleteProgram(brightP);
+            }
+            if (blurP != 0) {
+                Gdx.gl.glDeleteProgram(blurP);
+            }
+            if (addP != 0) {
+                Gdx.gl.glDeleteProgram(addP);
+            }
+            if (vao != 0) {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, vao);
+                Gdx.gl30.glDeleteVertexArrays(1, ids);
+            }
+            if (vbo != 0) {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, vbo);
+                Gdx.gl.glDeleteBuffers(1, ids);
+            }
+            Gdx.gl30.glBindVertexArray(0);
+            return false;
+        }
+    }
+
+    /**
+     * Half-res bright and blur ping-pong targets, plus the full-res
+     * single-sample resolve the bright pass reads while the scene
+     * target is multisample (created only then). Created/resized like
+     * the SSAO targets; a failure latches bloom off.
+     */
+    private boolean ensureBloomSize(int w, int h) {
+        if (bloomBroken) {
+            return false;
+        }
+        try {
+            int hw = BloomRules.halfSize(w);
+            int hh = BloomRules.halfSize(h);
+            if (bloomBrightTarget == null) {
+                bloomBrightTarget = RenderTargetFactory.create(fboBackend,
+                    RenderTargetDesc.rgba("bloom-bright", hw, hh));
+            } else {
+                bloomBrightTarget.resize(hw, hh);
+            }
+            if (bloomBlurATarget == null) {
+                bloomBlurATarget = RenderTargetFactory.create(fboBackend,
+                    RenderTargetDesc.rgba("bloom-blur-a", hw, hh));
+            } else {
+                bloomBlurATarget.resize(hw, hh);
+            }
+            if (bloomBlurBTarget == null) {
+                bloomBlurBTarget = RenderTargetFactory.create(fboBackend,
+                    RenderTargetDesc.rgba("bloom-blur-b", hw, hh));
+            } else {
+                bloomBlurBTarget.resize(hw, hh);
+            }
+            if (sceneTarget != null && sceneTarget.desc().samples() > 1) {
+                if (bloomSourceTarget == null) {
+                    bloomSourceTarget = RenderTargetFactory.create(fboBackend,
+                        RenderTargetDesc.rgba("bloom-source", w, h));
+                } else {
+                    bloomSourceTarget.resize(w, h);
+                }
+            }
+        } catch (RuntimeException e) {
+            bloomBroken = true;
+            Gdx.app.log("ForwardRenderer", "bloom targets: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /** Bind one bloom target with plain fullscreen-pass GL state. */
+    private void bindBloomTarget(RenderTarget target) {
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(target.handle()));
+        Gdx.gl.glViewport(0, 0, target.width(), target.height());
+        Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+        Gdx.gl.glDepthMask(false);
+        Gdx.gl.glDisable(GL20.GL_BLEND);
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+    }
+
+    /**
+     * Bloom gate and chain for this frame: resolved scene color into
+     * the half-res bright pass, separable blur A then B (the sampled
+     * result), leaving {@link #bloomPrimed} set for presentScene. Runs
+     * right before presentScene, after runSsaoPass, so the scene target
+     * still holds the finished frame. Any failure latches bloom off
+     * and clears the primed flag; the plain present then runs this
+     * same frame.
+     */
+    private void runBloomPass() {
+        bloomPrimed = false;
+        if (!DebugVars.bloom || bloomBroken || !floatDepth || sceneTarget == null) {
+            return;
+        }
+        int w = Gdx.graphics.getWidth();
+        int h = Gdx.graphics.getHeight();
+        if (w < 1 || h < 1) {
+            return;
+        }
+        if (!ensureBloomPrograms() || !ensureBloomSize(w, h)) {
+            return;
+        }
+        try {
+            int srcTex;
+            if (sceneTarget.desc().samples() > 1 && bloomSourceTarget != null) {
+                Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
+                Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+                Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboBackend.fbo(bloomSourceTarget.handle()));
+                Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
+                    0, 0, bloomSourceTarget.width(), bloomSourceTarget.height(),
+                    GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
+                srcTex = fboBackend.color(bloomSourceTarget.handle());
+            } else {
+                srcTex = fboBackend.color(sceneTarget.handle());
+            }
+            bloomDraws = 0;
+            bindBloomTarget(bloomBrightTarget);
+            if (glCache.bindProgram(bloomBrightProgram)) {
+                Gdx.gl.glUseProgram(bloomBrightProgram);
+            }
+            dirtyTextureUnits();
+            bindUnit(GL20.GL_TEXTURE0, srcTex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glUniform1i(uBloomBrightScene, 0);
+            Gdx.gl.glUniform1f(uBloomBrightThreshold,
+                BloomRules.clampThreshold(DebugVars.bloomThreshold));
+            Gdx.gl.glUniform1f(uBloomBrightGamma, BloomRules.GAMMA);
+            Gdx.gl30.glBindVertexArray(bloomVao);
+            Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+            bloomDraws++;
+            int hw = Math.max(1, bloomBrightTarget.width());
+            int hh = Math.max(1, bloomBrightTarget.height());
+            bloomWeightsBuf.clear();
+            bloomWeightsBuf.put(BloomRules.blurWeights());
+            bloomWeightsBuf.flip();
+            if (glCache.bindProgram(bloomBlurProgram)) {
+                Gdx.gl.glUseProgram(bloomBlurProgram);
+            }
+            Gdx.gl.glUniform1i(uBloomBlurTex, 0);
+            Gdx.gl.glUniform1fv(uBloomBlurWeights, BloomRules.BLUR_TAPS, bloomWeightsBuf);
+            bindBloomTarget(bloomBlurATarget);
+            dirtyTextureUnits();
+            bindUnit(GL20.GL_TEXTURE0, fboBackend.color(bloomBrightTarget.handle()),
+                GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glUniform2f(uBloomBlurDir, 1f / hw, 0f);
+            Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+            bloomDraws++;
+            bindBloomTarget(bloomBlurBTarget);
+            dirtyTextureUnits();
+            bindUnit(GL20.GL_TEXTURE0, fboBackend.color(bloomBlurATarget.handle()),
+                GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glUniform2f(uBloomBlurDir, 0f, 1f / hh);
+            Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+            bloomDraws++;
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            bloomPrimed = true;
+        } catch (RuntimeException e) {
+            bloomBroken = true;
+            bloomPrimed = false;
+            Gdx.app.log("ForwardRenderer", "bloom pass: " + e.getMessage());
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+    }
+
+    /**
+     * Additive bloom onto the blitted window frame (the present path
+     * with no composite shader to carry it). Same encode/clamp/scale
+     * math as the composite branch. Fail-open: any GL failure latches
+     * bloom off; the blitted frame stands.
+     */
+    private void drawBloomAdd() {
+        int w = Math.max(Gdx.graphics.getWidth(), 1);
+        int h = Math.max(Gdx.graphics.getHeight(), 1);
+        try {
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            Gdx.gl.glViewport(0, 0, w, h);
+            Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glDepthMask(false);
+            Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+            Gdx.gl.glEnable(GL20.GL_BLEND);
+            Gdx.gl.glBlendFunc(GL20.GL_ONE, GL20.GL_ONE);
+            if (glCache.bindProgram(bloomAddProgram)) {
+                Gdx.gl.glUseProgram(bloomAddProgram);
+            }
+            dirtyTextureUnits();
+            bindUnit(GL20.GL_TEXTURE0, fboBackend.color(bloomBlurBTarget.handle()),
+                GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glUniform1i(uBloomAddTex, 0);
+            Gdx.gl.glUniform1f(uBloomAddStrength, BloomRules.clampStrength(DebugVars.bloomStrength));
+            Gdx.gl.glUniform1f(uBloomAddClamp, BloomRules.clampClamp(DebugVars.bloomClamp));
+            Gdx.gl.glUniform1f(uBloomAddGamma, BloomRules.GAMMA);
+            Gdx.gl30.glBindVertexArray(bloomVao);
+            Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl.glDisable(GL20.GL_BLEND);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        } catch (RuntimeException e) {
+            bloomBroken = true;
+            Gdx.app.log("ForwardRenderer", "bloom add: " + e.getMessage());
             Gdx.gl30.glBindVertexArray(0);
             Gdx.gl.glDisable(GL20.GL_BLEND);
             Gdx.gl.glDepthMask(true);
@@ -4431,6 +4788,10 @@ public final class ForwardRenderer {
             uSsaoBias = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_bias");
             uCompositeScene = Gdx.gl.glGetUniformLocation(compositeProgram, "u_scene");
             uCompositeAo = Gdx.gl.glGetUniformLocation(compositeProgram, "u_ao");
+            uCompositeBloom = Gdx.gl.glGetUniformLocation(compositeProgram, "u_bloom");
+            uCompositeBloomStrength = Gdx.gl.glGetUniformLocation(compositeProgram, "u_bloomStrength");
+            uCompositeBloomClamp = Gdx.gl.glGetUniformLocation(compositeProgram, "u_bloomClamp");
+            uCompositeBloomGamma = Gdx.gl.glGetUniformLocation(compositeProgram, "u_bloomGamma");
             ssaoProgsReady = true;
             return true;
         } catch (RuntimeException e) {
@@ -5441,17 +5802,117 @@ public final class ForwardRenderer {
         }
         """;
 
-    /** Composite present: resolved scene color times AO (red channel). */
+    /**
+     * Composite present: resolved scene color times AO (red channel),
+     * plus bloom when primed (u_bloomStrength 0 skips the tap, so the
+     * unprimed output is exactly scene * ao). Bloom math mirrors
+     * BLOOM_ADD_FRAG and the upstream final pass
+     * (bloomlinear.omwfx:192-214 @ f4bec41): re-encode, luma-clamp,
+     * scale by strength * 0.5.
+     */
     private static final String COMPOSITE_FRAG = """
         #version 330
         in vec2 v_uv;
         uniform sampler2D u_scene;
         uniform sampler2D u_ao;
+        uniform sampler2D u_bloom;
+        uniform float u_bloomStrength;
+        uniform float u_bloomClamp;
+        uniform float u_bloomGamma;
         out vec4 frag;
         void main() {
             vec3 scene = texture(u_scene, v_uv).rgb;
             float ao = texture(u_ao, v_uv).r;
-            frag = vec4(scene * ao, 1.0);
+            vec3 color = scene * ao;
+            if (u_bloomStrength > 0.0) {
+                vec3 bloom = pow(texture(u_bloom, v_uv).rgb,
+                    vec3(1.0 / max(u_bloomGamma, 1e-4)));
+                float lum = dot(bloom, vec3(1.0 / 3.0));
+                if (u_bloomClamp <= 0.0) {
+                    bloom = vec3(0.0);
+                } else if (lum > u_bloomClamp) {
+                    bloom *= u_bloomClamp / lum;
+                }
+                color += bloom * u_bloomStrength * 0.5;
+            }
+            frag = vec4(color, 1.0);
+        }
+        """;
+
+    /**
+     * Bloom bright pass (upstream nomipmap pass, bloomlinear.omwfx:
+     * 127-142 @ f4bec41): mean-luminance threshold cutoff, then gamma
+     * expansion. The upstream sky factor (0.5 for sky pixels) is
+     * omitted: this path has no depth tap to detect sky with.
+     */
+    private static final String BLOOM_BRIGHT_FRAG = """
+        #version 330
+        in vec2 v_uv;
+        uniform sampler2D u_scene;
+        uniform float u_threshold;
+        uniform float u_gamma;
+        out vec4 frag;
+        void main() {
+            vec3 color = texture(u_scene, v_uv).rgb;
+            float mean = dot(color, vec3(1.0 / 3.0));
+            if (mean < u_threshold) {
+                color = vec3(0.0);
+            }
+            frag = vec4(pow(color, vec3(u_gamma)), 1.0);
+        }
+        """;
+
+    /**
+     * Bloom separable blur step (upstream horizontal/vertical passes,
+     * bloomlinear.omwfx:144-190 @ f4bec41): fixed 5-tap gaussian along
+     * u_dir (one texel step), renormalized by the tap sum. Weights
+     * come from BloomRules.blurWeights; tap count matches
+     * BloomRules.BLUR_TAPS.
+     */
+    private static final String BLOOM_BLUR_FRAG = """
+        #version 330
+        in vec2 v_uv;
+        uniform sampler2D u_tex;
+        uniform vec2 u_dir;
+        uniform float u_weights[5];
+        out vec4 frag;
+        void main() {
+            vec3 sum = vec3(0.0);
+            float wsum = 0.0;
+            for (int i = -2; i <= 2; i++) {
+                float w = u_weights[i + 2];
+                sum += texture(u_tex, v_uv + u_dir * float(i)).rgb * w;
+                wsum += w;
+            }
+            frag = vec4(sum / max(wsum, 1e-6), 1.0);
+        }
+        """;
+
+    /**
+     * Bloom add for the blit present: same encode/clamp/scale math as
+     * the composite branch, drawn additively (ONE/ONE) over the
+     * presented frame. Upstream adds in linear light and re-encodes
+     * (bloomlinear.omwfx:210-213 @ f4bec41); this LDR port encodes the
+     * bloom term and adds it in gamma space.
+     */
+    private static final String BLOOM_ADD_FRAG = """
+        #version 330
+        in vec2 v_uv;
+        uniform sampler2D u_bloom;
+        uniform float u_strength;
+        uniform float u_clamp;
+        uniform float u_gamma;
+        out vec4 frag;
+        void main() {
+            vec3 bloom = pow(texture(u_bloom, v_uv).rgb,
+                vec3(1.0 / max(u_gamma, 1e-4)));
+            float lum = dot(bloom, vec3(1.0 / 3.0));
+            if (u_clamp <= 0.0) {
+                bloom = vec3(0.0);
+            } else if (lum > u_clamp) {
+                bloom *= u_clamp / lum;
+            }
+            frag = vec4(bloom * u_strength * 0.5, 1.0);
         }
         """;
 

@@ -123,6 +123,19 @@ public final class NifKeyMap {
         out.set(v[0], v[1], v[2]);
     }
 
+    /**
+     * RGBA evaluation for stride-4 (NiColorData) maps, mirroring
+     * {@link #interpVec3}: CONSTANT picks the nearer key, QUADRATIC
+     * and TCB use the cubic Hermite spline over the retained
+     * tangents, everything else is linear (controller.hpp:131-160
+     * @ f4bec41). {@code out} must hold at least 4 floats; only the
+     * first {@code stride} channels are written (stride 4 maps
+     * write all of RGBA, alpha included).
+     */
+    public void interpVec4(float time, float[] out) {
+        interp(time, out);
+    }
+
     public void interpQuat(float time, Quaternion out) {
         if (empty()) {
             out.idt();

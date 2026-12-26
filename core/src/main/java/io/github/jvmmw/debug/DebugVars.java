@@ -104,6 +104,25 @@ public final class DebugVars {
     public static float ssaoStrength = f("ssaoStrength", io.github.jvmmw.render.SsaoRules.DEFAULT_STRENGTH);
 
     /**
+     * Bloom post pass on/off. On by default like ssao/msaa: a half-res
+     * bright-pass plus separable blur adds glow at present (upstream's
+     * post stack runs the same shape as files/data/shaders/
+     * bloomlinear.omwfx @ f4bec41; this LDR port adapts it in
+     * ForwardRenderer). Off keeps the plain present. Any bloom
+     * target/program failure also falls back (see ForwardRenderer).
+     */
+    public static boolean bloom = b("bloom", true);
+
+    /** Bloom mean-luminance threshold, 0..1 (BloomRules.DEFAULT_THRESHOLD). Live. */
+    public static float bloomThreshold = f("bloomThreshold", io.github.jvmmw.render.BloomRules.DEFAULT_THRESHOLD);
+
+    /** Bloom add strength, 0..1 (BloomRules.DEFAULT_STRENGTH). Live. */
+    public static float bloomStrength = f("bloomStrength", io.github.jvmmw.render.BloomRules.DEFAULT_STRENGTH);
+
+    /** Bloom luma clamp, 0..1 (BloomRules.DEFAULT_CLAMP). Live. */
+    public static float bloomClamp = f("bloomClamp", io.github.jvmmw.render.BloomRules.DEFAULT_CLAMP);
+
+    /**
      * First-person depth-cleared pass on/off. On by default: FP-avatar
      * meshes leave the main pool and draw after the alpha pass into the
      * scene target with depth cleared and their own FOV, so hands and
@@ -392,6 +411,10 @@ public final class DebugVars {
         shared.register("ssao", () -> ssao ? "1" : "0", DebugVars::writeSsao);
         shared.register("ssaoRadius", () -> Float.toString(ssaoRadius), DebugVars::writeSsaoRadius);
         shared.register("ssaoStrength", () -> Float.toString(ssaoStrength), DebugVars::writeSsaoStrength);
+        shared.register("bloom", () -> bloom ? "1" : "0", DebugVars::writeBloom);
+        shared.register("bloomThreshold", () -> Float.toString(bloomThreshold), DebugVars::writeBloomThreshold);
+        shared.register("bloomStrength", () -> Float.toString(bloomStrength), DebugVars::writeBloomStrength);
+        shared.register("bloomClamp", () -> Float.toString(bloomClamp), DebugVars::writeBloomClamp);
         shared.register("firstPersonPass", () -> firstPersonPass ? "1" : "0", DebugVars::writeFirstPersonPass);
         shared.register("firstPersonFov", () -> Float.toString(firstPersonFov), DebugVars::writeFirstPersonFov);
         shared.register("reflectionDistance", () -> Float.toString(reflectionDistance),
@@ -494,6 +517,34 @@ public final class DebugVars {
     private static void writeSsaoStrength(String raw) {
         try {
             ssaoStrength = io.github.jvmmw.render.SsaoRules.clampStrength(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeBloom(String raw) {
+        bloom = parseOn(raw);
+    }
+
+    private static void writeBloomThreshold(String raw) {
+        try {
+            bloomThreshold = io.github.jvmmw.render.BloomRules.clampThreshold(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeBloomStrength(String raw) {
+        try {
+            bloomStrength = io.github.jvmmw.render.BloomRules.clampStrength(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeBloomClamp(String raw) {
+        try {
+            bloomClamp = io.github.jvmmw.render.BloomRules.clampClamp(Float.parseFloat(raw.trim()));
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
@@ -842,6 +893,10 @@ public final class DebugVars {
             .append(" ssao=").append(ssao ? 1 : 0)
             .append(" ssaoRadius=").append(ssaoRadius)
             .append(" ssaoStrength=").append(ssaoStrength)
+            .append(" bloom=").append(bloom ? 1 : 0)
+            .append(" bloomThreshold=").append(bloomThreshold)
+            .append(" bloomStrength=").append(bloomStrength)
+            .append(" bloomClamp=").append(bloomClamp)
             .append(" firstPersonPass=").append(firstPersonPass ? 1 : 0)
             .append(" firstPersonFov=").append(firstPersonFov)
             .append(" simpleWater=").append(simpleWater ? 1 : 0)
