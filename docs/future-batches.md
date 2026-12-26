@@ -421,6 +421,23 @@ loop sink; transform-off stops (upstream leaks it). Left behind:
 visuals are VISUAL-unverified; eye defaults may want tuning
 after sighting.
 
+### Batch AH — shipped, with seams left
+
+Creature talk: a living, not-knocked creature now opens dialogue on
+activation regardless of travel service, with the upstream greeting
+search over a creature speaker state (own-id INFO terms, derived
+disposition hidden, NPC-guarded writes). Creature barter still never
+opens, so the neutral seller pricing remainder stays in the pool.
+Grass instanced draws: groundcover bake emits one instanced batch
+per model and tile submesh behind a fail-open gate (morph and skin
+templates keep the merged draw), drawn through a dedicated instanced
+cutout program whose carrier box unions every placed instance for
+culling. Chargen quiz rolls lazily per question from the shared
+combat source, so interleaved draws shift only later questions.
+Left behind: grass wind, shadow casting, and reflection pieces plus
+batch eviction on cell unload; the instanced GL draw is
+VISUAL-unverified until a GL run confirms divisor state.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -434,7 +451,9 @@ VISUAL need a GL run to confirm.
 
 ### AI, dialogue, and quests
 
-- Creature dialogue greeting, disposition, neutral seller pricing. M
+- Creature barter opening over the creature speaker state (greeting
+  and disposition shipped in Batch AH; merchant store and
+  creatureMerchant pricing terms remain). M
 - General MWScript flow: attached cell scripts run per frame with
   per-ref locals; player-held inventory scripts are deferred and
   identical takeKeys share locals. M
@@ -443,14 +462,15 @@ VISUAL need a GL run to confirm.
 
 - Rotation modifiers, colliders, spawn-on-death playback
   (retained, not played). M each
-- Grass: instanced draws, wind/stomp/fade shaders, shadow
-  casting, reflection. M each
+- Grass: wind/stomp/fade shaders, shadow casting, reflection,
+  batch eviction on cell unload (instanced draws shipped in
+  Batch AH). M each
 - NPC-versus-NPC hull collision. M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
-  MSAA/SSAO look, first-person pass. VISUAL
+  MSAA/SSAO look, first-person pass, grass instancing. VISUAL
 
 ### Sound
 
@@ -459,7 +479,6 @@ VISUAL need a GL run to confirm.
 
 ### Systems and correctness
 
-- Chargen quiz lazy question roll (steps pre-rolled once today). S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
 
