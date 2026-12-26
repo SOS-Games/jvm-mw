@@ -1899,6 +1899,38 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Live processing-range feed for the mannequin (see NpcMannequin). */
+    public void setProcessingRangeSupplier(java.util.function.Supplier<Float> supplier) {
+        if (mannequin != null) {
+            mannequin.setProcessingRangeSupplier(supplier);
+        }
+    }
+
+    private ForwardRenderer.ActorPositions actorPositionsCache;
+
+    /** Cached mannequin-backed actor seam for water-ripple impulses. */
+    public ForwardRenderer.ActorPositions actorPositions() {
+        if (actorPositionsCache == null) {
+            actorPositionsCache = new ForwardRenderer.ActorPositions() {
+                @Override
+                public int count() {
+                    return mannequin.actorCount();
+                }
+
+                @Override
+                public void positionTes(int i, float[] out) {
+                    float[] p = mannequin.actorPositionTes(mannequin.actorRefAt(i));
+                    if (p != null) {
+                        out[0] = p[0];
+                        out[1] = p[1];
+                        out[2] = p[2];
+                    }
+                }
+            };
+        }
+        return actorPositionsCache;
+    }
+
     /** Derived-disposition source for aggro (mechanicsmanagerimp.cpp:1890 @ f4bec41). */
     public void setDerivedDispositionFn(
             java.util.function.Function<io.github.jvmmw.esm.EsmNpc, Integer> fn) {

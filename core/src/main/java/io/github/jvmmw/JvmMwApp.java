@@ -2542,6 +2542,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             wireLockGate(cellBuilder);
             cellBuilder.setPlayerBodyIdentity(playerIdentity);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
+            cellBuilder.setProcessingRangeSupplier(() -> (float) (settingsStore == null ? 7168 : settingsStore.getInt("actors processing range", "Game")));
             cellBuilder.setDerivedDispositionFn(this::derivedDisposition);
             cellBuilder.setGroundcoverRegistry(groundcoverRegistry());
             cellBuilder.takenKeys = takenKeys;
@@ -2588,6 +2589,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             wireLockGate(cellBuilder);
             cellBuilder.setPlayerBodyIdentity(playerIdentity);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
+            cellBuilder.setProcessingRangeSupplier(() -> (float) (settingsStore == null ? 7168 : settingsStore.getInt("actors processing range", "Game")));
             cellBuilder.setDerivedDispositionFn(this::derivedDisposition);
             cellBuilder.setGroundcoverRegistry(groundcoverRegistry());
             cellBuilder.takenKeys = takenKeys;
@@ -2755,6 +2757,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 long gpuStart = System.nanoTime();
                 walkBuilder = new CellSceneBuilder();
                 walkBuilder.setDifficultySupplier(this::difficultySetting);
+                walkBuilder.setProcessingRangeSupplier(() -> (float) (settingsStore == null ? 7168 : settingsStore.getInt("actors processing range", "Game")));
                 walkBuilder.setDerivedDispositionFn(this::derivedDisposition);
                 walkBuilder.setGroundcoverRegistry(groundcoverRegistry());
                 walkBuilder.takenKeys = takenKeys;
@@ -6233,14 +6236,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         beginServiceMerchant();
         training.setBarterOffer(base -> serviceBuyPrice(base));
-        float[] values = new float[talkNpc.skills.length];
-        for (int i = 0; i < values.length; i++) {
-            values[i] = talkNpc.skills[i];
-        }
+        float[] values = io.github.jvmmw.esm.TrainingRules.trainerSkillValues(talkNpc,
+            loadedCell == null ? null : loadedCell.classes.get(talkNpc.classId.toLowerCase(java.util.Locale.ROOT)),
+            loadedCell == null ? null : loadedCell.races.get(talkNpc.race.toLowerCase(java.util.Locale.ROOT)),
+            loadedCell == null ? null : loadedCell.skillsByIndex);
         java.util.List<TrainingScreen.TrainingOption> options = new java.util.ArrayList<>();
         for (int idx : TrainingRules.bestSkills(values)) {
             options.add(new TrainingScreen.TrainingOption(idx, PlayerStats.SKILL_NAMES[idx],
-                talkNpc.skills[idx], playerStats.skills[idx],
+                values[idx], playerStats.skills[idx],
                 playerStats.attribute(PlayerStats.SKILL_GOVERNING[idx])));
         }
         training.gmsts = trainingGmstsNow();
@@ -16670,6 +16673,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 renderer.setPrecipOccluder(io.github.jvmmw.debug.DebugVars.precipOcclusion
                     ? cellBuilder.precipOccluder() : null);
             }
+            renderer.setActorPositions(cellBuilder != null ? cellBuilder.actorPositions()
+                : walkBuilder == null ? null : walkBuilder.actorPositions());
             renderer.render(camera, root, mood);
         }
         if (io.github.jvmmw.debug.RenderInspectProbe.consumeDumpRequest()) {

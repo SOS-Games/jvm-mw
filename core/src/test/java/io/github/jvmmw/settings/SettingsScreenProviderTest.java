@@ -38,7 +38,7 @@ class SettingsScreenProviderTest {
                 new SettingsScreenProvider(new SettingsStore(SettingsCatalog.slice1()));
         assertEquals(8, provider.entries(SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, provider.entries(SettingsScreen.Tab.AUDIO).size());
-        assertEquals(7, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
+        assertEquals(8, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, provider.entries(SettingsScreen.Tab.CONTROLS).size());
         assertEquals(List.of(), provider.entries(null));
 
@@ -108,6 +108,14 @@ class SettingsScreenProviderTest {
                 SettingsScreen.Tab.GAMEPLAY, "Saves/max quicksaves");
         assertEquals(1f, maxQuick.min(), 0.0f);
         assertEquals(16f, maxQuick.max(), 0.0f);
+        // Actors processing range: layout Integer slider 3584..7168
+        // (openmw_settings_window.layout:83-91 @ f4bec41) equals the
+        // catalog sanitizer clamp, so the sanitizer fallback shows it.
+        SettingsScreen.SettingEntry procRange = find(provider,
+                SettingsScreen.Tab.GAMEPLAY, "Game/actors processing range");
+        assertEquals(3584f, procRange.min(), 0.0f);
+        assertEquals(7168f, procRange.max(), 0.0f);
+        assertEquals(7168f, procRange.value(), 0.0f);
     }
 
     // apply -> store setters with sanitizers (sanitizerimpl.cpp:29
@@ -216,7 +224,7 @@ class SettingsScreenProviderTest {
                 snapshot.put(entry.id(), entry.value());
             }
         }
-        assertEquals(23, snapshot.size());
+        assertEquals(24, snapshot.size());
 
         provider.apply("GUI/menu transparency", 0.1f);
         provider.apply("GUI/font size", 13f);

@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** DetectMarksRules: effect-kind mapping, ranges, and per-kind reference matching (worldimp.cpp @ f4bec41). */
+/** DetectMarksRules: effect-kind mapping, ranges, per-kind matching (worldimp.cpp @ f4bec41), and per-kind glyphs (mapwindow.cpp @ f4bec41). */
 class DetectMarksRulesTest {
     private static final DetectMarksRules.Kind CREATURE = DetectMarksRules.Kind.CREATURE;
     private static final DetectMarksRules.Kind KEY = DetectMarksRules.Kind.KEY;
@@ -256,5 +256,36 @@ class DetectMarksRulesTest {
         assertTrue(bare.contents().isEmpty());
         assertFalse(bare.isActor());
         assertFalse(bare.isContainer());
+    }
+
+    @Test
+    void perKindGlyphTexturesMatchUpstreamMarkers() {
+        // mapwindow.cpp:559-570 @ f4bec41: one texture per kind,
+        // drawn in an 8x8 widget (:577,580).
+        assertEquals("textures\\detect_animal_icon.dds", DetectMarksRules.iconTexture(CREATURE));
+        assertEquals("textures\\detect_key_icon.dds", DetectMarksRules.iconTexture(KEY));
+        assertEquals("textures\\detect_enchantment_icon.dds",
+            DetectMarksRules.iconTexture(ENCHANTMENT));
+        assertEquals(8, DetectMarksRules.MARKER_SIZE);
+        // The three glyphs are distinct; no shared diamond.
+        String creature = DetectMarksRules.iconTexture(CREATURE);
+        String key = DetectMarksRules.iconTexture(KEY);
+        String enchantment = DetectMarksRules.iconTexture(ENCHANTMENT);
+        assertFalse(creature.equals(key));
+        assertFalse(creature.equals(enchantment));
+        assertFalse(key.equals(enchantment));
+    }
+
+    @Test
+    void markGlyphDelegatesAndNullKindReadsEmpty() {
+        assertEquals("textures\\detect_animal_icon.dds",
+            new DetectMarksRules.Mark(0f, 0f, 0f, CREATURE).iconTexture());
+        assertEquals("textures\\detect_key_icon.dds",
+            new DetectMarksRules.Mark(0f, 0f, 0f, KEY).iconTexture());
+        assertEquals("textures\\detect_enchantment_icon.dds",
+            new DetectMarksRules.Mark(0f, 0f, 0f, ENCHANTMENT).iconTexture());
+        // Unknown types keep the empty upstream texture (:558).
+        assertEquals("", DetectMarksRules.iconTexture(null));
+        assertEquals("", new DetectMarksRules.Mark(0f, 0f, 0f, null).iconTexture());
     }
 }

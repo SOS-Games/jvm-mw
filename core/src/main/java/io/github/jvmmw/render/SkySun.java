@@ -17,9 +17,14 @@ import com.badlogic.gdx.math.Vector3;
  * flash texture at 2.6x the disc quad (skyutil.cpp:805-807), depth
  * test off (skyutil.cpp:813), additive blending, no depth write, no
  * culling. It shares the disc {@link #PASS} like upstream, which
- * puts the flash on {@code Pass::Sun} (skyutil.cpp:816 @ f4bec41);
- * {@code Pass::Sunglare} there belongs to the full-screen glare quad
- * (skyutil.cpp:833-869 @ f4bec41), which this class does not build.
+ * puts the flash on {@code Pass::Sun} (skyutil.cpp:816 @ f4bec41).
+ * {@code Pass::Sunglare} ({@link #PASS_SUNGLARE}) there belongs to
+ * the full-screen glare quad (skyutil.cpp:833-869 @ f4bec41): an
+ * identity-projection NDC quad, no texture, additive
+ * SRC_ALPHA/ONE, emission colour with the {@link #glareFade()}
+ * alpha. This class does not build that quad; the renderer draws
+ * it after the scene present ({@code ForwardRenderer} sunglare
+ * wash), reusing the fade computed here.
  *
  * <p>Integrator wiring (ForwardRenderer; this class owns no per-frame
  * logic beyond placement and fade state):
@@ -60,6 +65,8 @@ public final class SkySun {
     /** Sun flash texture ({@code Sun::createSunFlash}, skyutil.cpp:796 @ f4bec41). */
     public static final String FLASH_TEXTURE = "textures/tx_sun_flash_grey_05.dds";
     public static final int PASS = 4;
+    /** {@code PASS_SUNGLARE} (files/shaders/lib/sky/passes.glsl:10 @ f4bec41), for the full-screen wash quad. */
+    public static final int PASS_SUNGLARE = 6;
     public static final float DISTANCE = 1000f;
     public static final float SCALE = 450f;
     /** Flash quad size relative to the disc quad (skyutil.cpp:805 @ f4bec41). */

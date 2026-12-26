@@ -83,6 +83,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 /**
  * An NPC as a dressed skeleton (head, hair, clothes on base_anim), not the
@@ -281,6 +282,28 @@ public final class NpcMannequin {
     private final Map<String, KfFile> kfs = new HashMap<>();
     private final List<NpcActor> actors = new ArrayList<>();
 
+    /**
+     * Live {@code Game/actors processing range} feed
+     * (game.hpp:30-31 @ f4bec41), read per gate evaluation like
+     * upstream {@code Settings::game().mActorsProcessingRange}
+     * (actors.cpp:628, 2278 @ f4bec41). Default and null-setter read
+     * the 7168 settings default; a null-returning supplier does too
+     * (DetectionRules.processingRangeFromSetting clamps either way).
+     */
+    private Supplier<Float> processingRangeSupplier =
+        () -> io.github.jvmmw.actor.DetectionRules.PROCESSING_RANGE;
+
+    public void setProcessingRangeSupplier(Supplier<Float> supplier) {
+        processingRangeSupplier = supplier == null
+            ? () -> io.github.jvmmw.actor.DetectionRules.PROCESSING_RANGE
+            : supplier;
+    }
+
+    private float processingRange() {
+        return io.github.jvmmw.actor.DetectionRules.processingRangeFromSetting(
+            processingRangeSupplier.get());
+    }
+
     /** Lua event listeners (luamanagerimp.cpp actorDied/onHit @ f4bec41). */
     public interface DeathListener { void onActorDied(CellRef ref); }
     public interface HitListener { void onActorHit(CellRef target, CellRef attacker); }
@@ -340,6 +363,11 @@ public final class NpcMannequin {
     public float[] actorPositionTes(CellRef ref) {
         NpcActor actor = actorForRef(ref);
         return actor == null ? null : new float[] {actor.tesPos[0], actor.tesPos[1], actor.tesPos[2]};
+    }
+
+    /** Placement ref of live actor {@code index} in spawn order, or null out of range. */
+    public CellRef actorRefAt(int index) {
+        return index < 0 || index >= actors.size() ? null : actors.get(index).cellRef;
     }
 
     /** True when a live actor exists for {@code ref} and is not dead. */
@@ -678,11 +706,11 @@ public final class NpcMannequin {
      * @ f4bec41): any living actor within the processing range that
      * is in combat with the player, or aggressive toward the player
      * without being a follower. Pure-water creatures never count.
-     * Range is the settings default (settings-default.cfg:273,
-     * actors processing range = 7168).
+     * Range is the live Game/actors processing range setting
+     * (actors.cpp:2278 @ f4bec41; game.hpp:30-31, default 7168).
      */
     public boolean enemiesNearby() {
-        final float range = 7168f;
+        final float range = processingRange();
         for (NpcActor actor : actors) {
             if (actor.dead || actor.vitals.dead()) {
                 continue;
@@ -3556,9 +3584,10 @@ public final class NpcMannequin {
             return;
         }
         // engageCombat processing gate (actors.cpp:627-631 @ f4bec41):
-        // squared 3D distance past the range never engages.
+        // squared 3D distance past the live range never engages.
         float pdz = playerZ - actor.tesPos[2];
-        if (!io.github.jvmmw.actor.DetectionRules.withinProcessingRange(d2 + pdz * pdz)) {
+        if (!io.github.jvmmw.actor.DetectionRules.withinProcessingRange(
+                d2 + pdz * pdz, processingRange())) {
             return;
         }
         // Guard crime reaction (actors.cpp:1145-1172 @ f4bec41): a
@@ -7621,7 +7650,6 @@ public final class NpcMannequin {
         actor.escortTight = false;
         actor.escortWait = false;
         actor.escortHeld = false;
-        actor.activateFired = false;
         actor.activateHeld = false;
         actor.waypoints.clear();
         actor.graph = needsWalkGraph(actor, distance) && !water ? graphFor(cell, spawn) : PathgridGraph.NONE;
@@ -7644,7 +7672,6 @@ public final class NpcMannequin {
         actor.escortTight = false;
         actor.escortWait = false;
         actor.escortHeld = false;
-        actor.activateFired = false;
         actor.activateHeld = false;
         actor.waypoints.clear();
         float[] spawn = new float[] { actor.spawnX, actor.spawnY, actor.spawnZ };
@@ -8094,8 +8121,12 @@ public final class NpcMannequin {
     /**
      * AiActivate (aiactivate.cpp:23-51 @ f4bec41): walk to the target
      * ref and activate it in range. The package ends only when the
-     * target is gone (missing, disabled, or count zero); activating
-     * fires once per arrival and re-arms after leaving range.
+     * target is gone (missing, disabled, or count zero). Decide runs
+     * per package update and the seam fires on every in-range update:
+     * upstream execute returns false after objectActivated
+     * (aiactivate.cpp:44-50) and the Lua manager queues OnActivate
+     * unconditionally (luamanagerimp.hpp:87-90 @ f4bec41), so a
+     * standing actor re-activates each frame until the target goes.
      */
     private void activate(NpcActor actor, float dt, float scale, EsmFile.LoadedCell cell) {
         actor.moving = false;
@@ -8119,15 +8150,11 @@ public final class NpcMannequin {
             case END_PACKAGE -> completeActive(actor, cell);
             case ACTIVATE -> {
                 turnToward(actor, (float) Math.atan2(dx, dy), dt);
-                if (!actor.activateFired) {
-                    actor.activateFired = true;
-                    if (refActivator != null) {
-                        refActivator.activateRef(target);
-                    }
+                if (refActivator != null) {
+                    refActivator.activateRef(target);
                 }
             }
             case APPROACH -> {
-                actor.activateFired = false;
                 if (!actor.walking) {
                     armWalkTo(actor, target.pos[0], target.pos[1], target.pos[2]);
                 }
@@ -9826,8 +9853,6 @@ public final class NpcMannequin {
         boolean escortWait;
         /** A repeating escort that already finished where they stand. */
         boolean escortHeld;
-        /** Front activate already fired the seam at this arrival. */
-        boolean activateFired;
         /** A repeating activate whose target is gone. Do not finish every frame. */
         boolean activateHeld;
         /** Last point the follow path aimed at. */

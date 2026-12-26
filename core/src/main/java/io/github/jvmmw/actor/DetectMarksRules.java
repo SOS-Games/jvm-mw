@@ -11,7 +11,8 @@ import java.util.List;
  * player's active DetectAnimal / DetectKey / DetectEnchantment
  * effects mark, fed to the local map like upstream's
  * LocalMapBase::addDetectionMarkers (mwgui/mapwindow.cpp:550-585
- * @ f4bec41). Nothing here reads cells or stores live effects; the
+ * @ f4bec41), whose per-kind marker glyph is {@link #iconTexture}
+ * (mapwindow.cpp:559-570 @ f4bec41). Nothing here reads cells or stores live effects; the
  * caller hands in the detector position, its werewolf state, the
  * live effect list, and one descriptor per active-cell reference.
  *
@@ -100,6 +101,10 @@ public final class DetectMarksRules {
 
     /** One matched reference: world position plus the detect kind that matched it. */
     public record Mark(float worldX, float worldY, float worldZ, Kind kind) {
+        /** Upstream marker glyph for this mark's kind; see {@link #iconTexture(Kind)}. */
+        public String iconTexture() {
+            return DetectMarksRules.iconTexture(kind);
+        }
     }
 
     // ceil of components/misc/constants.hpp:11 (21.33333333) @ f4bec41,
@@ -141,6 +146,30 @@ public final class DetectMarksRules {
     /** True when the effect id is one of the three detect kinds. */
     public static boolean isDetectEffect(int effectId) {
         return kindForEffect(effectId) != null;
+    }
+
+    // Detection marker widget size in pixels: the 8x8 image coord
+    // (mapwindow.cpp:577,580 @ f4bec41).
+    public static final int MARKER_SIZE = 8;
+
+    /**
+     * Upstream local-map marker texture for one detect kind
+     * (LocalMapBase::addDetectionMarkers, mapwindow.cpp:558-570
+     * @ f4bec41): Detect_Creature plots the animal glyph,
+     * Detect_Key the key glyph, and Detect_Enchantment the
+     * enchantment glyph, each in its own 8x8 widget
+     * (:576-583). A null kind reads the empty texture upstream
+     * leaves for unknown types (:558).
+     */
+    public static String iconTexture(Kind kind) {
+        if (kind == null) {
+            return "";
+        }
+        return switch (kind) {
+            case CREATURE -> "textures\\detect_animal_icon.dds";
+            case KEY -> "textures\\detect_key_icon.dds";
+            case ENCHANTMENT -> "textures\\detect_enchantment_icon.dds";
+        };
     }
 
     /**

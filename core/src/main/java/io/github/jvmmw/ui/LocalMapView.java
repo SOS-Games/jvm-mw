@@ -49,8 +49,16 @@ public final class LocalMapView extends Group {
         }
     }
 
-    /** One exterior/interior door marker (mapwindow.cpp:295-312, 664-724 @ f4bec41, 8px). */
-    public record DoorPlotted(String name, int pixelX, int pixelY) {
+    /**
+     * One exterior/interior door marker (mapwindow.cpp:295-312, 664-724
+     * @ f4bec41, 8px). A non-null {@code detectKind} plots the per-kind
+     * detect glyph instead (mapwindow.cpp:558-583 @ f4bec41).
+     */
+    public record DoorPlotted(String name, int pixelX, int pixelY,
+                              io.github.jvmmw.actor.DetectMarksRules.Kind detectKind) {
+        public DoorPlotted(String name, int pixelX, int pixelY) {
+            this(name, pixelX, pixelY, null);
+        }
     }
 
     /**
@@ -95,6 +103,8 @@ public final class LocalMapView extends Group {
     private final Map<Long, Image> fogImages = new HashMap<>();
     private final Map<Long, Texture> fogTextures = new HashMap<>();
     private Texture doorTexture;
+    private final java.util.EnumMap<io.github.jvmmw.actor.DetectMarksRules.Kind, Texture> detectTextures =
+        new java.util.EnumMap<>(io.github.jvmmw.actor.DetectMarksRules.Kind.class);
     private List<PlottedMarker> plotted = List.of();
     private List<DoorPlotted> doors = List.of();
     private MarkerListener markerListener;
@@ -507,7 +517,7 @@ public final class LocalMapView extends Group {
             doorTexture = makeDoorTexture();
         }
         for (DoorPlotted door : doors) {
-            Image image = new Image(doorTexture);
+            Image image = new Image(door.detectKind() == null ? doorTexture : detectTexture(door.detectKind()));
             image.setBounds(door.pixelX() - 4, door.pixelY() - 4, 8, 8);
             image.setTouchable(Touchable.disabled);
             canvas.addActor(image);
@@ -534,6 +544,46 @@ public final class LocalMapView extends Group {
                 px.put((byte) 255);
                 px.put((byte) 255);
                 px.put((byte) (d <= 3 ? 255 : 0));
+            }
+        }
+        px.rewind();
+        Texture texture = new Texture(pixmap);
+        pixmap.dispose();
+        return texture;
+    }
+
+    private Texture detectTexture(io.github.jvmmw.actor.DetectMarksRules.Kind kind) {
+        Texture texture = detectTextures.get(kind);
+        if (texture == null) {
+            texture = makeDetectTexture(kind);
+            detectTextures.put(kind, texture);
+        }
+        return texture;
+    }
+
+    /**
+     * Procedural 8x8 silhouette per detect kind (mapwindow.cpp:561-570
+     * @ f4bec41). The upstream glyphs are DDS textures
+     * (DetectMarksRules.iconTexture); this view has no DDS loader, so
+     * distinct white silhouettes stand in: filled triangle (creature),
+     * key bow+shaft+tooth (key), hollow diamond (enchantment).
+     */
+    private static Texture makeDetectTexture(io.github.jvmmw.actor.DetectMarksRules.Kind kind) {
+        Pixmap pixmap = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
+        ByteBuffer px = pixmap.getPixels();
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                boolean on = switch (kind) {
+                    case CREATURE -> Math.abs(x - 3.5) <= y * 0.55 && y >= 1;
+                    case KEY -> (x >= 1 && x <= 2 && y >= 1 && y <= 2 && !(x == 1 && y == 1))
+                        || (x >= 3 && x <= 4 && y >= 2)
+                        || (x >= 5 && x <= 6 && y >= 6);
+                    case ENCHANTMENT -> Math.abs(x - 3) + Math.abs(y - 3) == 3 || (x == 3 && y == 3);
+                };
+                px.put((byte) 255);
+                px.put((byte) 255);
+                px.put((byte) 255);
+                px.put((byte) (on ? 255 : 0));
             }
         }
         px.rewind();

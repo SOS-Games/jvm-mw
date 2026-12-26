@@ -48,10 +48,18 @@ class SettingsStoreTest {
         assertEquals(SettingsCatalog.SanitizerKind.CLAMP, fontSize.sanitizerKind());
         assertEquals(12.0, fontSize.sanitizerMin());
         assertEquals(18.0, fontSize.sanitizerMax());
-        assertEquals(33, catalog.entries().size());
+        // Game/actors processing range (game.hpp:30-31 @ f4bec41):
+        // INT clamp 3584..7168, cfg default 7168 in range.
+        SettingsCatalog.Entry procRange = catalog.find("Game", "actors processing range");
+        assertEquals("7168", procRange.defaultValue());
+        assertEquals(SettingsCatalog.Kind.INT, procRange.kind());
+        assertEquals(SettingsCatalog.SanitizerKind.CLAMP, procRange.sanitizerKind());
+        assertEquals(3584.0, procRange.sanitizerMin());
+        assertEquals(7168.0, procRange.sanitizerMax());
+        assertEquals(34, catalog.entries().size());
         assertEquals(8, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.AUDIO).size());
-        assertEquals(7, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.GAMEPLAY).size());
+        assertEquals(8, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.CONTROLS).size());
     }
 
@@ -144,6 +152,12 @@ class SettingsStoreTest {
         assertEquals(12, store.getInt("font size", "GUI"));
         store.setInt("max quicksaves", "Saves", 0);
         assertEquals(1, store.getInt("max quicksaves", "Saves"));
+        // actors processing range Clamp(3584,7168) (game.hpp:30-31):
+        // set 99999 -> 7168; set 1 -> 3584.
+        store.setInt("actors processing range", "Game", 99999);
+        assertEquals(7168, store.getInt("actors processing range", "Game"));
+        store.setInt("actors processing range", "Game", 1);
+        assertEquals(3584, store.getInt("actors processing range", "Game"));
         store.setFloat("menu transparency", "GUI", 2.0f);
         assertEquals(1.0f, store.getFloat("menu transparency", "GUI"));
         // Raw setString bypasses sanitizing (Manager core), then

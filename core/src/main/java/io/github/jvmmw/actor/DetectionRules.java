@@ -25,6 +25,32 @@ public final class DetectionRules {
     // components/settings/categories/game.hpp:30-31 @ f4bec41: clamp
     // 3584..7168; settings-default.cfg default 7168 (see enemiesNearby).
     public static final float PROCESSING_RANGE = 7168f;
+    public static final float PROCESSING_RANGE_MIN = 3584f;
+    public static final float PROCESSING_RANGE_MAX = 7168f;
+
+    /**
+     * Live {@code Game/actors processing range} value sanitized like
+     * game.hpp:30-31 @ f4bec41 ({@code makeClampSanitizerInt(3584, 7168)}):
+     * null or NaN reads the 7168 default, anything else clamps into
+     * 3584..7168. The setting itself is an int upstream
+     * (settings-default.cfg:273); float keys here so a
+     * {@code Supplier<Float>} feed needs no boxing dance.
+     */
+    public static float processingRangeFromSetting(Float value) {
+        return value == null ? PROCESSING_RANGE : clampProcessingRange(value);
+    }
+
+    /** Int-setting overload (the upstream declared kind), same clamp. */
+    public static float processingRangeFromSetting(Integer value) {
+        return value == null ? PROCESSING_RANGE : clampProcessingRange(value.floatValue());
+    }
+
+    private static float clampProcessingRange(float value) {
+        if (Float.isNaN(value)) {
+            return PROCESSING_RANGE;
+        }
+        return Math.max(PROCESSING_RANGE_MIN, Math.min(PROCESSING_RANGE_MAX, value));
+    }
 
     /** Today's de-aggro leash (NpcMannequin.LEASH_RANGE), kept as fallback. */
     public static final float LEASH_RANGE = 4096f;
@@ -77,7 +103,15 @@ public final class DetectionRules {
      * squared 3D distance past the range never engages. Boundary inclusive.
      */
     public static boolean withinProcessingRange(float distSq3d) {
-        return distSq3d <= PROCESSING_RANGE * PROCESSING_RANGE;
+        return withinProcessingRange(distSq3d, PROCESSING_RANGE);
+    }
+
+    /**
+     * Same gate at a live range (already sanitized, e.g. via
+     * {@link #processingRangeFromSetting(Float)}); boundary inclusive.
+     */
+    public static boolean withinProcessingRange(float distSq3d, float range) {
+        return distSq3d <= range * range;
     }
 
     /** Java de-aggro leash on squared 2D distance; boundary inclusive. */
@@ -109,11 +143,19 @@ public final class DetectionRules {
      * the same integer-truncated formula keeps the boundary exact.
      */
     public static float maxAggressiveDistance(int fight, float fightDispositionBias) {
+        return maxAggressiveDistance(fight, fightDispositionBias, PROCESSING_RANGE);
+    }
+
+    /**
+     * Same cap at a live processing range; the cap sanitizes through
+     * the game.hpp:30-31 @ f4bec41 clamp before use.
+     */
+    public static float maxAggressiveDistance(int fight, float fightDispositionBias, float range) {
         if (!isAggressiveAt(fight, fightDispositionBias, 0f)) {
             return -1f;
         }
         float lo = 0f;
-        float hi = PROCESSING_RANGE;
+        float hi = clampProcessingRange(range);
         if (isAggressiveAt(fight, fightDispositionBias, hi)) {
             return hi;
         }

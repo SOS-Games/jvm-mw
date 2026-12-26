@@ -442,6 +442,54 @@ public final class ForwardRenderer {
     private int fsVao;
     private int fsVbo;
     private boolean ssaoProgsReady;
+    // Sunglare full-screen wash (Pass::Sunglare, skyutil.cpp:833-869 @
+    // f4bec41): dedicated program + NDC triangle, drawn on the default
+    // framebuffer right after presentScene. See drawSunglareWash.
+    private int sunglareProgram;
+    private int uSunglareColor;
+    private int sunglareVao;
+    private int sunglareVbo;
+    private boolean sunglareProgsReady;
+    private boolean sunglareBroken;
+    /** Glare colour (SkyGlareRules.glareColor), resolved once; fallback colour is static per run. */
+    private final float[] sunglareRgb = new float[3];
+    private boolean sunglareColorReady;
+    /**
+     * Fade from this frame's main-view drawSky sun branch (the same value
+     * {@code SkySun.setGlareFade} receives). Reset to 0 at the top of every
+     * main-view drawSky, so frames without a sun branch (underwater,
+     * night, no sun) never wash with a stale fade. Reflection calls leave
+     * it alone.
+     */
+    private float sunglareFadeNow;
+    // Actor water-ripple impulses (ripplesimulation.cpp:145-185,235-264
+    // @ f4bec41): fed per water draw into waterRipples; the capturing
+    // Sink parks each 60 Hz tick's positions until the water shader
+    // gains an impulse input. See feedWaterRipples.
+    private WaterRipples waterRipples;
+    private int rippleTickCount;
+    private float rippleTickOffsetX;
+    private float rippleTickOffsetY;
+    private ActorPositions actorPositions;
+    private final float[] rippleActorScratch = new float[3];
+
+    /**
+     * Live actor TES positions for water-ripple impulses, supplied by the
+     * integrator (e.g. over {@code NpcMannequin.actorPositionTes}). The
+     * renderer only reads: implementations should reuse their output
+     * buffer instead of allocating per call.
+     */
+    public interface ActorPositions {
+        int count();
+
+        /** Writes TES x/y/z of actor {@code i} into {@code out[0..2]}. */
+        void positionTes(int i, float[] out);
+    }
+
+    /** Sets the actor-position seam for water ripples; null pauses actor impulses (player still feeds). */
+    public void setActorPositions(ActorPositions positions) {
+        actorPositions = positions;
+    }
     /** Prepass draws in the last SSAO frame (visible-list opaque subset). */
     public int ssaoDraws;
     /** Scratch for the SSAO kernel upload (16 taps x vec3). */
@@ -862,6 +910,10 @@ public final class ForwardRenderer {
         pipeline.recordDraws(FramePasses.WATER, 0);
         ssaoPrimed = false;
         firstPersonDraws = 0;
+        // Wash fade is per-frame: drawSky refills it, and frames that
+        // skip drawSky entirely (interior, no water) must not wash
+        // with last frame's value. drawSky also resets on entry.
+        sunglareFadeNow = 0f;
         RenderInspectProbe.beginFrame();
         MeshGpu.drawClock++;
         float frameDt = Gdx.graphics.getDeltaTime();
@@ -1226,6 +1278,10 @@ public final class ForwardRenderer {
             }
             Gdx.gl30.glBindVertexArray(0);
             presentScene();
+            // Sunglare wash: over the presented frame, under any UI the
+            // app draws next. Runs on every present path (SSAO composite,
+            // MSAA blit, plain blit), so no SSAO/MSAA branch is missed.
+            drawSunglareWash();
         } finally {
             Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             clipTo(GL_NEGATIVE_ONE_TO_ONE);
@@ -2883,6 +2939,10 @@ public final class ForwardRenderer {
         Gdx.gl.glUniform1f(uWaterRainIntensity, RainRipples.intensity(cycle.precipAlpha,
                 RainRipples.enabledFor(cycle.weather().precipSource()),
                 lighting != null && lighting.exterior, underwater));
+        // Actor ripple impulses (player + seam actors wading): pure CPU
+        // feed into WaterRipples; ticked positions park until the water
+        // shader gains an impulse input. Fail-open, never blocks the draw.
+        feedWaterRipples(cam);
         Gdx.gl.glUniform2f(uWaterScreen, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         bindFog(uWaterFogEnabled, uWaterFogStart, uWaterFogScale, uWaterFogColor, lighting, false, underwater);
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
@@ -3155,6 +3215,11 @@ public final class ForwardRenderer {
             && masser.state != null && masser.state.moonAlpha > 0.01f;
         boolean haveSecunda = underwater == null && secunda != null && secunda.root != null && secunda.available
             && secunda.state != null && secunda.state.moonAlpha > 0.01f;
+        if (!reflection) {
+            // Fresh fade this frame; the sun branch below fills it, every
+            // other path (underwater, night, no sun, early-out) leaves 0.
+            sunglareFadeNow = 0f;
+        }
         skyDraws = 0;
         if (!haveSky && !haveClouds && !haveSun && !haveStars && !haveMasser && !haveSecunda) {
             pipeline.recordDraws(reflection ? FramePasses.REFLECTION_SKY : FramePasses.SKY, 0);
@@ -3210,6 +3275,8 @@ public final class ForwardRenderer {
                     cycle.glareView, ratio)
                 : 0f;
             sun.setGlareFade(fade);
+            // Same fade drives the post-present sunglare wash (drawSunglareWash).
+            sunglareFadeNow = fade;
             Gdx.gl.glUniform1i(uSkyPass, SkySun.PASS);
             Gdx.gl.glUniform1f(uSkyOpacity, cycle.sunAlpha * cycle.glareView);
             SceneNode flashNode = sun.flashNode();
@@ -3644,6 +3711,19 @@ public final class ForwardRenderer {
             ids.put(0, fsVbo);
             Gdx.gl.glDeleteBuffers(1, ids);
         }
+        if (sunglareProgram != 0) {
+            Gdx.gl.glDeleteProgram(sunglareProgram);
+        }
+        if (sunglareVao != 0) {
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, sunglareVao);
+            Gdx.gl30.glDeleteVertexArrays(1, ids);
+        }
+        if (sunglareVbo != 0) {
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, sunglareVbo);
+            Gdx.gl.glDeleteBuffers(1, ids);
+        }
         if (prepassTarget != null) {
             prepassTarget.dispose();
         }
@@ -3863,6 +3943,205 @@ public final class ForwardRenderer {
         Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
         Gdx.gl30.glBindVertexArray(0);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+    }
+
+    /**
+     * Sunglare full-screen wash program + NDC triangle, compiled once,
+     * lazily like the SSAO set. A failure latches the wash off for the
+     * session; the scene present is untouched either way.
+     */
+    private boolean ensureSunglareProgram() {
+        if (sunglareProgsReady) {
+            return true;
+        }
+        if (sunglareBroken) {
+            return false;
+        }
+        int prog = 0;
+        int vao = 0;
+        int vbo = 0;
+        try {
+            prog = compile(FS_VERT, SUNGLARE_FRAG);
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            Gdx.gl30.glGenVertexArrays(1, ids);
+            vao = ids.get(0);
+            Gdx.gl30.glBindVertexArray(vao);
+            Gdx.gl.glGenBuffers(1, ids);
+            vbo = ids.get(0);
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, vbo);
+            FloatBuffer verts = BufferUtils.newFloatBuffer(6);
+            verts.put(new float[] {-1f, -1f, 3f, -1f, -1f, 3f});
+            verts.flip();
+            Gdx.gl.glBufferData(GL20.GL_ARRAY_BUFFER, 24, verts, GL20.GL_STATIC_DRAW);
+            Gdx.gl.glEnableVertexAttribArray(0);
+            Gdx.gl.glVertexAttribPointer(0, 2, GL20.GL_FLOAT, false, 0, 0);
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
+            Gdx.gl30.glBindVertexArray(0);
+            sunglareProgram = prog;
+            sunglareVao = vao;
+            sunglareVbo = vbo;
+            uSunglareColor = Gdx.gl.glGetUniformLocation(sunglareProgram, "u_glare");
+            sunglareProgsReady = true;
+            return true;
+        } catch (RuntimeException e) {
+            sunglareBroken = true;
+            Gdx.app.log("ForwardRenderer", "sunglare wash unavailable: " + e.getMessage());
+            if (prog != 0) {
+                Gdx.gl.glDeleteProgram(prog);
+            }
+            if (vao != 0) {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, vao);
+                Gdx.gl30.glDeleteVertexArrays(1, ids);
+            }
+            if (vbo != 0) {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, vbo);
+                Gdx.gl.glDeleteBuffers(1, ids);
+            }
+            Gdx.gl30.glBindVertexArray(0);
+            return false;
+        }
+    }
+
+    /**
+     * Full-screen sun-glare wash, mirroring {@code Sun::createSunGlare}
+     * (apps/openmw/mwrender/skyutil.cpp:833-869 @ f4bec41) and
+     * {@code paintSunglare} (files/shaders/compatibility/sky.frag:69-73
+     * @ f4bec41, pass {@code PASS_SUNGLARE} 6).
+     *
+     * <p>Draw point: called in {@code render()} immediately after
+     * {@link #presentScene()}, still inside the frame try-block. Every
+     * present path lands here — SSAO composite present, MSAA blit, plain
+     * blit, and the no-scene-target early-out — so the wash always
+     * blends over the finished frame (upstream draws it in the
+     * RenderBin_SunGlare bin over the scene) and always under any UI the
+     * app draws after {@code render()} returns.
+     *
+     * <p>Upstream shape: identity-projection camera (skyutil.cpp:835-838)
+     * and an NDC quad spanning (-1,-1)..(1,1) (skyutil.cpp:846-847),
+     * depth test off (skyutil.cpp:854), additive SRC_ALPHA/ONE
+     * (skyutil.cpp:858-861), and no texture at all — the fragment colour
+     * is the material emission with alpha equal to the fade
+     * (sky.frag:71-72). The FS triangle covers the same screen area for a
+     * uniform fragment colour, so it draws identically. Fade is
+     * {@link #sunglareFadeNow}, the {@code SunGlareCallback} value
+     * (skyutil.cpp:260-268 @ f4bec41) already computed in drawSky via
+     * {@code SkyGlareRules.glareFade}; colour is
+     * {@code SkyGlareRules.glareColor()}. Gated on
+     * {@code DebugVars.sunglare} and fade &gt; 0 (upstream culls the quad
+     * at fade exactly 0, skyutil.cpp:270-274). Fail-open: any GL failure
+     * latches the wash off and the presented frame stands.
+     */
+    private void drawSunglareWash() {
+        if (!DebugVars.sunglare || sunglareFadeNow <= 0f || sunglareBroken) {
+            return;
+        }
+        if (!ensureSunglareProgram()) {
+            return;
+        }
+        if (!sunglareColorReady) {
+            float[] rgb = SkyGlareRules.glareColor();
+            sunglareRgb[0] = rgb[0];
+            sunglareRgb[1] = rgb[1];
+            sunglareRgb[2] = rgb[2];
+            sunglareColorReady = true;
+        }
+        int w = Math.max(Gdx.graphics.getWidth(), 1);
+        int h = Math.max(Gdx.graphics.getHeight(), 1);
+        try {
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            Gdx.gl.glViewport(0, 0, w, h);
+            Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glDepthMask(false);
+            Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+            Gdx.gl.glEnable(GL20.GL_BLEND);
+            Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE);
+            if (glCache.bindProgram(sunglareProgram)) {
+                Gdx.gl.glUseProgram(sunglareProgram);
+            }
+            Gdx.gl.glUniform4f(uSunglareColor, sunglareRgb[0], sunglareRgb[1], sunglareRgb[2],
+                sunglareFadeNow);
+            Gdx.gl30.glBindVertexArray(sunglareVao);
+            Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl.glDisable(GL20.GL_BLEND);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        } catch (RuntimeException e) {
+            sunglareBroken = true;
+            Gdx.app.log("ForwardRenderer", "sunglare wash: " + e.getMessage());
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl.glDisable(GL20.GL_BLEND);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        }
+    }
+
+    /**
+     * Actor water-ripple impulses for this frame's water draw: the player
+     * (from the camera) and every seam actor whose feet are under the
+     * plane feed one impulse each at their surface position, then the
+     * 60 Hz wave tick runs ({@code WaterRipples.updateState}).
+     *
+     * <p>Cadence mirrors the surface-mode emitter path upstream:
+     * continuous per-frame impulses while wading, z snapped to the water
+     * height, 12-unit size, 20-unit height epsilon
+     * (apps/openmw/mwrender/ripplesimulation.cpp:168-174,235-242
+     * @ f4bec41; registration at renderingmanager.cpp:1072-1073,1103-1106).
+     * DIFFERS: upstream gates on {@code isUnderwater && !isSubmerged}
+     * world queries; here {@link WaterRipples#feetInWater} stands in, and
+     * the player feeds from the camera TES position (eye height) rather
+     * than the actor position, so shallow wading with the eye above the
+     * plane feeds nothing until the seam supplies true feet positions.
+     *
+     * <p>Consumption gap: the capturing Sink parks each tick in
+     * {@link #rippleTickCount} / {@code rippleTickOffsetX/Y} with the
+     * transformed triples in {@code waterRipples.uniformPositions()}.
+     * The embedded water shader samples no impulse input yet (upstream
+     * reads the RipplesSurface RTT, mwrender/water.cpp:647 @ f4bec41), so
+     * impulses are computed and parked, not yet visible; procedural rain
+     * ripples are unaffected. Fail-open and allocation-light after the
+     * first frame: one reusable scratch triple, no per-frame allocation.
+     */
+    private void feedWaterRipples(PerspectiveCamera cam) {
+        if (waterRipples == null) {
+            waterRipples = new WaterRipples();
+            waterRipples.setSink((count, offsetX, offsetY, positions) -> {
+                rippleTickCount = count;
+                rippleTickOffsetX = offsetX;
+                rippleTickOffsetY = offsetY;
+            });
+        }
+        waterRipples.setWaterHeight(WaterMesh.HEIGHT);
+        // Player: camera in TES axes (x, -z, y) like uWaterCamTes.
+        float playerX = cam.position.x;
+        float playerY = -cam.position.z;
+        float playerZ = cam.position.y;
+        if (WaterRipples.feetInWater(playerZ, WaterMesh.HEIGHT)) {
+            waterRipples.emitRipple(playerX, playerY, playerZ);
+        }
+        ActorPositions actors = actorPositions;
+        if (actors != null) {
+            try {
+                // Cap guards a broken seam asking for a huge walk; the
+                // seam itself decides which actors count as nearby.
+                int n = Math.min(actors.count(), 512);
+                for (int i = 0; i < n; i++) {
+                    actors.positionTes(i, rippleActorScratch);
+                    float feetZ = rippleActorScratch[2];
+                    if (WaterRipples.feetInWater(feetZ, WaterMesh.HEIGHT)) {
+                        waterRipples.emitRipple(rippleActorScratch[0], rippleActorScratch[1], feetZ);
+                    }
+                }
+            } catch (RuntimeException e) {
+                // Broken seam: drop it (player still feeds) instead of
+                // logging every frame.
+                Gdx.app.log("ForwardRenderer", "actor ripple seam: " + e.getMessage());
+                actorPositions = null;
+            }
+        }
+        waterRipples.updateState(waterTime, playerX, playerY);
     }
 
     /**
@@ -4994,6 +5273,19 @@ public final class ForwardRenderer {
         out vec4 frag;
         void main() {
             frag = vec4(1.0);
+        }
+        """;
+
+    // paintSunglare (files/shaders/compatibility/sky.frag:69-73 @
+    // f4bec41): emission colour, alpha = fade. No texture is sampled;
+    // upstream binds none (skyutil.cpp:833-869 @ f4bec41). Paired with
+    // FS_VERT; drawn additively (SRC_ALPHA/ONE) after the present.
+    private static final String SUNGLARE_FRAG = """
+        #version 330
+        uniform vec4 u_glare;
+        out vec4 frag;
+        void main() {
+            frag = u_glare;
         }
         """;
 

@@ -104,6 +104,35 @@ class SkyGlareRulesTest {
     }
 
     @Test
+    void sunglareWashPassConstantsMatchUpstream() {
+        // PASS_SUN 4 / PASS_SUNGLARE 6 (files/shaders/lib/sky/passes.glsl:8,10 @ f4bec41).
+        assertEquals(4, SkySun.PASS);
+        assertEquals(6, SkySun.PASS_SUNGLARE);
+        assertTrue(SkySun.PASS != SkySun.PASS_SUNGLARE, "wash must not reuse the flash pass");
+    }
+
+    @Test
+    void sunglareWashFadeReuse() {
+        // The post-present wash draws iff this fade is > 0 (upstream
+        // culls at exactly 0, skyutil.cpp:270-274 @ f4bec41): full at
+        // the sun (0.5 default max), off at the angle max.
+        assertTrue(SkyGlareRules.glareFade(0f, 1f, 1f, 1f) > 0f);
+        assertEquals(0f, SkyGlareRules.glareFade(MAX_RAD, 1f, 1f, 1f), 1e-6f);
+        assertEquals(0f, SkyGlareRules.glareFade(0f, 1f, 1f, 0f), 1e-6f,
+            "fully occluded sun: wash off, like the flash");
+    }
+
+    @Test
+    void glareColorDefaultsExact() {
+        // 222,095,039 doubled and clamped (skyutil.cpp:250-255 @ f4bec41):
+        // (1, 190/255, 78/255).
+        float[] rgb = SkyGlareRules.glareColor();
+        assertEquals(1f, rgb[0], 1e-6f);
+        assertEquals(190f / 255f, rgb[1], 1e-6f);
+        assertEquals(78f / 255f, rgb[2], 1e-6f);
+    }
+
+    @Test
     void flashAlphaFactorDimsOnlyBelowThreshold() {
         // skyutil.cpp:182-189 @ f4bec41: 1 - (0.1 - ratio) / 0.1 in band.
         assertEquals(0f, SkyGlareRules.flashAlphaFactor(0f), 1e-6f);

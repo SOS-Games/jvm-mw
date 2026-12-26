@@ -106,6 +106,11 @@ public final class SettingsCatalog {
                 SanitizerKind.MAX, 1, 1, SettingsScreen.Tab.GAMEPLAY, null));
         table.add(new Entry("Game", "difficulty", Kind.INT, "0",
                 SanitizerKind.CLAMP, -500, 500, SettingsScreen.Tab.GAMEPLAY, null));
+        // Game/actors processing range (game.hpp:30-31 INT clamp
+        // 3584..7168 @ f4bec41; settings-default.cfg:273 default
+        // 7168; layout slider Integer 3584..7168 :83-91).
+        table.add(new Entry("Game", "actors processing range", Kind.INT, "7168",
+                SanitizerKind.CLAMP, 3584, 7168, SettingsScreen.Tab.GAMEPLAY, null));
         table.add(new Entry("Game", "best attack", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.GAMEPLAY, null));
         table.add(new Entry("Game", "rebalance soul gem values", Kind.BOOL, "false",

@@ -20,6 +20,37 @@ class DetectionRulesTest {
     }
 
     @Test
+    void processingRangeFromSettingNullDefaultsAndClamps() {
+        // game.hpp:30-31 @ f4bec41: clamp 3584..7168, default 7168.
+        assertEquals(7168f, DetectionRules.processingRangeFromSetting((Float) null), 0f);
+        assertEquals(7168f, DetectionRules.processingRangeFromSetting((Integer) null), 0f);
+        assertEquals(7168f, DetectionRules.processingRangeFromSetting(Float.NaN), 0f);
+        assertEquals(3584f, DetectionRules.processingRangeFromSetting(0f), 0f);
+        assertEquals(3584f, DetectionRules.processingRangeFromSetting(3583), 0f);
+        assertEquals(5000f, DetectionRules.processingRangeFromSetting(5000f), 0f);
+        assertEquals(5000f, DetectionRules.processingRangeFromSetting(5000), 0f);
+        assertEquals(7168f, DetectionRules.processingRangeFromSetting(7169f), 0f);
+        assertEquals(7168f, DetectionRules.processingRangeFromSetting(99999), 0f);
+    }
+
+    @Test
+    void processingRangeGateUsesLiveRange() {
+        float range = 5000f;
+        assertTrue(DetectionRules.withinProcessingRange(range * range, range));
+        assertFalse(DetectionRules.withinProcessingRange(range * range + 100f, range));
+        // The same distance the default 7168 gate still admits.
+        assertTrue(DetectionRules.withinProcessingRange(range * range + 100f));
+    }
+
+    @Test
+    void maxAggressiveDistanceCapsAtLiveClampedRange() {
+        // Bias +100 keeps isAggressiveAt true past any cap, so the cap binds.
+        assertEquals(4000f, DetectionRules.maxAggressiveDistance(100, 100f, 4000f), 0f);
+        assertEquals(7168f, DetectionRules.maxAggressiveDistance(100, 100f, 99999f), 0f);
+        assertEquals(3584f, DetectionRules.maxAggressiveDistance(100, 100f, 100f), 0f);
+    }
+
+    @Test
     void leashFallbackEqualsTodays4096() {
         assertEquals(4096f, DetectionRules.LEASH_RANGE, 0f);
         float leash = DetectionRules.LEASH_RANGE;

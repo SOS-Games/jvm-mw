@@ -69,6 +69,18 @@ class ActivatePackageRulesTest {
     }
 
     @Test
+    void repeatedDecideRefiresWhileInRange() {
+        // Per-frame cadence: AiSequence::update calls execute every
+        // update (aisequence.cpp:337 @ f4bec41) and an in-range
+        // execute activates then returns false (aiactivate.cpp:44-50),
+        // so consecutive in-range updates each decide ACTIVATE.
+        assertEquals(ActivatePackageRules.Decision.ACTIVATE,
+            ActivatePackageRules.decide(true, true, 1, 0f, 0f, 0f, MAX));
+        assertEquals(ActivatePackageRules.Decision.ACTIVATE,
+            ActivatePackageRules.decide(true, true, 1, 0f, 0f, 0f, MAX));
+    }
+
+    @Test
     void headlessCheckPasses() {
         ActivatePackageRules.checkDecide();
     }

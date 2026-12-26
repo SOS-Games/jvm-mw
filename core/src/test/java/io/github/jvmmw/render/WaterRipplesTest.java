@@ -301,6 +301,43 @@ class WaterRipplesTest {
     }
 
     @Test
+    void feetInWaterGate() {
+        // Direct-feed gate: strictly below the plane only; NaN reads out.
+        assertTrue(WaterRipples.feetInWater(99f, 100f));
+        assertFalse(WaterRipples.feetInWater(100f, 100f));
+        assertFalse(WaterRipples.feetInWater(101f, 100f));
+        assertFalse(WaterRipples.feetInWater(Float.NaN, 100f));
+    }
+
+    @Test
+    void directActorFeedTicksThroughSink() {
+        // Renderer feed path, pure part: wading actor (feet 90 under a
+        // 100 plane) emits one 12-unit surface impulse that ticks into
+        // shader space; a deep actor (feet 70, 30 below) passes the
+        // feet gate but emitRipple's 20-unit epsilon rejects it
+        // (ripplesimulation.cpp:237 @ f4bec41).
+        WaterRipples ripples = new WaterRipples();
+        RecordingSink sink = new RecordingSink();
+        ripples.setSink(sink);
+        ripples.setWaterHeight(100f);
+
+        assertTrue(WaterRipples.feetInWater(90f, 100f));
+        ripples.emitRipple(10f, 20f, 90f);
+        assertEquals(1, ripples.pendingCount());
+
+        assertTrue(WaterRipples.feetInWater(70f, 100f));
+        ripples.emitRipple(30f, 40f, 70f);
+        assertEquals(1, ripples.pendingCount(), "30 below the plane: epsilon rejects");
+
+        ripples.updateState(0, 0, 0);
+        ripples.updateState(PERIOD, 0, 0);
+        assertTrue(ripples.activeThisUpdate());
+        assertEquals(1, ripples.uniformPositionCount());
+        assertEquals(12f / 2.5f, ripples.uniformPositions()[2], 1e-4f);
+        assertEquals(1, sink.calls);
+    }
+
+    @Test
     void emitterManagementMatchesCppOrder() {
         // removeEmitter/updateEmitterPtr touch only the first match (cpp:200-219);
         // removeCell skips the player and emitters outside the cell (cpp:226).

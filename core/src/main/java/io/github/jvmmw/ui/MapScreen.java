@@ -495,9 +495,8 @@ public final class MapScreen extends UiScreen {
             }
         }
         // Detect marks plot through the door-marker idiom (8px,
-        // non-interactive, mapwindow.cpp:578-582 @ f4bec41); the
-        // kind rides the plotted name until the view grows per-kind
-        // icons.
+        // non-interactive, mapwindow.cpp:578-582 @ f4bec41) with the
+        // kind carried for the per-kind glyph (mapwindow.cpp:558-570).
         List<DetectedMark> detected = effectiveDetected();
         if (detected != null) {
             for (DetectedMark mark : detected) {
@@ -507,7 +506,7 @@ public final class MapScreen extends UiScreen {
                 int[] pixel = plotWorld(data, mark.worldX(), mark.worldY(), cellPixels);
                 if (pixel != null) {
                     doors.add(new LocalMapView.DoorPlotted(
-                        detectLabel(mark.kind()), pixel[0], pixel[1]));
+                        detectLabel(mark.kind()), pixel[0], pixel[1], mark.kind()));
                 }
             }
         }

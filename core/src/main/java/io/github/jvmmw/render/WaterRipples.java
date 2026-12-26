@@ -451,6 +451,21 @@ public final class WaterRipples {
         }
     }
 
+    /**
+     * Actor-in-water gate for direct impulse feeds: feet strictly
+     * below the water plane. Upstream decides the same question with
+     * world queries — {@code isUnderwater(cell, pos) && !isSubmerged}
+     * or walking on water (ripplesimulation.cpp:161-162 @ f4bec41) —
+     * which this pure class does not have, so the renderer supplies
+     * the feet height and this gate stands in for the two queries
+     * (DIFFERS: fully submerged actors and water-walkers are not
+     * distinguished; the {@link #emitRipple} 20-unit epsilon still
+     * applies on top). NaN feet height reads as out of the water.
+     */
+    public static boolean feetInWater(float feetZ, float waterHeight) {
+        return feetZ < waterHeight;
+    }
+
     private Particle obtainParticle() {
         for (Particle particle : particles) {
             if (!particle.alive) {
