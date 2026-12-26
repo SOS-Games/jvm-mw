@@ -182,7 +182,7 @@ public final class PlayerBodyRules {
      */
     public static boolean isVampireNpc(String raceId, Collection<String> spellIds,
                                        Map<String, EsmSpell> spellsById) {
-        if (raceId != null && raceId.equalsIgnoreCase("werewolf")) {
+        if (isWerewolfNpc(raceId)) {
             return false;
         }
         if (spellIds == null || spellsById == null) {
@@ -205,6 +205,23 @@ public final class PlayerBodyRules {
             }
         }
         return false;
+    }
+
+    /**
+     * Build-time werewolf decision for a placed NPC record: true
+     * when the record race is the werewolf race, case-insensitively
+     * (npcanimation.cpp:671 @ f4bec41 picks race "werewolf" while
+     * the werewolf flag is set, and the type test at :231-232 makes
+     * werewolf win over vampire). Upstream keys the form off the
+     * live flag (npcstats.cpp:378-381 @ f4bec41); at NPC build time
+     * a fresh spawn's flag is still unset, so the race record is
+     * the build-time evidence, the mirror of {@link #isVampireNpc}
+     * predicting the first-tick grant from record spells. Null,
+     * empty, and every other race select nothing: the caller keeps
+     * the normal skeleton, head, hair, and racial skins.
+     */
+    public static boolean isWerewolfNpc(String raceId) {
+        return raceId != null && raceId.equalsIgnoreCase("werewolf");
     }
 
     /**

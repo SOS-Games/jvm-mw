@@ -99,4 +99,71 @@ class KfFileTest {
         assertNull(KfFile.segment(weaponKeys(), "weapononehand", "thrust small follow stop", "chop start"));
         assertNull(KfFile.segment(List.of(), "weapononehand", "chop start", "chop small follow stop"));
     }
+
+    // character.cpp:1017-1021 @ f4bec41: a "sound: <id>" key plays
+    // the id verbatim at the actor; anything else is not a sound key.
+    @Test
+    void soundIdForKeyParsesSoundPrefixOnly() {
+        assertEquals("bowstring draw", KfFile.soundIdForKey("sound: bowstring draw"));
+        assertEquals("AC_sack_open", KfFile.soundIdForKey("Sound: AC_sack_open"));
+        assertEquals("padded", KfFile.soundIdForKey("sound:  padded  "));
+        // Malformed and unknown keys fail open to silence.
+        assertEquals("", KfFile.soundIdForKey(null));
+        assertEquals("", KfFile.soundIdForKey(""));
+        assertEquals("", KfFile.soundIdForKey("sound:"));
+        assertEquals("", KfFile.soundIdForKey("sound: "));
+        assertEquals("", KfFile.soundIdForKey("sound:nospace"));
+        assertEquals("", KfFile.soundIdForKey("soundgen: left"));
+        assertEquals("", KfFile.soundIdForKey("bowandarrow: shoot release"));
+        assertEquals("", KfFile.soundIdForKey(" sound: bowstring draw"));
+    }
+
+    /** Bow keys at the shipped times plus synthetic sound keys: draw in the draw segment, loose in the release segment. */
+    private static List<KfFile.TextKey> bowKeysWithSounds() {
+        return List.of(
+            key(309.0f, "bowandarrow: shoot start"),
+            key(309.2f, "sound: bowstring draw"),
+            key(309.93335f, "bowandarrow: shoot min attack"),
+            key(310.46667f, "bowandarrow: shoot release"),
+            key(310.7f, "sound: bowstring loose"),
+            key(310.93335f, "bowandarrow: shoot follow stop"));
+    }
+
+    // animation.cpp:1378-1382 @ f4bec41: a step owes every sound
+    // key its new time has reached, (from, to] inclusive of the end.
+    @Test
+    void crossedSoundIdsFollowAdvanceWindow() {
+        List<KfFile.TextKey> keys = bowKeysWithSounds();
+        assertEquals(List.of("bowstring draw"), KfFile.crossedSoundIds(keys, 309.0f, 309.93335f));
+        assertEquals(List.of("bowstring loose"), KfFile.crossedSoundIds(keys, 309.93335f, 310.93335f));
+        assertEquals(List.of("bowstring loose"), KfFile.crossedSoundIds(keys, 310.46667f, 310.7f));
+        // The from bound is exclusive: a key exactly at it already fired.
+        assertEquals(List.of("bowstring loose"), KfFile.crossedSoundIds(keys, 309.2f, 310.7f));
+        assertEquals(List.of(), KfFile.crossedSoundIds(keys, 309.0f, 309.0f));
+        assertEquals(List.of(), KfFile.crossedSoundIds(keys, 310.0f, 309.0f));
+        assertEquals(List.of(), KfFile.crossedSoundIds(List.of(), 309.0f, 311.0f));
+        assertEquals(List.of(), KfFile.crossedSoundIds(null, 309.0f, 311.0f));
+    }
+
+    // Draw versus loose falls out of the segment window: the draw
+    // segment (shoot start..shoot release) holds only the draw
+    // key, the release segment (shoot release..shoot follow stop)
+    // only the loose key.
+    @Test
+    void segmentSoundIdsSelectDrawVsLooseByWindow() {
+        List<KfFile.TextKey> keys = bowKeysWithSounds();
+        assertEquals(List.of("bowstring draw"), KfFile.segmentSoundIds(keys, 309.0f, 310.46667f));
+        assertEquals(List.of("bowstring loose"), KfFile.segmentSoundIds(keys, 310.46667f, 310.93335f));
+        assertEquals(List.of("bowstring draw", "bowstring loose"),
+            KfFile.segmentSoundIds(keys, 309.0f, 310.93335f));
+        assertEquals(List.of(), KfFile.segmentSoundIds(keys, 310.93335f, 309.0f));
+        assertEquals(List.of(), KfFile.segmentSoundIds(null, 309.0f, 310.93335f));
+    }
+
+    @Test
+    void noSoundKeysStaySilent() {
+        assertEquals(List.of(), KfFile.crossedSoundIds(weaponKeys(), 1f, 9f));
+        assertEquals(List.of(), KfFile.segmentSoundIds(weaponKeys(), 1f, 9f));
+        assertEquals(List.of(), KfFile.crossedSoundIds(spellcastKeys(), 289.53333f, 295.6667f));
+    }
 }

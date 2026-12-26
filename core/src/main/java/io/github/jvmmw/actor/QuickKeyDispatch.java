@@ -47,6 +47,12 @@ public final class QuickKeyDispatch {
         ITEM_NOT_CARRIED,
         /** Equip would refuse a broken unit ({@code EquipRules.canEquipUnit}). */
         ITEM_BROKEN,
+        /**
+         * Item slot bound to an already-equipped equippable: upstream
+         * skips the use call entirely (quickkeysmenu.cpp:410-418
+         * @ f4bec41), so nothing equips, consumes, or applies.
+         */
+        ALREADY_EQUIPPED,
         /** Equip attempt left the item unworn (quickkeysmenu.cpp:427-430 @ f4bec41). */
         EQUIP_FAILED
     }
@@ -170,6 +176,14 @@ public final class QuickKeyDispatch {
                 if (!carried.present()) {
                     return noOp(Reason.ITEM_NOT_CARRIED, slot, heldId, name);
                 }
+                // quickkeysmenu.cpp:408-418 @ f4bec41 (Item arm): an
+                // already-equipped item never reaches useItem at all;
+                // only the right-hand draw-state check follows. The
+                // MagicItem arm instead selects when worn (:423).
+                if (keys.typeAt(slot) == QuickKeys.Type.ITEM
+                        && carried.equippable() && carried.worn()) {
+                    return noOp(Reason.ALREADY_EQUIPPED, slot, heldId, name);
+                }
                 boolean needsEquip = carried.equippable() && !carried.worn();
                 // Broken refuses on the equip path only, mirroring
                 // canEquipUnit: a worn broken item reaches select
@@ -201,26 +215,42 @@ public final class QuickKeyDispatch {
     }
 
     /**
-     * Recheck phase for magic items (quickkeysmenu.cpp:423-430
-     * @ f4bec41): after the caller runs EQUIP_ITEM, an unworn item
-     * refuses silently and selects nothing. Success drops the equip
-     * step and clears {@code needsEquip}. Intents without an equip
-     * step (including USE_ITEM, whose upstream arm rechecks nothing)
-     * pass through unchanged.
+     * Recheck phase for equip-carrying intents (quickkeysmenu.cpp:
+     * 423-430 @ f4bec41 for magic items): after the caller runs
+     * EQUIP_ITEM, an unworn item refuses silently and delivers
+     * nothing. Success drops the equip step and clears
+     * {@code needsEquip}. Intents without an equip step pass
+     * through unchanged.
+     *
+     * <p>For USE_ITEM the landed equip consumes the whole step
+     * list: upstream runs a single action per use
+     * (inventorywindow.cpp:655-668 @ f4bec41 executes one
+     * {@code Class::use} action, and for weapons that action is
+     * the equip itself, weapon.cpp:309-311 @ f4bec41), so a landed
+     * equip leaves no consume step behind. A refused equip
+     * likewise consumes nothing: the caller must not run the use
+     * step on {@link Reason#EQUIP_FAILED}.</p>
      */
     public static Resolution afterEquip(Resolution intent, boolean equippedNow) {
         if (intent == null) {
             return noOp(Reason.EQUIP_FAILED, -1, "", "");
         }
-        if (intent.kind() != Kind.SELECT_ENCHANT_ITEM || !intent.needsEquip()) {
+        boolean equippableKind = intent.kind() == Kind.SELECT_ENCHANT_ITEM
+            || intent.kind() == Kind.USE_ITEM;
+        if (!equippableKind || !intent.needsEquip()) {
             return intent;
         }
         if (!equippedNow) {
             return noOp(Reason.EQUIP_FAILED, intent.slot(), intent.id(), intent.name());
         }
-        List<Step> steps = intent.steps() == null
-            ? List.of()
-            : intent.steps().stream().filter(step -> step != Step.EQUIP_ITEM).toList();
+        List<Step> steps;
+        if (intent.kind() == Kind.USE_ITEM) {
+            steps = List.of();
+        } else {
+            steps = intent.steps() == null
+                ? List.of()
+                : intent.steps().stream().filter(step -> step != Step.EQUIP_ITEM).toList();
+        }
         return new Resolution(intent.kind(), intent.reason(), intent.slot(), intent.id(), intent.name(),
             false, steps);
     }

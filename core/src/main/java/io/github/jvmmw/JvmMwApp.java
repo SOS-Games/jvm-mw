@@ -3820,8 +3820,14 @@ public final class JvmMwApp extends ApplicationAdapter {
             case USE_ITEM -> {
                 if (r.needsEquip()) {
                     equipFromInventory(r.id());
+                    String armedId = r.id();
+                    boolean nowWorn = wornUnits.values().stream()
+                        .anyMatch(u -> u != null && armedId.equalsIgnoreCase(u.recordId));
+                    r = QuickKeyDispatch.afterEquip(r, nowWorn);
                 }
-                useFromInventory(r.id());
+                if (r.steps().contains(QuickKeyDispatch.Step.USE_ITEM)) {
+                    useFromInventory(r.id());
+                }
             }
             case HAND_TO_HAND -> {
                 EquipRules.unequipUnitSlot(wornUnits, EquipRules.SLOT_CARRIED_RIGHT);

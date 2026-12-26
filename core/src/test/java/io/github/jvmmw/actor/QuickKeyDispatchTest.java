@@ -113,6 +113,37 @@ class QuickKeyDispatchTest {
         assertEquals(cast, QuickKeyDispatch.afterEquip(cast, false));
     }
 
+    // inventorywindow.cpp:655-668 @ f4bec41 runs one Class::use
+    // action per use, and weapon.cpp:309-311 @ f4bec41 makes that
+    // action the equip itself. So a USE_ITEM equip that lands
+    // leaves no consume step, and one that refuses consumes
+    // nothing: the caller gates the use step on this recheck.
+    @Test
+    void useItemEquipRecheck() {
+        QuickKeyDispatch.Resolution sword = new QuickKeyDispatch.Resolution(
+            QuickKeyDispatch.Kind.USE_ITEM, QuickKeyDispatch.Reason.NONE, 3,
+            "iron_sword", "Iron Sword", true,
+            List.of(QuickKeyDispatch.Step.EQUIP_ITEM, QuickKeyDispatch.Step.USE_ITEM));
+
+        QuickKeyDispatch.Resolution refused = QuickKeyDispatch.afterEquip(sword, false);
+        assertEquals(QuickKeyDispatch.Kind.NO_OP, refused.kind());
+        assertEquals(QuickKeyDispatch.Reason.EQUIP_FAILED, refused.reason());
+        assertEquals("iron_sword", refused.id());
+        assertTrue(refused.steps().isEmpty());
+
+        QuickKeyDispatch.Resolution landed = QuickKeyDispatch.afterEquip(sword, true);
+        assertEquals(QuickKeyDispatch.Kind.USE_ITEM, landed.kind());
+        assertFalse(landed.needsEquip());
+        assertTrue(landed.steps().isEmpty());
+
+        // A no-equip use (potion) passes through untouched either way.
+        QuickKeyDispatch.Resolution potion = new QuickKeyDispatch.Resolution(
+            QuickKeyDispatch.Kind.USE_ITEM, QuickKeyDispatch.Reason.NONE, 1,
+            "potion_heal", "Potion of Healing", false,
+            List.of(QuickKeyDispatch.Step.USE_ITEM));
+        assertEquals(potion, QuickKeyDispatch.afterEquip(potion, false));
+    }
+
     // quickkeysmenu.cpp:408-418 @ f4bec41 (Item arm): carried items
     // use; equippable ones carry the equip flag ahead of the use.
     @Test
@@ -135,6 +166,39 @@ class QuickKeyDispatchTest {
         assertTrue(sword.needsEquip());
         assertEquals(List.of(QuickKeyDispatch.Step.EQUIP_ITEM, QuickKeyDispatch.Step.USE_ITEM),
             sword.steps());
+    }
+
+    // quickkeysmenu.cpp:408-418 @ f4bec41 (Item arm): a carried
+    // equippable that is already equipped never reaches useItem, so
+    // the press is a silent no-op (no equip, no consume) even when
+    // the worn unit is broken. A non-equippable bound item (potion)
+    // still uses on press; the worn flag never applies to it.
+    @Test
+    void assignedItemWornEquippable() {
+        QuickKeys keys = new QuickKeys();
+        keys.assignItem(3, "iron_sword", "Iron Sword");
+        keys.assignItem(1, "potion_heal", "Potion of Healing");
+
+        QuickKeyDispatch.Resolution worn = QuickKeyDispatch.resolve(
+            Input.Keys.NUM_4, keys, Set.of(),
+            Map.of("iron_sword", new QuickKeyDispatch.Carried(1, true, true, false)));
+        assertEquals(QuickKeyDispatch.Kind.NO_OP, worn.kind());
+        assertEquals(QuickKeyDispatch.Reason.ALREADY_EQUIPPED, worn.reason());
+        assertEquals("iron_sword", worn.id());
+        assertFalse(worn.needsEquip());
+        assertTrue(worn.steps().isEmpty());
+
+        QuickKeyDispatch.Resolution wornBroken = QuickKeyDispatch.resolve(
+            Input.Keys.NUM_4, keys, Set.of(),
+            Map.of("iron_sword", new QuickKeyDispatch.Carried(1, true, true, true)));
+        assertEquals(QuickKeyDispatch.Kind.NO_OP, wornBroken.kind());
+        assertEquals(QuickKeyDispatch.Reason.ALREADY_EQUIPPED, wornBroken.reason());
+
+        QuickKeyDispatch.Resolution potion = QuickKeyDispatch.resolve(
+            Input.Keys.NUM_2, keys, Set.of(),
+            Map.of("potion_heal", new QuickKeyDispatch.Carried(3, true, false, false)));
+        assertEquals(QuickKeyDispatch.Kind.USE_ITEM, potion.kind());
+        assertEquals(List.of(QuickKeyDispatch.Step.USE_ITEM), potion.steps());
     }
 
     // quickkeysmenu.cpp:401-406 @ f4bec41: a held stack that left

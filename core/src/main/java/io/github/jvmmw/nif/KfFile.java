@@ -228,6 +228,82 @@ public final class KfFile {
         return loop;
     }
 
+    /**
+     * SOUN id carried by one {@code sound: <id>} text key
+     * (character.cpp:1017-1021 @ f4bec41), or {@code ""} when the
+     * key is not a well-formed sound key. Keys stored by
+     * {@link #load} are split per line, trimmed, and lowercased
+     * (nifloader.cpp:185-199 @ f4bec41), so ids read here are
+     * already lowercase, ready for the lowercase sounds map; the
+     * prefix match is case-insensitive so hand-built keys behave
+     * the same. Anything else ({@code sound:} with no space or
+     * id, {@code soundgen:} keys, group keys) resolves {@code ""}:
+     * fail-open silence, matching upstream's prefix check.
+     */
+    public static String soundIdForKey(String text) {
+        if (text == null || text.length() <= 7 || !text.regionMatches(true, 0, "sound: ", 0, 7)) {
+            return "";
+        }
+        return text.substring(7).trim();
+    }
+
+    /**
+     * Sound ids for keys in (fromExclusive, toInclusive], in file
+     * order: the dispatch one advancing animation step owes
+     * (animation.cpp:1378-1382 @ f4bec41 fires every key the new
+     * time has reached). An empty or reversed window resolves
+     * empty, so a non-advancing caller stays silent here and
+     * handles any loop-wrap legs explicitly.
+     */
+    public List<String> crossedSoundIds(float fromExclusive, float toInclusive) {
+        return crossedSoundIds(textKeys, fromExclusive, toInclusive);
+    }
+
+    static List<String> crossedSoundIds(List<TextKey> keys, float fromExclusive, float toInclusive) {
+        List<String> ids = new ArrayList<>();
+        if (keys == null || !(toInclusive > fromExclusive)) {
+            return ids;
+        }
+        for (TextKey key : keys) {
+            if (key != null && key.time > fromExclusive && key.time <= toInclusive) {
+                String id = soundIdForKey(key.text);
+                if (!id.isEmpty()) {
+                    ids.add(id);
+                }
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Sound ids for keys in [startTime, stopTime], in file order:
+     * every sound one segment plays from its begin burst
+     * (animation.cpp:943-951 @ f4bec41) through its stop. Bow
+     * draw versus loose selection needs no bow-specific table:
+     * the draw segment's window holds the draw key and the
+     * release segment's window holds the loose key, as shipped
+     * in the KF.
+     */
+    public List<String> segmentSoundIds(float startTime, float stopTime) {
+        return segmentSoundIds(textKeys, startTime, stopTime);
+    }
+
+    static List<String> segmentSoundIds(List<TextKey> keys, float startTime, float stopTime) {
+        List<String> ids = new ArrayList<>();
+        if (keys == null || !(stopTime >= startTime)) {
+            return ids;
+        }
+        for (TextKey key : keys) {
+            if (key != null && key.time >= startTime && key.time <= stopTime) {
+                String id = soundIdForKey(key.text);
+                if (!id.isEmpty()) {
+                    ids.add(id);
+                }
+            }
+        }
+        return ids;
+    }
+
     public String describe() {
         StringBuilder sb = new StringBuilder();
         sb.append("kf=").append(filename).append(" tracks=").append(tracks.size()).append('\n');

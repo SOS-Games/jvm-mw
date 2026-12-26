@@ -61,6 +61,51 @@ class FirstPersonAvatarTest {
         beastNpc.race = "BeastRace";
         assertEquals("meshes/base_animkna.1st.nif",
             NpcMannequin.firstPersonSkeletonPath(beastNpc, cell));
+        // Werewolf race takes the wolf first-person skin ahead of
+        // beast and sex (actorutil.cpp:23-24 @ f4bec41), even with a
+        // beast-flagged race record and a female record.
+        EsmRace werewolf = new EsmRace();
+        werewolf.flags = EsmRace.FLAG_BEAST;
+        races.put("werewolf", werewolf);
+        EsmNpc wolfNpc = npc(true);
+        wolfNpc.race = "Werewolf";
+        assertEquals("meshes/wolf/skin.1st.nif",
+            NpcMannequin.firstPersonSkeletonPath(wolfNpc, cell));
+    }
+
+    // Werewolf third-person skeleton and head/hair parts
+    // (actorutil.cpp:12-13, npcanimation.cpp:468-469 @ f4bec41;
+    // wolfskin meshes/wolf/skin.nif, settings-default.cfg:1111):
+    // the werewolf race record takes the wolf skin ahead of the
+    // beast skeleton, head/hair resolve by bodypart id, and absent
+    // parts or cells select nothing so the caller keeps the
+    // record head/hair.
+    @Test
+    void werewolfSkeletonAndPartMeshes() {
+        EsmFile.LoadedCell cell = new EsmFile.LoadedCell();
+        Map<String, EsmRace> races = new LinkedHashMap<>();
+        EsmRace werewolf = new EsmRace();
+        werewolf.flags = EsmRace.FLAG_BEAST;
+        races.put("werewolf", werewolf);
+        cell.races = races;
+        EsmNpc wolfNpc = npc(false);
+        wolfNpc.race = "werewolf";
+        assertEquals("meshes/wolf/skin.nif",
+            NpcMannequin.defaultSkeletonPath(wolfNpc, cell));
+
+        Map<String, EsmBodyPart> bodies = new LinkedHashMap<>();
+        EsmBodyPart head = new EsmBodyPart();
+        head.id = "WerewolfHead";
+        head.model = "wolf/head.nif";
+        bodies.put("werewolfhead", head);
+        cell.bodies = bodies;
+        assertEquals("meshes/wolf/head.nif", NpcMannequin.werewolfHeadMesh(cell));
+        assertEquals("", NpcMannequin.werewolfHairMesh(cell));
+        assertEquals("", NpcMannequin.werewolfHeadMesh(null));
+        EsmFile.LoadedCell noBodies = new EsmFile.LoadedCell();
+        noBodies.bodies = null;
+        assertEquals("", NpcMannequin.werewolfHeadMesh(noBodies));
+        assertEquals("", NpcMannequin.werewolfHairMesh(noBodies));
     }
 
     @Test

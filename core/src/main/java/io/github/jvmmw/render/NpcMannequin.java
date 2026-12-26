@@ -201,10 +201,15 @@ public final class NpcMannequin {
      * First-person skeleton path by race/sex, mirroring
      * {@code getActorSkeleton} (actorutil.cpp:8-32 @ f4bec41) with
      * the settings-default.cfg literals (:1093 male, :1099 beast,
-     * :1108 female). Werewolf ({@code wolf/skin.1st.nif}, :1114) has
-     * no Java signal yet and stays deferred.
+     * :1108 female). The werewolf race takes {@code wolf/skin.1st.nif}
+     * (:1114) first, ahead of beast and sex (actorutil.cpp:23-24
+     * @ f4bec41), keyed off the record race via
+     * {@link PlayerBodyRules#isWerewolfNpc}.
      */
     public static String firstPersonSkeletonPath(EsmNpc npc, EsmFile.LoadedCell cell) {
+        if (npc != null && PlayerBodyRules.isWerewolfNpc(npc.race)) {
+            return "meshes/wolf/skin.1st.nif";
+        }
         EsmRace race = npc == null || cell == null || npc.race == null ? null
             : cell.races.get(npc.race.toLowerCase(Locale.ROOT));
         if (race != null && race.beast()) {
@@ -994,6 +999,7 @@ public final class NpcMannequin {
     private SceneNode build(EsmNpc npc, CellRef ref, EsmFile.LoadedCell cell,
                             boolean firstPerson, boolean vampireHead) throws Exception {
         String defaultSkel = defaultSkeletonPath(npc, cell);
+        boolean werewolf = PlayerBodyRules.isWerewolfNpc(npc.race);
         String smodel = defaultSkel;
         boolean custom = false;
         if (firstPerson) {
@@ -1001,7 +1007,8 @@ public final class NpcMannequin {
             if (TestData.vfsExists(fp)) {
                 smodel = fp;
             }
-        } else if (!npc.model.isEmpty()) {
+        } else if (!werewolf && !npc.model.isEmpty()) {
+            // Werewolf form ignores a custom record model (npcanimation.cpp:511 @ f4bec41).
             String mesh = TexturePaths.normalizeMeshPath(npc.model);
             if (!isDefaultSkeleton(mesh)) {
                 smodel = TexturePaths.correctActorModelPath(mesh, TestData::vfsExists);
@@ -1065,14 +1072,27 @@ public final class NpcMannequin {
             }
         }
         String headMesh = firstPerson ? "" : bodyModel(cell, npc.head);
-        if (vampireHead && !firstPerson && !headMesh.isEmpty()) {
-            // NpcAnimation::rebuild vampire head (npcanimation.cpp:480-488 @ f4bec41).
+        if (vampireHead && !werewolf && !firstPerson && !headMesh.isEmpty()) {
+            // NpcAnimation::rebuild vampire head (npcanimation.cpp:480-488 @ f4bec41);
+            // the werewolf form never takes it (:489-491).
             String vampHead = vampireHeadMesh(cell, npc);
             if (!vampHead.isEmpty()) {
                 headMesh = vampHead;
             }
         }
         String hairMesh = firstPerson ? "" : bodyModel(cell, npc.hair);
+        if (werewolf && !firstPerson) {
+            // Werewolf head/hair by bodypart id (npcanimation.cpp:468-469 @ f4bec41);
+            // absent parts keep the record head/hair (fail-open, as the vampire swap).
+            String wolfHead = werewolfHeadMesh(cell);
+            if (!wolfHead.isEmpty()) {
+                headMesh = wolfHead;
+            }
+            String wolfHair = werewolfHairMesh(cell);
+            if (!wolfHair.isEmpty()) {
+                hairMesh = wolfHair;
+            }
+        }
         if (priority[PRT_HEAD] < 1 && !headMesh.isEmpty()) {
             attachPart(PRT_HEAD, headMesh, placed, boneWorld, boneNodes);
             priority[PRT_HEAD] = 1;
@@ -1081,7 +1101,8 @@ public final class NpcMannequin {
             attachPart(PRT_HAIR, hairMesh, placed, boneWorld, boneNodes);
             priority[PRT_HAIR] = 1;
         }
-        EsmBodyPart[] skins = racialSkin(npc, cell, firstPerson);
+        // Werewolf form takes no racial skins (npcanimation.cpp:1195-1196 @ f4bec41).
+        EsmBodyPart[] skins = werewolf ? new EsmBodyPart[PRT_COUNT] : racialSkin(npc, cell, firstPerson);
         Set<Integer> skinShown = new HashSet<>();
         for (int part = PRT_NECK; part < PRT_COUNT; part++) {
             if (priority[part] < 1 && skins[part] != null && !skins[part].model.isEmpty()) {
@@ -1133,9 +1154,13 @@ public final class NpcMannequin {
         if (firstPerson) {
             // FP base anim is xbase_anim.1st (npcanimation.cpp:499-502
             // @ f4bec41); its kf is meshes/xbase_anim.1st.kf.
-            addAnimSource(actor, XBASE_1ST);
+            // Werewolf form has no base anim source (npcanimation.cpp:497-503 @ f4bec41);
+            // its skeleton kf stands in (:525-526).
+            addAnimSource(actor, werewolf ? smodel : XBASE_1ST);
         } else {
-            addAnimSource(actor, XBASE);
+            if (!werewolf) {
+                addAnimSource(actor, XBASE);
+            }
             if (!defaultSkel.equals(XBASE)) {
                 addAnimSource(actor, defaultSkel);
             }
@@ -1737,14 +1762,18 @@ public final class NpcMannequin {
         }
         if (actor.idle != null) {
             float animDt = walkAnimDt(actor, dt);
+            float kfPrev = actor.idle.time;
+            boolean kfWrapped = false;
             actor.idle.time += animDt;
             if (!actor.specialIdle) {
                 float span = actor.idle.loopStop - actor.idle.loopStart;
                 if (span > 0f && actor.idle.time >= actor.idle.loopStop) {
+                    kfWrapped = true;
                     actor.idle.time = actor.idle.loopStart
                         + ((actor.idle.time - actor.idle.loopStart) % span);
                 }
             }
+            emitKfSounds(actor, kfPrev, kfWrapped);
             if (visible) {
                 pose(actor, dt);
             }
@@ -2206,14 +2235,18 @@ public final class NpcMannequin {
             boolean view = actorInView(actor, cam);
             if (actor.idle != null) {
                 float animDt = walkAnimDt(actor, dt);
+                float kfPrev = actor.idle.time;
+                boolean kfWrapped = false;
                 actor.idle.time += animDt;
                 if (!actor.specialIdle || actor.bowHeld) {
                     float span = actor.idle.loopStop - actor.idle.loopStart;
                     if (span > 0f && actor.idle.time >= actor.idle.loopStop) {
+                        kfWrapped = true;
                         actor.idle.time = actor.idle.loopStart
                             + ((actor.idle.time - actor.idle.loopStart) % span);
                     }
                 }
+                emitKfSounds(actor, kfPrev, kfWrapped);
                 if (view && (!actor.wasInView || skinThisFrame(actor, cam, index))) {
                     pose(actor, dt);
                 } else if (actor.blendLeft > 0f) {
@@ -5246,6 +5279,67 @@ public final class NpcMannequin {
     public void setPositionalCombatSoundSink(
             java.util.function.Consumer<io.github.jvmmw.esm.CombatSoundRules.PositionalPlay> sink) {
         positionalCombatSoundSink = sink;
+    }
+
+    /**
+     * KF {@code sound:} key dispatch for one idle advance
+     * (animation.cpp:1378-1382, loop-wrap burst :1390-1395 @ f4bec41):
+     * keys in (prev, now] fire; a wrap fires (prev, loopStop] then
+     * [loopStart, now] via the nextDown leg. Silent without a KF.
+     */
+    private void emitKfSounds(NpcActor actor, float prevTime, boolean wrapped) {
+        if (actor.kf == null) {
+            return;
+        }
+        if (wrapped) {
+            for (String id : actor.kf.crossedSoundIds(prevTime, actor.idle.loopStop)) {
+                playKfSound(id, actor);
+            }
+            for (String id : actor.kf.crossedSoundIds(
+                    Math.nextDown(actor.idle.loopStart), actor.idle.time)) {
+                playKfSound(id, actor);
+            }
+        } else {
+            for (String id : actor.kf.crossedSoundIds(prevTime, actor.idle.time)) {
+                playKfSound(id, actor);
+            }
+        }
+    }
+
+    /**
+     * KF {@code sound:} key playback at the actor (character.cpp:1020
+     * {@code playSound3D(mPtr, id, 1.0, 1.0)} @ f4bec41): raw-id
+     * positional play through the combat sound sink (the Kind-based
+     * resolver cannot emit KF ids). Silent without sink/cell/record.
+     */
+    private void playKfSound(String soundId, NpcActor actor) {
+        if (positionalCombatSoundSink == null || currentCell == null || soundId == null
+                || soundId.isEmpty() || actor == null) {
+            return;
+        }
+        io.github.jvmmw.esm.EsmSound row = currentCell.sounds.get(
+            soundId.toLowerCase(java.util.Locale.ROOT));
+        if (row == null) {
+            return;
+        }
+        float minD = io.github.jvmmw.esm.CombatSoundRules.decodedMinDistance(row,
+            gmstFloat("faudiodefaultmindistance",
+                io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MIN_DISTANCE));
+        float maxD = io.github.jvmmw.esm.CombatSoundRules.decodedMaxDistance(row,
+            gmstFloat("faudiodefaultmaxdistance",
+                io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MAX_DISTANCE), minD);
+        double dx = actor.tesPos[0] - playerX;
+        double dy = actor.tesPos[1] - playerY;
+        double dz = actor.tesPos[2] - playerZ;
+        float gain = io.github.jvmmw.esm.CombatSoundRules.distanceGain(
+            Math.sqrt(dx * dx + dy * dy + dz * dz), minD, maxD);
+        if (gain <= 0f) {
+            return;
+        }
+        float pan = io.github.jvmmw.esm.CombatSoundRules.panFor(playerX, playerY,
+            playerFwdX, playerFwdY, actor.tesPos[0], actor.tesPos[1]);
+        positionalCombatSoundSink.accept(new io.github.jvmmw.esm.CombatSoundRules.PositionalPlay(
+            row.id != null && !row.id.isEmpty() ? row.id : soundId, gain, pan, 1f));
     }
 
     /**
@@ -8940,7 +9034,8 @@ public final class NpcMannequin {
 
     public static String skeletonPath(EsmNpc npc, EsmFile.LoadedCell cell) {
         String def = defaultSkeletonPath(npc, cell);
-        if (!npc.model.isEmpty()) {
+        // Werewolf form ignores a custom record model (npcanimation.cpp:511 @ f4bec41).
+        if (!npc.model.isEmpty() && !PlayerBodyRules.isWerewolfNpc(npc.race)) {
             String custom = TexturePaths.normalizeMeshPath(npc.model);
             if (!isDefaultSkeleton(custom)) {
                 return TexturePaths.correctActorModelPath(custom, TestData::vfsExists);
@@ -8950,6 +9045,11 @@ public final class NpcMannequin {
     }
 
     public static String defaultSkeletonPath(EsmNpc npc, EsmFile.LoadedCell cell) {
+        // Werewolf form first (actorutil.cpp:12-13 @ f4bec41; wolfskin
+        // meshes/wolf/skin.nif, settings-default.cfg:1111 @ f4bec41).
+        if (PlayerBodyRules.isWerewolfNpc(npc.race)) {
+            return TexturePaths.correctActorModelPath("meshes/wolf/skin.nif", TestData::vfsExists);
+        }
         EsmRace race = cell.races.get(npc.race.toLowerCase(Locale.ROOT));
         boolean beast = race != null && race.beast();
         String base;
@@ -9375,6 +9475,32 @@ public final class NpcMannequin {
             }
         }
         return "";
+    }
+
+    /**
+     * Werewolf head mesh by bodypart id (npcanimation.cpp:468
+     * @ f4bec41 rebuild names "WerewolfHead" while the werewolf
+     * flag is set). Empty when the part is absent, so the caller
+     * keeps the record head (fail-open, as {@link #vampireHeadMesh}).
+     */
+    static String werewolfHeadMesh(EsmFile.LoadedCell cell) {
+        return werewolfPartMesh(cell, "werewolfhead");
+    }
+
+    /**
+     * Werewolf hair mesh by bodypart id (npcanimation.cpp:469
+     * @ f4bec41 names "WerewolfHair" the same way). Empty when the
+     * part is absent, so the caller keeps the record hair.
+     */
+    static String werewolfHairMesh(EsmFile.LoadedCell cell) {
+        return werewolfPartMesh(cell, "werewolfhair");
+    }
+
+    private static String werewolfPartMesh(EsmFile.LoadedCell cell, String partId) {
+        if (cell == null || cell.bodies == null) {
+            return "";
+        }
+        return bodyModel(cell, partId);
     }
 
     /**

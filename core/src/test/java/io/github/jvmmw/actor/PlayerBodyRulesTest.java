@@ -203,6 +203,29 @@ class PlayerBodyRulesTest {
         assertFalse(PlayerBodyRules.isVampireNpc(null, List.of(), spells));
     }
 
+    // Build-time werewolf decision (npcanimation.cpp:671 @ f4bec41
+    // picks race "werewolf" for the werewolf form, and :231-232
+    // makes werewolf win over vampire): only the exact werewolf
+    // race id, case-insensitively, counts. Null, empty, suffixed,
+    // and spaced ids select nothing (fail-open to the normal body),
+    // and the werewolf race never counts as vampire either.
+    @Test
+    void werewolfNpcDecision() {
+        assertTrue(PlayerBodyRules.isWerewolfNpc("werewolf"));
+        assertTrue(PlayerBodyRules.isWerewolfNpc("Werewolf"));
+        assertTrue(PlayerBodyRules.isWerewolfNpc("WEREWOLF"));
+        assertFalse(PlayerBodyRules.isWerewolfNpc("nord"));
+        assertFalse(PlayerBodyRules.isWerewolfNpc("werewolves"));
+        assertFalse(PlayerBodyRules.isWerewolfNpc("werewolf "));
+        assertFalse(PlayerBodyRules.isWerewolfNpc(""));
+        assertFalse(PlayerBodyRules.isWerewolfNpc(null));
+        Map<String, EsmSpell> spells = Map.of(
+            "vampire attributes", spell(EsmSpell.TYPE_ABILITY,
+                effect(MagicRules.EFFECT_VAMPIRISM, 0, 100, 100)));
+        assertFalse(PlayerBodyRules.isVampireNpc("WEREWOLF",
+            List.of("vampire attributes"), spells));
+    }
+
     // Skeleton family: beast races ignore sex, other races split
     // by sex, a missing race record splits by sex alone (the
     // default skeleton pick the mannequin ships).
