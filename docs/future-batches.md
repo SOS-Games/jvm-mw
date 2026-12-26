@@ -162,6 +162,18 @@ Lua is off by default for development until the other systems land
 | `reloadlua` | End-to-end reload ships; script-data preservation, prototype-cache invalidation, and the MWScript opcode remain. |
 | Kinematic movers | Platforms ship by teleporting static bodies; engine kinematic targets exist but Lua/mod movers never call them. |
 
+### Armor/knockout/GMST batch — shipped
+
+Broken worn armor refreshes dressing immediately, knockout pose
+loops while fatigue stays zero, forced flee wired with upstream
+conditions. Melee-enchant area lines splash around the hit point
+(chest fallback; no tracked contact point on melee paths).
+Spellmaking, buying, and training prices read live GMSTs;
+the projectiles-enchant multiplier reads the Game setting
+(default 0, catalog-registered); a ready brew breaks
+invisibility. Premise correction: upstream does not wear armor
+from spell damage, so no spell-wear entry was added.
+
 ### Sounds batch — shipped
 
 School failure sounds (synthesized per-school table wired at the
@@ -189,17 +201,12 @@ VISUAL need a GL run to confirm.
 - Bow release sounds from NIF `sound:` animation keys. M
 - Swing-timing wiring: `SwingTimingRules` exist; press, release, and
   hit moment into player and NPC swings (anim-segment splits). M
-- Spell-damage armor wear. S
-- Broken-armor visuals until avatar rebuild. S
-- Knockout loop-restart while fatigue stays zero. S
 - Creature minor lines for mixed-range spell lists (batch 7 deferral). S
-- Melee-enchant splash hit-point centering (bolt/player done). S
 - Trap touch targets the activator upstream targets, not the
   looked-at actor. S
 
 ### AI, dialogue, and quests
 
-- Forced flee when an actor cannot fight (pure-tested, unwired). S
 - Hostile-versus-hostile line-of-sight (still player-cached). M
 - Proximity greeting trigger system (no trigger exists; the
   `withinHelloRange` helpers are ready). M
@@ -246,11 +253,7 @@ VISUAL need a GL run to confirm.
 
 ### Systems and correctness
 
-- Brewing while invisible should break invisibility. S
-- Spellmaking price multiplier ignores plugin GMST overrides. S
-- `iTrainingMod` ignores plugin GMST overrides. S
 - Autocalc trainers offer zeroed template skills. S
-- Projectiles-enchant multiplier hardcoded at 1. S
 - Socucius dialogue sequencing in chargen. M
 - Plugin seams: groundcover/avatar caches rebuilt on load-order
   change; debug probes read merged content; flat LTEX compat map
