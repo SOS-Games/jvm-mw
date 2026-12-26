@@ -117,8 +117,9 @@ public final class NifFile {
             case "NiParticleSystemController", "NiBSPArrayController" ->
                 new NiParticleSystemController();
             case "NiGeomMorpherController" -> new MorpherControllerStub(rec);
-            case "NiVisData", "NiUVData", "NiFloatData", "NiPosData", "NiColorData" ->
+            case "NiVisData", "NiUVData", "NiFloatData", "NiPosData" ->
                 new ControllerDataStub(rec);
+            case "NiColorData" -> new NiColorData();
             case "NiMorphData" -> new MorphData(rec);
             case "NiRotatingParticles", "NiParticles", "NiAutoNormalParticles" -> {
                 NiParticleNode node = new NiParticleNode();
@@ -407,6 +408,10 @@ public final class NifFile {
         }
         if (r instanceof MorphData data) {
             readMorphData(nif, data);
+            return;
+        }
+        if (r instanceof NiColorData data) {
+            readColorData(nif, data);
             return;
         }
         if (r instanceof MorpherControllerStub stub) {
@@ -778,7 +783,7 @@ public final class NifFile {
             }
             case "NiFloatData" -> skipKeyMap(nif, 1, true, false);
             case "NiPosData" -> skipKeyMap(nif, 3, true, false);
-            case "NiColorData" -> skipKeyMap(nif, 4, true, false);
+            // NiColorData has its own retained record (readColorData).
             case "NiMorphData" -> {
                 // Real parse lives in readMorphData; this stub arm is
                 // unreachable (own record kind now).
@@ -800,6 +805,126 @@ public final class NifFile {
                 verts[k] = nif.getF32();
             }
             data.vertices.add(verts);
+        }
+    }
+
+    // OpenMW components/nif/data.cpp:312-316 @ f4bec41 (NiColorData::read
+    // delegates to its Vector4KeyMap, nifkey.hpp:229) and
+    // nifkey.hpp:62-122 (KeyMapT::read): count, interpolation, then
+    // (time, RGBA) pairs with in/out tangents for Quadratic or TCB
+    // coefficients for TCB. Mirrors NifKeyMap.readInternal (stride 4,
+    // non-quaternion) for well-formed curves, but fails open: a
+    // malformed curve (implausible count/interpolation, or a curve
+    // that cannot fit in the remaining stream) yields an empty map
+    // instead of aborting the load. VER_MW records carry no
+    // size, so resync past a truncated curve is best-effort only:
+    // unknown interpolations skip a linear-stride curve when it fits.
+    private static void readColorData(NifStream nif, NiColorData data) {
+        NifKeyMap map = new NifKeyMap();
+        map.stride = 4;
+        data.keyMap = map;
+        try {
+            int count = nif.getI32();
+            if (count <= 0) {
+                return; // 0 = upstream early-out (nifkey.hpp:82-83)
+            }
+            int interp = nif.getI32();
+            map.interpolation = interp;
+            if (interp == NifKeyMap.XYZ) {
+                return; // no keys read upstream (nifkey.hpp:106-114)
+            }
+            boolean quadratic = interp == NifKeyMap.QUADRATIC;
+            boolean tcb = interp == NifKeyMap.TCB;
+            boolean known = interp == 0 || interp == NifKeyMap.LINEAR || quadratic || tcb
+                || interp == NifKeyMap.CONSTANT;
+            if (!known) {
+                long skip = (long) count * 20L; // time + RGBA per plain pair
+                if (skip <= nif.remaining()) {
+                    nif.skip((int) skip);
+                }
+                return;
+            }
+            int floatsPerKey = 4 + (quadratic ? 8 : 0) + (tcb ? 3 : 0);
+            if ((long) count * (floatsPerKey * 4L + 4L) > nif.remaining()) {
+                return; // truncated curve: fail open, consume nothing more
+            }
+            map.times = new float[count];
+            map.values = new float[count * 4];
+            if (quadratic || tcb) {
+                map.inTan = new float[count * 4];
+                map.outTan = new float[count * 4];
+            }
+            float[] tcbA = tcb ? new float[count] : null;
+            float[] tcbB = tcb ? new float[count] : null;
+            float[] tcbC = tcb ? new float[count] : null;
+            float[] tcbD = tcb ? new float[count] : null;
+            for (int i = 0; i < count; i++) {
+                map.times[i] = nif.getF32();
+                int o = i * 4;
+                for (int k = 0; k < 4; k++) {
+                    map.values[o + k] = nif.getF32();
+                }
+                if (quadratic) {
+                    for (int k = 0; k < 4; k++) {
+                        map.inTan[o + k] = nif.getF32();
+                    }
+                    for (int k = 0; k < 4; k++) {
+                        map.outTan[o + k] = nif.getF32();
+                    }
+                }
+                if (tcb) {
+                    float tension = nif.getF32();
+                    float continuity = nif.getF32();
+                    float bias = nif.getF32();
+                    tcbA[i] = (1f - tension) * (1f - continuity) * (1f + bias);
+                    tcbB[i] = (1f - tension) * (1f + continuity) * (1f - bias);
+                    tcbC[i] = (1f - tension) * (1f + continuity) * (1f + bias);
+                    tcbD[i] = (1f - tension) * (1f - continuity) * (1f - bias);
+                }
+            }
+            if (tcb && count > 1) {
+                generateColorTcbTangents(map, tcbA, tcbB, tcbC, tcbD);
+            }
+        } catch (RuntimeException e) {
+            map.times = new float[0];
+            map.values = new float[0];
+            map.inTan = new float[0];
+            map.outTan = new float[0];
+        }
+    }
+
+    // TCB tangent generation, nifkey.hpp:171-204 @ f4bec41 (as in
+    // NifKeyMap.generateTcbTangents, stride fixed at 4 here).
+    private static void generateColorTcbTangents(NifKeyMap map, float[] a, float[] b,
+                                                 float[] c, float[] d) {
+        int n = map.times.length;
+        float[] delta = new float[4];
+        for (int k = 0; k < 4; k++) {
+            delta[k] = map.values[4 + k] - map.values[k];
+            map.inTan[k] = delta[k] * ((a[0] + b[0]) * 0.5f);
+            map.outTan[k] = delta[k] * ((c[0] + d[0]) * 0.5f);
+        }
+        for (int i = 1; i < n - 1; i++) {
+            float span = map.times[i + 1] - map.times[i - 1];
+            if (span == 0f) {
+                continue;
+            }
+            int o = i * 4;
+            float inF = (map.times[i] - map.times[i - 1]) / span;
+            float outF = (map.times[i + 1] - map.times[i]) / span;
+            for (int k = 0; k < 4; k++) {
+                float prev = map.values[o + k] - map.values[o - 4 + k];
+                float next = map.values[o + 4 + k] - map.values[o + k];
+                map.inTan[o + k] = (prev * a[i] + next * b[i]) * inF;
+                map.outTan[o + k] = (prev * c[i] + next * d[i]) * outF;
+            }
+        }
+        int last = (n - 1) * 4;
+        int prev = (n - 2) * 4;
+        for (int k = 0; k < 4; k++) {
+            float dlt = map.values[last + k] - map.values[prev + k];
+            map.inTan[last + k] = dlt * ((a[n - 1] + b[n - 1]) * 0.5f);
+            map.outTan[last + k] = dlt * ((c[n - 1] + d[n - 1]) * 0.5f);
         }
     }
 

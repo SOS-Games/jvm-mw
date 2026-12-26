@@ -2,6 +2,8 @@ package io.github.jvmmw.actor;
 
 import io.github.jvmmw.esm.CombatRules;
 
+import java.util.function.IntUnaryOperator;
+
 /**
  * Pure flee decisions for a losing actor in combat (@ f4bec41): when
  * to break off and run, where to run, and when the run ends. The
@@ -15,13 +17,13 @@ import io.github.jvmmw.esm.CombatRules;
  * 242-243 @ f4bec41), and ActionFlee carries a 3s cooldown so the
  * decision is not remade every frame (aicombataction.hpp:30
  * @ f4bec41). While fleeing, updateFleeing runs the actor: from
- * Idle it picks a random connected pathgrid neighbour as the
+ * Idle it rolls a random connected pathgrid point as the
  * destination when the target is seen within its max attack
  * distance, else it runs blindly away from the target for 1s
- * (aicombat.cpp:366-467 @ f4bec41). The Java step runs the blind
- * branch only, through armWalkTo/stepPath, so the destination
- * horizon below is a Java constant where upstream's blind run is
- * 1s of forward movement at the actor's run speed. Fatigue has no
+ * (aicombat.cpp:366-467 @ f4bec41). The Java step wires both
+ * branches through armWalkTo/stepPath; the blind horizon below is
+ * a Java constant where upstream's blind run is 1s of forward
+ * movement at the actor's run speed. Fatigue has no
  * direct term in the flee rating (aicombataction.cpp:520-521
  * @ f4bec41); it reaches the decision only through the weapon and
  * spell ratings that stand against fleeing as the anti-flee rating.
@@ -129,12 +131,71 @@ public final class FleeRules {
      * 378-380 @ f4bec41): with line of sight, a new destination is
      * picked when the target is within its max attack distance,
      * or always when that distance reaches 1000 (ranged targets).
-     * Not wired in the Java step yet, which runs blind only.
+     * The Java step gates its pathgrid destination pick on this
+     * and falls back to the blind run otherwise.
      */
     public static boolean idleTriggersRun(boolean hasLos, float distMinusHalfExtents,
                                           float targetMaxAttackDistance) {
         return hasLos && (targetMaxAttackDistance >= 1000f
             || distMinusHalfExtents <= targetMaxAttackDistance);
+    }
+
+    /**
+     * Destination-branch node pick (aicombat.cpp:394-410 @ f4bec41):
+     * the closest node to the actor (pathgridutils.hpp:29-50
+     * @ f4bec41, 3D distance, first wins ties) is excluded, and the
+     * destination is a uniform roll over every other node in its
+     * connected component (pathgrid.cpp:195-198 @ f4bec41) — no
+     * radius cap and no scoring against the threat.
+     * {@code rollBelow} receives the candidate count and must
+     * return a value in [0, count); out-of-range rolls wrap.
+     * Returns -1 when no candidate exists (empty graph, single
+     * node, or the closest node's component holds nothing else),
+     * and then never rolls.
+     */
+    public static int fleeDestinationIndex(float[] nodeX, float[] nodeY, float[] nodeZ, int[] component,
+                                           float actorX, float actorY, float actorZ,
+                                           IntUnaryOperator rollBelow) {
+        if (nodeX == null || nodeY == null || nodeZ == null || component == null || rollBelow == null) {
+            return -1;
+        }
+        int n = nodeX.length;
+        if (n == 0 || nodeY.length != n || nodeZ.length != n || component.length != n) {
+            return -1;
+        }
+        int closest = 0;
+        float bestD = dist2(nodeX, nodeY, nodeZ, 0, actorX, actorY, actorZ);
+        for (int i = 1; i < n; i++) {
+            float d = dist2(nodeX, nodeY, nodeZ, i, actorX, actorY, actorZ);
+            if (d < bestD) {
+                bestD = d;
+                closest = i;
+            }
+        }
+        int count = 0;
+        for (int i = 0; i < n; i++) {
+            if (i != closest && component[i] == component[closest]) {
+                count++;
+            }
+        }
+        if (count == 0) {
+            return -1;
+        }
+        int pick = Math.floorMod(rollBelow.applyAsInt(count), count);
+        for (int i = 0; i < n; i++) {
+            if (i != closest && component[i] == component[closest] && pick-- == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static float dist2(float[] nodeX, float[] nodeY, float[] nodeZ, int i,
+                               float x, float y, float z) {
+        float dx = nodeX[i] - x;
+        float dy = nodeY[i] - y;
+        float dz = nodeZ[i] - z;
+        return dx * dx + dy * dy + dz * dz;
     }
 
     /**

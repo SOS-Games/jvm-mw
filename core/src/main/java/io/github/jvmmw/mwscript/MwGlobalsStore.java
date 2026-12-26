@@ -134,6 +134,22 @@ public final class MwGlobalsStore implements InterpreterContextImpl.Globals {
         }
     }
 
+    /**
+     * New-game reseed: replace (never merge) values and types from the
+     * ESM defaults, then re-flush the mirror so script-created globals
+     * from the previous run vanish from both maps. {@link #loadValues}
+     * alone merges and would keep them.
+     */
+    public void resetTo(Map<String, Float> values, Map<String, Character> types) {
+        mValues.clear();
+        mTypes.clear();
+        loadValues(values, types);
+        if (mMirror != null) {
+            mMirror.clear();
+            mMirror.putAll(mValues);
+        }
+    }
+
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:234-245 @ f4bec41
     // (store iteration order; TreeMap keeps the names sorted)
     @Override

@@ -517,6 +517,37 @@ public final class PlayerStats {
         }
     }
 
+    /**
+     * New-game reset of every run-scoped number (StateManager cleanup,
+     * statemanagerimp.cpp:53-78 @ f4bec41): level and progress return
+     * to fresh, skill counters, used books, reputation, factions,
+     * bounty and crime ids, and the werewolf flag, kills, and saved
+     * snapshots clear; pool damage, modifier, and skill progress
+     * clear under the standing bases. The bases themselves stand for
+     * the chargen rebuild ({@link #applyBases}).
+     */
+    public void resetForNewGame() {
+        level = 1;
+        levelProgress = 0;
+        restoreSkillIncreases(null, null);
+        restoreUsedBooks(null);
+        restoreReputation(0);
+        restoreFactionRanks(null);
+        restoreFactionReputation(null);
+        restoreExpelled(null);
+        setBounty(0);
+        restoreCrimeIds(0, -1);
+        restoreWerewolfState(false, 0, new float[savedAttributes.length],
+            new float[savedSkills.length]);
+        for (AttributeValue pool : stats.attributes) {
+            pool.setBase(pool.getBase(), true);
+        }
+        for (SkillValue pool : stats.skills) {
+            pool.setBase(pool.getBase(), true);
+            pool.setProgress(0f);
+        }
+    }
+
     /** Skill increases banked for one attribute this level, or 0 out of range. */
     public int skillIncreasesForAttribute(int attribute) {
         return attribute < 0 || attribute >= skillIncreasesForAttribute.length

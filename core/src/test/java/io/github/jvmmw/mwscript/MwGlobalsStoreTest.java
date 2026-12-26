@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Global-variable store: s/l/f coercion over one float store (interpretercontext.cpp:203-251 @ f4bec41). */
 class MwGlobalsStoreTest {
@@ -85,5 +86,28 @@ class MwGlobalsStoreTest {
         // Mutating the store must not reach the earlier snapshot.
         assertEquals(99.0f, snapshot.get("a"), 0.0f);
         assertEquals(new TreeMap<>(Map.of("a", 5.0f)), store.values());
+    }
+
+    @Test
+    void resetToReplacesStoreAndMirror() {
+        Map<String, Float> mirror = new TreeMap<>();
+        MwGlobalsStore store = new MwGlobalsStore(
+            Map.of("counter", 41.0f), Map.of("counter", 'l'));
+        store.mirrorTo(mirror);
+        store.setFloat("scriptcreated", 9f);
+        assertEquals(9.0f, mirror.get("scriptcreated"), 0.0f);
+        // New-game reseed replaces: the script-created global vanishes
+        // from store and mirror; seeded values take the new defaults.
+        store.resetTo(Map.of("counter", 1.0f, "fresh", 2.0f), Map.of("counter", 'l'));
+        assertEquals(1.0f, store.getFloat("counter"), 0.0f);
+        assertEquals(2.0f, store.getFloat("fresh"), 0.0f);
+        assertEquals('l', store.getGlobalType("counter"));
+        assertEquals(' ', store.getGlobalType("scriptcreated"));
+        assertThrows(IllegalStateException.class, () -> store.getFloat("scriptcreated"));
+        assertEquals(new TreeMap<>(Map.of("counter", 1.0f, "fresh", 2.0f)), mirror);
+        // Null reseed empties both maps.
+        store.resetTo(null, null);
+        assertTrue(store.values().isEmpty());
+        assertTrue(mirror.isEmpty());
     }
 }

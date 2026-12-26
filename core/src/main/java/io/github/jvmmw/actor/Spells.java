@@ -202,4 +202,9 @@ public final class Spells {
             }
         }
     }
+
+    /** New-game reset: every power reads unused again (stamps only; the spell list stands). */
+    public void clearUsedPowers() {
+        usedPowers.clear();
+    }
 }

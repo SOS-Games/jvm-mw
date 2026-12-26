@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * components/nif/data.cpp:87-167 (geometry-data base);
  * components/nif/particle.hpp:200-491 and particle.cpp:273-631
  * (NiPSysModifier/emitter records, Gamebryo/Bethesda sections of
- * niffile.cpp:362-369); components/nif/node.hpp:194-197 (NiParticles).
+ * niffile.cpp:362-369); components/nif/node.hpp:194-197 (NiParticles);
+ * components/nif/data.hpp:190-195 and data.cpp:312-316 (NiColorData,
+ * one Vector4KeyMap per nifkey.hpp:62-122,229).
  *
  * <p>Streams are VER_MW, so bools are int32 (NifStream.getBool) and the
  * >= 4.2.0.2 / >= 10.1.0.0 / >= 10.4.0.1 gated fields are absent. A
@@ -521,6 +523,188 @@ class NifParticleTest {
         assertEquals(7f, bs.lifespan, 1e-6f);
 
         assertEquals("after", ((NiAvObject) parsed.records.get(5)).name);
+    }
+
+    private static void colorKey(ByteBuffer buf, float time, float r, float g, float b, float a) {
+        buf.putFloat(time);
+        buf.putFloat(r).putFloat(g).putFloat(b).putFloat(a);
+    }
+
+    @Test
+    void parseColorDataRetainsLinearKeysInOrder() {
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(3); // count
+        buf.putInt(NifKeyMap.LINEAR);
+        colorKey(buf, 0f, 1f, 0f, 0f, 1f);
+        colorKey(buf, 0.5f, 0f, 1f, 0.5f, 0.75f);
+        colorKey(buf, 1.5f, 0.25f, 0.5f, 1f, 0f);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiColorData data = (NiColorData) parsed.records.get(0);
+        assertEquals("NiColorData", data.recordName);
+        assertEquals(NifKeyMap.LINEAR, data.keyMap.interpolation);
+        assertEquals(4, data.keyMap.stride);
+        assertFalse(data.keyMap.empty());
+        assertArrayEquals(new float[] {0f, 0.5f, 1.5f}, data.keyMap.times, 1e-6f);
+        assertArrayEquals(new float[] {
+            1f, 0f, 0f, 1f, 0f, 1f, 0.5f, 0.75f, 0.25f, 0.5f, 1f, 0f},
+            data.keyMap.values, 1e-6f);
+        assertEquals(0, data.keyMap.inTan.length);
+        assertEquals(0, data.keyMap.outTan.length);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    @Test
+    void parseColorDataRetainsSingleConstantKey() {
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(1);
+        buf.putInt(NifKeyMap.CONSTANT);
+        colorKey(buf, 0.25f, 0.2f, 0.4f, 0.6f, 0.8f);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiColorData data = (NiColorData) parsed.records.get(0);
+        assertEquals(NifKeyMap.CONSTANT, data.keyMap.interpolation);
+        assertArrayEquals(new float[] {0.25f}, data.keyMap.times, 1e-6f);
+        assertArrayEquals(new float[] {0.2f, 0.4f, 0.6f, 0.8f}, data.keyMap.values, 1e-6f);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    @Test
+    void parseColorDataRetainsQuadraticTangents() {
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(1);
+        buf.putInt(NifKeyMap.QUADRATIC);
+        colorKey(buf, 0.25f, 1f, 0f, 0f, 1f); // time + value
+        buf.putFloat(0.1f).putFloat(0.2f).putFloat(0.3f).putFloat(0.4f); // in-tangent
+        buf.putFloat(0.5f).putFloat(0.6f).putFloat(0.7f).putFloat(0.8f); // out-tangent
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiColorData data = (NiColorData) parsed.records.get(0);
+        assertEquals(NifKeyMap.QUADRATIC, data.keyMap.interpolation);
+        assertArrayEquals(new float[] {0.25f}, data.keyMap.times, 1e-6f);
+        assertArrayEquals(new float[] {1f, 0f, 0f, 1f}, data.keyMap.values, 1e-6f);
+        assertArrayEquals(new float[] {0.1f, 0.2f, 0.3f, 0.4f}, data.keyMap.inTan, 1e-6f);
+        assertArrayEquals(new float[] {0.5f, 0.6f, 0.7f, 0.8f}, data.keyMap.outTan, 1e-6f);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    @Test
+    void parseColorDataGeneratesTcbTangents() {
+        // TCB params all 0 give A=B=C=D=1 (nifkey.hpp:165-168 @ f4bec41),
+        // so each generated tangent is the neighbour delta * 1.
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(2);
+        buf.putInt(NifKeyMap.TCB);
+        colorKey(buf, 0f, 0f, 0f, 0f, 0f);
+        buf.putFloat(0f).putFloat(0f).putFloat(0f); // tension, continuity, bias
+        colorKey(buf, 1f, 1f, 0.5f, 0.25f, 1f);
+        buf.putFloat(0f).putFloat(0f).putFloat(0f);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiColorData data = (NiColorData) parsed.records.get(0);
+        float[] both = {1f, 0.5f, 0.25f, 1f, 1f, 0.5f, 0.25f, 1f}; // delta for both keys
+        assertEquals(NifKeyMap.TCB, data.keyMap.interpolation);
+        assertArrayEquals(new float[] {0f, 1f}, data.keyMap.times, 1e-6f);
+        assertArrayEquals(new float[] {0f, 0f, 0f, 0f, 1f, 0.5f, 0.25f, 1f},
+            data.keyMap.values, 1e-6f);
+        assertArrayEquals(both, data.keyMap.inTan, 1e-6f);
+        assertArrayEquals(both, data.keyMap.outTan, 1e-6f);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    @Test
+    void parseColorDataEmptyCurveRetainsNothing() {
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(0); // count 0: no interpolation word follows (nifkey.hpp:82-83)
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiColorData data = (NiColorData) parsed.records.get(0);
+        assertEquals(0, data.keyMap.interpolation);
+        assertTrue(data.keyMap.empty());
+        assertEquals(0, data.keyMap.values.length);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    @Test
+    void parseWithoutColorDataLeavesModifierDangling() {
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiParticleColorModifier");
+        buf.putInt(-1).putInt(51); // next, controller
+        buf.putInt(-1); // data: no NiColorData record in this file
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiParticleColorModifier cm = (NiParticleColorModifier) parsed.records.get(0);
+        assertEquals(-1, cm.data);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+        for (NifRecord rec : parsed.records) {
+            assertFalse(rec instanceof NiColorData);
+        }
+    }
+
+    @Test
+    void parseColorDataUnknownInterpolationFailsOpen() {
+        // Upstream throws here (nifkey.hpp:115-119 @ f4bec41); the Java
+        // reader fails open to an empty map. The fixture lays the keys
+        // out as plain pairs, which the best-effort resync skips.
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(2);
+        buf.putInt(99);
+        colorKey(buf, 0f, 1f, 1f, 1f, 1f);
+        colorKey(buf, 1f, 0f, 0f, 0f, 0f);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiColorData data = (NiColorData) parsed.records.get(0);
+        assertEquals(99, data.keyMap.interpolation);
+        assertTrue(data.keyMap.empty());
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    @Test
+    void parseColorDataTruncatedCurveFailsOpen() {
+        // Claimed count cannot fit in the remaining stream and the
+        // fixture carries no key bytes, so the reader consumes nothing
+        // past the interpolation word and the next record stays aligned.
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(100000);
+        buf.putInt(NifKeyMap.LINEAR);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiColorData data = (NiColorData) parsed.records.get(0);
+        assertEquals(NifKeyMap.LINEAR, data.keyMap.interpolation);
+        assertTrue(data.keyMap.empty());
+        assertEquals(0, data.keyMap.values.length);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    @Test
+    void parseColorDataXyzFailsOpen() {
+        // XYZ reads no keys upstream (nifkey.hpp:106-114 @ f4bec41).
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiColorData");
+        buf.putInt(2);
+        buf.putInt(NifKeyMap.XYZ);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiColorData data = (NiColorData) parsed.records.get(0);
+        assertEquals(NifKeyMap.XYZ, data.keyMap.interpolation);
+        assertTrue(data.keyMap.empty());
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
     }
 }
 

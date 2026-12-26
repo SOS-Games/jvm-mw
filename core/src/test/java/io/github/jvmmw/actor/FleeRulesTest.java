@@ -2,6 +2,8 @@ package io.github.jvmmw.actor;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.function.IntUnaryOperator;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -147,6 +149,82 @@ class FleeRulesTest {
         assertTrue(FleeRules.forcedFlee(true, false, true));
         assertFalse(FleeRules.forcedFlee(true, false, false));
         assertFalse(FleeRules.forcedFlee(false, true, true));
+    }
+
+    // Shared synthetic graph: nodes 0,1,2,4 in component 0, node 3
+    // alone in component 1. Upstream picks uniformly from the
+    // closest node's component, closest excluded
+    // (aicombat.cpp:397-410 @ f4bec41).
+    private static final float[] NX = {0f, 100f, 0f, 200f, 300f};
+    private static final float[] NY = {0f, 0f, 100f, 200f, 0f};
+    private static final float[] NZ = {0f, 0f, 50f, 0f, 0f};
+    private static final int[] COMP = {0, 0, 0, 1, 0};
+
+    private static int fleeNode(float ax, float ay, float az, IntUnaryOperator roll) {
+        return FleeRules.fleeDestinationIndex(NX, NY, NZ, COMP, ax, ay, az, roll);
+    }
+
+    @Test
+    void fleeNodeRollsOverComponentExcludingClosest() {
+        // Actor at (10,0,0): closest is node 0 (100 vs 8100, 12600,
+        // 76100, 84100), so candidates in index order are [1, 2, 4]
+        // and the roll bound handed in is their count, 3.
+        int[] bound = {-1};
+        assertEquals(1, fleeNode(10f, 0f, 0f, n -> {
+            bound[0] = n;
+            return 0;
+        }));
+        assertEquals(3, bound[0]);
+        assertEquals(2, fleeNode(10f, 0f, 0f, n -> 1));
+        assertEquals(4, fleeNode(10f, 0f, 0f, n -> 2));
+    }
+
+    @Test
+    void fleeNodeClosestTiesGoFirstAndZCounts() {
+        // Actor at (50,0,0) ties nodes 0 and 1 at 2500 each; the
+        // first wins upstream (pathgridutils.hpp:42-46 @ f4bec41),
+        // leaving [1, 2, 4]. One step closer to node 1 (2401 vs
+        // 2601) flips the closest, leaving [0, 2, 4].
+        assertEquals(1, fleeNode(50f, 0f, 0f, n -> 0));
+        assertEquals(0, fleeNode(51f, 0f, 0f, n -> 0));
+        assertEquals(2, fleeNode(51f, 0f, 0f, n -> 1));
+        assertEquals(4, fleeNode(51f, 0f, 0f, n -> 2));
+        // Actor at (0,90,40): node 2 wins on 3D distance
+        // (10^2 + 10^2 = 200, next is node 0 at 9700), leaving
+        // [0, 1, 4] even though node 0 is nearest in XY alone.
+        assertEquals(0, fleeNode(0f, 90f, 40f, n -> 0));
+        assertEquals(4, fleeNode(0f, 90f, 40f, n -> 2));
+    }
+
+    @Test
+    void fleeNodeIsMinusOneWithoutCandidates() {
+        // Actor at (150,150,0): closest is the isolated node 3
+        // (5000 vs 25000, 27500, 45000), whose component holds
+        // nothing else, so there is no pick and no roll.
+        boolean[] rolled = {false};
+        assertEquals(-1, fleeNode(150f, 150f, 0f, n -> {
+            rolled[0] = true;
+            return 0;
+        }));
+        assertFalse(rolled[0]);
+        // Single-node and empty graphs have no candidate either.
+        assertEquals(-1, FleeRules.fleeDestinationIndex(
+            new float[] {5f}, new float[] {5f}, new float[] {5f}, new int[] {0},
+            0f, 0f, 0f, n -> 0));
+        assertEquals(-1, FleeRules.fleeDestinationIndex(
+            new float[0], new float[0], new float[0], new int[0],
+            0f, 0f, 0f, n -> 0));
+        assertEquals(-1, FleeRules.fleeDestinationIndex(
+            null, null, null, null, 0f, 0f, 0f, n -> 0));
+    }
+
+    @Test
+    void fleeNodeWrapsOutOfRangeRolls() {
+        // The caller contract is [0, count); a roll at or past the
+        // bound wraps (3 of 3 -> first candidate), a negative roll
+        // wraps to the last (-1 of 3 -> node 4 from (10,0,0)).
+        assertEquals(1, fleeNode(10f, 0f, 0f, n -> 3));
+        assertEquals(4, fleeNode(10f, 0f, 0f, n -> -1));
     }
 
     @Test

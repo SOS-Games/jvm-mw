@@ -225,4 +225,73 @@ class PlayerStatsTest {
         assertEquals("Enchant", PlayerStats.SKILL_NAMES[PlayerStats.SKILL_ENCHANT]);
         assertEquals(0, PlayerStats.SKILL_GOVERNING[PlayerStats.SKILL_ACROBATICS]);
     }
+
+    // New-game reset (statemanagerimp.cpp:53-78 @ f4bec41): run state
+    // clears hand-computed to fresh defaults (level 1, progress 0,
+    // crime ids 0/-1, bounty 0) while the person() bases (40
+    // attributes, 5 skills, mercantile 0 under the zeroed knob) stand.
+    @Test
+    void resetForNewGameClearsRunStateKeepsBases() {
+        float savedMerc = DebugVars.mercantile;
+        try {
+            DebugVars.mercantile = 0f;
+            PlayerStats stats = PlayerStats.person();
+            stats.setLevel(7);
+            stats.setLevelProgress(13);
+            stats.restoreSkillIncreases(java.util.List.of(3, 0, 0, 0, 0, 0, 0, 0),
+                java.util.List.of(2, 0, 0));
+            stats.flagAsUsed("BookA");
+            stats.setReputation(99);
+            stats.joinFaction("Fighters Guild");
+            stats.setFactionReputation("fighters guild", 5);
+            assertTrue(stats.expell("thieves guild"));
+            stats.setBounty(500);
+            assertEquals(1, stats.getNewCrimeId());
+            assertEquals(2, stats.getNewCrimeId());
+            stats.recordCrimeId();
+            float[] wolfAttrs = new float[8];
+            java.util.Arrays.fill(wolfAttrs, 61f);
+            float[] wolfSkills = new float[27];
+            java.util.Arrays.fill(wolfSkills, 62f);
+            stats.restoreWerewolfState(true, 3, wolfAttrs, wolfSkills);
+            stats.stats().attributes[0].damage(7f); // 40 - 7 = 33
+            stats.stats().attributes[0].setModifier(4f); // 33 + 4 = 37
+            stats.stats().skills[5].damage(2f); // 5 - 2 = 3
+            stats.stats().skills[5].setProgress(0.5f);
+            assertEquals(7, stats.level());
+            assertEquals(37, stats.attribute(0));
+            assertEquals(3, stats.skill(5));
+
+            stats.resetForNewGame();
+
+            assertEquals(1, stats.level());
+            assertEquals(0, stats.levelProgress());
+            assertEquals(0, stats.skillIncreasesForAttribute(0));
+            assertEquals(0, stats.skillIncreasesForSpecialization(0));
+            assertFalse(stats.hasBeenUsed("booka"));
+            assertEquals(0, stats.getReputation());
+            assertEquals(-1, stats.getFactionRank("fighters guild"));
+            assertEquals(0, stats.getFactionReputation("fighters guild"));
+            assertFalse(stats.getExpelled("thieves guild"));
+            assertEquals(0, stats.getBounty());
+            assertEquals(0, stats.getCurrentCrimeId());
+            assertEquals(-1, stats.getPaidCrimeId());
+            assertFalse(stats.isWerewolf());
+            assertEquals(0, stats.getWerewolfKills());
+            assertEquals(0f, stats.savedAttributesSnapshot()[0], 0.0001f);
+            assertEquals(0f, stats.savedSkillsSnapshot()[5], 0.0001f);
+            // Pools cleared under the standing bases; bases untouched.
+            assertEquals(0f, stats.stats().attributes[0].getDamage(), 0.0001f);
+            assertEquals(0f, stats.stats().attributes[0].getModifier(), 0.0001f);
+            assertEquals(40, stats.attribute(0));
+            assertEquals(40, stats.attributes[0]);
+            assertEquals(0f, stats.stats().skills[5].getDamage(), 0.0001f);
+            assertEquals(0f, stats.stats().skills[5].getProgress(), 0.0001f);
+            assertEquals(5, stats.skill(5));
+            assertEquals(0, stats.mercantile());
+            assertEquals(0, stats.skills[24]);
+        } finally {
+            DebugVars.mercantile = savedMerc;
+        }
+    }
 }

@@ -54,6 +54,13 @@ public final class JailFlow {
         inJail = false;
     }
 
+    /** New-game reset: no pending or serving sentence survives (StateManager cleanup @ f4bec41). */
+    public void reset() {
+        pending = false;
+        inJail = false;
+        days = 0;
+    }
+
     public boolean pending() {
         return pending;
     }

@@ -71,4 +71,19 @@ class SpellsTest {
         spells.usePower("p", 124);
         assertFalse(spells.canUsePower("p", 147));
     }
+
+    // New-game reset: stamps clear (the 100+24=124 reuse point no
+    // longer gates), spell list and selection stand.
+    @Test
+    void clearUsedPowersForgetsStampsKeepsList() {
+        Spells spells = new Spells(java.util.List.of("fireball", "hearth heal"));
+        spells.setSelectedSpell("fireball");
+        spells.usePower("hearth heal", 100.0);
+        assertFalse(spells.canUsePower("hearth heal", 110));
+        spells.clearUsedPowers();
+        assertTrue(spells.canUsePower("hearth heal", 110));
+        assertTrue(spells.usedPowers().isEmpty());
+        assertEquals(java.util.List.of("fireball", "hearth heal"), spells.getSpells());
+        assertEquals("fireball", spells.getSelectedSpell());
+    }
 }

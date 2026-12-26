@@ -96,4 +96,20 @@ class CrimeJailTest {
         assertArrayEquals(new int[27], new int[27]);
         assertEquals(10, bases[0]);
     }
+
+    @Test
+    void resetClearsSentence() {
+        JailFlow flow = new JailFlow();
+        assertEquals(2, flow.phase1(250));
+        assertTrue(flow.isPlayerInJail());
+        flow.reset();
+        assertFalse(flow.pending());
+        assertFalse(flow.inJail());
+        assertFalse(flow.isPlayerInJail());
+        assertEquals(0, flow.days());
+        assertFalse(flow.nextFrame());
+        // A fresh sentence phases normally after the reset.
+        assertEquals(1, flow.phase1(99));
+        assertTrue(flow.isPlayerInJail());
+    }
 }

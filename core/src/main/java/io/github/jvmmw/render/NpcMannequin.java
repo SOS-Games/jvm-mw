@@ -4012,9 +4012,12 @@ public final class NpcMannequin {
     }
 
     /**
-     * OpenMW aicombat.cpp:363-467 @ f4bec41 updateFleeing, subset: the
-     * blind-run state only (Java pathing replaces the pathgrid
-     * destination pick). Decisions live in FleeRules. Entry runs on
+     * OpenMW aicombat.cpp:363-467 @ f4bec41 updateFleeing. Decisions
+     * live in FleeRules; movement rides armWalkTo/stepPath. On a
+     * re-pick the Idle gate (idleTriggersRun) rolls a connected
+     * pathgrid node as the destination (fleePathgridNode) and holds
+     * that run until arrival; with no trigger, graph, or candidate
+     * it falls back to the 1s blind run. Entry runs on
      * reaction ticks with the prepareNextAction flee decision
      * (aicombataction.cpp:242 @ f4bec41) inside flee distance, and
      * takes the ActionFlee 3s cooldown (aicombataction.hpp:30
@@ -4070,6 +4073,7 @@ public final class NpcMannequin {
             actor.fleeing = true;
             actor.fleeForced = forced;
             actor.fleeTimer = 0f;
+            actor.fleeToPathgrid = false;
             actor.actionCooldownLeft = Math.max(actor.actionCooldownLeft,
                 FleeRules.ACTION_FLEE_COOLDOWN_SECONDS);
         } else if (actor.fleeForced
@@ -4085,19 +4089,60 @@ public final class NpcMannequin {
         if (stopNow) {
             actor.fleeing = false;
             actor.fleeForced = false;
+            actor.fleeToPathgrid = false;
             return false;
         }
         actor.fleeTimer += dt;
-        if (FleeRules.blindRunExpired(actor.fleeTimer) || !actor.walking) {
+        // Idle re-pick (aicombat.cpp:376-446 @ f4bec41): a destination
+        // run holds until arrival, a blind run re-picks every second.
+        boolean repick = actor.fleeToPathgrid
+            ? !actor.walking
+            : FleeRules.blindRunExpired(actor.fleeTimer) || !actor.walking;
+        if (repick) {
             actor.fleeTimer = 0f;
-            float[] dest = FleeRules.blindDestination(actor.tesPos[0], actor.tesPos[1], dx, dy);
-            armWalkTo(actor, dest[0], dest[1], actor.tesPos[2]);
+            actor.fleeToPathgrid = false;
+            float triggerDist = playerUsesRanged() ? 1000f
+                : (float) (playerAvatar != null ? actorReach(playerAvatar) : actorReach(actor));
+            int node = FleeRules.idleTriggersRun(!blocked, boundsDist, triggerDist)
+                ? fleePathgridNode(actor) : -1;
+            if (node >= 0) {
+                actor.fleeToPathgrid = true;
+                PathgridGraph graph = actor.graph;
+                armWalkTo(actor, graph.wx[node], graph.wy[node], graph.wz[node]);
+            } else {
+                float[] dest = FleeRules.blindDestination(actor.tesPos[0], actor.tesPos[1], dx, dy);
+                armWalkTo(actor, dest[0], dest[1], actor.tesPos[2]);
+            }
         }
         if (actor.walking) {
             stepPath(actor, dt, scale);
         }
         turnToward(actor, (float) Math.atan2(-dx, -dy), dt, TURN_EPS_MELEE);
         return true;
+    }
+
+    /**
+     * Idle destination pick (aicombat.cpp:382-417 @ f4bec41): a
+     * random point from the closest node's component, the closest
+     * excluded. Pure-water creatures never take the branch
+     * upstream; a missing graph is fetched for the actor's tile
+     * and cached on the actor. -1 leaves the caller on the blind
+     * run.
+     */
+    private int fleePathgridNode(NpcActor actor) {
+        if (actor.water || (actor.creature && actor.creaRecord != null && actor.creaRecord.pureWater())) {
+            return -1;
+        }
+        PathgridGraph graph = actor.graph;
+        if (!graph.usable()) {
+            graph = graphFor(currentCell, actor.tesPos);
+            actor.graph = graph;
+        }
+        if (!graph.usable()) {
+            return -1;
+        }
+        return FleeRules.fleeDestinationIndex(graph.wx, graph.wy, graph.wz, graph.component,
+            actor.tesPos[0], actor.tesPos[1], actor.tesPos[2], combatRng::nextInt);
     }
 
     /** OpenMW aicombat.cpp:581-590 @ f4bec41 backing-up gate. Java skips the obstacle and cliff raycasts, and the actor's own reach stands in for the target weapon range. */
@@ -10481,6 +10526,8 @@ public final class NpcMannequin {
         /** This flee episode entered forced (aicombat.cpp:199-225 @ f4bec41); ends when canFightNow passes again. */
         boolean fleeForced;
         float fleeTimer;
+        /** This run heads for a picked pathgrid node until arrival (aicombat.cpp:448-465 @ f4bec41); blind runs re-pick every second. */
+        boolean fleeToPathgrid;
         /** Combat-move strafe timer and sign (aicombat.cpp:533-643 @ f4bec41). */
         float combatMoveTimer;
         float combatMoveStrafe;

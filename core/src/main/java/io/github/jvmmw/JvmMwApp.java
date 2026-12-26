@@ -6788,16 +6788,23 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (result == null) {
             return;
         }
+        playerStats.resetForNewGame();
         playerStats.applyBases(result.attributeBases, result.skillBases);
         knownSpells.removeAllSpells();
+        knownSpells.clearUsedPowers();
         for (String spellId : result.spellAdds) {
             knownSpells.addSpell(spellId);
         }
         knownSpells.setSelectedSpell(result.spellAdds.isEmpty() ? "" : result.spellAdds.get(0));
         quickKeys.clear();
+        playerVitals.bonusHealth = 0f;
+        playerVitals.bonusMagicka = 0f;
+        playerVitals.bonusFatigue = 0f;
         playerVitals.applyDerivedBases(result.attributeBases[0],
             result.attributeBases[5], result.attributeBases[1]);
         rebuildChargenAvatar(identity);
+        playerStore.clear();
+        wornUnits.clear();
         avatarSeeded = false;
         seedAvatarWorn();
         refreshAvatarDressing();
@@ -15982,6 +15989,46 @@ public final class JvmMwApp extends ApplicationAdapter {
                     factionReactionStore = null;
                     dialogueManager = null;
                     dialogueDialsFor = null;
+                    // Per-run state reset (statemanagerimp.cpp:53-78 cleanup
+                    // @ f4bec41): merchant clearing was save-load only;
+                    // a second new game must not leak run state.
+                    merchantFallbackStores.clear();
+                    merchantLastRestock.clear();
+                    takenKeys.clear();
+                    placedDisabledByCell.clear();
+                    placedLocksByCell.clear();
+                    journalEntries.clear();
+                    journalStages.clear();
+                    topicJournalEntries.clear();
+                    actorDispositions.clear();
+                    actorReputations.clear();
+                    crimeWitnesses.clear();
+                    stolenRegistry.clear();
+                    companionProfit.clear();
+                    talkedActorIds.clear();
+                    generatedEnchantIds.clear();
+                    generatedObjectIds.clear();
+                    generatedSpellIds.clear();
+                    generatedCounter = 0;
+                    jailFlow.reset();
+                    timePlayedSeconds = 0;
+                    LevelledCreatures.forget();
+                    scriptGlobals.clear();
+                    io.github.jvmmw.world.CalendarGlobals.setupFrom(calendar, scriptGlobals,
+                        luaEsm == null ? java.util.Map.of() : luaEsm.globals,
+                        io.github.jvmmw.world.CalendarGlobals.Snapshot.defaults());
+                    if (mwGlobals != null) {
+                        mwGlobals.resetTo(luaEsm == null ? java.util.Map.of() : luaEsm.globals,
+                            luaEsm == null ? null : luaEsm.globalTypes);
+                    }
+                    io.github.jvmmw.world.CalendarGlobals.writeToMap(calendar, scriptGlobals);
+                    if (mwHost != null) {
+                        mwHost.clearRefLocals();
+                    }
+                    if (renderer != null && renderer.cycle != null) {
+                        renderer.cycle.hour = calendar.getGameHour();
+                        renderer.cycle.day = calendar.getDaysPassed();
+                    }
                     if (luaHost != null) {
                         // New game after a previous session: unload stale scripts
                         // first (luamanagerimp clear on noGame @ f4bec41).
