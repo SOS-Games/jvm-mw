@@ -5714,8 +5714,8 @@ public final class NpcMannequin {
      * Footstep resolution + positional play (character.cpp:1025-1064,
      * npc.cpp:1184-1241 @ f4bec41). Stance-run is not sourced (no
      * per-actor run-stance state here); water surface reads as
-     * swimming (no depth split); creatures stay silent until
-     * SOUND_GEN rows are parsed. Fail-open throughout.
+     * swimming (no depth split); creature rows come from the
+     * cell SNDG map (Batch AO). Fail-open throughout.
      */
     private void playFootstep(io.github.jvmmw.esm.FootstepRules.SoundGenKey key, NpcActor actor) {
         if (key == null || key.silent() || positionalCombatSoundSink == null
@@ -5726,7 +5726,9 @@ public final class NpcMannequin {
         boolean swimming = actorSwimmingForAnim(actor);
         if (actor.creature) {
             String id = io.github.jvmmw.esm.FootstepRules.resolveCreatureSound(
-                null, null, null, key.name(), false, swimming, !swimming, combatRng);
+                currentCell.soundGens,
+                actor.creaRecord == null ? null : actor.creaRecord.id,
+                null, key.name(), false, swimming, !swimming, combatRng);
             if (!id.isEmpty()) {
                 playKfSound(id, actor);
             }

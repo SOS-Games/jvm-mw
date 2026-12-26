@@ -46,6 +46,8 @@ public final class EsmFile {
     public final Map<String, EsmSpell> spells = new LinkedHashMap<>();
     /** {@code SOUN} id (lowercase) → sound record (loadsoun.cpp @ f4bec41). */
     public final Map<String, EsmSound> sounds = new LinkedHashMap<>();
+    /** {@code SNDG} id (lowercase) -> sound-generator row (loadsndg.cpp @ f4bec41). */
+    public final Map<String, CombatSoundRules.SoundGen> soundGens = new LinkedHashMap<>();
     /** {@code REGN} id (lowercase) → region record (loadregn.cpp @ f4bec41). */
     public final Map<String, RegionData> regions = new LinkedHashMap<>();
     /** {@code FACT} id (lowercase) → faction record (loadfact.cpp @ f4bec41). */
@@ -263,6 +265,8 @@ public final class EsmFile {
                     readSpell(esm);
                 } else if ("SOUN".equals(rec)) {
                     readSound(esm);
+                } else if ("SNDG".equals(rec)) {
+                    readSoundGen(esm);
                 } else if ("REGN".equals(rec)) {
                     readRegion(esm);
                 } else if ("FACT".equals(rec)) {
@@ -476,6 +480,7 @@ public final class EsmFile {
         cell.levi = levi;
         cell.spells = spells;
         cell.sounds = sounds;
+        cell.soundGens = List.copyOf(soundGens.values());
         cell.regions = regions;
         cell.exteriorNames = exteriorNames;
         cell.exteriorRegions = exteriorRegions;
@@ -519,6 +524,8 @@ public final class EsmFile {
                 file.readSpell(esm);
             } else if ("SOUN".equals(rec)) {
                 file.readSound(esm);
+            } else if ("SNDG".equals(rec)) {
+                file.readSoundGen(esm);
             } else if ("REGN".equals(rec)) {
                 file.readRegion(esm);
             } else if ("FACT".equals(rec)) {
@@ -611,6 +618,8 @@ public final class EsmFile {
                 file.readSpell(esm);
             } else if ("SOUN".equals(rec)) {
                 file.readSound(esm);
+            } else if ("SNDG".equals(rec)) {
+                file.readSoundGen(esm);
             } else if ("REGN".equals(rec)) {
                 file.readRegion(esm);
             } else if ("FACT".equals(rec)) {
@@ -1962,6 +1971,48 @@ public final class EsmFile {
                 sounds.remove(key);
             } else {
                 sounds.put(key, sound);
+            }
+        }
+    }
+
+    // OpenMW components/esm3/loadsndg.cpp:9-49 @ f4bec41 (NAME/DATA/CNAM/SNAM/DELE).
+    // DATA is the type i32 (loadsndg.hpp:39); CNAM/SNAM are RefId strings.
+    // House style tolerates missing NAME/DATA (upstream fails both,
+    // loadsndg.cpp:45-48): a row without DATA is not stored.
+    private void readSoundGen(EsmReader esm) {
+        String id = "";
+        String creature = "";
+        String sound = "";
+        int type = 0;
+        boolean hasData = false;
+        boolean deleted = false;
+        while (esm.hasMoreSubs()) {
+            String sub = esm.getSubName();
+            switch (sub) {
+                case "NAME" -> id = esm.getHString();
+                case "DATA" -> {
+                    esm.getSubHeader();
+                    if (esm.leftSub() >= 4) {
+                        type = esm.getI32();
+                        hasData = true;
+                    }
+                    esm.skipRestOfSub();
+                }
+                case "CNAM" -> creature = esm.getHString();
+                case "SNAM" -> sound = esm.getHString();
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
+                default -> esm.skipHSub();
+            }
+        }
+        if (!id.isEmpty()) {
+            String key = id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                soundGens.remove(key);
+            } else if (hasData) {
+                soundGens.put(key, new CombatSoundRules.SoundGen(id, creature, type, sound));
             }
         }
     }
@@ -3570,6 +3621,8 @@ public final class EsmFile {
         public Map<String, EsmLevi> levi = Map.of();
         public Map<String, EsmSpell> spells = Map.of();
         public Map<String, EsmSound> sounds = Map.of();
+        /** {@code SNDG} rows in file order (loadsndg.cpp @ f4bec41); empty until attached. */
+        public List<CombatSoundRules.SoundGen> soundGens = List.of();
         public Map<String, RegionData> regions = Map.of();
         /** Exterior CELL NAME by packed grid (travel-window labels). */
         public Map<Long, String> exteriorNames = Map.of();

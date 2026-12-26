@@ -78,8 +78,8 @@ public final class CombatSoundRules {
      * One SOUND_GEN row (loadsndg.cpp:9-49 @ f4bec41): record id,
      * creature id (empty or null marks a fallback row), type
      * ({@link #SNDG_LEFT_FOOT}..{@link #SNDG_LAND}), and the SOUN id
-     * it plays. The ESM parser does not produce these yet; this type
-     * is the shape the parser stamp should fill.
+     * it plays. The ESM parser fills these from SNDG records
+     * (Batch AO discovery fix).
      */
     public record SoundGen(String id, String creature, int type, String sound) {
     }

@@ -1440,10 +1440,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!avatarPreview) {
             buildUi();
         }
+        if (!uiPreview && !avatarPreview) {
+            ensureContentEsm();
+        }
         if (!uiPreview && !avatarPreview && DebugVars.lua) {
             initLuaHost();
         } else if (!DebugVars.lua) {
             Gdx.app.log("JVM-MW", "Lua disabled by jvmmw.debug.lua=0");
+        }
+        if (!uiPreview && !avatarPreview && mwHost == null) {
+            initMwScriptHost();
         }
         if (DebugVars.loadOmwSave != null && !DebugVars.loadOmwSave.isBlank()) {
             // Read-only .omwsave import: convert in memory and boot
@@ -7596,6 +7602,43 @@ public final class JvmMwApp extends ApplicationAdapter {
      * only the conditional worldeventhandlers opt-in). Any failure logs
      * and disables Lua rather than breaking startup.
      */
+    private boolean contentEsmTried;
+
+    /** Content ESM load shared by Lua init and MWScript init (Batch AO
+     *  decouple): MWScript runs with Lua off (scriptmanagerimp.cpp:87-127
+     *  @ f4bec41 never touches Lua states). Runs at most once. */
+    private void ensureContentEsm() {
+        if (contentEsmTried) {
+            return;
+        }
+        contentEsmTried = true;
+        luaEsm = null;
+        try {
+            luaEsm = mergedContent();
+            if (luaEsm == null) {
+                throw new IllegalStateException("content load failed: " + contentLoadError);
+            }
+            // GMSTs layer in the same saved order the records merged in
+            // (merged luaEsm.gmsts already carries them; the re-walk in
+            // names order is value-identical).
+            java.util.List<java.nio.file.Path> gmstDirs = new java.util.ArrayList<>(
+                io.github.jvmmw.esm.PluginGmsts.dataDirs(io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
+            java.nio.file.Path extraRoot = TestData.dataRoot();
+            if (extraRoot != null && !gmstDirs.contains(extraRoot)) {
+                gmstDirs.add(extraRoot);
+            }
+            io.github.jvmmw.esm.PluginGmsts.Result gmstOverrides =
+                io.github.jvmmw.esm.PluginGmsts.applyOverrides(luaEsm.gmsts,
+                    orderedContentNames, gmstDirs, null);
+            Gdx.app.log("JVM-MW", "GMST overrides: " + gmstOverrides.settings() + " settings from "
+                + gmstOverrides.files() + " content files (" + gmstOverrides.millis() + " ms)");
+            // Gameplay GMST lookup must not depend on Lua init finishing below.
+            gmstLookup = new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm);
+        } catch (Throwable esmFailure) {
+            Gdx.app.error("JVM-MW", "Lua ESM records unavailable; lookups degrade to cell-local data", esmFailure);
+        }
+    }
+
     private void initLuaHost() {
         try {
             // Service adapters (luasvc): real cell/magic record data behind
@@ -7605,31 +7648,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             io.github.jvmmw.luasvc.LuaHandleRegistry handles =
                 new io.github.jvmmw.luasvc.LuaHandleRegistry();
             luaHandles = handles;
-            luaEsm = null;
-            try {
-                luaEsm = mergedContent();
-                if (luaEsm == null) {
-                    throw new IllegalStateException("content load failed: " + contentLoadError);
-                }
-                // GMSTs layer in the same saved order the records merged in
-                // (merged luaEsm.gmsts already carries them; the re-walk in
-                // names order is value-identical).
-                java.util.List<java.nio.file.Path> gmstDirs = new java.util.ArrayList<>(
-                    io.github.jvmmw.esm.PluginGmsts.dataDirs(io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
-                java.nio.file.Path extraRoot = TestData.dataRoot();
-                if (extraRoot != null && !gmstDirs.contains(extraRoot)) {
-                    gmstDirs.add(extraRoot);
-                }
-                io.github.jvmmw.esm.PluginGmsts.Result gmstOverrides =
-                    io.github.jvmmw.esm.PluginGmsts.applyOverrides(luaEsm.gmsts,
-                        orderedContentNames, gmstDirs, null);
-                Gdx.app.log("JVM-MW", "GMST overrides: " + gmstOverrides.settings() + " settings from "
-                    + gmstOverrides.files() + " content files (" + gmstOverrides.millis() + " ms)");
-                // Gameplay GMST lookup must not depend on Lua init finishing below.
-                gmstLookup = new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm);
-            } catch (Throwable esmFailure) {
-                Gdx.app.error("JVM-MW", "Lua ESM records unavailable; lookups degrade to cell-local data", esmFailure);
-            }
+            ensureContentEsm();
             // Calendar boot setup (datetimemanager.cpp:53-64 read order);
             // boot-only: never re-setup on cell load or travel.
             io.github.jvmmw.world.CalendarGlobals.setupFrom(calendar, scriptGlobals,
@@ -8281,7 +8300,6 @@ public final class JvmMwApp extends ApplicationAdapter {
                     luaHost.missingScripts(), luaHost.loadFailures(),
                     luaHost.stageSnapshot(), unique, instances, hits, misses, slowest);
             });
-            initMwScriptHost();
         } catch (Throwable t) {
             Gdx.app.error("JVM-MW", "Lua host init failed; continuing without Lua", t);
             luaHost = null;

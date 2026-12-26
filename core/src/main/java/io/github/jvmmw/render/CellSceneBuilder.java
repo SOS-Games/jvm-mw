@@ -4585,9 +4585,11 @@ public final class CellSceneBuilder {
      * a baked static body would stay behind while the mesh moves.
      */
     static boolean livePose(EsmObject obj, CellRef ref) {
-        return "DOOR".equals(obj.rec) || "CONT".equals(obj.rec) || EsmObject.isTakeable(obj)
-            || (ref != null && ref.scriptId != null && !ref.scriptId.isEmpty())
+        boolean scripted = (ref != null && ref.scriptId != null && !ref.scriptId.isEmpty())
             || (obj.scriptId != null && !obj.scriptId.isEmpty());
+        return KinematicBodyRules.motion("DOOR".equals(obj.rec) || "CONT".equals(obj.rec),
+            EsmObject.isTakeable(obj), scripted, false, false, false)
+            != KinematicBodyRules.Motion.BAKED_STATIC;
     }
 
     /** Placed node for a ref, or null (far/none yet). */
