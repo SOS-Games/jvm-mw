@@ -38,8 +38,8 @@ corrected the pitch: upstream never refuses a pickup past carry
 capacity, so `EncumbranceRules` landed as a dormant seam with
 behavior unchanged; and upstream has no water current or data source
 for one, so `WaterCurrentRules` composes a caller vector that is zero
-today. Left behind: autocalc trainers offer zeroed template skills,
-and `iTrainingMod` still ignores plugin GMST overrides.
+today. Left behind: `iTrainingMod` still ignores plugin GMST
+overrides. (Autocalc trainer skills shipped in Batch U below.)
 
 ### Batch 12 — shipped, with seams left
 
@@ -52,8 +52,8 @@ line-of-sight checks are still cached against the player. Activate
 packages run: walk to the ref, activate in range through the player-E
 seam, end when the target is gone. The activate method block was lost
 in a parallel overwrite and re-landed at integration. Left behind:
-greeting-range helpers unwired, live `actors-processing-range`
-settings feed, per-frame activate, and pathgrid flee destinations.
+greeting-range helpers unwired and pathgrid flee destinations.
+(The live settings feed and per-frame activate shipped in Batch U.)
 
 ### Batch 13 — shipped, with seams left
 
@@ -129,7 +129,8 @@ dispatch for spells and items, the F1 assignment menu assigns items
 and spells, and slots persist in saves; the book-format journal
 already shipped, freeing its slot. Left behind: creature dialogue
 has no greeting/disposition and neutral seller pricing terms,
-detect marks reuse the door diamond until per-kind glyphs land,
+detect marks plot per-kind procedural glyphs (real DDS icons still
+to load; Batch U),
 magic-item quickkey assignment has no picker (restored slots work),
 NPC-versus-NPC hull collision does not run, and the quickkey
 USE_ITEM equip sequencing for worn equippables is approximate. All
@@ -186,6 +187,22 @@ text keys, which are not dispatched yet (next slice below). No
 proximity greeting trigger exists, so the greeting-range helpers
 remain unwired until a greeting system is built.
 
+### Batch U — shipped, with seams left
+
+Live `actors processing range` (INT 3584..7168, read per gate
+evaluation, catalogued on the Gameplay tab), per-frame activate
+packages (the once-per-arrival latch is gone; upstream refires
+every frame in range), autocalc trainer skill derivation
+(class/race/level formula, round-half-even), per-kind detect
+glyphs on the local map (procedural silhouettes; the DDS icons
+are named in `DetectMarksRules.iconTexture`), the full-screen
+`Pass::Sunglare` wash after present (identity-camera quad,
+emission colour, no texture upstream), and actor water-ripple
+impulses fed and ticked every water draw. Left behind: actor
+impulses are parked, not visible — `WATER_FRAG` samples no
+impulse input yet; trainer values are bases (upstream default
+reads modified values); the wash and glyphs are VISUAL-unverified.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -221,8 +238,6 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- Full-screen glare wash (upstream `Pass::Sunglare` quad; the
-  sunflash quad shipped). S, VISUAL
 - Per-frame precip retest (today spawn-time only, CPU form). M
 - Colour-key curves: one parser slice to retain `NiColorData`
   keys, then playback. M
@@ -233,8 +248,10 @@ VISUAL need a GL run to confirm.
   (doors, movers; today spawn-once). M
 - Creature GPU skinning (creatures still CPU-reskin). M
 - Bloom and eye adaptation passes. M each
-- Rain ripple detail level 2 and actor-caused ripple impulses
-  (`WaterRipples` still unwired). S, VISUAL
+- Rain ripple detail level 2, and actor ripple impulses in the
+  water shader: impulses feed and tick every water draw (player
+  plus actors), but `WATER_FRAG` samples no impulse input yet, so
+  they are not visible. S, VISUAL
 - Simple-water fallback mode (shader-off water as a setting). S
 - Grass: instanced draws, wind/stomp/fade shaders, shadow
   casting, reflection. M each
@@ -285,9 +302,9 @@ Big projects, not slices:
 - NIF particle remainders above. Point playback shipped;
   the modifier family and colour curves are the next slices
   if a consumer needs them.
-- Precip occlusion and sunglare shipped (CPU spawn test and
-  flash quad with visibility queries). Remaining: the
-  full-screen glare wash and per-frame precip retest.
+- Precip occlusion and sunglare shipped (CPU spawn test, flash
+  quad with visibility queries, full-screen wash). Remaining:
+  the per-frame precip retest.
 - Kinematic bodies for animated mod objects. Lua-gated, above.
 - Full MWScript flow (attached scripts, locals) on the Lua VM states.
   Rolls into the Lua era rather than one batch.
