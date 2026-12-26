@@ -47,6 +47,21 @@ import java.util.Random;
  * (nifloader.cpp:1238-1294 @ f4bec41) are
  * {@link NifParticlePlayer}'s remainder (ambient scene
  * emitters), not this pool's.
+ *
+ * <p>Draw: upstream NIF particle systems never override the
+ * osgParticle default billboard alignment (handleParticleSystem
+ * in nifloader.cpp:1366-1466 @ f4bec41 sets no alignment, unlike
+ * the rain/ripple FIXED systems at sky.cpp:384 and
+ * ripplesimulation.cpp:113 @ f4bec41), size from the template
+ * range at nifloader.cpp:1401-1402 @ f4bec41, textured via the
+ * drawable properties at nifloader.cpp:1438-1440 @ f4bec41. So a
+ * spawn whose definition resolved a texture at bind
+ * ({@link NifParticleRules.Definition#texturePath}) draws a
+ * unit quad with full UVs, tint in the vertex colour (the
+ * emission shader multiplies texture by it), oriented per frame
+ * to the camera basis from {@link #setCameraForward}; no
+ * texture (or none resolved) keeps the tinted octahedron,
+ * byte-identical to before.
  */
 public final class ParticleBursts {
 
@@ -116,7 +131,14 @@ public final class ParticleBursts {
     private SceneNode[] nodes;
     private MeshGpu[] elementMeshes;
     private final Map<Integer, MeshGpu> tintMeshes = new HashMap<>();
+    private final Map<String, MeshGpu> billboardMeshes = new HashMap<>();
+    private final boolean[] billboard = new boolean[TOTAL];
     private final Matrix4 tmpMat = new Matrix4();
+    private final float[] billboardScratch = new float[16];
+    // Camera basis (right/up/normal), GL space; valid only when
+    // hasBillboardBasis (set via setCameraForward).
+    private final float[] camBasis = new float[9];
+    private boolean hasBillboardBasis;
 
     // ---- Pure upstream emitter math (particle.cpp/nifloader.cpp) ----
 
@@ -167,6 +189,104 @@ public final class ParticleBursts {
             size *= (life - age) / fadeTime;
         }
         return size;
+    }
+
+    /**
+     * Spherical billboard basis (right, up, normal) for a camera
+     * looking along {@code fwd} with the given up hint, all in the
+     * caller's space: normal = -fwd (the quad's +Z faces the
+     * camera), right = upHint x normal, up = normal x right,
+     * each normalised. A zero forward defaults to (0,0,-1); a
+     * forward parallel to the up hint (or a zero hint) falls back
+     * to the X axis (Y when the normal is near X), so the basis
+     * stays orthonormal. {@code out} receives 9 floats:
+     * right(3), up(3), normal(3).
+     */
+    public static void billboardBasis(float fwdX, float fwdY, float fwdZ,
+                                      float upX, float upY, float upZ, float[] out) {
+        float fl = (float) Math.sqrt(fwdX * fwdX + fwdY * fwdY + fwdZ * fwdZ);
+        float nx;
+        float ny;
+        float nz;
+        if (fl > 1e-6f) {
+            nx = -fwdX / fl;
+            ny = -fwdY / fl;
+            nz = -fwdZ / fl;
+        } else {
+            nx = 0f;
+            ny = 0f;
+            nz = 1f;
+        }
+        float rx = upY * nz - upZ * ny;
+        float ry = upZ * nx - upX * nz;
+        float rz = upX * ny - upY * nx;
+        float rl = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
+        if (rl > 1e-6f) {
+            rx /= rl;
+            ry /= rl;
+            rz /= rl;
+        } else {
+            float ax = 1f;
+            float ay = 0f;
+            float az = 0f;
+            if (Math.abs(nx) > 0.9f) {
+                ax = 0f;
+                ay = 1f;
+            }
+            rx = ay * nz - az * ny;
+            ry = az * nx - ax * nz;
+            rz = ax * ny - ay * nx;
+            rl = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
+            if (rl > 1e-6f) {
+                rx /= rl;
+                ry /= rl;
+                rz /= rl;
+            } else {
+                rx = 1f;
+                ry = 0f;
+                rz = 0f;
+            }
+        }
+        out[0] = rx;
+        out[1] = ry;
+        out[2] = rz;
+        out[3] = ny * rz - nz * ry;
+        out[4] = nz * rx - nx * rz;
+        out[5] = nx * ry - ny * rx;
+        out[6] = nx;
+        out[7] = ny;
+        out[8] = nz;
+    }
+
+    /** Column-major 4x4 (LibGDX val layout) from a billboard basis: columns right/up/normal scaled by {@code size}, translation (x,y,z). */
+    public static void billboardMatrix(float[] basis9, float size,
+                                       float x, float y, float z, float[] out) {
+        java.util.Arrays.fill(out, 0f);
+        out[0] = basis9[0] * size;
+        out[1] = basis9[1] * size;
+        out[2] = basis9[2] * size;
+        out[4] = basis9[3] * size;
+        out[5] = basis9[4] * size;
+        out[6] = basis9[5] * size;
+        out[8] = basis9[6] * size;
+        out[9] = basis9[7] * size;
+        out[10] = basis9[8] * size;
+        out[12] = x;
+        out[13] = y;
+        out[14] = z;
+        out[15] = 1f;
+    }
+
+    /**
+     * Sets the camera forward/up (GL space, the space particle
+     * positions live in) that billboard particles face in
+     * {@link #step}; call once per frame before stepping. Without
+     * it, textured bursts keep the quad's axis-aligned pose.
+     */
+    public void setCameraForward(float fwdX, float fwdY, float fwdZ,
+                                 float upX, float upY, float upZ) {
+        billboardBasis(fwdX, fwdY, fwdZ, upX, upY, upZ, camBasis);
+        hasBillboardBasis = true;
     }
 
     // OpenMW components/nifosg/particle.cpp:314-347 @ f4bec41 (magic
@@ -287,7 +407,7 @@ public final class ParticleBursts {
             life[p] = burstLifetime(def.lifetime, def.lifetimeVariation, rng.nextFloat());
             baseSize[p] = burstSize;
             if (nodes != null) {
-                assignMesh(p, kind, r, g, b);
+                assignMesh(p, def, kind, r, g, b);
             }
         }
     }
@@ -470,11 +590,83 @@ public final class ParticleBursts {
         holder.addChild(root);
     }
 
-    private void assignMesh(int p, int kind, float r, float g, float b) {
+    private void assignMesh(int p, NifParticleRules.Definition def, int kind,
+                            float r, float g, float b) {
         SceneNode node = nodes[p];
-        MeshGpu mesh = meshFor(kind, r, g, b);
+        String texPath = def != null && def.texturePath != null ? def.texturePath : "";
+        int tex = !texPath.isEmpty() ? GpuCache.texture(texPath) : 0;
+        MeshGpu mesh;
+        if (tex != 0) {
+            mesh = billboardMeshFor(texPath, tex, def.alphaBlend, r, g, b);
+            billboard[p] = true;
+        } else {
+            mesh = meshFor(kind, r, g, b);
+            billboard[p] = false;
+        }
         node.meshes.clear();
         node.meshes.add(new MeshInstance(mesh));
+    }
+
+    private MeshGpu billboardMeshFor(String texPath, int tex, boolean alphaBlend,
+                                     float r, float g, float b) {
+        int tintKey = ((Math.round(r * 32f) & 63) << 12) | ((Math.round(g * 32f) & 63) << 6)
+            | (Math.round(b * 32f) & 63);
+        String key = texPath + '\n' + tintKey + '\n' + (alphaBlend ? 1 : 0);
+        MeshGpu mesh = billboardMeshes.get(key);
+        if (mesh == null) {
+            mesh = billboardMesh(r, g, b, tex, alphaBlend);
+            billboardMeshes.put(key, mesh);
+        }
+        return mesh;
+    }
+
+    // Unit quad in the XY plane facing +Z with full UVs, in the
+    // shipped glow style (additive or normal-alpha blending per
+    // the definition's retained alpha hint, as in
+    // NifParticlePlayer.octaMesh). The emission shader multiplies
+    // the sampled texture by the vertex-colour tint.
+    private MeshGpu billboardMesh(float r, float g, float b, int tex, boolean alphaBlend) {
+        float[][] pts = {{-0.5f, -0.5f, 0f}, {0.5f, -0.5f, 0f},
+            {0.5f, 0.5f, 0f}, {-0.5f, 0.5f, 0f}};
+        float[][] uvs = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}};
+        int[][] tris = {{0, 1, 2}, {0, 2, 3}};
+        float[] v = new float[pts.length * MeshGpu.STRIDE_FLOATS];
+        for (int i = 0; i < pts.length; i++) {
+            int o = i * MeshGpu.STRIDE_FLOATS;
+            // Layout POSITION_NORMAL_UV_COLOR: pos3, normal3, uv2, color4 (MeshGpu.LAYOUT).
+            v[o] = pts[i][0];
+            v[o + 1] = pts[i][1];
+            v[o + 2] = pts[i][2];
+            v[o + 5] = 1f;
+            v[o + 6] = uvs[i][0];
+            v[o + 7] = uvs[i][1];
+            v[o + 8] = r;
+            v[o + 9] = g;
+            v[o + 10] = b;
+            v[o + 11] = 1f;
+        }
+        short[] idx = new short[tris.length * 3];
+        for (int i = 0; i < tris.length; i++) {
+            for (int j = 0; j < 3; j++) {
+                idx[i * 3 + j] = (short) tris[i][j];
+            }
+        }
+        MeshGpu mesh = new MeshGpu(v, idx);
+        mesh.baseTex = tex;
+        mesh.darkTex = tex;
+        mesh.detailTex = tex;
+        mesh.glowTex = tex;
+        mesh.textureId = tex;
+        mesh.colorMode = MeshGpu.COLOR_EMISSION;
+        mesh.ambient[0] = mesh.ambient[1] = mesh.ambient[2] = 0f;
+        mesh.diffuse[0] = mesh.diffuse[1] = mesh.diffuse[2] = 0f;
+        mesh.alphaBlend = true;
+        mesh.blendSrc = GL20.GL_SRC_ALPHA;
+        mesh.blendDst = alphaBlend ? GL20.GL_ONE_MINUS_SRC_ALPHA : GL20.GL_ONE;
+        mesh.depthWrite = false;
+        mesh.cull = false;
+        mesh.noSorter = true;
+        return mesh;
     }
 
     private MeshGpu meshFor(int kind, float r, float g, float b) {
@@ -556,7 +748,12 @@ public final class ParticleBursts {
             float grow = def != null ? def.growTime : GROW_TIME;
             float fade = def != null ? def.fadeTime : FADE_TIME;
             float size = growFadeSize(baseSize[p], age[p], life[p], grow, fade);
-            tmpMat.idt().translate(px[p], py[p], pz[p]).scale(size, size, size);
+            if (billboard[p] && hasBillboardBasis) {
+                billboardMatrix(camBasis, size, px[p], py[p], pz[p], billboardScratch);
+                System.arraycopy(billboardScratch, 0, tmpMat.val, 0, 16);
+            } else {
+                tmpMat.idt().translate(px[p], py[p], pz[p]).scale(size, size, size);
+            }
             node.local.set(tmpMat);
             node.visible = size > 0f;
             if (node.visible) {

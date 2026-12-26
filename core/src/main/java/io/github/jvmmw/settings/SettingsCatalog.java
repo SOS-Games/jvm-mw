@@ -106,6 +106,20 @@ public final class SettingsCatalog {
                 SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.VIDEO, "bloomStrength"));
         table.add(new Entry("Video", "bloom clamp", Kind.FLOAT, "1.0",
                 SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.VIDEO, "bloomClamp"));
+        // Eye adaptation (luminancecalculator.cpp:95-137 @ f4bec41;
+        // auto exposure speed default 0.9, settings-default.cfg:1276).
+        table.add(new Entry("Video", "eye adaptation", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, "eyeAdaptation"));
+        table.add(new Entry("Video", "eye adaptation speed", Kind.FLOAT, "0.9",
+                SanitizerKind.CLAMP, 0.0001, 10, SettingsScreen.Tab.VIDEO, "eyeAdaptationSpeed"));
+        table.add(new Entry("Video", "eye adaptation strength", Kind.FLOAT, "0.5",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.VIDEO, "eyeAdaptationStrength"));
+        table.add(new Entry("Video", "eye adaptation key", Kind.FLOAT, "0.18",
+                SanitizerKind.CLAMP, 0.01, 1, SettingsScreen.Tab.VIDEO, "eyeAdaptationKey"));
+        table.add(new Entry("Video", "eye exposure min", Kind.FLOAT, "0.35",
+                SanitizerKind.CLAMP, 0.05, 1, SettingsScreen.Tab.VIDEO, "eyeExposureMin"));
+        table.add(new Entry("Video", "eye exposure max", Kind.FLOAT, "2.5",
+                SanitizerKind.CLAMP, 1, 8, SettingsScreen.Tab.VIDEO, "eyeExposureMax"));
         // GUI/werewolf overlay (gui.hpp:34 @ f4bec41;
         // settings-default.cfg:224 default true). Store-only read.
         table.add(new Entry("GUI", "werewolf overlay", Kind.BOOL, "true",

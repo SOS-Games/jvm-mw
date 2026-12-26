@@ -38,6 +38,7 @@ import io.github.sosgames.engine.threed.ShadowGlsl;
 import io.github.sosgames.engine.threed.ShadowProbe;
 
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
@@ -466,6 +467,7 @@ public final class ForwardRenderer {
     private int uCompositeBloomStrength;
     private int uCompositeBloomClamp;
     private int uCompositeBloomGamma;
+    private int uCompositeExposure;
     /** Fullscreen triangle VAO/VBO shared by the SSAO and composite passes. */
     private int fsVao;
     private int fsVbo;
@@ -505,6 +507,39 @@ public final class ForwardRenderer {
         BufferUtils.newFloatBuffer(BloomRules.BLUR_TAPS);
     /** Bright + blur draws in the last bloom frame (present add excluded). */
     public int bloomDraws;
+    // Eye adaptation post pass (DebugVars.eyeAdaptation, default on
+    // like ssao/bloom): a 16x16 tile luminance reduction of the
+    // resolved scene color (pre-AO, pre-bloom; same tap point as
+    // bloom) maps to a smoothed exposure multiplier, applied as
+    // the composite u_exposure uniform on the SSAO path and as a
+    // multiply present on the blit path. Shape follows the pin's
+    // HDR LuminanceCalculator (mwrender/luminancecalculator.cpp
+    // @ f4bec41) adapted to this LDR pipeline (see
+    // EyeAdaptationRules). Any eye program/target failure latches
+    // eyeAdaptBroken and exposure pins to 1.0 (plain present),
+    // same pattern as bloom.
+    private RenderTarget eyeSourceTarget;
+    private RenderTarget eyeLumTarget;
+    private boolean eyeAdaptBroken;
+    private boolean eyePrimed;
+    private boolean eyeWarm;
+    private int eyeLumProgram;
+    private int uEyeLumScene;
+    private int eyePresentProgram;
+    private int uEyePresentScene;
+    private int uEyePresentExposure;
+    private int eyeVao;
+    private int eyeVbo;
+    private boolean eyeProgsReady;
+    /** Resolved scene color texture for the blit-path multiply present; -1 when none this frame. */
+    private int eyePresentTex = -1;
+    /** Scratch for the 16x16 tile luminance readback. */
+    private final ByteBuffer eyeLumBuf =
+        BufferUtils.newByteBuffer(EyeAdaptationRules.LUM_TILES * EyeAdaptationRules.LUM_TILES * 4);
+    /** Smoothed exposure applied this frame (1.0 = no adaptation). */
+    public float eyeExposure = 1f;
+    /** Reduction + present draws in the last eye-adaptation frame. */
+    public int eyeDraws;
     // Sunglare full-screen wash (Pass::Sunglare, skyutil.cpp:833-869 @
     // f4bec41): dedicated program + NDC triangle, drawn on the default
     // framebuffer right after presentScene. See drawSunglareWash.
@@ -980,6 +1015,7 @@ public final class ForwardRenderer {
         pipeline.recordDraws(FramePasses.WATER, 0);
         ssaoPrimed = false;
         bloomPrimed = false;
+        eyePrimed = false;
         firstPersonDraws = 0;
         // Wash fade is per-frame: drawSky refills it, and frames that
         // skip drawSky entirely (interior, no water) must not wash
@@ -1352,6 +1388,7 @@ public final class ForwardRenderer {
             // every present path (SSAO composite, MSAA blit, plain blit)
             // carries it; fail-open inside, like runSsaoPass.
             runBloomPass();
+            runEyeAdaptationPass(frameDt);
             presentScene();
             // Sunglare wash: over the presented frame, under any UI the
             // app draws next. Runs on every present path (SSAO composite,
@@ -3958,6 +3995,22 @@ public final class ForwardRenderer {
         if (bloomAddProgram != 0) {
             Gdx.gl.glDeleteProgram(bloomAddProgram);
         }
+        if (eyeLumProgram != 0) {
+            Gdx.gl.glDeleteProgram(eyeLumProgram);
+        }
+        if (eyePresentProgram != 0) {
+            Gdx.gl.glDeleteProgram(eyePresentProgram);
+        }
+        if (eyeVao != 0) {
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, eyeVao);
+            Gdx.gl30.glDeleteVertexArrays(1, ids);
+        }
+        if (eyeVbo != 0) {
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            ids.put(0, eyeVbo);
+            Gdx.gl.glDeleteBuffers(1, ids);
+        }
         if (bloomVao != 0) {
             IntBuffer ids = BufferUtils.newIntBuffer(1);
             ids.put(0, bloomVao);
@@ -3998,6 +4051,12 @@ public final class ForwardRenderer {
         }
         if (bloomBlurBTarget != null) {
             bloomBlurBTarget.dispose();
+        }
+        if (eyeSourceTarget != null) {
+            eyeSourceTarget.dispose();
+        }
+        if (eyeLumTarget != null) {
+            eyeLumTarget.dispose();
         }
         if (previewFbo != null) {
             previewFbo.dispose();
@@ -4164,20 +4223,34 @@ public final class ForwardRenderer {
         ssaoPrimed = false;
         boolean bloom = bloomPrimed;
         bloomPrimed = false;
+        boolean eye = eyePrimed;
+        eyePrimed = false;
         if (!floatDepth || sceneTarget == null || sceneTarget.handle() < 0) {
             return;
         }
+        float exposure = eye && !eyeAdaptBroken
+            ? EyeAdaptationRules.sanitizeExposure(eyeExposure, DebugVars.eyeExposureMin, DebugVars.eyeExposureMax)
+            : 1f;
         if (primed && !ssaoBroken && aoTarget != null && compositeProgram != 0 && fsVao != 0) {
-            presentComposite(bloom);
+            presentComposite(bloom, exposure);
             return;
         }
-        Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
-        Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
-        // The COLOR blit resolves MSAA samples into the single-sample window.
-        Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
-                0, 0, sceneTarget.width(), sceneTarget.height(), GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
-        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        // Eye adaptation on the blit path multiplies the resolved
+        // scene color through its own present instead of the plain
+        // blit; exposure exactly 1.0 (off, broken, or settled at
+        // unity) keeps the blit bit-for-bit. The bloom add below
+        // still draws over either result.
+        if (exposure != 1f && eyePresentProgram != 0 && eyeVao != 0 && eyePresentTex >= 0) {
+            drawEyePresent(exposure);
+        } else {
+            Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
+            Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
+            // The COLOR blit resolves MSAA samples into the single-sample window.
+            Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
+                    0, 0, sceneTarget.width(), sceneTarget.height(), GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
         if (bloom && !bloomBroken && bloomBlurBTarget != null && bloomAddProgram != 0 && bloomVao != 0) {
             drawBloomAdd();
         }
@@ -4190,7 +4263,7 @@ public final class ForwardRenderer {
      * AO lives in every channel of the AO target; this reads the red one.
      * Bloom, when primed, is added on unit 2 (see COMPOSITE_FRAG).
      */
-    private void presentComposite(boolean bloom) {
+    private void presentComposite(boolean bloom, float exposure) {
         int w = Math.max(Gdx.graphics.getWidth(), 1);
         int h = Math.max(Gdx.graphics.getHeight(), 1);
         Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
@@ -4220,6 +4293,7 @@ public final class ForwardRenderer {
             bloom ? BloomRules.clampStrength(DebugVars.bloomStrength) : 0f);
         Gdx.gl.glUniform1f(uCompositeBloomClamp, BloomRules.clampClamp(DebugVars.bloomClamp));
         Gdx.gl.glUniform1f(uCompositeBloomGamma, BloomRules.GAMMA);
+        Gdx.gl.glUniform1f(uCompositeExposure, exposure);
         Gdx.gl30.glBindVertexArray(fsVao);
         Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
         Gdx.gl30.glBindVertexArray(0);
@@ -4627,6 +4701,260 @@ public final class ForwardRenderer {
     }
 
     /**
+     * Compile the eye-adaptation luminance/present programs and the
+     * fullscreen triangle, once. Lazy like the bloom set (own VAO,
+     * so adaptation works when SSAO and bloom are both off): a
+     * failure latches eyeAdaptBroken and exposure pins to 1.0.
+     */
+    private boolean ensureEyePrograms() {
+        if (eyeProgsReady) {
+            return true;
+        }
+        if (eyeAdaptBroken) {
+            return false;
+        }
+        int lumP = 0;
+        int presentP = 0;
+        int vao = 0;
+        int vbo = 0;
+        try {
+            lumP = compile(FS_VERT, EYE_LUM_FRAG);
+            presentP = compile(FS_VERT, EYE_PRESENT_FRAG);
+            IntBuffer ids = BufferUtils.newIntBuffer(1);
+            Gdx.gl30.glGenVertexArrays(1, ids);
+            vao = ids.get(0);
+            Gdx.gl30.glBindVertexArray(vao);
+            Gdx.gl.glGenBuffers(1, ids);
+            vbo = ids.get(0);
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, vbo);
+            FloatBuffer verts = BufferUtils.newFloatBuffer(6);
+            verts.put(new float[] {-1f, -1f, 3f, -1f, -1f, 3f});
+            verts.flip();
+            Gdx.gl.glBufferData(GL20.GL_ARRAY_BUFFER, 24, verts, GL20.GL_STATIC_DRAW);
+            Gdx.gl.glEnableVertexAttribArray(0);
+            Gdx.gl.glVertexAttribPointer(0, 2, GL20.GL_FLOAT, false, 0, 0);
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
+            Gdx.gl30.glBindVertexArray(0);
+            eyeLumProgram = lumP;
+            eyePresentProgram = presentP;
+            eyeVao = vao;
+            eyeVbo = vbo;
+            uEyeLumScene = Gdx.gl.glGetUniformLocation(eyeLumProgram, "u_scene");
+            uEyePresentScene = Gdx.gl.glGetUniformLocation(eyePresentProgram, "u_scene");
+            uEyePresentExposure = Gdx.gl.glGetUniformLocation(eyePresentProgram, "u_exposure");
+            eyeProgsReady = true;
+            return true;
+        } catch (RuntimeException e) {
+            eyeAdaptBroken = true;
+            eyeExposure = 1f;
+            Gdx.app.log("ForwardRenderer", "eye adaptation programs unavailable: " + e.getMessage());
+            if (lumP != 0) {
+                Gdx.gl.glDeleteProgram(lumP);
+            }
+            if (presentP != 0) {
+                Gdx.gl.glDeleteProgram(presentP);
+            }
+            if (vao != 0) {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, vao);
+                Gdx.gl30.glDeleteVertexArrays(1, ids);
+            }
+            if (vbo != 0) {
+                IntBuffer ids = BufferUtils.newIntBuffer(1);
+                ids.put(0, vbo);
+                Gdx.gl.glDeleteBuffers(1, ids);
+            }
+            Gdx.gl30.glBindVertexArray(0);
+            return false;
+        }
+    }
+
+    /**
+     * The 16x16 tile luminance target, plus the full-res
+     * single-sample resolve the reduction reads while the scene
+     * target is multisample (created only then, like bloom's).
+     * A failure latches eyeAdaptBroken.
+     */
+    private boolean ensureEyeSize(int w, int h) {
+        if (eyeAdaptBroken) {
+            return false;
+        }
+        try {
+            int tiles = EyeAdaptationRules.LUM_TILES;
+            if (eyeLumTarget == null) {
+                eyeLumTarget = RenderTargetFactory.create(fboBackend,
+                    RenderTargetDesc.rgba("eye-lum", tiles, tiles));
+            } else {
+                eyeLumTarget.resize(tiles, tiles);
+            }
+            if (sceneTarget != null && sceneTarget.desc().samples() > 1) {
+                if (eyeSourceTarget == null) {
+                    eyeSourceTarget = RenderTargetFactory.create(fboBackend,
+                        RenderTargetDesc.rgba("eye-source", w, h));
+                } else {
+                    eyeSourceTarget.resize(w, h);
+                }
+            }
+        } catch (RuntimeException e) {
+            eyeAdaptBroken = true;
+            eyeExposure = 1f;
+            Gdx.app.log("ForwardRenderer", "eye adaptation targets: " + e.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Eye-adaptation gate and reduction for this frame: resolved
+     * scene color (pre-AO, pre-bloom, same tap point as
+     * runBloomPass) into the 16x16 tile luminance target, a 256px
+     * readback, then the CPU exposure curve and dt smoothing from
+     * EyeAdaptationRules, leaving {@link #eyePrimed} set and
+     * {@link #eyeExposure} holding this frame's multiplier for
+     * presentScene. Runs right before presentScene, after
+     * runBloomPass, so the scene target still holds the finished
+     * frame and the MSAA resolve this pass makes is the texture
+     * the blit-path multiply present samples. The first sampled
+     * frame warms straight to its target (upstream copies current
+     * into previous on a blank calculator,
+     * luminancecalculator.cpp:121-129 @ f4bec41) so boot does not
+     * fade in from exposure 1. Any failure latches
+     * eyeAdaptBroken, pins exposure to 1.0, and clears the primed
+     * flag; the plain present then runs this same frame.
+     */
+    private void runEyeAdaptationPass(float dt) {
+        eyePrimed = false;
+        eyePresentTex = -1;
+        if (!DebugVars.eyeAdaptation || eyeAdaptBroken) {
+            eyeExposure = 1f;
+            return;
+        }
+        if (!floatDepth || sceneTarget == null) {
+            return;
+        }
+        int w = Gdx.graphics.getWidth();
+        int h = Gdx.graphics.getHeight();
+        if (w < 1 || h < 1) {
+            return;
+        }
+        if (!ensureEyePrograms() || !ensureEyeSize(w, h)) {
+            eyeExposure = 1f;
+            return;
+        }
+        try {
+            int srcTex;
+            if (sceneTarget.desc().samples() > 1 && eyeSourceTarget != null) {
+                Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
+                Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+                Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboBackend.fbo(eyeSourceTarget.handle()));
+                Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
+                    0, 0, eyeSourceTarget.width(), eyeSourceTarget.height(),
+                    GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
+                srcTex = fboBackend.color(eyeSourceTarget.handle());
+            } else {
+                srcTex = fboBackend.color(sceneTarget.handle());
+            }
+            eyePresentTex = srcTex;
+            eyeDraws = 0;
+            // bindBloomTarget sets the plain fullscreen-pass state this draw needs too.
+            bindBloomTarget(eyeLumTarget);
+            if (glCache.bindProgram(eyeLumProgram)) {
+                Gdx.gl.glUseProgram(eyeLumProgram);
+            }
+            dirtyTextureUnits();
+            bindUnit(GL20.GL_TEXTURE0, srcTex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glUniform1i(uEyeLumScene, 0);
+            Gdx.gl30.glBindVertexArray(eyeVao);
+            Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+            eyeDraws++;
+            int tiles = EyeAdaptationRules.LUM_TILES;
+            Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(eyeLumTarget.handle()));
+            Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+            eyeLumBuf.clear();
+            Gdx.gl.glReadPixels(0, 0, tiles, tiles, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, eyeLumBuf);
+            float[] tileLums = new float[tiles * tiles];
+            for (int i = 0; i < tiles * tiles; i++) {
+                tileLums[i] = (eyeLumBuf.get(i * 4) & 0xff) / 255f;
+            }
+            float avg = EyeAdaptationRules.averageTiles(tileLums);
+            float target = EyeAdaptationRules.targetExposure(avg, DebugVars.eyeAdaptationKey,
+                DebugVars.eyeAdaptationStrength, DebugVars.eyeExposureMin, DebugVars.eyeExposureMax);
+            float speed = EyeAdaptationRules.clampSpeed(DebugVars.eyeAdaptationSpeed);
+            if (!eyeWarm) {
+                eyeExposure = target;
+                eyeWarm = true;
+            } else {
+                eyeExposure = EyeAdaptationRules.smoothExposure(eyeExposure, target, dt, speed, speed,
+                    DebugVars.eyeExposureMin, DebugVars.eyeExposureMax);
+            }
+            eyePrimed = true;
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        } catch (RuntimeException e) {
+            eyeAdaptBroken = true;
+            eyePrimed = false;
+            eyePresentTex = -1;
+            eyeExposure = 1f;
+            eyeWarm = false;
+            Gdx.app.log("ForwardRenderer", "eye adaptation pass: " + e.getMessage());
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+    }
+
+    /**
+     * Exposure multiply present for the blit path (no composite
+     * shader to carry u_exposure): the resolved scene color this
+     * frame multiplied by the smoothed exposure, drawn over the
+     * window in place of the plain blit. Fail-open: any GL failure
+     * latches eyeAdaptBroken, pins exposure to 1.0, and falls back
+     * to the plain blit for this frame.
+     */
+    private void drawEyePresent(float exposure) {
+        int w = Math.max(Gdx.graphics.getWidth(), 1);
+        int h = Math.max(Gdx.graphics.getHeight(), 1);
+        try {
+            Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            Gdx.gl.glViewport(0, 0, w, h);
+            Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+            Gdx.gl.glDepthMask(false);
+            Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+            Gdx.gl.glDisable(GL20.GL_BLEND);
+            if (glCache.bindProgram(eyePresentProgram)) {
+                Gdx.gl.glUseProgram(eyePresentProgram);
+            }
+            dirtyTextureUnits();
+            bindUnit(GL20.GL_TEXTURE0, eyePresentTex, GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+            Gdx.gl.glUniform1i(uEyePresentScene, 0);
+            Gdx.gl.glUniform1f(uEyePresentExposure, exposure);
+            Gdx.gl30.glBindVertexArray(eyeVao);
+            Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+            eyeDraws++;
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        } catch (RuntimeException e) {
+            eyeAdaptBroken = true;
+            eyeExposure = 1f;
+            eyeWarm = false;
+            Gdx.app.log("ForwardRenderer", "eye adaptation present: " + e.getMessage());
+            Gdx.gl30.glBindVertexArray(0);
+            Gdx.gl.glDepthMask(true);
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+            try {
+                Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
+                Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+                Gdx.gl30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
+                Gdx.gl30.glBlitFramebuffer(0, 0, sceneTarget.width(), sceneTarget.height(),
+                    0, 0, w, h, GL20.GL_COLOR_BUFFER_BIT, GL20.GL_NEAREST);
+                Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            } catch (RuntimeException ignored) {
+                // The window keeps whatever this frame managed to present.
+            }
+        }
+    }
+
+    /**
      * Actor water-ripple impulses for this frame's water draw: the player
      * (from the camera) and every seam actor whose feet are under the
      * plane feed one impulse each at their surface position, then the
@@ -4792,6 +5120,7 @@ public final class ForwardRenderer {
             uCompositeBloomStrength = Gdx.gl.glGetUniformLocation(compositeProgram, "u_bloomStrength");
             uCompositeBloomClamp = Gdx.gl.glGetUniformLocation(compositeProgram, "u_bloomClamp");
             uCompositeBloomGamma = Gdx.gl.glGetUniformLocation(compositeProgram, "u_bloomGamma");
+            uCompositeExposure = Gdx.gl.glGetUniformLocation(compositeProgram, "u_exposure");
             ssaoProgsReady = true;
             return true;
         } catch (RuntimeException e) {
@@ -5803,9 +6132,11 @@ public final class ForwardRenderer {
         """;
 
     /**
-     * Composite present: resolved scene color times AO (red channel),
-     * plus bloom when primed (u_bloomStrength 0 skips the tap, so the
-     * unprimed output is exactly scene * ao). Bloom math mirrors
+     * Composite present: resolved scene color times AO (red channel)
+     * times eye-adaptation exposure (u_exposure, 1.0 when adaptation
+     * is off/broken/unprimed, so the unadapted output is exactly
+     * scene * ao), plus bloom when primed (u_bloomStrength 0 skips
+     * the tap). Bloom math mirrors
      * BLOOM_ADD_FRAG and the upstream final pass
      * (bloomlinear.omwfx:192-214 @ f4bec41): re-encode, luma-clamp,
      * scale by strength * 0.5.
@@ -5819,11 +6150,12 @@ public final class ForwardRenderer {
         uniform float u_bloomStrength;
         uniform float u_bloomClamp;
         uniform float u_bloomGamma;
+        uniform float u_exposure;
         out vec4 frag;
         void main() {
             vec3 scene = texture(u_scene, v_uv).rgb;
             float ao = texture(u_ao, v_uv).r;
-            vec3 color = scene * ao;
+            vec3 color = scene * ao * u_exposure;
             if (u_bloomStrength > 0.0) {
                 vec3 bloom = pow(texture(u_bloom, v_uv).rgb,
                     vec3(1.0 / max(u_bloomGamma, 1e-4)));
@@ -5913,6 +6245,53 @@ public final class ForwardRenderer {
                 bloom *= u_clamp / lum;
             }
             frag = vec4(bloom * u_strength * 0.5, 1.0);
+        }
+        """;
+
+    /**
+     * Eye-adaptation tile luminance reduction: one 16x16 target
+     * fragment per tile, a 4x4 sample grid inside the tile, Rec.709
+     * luma per sample (weights hardcode EyeAdaptationRules.LUM_*,
+     * mirroring upstream luminance.frag:10 @ f4bec41; the port
+     * averages linear LDR luminance instead of upstream's log
+     * encoding over mipmaps, luminancecalculator.cpp:107-119
+     * @ f4bec41). CPU averages the 256 tile values.
+     */
+    private static final String EYE_LUM_FRAG = """
+        #version 330
+        in vec2 v_uv;
+        uniform sampler2D u_scene;
+        out vec4 frag;
+        void main() {
+            vec2 origin = floor(v_uv * 16.0) / 16.0;
+            float sum = 0.0;
+            for (int i = 0; i < 4; i++) {
+                for (int j = 0; j < 4; j++) {
+                    vec2 uv = origin + (vec2(float(i), float(j)) + 0.5) / 64.0;
+                    sum += dot(texture(u_scene, uv).rgb, vec3(0.2126, 0.7152, 0.0722));
+                }
+            }
+            float lum = sum / 16.0;
+            frag = vec4(lum, lum, lum, 1.0);
+        }
+        """;
+
+    /**
+     * Eye-adaptation multiply present for the blit path: resolved
+     * scene color times the smoothed exposure. The composite path
+     * carries the same multiplier as a uniform instead (see
+     * COMPOSITE_FRAG); upstream feeds the adapted luminance to
+     * post passes as a texture (pingpongcanvas.cpp:240-242
+     * @ f4bec41), which this LDR port folds into the present.
+     */
+    private static final String EYE_PRESENT_FRAG = """
+        #version 330
+        in vec2 v_uv;
+        uniform sampler2D u_scene;
+        uniform float u_exposure;
+        out vec4 frag;
+        void main() {
+            frag = vec4(texture(u_scene, v_uv).rgb * u_exposure, 1.0);
         }
         """;
 

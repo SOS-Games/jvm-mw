@@ -65,8 +65,8 @@ class SettingsStoreTest {
         assertEquals(0.0, rainDetail.sanitizerMin());
         assertEquals(2.0, rainDetail.sanitizerMax());
         assertEquals("rainRippleDetail", rainDetail.debugVarsKey());
-        assertEquals(41, catalog.entries().size());
-        assertEquals(15, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.VIDEO).size());
+        assertEquals(47, catalog.entries().size());
+        assertEquals(21, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.AUDIO).size());
         assertEquals(8, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.CONTROLS).size());

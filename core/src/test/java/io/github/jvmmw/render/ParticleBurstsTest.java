@@ -421,6 +421,85 @@ class ParticleBurstsTest {
         }
     }
 
+    /**
+     * Billboard basis hand-computed: normal = -fwd, right = up x
+     * normal, up = normal x right (osgParticle default billboard
+     * alignment, nifloader.cpp:1366-1466 @ f4bec41 sets none).
+     */
+    @Test
+    void billboardBasisCases() {
+        float[] b = new float[9];
+        // Camera looking down -Z, up +Y: identity basis.
+        ParticleBursts.billboardBasis(0f, 0f, -1f, 0f, 1f, 0f, b);
+        assertEquals(1f, b[0], 1e-6f);
+        assertEquals(0f, b[1], 1e-6f);
+        assertEquals(0f, b[2], 1e-6f);
+        assertEquals(0f, b[3], 1e-6f);
+        assertEquals(1f, b[4], 1e-6f);
+        assertEquals(0f, b[5], 1e-6f);
+        assertEquals(0f, b[6], 1e-6f);
+        assertEquals(0f, b[7], 1e-6f);
+        assertEquals(1f, b[8], 1e-6f);
+        // Unnormalised forward gives the same basis.
+        ParticleBursts.billboardBasis(0f, 0f, -5f, 0f, 1f, 0f, b);
+        assertEquals(1f, b[0], 1e-6f);
+        assertEquals(1f, b[8], 1e-6f);
+        // Looking down -X, up +Y: normal +X, right -Z, up +Y.
+        ParticleBursts.billboardBasis(-1f, 0f, 0f, 0f, 1f, 0f, b);
+        assertEquals(0f, b[0], 1e-6f);
+        assertEquals(0f, b[1], 1e-6f);
+        assertEquals(-1f, b[2], 1e-6f);
+        assertEquals(0f, b[3], 1e-6f);
+        assertEquals(1f, b[4], 1e-6f);
+        assertEquals(0f, b[5], 1e-6f);
+        assertEquals(1f, b[6], 1e-6f);
+        assertEquals(0f, b[7], 1e-6f);
+        assertEquals(0f, b[8], 1e-6f);
+        // Looking straight down -Y with up hint +Y (parallel):
+        // fallback axis X gives right +Z, up +X, normal +Y.
+        ParticleBursts.billboardBasis(0f, -1f, 0f, 0f, 1f, 0f, b);
+        assertEquals(0f, b[0], 1e-6f);
+        assertEquals(0f, b[1], 1e-6f);
+        assertEquals(1f, b[2], 1e-6f);
+        assertEquals(1f, b[3], 1e-6f);
+        assertEquals(0f, b[4], 1e-6f);
+        assertEquals(0f, b[5], 1e-6f);
+        assertEquals(0f, b[6], 1e-6f);
+        assertEquals(1f, b[7], 1e-6f);
+        assertEquals(0f, b[8], 1e-6f);
+        // Zero forward defaults to the -Z camera basis.
+        ParticleBursts.billboardBasis(0f, 0f, 0f, 0f, 1f, 0f, b);
+        assertEquals(1f, b[0], 1e-6f);
+        assertEquals(1f, b[4], 1e-6f);
+        assertEquals(1f, b[8], 1e-6f);
+    }
+
+    /** Column-major matrix: basis columns scaled by size, translation in [12..14]. */
+    @Test
+    void billboardMatrixCases() {
+        float[] basis = new float[9];
+        float[] m = new float[16];
+        ParticleBursts.billboardBasis(0f, 0f, -1f, 0f, 1f, 0f, basis);
+        ParticleBursts.billboardMatrix(basis, 4f, 10f, 20f, 30f, m);
+        assertEquals(4f, m[0], 1e-6f);
+        assertEquals(4f, m[5], 1e-6f);
+        assertEquals(4f, m[10], 1e-6f);
+        assertEquals(10f, m[12], 1e-6f);
+        assertEquals(20f, m[13], 1e-6f);
+        assertEquals(30f, m[14], 1e-6f);
+        assertEquals(1f, m[15], 1e-6f);
+        assertEquals(0f, m[1] + m[2] + m[3] + m[4] + m[6] + m[7] + m[8] + m[9] + m[11], 0f);
+        // Looking down -X at size 2: right column (0,0,-2), normal column (2,0,0).
+        ParticleBursts.billboardBasis(-1f, 0f, 0f, 0f, 1f, 0f, basis);
+        ParticleBursts.billboardMatrix(basis, 2f, 1f, 2f, 3f, m);
+        assertEquals(0f, m[0], 1e-6f);
+        assertEquals(-2f, m[2], 1e-6f);
+        assertEquals(2f, m[5], 1e-6f);
+        assertEquals(2f, m[8], 1e-6f);
+        assertEquals(0f, m[10], 1e-6f);
+        assertEquals(3f, m[14], 1e-6f);
+    }
+
     @Test
     void toggleOffSpawnsNothing() {
         boolean was = DebugVars.particles;

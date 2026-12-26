@@ -2304,6 +2304,7 @@ public final class NpcMannequin {
         while (it.hasNext()) {
             NpcActor actor = it.next();
             if (actor.dead) {
+                tickWolfRunLoop(actor);
                 if (actor.hullRegistered) {
                     BulletWorld.removeActorHull(actor.placed);
                     actor.hullRegistered = false;
@@ -2384,12 +2385,14 @@ public final class NpcMannequin {
                         wander(actor, dt, wanderScale(actor), cell);
                     }
                 }
+                tickWolfRunLoop(actor);
                 if (needsFloor(actor, index, actorInView(actor, cam))) {
                     placeActorOnFloor(actor);
                 }
                 EsmTransforms.setActorLocal(actor.placed.local, actor.tesPos, actor.yaw, actor.sx, actor.sy, actor.sz);
                 syncActorHull(actor, cell, cam);
             } else {
+                tickWolfRunLoop(actor);
                 if (actor.hullRegistered) {
                     BulletWorld.removeActorHull(actor.placed);
                     actor.hullRegistered = false;
@@ -5615,6 +5618,59 @@ public final class NpcMannequin {
     public void setPositionalCombatSoundSink(
             java.util.function.Consumer<io.github.jvmmw.esm.CombatSoundRules.PositionalPlay> sink) {
         positionalCombatSoundSink = sink;
+    }
+
+    /** One keyed loop want (WolfRun): empty path stops the loop. */
+    public record LoopPlay(String key, String path, float gain, float pan) {
+    }
+
+    /** App-supplied keyed loop sink, wired by the cell builder; null = silent. */
+    private java.util.function.Consumer<LoopPlay> loopSoundSink;
+
+    public void setLoopSoundSink(java.util.function.Consumer<LoopPlay> sink) {
+        loopSoundSink = sink;
+    }
+
+    /**
+     * WolfRun loop want for one NPC actor (character.cpp:1506-1516
+     * @ f4bec41): emitted every frame while alive (empty want stops),
+     * positional like playKfSound. Avatar/player handled app-side.
+     */
+    private void tickWolfRunLoop(NpcActor actor) {
+        if (loopSoundSink == null || actor == null || actor.creature
+                || actor == playerAvatar || actor == firstPersonAvatar) {
+            return;
+        }
+        String key = "npc:" + actor.refKey;
+        boolean running = !actor.dead
+            && (actorInCombat(actor) || actor.arrestPending) && actor.moving;
+        int weaponType = actor.drawState == CombatRules.DRAW_NONE ? -1
+            : actor.drawState == CombatRules.DRAW_SPELL ? -2
+            : actor.weaponObj != null ? actor.weaponObj.weaponType : -3;
+        String id = io.github.jvmmw.esm.CombatSoundRules.werewolfRunSound(
+            actor.stats != null && actor.stats.isWerewolf(), running,
+            actorSwimmingForAnim(actor), weaponType);
+        io.github.jvmmw.esm.EsmSound row = id.isEmpty() || currentCell == null ? null
+            : currentCell.sounds.get(id.toLowerCase(java.util.Locale.ROOT));
+        if (row == null) {
+            loopSoundSink.accept(new LoopPlay(key, "", 0f, 0f));
+            return;
+        }
+        float minD = io.github.jvmmw.esm.CombatSoundRules.decodedMinDistance(row,
+            gmstFloat("faudiodefaultmindistance",
+                io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MIN_DISTANCE));
+        float maxD = io.github.jvmmw.esm.CombatSoundRules.decodedMaxDistance(row,
+            gmstFloat("faudiodefaultmaxdistance",
+                io.github.jvmmw.esm.CombatSoundRules.FALLBACK_MAX_DISTANCE), minD);
+        double dx = actor.tesPos[0] - playerX;
+        double dy = actor.tesPos[1] - playerY;
+        double dz = actor.tesPos[2] - playerZ;
+        float gain = io.github.jvmmw.esm.CombatSoundRules.distanceGain(
+            Math.sqrt(dx * dx + dy * dy + dz * dz), minD, maxD) * row.decodedVolume();
+        float pan = io.github.jvmmw.esm.CombatSoundRules.panFor(playerX, playerY,
+            playerFwdX, playerFwdY, actor.tesPos[0], actor.tesPos[1]);
+        loopSoundSink.accept(new LoopPlay(key,
+            io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(row.sound), gain, pan));
     }
 
     /**

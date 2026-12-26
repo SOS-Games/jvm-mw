@@ -244,6 +244,8 @@ public final class CellSceneBuilder {
     public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> soundSink;
     /** App-supplied positional combat sound sink (resolved play); receives NPC swing/hit/block plays from the mannequin (soundmanagerimp.cpp:518-570 @ f4bec41). Null = silent. */
     public java.util.function.Consumer<io.github.jvmmw.esm.CombatSoundRules.PositionalPlay> positionalCombatSoundSink;
+    /** App-supplied keyed loop sink (WolfRun); receives loop wants incl. stops. Null = silent. */
+    public java.util.function.Consumer<NpcMannequin.LoopPlay> loopSoundSink;
     /** App-supplied bolt hit-sound sink (GL hit point + slot effects); null = silent. */
     public ProjectilePool.ImpactSoundSink boltHitSoundSink;
     /** App-supplied werewolf flag for the bed-activation decision (activator.cpp:118-129, mechanicsmanagerimp.cpp:939-943 @ f4bec41). Null = not a werewolf. */
@@ -478,6 +480,7 @@ public final class CellSceneBuilder {
         projectiles.setEmitterResolver(this::hitEmitter);
         mannequin.setParticleBursts(bursts);
         mannequin.setPositionalCombatSoundSink(this::playPositionalCombatSound);
+        mannequin.setLoopSoundSink(this::playLoopSound);
         bursts.attach(projectiles.holderNode());
         tileNodes.clear();
         tileByKey.clear();
@@ -933,6 +936,8 @@ public final class CellSceneBuilder {
         if (shotRng != null) {
             projectiles.step(dt, mannequin, shotRng);
         }
+        bursts.setCameraForward(cam.direction.x, cam.direction.y, cam.direction.z,
+            cam.up.x, cam.up.y, cam.up.z);
         bursts.step(dt);
         PerfTrace.end();
         navPath = NavmeshQuery.lastPath(navWorld);
@@ -1380,6 +1385,13 @@ public final class CellSceneBuilder {
     public void playPositionalCombatSound(io.github.jvmmw.esm.CombatSoundRules.PositionalPlay play) {
         if (play != null && play.audible() && positionalCombatSoundSink != null) {
             positionalCombatSoundSink.accept(play);
+        }
+    }
+
+    /** Forwards one keyed loop want (incl. empty-path stops) to the app sink. */
+    public void playLoopSound(NpcMannequin.LoopPlay play) {
+        if (play != null && loopSoundSink != null) {
+            loopSoundSink.accept(play);
         }
     }
 

@@ -8,8 +8,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -38,6 +40,15 @@ import java.util.Set;
  * the steady-state update path does no allocation beyond tiny state
  * checks: the region set is recomputed only when the region or the
  * indoor flag changes.
+ *
+ * <p>Keyed actor loops ({@link #updateLoop}) sit beside the music and
+ * ambient voices: one looping voice per caller key (the werewolf run
+ * loop, character.cpp:1509-1515 @ f4bec41, is the first user). The
+ * caller drives the lifecycle every frame — a non-empty path while the
+ * loop should sound, empty (or {@link #stopLoop}) when it should not —
+ * and this class owns the voice: start once, no restart while playing,
+ * restart if the voice ends under a still-true want, gain/pan updates
+ * in place, silence when the file or backend is missing.
  */
 public final class AudioBox {
 
@@ -101,6 +112,22 @@ public final class AudioBox {
     /** One-shot voices observed playing at least once (libGDX start latency guard). */
     private final Set<AudioBackend.Voice> oneShotsSeenPlaying =
         Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /** One keyed actor loop: the voice (null after a failed load) plus last applied gain/pan. */
+    private static final class LoopVoice {
+        final String path;
+        final AudioBackend.Voice voice;
+        float gain = Float.NaN;
+        float pan = Float.NaN;
+
+        LoopVoice(String path, AudioBackend.Voice voice) {
+            this.path = path;
+            this.voice = voice;
+        }
+    }
+
+    /** Keyed actor loops (werewolf run); a null voice is a remembered failed load for that path. */
+    private final Map<String, LoopVoice> loops = new HashMap<>();
 
     public AudioBox(AudioBackend backend, AudioFileLister lister) {
         this(backend, lister, new Random());
@@ -274,6 +301,7 @@ public final class AudioBox {
         }
         oneShots.clear();
         oneShotsSeenPlaying.clear();
+        stopAllLoops();
         currentVoice = null;
         outgoingVoice = null;
         ambientVoice = null;
@@ -556,6 +584,112 @@ public final class AudioBox {
             return;
         }
         quietPlayPositional(path, clamp01(gain), clampPan(pan), clampPitch(pitch));
+    }
+
+    /**
+     * Drives one keyed actor loop for one frame (the werewolf run loop,
+     * character.cpp:1509-1515 @ f4bec41): while {@code path} is non-empty
+     * the loop sounds at the given gain/pan, started once and never
+     * restarted while it plays (upstream's {@code getSoundPlaying} guard
+     * at character.cpp:1511); an empty or null {@code path} stops it, so
+     * every off condition — walk, swim, weapon drawn, transform off —
+     * converges on the same silent stop upstream reaches through its
+     * else branch at character.cpp:1514-1515 (transform-off included:
+     * upstream only evaluates inside its werewolf branch, and this stop
+     * closes that leak). Gain 0 does not stop the loop: an inaudible
+     * loop past the record's max distance keeps playing and turns
+     * audible again as the listener approaches, as upstream's 3D loops
+     * do. Gain clamps to [0, 1] and pan to [-1, 1]; pitch stays 1 (the
+     * {@code Music} voice has no pitch input, and upstream plays this
+     * loop at pitch 1.0). A path that fails to load is remembered for
+     * the key and not retried until the path changes or the loop stops;
+     * a voice that ends under a still-true want is played again, like
+     * the ambient loop. A disposed or absent backend, and a null or
+     * empty {@code key}, are silent no-ops. Callers own the key space
+     * (one key per actor) and must stop a key when its actor goes away.
+     */
+    public void updateLoop(String key, String path, float gain, float pan) {
+        if (disposed || backend == null || key == null || key.isEmpty()) {
+            return;
+        }
+        if (path == null || path.isEmpty()) {
+            stopLoop(key);
+            return;
+        }
+        float g = clamp01(gain);
+        float p = clampPan(pan);
+        LoopVoice loop = loops.get(key);
+        if (loop != null && !path.equals(loop.path)) {
+            stopVoice(loop.voice);
+            loops.remove(key);
+            loop = null;
+        }
+        if (loop == null) {
+            AudioBackend.Voice voice = loadQuietly(path);
+            loop = new LoopVoice(path, voice);
+            loops.put(key, loop);
+            if (voice == null) {
+                return;
+            }
+            quietSetLooping(voice, true);
+        }
+        AudioBackend.Voice voice = loop.voice;
+        if (voice == null) {
+            return;
+        }
+        if (loop.gain != g) {
+            loop.gain = g;
+            quietSetVolume(voice, g);
+        }
+        if (loop.pan != p) {
+            loop.pan = p;
+            quietSetPan(voice, p);
+        }
+        boolean playing;
+        try {
+            playing = voice.isPlaying();
+        } catch (RuntimeException ignored) {
+            playing = false;
+        }
+        if (!playing) {
+            quietSetLooping(voice, true);
+            quietPlay(voice);
+        }
+    }
+
+    /** Stops and releases one keyed loop; an unknown or null key is a no-op. */
+    public void stopLoop(String key) {
+        if (key == null || key.isEmpty()) {
+            return;
+        }
+        LoopVoice loop = loops.remove(key);
+        if (loop != null) {
+            stopVoice(loop.voice);
+        }
+    }
+
+    /** Stops and releases every keyed loop (cell change, teardown). */
+    public void stopAllLoops() {
+        for (LoopVoice loop : loops.values()) {
+            stopVoice(loop.voice);
+        }
+        loops.clear();
+    }
+
+    /** True when the key exists and its voice reports playing. */
+    public boolean isLoopPlaying(String key) {
+        if (key == null) {
+            return false;
+        }
+        LoopVoice loop = loops.get(key);
+        if (loop == null || loop.voice == null) {
+            return false;
+        }
+        try {
+            return loop.voice.isPlaying();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     /** Releases one-shot voices that finished after having played (start-latency guard). */

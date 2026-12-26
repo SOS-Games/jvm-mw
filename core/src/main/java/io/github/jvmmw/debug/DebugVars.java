@@ -123,6 +123,36 @@ public final class DebugVars {
     public static float bloomClamp = f("bloomClamp", io.github.jvmmw.render.BloomRules.DEFAULT_CLAMP);
 
     /**
+     * Eye adaptation (auto-exposure) on/off. On by default like
+     * ssao/bloom: a 16x16 tile luminance reduction of the resolved
+     * scene color steers a smoothed exposure multiplier applied at
+     * present (composite shader exposure uniform, or a multiply
+     * pass on the blit path; see ForwardRenderer). Upstream runs
+     * the same adaptation in its HDR post stack (luminancecalculator
+     * .cpp, auto exposure speed default 0.9, settings-default.cfg:
+     * 1276-1277 @ f4bec41) but leaves post-processing off by
+     * default; this LDR port follows the ssao/bloom precedent of
+     * on-by-default post passes. Any eye-adaptation target/program
+     * failure also falls back to exposure 1.0 (plain present).
+     */
+    public static boolean eyeAdaptation = b("eyeAdaptation", true);
+
+    /** Adaptation speed per second, attack and release (EyeAdaptationRules.DEFAULT_SPEED). Live. */
+    public static float eyeAdaptationSpeed = f("eyeAdaptationSpeed", io.github.jvmmw.render.EyeAdaptationRules.DEFAULT_SPEED);
+
+    /** Exposure curve strength, 0..1 (EyeAdaptationRules.DEFAULT_STRENGTH). Live. */
+    public static float eyeAdaptationStrength = f("eyeAdaptationStrength", io.github.jvmmw.render.EyeAdaptationRules.DEFAULT_STRENGTH);
+
+    /** Key luminance the curve steers toward (EyeAdaptationRules.DEFAULT_KEY_LUMINANCE). Live. */
+    public static float eyeAdaptationKey = f("eyeAdaptationKey", io.github.jvmmw.render.EyeAdaptationRules.DEFAULT_KEY_LUMINANCE);
+
+    /** Dimmest exposure limit (EyeAdaptationRules.DEFAULT_MIN_EXPOSURE). Live. */
+    public static float eyeExposureMin = f("eyeExposureMin", io.github.jvmmw.render.EyeAdaptationRules.DEFAULT_MIN_EXPOSURE);
+
+    /** Brightest exposure limit (EyeAdaptationRules.DEFAULT_MAX_EXPOSURE). Live. */
+    public static float eyeExposureMax = f("eyeExposureMax", io.github.jvmmw.render.EyeAdaptationRules.DEFAULT_MAX_EXPOSURE);
+
+    /**
      * First-person depth-cleared pass on/off. On by default: FP-avatar
      * meshes leave the main pool and draw after the alpha pass into the
      * scene target with depth cleared and their own FOV, so hands and
@@ -415,6 +445,12 @@ public final class DebugVars {
         shared.register("bloomThreshold", () -> Float.toString(bloomThreshold), DebugVars::writeBloomThreshold);
         shared.register("bloomStrength", () -> Float.toString(bloomStrength), DebugVars::writeBloomStrength);
         shared.register("bloomClamp", () -> Float.toString(bloomClamp), DebugVars::writeBloomClamp);
+        shared.register("eyeAdaptation", () -> eyeAdaptation ? "1" : "0", DebugVars::writeEyeAdaptation);
+        shared.register("eyeAdaptationSpeed", () -> Float.toString(eyeAdaptationSpeed), DebugVars::writeEyeAdaptationSpeed);
+        shared.register("eyeAdaptationStrength", () -> Float.toString(eyeAdaptationStrength), DebugVars::writeEyeAdaptationStrength);
+        shared.register("eyeAdaptationKey", () -> Float.toString(eyeAdaptationKey), DebugVars::writeEyeAdaptationKey);
+        shared.register("eyeExposureMin", () -> Float.toString(eyeExposureMin), DebugVars::writeEyeExposureMin);
+        shared.register("eyeExposureMax", () -> Float.toString(eyeExposureMax), DebugVars::writeEyeExposureMax);
         shared.register("firstPersonPass", () -> firstPersonPass ? "1" : "0", DebugVars::writeFirstPersonPass);
         shared.register("firstPersonFov", () -> Float.toString(firstPersonFov), DebugVars::writeFirstPersonFov);
         shared.register("reflectionDistance", () -> Float.toString(reflectionDistance),
@@ -545,6 +581,50 @@ public final class DebugVars {
     private static void writeBloomClamp(String raw) {
         try {
             bloomClamp = io.github.jvmmw.render.BloomRules.clampClamp(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeEyeAdaptation(String raw) {
+        eyeAdaptation = parseOn(raw);
+    }
+
+    private static void writeEyeAdaptationSpeed(String raw) {
+        try {
+            eyeAdaptationSpeed = io.github.jvmmw.render.EyeAdaptationRules.clampSpeed(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeEyeAdaptationStrength(String raw) {
+        try {
+            eyeAdaptationStrength = io.github.jvmmw.render.EyeAdaptationRules.clampStrength(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeEyeAdaptationKey(String raw) {
+        try {
+            eyeAdaptationKey = io.github.jvmmw.render.EyeAdaptationRules.clampKeyLuminance(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeEyeExposureMin(String raw) {
+        try {
+            eyeExposureMin = io.github.jvmmw.render.EyeAdaptationRules.clampMinExposure(Float.parseFloat(raw.trim()));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeEyeExposureMax(String raw) {
+        try {
+            eyeExposureMax = io.github.jvmmw.render.EyeAdaptationRules.clampMaxExposure(Float.parseFloat(raw.trim()));
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
@@ -897,6 +977,12 @@ public final class DebugVars {
             .append(" bloomThreshold=").append(bloomThreshold)
             .append(" bloomStrength=").append(bloomStrength)
             .append(" bloomClamp=").append(bloomClamp)
+            .append(" eyeAdaptation=").append(eyeAdaptation ? 1 : 0)
+            .append(" eyeAdaptationSpeed=").append(eyeAdaptationSpeed)
+            .append(" eyeAdaptationStrength=").append(eyeAdaptationStrength)
+            .append(" eyeAdaptationKey=").append(eyeAdaptationKey)
+            .append(" eyeExposureMin=").append(eyeExposureMin)
+            .append(" eyeExposureMax=").append(eyeExposureMax)
             .append(" firstPersonPass=").append(firstPersonPass ? 1 : 0)
             .append(" firstPersonFov=").append(firstPersonFov)
             .append(" simpleWater=").append(simpleWater ? 1 : 0)

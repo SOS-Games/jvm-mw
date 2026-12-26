@@ -743,6 +743,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(sound.sound),
                 sound.decodedVolume() * play.gain(), play.pan(), play.pitch());
         };
+        builder.loopSoundSink = play -> {
+            if (audio != null) {
+                audio.updateLoop(play.key(), play.path(), play.gain(), play.pan());
+            }
+        };
     }
     /** Scripted refs of the current cell, diffed against the live refs each frame. */
     private final java.util.List<Object> mwScriptedRefs = new java.util.ArrayList<>();
@@ -4882,7 +4887,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         String raw;
         switch (key) {
             case "exteriorViewDistance", "rainRippleDetail" -> raw = Integer.toString((int) value);
-            case "hud", "useDistantFog", "simpleWater", "bloom" -> raw = value > 0.5f ? "1" : "0";
+            case "hud", "useDistantFog", "simpleWater", "bloom", "eyeAdaptation" -> raw = value > 0.5f ? "1" : "0";
             case "guiScale" -> {
                 raw = Float.toString(value);
                 applyGuiScale(value);
@@ -17377,6 +17382,22 @@ public final class JvmMwApp extends ApplicationAdapter {
         boolean levitating = !DebugVars.travelMode && cellBuilder != null
             && cellBuilder.playerEffectAggregate(MagicRules.EFFECT_LEVITATE) > 0;
         boolean swimmingNow = !DebugVars.travelMode && playerSwimmingFeet();
+        // WolfRun loop want (character.cpp:1506-1516 @ f4bec41): player
+        // local 2D; empty want stops (transform-off included).
+        if (audio != null) {
+            String wolfId = io.github.jvmmw.esm.CombatSoundRules.werewolfRunSound(
+                playerStats.isWerewolf(),
+                shift && (forward || back || left || right) && !playerSneaking
+                    && !paralyzedPlayer() && !playerVitals.dead(),
+                swimmingNow,
+                wornUnits.get(EquipRules.SLOT_CARRIED_RIGHT) == null ? -1 : -3);
+            io.github.jvmmw.esm.EsmSound wolfRow = wolfId.isEmpty() || loadedCell == null ? null
+                : loadedCell.sounds.get(wolfId.toLowerCase(java.util.Locale.ROOT));
+            audio.updateLoop("player",
+                wolfRow == null ? ""
+                    : io.github.jvmmw.mwscript.SoundExtensions.correctSoundPath(wolfRow.sound),
+                wolfRow == null ? 0f : wolfRow.decodedVolume(), 0f);
+        }
         // Pitch steers vertical swim (movementsolver.cpp:161-165 @ f4bec41):
         // horizontal keeps cos(pitch) of the WASD speed, dy gains sin(pitch).
         if (swimmingNow && (forward || back)) {
