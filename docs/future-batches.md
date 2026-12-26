@@ -374,6 +374,22 @@ approximated. Left behind: greeting turn-to-player between polls
 and GMST-fed greet values are not wired; bomb and footstep
 playback are VISUAL-unverified.
 
+### Batch AE — shipped, with seams left
+
+Colour-key playback: bound `NiColorData` curves now evaluate
+(alpha split out, upstream affector math) with constant, linear,
+quadratic, and TCB interpolation, and ambient particles re-tint
+mid-life only on quantized colour change. Ambient particle
+players follow animated placements: emission re-anchors from the
+holder node's current transform each frame while live particles
+keep world-space trajectories (upstream default mode). Bloom
+ships as an LDR adaptation of the upstream omwfx bloom shader
+(bright pass, separable blur, additive composite) behind bound
+Video settings, fail-open like SSAO. Left behind: `RELATIVE_RF`
+particle systems are not glued to their node; bloom and colour
+playback are VISUAL-unverified, and bloom taps the pre-AO frame
+on the composite path.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -395,15 +411,11 @@ VISUAL need a GL run to confirm.
 ### Rendering, world, and physics
 
 - Per-frame precip retest (today spawn-time only, CPU form). M
-- Colour-key playback (`NiColorData` retention shipped Batch AC).
-  M
 - Rotation modifiers, colliders, spawn-on-death playback
   (retained, not played). M each
 - Textured billboards for particles (today tinted octahedra). M
-- Ambient particle players following animated placements
-  (doors, movers; today spawn-once). M
 - Creature GPU skinning (creatures still CPU-reskin). M
-- Bloom and eye adaptation passes. M each
+- Eye adaptation pass. M
 - Grass: instanced draws, wind/stomp/fade shaders, shadow
   casting, reflection. M each
 - NPC-versus-NPC hull collision. M
