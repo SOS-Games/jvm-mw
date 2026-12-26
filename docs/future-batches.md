@@ -406,6 +406,21 @@ quiz question feed is still pre-rolled once instead of lazily
 per question; creature skinning and the script-paced intro are
 VISUAL-unverified.
 
+### Batch AG — shipped, with seams left
+
+Textured billboards for burst particles: textured definitions
+draw camera-facing tinted quads (octahedron fallback without a
+resolved texture); ambient-player particles still draw
+tinted octahedra. Eye adaptation ships behind bound Video
+settings (default on): smoothed tile-average exposure tap on
+the resolved scene color, fail-open to exposure 1.0. WolfRun
+loops end to end: a keyed loop lifecycle in the audio box, the
+player want per frame, and positional NPC wants through a new
+loop sink; transform-off stops (upstream leaks it). Left behind:
+`RELATIVE_RF` particles, ambient billboards, and all three
+visuals are VISUAL-unverified; eye defaults may want tuning
+after sighting.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -428,8 +443,6 @@ VISUAL need a GL run to confirm.
 
 - Rotation modifiers, colliders, spawn-on-death playback
   (retained, not played). M each
-- Textured billboards for particles (today tinted octahedra). M
-- Eye adaptation pass. M
 - Grass: instanced draws, wind/stomp/fade shaders, shadow
   casting, reflection. M each
 - NPC-versus-NPC hull collision. M
@@ -447,7 +460,6 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - Chargen quiz lazy question roll (steps pre-rolled once today). S
-- WolfRun werewolf run loop (equip one-shot shipped Batch AA). S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
 
