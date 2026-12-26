@@ -75,9 +75,9 @@ registers or pushes them, so they cannot appear in game.
   item tooltip (caption, small icon, bar per stack). Named by nothing,
   tests included. Hover tooltips therefore show plain text only, with no
   charge or health bars.
-- `render/WaterRipples` — impulses now feed and tick every water draw
-  (player plus actors), but the water shader samples no impulse input
-  yet, so actor ripples are parked, not visible.
+- `render/WaterRipples` — impulses feed, tick, and upload to the water
+  shader every water draw (player plus actors); only the rain
+  detail-level 2 layers remain unimplemented.
 
 ### Scripting and text plumbing (4)
 
@@ -172,8 +172,8 @@ explicitly. Consequences:
 4. AI packages: add the missing package kinds (FACE first), then seat
    AvoidDoor/Breathe/Cast/Obstacle in the mannequin.
 5. `ServiceRefusal`: delete it or route the one authority through it.
-6. `WaterRipples` impulse consumption in the water shader (feeding
-   is wired).
+6. Rain ripple detail level 2 layers in `WATER_FRAG` (actor impulse
+   consumption is wired).
 7. Controller stack (`ControllerButtons`, `ControllerFocus`,
    `KeyboardNavigation`, `CursorSpec`): needs real gamepad/keyboard
    focus wiring in the screens; largest of the UI items.

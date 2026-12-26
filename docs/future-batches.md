@@ -198,10 +198,32 @@ glyphs on the local map (procedural silhouettes; the DDS icons
 are named in `DetectMarksRules.iconTexture`), the full-screen
 `Pass::Sunglare` wash after present (identity-camera quad,
 emission colour, no texture upstream), and actor water-ripple
-impulses fed and ticked every water draw. Left behind: actor
-impulses are parked, not visible — `WATER_FRAG` samples no
-impulse input yet; trainer values are bases (upstream default
-reads modified values); the wash and glyphs are VISUAL-unverified.
+impulses fed and ticked every water draw. Left behind: trainer
+values are bases (upstream default reads modified values); the
+wash and glyphs are VISUAL-unverified. (Actor impulse visibility
+shipped in Batch V.)
+
+### Batch V — shipped, with seams left
+
+The water shader now consumes actor ripple impulses: the latest
+tick's triples upload as `u_actorRipples[32]` and `WATER_FRAG`
+draws `u_time`-phased rings on the wave normal and specular
+(upstream reads a persistent RipplesSurface RTT instead; ours
+re-reads the parked tick while actors wade). Rain ripple detail
+level 2 stays behind: upstream is three extra shader layers, not
+a rules change. Trap touch lines now land on the activator
+(`TrapTouchRules.decideTrapTouch`; the app routes player
+activators through `applyPlayerSpell` and NPC activators through
+`touchStrike` by ref), and `AiActivate` threads the actor ref
+through `RefActivator`. NPC autocalc stats derive upstream-style
+(`TrainingRules.autocalcAttributes`/`autocalcStats`: race-by-sex
+base, favored and spec bonuses, governing-skill level scaling,
+health multiplier, magicka/fatigue pools) and seed at spawn for
+autocalc NPCs only. Left behind: area touch lines do not splash
+bystanders around a player activator yet; the range-0 self arm
+still lands on the player (upstream: the trap source); autocalc
+combat snapshot rolls keep their 40/20/10 fallbacks; the water
+rings are VISUAL-unverified.
 
 ## Piece pool by system
 
@@ -219,19 +241,14 @@ VISUAL need a GL run to confirm.
 - Swing-timing wiring: `SwingTimingRules` exist; press, release, and
   hit moment into player and NPC swings (anim-segment splits). M
 - Creature minor lines for mixed-range spell lists (batch 7 deferral). S
-- Trap touch targets the activator upstream targets, not the
-  looked-at actor. S
 
 ### AI, dialogue, and quests
 
 - Hostile-versus-hostile line-of-sight (still player-cached). M
 - Proximity greeting trigger system (no trigger exists; the
   `withinHelloRange` helpers are ready). M
-- Live `actors-processing-range` settings feed. S
-- Per-frame activate packages (today once per arrival). S
 - Pathgrid flee destinations. M
 - Creature dialogue greeting, disposition, neutral seller pricing. M
-- NPC autocalc stat derivation (still missing entirely). M
 - General MWScript flow: attached cell scripts run per frame with
   per-ref locals; player-held inventory scripts are deferred and
   identical takeKeys share locals. M
@@ -248,10 +265,9 @@ VISUAL need a GL run to confirm.
   (doors, movers; today spawn-once). M
 - Creature GPU skinning (creatures still CPU-reskin). M
 - Bloom and eye adaptation passes. M each
-- Rain ripple detail level 2, and actor ripple impulses in the
-  water shader: impulses feed and tick every water draw (player
-  plus actors), but `WATER_FRAG` samples no impulse input yet, so
-  they are not visible. S, VISUAL
+- Rain ripple detail level 2 (three extra `rain()` layers behind
+  `@rainRippleDetail` upstream; actor impulse consumption shipped
+  in Batch V). S, VISUAL
 - Simple-water fallback mode (shader-off water as a setting). S
 - Grass: instanced draws, wind/stomp/fade shaders, shadow
   casting, reflection. M each
@@ -270,15 +286,12 @@ VISUAL need a GL run to confirm.
 
 ### Systems and correctness
 
-- Autocalc trainers offer zeroed template skills. S
 - Socucius dialogue sequencing in chargen. M
 - Plugin seams: groundcover/avatar caches rebuilt on load-order
   change; debug probes read merged content; flat LTEX compat map
   not DELE-erased per index. S each
 - Quickkey `USE_ITEM` equip sequencing for worn equippables
   (approximate today). S
-- Detect-mark per-kind glyphs (today all reuse the door diamond).
-  S, VISUAL
 - Magic dialog icons and costs (today feed order, no icons). S
 - Werewolf overlay, wolf sounds, projectile silver (melee
   silver shipped), NPC meshes. S each
