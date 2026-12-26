@@ -356,6 +356,24 @@ slice. Left behind: new-game clears take full effect only with
 a census-cell reload; colour playback needs the particle color
 binding and a Vec4 interpolation entry point.
 
+### Batch AD — shipped, with seams left
+
+Particle bombs ship as the force modifier they are upstream
+(NiParticleBomb, not an emitter): retained specs play in burst
+step and in the ambient player, windowed by start time and
+duration. The proximity greeting trigger is wired end to end:
+0.25s polls, hello range from AIDT times the greet multiplier,
+two qualifying polls dispatch the hello line through the existing
+say path, with upstream reset semantics. Footsteps ship as a
+pure resolution layer plus dispatch in the KF advance: strides
+are `soundgen:` text keys resolved by ground condition and boots
+weight class (no surface materials upstream), positional for
+NPCs and the avatar. Creature footsteps stay silent until
+SOUND_GEN rows are parsed, and run-stance/water-depth splits are
+approximated. Left behind: greeting turn-to-player between polls
+and GMST-fed greet values are not wired; bomb and footstep
+playback are VISUAL-unverified.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -369,8 +387,6 @@ VISUAL need a GL run to confirm.
 
 ### AI, dialogue, and quests
 
-- Proximity greeting trigger system (no trigger exists; the
-  `withinHelloRange` helpers are ready). M
 - Creature dialogue greeting, disposition, neutral seller pricing. M
 - General MWScript flow: attached cell scripts run per frame with
   per-ref locals; player-held inventory scripts are deferred and
@@ -381,8 +397,8 @@ VISUAL need a GL run to confirm.
 - Per-frame precip retest (today spawn-time only, CPU form). M
 - Colour-key playback (`NiColorData` retention shipped Batch AC).
   M
-- Particle bombs, rotation modifiers, colliders, spawn-on-death
-  playback (retained, not played). M each
+- Rotation modifiers, colliders, spawn-on-death playback
+  (retained, not played). M each
 - Textured billboards for particles (today tinted octahedra). M
 - Ambient particle players following animated placements
   (doors, movers; today spawn-once). M
@@ -400,7 +416,6 @@ VISUAL need a GL run to confirm.
 ### Sound
 
 - Voice and greetings at the actor, positional. M
-- Footsteps (wait on terrain material data). M
 - Full ambient mix parity beyond region music and FX gains. M
 
 ### Systems and correctness
