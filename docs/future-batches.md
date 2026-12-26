@@ -225,6 +225,26 @@ still lands on the player (upstream: the trap source); autocalc
 combat snapshot rolls keep their 40/20/10 fallbacks; the water
 rings are VISUAL-unverified.
 
+### Batch W — shipped, with seams left
+
+Rain ripple detail 2 ships behind the bound `Water/rain ripple
+detail` setting (INT 0..2, default 1): three dense layers added
+to the unchanged detail-1 base in `WATER_FRAG`, gated by the
+`u_rainRippleDetail` uniform read live from `DebugVars` (upstream
+injects a compile-time define instead). Detail 0's ring-only
+branch stays unimplemented. The creature minor-lines premise was
+partly false: upstream rates every spell with no distance input
+and only then sets combat range from the pick's bits, so there is
+no range-band preference to add; the live rating-only path
+already matches. The correction that did land is in the dormant
+`CreatureCast.choose` seam: band eligibility now tests full
+rangeTypes bitfield membership instead of primary-delivery
+equality, so a mixed-range spell counts in every band it carries
+a line for. Plugin LTEX deletes now erase the flat compat map
+per index, mirroring the SKIL/MGEF merge. Left behind: `WATER_FRAG`
+detail-2 compilation is VISUAL-unverified, and `CreatureCast.choose`
+stays unwired by design (upstream has no band re-pick).
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -240,7 +260,6 @@ VISUAL need a GL run to confirm.
 - Bow release sounds from NIF `sound:` animation keys. M
 - Swing-timing wiring: `SwingTimingRules` exist; press, release, and
   hit moment into player and NPC swings (anim-segment splits). M
-- Creature minor lines for mixed-range spell lists (batch 7 deferral). S
 
 ### AI, dialogue, and quests
 
@@ -265,9 +284,6 @@ VISUAL need a GL run to confirm.
   (doors, movers; today spawn-once). M
 - Creature GPU skinning (creatures still CPU-reskin). M
 - Bloom and eye adaptation passes. M each
-- Rain ripple detail level 2 (three extra `rain()` layers behind
-  `@rainRippleDetail` upstream; actor impulse consumption shipped
-  in Batch V). S, VISUAL
 - Simple-water fallback mode (shader-off water as a setting). S
 - Grass: instanced draws, wind/stomp/fade shaders, shadow
   casting, reflection. M each
@@ -288,8 +304,7 @@ VISUAL need a GL run to confirm.
 
 - Socucius dialogue sequencing in chargen. M
 - Plugin seams: groundcover/avatar caches rebuilt on load-order
-  change; debug probes read merged content; flat LTEX compat map
-  not DELE-erased per index. S each
+  change; debug probes read merged content. S each
 - Quickkey `USE_ITEM` equip sequencing for worn equippables
   (approximate today). S
 - Magic dialog icons and costs (today feed order, no icons). S
