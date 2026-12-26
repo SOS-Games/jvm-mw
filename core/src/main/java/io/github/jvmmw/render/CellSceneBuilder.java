@@ -16,6 +16,9 @@ import io.github.jvmmw.esm.ItemUnit;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.LevelledCreatures;
+import io.github.jvmmw.nif.NiParticleNode;
+import io.github.jvmmw.nif.NifFile;
+import io.github.jvmmw.nif.NifRecord;
 import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
@@ -27,6 +30,7 @@ import com.badlogic.gdx.math.Vector3;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -292,6 +296,24 @@ public final class CellSceneBuilder {
     /** Spell-hit burst pool (batch-next28); stepped and drawn beside the projectiles. */
     private final ParticleBursts bursts = new ParticleBursts();
 
+    /** Per-cell cap on ambient emitter players (each owns a small node pool). */
+    private static final int MAX_AMBIENT_PLAYERS = 96;
+
+    /** Hit-NIF emitter definitions by statics key (null value: no particle node found). */
+    private final Map<String, NifParticleRules.Definition> hitEmitterCache = new HashMap<>();
+    private final List<NifParticlePlayer> ambientPlayers = new ArrayList<>();
+    private final List<PendingAmbient> pendingAmbient = new ArrayList<>();
+
+    private static final class PendingAmbient {
+        final NifParticlePlayer player;
+        final SceneNode node;
+
+        PendingAmbient(NifParticlePlayer player, SceneNode node) {
+            this.player = player;
+            this.node = node;
+        }
+    }
+
     /** Live particle count for the F3 dump. */
     public int liveParticles() {
         return bursts.liveParticleCount();
@@ -410,10 +432,12 @@ public final class CellSceneBuilder {
         buildingRoot.local.setToRotation(1, 0, 0, -90);
         projectiles.clear();
         bursts.clear();
+        clearAmbientParticles();
         mannequin.clearPlayerEffects();
         mannequin.pendingShotCount = 0;
         projectiles.attach(buildingRoot);
         projectiles.setBursts(bursts);
+        projectiles.setEmitterResolver(this::hitEmitter);
         mannequin.setParticleBursts(bursts);
         mannequin.setPositionalCombatSoundSink(this::playPositionalCombatSound);
         bursts.attach(projectiles.holderNode());
@@ -872,6 +896,7 @@ public final class CellSceneBuilder {
             projectiles.step(dt, mannequin, shotRng);
         }
         bursts.step(dt);
+        tickAmbientParticles(dt);
         PerfTrace.end();
         navPath = NavmeshQuery.lastPath(navWorld);
         waterMesh.follow(eye);
@@ -4083,6 +4108,7 @@ public final class CellSceneBuilder {
             inst.name = ref.refId;
             placeParent.addChild(inst);
             nodeByRef.put(ref, inst);
+            attachAmbientParticles(mesh, inst);
             CollisionMesh col = CollisionMesh.intern(mesh);
             if (!col.isEmpty()) {
                 int gx = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[0]);
@@ -4329,6 +4355,7 @@ public final class CellSceneBuilder {
         farRetainedByRef.clear();
         pendingFarRebuild.clear();
         projectiles.clear();
+        clearAmbientParticles();
         bakeGen.incrementAndGet();
         cancelNavmesh();
         disposeStaged();
@@ -4358,6 +4385,155 @@ public final class CellSceneBuilder {
             return anim;
         }
         return mesh;
+    }
+
+    /**
+     * Emitter definition for a magic effect's hit statics
+     * ({@code mHit}, else VFX_DefaultHit; spellcasting.cpp:572-591
+     * @ f4bec41), parsed from the statics' NIF particle node.
+     * Null keeps the provisional burst constants.
+     */
+    private NifParticleRules.Definition hitEmitter(EsmMagicEffect mgef) {
+        String staticId = mgef.hit != null && !mgef.hit.isEmpty()
+            ? mgef.hit : "VFX_DefaultHit";
+        String key = staticId.toLowerCase(Locale.ROOT);
+        if (hitEmitterCache.containsKey(key)) {
+            return hitEmitterCache.get(key);
+        }
+        NifParticleRules.Definition def = null;
+        try {
+            EsmObject obj = cell.objects.get(key);
+            if (obj != null && obj.model != null && !obj.model.isEmpty()) {
+                NifFile nf = GpuCache.nifFile(TexturePaths.normalizeMeshPath(obj.model));
+                def = firstParticleDefinition(nf);
+            }
+        } catch (Exception e) {
+            log.append("hit emitter fail ").append(staticId).append(' ')
+                .append(e.getMessage()).append('\n');
+        }
+        hitEmitterCache.put(key, def);
+        return def;
+    }
+
+    private static NifParticleRules.Definition firstParticleDefinition(NifFile nf) {
+        for (NifRecord rec : nf.records) {
+            if (rec instanceof NiParticleNode pn) {
+                NifParticleRules.Definition def = NifParticleRules.bind(nf.records, pn);
+                if (def != null) {
+                    return def;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Attaches a player for every particle node in a placed
+     * instance (static world emitters: torches, braziers).
+     * Spawn is deferred to the next update tick, when the
+     * holder's world pose is composed from its local chain.
+     * Animated placements keep their spawn pose (documented
+     * remainder; doors/actors are not attached here).
+     */
+    private void attachAmbientParticles(String mesh, SceneNode inst) {
+        if (ambientPlayers.size() + pendingAmbient.size() >= MAX_AMBIENT_PLAYERS) {
+            return;
+        }
+        NifFile nf;
+        try {
+            nf = GpuCache.nifFile(mesh);
+        } catch (Exception e) {
+            return;
+        }
+        Set<SceneNode> used = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (NifRecord rec : nf.records) {
+            if (!(rec instanceof NiParticleNode pn) || pn.name == null || pn.name.isEmpty()) {
+                continue;
+            }
+            NifParticleRules.Definition def = NifParticleRules.bind(nf.records, pn);
+            if (def == null
+                || (def.rate <= 0f && (def.storedParticles == null
+                    || def.storedParticles.isEmpty()))) {
+                continue;
+            }
+            SceneNode holder = findParticleHolder(inst, pn.name, used);
+            if (holder == null) {
+                continue;
+            }
+            NifParticlePlayer player = new NifParticlePlayer(def);
+            player.attach(projectiles.holderNode());
+            pendingAmbient.add(new PendingAmbient(player, holder));
+            if (ambientPlayers.size() + pendingAmbient.size() >= MAX_AMBIENT_PLAYERS) {
+                return;
+            }
+        }
+    }
+
+    private static SceneNode findParticleHolder(SceneNode node, String name,
+                                                Set<SceneNode> used) {
+        if (name.equals(node.name) && used.add(node)) {
+            return node;
+        }
+        for (SceneNode child : node.children) {
+            SceneNode found = findParticleHolder(child, name, used);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private void tickAmbientParticles(float dt) {
+        if (!pendingAmbient.isEmpty()) {
+            Matrix4 world = new Matrix4();
+            for (PendingAmbient pa : pendingAmbient) {
+                composeWorld(pa.node, world);
+                float[] basis = new float[9];
+                float[] v = world.val;
+                for (int row = 0; row < 3; row++) {
+                    float len = 0f;
+                    for (int col = 0; col < 3; col++) {
+                        basis[row * 3 + col] = v[col * 4 + row];
+                        len += basis[row * 3 + col] * basis[row * 3 + col];
+                    }
+                    len = (float) Math.sqrt(len);
+                    if (len > 1e-6f) {
+                        for (int col = 0; col < 3; col++) {
+                            basis[row * 3 + col] /= len;
+                        }
+                    }
+                }
+                pa.player.spawn(v[12], v[13], v[14], basis);
+                ambientPlayers.add(pa.player);
+            }
+            pendingAmbient.clear();
+        }
+        for (NifParticlePlayer player : ambientPlayers) {
+            player.update(dt);
+        }
+    }
+
+    /** World pose from the local chain (holder worlds may lag a frame). */
+    private static void composeWorld(SceneNode node, Matrix4 out) {
+        ArrayDeque<SceneNode> chain = new ArrayDeque<>();
+        for (SceneNode n = node; n != null; n = n.parent) {
+            chain.push(n);
+        }
+        out.idt();
+        while (!chain.isEmpty()) {
+            out.mul(chain.pop().local);
+        }
+    }
+
+    private void clearAmbientParticles() {
+        for (NifParticlePlayer player : ambientPlayers) {
+            player.dispose();
+        }
+        ambientPlayers.clear();
+        for (PendingAmbient pa : pendingAmbient) {
+            pa.player.dispose();
+        }
+        pendingAmbient.clear();
     }
 
     private SceneNode instance(String model) throws Exception {

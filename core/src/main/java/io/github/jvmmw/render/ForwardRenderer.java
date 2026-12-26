@@ -354,6 +354,7 @@ public final class ForwardRenderer {
     private final RainEmitter rain = new RainEmitter();
     /** Pooled ash/blight/blizzard weather particles; own storage. */
     private final WeatherParticles weatherParticles = new WeatherParticles();
+    private boolean weatherEmittersBound;
     public FrameProfiler profiler;
     /** Last frame's eye Y and the two underwater flags, for the F3 line. */
     public float surfaceEyeY;
@@ -805,6 +806,7 @@ public final class ForwardRenderer {
                     cam.direction.x, -cam.direction.z, cam.direction.y,
                     cycle.precipRow, cycle.precipAlpha, cycle.windSpeed, cycle.precipGravity,
                     lighting != null && lighting.exterior && !underwater);
+            bindWeatherEmitters();
             weatherParticles.attach(root);
             weatherParticles.step(frameDt,
                     cam.position.x, -cam.position.z, cam.position.y,
@@ -3024,6 +3026,39 @@ public final class ForwardRenderer {
         matBuf.put(m.val);
         matBuf.flip();
         Gdx.gl.glUniformMatrix4fv(loc, 1, false, matBuf);
+    }
+
+    /**
+     * Binds retained-data definitions from the weather effect
+     * NIFs (settings-default.cfg:1144-1150 @ f4bec41 models) on
+     * first use; a missing or unparsable effect NIF keeps that
+     * effect on its provisional constants.
+     */
+    private void bindWeatherEmitters() {
+        if (weatherEmittersBound) {
+            return;
+        }
+        weatherEmittersBound = true;
+        bindWeatherEmitter(WeatherParticles.EFFECT_ASH, WeatherParticles.EFFECT_ASH);
+        bindWeatherEmitter(WeatherParticles.EFFECT_BLIGHT, WeatherParticles.EFFECT_BLIGHT);
+        bindWeatherEmitter(WeatherParticles.EFFECT_BLIZZARD, "meshes/snow.nif");
+    }
+
+    private void bindWeatherEmitter(String effect, String path) {
+        try {
+            io.github.jvmmw.nif.NifFile nf = GpuCache.nifFile(path);
+            for (io.github.jvmmw.nif.NifRecord rec : nf.records) {
+                if (rec instanceof io.github.jvmmw.nif.NiParticleNode pn) {
+                    NifParticleRules.Definition def = NifParticleRules.bind(nf.records, pn);
+                    if (def != null) {
+                        weatherParticles.bindEmitter(effect, def);
+                    }
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            // Provisional weather constants stay for this effect.
+        }
     }
 
     public void dispose() {

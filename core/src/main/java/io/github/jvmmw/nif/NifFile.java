@@ -111,22 +111,36 @@ public final class NifFile {
                  "NiStringsExtraData" -> new ExtraStub(rec);
             case "NiVisController", "NiUVController", "NiAlphaController",
                  "NiMaterialColorController", "NiPathController",
-                 "NiLookAtController", "NiRollController", "NiParticleSystemController",
-                 "NiBSPArrayController" -> new ControllerStub(rec);
+                 "NiLookAtController", "NiRollController" -> new ControllerStub(rec);
+            // Aliases upstream (controller.hpp:162 @ f4bec41; factory at
+            // niffile.cpp:110 and :415 @ f4bec41): one retained class.
+            case "NiParticleSystemController", "NiBSPArrayController" ->
+                new NiParticleSystemController();
             case "NiGeomMorpherController" -> new MorpherControllerStub(rec);
             case "NiVisData", "NiUVData", "NiFloatData", "NiPosData", "NiColorData" ->
                 new ControllerDataStub(rec);
             case "NiMorphData" -> new MorphData(rec);
             case "NiRotatingParticles", "NiParticles", "NiAutoNormalParticles" -> {
-                NiTriBasedGeom g = new NiTriBasedGeom();
-                g.skipMeshes = true;
-                yield g;
+                NiParticleNode node = new NiParticleNode();
+                node.skipMeshes = true;
+                yield node;
             }
-            case "NiRotatingParticlesData", "NiParticlesData", "NiAutoNormalParticlesData" ->
-                new ParticlesDataStub(rec);
-            case "NiGravity", "NiParticleBomb", "NiParticleColorModifier", "NiParticleGrowFade",
-                 "NiParticleRotation", "NiPlanarCollider", "NiSphericalCollider" ->
-                new ParticleModifierStub(rec);
+            case "NiRotatingParticlesData" -> new NiRotatingParticlesData();
+            case "NiParticlesData", "NiAutoNormalParticlesData" -> new NiParticlesData();
+            case "NiGravity" -> new NiGravity();
+            case "NiParticleBomb" -> new NiParticleBomb();
+            case "NiParticleColorModifier" -> new NiParticleColorModifier();
+            case "NiParticleGrowFade" -> new NiParticleGrowFade();
+            case "NiParticleRotation" -> new NiParticleRotation();
+            case "NiPlanarCollider" -> new NiPlanarCollider();
+            case "NiSphericalCollider" -> new NiSphericalCollider();
+            // Gamebryo/Bethesda emitters (niffile.cpp:362-369 @ f4bec41);
+            // BSPSysArrayEmitter constructs the plain volume emitter.
+            case "NiPSysBoxEmitter" -> new NiPSysBoxEmitter();
+            case "NiPSysCylinderEmitter" -> new NiPSysCylinderEmitter();
+            case "NiPSysMeshEmitter" -> new NiPSysMeshEmitter();
+            case "NiPSysSphereEmitter" -> new NiPSysSphereEmitter();
+            case "BSPSysArrayEmitter" -> new NiPSysVolumeEmitter();
             case "NiAlphaAccumulator", "NiClusterAccumulator" -> new AccumulatorStub();
             case "NiTextureEffect" -> new NiTextureEffect();
             default -> throw new IllegalArgumentException("Unknown record type " + rec);
@@ -214,12 +228,20 @@ public final class NifFile {
             }
             return;
         }
-        if (r instanceof ParticlesDataStub pdata) {
+        if (r instanceof NiParticlesData pdata) {
             readParticlesData(nif, pdata);
             return;
         }
-        if (r instanceof ParticleModifierStub mod) {
+        if (r instanceof NiParticleModifier mod) {
             readParticleModifier(nif, mod);
+            return;
+        }
+        if (r instanceof NiPSysModifier mod) {
+            readPSysModifier(nif, mod);
+            return;
+        }
+        if (r instanceof NiParticleSystemController pc) {
+            readParticleSystemController(nif, pc);
             return;
         }
         if (r instanceof NiTriShapeData data) {
@@ -682,7 +704,6 @@ public final class NifFile {
                 nif.getI32();
             }
             case "NiLookAtController" -> nif.getI32();
-            case "NiParticleSystemController", "NiBSPArrayController" -> readParticleSystemController(nif);
             case "NiPathController" -> {
                 nif.getI32();
                 nif.getF32();
@@ -823,107 +844,210 @@ public final class NifFile {
         }
     }
 
-    private static void readParticlesData(NifStream nif, ParticlesDataStub data) {
-        int n = nif.getU16();
+    // OpenMW components/nif/data.cpp:87-167 @ f4bec41 (NiGeometryData
+    // base; at VER_MW the u16 after colors is mDataFlags, which doubles
+    // as the UV-set count) and particle.cpp:109-165 @ f4bec41. Byte
+    // consumption is identical to the former discarding reader.
+    private static void readParticlesData(NifStream nif, NiParticlesData data) {
+        data.numVertices = nif.getU16();
+        int n = data.numVertices;
         if (nif.getBool()) {
-            nif.skip(n * 12);
+            data.vertices = new float[n * 3];
+            for (int i = 0; i < data.vertices.length; i++) {
+                data.vertices[i] = nif.getF32();
+            }
         }
         if (nif.getBool()) {
-            nif.skip(n * 12);
+            data.normals = new float[n * 3];
+            for (int i = 0; i < data.normals.length; i++) {
+                data.normals[i] = nif.getF32();
+            }
         }
-        nif.skip(16);
+        nif.skip(16); // bounding sphere, not retained (as in NiTriShapeData)
         if (nif.getBool()) {
-            nif.skip(n * 16);
+            data.colors = new float[n * 4];
+            for (int i = 0; i < data.colors.length; i++) {
+                data.colors[i] = nif.getF32();
+            }
         }
-        int numUVs = nif.getU16();
+        data.dataFlags = nif.getU16();
+        int numUVs = data.dataFlags;
         if (!nif.getBool()) {
             numUVs = 0;
         }
-        nif.skip(n * 8 * numUVs);
-        nif.getU16(); // numParticles
-        nif.getF32(); // radius
-        nif.getU16(); // activeCount
+        if (numUVs > 0) {
+            data.uvs = new float[n * 2];
+            for (int i = 0; i < data.uvs.length; i++) {
+                data.uvs[i] = nif.getF32();
+            }
+            for (int set = 1; set < numUVs; set++) {
+                nif.skip(n * 8);
+            }
+        }
+        data.numParticles = nif.getU16();
+        data.radii = new float[] {nif.getF32()}; // one radius at VER_MW
+        data.activeCount = nif.getU16();
         if (nif.getBool()) {
-            nif.skip(n * 4);
+            data.sizes = new float[n];
+            for (int i = 0; i < n; i++) {
+                data.sizes[i] = nif.getF32();
+            }
         }
-        if ("NiRotatingParticlesData".equals(data.kind) && nif.getBool()) {
-            nif.skip(n * 16);
-        }
-    }
-
-    private static void readParticleModifier(NifStream nif, ParticleModifierStub mod) {
-        nif.getI32(); // next
-        nif.getI32(); // controller
-        switch (mod.kind) {
-            case "NiParticleGrowFade" -> {
-                nif.getF32();
-                nif.getF32();
+        if (data instanceof NiRotatingParticlesData && nif.getBool()) {
+            data.rotations = new float[n * 4];
+            for (int i = 0; i < data.rotations.length; i++) {
+                data.rotations[i] = nif.getF32();
             }
-            case "NiGravity" -> {
-                nif.getF32();
-                nif.getF32();
-                nif.getI32();
-                nif.skip(24);
-            }
-            case "NiParticleColorModifier" -> nif.getI32();
-            case "NiParticleRotation" -> {
-                nif.getI8();
-                nif.skip(12);
-                nif.getF32();
-            }
-            case "NiParticleBomb" -> {
-                nif.getF32();
-                nif.getF32();
-                nif.getF32();
-                nif.getF32();
-                nif.getI32();
-                nif.getI32();
-                nif.skip(24);
-            }
-            case "NiPlanarCollider" -> {
-                nif.getF32();
-                nif.skip(8 + 12 * 4 + 4);
-            }
-            case "NiSphericalCollider" -> {
-                nif.getF32();
-                nif.getF32();
-                nif.skip(12);
-            }
-            default -> throw new IllegalArgumentException("Particle modifier stub " + mod.kind);
         }
     }
 
-    private static void readParticleSystemController(NifStream nif) {
-        nif.getF32(); // speed
-        nif.getF32();
-        nif.getF32();
-        nif.getF32();
-        nif.getF32();
-        nif.getF32();
-        nif.skip(12); // initial normal
-        nif.skip(16); // initial color
-        nif.getF32();
-        nif.getF32();
-        nif.getF32();
-        nif.getI8();
-        nif.getF32();
-        nif.getF32();
-        nif.getF32();
-        nif.getU16();
-        nif.skip(12); // emitter dimensions
-        nif.getI32(); // emitter
-        nif.getU16();
-        nif.getF32();
-        nif.getU16();
-        nif.getF32();
-        nif.getF32();
-        int numParticles = nif.getU16() & 0xFFFF;
-        nif.getU16();
-        nif.skip(numParticles * 40);
-        nif.skip(4); // emitter modifier
-        nif.getI32();
-        nif.getI32();
-        nif.getI8(); // static target bound (uint8)
+    // OpenMW components/nif/particle.cpp:8-107 @ f4bec41. Byte
+    // consumption is identical to the former discarding reader; the
+    // collider spawn/die bools (version >= 4.2.0.2) are not stored at
+    // VER_MW, so they stay false.
+    private static void readParticleModifier(NifStream nif, NiParticleModifier mod) {
+        mod.next = nif.getI32();
+        mod.controller = nif.getI32();
+        if (mod instanceof NiParticleGrowFade gf) {
+            gf.growTime = nif.getF32();
+            gf.fadeTime = nif.getF32();
+        } else if (mod instanceof NiGravity grav) {
+            grav.decay = nif.getF32();
+            grav.force = nif.getF32();
+            grav.type = nif.getI32();
+            nif.getVec3(grav.position, 0);
+            nif.getVec3(grav.direction, 0);
+        } else if (mod instanceof NiParticleColorModifier cm) {
+            cm.data = nif.getI32();
+        } else if (mod instanceof NiParticleRotation rot) {
+            rot.randomInitialAxis = nif.getI8() != 0;
+            nif.getVec3(rot.initialAxis, 0);
+            rot.rotationSpeed = nif.getF32();
+        } else if (mod instanceof NiParticleBomb bomb) {
+            bomb.range = nif.getF32();
+            bomb.duration = nif.getF32();
+            bomb.strength = nif.getF32();
+            bomb.startTime = nif.getF32();
+            bomb.decayType = nif.getI32();
+            bomb.symmetryType = nif.getI32();
+            nif.getVec3(bomb.position, 0);
+            nif.getVec3(bomb.direction, 0);
+        } else if (mod instanceof NiPlanarCollider planar) {
+            planar.bounceFactor = nif.getF32();
+            nif.getVec2(planar.extents, 0);
+            nif.getVec3(planar.position, 0);
+            nif.getVec3(planar.xVector, 0);
+            nif.getVec3(planar.yVector, 0);
+            nif.getVec3(planar.planeNormal, 0);
+            planar.planeDistance = nif.getF32();
+        } else if (mod instanceof NiSphericalCollider spherical) {
+            spherical.bounceFactor = nif.getF32();
+            spherical.radius = nif.getF32();
+            nif.getVec3(spherical.center, 0);
+        } else {
+            throw new IllegalArgumentException("Particle modifier " + mod.recordName);
+        }
+    }
+
+    // OpenMW components/nif/particle.cpp:273-279 (modifier base),
+    // :558-574 (emitter), :576-631 (volume/box/cylinder/sphere) and
+    // :608-617 (mesh) @ f4bec41, with their version gates. These
+    // records belong to the Gamebryo/Bethesda particle system; in
+    // Morrowind (4.0.0.2) files the emitter is the controller's
+    // mEmitter AVObject link instead (see NiParticleSystemController).
+    private static void readPSysModifier(NifStream nif, NiPSysModifier mod) {
+        mod.name = nif.getSizedString();
+        mod.order = nif.getI32();
+        mod.target = nif.getI32();
+        mod.active = nif.getBool();
+        if (mod instanceof NiPSysEmitter em) {
+            em.speed = nif.getF32();
+            em.speedVariation = nif.getF32();
+            em.declination = nif.getF32();
+            em.declinationVariation = nif.getF32();
+            em.planarAngle = nif.getF32();
+            em.planarAngleVariation = nif.getF32();
+            nif.getVec4(em.initialColor, 0);
+            em.initialRadius = nif.getF32();
+            if (nif.getVersion() >= NifStream.generateVersion(10, 4, 0, 1)) {
+                em.radiusVariation = nif.getF32();
+            }
+            em.lifespan = nif.getF32();
+            em.lifespanVariation = nif.getF32();
+        }
+        if (mod instanceof NiPSysVolumeEmitter vol) {
+            if (nif.getVersion() >= NifStream.generateVersion(10, 1, 0, 0)) {
+                vol.emitterObject = nif.getI32();
+            }
+            if (vol instanceof NiPSysBoxEmitter box) {
+                box.width = nif.getF32();
+                box.height = nif.getF32();
+                box.depth = nif.getF32();
+            } else if (vol instanceof NiPSysCylinderEmitter cyl) {
+                cyl.radius = nif.getF32();
+                cyl.height = nif.getF32();
+            } else if (vol instanceof NiPSysSphereEmitter sph) {
+                sph.radius = nif.getF32();
+            }
+        } else if (mod instanceof NiPSysMeshEmitter mesh) {
+            readIndexList(nif, mesh.emitterMeshes);
+            mesh.initialVelocityType = nif.getI32();
+            mesh.emissionType = nif.getI32();
+            nif.getVec3(mesh.emissionAxis, 0);
+        }
+    }
+
+    // OpenMW components/nif/controller.cpp:180-223 @ f4bec41 (base at
+    // :19-29, NiParticleInfo at :168-178). Byte consumption is identical
+    // to the former discarding reader.
+    private static void readParticleSystemController(NifStream nif, NiParticleSystemController pc) {
+        pc.next = nif.getI32();
+        pc.flags = nif.getU16();
+        pc.frequency = nif.getF32();
+        pc.phase = nif.getF32();
+        pc.timeStart = nif.getF32();
+        pc.timeStop = nif.getF32();
+        pc.target = nif.getI32();
+        pc.speed = nif.getF32();
+        pc.speedVariation = nif.getF32();
+        pc.declination = nif.getF32();
+        pc.declinationVariation = nif.getF32();
+        pc.planarAngle = nif.getF32();
+        pc.planarAngleVariation = nif.getF32();
+        nif.getVec3(pc.initialNormal, 0);
+        nif.getVec4(pc.initialColor, 0);
+        pc.initialSize = nif.getF32();
+        pc.emitStartTime = nif.getF32();
+        pc.emitStopTime = nif.getF32();
+        pc.resetParticleSystem = nif.getI8() != 0;
+        pc.birthRate = nif.getF32();
+        pc.lifetime = nif.getF32();
+        pc.lifetimeVariation = nif.getF32();
+        pc.emitFlags = nif.getU16();
+        nif.getVec3(pc.emitterDimensions, 0);
+        pc.emitter = nif.getI32();
+        pc.numSpawnGenerations = nif.getU16();
+        pc.percentageSpawned = nif.getF32();
+        pc.spawnMultiplier = nif.getU16();
+        pc.spawnSpeedChaos = nif.getF32();
+        pc.spawnDirChaos = nif.getF32();
+        pc.numParticles = nif.getU16();
+        pc.numValid = nif.getU16();
+        for (int i = 0; i < pc.numParticles; i++) {
+            NiParticleSystemController.ParticleInfo info = new NiParticleSystemController.ParticleInfo();
+            nif.getVec3(info.velocity, 0);
+            nif.getVec3(info.rotationAxis, 0);
+            info.age = nif.getF32();
+            info.lifespan = nif.getF32();
+            info.lastUpdate = nif.getF32();
+            info.spawnGeneration = nif.getU16();
+            info.code = nif.getU16();
+            pc.particles.add(info);
+        }
+        pc.emitterModifier = nif.getI32();
+        pc.modifier = nif.getI32();
+        pc.collider = nif.getI32();
+        pc.staticTargetBound = nif.getI8() & 0xFF;
     }
 
     public String debugSummary() {
@@ -996,22 +1120,6 @@ public final class NifFile {
         public int dataIndex = -1;
 
         MorpherControllerStub(String kind) {
-        }
-    }
-
-    static final class ParticlesDataStub extends NifRecord {
-        final String kind;
-
-        ParticlesDataStub(String kind) {
-            this.kind = kind;
-        }
-    }
-
-    static final class ParticleModifierStub extends NifRecord {
-        final String kind;
-
-        ParticleModifierStub(String kind) {
-            this.kind = kind;
         }
     }
 }

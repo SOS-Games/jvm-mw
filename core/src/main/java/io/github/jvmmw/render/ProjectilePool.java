@@ -16,6 +16,7 @@ import com.badlogic.gdx.math.collision.BoundingBox;
 
 import java.util.Locale;
 import java.util.Random;
+import java.util.function.Function;
 
 /**
  * Arrows and bolts in flight, owned by the cell builder and stepped
@@ -113,6 +114,13 @@ public final class ProjectilePool {
         this.bursts = bursts;
     }
 
+    /** Hit-NIF emitter definitions by magic effect (null: provisional bursts). */
+    private Function<EsmMagicEffect, NifParticleRules.Definition> emitterResolver;
+
+    public void setEmitterResolver(Function<EsmMagicEffect, NifParticleRules.Definition> resolver) {
+        this.emitterResolver = resolver;
+    }
+
     /** First firing effect's glow tint, or 0,0,0 (element table) when none. */
     private float[] slotTint(Slot slot) {
         if (slot.mgefs != null) {
@@ -130,6 +138,19 @@ public final class ProjectilePool {
             return;
         }
         float[] tint = slotTint(slot);
+        if (emitterResolver != null && slot.mgefs != null) {
+            for (EsmMagicEffect mgef : slot.mgefs) {
+                if (mgef == null) {
+                    continue;
+                }
+                NifParticleRules.Definition def = emitterResolver.apply(mgef);
+                if (def != null) {
+                    bursts.spawnFromEmitter(def, slot.px, slot.py, slot.pz, null,
+                        slot.element, tint[0], tint[1], tint[2], 0f);
+                    return;
+                }
+            }
+        }
         bursts.spawnBurst(slot.px, slot.py, slot.pz, slot.element,
             tint[0], tint[1], tint[2], 10f);
     }

@@ -23,24 +23,33 @@ import java.util.Random;
  * Disabling the sky (interior) clears the current effect so it
  * respawns fresh on return (sky.cpp:588-592 @ f4bec41).
  *
- * <p>Java cannot play NIF particle systems yet (the parser
- * reads and discards the emitter fields), so this is the
- * bounded substitute in the {@link ParticleBursts} mould:
- * dedicated pooled storage (the 16 one-shot burst slots and
- * the rain streaks are never touched), soft white quads
- * billboarded to the camera, tinted from the row's fog-day
- * colour. What upstream does that this keeps: effect selection
+ * <p>The parser now retains the NIF emitters, so a weather
+ * effect can be bound emitter-driven ({@link #bindEmitter}
+ * per effect, definitions built by
+ * {@link NifParticleRules#bind} on the effect NIF):
+ * emission rate (the upstream counter rate,
+ * nifloader.cpp:1306-1313 @ f4bec41), life, size, shooter
+ * speed and emitter-box extents then come from the retained
+ * data, with the provisional Java constants as the per-effect
+ * fallback when nothing is bound for that effect. This
+ * remains the bounded substitute in the {@link ParticleBursts}
+ * mould: dedicated pooled storage (the 16 one-shot burst
+ * slots and the rain streaks are never touched), soft white
+ * quads billboarded to the camera, tinted from the row's
+ * fog-day colour. What
+ * upstream does that this keeps: effect selection
  * from the precip row (already threshold-switched by
  * WeatherState), alpha from the same precipitation alpha,
  * cleanup on any effect change or inactive frame, and storm
  * drift direction — ash and blight blow away from Red
  * Mountain (25000, 70000) (weather.cpp:48-61 @ f4bec41);
  * blizzard uses the default direction (0,1,0)
- * (weather.cpp:139-143 @ f4bec41). What differs: emission
- * rate, life, size and speed are provisional Java constants
- * (the upstream values live inside the NIF emitters; the
- * Weather cfg blocks carry no diameter/count keys for these
- * weathers — weather.cpp:150-191 @ f4bec41), quads wrap in
+ * (weather.cpp:139-143 @ f4bec41). What differs when
+ * unbound: emission rate, life, size and speed are
+ * provisional Java constants (the upstream values live
+ * inside the NIF emitters; the Weather cfg blocks carry no
+ * diameter/count keys for these weathers — weather.cpp:
+ * 150-191 @ f4bec41), quads wrap in
  * the (1024,1024,800) box upstream reserves for weather
  * particle systems (sky.cpp:711 @ f4bec41; upstream attaches
  * that wrap only to rain and snow, the ash-family NIF boxes
@@ -82,6 +91,7 @@ public final class WeatherParticles {
     private static final float[] KIND_SINK = {0f, 6f, 4f, 55f};
     private static final float[] KIND_ALPHA = {0f, 0.5f, 0.55f, 0.75f};
 
+
     private final float[] px = new float[MAX_PARTICLES];
     private final float[] py = new float[MAX_PARTICLES];
     private final float[] pz = new float[MAX_PARTICLES];
@@ -110,6 +120,9 @@ public final class WeatherParticles {
     private final float[] stormScratch = new float[3];
     private float stormX;
     private float stormY;
+    private final NifParticleRules.Definition[] boundByKind =
+        new NifParticleRules.Definition[4];
+    private NifParticleRules.Definition activeDef;
 
     private SceneNode node;
     private MeshGpu mesh;
@@ -134,6 +147,32 @@ public final class WeatherParticles {
     /** Model name of the effect currently maintained ("" when none). */
     public String activeEffect() {
         return currentEffect;
+    }
+
+    /**
+     * Binds retained emitter data for one weather effect
+     * (ashcloud / blightcloud / blizzard model names); while
+     * bound, that effect's rate, life, size, shooter speed and
+     * emitter-box extents come from {@code definition} instead
+     * of the provisional kind constants. A null definition (or
+     * never binding) restores the provisional fallback for
+     * that effect. Bindings are per effect, so an effect
+     * switch never inherits another effect's data.
+     *
+     * @throws IllegalArgumentException for an unrecognized effect name
+     */
+    public void bindEmitter(String effect, NifParticleRules.Definition definition) {
+        int kind = kindOf(effect);
+        if (kind == KIND_NONE) {
+            throw new IllegalArgumentException("Unknown weather particle effect: " + effect);
+        }
+        boundByKind[kind] = definition;
+    }
+
+    /** The definition bound for an effect, or null when unbound/unrecognized. */
+    public NifParticleRules.Definition boundEmitter(String effect) {
+        int kind = kindOf(effect);
+        return kind == KIND_NONE ? null : boundByKind[kind];
     }
 
     /** Hangs the particle node under the scene root (TES space, identity local). */
@@ -224,6 +263,7 @@ public final class WeatherParticles {
             killAll();
             currentEffect = "";
             currentKind = KIND_NONE;
+            activeDef = null;
             hasPrevCam = false;
             emitAcc = 0f;
             if (node != null) {
@@ -252,26 +292,60 @@ public final class WeatherParticles {
         float[] storm = stormDirection(currentEffect, camX, camY, stormScratch);
         stormX = storm[0];
         stormY = storm[1];
+        activeDef = boundByKind[currentKind];
 
-        emitAcc += KIND_RATE[currentKind] * stepDt;
+        // Emitter-driven parameters win per field where the
+        // retained data carries them; everything else keeps
+        // the provisional kind constants (the sink included:
+        // weather gravity affectors are the player's remainder).
+        boolean useDef = activeDef != null && activeDef.rate > 0f;
+        float rate = useDef ? activeDef.rate : KIND_RATE[currentKind];
+        boolean useLife = activeDef != null && activeDef.lifetime > 0f;
+        float lifeBase = useLife ? activeDef.lifetime : KIND_LIFE[currentKind];
+        float lifeVar = useLife ? activeDef.lifetimeVariation : KIND_LIFE_VAR[currentKind];
+        boolean useSize = activeDef != null && activeDef.initialSize > 0f;
+        float sizeBase = useSize ? activeDef.initialSize : KIND_SIZE[currentKind];
+        boolean useSpeed = activeDef != null && activeDef.speedMax > 0f;
+        float rangeX = BOX_X;
+        float rangeY = BOX_Y;
+        float rangeZ = BOX_Z;
+        if (activeDef != null) {
+            if (activeDef.halfExtents[0] > 0f) {
+                rangeX = activeDef.halfExtents[0] * 2f;
+            }
+            if (activeDef.halfExtents[1] > 0f) {
+                rangeY = activeDef.halfExtents[1] * 2f;
+            }
+            if (activeDef.halfExtents[2] > 0f) {
+                rangeZ = activeDef.halfExtents[2] * 2f;
+            }
+        }
+
+        emitAcc += rate * stepDt;
         int spawn = (int) emitAcc;
         emitAcc -= spawn;
         float driftBase = KIND_DRIFT[currentKind] + Math.max(0f, windSpeed);
         for (int i = 0; i < spawn; i++) {
             int s = nextSlot;
             nextSlot = (nextSlot + 1) % MAX_PARTICLES;
-            px[s] = camX + (rng.nextFloat() - 0.5f) * BOX_X;
-            py[s] = camY + (rng.nextFloat() - 0.5f) * BOX_Y;
-            pz[s] = camZ + (rng.nextFloat() - 0.5f) * BOX_Z;
-            float speed = driftBase * (0.65f + 0.7f * rng.nextFloat());
+            px[s] = camX + (rng.nextFloat() - 0.5f) * rangeX;
+            py[s] = camY + (rng.nextFloat() - 0.5f) * rangeY;
+            pz[s] = camZ + (rng.nextFloat() - 0.5f) * rangeZ;
+            float speed;
+            if (useSpeed) {
+                speed = ParticleBursts.shooterSpeed(activeDef.speedMin,
+                        activeDef.speedMax, rng.nextFloat())
+                    + Math.max(0f, windSpeed);
+            } else {
+                speed = driftBase * (0.65f + 0.7f * rng.nextFloat());
+            }
             vx[s] = stormX * speed + (rng.nextFloat() - 0.5f) * speed * 0.35f;
             vy[s] = stormY * speed + (rng.nextFloat() - 0.5f) * speed * 0.35f;
             vz[s] = -KIND_SINK[currentKind] * (0.5f + rng.nextFloat())
                     + (rng.nextFloat() - 0.5f) * 8f;
             age[s] = 0f;
-            life[s] = ParticleBursts.burstLifetime(
-                    KIND_LIFE[currentKind], KIND_LIFE_VAR[currentKind], rng.nextFloat());
-            size[s] = KIND_SIZE[currentKind] * (0.6f + 0.7f * rng.nextFloat());
+            life[s] = ParticleBursts.burstLifetime(lifeBase, lifeVar, rng.nextFloat());
+            size[s] = sizeBase * (0.6f + 0.7f * rng.nextFloat());
         }
 
         float dx = hasPrevCam ? camX - prevCamX : 0f;
@@ -338,14 +412,16 @@ public final class WeatherParticles {
         float uy = -rx * fz;
         float uz = rx * fy - ry * fx;
 
-        float kindAlpha = KIND_ALPHA[currentKind];
+        float kindAlpha = activeDef != null && activeDef.initialColor[3] > 0f
+            ? activeDef.initialColor[3] : KIND_ALPHA[currentKind];
         int out = 0;
         for (int s = 0; s < MAX_PARTICLES; s++) {
             if (age[s] >= life[s]) {
                 continue;
             }
-            float grown = ParticleBursts.growFadeSize(
-                    size[s], age[s], life[s], life[s] * 0.12f, life[s] * 0.3f);
+            float growT = activeDef != null ? activeDef.growTime : life[s] * 0.12f;
+            float fadeT = activeDef != null ? activeDef.fadeTime : life[s] * 0.3f;
+            float grown = ParticleBursts.growFadeSize(size[s], age[s], life[s], growT, fadeT);
             float half = grown * 0.5f;
             float alpha = precipAlpha * kindAlpha
                     * Math.min(1f, grown / Math.max(1e-6f, size[s]));

@@ -5,6 +5,9 @@ import org.junit.jupiter.api.Test;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -131,6 +134,65 @@ class WeatherParticlesTest {
         emitter.step(0.05f, 0f, 0f, 1000f, 0f, 1f, 0f, ash, 1f, 10f, false);
         assertEquals(0, emitter.liveCount());
         assertEquals("", emitter.activeEffect());
+    }
+
+    /** Synthetic ash definition: 20/s, 10 s life (provisional ash is 110/s, 4 s). */
+    private static NifParticleRules.Definition syntheticAsh(float rate, float lifetime) {
+        return NifParticleRules.point(rate, lifetime, 0f, 30f, 25f, 25f, 1f, 1f, 1f, 1f);
+    }
+
+    @Test
+    void emitterDrivenAshUsesDataRateAndLifetime() {
+        // Rate derivation mirrors the upstream counter
+        // (nifloader.cpp:1306-1313 @ f4bec41); ash effect
+        // selection mirrors weather.cpp:664-667 @ f4bec41.
+        WeatherParticles emitter = new WeatherParticles(new Random(7));
+        NifParticleRules.Definition def = syntheticAsh(20f, 10f);
+        emitter.bindEmitter(WeatherParticles.EFFECT_ASH, def);
+        assertSame(def, emitter.boundEmitter(WeatherParticles.EFFECT_ASH));
+        assertNull(emitter.boundEmitter(WeatherParticles.EFFECT_BLIZZARD));
+
+        WeatherTable.Row ash = row(WeatherState.ASHSTORM);
+        // 20/s x 0.05 s = 1 per frame from the data, not ~5 provisional.
+        emitter.step(0.05f, 0f, 0f, 1000f, 0f, 1f, 0f, ash, 1f, 10f, true);
+        assertEquals(1, emitter.liveCount());
+        for (int i = 0; i < 9; i++) {
+            emitter.step(0.05f, 0f, 0f, 1000f, 0f, 1f, 0f, ash, 1f, 10f, true);
+        }
+        assertEquals(10, emitter.liveCount());
+        assertEquals("meshes/ashcloud.nif", emitter.activeEffect());
+
+        // Short data lifetime (0.5 s) caps the stock near rate x life.
+        WeatherParticles shortLived = new WeatherParticles(new Random(7));
+        shortLived.bindEmitter(WeatherParticles.EFFECT_ASH, syntheticAsh(20f, 0.5f));
+        for (int i = 0; i < 20; i++) {
+            shortLived.step(0.05f, 0f, 0f, 1000f, 0f, 1f, 0f, ash, 1f, 10f, true);
+        }
+        assertTrue(shortLived.liveCount() >= 8 && shortLived.liveCount() <= 12,
+            "live " + shortLived.liveCount());
+    }
+
+    @Test
+    void unboundEffectsKeepProvisionalFallback() {
+        WeatherParticles emitter = new WeatherParticles(new Random(7));
+        emitter.bindEmitter(WeatherParticles.EFFECT_ASH, syntheticAsh(20f, 10f));
+        // Clearing the binding restores provisional ash (110/s: ~5 in one frame).
+        emitter.bindEmitter(WeatherParticles.EFFECT_ASH, null);
+        assertNull(emitter.boundEmitter(WeatherParticles.EFFECT_ASH));
+        emitter.step(0.05f, 0f, 0f, 1000f, 0f, 1f, 0f, row(WeatherState.ASHSTORM), 1f, 10f, true);
+        int ashFirst = emitter.liveCount();
+        assertTrue(ashFirst >= 4 && ashFirst <= 7, "provisional ash spawned " + ashFirst);
+
+        // A binding for ash never leaks into blizzard (280/s provisional: ~14).
+        WeatherParticles other = new WeatherParticles(new Random(7));
+        other.bindEmitter(WeatherParticles.EFFECT_ASH, syntheticAsh(20f, 10f));
+        other.step(0.05f, 0f, 0f, 1000f, 0f, 1f, 0f, row(WeatherState.BLIZZARD), 1f, 10f, true);
+        int blizzardFirst = other.liveCount();
+        assertTrue(blizzardFirst >= 13 && blizzardFirst <= 15,
+            "provisional blizzard spawned " + blizzardFirst);
+
+        assertThrows(IllegalArgumentException.class,
+            () -> emitter.bindEmitter("meshes/raincloud.nif", syntheticAsh(20f, 10f)));
     }
 
     @Test

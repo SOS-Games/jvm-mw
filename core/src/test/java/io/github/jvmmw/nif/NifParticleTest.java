@@ -1,0 +1,527 @@
+package io.github.jvmmw.nif;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Morrowind particle records retain their fields (no playback yet).
+ *
+ * <p>Upstream anchors @ f4bec41: components/nif/controller.hpp:111-162
+ * and controller.cpp:180-223 (NiParticleSystemController, with
+ * NiBSPArrayController as alias at controller.hpp:162);
+ * components/nif/particle.hpp:12-149 and particle.cpp:8-165 (modifiers,
+ * colliders, NiParticlesData/NiRotatingParticlesData);
+ * components/nif/data.cpp:87-167 (geometry-data base);
+ * components/nif/particle.hpp:200-491 and particle.cpp:273-631
+ * (NiPSysModifier/emitter records, Gamebryo/Bethesda sections of
+ * niffile.cpp:362-369); components/nif/node.hpp:194-197 (NiParticles).
+ *
+ * <p>Streams are VER_MW, so bools are int32 (NifStream.getBool) and the
+ * >= 4.2.0.2 / >= 10.1.0.0 / >= 10.4.0.1 gated fields are absent. A
+ * trailing NiNode record in most streams proves byte alignment.
+ */
+class NifParticleTest {
+
+    private static void sizedString(ByteBuffer buf, String value) {
+        byte[] raw = value.getBytes(StandardCharsets.ISO_8859_1);
+        buf.putInt(raw.length);
+        buf.put(raw);
+    }
+
+    private static void indexList(ByteBuffer buf, int... indices) {
+        buf.putInt(indices.length);
+        for (int index : indices) {
+            buf.putInt(index);
+        }
+    }
+
+    private static void boolWord(ByteBuffer buf, boolean value) {
+        buf.putInt(value ? 1 : 0); // VER_MW bool is int32
+    }
+
+    /** NiAVObject body (no bounding volume), as in NiLightTest. */
+    private static void avObjectBody(ByteBuffer buf, String name, int extra, int controller) {
+        sizedString(buf, name);
+        buf.putInt(extra);
+        buf.putInt(controller);
+        buf.putShort((short) 0); // flags (u16)
+        buf.putFloat(0f).putFloat(0f).putFloat(0f); // translation
+        for (int i = 0; i < 9; i++) {
+            buf.putFloat(i % 4 == 0 ? 1f : 0f); // rotation
+        }
+        buf.putFloat(1f); // scale
+        buf.putFloat(0f).putFloat(0f).putFloat(0f); // velocity
+        indexList(buf); // properties
+        buf.putInt(0); // has bounding volume (i32 bool at VER_MW)
+    }
+
+    private static void particleNodeBody(ByteBuffer buf, String name, int controller, int data) {
+        avObjectBody(buf, name, -1, controller);
+        buf.putInt(data);
+        buf.putInt(-1); // skin
+    }
+
+    private static NifFile finish(ByteBuffer buf) {
+        buf.putInt(1); // roots
+        buf.putInt(0);
+        buf.flip();
+        byte[] data = new byte[buf.remaining()];
+        buf.get(data);
+        return NifFile.parse(data, "particle-test.nif");
+    }
+
+    private static ByteBuffer startStream(int records) {
+        ByteBuffer buf = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN);
+        buf.put("NetImmerse File Format\n".getBytes(StandardCharsets.ISO_8859_1));
+        buf.putInt(NifStream.VER_MW);
+        buf.putInt(records);
+        return buf;
+    }
+
+    private static void trailingNode(ByteBuffer buf, String name) {
+        sizedString(buf, "NiNode");
+        avObjectBody(buf, name, -1, -1);
+        indexList(buf); // children
+        indexList(buf); // effects
+    }
+
+    /** Empty NiParticlesData body: no arrays present. */
+    private static void minimalParticlesDataBody(ByteBuffer buf) {
+        buf.putShort((short) 0); // numVertices
+        boolWord(buf, false); // vertices
+        boolWord(buf, false); // normals
+        buf.position(buf.position() + 16); // bounding sphere
+        boolWord(buf, false); // colors
+        buf.putShort((short) 0); // dataFlags
+        boolWord(buf, false); // has UVs
+        buf.putShort((short) 0); // numParticles
+        buf.putFloat(0f); // radius
+        buf.putShort((short) 0); // activeCount
+        boolWord(buf, false); // sizes
+    }
+
+    private static void particleInfoBody(ByteBuffer buf, float[] velocity, float[] axis,
+                                         float age, float lifespan, float lastUpdate,
+                                         int spawnGeneration, int code) {
+        buf.putFloat(velocity[0]).putFloat(velocity[1]).putFloat(velocity[2]);
+        buf.putFloat(axis[0]).putFloat(axis[1]).putFloat(axis[2]);
+        buf.putFloat(age).putFloat(lifespan).putFloat(lastUpdate);
+        buf.putShort((short) spawnGeneration);
+        buf.putShort((short) code);
+    }
+
+    private static void controllerBody(ByteBuffer buf) {
+        // NiTimeController base (controller.cpp:19-29 @ f4bec41).
+        buf.putInt(91); // next
+        buf.putShort((short) 0x18); // flags: BSP array at node | at vertex
+        buf.putFloat(1.5f); // frequency
+        buf.putFloat(0.25f); // phase
+        buf.putFloat(0.5f); // timeStart
+        buf.putFloat(9.5f); // timeStop
+        buf.putInt(0); // target
+        buf.putFloat(10f); // speed
+        buf.putFloat(1.25f); // speedVariation
+        buf.putFloat(2.5f); // declination
+        buf.putFloat(0.25f); // declinationVariation
+        buf.putFloat(3.5f); // planarAngle
+        buf.putFloat(0.75f); // planarAngleVariation
+        buf.putFloat(0f).putFloat(0f).putFloat(1f); // initialNormal
+        buf.putFloat(1f).putFloat(0.5f).putFloat(0.25f).putFloat(0.75f); // initialColor
+        buf.putFloat(4.5f); // initialSize
+        buf.putFloat(1.5f); // emitStartTime
+        buf.putFloat(5.5f); // emitStopTime
+        buf.put((byte) 1); // resetParticleSystem (uint8)
+        buf.putFloat(20.5f); // birthRate
+        buf.putFloat(2.5f); // lifetime
+        buf.putFloat(0.5f); // lifetimeVariation
+        buf.putShort((short) 1); // emitFlags: no auto adjust
+        buf.putFloat(2f).putFloat(3f).putFloat(4f); // emitterDimensions
+        buf.putInt(3); // emitter (the trailing NiNode)
+        buf.putShort((short) 2); // numSpawnGenerations
+        buf.putFloat(0.5f); // percentageSpawned
+        buf.putShort((short) 3); // spawnMultiplier
+        buf.putFloat(0.125f); // spawnSpeedChaos
+        buf.putFloat(0.375f); // spawnDirChaos
+        buf.putShort((short) 2); // numParticles
+        buf.putShort((short) 1); // numValid
+        particleInfoBody(buf, new float[] {1f, 2f, 3f}, new float[] {0f, 1f, 0f},
+            0.1f, 2f, 0.2f, 1, 7);
+        particleInfoBody(buf, new float[] {4f, 5f, 6f}, new float[] {1f, 0f, 0f},
+            0.3f, 3f, 0.4f, 0, 9);
+        buf.putInt(77); // emitter modifier link
+        buf.putInt(78); // modifier chain head
+        buf.putInt(79); // collider chain head
+        buf.put((byte) 1); // staticTargetBound (uint8)
+    }
+
+    @Test
+    void parseControllerRetainsFieldsAndLinksNode() {
+        // NiBSPArrayController is the same class upstream
+        // (controller.hpp:162 @ f4bec41), so both names retain alike.
+        for (String ctrlName : new String[] {"NiParticleSystemController", "NiBSPArrayController"}) {
+            ByteBuffer buf = startStream(4);
+            sizedString(buf, "NiParticles");
+            particleNodeBody(buf, "fx", 1, 2);
+            sizedString(buf, ctrlName);
+            controllerBody(buf);
+            sizedString(buf, "NiParticlesData");
+            minimalParticlesDataBody(buf);
+            trailingNode(buf, "emitter");
+
+            NifFile parsed = finish(buf);
+            NiParticleNode node = (NiParticleNode) parsed.records.get(0);
+            assertEquals("NiParticles", node.recordName, ctrlName);
+            assertTrue(node.skipMeshes, ctrlName);
+            assertEquals(1, node.controller, ctrlName);
+            assertEquals(2, node.data, ctrlName);
+            assertEquals("emitter", ((NiAvObject) parsed.get(3)).name, ctrlName);
+
+            NiParticleSystemController pc = (NiParticleSystemController) parsed.records.get(1);
+            assertEquals(ctrlName, pc.recordName);
+            assertEquals(91, pc.next);
+            assertEquals(0x18, pc.flags);
+            assertEquals(1.5f, pc.frequency, 1e-6f);
+            assertEquals(0.25f, pc.phase, 1e-6f);
+            assertEquals(0.5f, pc.timeStart, 1e-6f);
+            assertEquals(9.5f, pc.timeStop, 1e-6f);
+            assertEquals(0, pc.target);
+            assertEquals(10f, pc.speed, 1e-6f);
+            assertEquals(1.25f, pc.speedVariation, 1e-6f);
+            assertEquals(2.5f, pc.declination, 1e-6f);
+            assertEquals(0.25f, pc.declinationVariation, 1e-6f);
+            assertEquals(3.5f, pc.planarAngle, 1e-6f);
+            assertEquals(0.75f, pc.planarAngleVariation, 1e-6f);
+            assertArrayEquals(new float[] {0f, 0f, 1f}, pc.initialNormal, 1e-6f);
+            assertArrayEquals(new float[] {1f, 0.5f, 0.25f, 0.75f}, pc.initialColor, 1e-6f);
+            assertEquals(4.5f, pc.initialSize, 1e-6f);
+            assertEquals(1.5f, pc.emitStartTime, 1e-6f);
+            assertEquals(5.5f, pc.emitStopTime, 1e-6f);
+            assertTrue(pc.resetParticleSystem);
+            assertEquals(20.5f, pc.birthRate, 1e-6f);
+            assertEquals(2.5f, pc.lifetime, 1e-6f);
+            assertEquals(0.5f, pc.lifetimeVariation, 1e-6f);
+            assertEquals(1, pc.emitFlags);
+            assertTrue(pc.noAutoAdjust());
+            assertTrue(pc.emitAtVertex());
+            assertArrayEquals(new float[] {2f, 3f, 4f}, pc.emitterDimensions, 1e-6f);
+            assertEquals(3, pc.emitter);
+            assertEquals(2, pc.numSpawnGenerations);
+            assertEquals(0.5f, pc.percentageSpawned, 1e-6f);
+            assertEquals(3, pc.spawnMultiplier);
+            assertEquals(0.125f, pc.spawnSpeedChaos, 1e-6f);
+            assertEquals(0.375f, pc.spawnDirChaos, 1e-6f);
+            assertEquals(2, pc.numParticles);
+            assertEquals(1, pc.numValid);
+            assertEquals(2, pc.particles.size());
+            NiParticleSystemController.ParticleInfo first = pc.particles.get(0);
+            assertArrayEquals(new float[] {1f, 2f, 3f}, first.velocity, 1e-6f);
+            assertArrayEquals(new float[] {0f, 1f, 0f}, first.rotationAxis, 1e-6f);
+            assertEquals(0.1f, first.age, 1e-6f);
+            assertEquals(2f, first.lifespan, 1e-6f);
+            assertEquals(0.2f, first.lastUpdate, 1e-6f);
+            assertEquals(1, first.spawnGeneration);
+            assertEquals(7, first.code);
+            NiParticleSystemController.ParticleInfo second = pc.particles.get(1);
+            assertArrayEquals(new float[] {4f, 5f, 6f}, second.velocity, 1e-6f);
+            assertEquals(9, second.code);
+            assertEquals(77, pc.emitterModifier);
+            assertEquals(78, pc.modifier);
+            assertEquals(79, pc.collider);
+            assertEquals(1, pc.staticTargetBound);
+        }
+    }
+
+    @Test
+    void parseParticleNodeKindsStayDistinctAndSkipMeshes() {
+        for (String recName : new String[] {"NiParticles", "NiRotatingParticles",
+                "NiAutoNormalParticles"}) {
+            ByteBuffer buf = startStream(1);
+            sizedString(buf, recName);
+            particleNodeBody(buf, "kind", -1, 5);
+            NifFile parsed = finish(buf);
+
+            NiParticleNode node = (NiParticleNode) parsed.records.get(0);
+            assertEquals(NiParticleNode.class, node.getClass(), recName);
+            assertEquals(recName, node.recordName);
+            assertTrue(node.skipMeshes, recName);
+            assertEquals(5, node.data, recName);
+            assertEquals("kind", node.name, recName);
+        }
+    }
+
+    @Test
+    void parseEachModifierRetainsFieldsAndStaysAligned() {
+        ByteBuffer buf = startStream(8);
+        // NiParticleGrowFade (particle.cpp:21-26 @ f4bec41).
+        sizedString(buf, "NiParticleGrowFade");
+        buf.putInt(61).putInt(51);
+        buf.putFloat(0.3f).putFloat(0.8f);
+        // NiGravity (particle.cpp:42-52 @ f4bec41).
+        sizedString(buf, "NiGravity");
+        buf.putInt(62).putInt(52);
+        buf.putFloat(0.9f).putFloat(-627f).putInt(1);
+        buf.putFloat(1f).putFloat(2f).putFloat(3f);
+        buf.putFloat(0f).putFloat(0f).putFloat(-1f);
+        // NiParticleColorModifier (particle.cpp:28-33 @ f4bec41).
+        sizedString(buf, "NiParticleColorModifier");
+        buf.putInt(63).putInt(53);
+        buf.putInt(5);
+        // NiParticleRotation (particle.cpp:100-107 @ f4bec41).
+        sizedString(buf, "NiParticleRotation");
+        buf.putInt(64).putInt(54);
+        buf.put((byte) 1);
+        buf.putFloat(0f).putFloat(1f).putFloat(0f);
+        buf.putFloat(2.5f);
+        // NiParticleBomb (particle.cpp:54-66 @ f4bec41).
+        sizedString(buf, "NiParticleBomb");
+        buf.putInt(65).putInt(55);
+        buf.putFloat(10f).putFloat(1f).putFloat(50f).putFloat(0.5f);
+        buf.putInt(2).putInt(1);
+        buf.putFloat(4f).putFloat(5f).putFloat(6f);
+        buf.putFloat(0f).putFloat(1f).putFloat(0f);
+        // NiPlanarCollider (particle.cpp:68-90 @ f4bec41).
+        sizedString(buf, "NiPlanarCollider");
+        buf.putInt(66).putInt(56);
+        buf.putFloat(0.4f);
+        buf.putFloat(3f).putFloat(4f);
+        buf.putFloat(7f).putFloat(8f).putFloat(9f);
+        buf.putFloat(1f).putFloat(0f).putFloat(0f);
+        buf.putFloat(0f).putFloat(1f).putFloat(0f);
+        buf.putFloat(0f).putFloat(0f).putFloat(1f);
+        buf.putFloat(12f);
+        // NiSphericalCollider (particle.cpp:68-98 @ f4bec41).
+        sizedString(buf, "NiSphericalCollider");
+        buf.putInt(67).putInt(57);
+        buf.putFloat(0.6f).putFloat(5f);
+        buf.putFloat(1f).putFloat(1f).putFloat(1f);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiParticleGrowFade gf = (NiParticleGrowFade) parsed.records.get(0);
+        assertEquals(61, gf.next);
+        assertEquals(51, gf.controller);
+        assertEquals(0.3f, gf.growTime, 1e-6f);
+        assertEquals(0.8f, gf.fadeTime, 1e-6f);
+
+        NiGravity grav = (NiGravity) parsed.records.get(1);
+        assertEquals(62, grav.next);
+        assertEquals(52, grav.controller);
+        assertEquals(0.9f, grav.decay, 1e-6f);
+        assertEquals(-627f, grav.force, 1e-6f);
+        assertEquals(NiGravity.FORCE_POINT, grav.type);
+        assertArrayEquals(new float[] {1f, 2f, 3f}, grav.position, 1e-6f);
+        assertArrayEquals(new float[] {0f, 0f, -1f}, grav.direction, 1e-6f);
+
+        NiParticleColorModifier cm = (NiParticleColorModifier) parsed.records.get(2);
+        assertEquals(63, cm.next);
+        assertEquals(53, cm.controller);
+        assertEquals(5, cm.data);
+
+        NiParticleRotation rot = (NiParticleRotation) parsed.records.get(3);
+        assertEquals(64, rot.next);
+        assertEquals(54, rot.controller);
+        assertTrue(rot.randomInitialAxis);
+        assertArrayEquals(new float[] {0f, 1f, 0f}, rot.initialAxis, 1e-6f);
+        assertEquals(2.5f, rot.rotationSpeed, 1e-6f);
+
+        NiParticleBomb bomb = (NiParticleBomb) parsed.records.get(4);
+        assertEquals(65, bomb.next);
+        assertEquals(55, bomb.controller);
+        assertEquals(10f, bomb.range, 1e-6f);
+        assertEquals(1f, bomb.duration, 1e-6f);
+        assertEquals(50f, bomb.strength, 1e-6f);
+        assertEquals(0.5f, bomb.startTime, 1e-6f);
+        assertEquals(NiParticleBomb.DECAY_EXPONENTIAL, bomb.decayType);
+        assertEquals(NiParticleBomb.SYMMETRY_CYLINDRICAL, bomb.symmetryType);
+        assertArrayEquals(new float[] {4f, 5f, 6f}, bomb.position, 1e-6f);
+        assertArrayEquals(new float[] {0f, 1f, 0f}, bomb.direction, 1e-6f);
+
+        NiPlanarCollider planar = (NiPlanarCollider) parsed.records.get(5);
+        assertEquals(66, planar.next);
+        assertEquals(56, planar.controller);
+        assertEquals(0.4f, planar.bounceFactor, 1e-6f);
+        assertFalse(planar.spawnOnCollision);
+        assertFalse(planar.dieOnCollision);
+        assertArrayEquals(new float[] {3f, 4f}, planar.extents, 1e-6f);
+        assertArrayEquals(new float[] {7f, 8f, 9f}, planar.position, 1e-6f);
+        assertArrayEquals(new float[] {1f, 0f, 0f}, planar.xVector, 1e-6f);
+        assertArrayEquals(new float[] {0f, 1f, 0f}, planar.yVector, 1e-6f);
+        assertArrayEquals(new float[] {0f, 0f, 1f}, planar.planeNormal, 1e-6f);
+        assertEquals(12f, planar.planeDistance, 1e-6f);
+
+        NiSphericalCollider spherical = (NiSphericalCollider) parsed.records.get(6);
+        assertEquals(67, spherical.next);
+        assertEquals(57, spherical.controller);
+        assertEquals(0.6f, spherical.bounceFactor, 1e-6f);
+        assertEquals(5f, spherical.radius, 1e-6f);
+        assertArrayEquals(new float[] {1f, 1f, 1f}, spherical.center, 1e-6f);
+
+        assertEquals("after", ((NiAvObject) parsed.records.get(7)).name);
+    }
+
+    @Test
+    void parseParticlesDataRetainsArrays() {
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiParticlesData");
+        buf.putShort((short) 2); // numVertices
+        boolWord(buf, true);
+        buf.putFloat(1f).putFloat(2f).putFloat(3f).putFloat(4f).putFloat(5f).putFloat(6f);
+        boolWord(buf, true);
+        buf.putFloat(0f).putFloat(0f).putFloat(1f).putFloat(0f).putFloat(1f).putFloat(0f);
+        buf.position(buf.position() + 16); // bounding sphere
+        boolWord(buf, true);
+        buf.putFloat(1f).putFloat(0f).putFloat(0f).putFloat(1f);
+        buf.putFloat(0f).putFloat(1f).putFloat(0f).putFloat(0.5f);
+        buf.putShort((short) 2); // dataFlags = UV set count at VER_MW
+        boolWord(buf, true); // has UVs
+        buf.putFloat(0f).putFloat(0f).putFloat(0.5f).putFloat(0.5f); // UV set 1 (retained)
+        buf.putFloat(9f).putFloat(9f).putFloat(8f).putFloat(8f); // UV set 2 (skipped)
+        buf.putShort((short) 3); // numParticles
+        buf.putFloat(2.5f); // radius
+        buf.putShort((short) 2); // activeCount
+        boolWord(buf, true); // sizes
+        buf.putFloat(1.5f).putFloat(2.5f);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiParticlesData data = (NiParticlesData) parsed.records.get(0);
+        assertFalse(data instanceof NiRotatingParticlesData);
+        assertEquals(2, data.numVertices);
+        assertArrayEquals(new float[] {1f, 2f, 3f, 4f, 5f, 6f}, data.vertices, 1e-6f);
+        assertArrayEquals(new float[] {0f, 0f, 1f, 0f, 1f, 0f}, data.normals, 1e-6f);
+        assertArrayEquals(new float[] {1f, 0f, 0f, 1f, 0f, 1f, 0f, 0.5f}, data.colors, 1e-6f);
+        assertArrayEquals(new float[] {0f, 0f, 0.5f, 0.5f}, data.uvs, 1e-6f);
+        assertEquals(2, data.dataFlags);
+        assertEquals(3, data.numParticles);
+        assertArrayEquals(new float[] {2.5f}, data.radii, 1e-6f);
+        assertEquals(2, data.activeCount);
+        assertArrayEquals(new float[] {1.5f, 2.5f}, data.sizes, 1e-6f);
+        assertEquals(0, data.rotations.length);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    @Test
+    void parseRotatingParticlesDataRetainsRotations() {
+        ByteBuffer buf = startStream(2);
+        sizedString(buf, "NiRotatingParticlesData");
+        buf.putShort((short) 2); // numVertices
+        boolWord(buf, false); // vertices
+        boolWord(buf, false); // normals
+        buf.position(buf.position() + 16); // bounding sphere
+        boolWord(buf, false); // colors
+        buf.putShort((short) 0); // dataFlags
+        boolWord(buf, false); // has UVs
+        buf.putShort((short) 1); // numParticles
+        buf.putFloat(1f); // radius
+        buf.putShort((short) 1); // activeCount
+        boolWord(buf, false); // sizes
+        boolWord(buf, true); // rotations (rotating data only)
+        buf.putFloat(1f).putFloat(0f).putFloat(0f).putFloat(0f);
+        buf.putFloat(0f).putFloat(1f).putFloat(0f).putFloat(0f);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiRotatingParticlesData data = (NiRotatingParticlesData) parsed.records.get(0);
+        assertEquals("NiRotatingParticlesData", data.recordName);
+        assertArrayEquals(new float[] {1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f}, data.rotations, 1e-6f);
+        assertEquals(0, data.vertices.length);
+        assertEquals("after", ((NiAvObject) parsed.records.get(1)).name);
+    }
+
+    /** NiPSysModifier + NiPSysEmitter body at VER_MW (no radiusVariation). */
+    private static void psysEmitterBody(ByteBuffer buf, String name, int target, boolean active,
+                                        float speed, float lifespan) {
+        sizedString(buf, name);
+        buf.putInt(1000); // order: Emitter
+        buf.putInt(target);
+        boolWord(buf, active);
+        buf.putFloat(speed).putFloat(0.5f);
+        buf.putFloat(0.25f).putFloat(0.05f);
+        buf.putFloat(1.5f).putFloat(0.15f);
+        buf.putFloat(1f).putFloat(0.5f).putFloat(0.25f).putFloat(1f); // initialColor
+        buf.putFloat(2.5f); // initialRadius
+        buf.putFloat(lifespan).putFloat(0.75f);
+    }
+
+    @Test
+    void parsePSysEmittersRetainFieldsAndStayAligned() {
+        ByteBuffer buf = startStream(6);
+        sizedString(buf, "NiPSysBoxEmitter");
+        psysEmitterBody(buf, "box", -1, true, 5f, 3f);
+        buf.putFloat(7f).putFloat(8f).putFloat(9f); // width, height, depth
+        sizedString(buf, "NiPSysCylinderEmitter");
+        psysEmitterBody(buf, "cyl", -1, true, 6f, 4f);
+        buf.putFloat(6f).putFloat(11f); // radius, height
+        sizedString(buf, "NiPSysSphereEmitter");
+        psysEmitterBody(buf, "sph", -1, true, 7f, 5f);
+        buf.putFloat(4.5f); // radius
+        sizedString(buf, "NiPSysMeshEmitter");
+        psysEmitterBody(buf, "mesh", 78, false, 8f, 6f);
+        indexList(buf, 9, 10); // emitterMeshes
+        buf.putInt(2).putInt(1); // initialVelocityType, emissionType
+        buf.putFloat(0f).putFloat(0f).putFloat(1f); // emissionAxis
+        sizedString(buf, "BSPSysArrayEmitter");
+        psysEmitterBody(buf, "bsarray", -1, true, 9f, 7f);
+        trailingNode(buf, "after");
+
+        NifFile parsed = finish(buf);
+        NiPSysBoxEmitter box = (NiPSysBoxEmitter) parsed.records.get(0);
+        assertEquals("box", box.name);
+        assertEquals(1000, box.order);
+        assertEquals(-1, box.target);
+        assertTrue(box.active);
+        assertEquals(5f, box.speed, 1e-6f);
+        assertEquals(0.5f, box.speedVariation, 1e-6f);
+        assertEquals(0.25f, box.declination, 1e-6f);
+        assertEquals(1.5f, box.planarAngle, 1e-6f);
+        assertArrayEquals(new float[] {1f, 0.5f, 0.25f, 1f}, box.initialColor, 1e-6f);
+        assertEquals(2.5f, box.initialRadius, 1e-6f);
+        assertEquals(0f, box.radiusVariation, 1e-6f); // gated >= 10.4.0.1, absent at VER_MW
+        assertEquals(3f, box.lifespan, 1e-6f);
+        assertEquals(0.75f, box.lifespanVariation, 1e-6f);
+        assertEquals(-1, box.emitterObject); // gated >= 10.1.0.0, absent at VER_MW
+        assertEquals(7f, box.width, 1e-6f);
+        assertEquals(8f, box.height, 1e-6f);
+        assertEquals(9f, box.depth, 1e-6f);
+
+        NiPSysCylinderEmitter cyl = (NiPSysCylinderEmitter) parsed.records.get(1);
+        assertEquals("cyl", cyl.name);
+        assertEquals(6f, cyl.radius, 1e-6f);
+        assertEquals(11f, cyl.height, 1e-6f);
+
+        NiPSysSphereEmitter sph = (NiPSysSphereEmitter) parsed.records.get(2);
+        assertEquals("sph", sph.name);
+        assertEquals(4.5f, sph.radius, 1e-6f);
+
+        NiPSysMeshEmitter mesh = (NiPSysMeshEmitter) parsed.records.get(3);
+        assertEquals("mesh", mesh.name);
+        assertEquals(78, mesh.target);
+        assertFalse(mesh.active);
+        assertEquals(8f, mesh.speed, 1e-6f);
+        assertEquals(List.of(9, 10), mesh.emitterMeshes);
+        assertEquals(2, mesh.initialVelocityType);
+        assertEquals(1, mesh.emissionType);
+        assertArrayEquals(new float[] {0f, 0f, 1f}, mesh.emissionAxis, 1e-6f);
+
+        // BSPSysArrayEmitter constructs the plain volume emitter
+        // upstream (niffile.cpp:369 @ f4bec41): no dimension floats.
+        NiPSysVolumeEmitter bs = (NiPSysVolumeEmitter) parsed.records.get(4);
+        assertEquals(NiPSysVolumeEmitter.class, bs.getClass());
+        assertEquals("bsarray", bs.name);
+        assertEquals(9f, bs.speed, 1e-6f);
+        assertEquals(7f, bs.lifespan, 1e-6f);
+
+        assertEquals("after", ((NiAvObject) parsed.records.get(5)).name);
+    }
+}
+
+

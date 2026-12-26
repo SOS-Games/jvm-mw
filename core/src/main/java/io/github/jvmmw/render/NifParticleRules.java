@@ -1,0 +1,455 @@
+package io.github.jvmmw.render;
+
+import io.github.jvmmw.nif.NiAlphaProperty;
+import io.github.jvmmw.nif.NiGravity;
+import io.github.jvmmw.nif.NiKeyframeController;
+import io.github.jvmmw.nif.NiParticleBomb;
+import io.github.jvmmw.nif.NiParticleCollider;
+import io.github.jvmmw.nif.NiParticleColorModifier;
+import io.github.jvmmw.nif.NiParticleGrowFade;
+import io.github.jvmmw.nif.NiParticleModifier;
+import io.github.jvmmw.nif.NiParticleRotation;
+import io.github.jvmmw.nif.NiParticleNode;
+import io.github.jvmmw.nif.NiParticleSystemController;
+import io.github.jvmmw.nif.NiParticlesData;
+import io.github.jvmmw.nif.NiSourceTexture;
+import io.github.jvmmw.nif.NiTexturingProperty;
+import io.github.jvmmw.nif.NifRecord;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+
+/**
+ * Pure simulation rules for playing retained NIF particle data
+ * (P1 parser retention: NiParticleSystemController +
+ * NiParticlesData + modifier chains), with the emitter mathematics
+ * of OpenMW's loader quoted at the pin. No GL and no LibGDX types:
+ * {@link NifParticlePlayer} owns the pooled storage and the shared
+ * SceneNode/MeshGpu draw path (the ParticleBursts pattern), this
+ * class owns definitions and per-particle curves so headless tests
+ * can drive both without a GL context. Randomness is injected by
+ * the caller (seeded in tests, {@code new Random()} at runtime),
+ * matching RainEmitter's constructor seam.
+ *
+ * <p>Played this slice: constant-rate emission (birth rate or the
+ * loader auto-rate), box-placer spawn offsets, cone shooter
+ * velocity, lifetime with variation, grow/fade size, wind/point
+ * gravity, constant initial colour, and the stored initial
+ * particle state carried by the controller/data records.
+ * Retained but exposed only (see {@link Definition}): colour-key
+ * curves (NiColorData keys are still discarded by the parser's
+ * ControllerDataStub, NifFile.java @ HEAD), particle bombs,
+ * rotation modifiers, colliders, spawn-on-death fields, the
+ * BSPArrayController at-vertex geometry emitter, and PSys emitter
+ * records (unreachable in VER_MW files). Where MW data lacks a
+ * field the loader leaves the upstream default in place; the two
+ * Java-side pool caps in NifParticlePlayer are marked provisional.
+ */
+public final class NifParticleRules {
+
+    private NifParticleRules() {
+    }
+
+    /** One retained NiGravity, copied by value (particle.hpp:37-66 @ f4bec41). */
+    public static final class GravitySpec {
+        public float decay;
+        public float force;
+        public int type;
+        public final float[] position = new float[3];
+        public final float[] direction = new float[3];
+
+        GravitySpec(NiGravity src) {
+            decay = src.decay;
+            force = src.force;
+            type = src.type;
+            System.arraycopy(src.position, 0, position, 0, 3);
+            System.arraycopy(src.direction, 0, direction, 0, 3);
+        }
+    }
+
+    /**
+     * Immutable-ish emitter definition: plain fields resolved once
+     * at bind time from the retained records (or supplied directly
+     * by a migrating caller such as the burst/weather worker via
+     * {@link #point}). Angles are radians, sizes/lengths are NIF
+     * units, and the cone is the pin's ParticleShooter cone
+     * (particle.cpp:203-217 @ f4bec41).
+     */
+    public static final class Definition {
+        /** Particles per second (loader counter, nifloader.cpp:1306-1313 @ f4bec41). */
+        public float rate;
+        public float speedMin;
+        public float speedMax;
+        public float planarAngle;
+        public float planarAngleVariation;
+        public float declination;
+        public float declinationVariation;
+        public float lifetime;
+        public float lifetimeVariation;
+        /** Template size every fresh particle starts from (nifloader.cpp:1401-1402 @ f4bec41). */
+        public float initialSize;
+        public final float[] initialColor = new float[] {1f, 1f, 1f, 1f};
+        /** Half extents of the box placer (emitterDimensions / 2, nifloader.cpp:1331-1333 @ f4bec41). */
+        public final float[] halfExtents = new float[3];
+        /** Pool quota hint: data particle count when present, else stored count (nifloader.cpp:1246,1251 @ f4bec41); 0 = unknown. */
+        public int quota;
+        /** One-shot burst count hint (stored active count when present, else quota sources); 0 = caller default. */
+        public int burstCount;
+        /** Grow/fade times; both 0 when no NiParticleGrowFade is chained (affector no-op, particle.cpp:249-252 @ f4bec41). */
+        public float growTime;
+        public float fadeTime;
+        /** Played gravity modifiers, in chain order (particle.cpp:314-347 @ f4bec41). */
+        public final List<GravitySpec> gravities = new ArrayList<>();
+        /** NiColorData record index from NiParticleColorModifier, -1 = none. Keys are not retained yet; curve is constant colour until the parser keeps them. */
+        public int colorModifierData = -1;
+        /** Optional colour keys (times ascending, RGBA flattened); null = constant initialColor. Set only when a caller has real keys. */
+        public float[] colorKeyTimes;
+        public float[] colorKeyColors;
+        // Retained-but-not-played this slice (exposed for the next slice).
+        public boolean hasBomb;
+        public boolean hasRotation;
+        public boolean hasCollider;
+        public int emitterIndex = -1;
+        public int emitterModifierIndex = -1;
+        public boolean atVertexEmitter;
+        public int numSpawnGenerations;
+        public float percentageSpawned;
+        public int spawnMultiplier;
+        public float spawnSpeedChaos;
+        public float spawnDirChaos;
+        /** Material hints resolved from the node properties at bind time. */
+        public String texturePath = "";
+        public boolean alphaBlend = true;
+        /** Stored initial state for seeding (references, not copies): controller ParticleInfo list + data vertex/size arrays. */
+        public List<NiParticleSystemController.ParticleInfo> storedParticles;
+        public NiParticlesData particlesData;
+    }
+
+    /**
+     * Loader auto-rate (nifloader.cpp:1312-1313 @ f4bec41): stored
+     * particle count over mean lifetime. Zero-lifetime systems emit
+     * nothing (nifloader.cpp:1309-1310 @ f4bec41).
+     */
+    // OpenMW components/nifosg/nifloader.cpp:1307-1313 @ f4bec41
+    public static float emissionRate(NiParticleSystemController ctrl) {
+        if (ctrl.noAutoAdjust()) {
+            return ctrl.birthRate;
+        }
+        if (ctrl.lifetime == 0f && ctrl.lifetimeVariation == 0f) {
+            return 0f;
+        }
+        return ctrl.particles.size() / (ctrl.lifetime + ctrl.lifetimeVariation / 2f);
+    }
+
+    /**
+     * Definition from the controller alone (the VER_MW emitter is
+     * the controller itself; there is no emitter record type at
+     * 4.0.0.2). Speed range is speed ± variation/2 and the cone
+     * angles pass through unchanged (nifloader.cpp:1317-1320
+     * @ f4bec41); quota falls back to the stored count when no
+     * data record is given (nifloader.cpp:1246 @ f4bec41).
+     */
+    public static Definition fromController(NiParticleSystemController ctrl, NiParticlesData data) {
+        Definition def = new Definition();
+        def.rate = emissionRate(ctrl);
+        def.speedMin = ctrl.speed - ctrl.speedVariation * 0.5f;
+        def.speedMax = ctrl.speed + ctrl.speedVariation * 0.5f;
+        def.planarAngle = ctrl.planarAngle;
+        def.planarAngleVariation = ctrl.planarAngleVariation;
+        def.declination = ctrl.declination;
+        def.declinationVariation = ctrl.declinationVariation;
+        def.lifetime = ctrl.lifetime;
+        def.lifetimeVariation = ctrl.lifetimeVariation;
+        def.initialSize = ctrl.initialSize;
+        System.arraycopy(ctrl.initialColor, 0, def.initialColor, 0, 4);
+        for (int i = 0; i < 3; i++) {
+            def.halfExtents[i] = ctrl.emitterDimensions[i] / 2f;
+        }
+        def.quota = data != null && data.numParticles > 0
+            ? data.numParticles : ctrl.particles.size();
+        def.burstCount = data != null && data.activeCount > 0 ? data.activeCount
+            : ctrl.numParticles > 0 ? ctrl.numParticles : ctrl.particles.size();
+        def.emitterIndex = ctrl.emitter;
+        def.emitterModifierIndex = ctrl.emitterModifier;
+        def.atVertexEmitter = ctrl.emitAtVertex();
+        def.numSpawnGenerations = ctrl.numSpawnGenerations;
+        def.percentageSpawned = ctrl.percentageSpawned;
+        def.spawnMultiplier = ctrl.spawnMultiplier;
+        def.spawnSpeedChaos = ctrl.spawnSpeedChaos;
+        def.spawnDirChaos = ctrl.spawnDirChaos;
+        def.storedParticles = ctrl.particles;
+        def.particlesData = data;
+        return def;
+    }
+
+    /**
+     * Plain point-emitter definition for callers that already know
+     * their numbers (bursts/weather migration): no NIF records, no
+     * box volume, full-sphere cone in the ParticleBursts v1 mould
+     * (horizontal spread PI, vertical PI/2 — provisional Java kind,
+     * kept so migrated bursts keep today's look). Rate 0 with
+     * {@link NifParticlePlayer#emitBurst} gives one-shot bursts.
+     */
+    public static Definition point(float rate, float lifetime, float lifetimeVariation,
+                                   float size, float speedMin, float speedMax,
+                                   float r, float g, float b, float a) {
+        Definition def = new Definition();
+        def.rate = rate;
+        def.lifetime = lifetime;
+        def.lifetimeVariation = lifetimeVariation;
+        def.initialSize = size;
+        def.speedMin = speedMin;
+        def.speedMax = speedMax;
+        def.planarAngleVariation = (float) Math.PI;
+        def.declinationVariation = (float) (Math.PI / 2);
+        def.initialColor[0] = r;
+        def.initialColor[1] = g;
+        def.initialColor[2] = b;
+        def.initialColor[3] = a;
+        return def;
+    }
+
+    /**
+     * Full bind from a parsed file: finds the node's particle
+     * controller in its controller chain (nifloader.cpp:1372-1380
+     * @ f4bec41), resolves the data record, walks the modifier and
+     * collider chains, and pulls texture/alpha hints from the node
+     * properties. Returns null when the node carries no particle
+     * controller. Only NiKeyframeController links can be followed
+     * past (the other retained controller kind); an unknown link
+     * stops the walk, mirroring "no playable controller found".
+     */
+    public static Definition bind(List<NifRecord> records, NiParticleNode node) {
+        if (records == null || node == null) {
+            return null;
+        }
+        NiParticleSystemController ctrl = null;
+        int idx = node.controller;
+        int guard = 0;
+        while (idx >= 0 && idx < records.size() && guard++ <= records.size()) {
+            NifRecord rec = records.get(idx);
+            if (rec instanceof NiParticleSystemController particle) {
+                ctrl = particle;
+                break;
+            }
+            if (rec instanceof NiKeyframeController keyframe) {
+                idx = keyframe.next;
+            } else {
+                break;
+            }
+        }
+        if (ctrl == null) {
+            return null;
+        }
+        NiParticlesData data = node.data >= 0 && node.data < records.size()
+            && records.get(node.data) instanceof NiParticlesData particles
+            ? particles : null;
+        Definition def = fromController(ctrl, data);
+        applyModifierChain(records, ctrl.modifier, def);
+        applyModifierChain(records, ctrl.collider, def);
+        applyMaterialHints(records, node, def);
+        return def;
+    }
+
+    private static void applyModifierChain(List<NifRecord> records, int head, Definition def) {
+        int idx = head;
+        int guard = 0;
+        while (idx >= 0 && idx < records.size() && guard++ <= records.size()) {
+            NifRecord rec = records.get(idx);
+            if (rec instanceof NiParticleGrowFade growFade) {
+                def.growTime = growFade.growTime;
+                def.fadeTime = growFade.fadeTime;
+            } else if (rec instanceof NiGravity gravity) {
+                def.gravities.add(new GravitySpec(gravity));
+            } else if (rec instanceof NiParticleColorModifier color) {
+                def.colorModifierData = color.data;
+            } else if (rec instanceof NiParticleBomb) {
+                def.hasBomb = true;
+            } else if (rec instanceof NiParticleRotation) {
+                def.hasRotation = true;
+            } else if (rec instanceof NiParticleCollider) {
+                def.hasCollider = true;
+            } else if (rec instanceof NiParticleModifier) {
+                // Unknown retained modifier kind: exposed only.
+            } else {
+                break;
+            }
+            idx = ((NiParticleModifier) rec).next;
+        }
+    }
+
+    private static void applyMaterialHints(List<NifRecord> records, NiParticleNode node, Definition def) {
+        for (int propIdx : node.properties) {
+            if (propIdx < 0 || propIdx >= records.size()) {
+                continue;
+            }
+            NifRecord prop = records.get(propIdx);
+            if (prop instanceof NiTexturingProperty texturing && !texturing.textures.isEmpty()) {
+                int src = texturing.textures.get(0).source;
+                if (src >= 0 && src < records.size()
+                        && records.get(src) instanceof NiSourceTexture texture
+                        && texture.external) {
+                    def.texturePath = texture.file == null ? "" : texture.file;
+                }
+            } else if (prop instanceof NiAlphaProperty alpha) {
+                def.alphaBlend = alpha.blending();
+            }
+        }
+    }
+
+    // ---- Pure shooter / affector math (pin-quoted) ----
+
+    /** std::numeric_limits&lt;float&gt;::epsilon() (particle.cpp:215-216 @ f4bec41). */
+    public static final float LIFE_EPSILON = 1.1920929E-7f;
+    /** osgParticle gravity magic (particle.cpp:316 @ f4bec41). */
+    public static final float GRAVITY_MAGIC = 1.6f;
+
+    // OpenMW components/nifosg/particle.cpp:211 @ f4bec41
+    public static float shooterSpeed(float min, float max, float roll) {
+        return min + (max - min) * roll;
+    }
+
+    /**
+     * ParticleShooter cone (particle.cpp:205-209 @ f4bec41):
+     * dir = Quat(vdir, Y) * Quat(hdir, Z) * (0,0,1), angles centred
+     * on the base angles with (2*roll-1) spread. Composed here as
+     * two plain rotations on the base vector, in pin order.
+     */
+    public static void coneDirection(float hAngle, float vAngle, float hSpread,
+                                     float vSpread, float rollH, float rollV,
+                                     float[] out) {
+        float hdir = hAngle + hSpread * (2f * rollH - 1f);
+        float vdir = vAngle + vSpread * (2f * rollV - 1f);
+        // Rotate (0,0,1) about Z by hdir, then about Y by vdir.
+        float cosH = (float) Math.cos(hdir);
+        float sinH = (float) Math.sin(hdir);
+        float x = 0f;
+        float y = 0f;
+        float z = 1f;
+        float xr = x * cosH - y * sinH;
+        float yr = x * sinH + y * cosH;
+        x = xr;
+        y = yr;
+        float cosV = (float) Math.cos(vdir);
+        float sinV = (float) Math.sin(vdir);
+        out[0] = x * cosV + z * sinV;
+        out[1] = y;
+        out[2] = -x * sinV + z * cosV;
+    }
+
+    // OpenMW components/nifosg/particle.cpp:215-216 @ f4bec41:
+    // variation is ADDED (not ±half), floored at float epsilon.
+    public static float burstLifetime(float lifeBase, float lifeVar, float roll) {
+        return Math.max(LIFE_EPSILON, lifeBase + lifeVar * roll);
+    }
+
+    // OpenMW components/nifosg/particle.cpp:246-254 @ f4bec41
+    public static float growFadeSize(float base, float age, float life,
+                                     float growTime, float fadeTime) {
+        float size = base;
+        if (age < growTime && growTime != 0f) {
+            size *= age / growTime;
+        }
+        if (life - age < fadeTime && fadeTime != 0f) {
+            size *= (life - age) / fadeTime;
+        }
+        return size;
+    }
+
+    /** Uniform offset inside the box placer volume (nifloader.cpp:1331-1333 @ f4bec41). */
+    public static void boxOffset(Definition def, Random rng, float[] out) {
+        out[0] = (rng.nextFloat() * 2f - 1f) * def.halfExtents[0];
+        out[1] = (rng.nextFloat() * 2f - 1f) * def.halfExtents[1];
+        out[2] = (rng.nextFloat() * 2f - 1f) * def.halfExtents[2];
+    }
+
+    /**
+     * Gravity velocity delta for one particle (particle.cpp:314-347
+     * @ f4bec41): wind blows along the normalised direction, point
+     * pulls toward the position; optional exponential decay by
+     * distance to the gravity plane (wind) or point. Positions and
+     * direction must already be in the integrator's space (the
+     * player transforms the local spec once at spawn, as upstream
+     * caches world pos/dir in beginOperate, particle.cpp:307-311
+     * @ f4bec41).
+     */
+    public static void gravityDeltaVel(float force, int type, float decay,
+                                       float gx, float gy, float gz,
+                                       float dx, float dy, float dz,
+                                       float px, float py, float pz,
+                                       float dt, float[] out) {
+        float factor = 1f;
+        float ux = dx;
+        float uy = dy;
+        float uz = dz;
+        if (type == NiGravity.FORCE_POINT) {
+            ux = gx - px;
+            uy = gy - py;
+            uz = gz - pz;
+            float len = (float) Math.sqrt(ux * ux + uy * uy + uz * uz);
+            if (len <= 1e-9f) {
+                out[0] = out[1] = out[2] = 0f;
+                return;
+            }
+            if (decay != 0f) {
+                factor = (float) Math.exp(-decay * len);
+            }
+            ux /= len;
+            uy /= len;
+            uz /= len;
+        } else {
+            float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (len <= 1e-9f) {
+                out[0] = out[1] = out[2] = 0f;
+                return;
+            }
+            ux /= len;
+            uy /= len;
+            uz /= len;
+            if (decay != 0f) {
+                float dist = Math.abs((px - gx) * ux + (py - gy) * uy + (pz - gz) * uz);
+                factor = (float) Math.exp(-decay * dist);
+            }
+        }
+        float scale = force * dt * factor * GRAVITY_MAGIC;
+        out[0] = ux * scale;
+        out[1] = uy * scale;
+        out[2] = uz * scale;
+    }
+
+    /**
+     * Colour at an age fraction (ParticleColorAffector,
+     * particle.cpp:269-278 @ f4bec41): linear interpolation over
+     * the key map at time = age/life, alpha carried separately.
+     * Without retained keys (the parser still discards NiColorData
+     * keys this slice) this is the constant initial colour.
+     */
+    public static void colorAt(Definition def, float age, float life, float[] out) {
+        float[] times = def.colorKeyTimes;
+        float[] colors = def.colorKeyColors;
+        if (times == null || colors == null || times.length == 0 || life <= 0f) {
+            System.arraycopy(def.initialColor, 0, out, 0, 4);
+            return;
+        }
+        float t = age / life;
+        int last = times.length - 1;
+        if (t <= times[0]) {
+            System.arraycopy(colors, 0, out, 0, 4);
+            return;
+        }
+        if (t >= times[last]) {
+            System.arraycopy(colors, last * 4, out, 0, 4);
+            return;
+        }
+        int i = 0;
+        while (i < last && times[i + 1] < t) {
+            i++;
+        }
+        float span = times[i + 1] - times[i];
+        float f = span > 0f ? (t - times[i]) / span : 0f;
+        for (int c = 0; c < 4; c++) {
+            out[c] = colors[i * 4 + c] + (colors[(i + 1) * 4 + c] - colors[i * 4 + c]) * f;
+        }
+    }
+}

@@ -3,8 +3,10 @@ package io.github.jvmmw.render;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.Quaternion;
 import com.badlogic.gdx.math.Vector3;
 import io.github.jvmmw.debug.DebugVars;
+import io.github.jvmmw.nif.NiGravity;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -15,17 +17,31 @@ import java.util.Random;
  *
  * <p>Upstream spell hits spawn NIF instances whose
  * NiParticleSystemController modifiers drive emission
- * (spellcasting.cpp:559-592 @ f4bec41); Java cannot play those
- * emitters yet, so v1 is a bounded substitute: a pooled burst at
- * the already-computed hit point, with the upstream emitter
- * mathematics applied literally (ParticleShooter,
- * GrowFadeAffector, gravity magic 1.6, auto-rate). Burst
- * life/size/speed kinds are provisional Java constants (upstream
- * values live in uninspected VFX NIF assets), never MGEF-derived.
- * Rotation is omitted: upstream leaves NiParticleRotation unused
- * (nifloader.cpp:1212-1215 @ f4bec41). The pool core is GL-free;
- * meshes and scene nodes are created lazily on attach/spawn in a
- * GL context, so headless tests drive spawn/step without GL.
+ * (spellcasting.cpp:559-592 @ f4bec41). The parser now retains
+ * those emitters, so a burst can be spawned from retained
+ * emitter data ({@link #spawnFromEmitter}, or {@link #bindEmitter}
+ * for the existing {@link #spawnBurst} call sites): counts,
+ * lifetime, speed, size, cone angles, emitter-box jitter and
+ * GrowFade/gravity modifiers are derived from the definition
+ * exactly as upstream builds its shooter/counter/placer in
+ * nifloader.cpp:1296-1335 @ f4bec41 (ParticleShooter math in
+ * particle.cpp:203-217 @ f4bec41), with no emitter data bound
+ * the provisional Java constants below remain the fallback,
+ * unchanged. Burst life/size/speed kinds were provisional
+ * because upstream values lived in uninspected VFX NIF assets;
+ * they are never MGEF-derived. Rotation is omitted: upstream
+ * leaves NiParticleRotation unused (nifloader.cpp:1212-1215
+ * @ f4bec41). The pool core is GL-free; meshes and scene nodes
+ * are created lazily on attach/spawn in a GL context, so
+ * headless tests drive spawn/step without GL.
+ *
+ * <p>Definitions are {@link NifParticleRules.Definition} (the
+ * one shared emitter definition; {@link NifParticleRules#bind}
+ * resolves chain/gravity/materials from a parsed hit NIF).
+ * Initial-state particles from controller ParticleInfo lists
+ * (nifloader.cpp:1238-1294 @ f4bec41) are
+ * {@link NifParticlePlayer}'s remainder (ambient scene
+ * emitters), not this pool's.
  */
 public final class ParticleBursts {
 
@@ -55,6 +71,24 @@ public final class ParticleBursts {
         {0.45f, 0.45f, 0.45f},
     };
 
+
+
+
+    // Provisional constants packaged as a definition, so the
+    // unbound fallback spawns through the same code path with
+    // numerically identical parameters.
+    private static final NifParticleRules.Definition PROVISIONAL = provisional();
+
+    private static NifParticleRules.Definition provisional() {
+        NifParticleRules.Definition def = NifParticleRules.point(
+            autoRate(PARTS_PER_BURST, HIT_LIFE, HIT_LIFE_VAR), HIT_LIFE, HIT_LIFE_VAR,
+            HIT_SIZE, SPEED_MIN, SPEED_MAX, 1f, 1f, 1f, 1f);
+        def.growTime = GROW_TIME;
+        def.fadeTime = FADE_TIME;
+        def.burstCount = PARTS_PER_BURST;
+        return def;
+    }
+
     private final float[] px = new float[TOTAL];
     private final float[] py = new float[TOTAL];
     private final float[] pz = new float[TOTAL];
@@ -66,7 +100,10 @@ public final class ParticleBursts {
     private final float[] baseSize = new float[TOTAL];
     private final boolean[] slotActive = new boolean[BURST_SLOTS];
     private final float[] slotAge = new float[BURST_SLOTS];
+    private final NifParticleRules.Definition[] slotEmitters =
+        new NifParticleRules.Definition[BURST_SLOTS];
     private int nextSlot;
+    private NifParticleRules.Definition boundEmitter;
     private final Random rng = new Random(1234L);
 
     private SceneNode root;
@@ -134,16 +171,48 @@ public final class ParticleBursts {
 
     // ---- Pool ----
 
+    /** Binds the emitter definition used by {@link #spawnBurst} (null: provisional constants). */
+    public void bindEmitter(NifParticleRules.Definition definition) {
+        boundEmitter = definition;
+    }
+
+    /** The definition bound for {@link #spawnBurst}, or null when unbound. */
+    public NifParticleRules.Definition boundEmitter() {
+        return boundEmitter;
+    }
+
     /**
      * Emits one burst at a GL point. Tint {@code 0,0,0} falls back
      * to the element table (ProjectilePool colours). Reuses the
      * oldest slot round-robin, mirroring spawnFlash slot reuse.
+     * Uses the {@link #bindEmitter bound} definition when one is
+     * bound, otherwise the provisional constants, unchanged.
      */
     public void spawnBurst(float px0, float py0, float pz0, int element,
                            float tintR, float tintG, float tintB, float size) {
+        spawnFromEmitter(boundEmitter != null ? boundEmitter : PROVISIONAL,
+            px0, py0, pz0, null, element, tintR, tintG, tintB, size);
+    }
+
+    /**
+     * Emits one burst from retained emitter data at a GL world
+     * origin with the emitter node's world orientation
+     * ({@code null} = identity). Counts (clamped to the slot),
+     * lifetime, speed range, cone angles, emitter-box jitter,
+     * size and GrowFade/gravity all come from {@code definition};
+     * a null definition falls back to the provisional constants.
+     * Tint {@code 0,0,0} falls back to the element table, and a
+     * non-positive {@code size} falls back to the definition's
+     * initial size (then HIT_SIZE), exactly as spawnBurst did.
+     */
+    public void spawnFromEmitter(NifParticleRules.Definition definition,
+                                 float px0, float py0, float pz0, Quaternion orientation,
+                                 int element, float tintR, float tintG, float tintB,
+                                 float size) {
         if (!DebugVars.particles) {
             return;
         }
+        NifParticleRules.Definition def = definition != null ? definition : PROVISIONAL;
         int kind = element >= 0 && element < ELEMENT_COLORS.length
             ? element : ELEMENT_COLORS.length - 1;
         float r = tintR;
@@ -154,35 +223,75 @@ public final class ParticleBursts {
             g = ELEMENT_COLORS[kind][1];
             b = ELEMENT_COLORS[kind][2];
         }
-        float burstSize = size > 0f ? size : HIT_SIZE;
+        float burstSize = size > 0f ? size
+            : def.initialSize > 0f ? def.initialSize : HIT_SIZE;
+        int count = def.burstCount > 0
+            ? Math.min(def.burstCount, PARTS_PER_BURST) : PARTS_PER_BURST;
         int slot = nextSlot;
         nextSlot = (nextSlot + 1) % BURST_SLOTS;
         slotActive[slot] = true;
         slotAge[slot] = 0f;
+        slotEmitters[slot] = def;
         int base = slot * PARTS_PER_BURST;
         float[] dir = new float[3];
+        Vector3 offset = new Vector3();
+        Vector3 rotated = new Vector3();
+        boolean jitter = def.halfExtents[0] != 0f
+            || def.halfExtents[1] != 0f || def.halfExtents[2] != 0f;
         for (int i = 0; i < PARTS_PER_BURST; i++) {
             int p = base + i;
-            // Full-sphere v1 cone: horizontal spread PI around the
-            // circle, vertical spread PI/2 around the horizon
-            // (provisional Java kind; upstream angles live in the
-            // uninspected VFX NIF assets).
-            coneDirection(0f, 0f, (float) Math.PI, (float) (Math.PI / 2), rng.nextFloat(),
-                rng.nextFloat(), dir);
-            float speed = shooterSpeed(SPEED_MIN, SPEED_MAX, rng.nextFloat());
-            px[p] = px0;
-            py[p] = py0;
-            pz[p] = pz0;
+            if (i >= count) {
+                age[p] = 0f;
+                life[p] = 0f;
+                continue;
+            }
+            coneDirection(def.planarAngle, def.declination,
+                def.planarAngleVariation, def.declinationVariation,
+                rng.nextFloat(), rng.nextFloat(), dir);
+            float speed = shooterSpeed(def.speedMin, def.speedMax, rng.nextFloat());
+            float ox = px0;
+            float oy = py0;
+            float oz = pz0;
+            if (jitter) {
+                // BoxPlacer extents +/-dim/2 (nifloader.cpp:1330-1334
+                // @ f4bec41), rotated by the emitter orientation.
+                offset.set((rng.nextFloat() * 2f - 1f) * def.halfExtents[0],
+                    (rng.nextFloat() * 2f - 1f) * def.halfExtents[1],
+                    (rng.nextFloat() * 2f - 1f) * def.halfExtents[2]);
+                if (orientation != null) {
+                    offset.mul(orientation);
+                }
+                ox += offset.x;
+                oy += offset.y;
+                oz += offset.z;
+            }
+            if (orientation != null) {
+                rotated.set(dir[0], dir[1], dir[2]).mul(orientation);
+                dir[0] = rotated.x;
+                dir[1] = rotated.y;
+                dir[2] = rotated.z;
+            }
+            px[p] = ox;
+            py[p] = oy;
+            pz[p] = oz;
             vx[p] = dir[0] * speed;
             vy[p] = dir[1] * speed;
             vz[p] = dir[2] * speed;
             age[p] = 0f;
-            life[p] = burstLifetime(HIT_LIFE, HIT_LIFE_VAR, rng.nextFloat());
+            life[p] = burstLifetime(def.lifetime, def.lifetimeVariation, rng.nextFloat());
             baseSize[p] = burstSize;
             if (nodes != null) {
                 assignMesh(p, kind, r, g, b);
             }
         }
+    }
+
+    /** {@link #spawnFromEmitter} with identity orientation. */
+    public void spawnFromEmitter(NifParticleRules.Definition definition,
+                                 float px0, float py0, float pz0,
+                                 int element, float tintR, float tintG, float tintB,
+                                 float size) {
+        spawnFromEmitter(definition, px0, py0, pz0, null, element, tintR, tintG, tintB, size);
     }
 
     /** Advance all bursts one frame; dead particles park at zero scale. */
@@ -200,13 +309,63 @@ public final class ParticleBursts {
             }
             slotAge[slot] += dt;
             int base = slot * PARTS_PER_BURST;
+            NifParticleRules.Definition def = slotEmitters[slot];
+            NifParticleRules.GravitySpec grav = def != null && !def.gravities.isEmpty()
+                ? def.gravities.get(0) : null;
+            boolean hasGravity = grav != null;
+            // Wind gravity points along the normalized modifier
+            // direction (particle.cpp:310-311 @ f4bec41).
+            float gdx = 0f;
+            float gdy = 0f;
+            float gdz = 0f;
+            if (hasGravity && grav.type == NiGravity.FORCE_WIND) {
+                float len = (float) Math.sqrt(
+                    grav.direction[0] * grav.direction[0]
+                        + grav.direction[1] * grav.direction[1]
+                        + grav.direction[2] * grav.direction[2]);
+                if (len > 1e-6f) {
+                    gdx = grav.direction[0] / len;
+                    gdy = grav.direction[1] / len;
+                    gdz = grav.direction[2] / len;
+                }
+            }
             boolean anyLive = false;
             for (int i = 0; i < PARTS_PER_BURST; i++) {
                 int p = base + i;
                 age[p] += dt;
                 if (age[p] < life[p]) {
                     anyLive = true;
-                    vy[p] -= dv;
+                    if (hasGravity) {
+                        // GravityAffector (particle.cpp:314-347
+                        // @ f4bec41): wind decays with distance
+                        // to the gravity plane, point gravity
+                        // pulls toward its position.
+                        if (grav.type == NiGravity.FORCE_POINT) {
+                            float ux = grav.position[0] - px[p];
+                            float uy = grav.position[1] - py[p];
+                            float uz = grav.position[2] - pz[p];
+                            float dist = (float) Math.sqrt(ux * ux + uy * uy + uz * uz);
+                            if (dist > 1e-6f) {
+                                float dvp = gravityStep(grav.force,
+                                    grav.decay, dist, dt);
+                                vx[p] += ux / dist * dvp;
+                                vy[p] += uy / dist * dvp;
+                                vz[p] += uz / dist * dvp;
+                            }
+                        } else {
+                            float planeDist = Math.abs(
+                                (px[p] - grav.position[0]) * gdx
+                                    + (py[p] - grav.position[1]) * gdy
+                                    + (pz[p] - grav.position[2]) * gdz);
+                            float dvw = gravityStep(grav.force,
+                                grav.decay, planeDist, dt);
+                            vx[p] += gdx * dvw;
+                            vy[p] += gdy * dvw;
+                            vz[p] += gdz * dvw;
+                        }
+                    } else {
+                        vy[p] -= dv;
+                    }
                     px[p] += vx[p] * dt;
                     py[p] += vy[p] * dt;
                     pz[p] += vz[p] * dt;
@@ -234,6 +393,7 @@ public final class ParticleBursts {
         for (int s = 0; s < BURST_SLOTS; s++) {
             slotActive[s] = false;
             slotAge[s] = 0f;
+            slotEmitters[s] = null;
         }
         for (int p = 0; p < TOTAL; p++) {
             age[p] = 0f;
@@ -352,7 +512,10 @@ public final class ParticleBursts {
         }
         SceneNode node = nodes[p];
         if (age[p] < life[p] && life[p] > 0f) {
-            float size = growFadeSize(baseSize[p], age[p], life[p], GROW_TIME, FADE_TIME);
+            NifParticleRules.Definition def = slotEmitters[p / PARTS_PER_BURST];
+            float grow = def != null ? def.growTime : GROW_TIME;
+            float fade = def != null ? def.fadeTime : FADE_TIME;
+            float size = growFadeSize(baseSize[p], age[p], life[p], grow, fade);
             tmpMat.idt().translate(px[p], py[p], pz[p]).scale(size, size, size);
             node.local.set(tmpMat);
             node.visible = size > 0f;
