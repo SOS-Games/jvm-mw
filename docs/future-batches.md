@@ -162,6 +162,18 @@ Lua is off by default for development until the other systems land
 | `reloadlua` | End-to-end reload ships; script-data preservation, prototype-cache invalidation, and the MWScript opcode remain. |
 | Kinematic movers | Platforms ship by teleporting static bodies; engine kinematic targets exist but Lua/mod movers never call them. |
 
+### Sounds batch — shipped
+
+School failure sounds (synthesized per-school table wired at the
+cast-on-use refusal), critical-hit sounds at both player strike
+sites (melee and ranged, upstream attacker==player gates), bolt
+hit sounds from effect hit fields at the impact point, and player
+weapon equip/sheathe sounds by weapon type. Bowstring draw/loose
+sounds have no record source upstream — they ride KF `sound:`
+text keys, which are not dispatched yet (next slice below). No
+proximity greeting trigger exists, so the greeting-range helpers
+remain unwired until a greeting system is built.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -172,19 +184,14 @@ VISUAL need a GL run to confirm.
 
 ### Combat and magic
 
-- Bow and projectile sounds (draw, loose, hit), player and NPCs. S
+- Bow draw/loose sounds via KF `sound:` text-key dispatch
+  (bowstring sounds have no record source upstream). M
 - Bow release sounds from NIF `sound:` animation keys. M
 - Swing-timing wiring: `SwingTimingRules` exist; press, release, and
   hit moment into player and NPC swings (anim-segment splits). M
-- Critical-hit sound: `Kind.CRITICAL` resolver exists with zero
-  callers anywhere (NPC and player sites). S
 - Spell-damage armor wear. S
 - Broken-armor visuals until avatar rebuild. S
 - Knockout loop-restart while fatigue stays zero. S
-- SKIL school failure sounds: fill the school sound table with the
-  synthesized failure names upstream builds; the resolver ships but
-  the caller passes an empty table, so batch 10 refusals stay silent.
-  No SKIL school subrecord exists upstream to parse. S
 - Creature minor lines for mixed-range spell lists (batch 7 deferral). S
 - Melee-enchant splash hit-point centering (bolt/player done). S
 - Trap touch targets the activator upstream targets, not the
@@ -194,7 +201,8 @@ VISUAL need a GL run to confirm.
 
 - Forced flee when an actor cannot fight (pure-tested, unwired). S
 - Hostile-versus-hostile line-of-sight (still player-cached). M
-- Greeting-range helpers wired. S
+- Proximity greeting trigger system (no trigger exists; the
+  `withinHelloRange` helpers are ready). M
 - Live `actors-processing-range` settings feed. S
 - Per-frame activate packages (today once per arrival). S
 - Pathgrid flee destinations. M
