@@ -164,66 +164,102 @@ Lua is off by default for development until the other systems land
 
 ## Piece pool by system
 
-Unbundled leftovers, ready to form new batches. Each also appears in its
-topic row in [big-topics.md](big-topics.md) or [next-topics.md](next-topics.md).
+Unbundled leftovers, ready to form new batches. Refreshed inventory
+(after the first-person pass, GPU skinning, and postprocessing all
+shipped); each item is re-verified against the code before a batch
+claims it. S = one small slice, M = medium slice. Items tagged
+VISUAL need a GL run to confirm.
 
 ### Combat and magic
 
-- Bow and projectile sounds (draw, loose, hit) for player and NPCs.
-- Rain and storm particles ship as substitutes; true NIF emission remains, VISUAL. Dust has no upstream system.
-- Creature minor lines for mixed-range spell lists (batch 7 deferral).
+- Bow and projectile sounds (draw, loose, hit), player and NPCs. S
+- Bow release sounds from NIF `sound:` animation keys. M
+- Swing-timing wiring: `SwingTimingRules` exist; press, release, and
+  hit moment into player and NPC swings (anim-segment splits). M
+- Critical-hit sound: `Kind.CRITICAL` resolver exists with zero
+  callers anywhere (NPC and player sites). S
+- Spell-damage armor wear. S
+- Broken-armor visuals until avatar rebuild. S
+- Knockout loop-restart while fatigue stays zero. S
 - SKIL school failure sounds: fill the school sound table with the
   synthesized failure names upstream builds; the resolver ships but
   the caller passes an empty table, so batch 10 refusals stay silent.
-  No SKIL school subrecord exists upstream to parse.
-- Rain ripple detail level 2 and actor-caused ripple impulses
-  (`WaterRipples` is still unwired), VISUAL.
-- Visual confirmations left open by batches 8–9:
-  rain-ripple shader boot compile, storm dome rotation direction,
-  enemy throw animation. These are GL checks, not builds.
+  No SKIL school subrecord exists upstream to parse. S
+- Creature minor lines for mixed-range spell lists (batch 7 deferral). S
+- Melee-enchant splash hit-point centering (bolt/player done). S
+- Trap touch targets the activator upstream targets, not the
+  looked-at actor. S
 
 ### AI, dialogue, and quests
 
+- Forced flee when an actor cannot fight (pure-tested, unwired). S
+- Hostile-versus-hostile line-of-sight (still player-cached). M
+- Greeting-range helpers wired. S
+- Live `actors-processing-range` settings feed. S
+- Per-frame activate packages (today once per arrival). S
+- Pathgrid flee destinations. M
+- Creature dialogue greeting, disposition, neutral seller pricing. M
+- NPC autocalc stat derivation (still missing entirely). M
 - General MWScript flow: attached cell scripts run per frame with
   per-ref locals; player-held inventory scripts are deferred and
-  identical takeKeys share locals.
+  identical takeKeys share locals. M
 
 ### Rendering, world, and physics
 
-- Sunglare shipped: sunflash quad with upstream fade factors
-  and occlusion-query visibility ratio (`SkyGlareRules`,
-  `SunVisibility`); the full-screen glare wash (upstream
-  Pass::Sunglare quad) remains.
-- Precip occlusion shipped (CPU form): rain and storm spawns
-  test terrain height plus a downward Bullet ray at spawn
-  (`PrecipOccluder`). Particles that drift under a roof after
-  spawn stay visible; upstream retests per frame via depth map.
-- NIF particle remainders: colour-key curves (parser still
-  discards NiColorData keys), bombs, rotation, colliders,
-  spawn-on-death playback, PSys records, textured billboards,
-  animated-placement follow for ambient players. Point
-  playback itself shipped (see particles-effects-visuals.md).
-- Simple-water fallback mode (shader-off water as a setting).
-- First-person depth-cleared pass with its own field of view, VISUAL.
-- GPU skinning: NPC/player shipped (uniform array + CPU
-  fallback behind `jvmmw.debug.gpuSkinning`); creatures remain
-  on CPU reskin.
-- Postprocessing: MSAA + SSAO shipped (`jvmmw.debug.msaa`,
-  `jvmmw.debug.ssao`); bloom/eye-adaptation/FXAA unbuilt,
-  SSAO radius/strength untuned in game.
+- Full-screen glare wash (upstream `Pass::Sunglare` quad; the
+  sunflash quad shipped). S, VISUAL
+- Per-frame precip retest (today spawn-time only, CPU form). M
+- Colour-key curves: one parser slice to retain `NiColorData`
+  keys, then playback. M
+- Particle bombs, rotation modifiers, colliders, spawn-on-death
+  playback (retained, not played). M each
+- Textured billboards for particles (today tinted octahedra). M
+- Ambient particle players following animated placements
+  (doors, movers; today spawn-once). M
+- Creature GPU skinning (creatures still CPU-reskin). M
+- Bloom and eye adaptation passes. M each
+- Rain ripple detail level 2 and actor-caused ripple impulses
+  (`WaterRipples` still unwired). S, VISUAL
+- Simple-water fallback mode (shader-off water as a setting). S
+- Grass: instanced draws, wind/stomp/fade shaders, shadow
+  casting, reflection. M each
+- NPC-versus-NPC hull collision. M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
+- GL confirmations owed (checks, not builds): rain-ripple shader
+  boot compile, storm dome rotation direction, enemy throw
+  animation, sunglare flash, precip occlusion, GPU skinning,
+  MSAA/SSAO look, first-person pass. VISUAL
 
 ### Sound
 
-- Voice and greetings at the actor, positional.
-- Full ambient mix parity beyond region music and FX gains.
+- Voice and greetings at the actor, positional. M
+- Footsteps (wait on terrain material data). M
+- Full ambient mix parity beyond region music and FX gains. M
 
-### Saves and configuration
+### Systems and correctness
 
+- Brewing while invisible should break invisibility. S
+- Spellmaking price multiplier ignores plugin GMST overrides. S
+- `iTrainingMod` ignores plugin GMST overrides. S
+- Autocalc trainers offer zeroed template skills. S
+- Projectiles-enchant multiplier hardcoded at 1. S
+- Socucius dialogue sequencing in chargen. M
+- Plugin seams: groundcover/avatar caches rebuilt on load-order
+  change; debug probes read merged content; flat LTEX compat map
+  not DELE-erased per index. S each
+- Quickkey `USE_ITEM` equip sequencing for worn equippables
+  (approximate today). S
+- Detect-mark per-kind glyphs (today all reuse the door diamond).
+  S, VISUAL
+- Magic dialog icons and costs (today feed order, no icons). S
+- Werewolf overlay, wolf sounds, projectile silver (melee
+  silver shipped), NPC meshes. S each
+- Vampire NPC heads (helper and player path done; NPC builds
+  never pass the flag) and contraction particle. S each
 - OpenMW save import gaps beyond the read-only v1 conversion
-  (writes stay disabled by design).
-- New-game reset paths that clear per-run state, audited against the
-  merchant map clearing added in batch 9.
+  (writes stay disabled by design). M
+- New-game reset paths that clear per-run state, audited against
+  the merchant map clearing added in batch 9. S
 
 ## After batch 17
 
