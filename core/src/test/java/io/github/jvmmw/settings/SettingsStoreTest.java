@@ -56,8 +56,17 @@ class SettingsStoreTest {
         assertEquals(SettingsCatalog.SanitizerKind.CLAMP, procRange.sanitizerKind());
         assertEquals(3584.0, procRange.sanitizerMin());
         assertEquals(7168.0, procRange.sanitizerMax());
-        assertEquals(34, catalog.entries().size());
-        assertEquals(8, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.VIDEO).size());
+        // Water/rain ripple detail (water.hpp:25 @ f4bec41): INT
+        // clamp 0..2, cfg default 1 in range, DebugVars-bound.
+        SettingsCatalog.Entry rainDetail = catalog.find("Water", "rain ripple detail");
+        assertEquals("1", rainDetail.defaultValue());
+        assertEquals(SettingsCatalog.Kind.INT, rainDetail.kind());
+        assertEquals(SettingsCatalog.SanitizerKind.CLAMP, rainDetail.sanitizerKind());
+        assertEquals(0.0, rainDetail.sanitizerMin());
+        assertEquals(2.0, rainDetail.sanitizerMax());
+        assertEquals("rainRippleDetail", rainDetail.debugVarsKey());
+        assertEquals(35, catalog.entries().size());
+        assertEquals(9, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.AUDIO).size());
         assertEquals(8, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.CONTROLS).size());

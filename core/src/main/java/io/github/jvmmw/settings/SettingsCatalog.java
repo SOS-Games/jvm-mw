@@ -87,6 +87,10 @@ public final class SettingsCatalog {
         // (no crosshair-only knob exists); integrator picks.
         table.add(new Entry("HUD", "crosshair", Kind.BOOL, "true",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, "hud"));
+        // Water/rain ripple detail (water.hpp:25 INT clamp 0..2
+        // @ f4bec41; settings-default.cfg:676-678 default 1).
+        table.add(new Entry("Water", "rain ripple detail", Kind.INT, "1",
+                SanitizerKind.CLAMP, 0, 2, SettingsScreen.Tab.VIDEO, "rainRippleDetail"));
         // AUDIO. Music catalog default is the cfg 0.5; the store
         // default stays the tuned DebugVars 0.24 via override.
         table.add(new Entry("Sound", "music volume", Kind.FLOAT, "0.5",

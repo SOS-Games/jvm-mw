@@ -336,6 +336,11 @@ public final class ForwardRenderer {
     private final int uWaterFogScale;
     private final int uWaterFogColor;
     private final int uWaterRainIntensity;
+    private final int uWaterRainRippleDetail;
+    // Rain ripple detail gate for u_rainRippleDetail: read live from
+    // DebugVars.rainRippleDetail at upload (clamped 0..2 via
+    // WaterRipples.clampRainRippleDetail); default 1 keeps the
+    // detail-1 rendering unchanged.
     private final int uWaterActorRipples;
     private final int uWaterActorRippleCount;
     /** Atmosphere, clouds, sun disc, stars. Follows the camera, never the cell origin. */
@@ -801,6 +806,7 @@ public final class ForwardRenderer {
         uWaterFogScale = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogScale");
         uWaterFogColor = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogColor");
         uWaterRainIntensity = Gdx.gl.glGetUniformLocation(waterProgram, "u_rainIntensity");
+        uWaterRainRippleDetail = Gdx.gl.glGetUniformLocation(waterProgram, "u_rainRippleDetail");
         uWaterActorRipples = Gdx.gl.glGetUniformLocation(waterProgram, "u_actorRipples[0]");
         uWaterActorRippleCount = Gdx.gl.glGetUniformLocation(waterProgram, "u_actorRippleCount");
         Pixmap nmPix = new Pixmap(Gdx.files.internal("textures/omw/water_nm.png"));
@@ -1315,6 +1321,18 @@ public final class ForwardRenderer {
         try {
             float f = Float.parseFloat(v.trim());
             return Float.isFinite(f) ? f : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static int intProp(String key, int fallback) {
+        String v = System.getProperty(key);
+        if (v == null) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(v.trim());
         } catch (NumberFormatException e) {
             return fallback;
         }
@@ -2947,6 +2965,14 @@ public final class ForwardRenderer {
         Gdx.gl.glUniform1f(uWaterRainIntensity, RainRipples.intensity(cycle.precipAlpha,
                 RainRipples.enabledFor(cycle.weather().precipSource()),
                 lighting != null && lighting.exterior, underwater));
+        // Rain ripple detail (water.cpp:683-684 @ f4bec41): upstream a
+        // compile-time define, here a runtime uniform so the dense
+        // detail-2 layers can toggle live. Clamped like the upstream
+        // sanitizer (water.hpp:25 @ f4bec41); missing location skips.
+        if (uWaterRainRippleDetail >= 0) {
+            Gdx.gl.glUniform1i(uWaterRainRippleDetail,
+                    WaterRipples.clampRainRippleDetail(DebugVars.rainRippleDetail));
+        }
         // Actor ripple impulses (player + seam actors wading): pure CPU
         // feed into WaterRipples, then the last tick's parked triples are
         // packed to world TES and uploaded for the shader rings. A missing
@@ -5336,7 +5362,7 @@ public final class ForwardRenderer {
         }
         """;
 
-    private static final String WATER_FRAG = """
+    static final String WATER_FRAG = """
         #version 330
         // OpenMW compatibility/water.frag (refraction on). Mix seafloor vs mirror by fresnel.
         in vec3 v_tesPos;
@@ -5360,6 +5386,10 @@ public final class ForwardRenderer {
         uniform float u_fogScale;
         uniform vec3 u_fogColor;
         uniform float u_rainIntensity;
+        // Rain ripple detail: upstream the compile-time @rainRippleDetail
+        // define (water.cpp:683-684 @ f4bec41), here a runtime uniform
+        // uploaded clamped to 0..2. == 2 enables the dense layers.
+        uniform int u_rainRippleDetail;
         // Actor impulse rings: world TES xy + impulse size per entry,
         // packed from the last ripple tick (count clamped to the array).
         uniform vec3 u_actorRipples[32];
@@ -5415,9 +5445,10 @@ public final class ForwardRenderer {
             return (n * f) / (d * (f - n) + n);
         }
 
-        // Rain ripples: lib/water/rain_ripples.glsl @ f4bec41, detail 1
-        // (settings-default.cfg rain ripple detail = 1): normal-mapped
-        // rings, two rainCombined layers (the detail-2 layers omitted).
+        // Rain ripples: lib/water/rain_ripples.glsl @ f4bec41. Base is
+        // detail 1 (settings-default.cfg rain ripple detail = 1):
+        // normal-mapped rings, two rainCombined layers. Detail 2 adds
+        // the three dense layers behind u_rainRippleDetail == 2 below.
         const float RAIN_RIPPLE_GAPS = 10.0;
         const float RAIN_RIPPLE_RADIUS = 0.2;
         const float RAIN_RING_TIME_OFFSET = 1.0 / 6.0;
@@ -5496,8 +5527,17 @@ public final class ForwardRenderer {
         }
 
         vec4 rainCombined(vec2 uv, float time) {
-            return rainLayer(uv, time)
+            vec4 combined = rainLayer(uv, time)
                 + rainLayer(complexMult(uv, vec2(0.4, 0.7)) + vec2(1.2, 3.0), time);
+            // Dense detail 2 (rain_ripples.glsl:116-120 @ f4bec41): three
+            // extra layers. Gate off (detail 1 default) leaves the base
+            // two-layer sum above byte-identical in behavior.
+            if (u_rainRippleDetail == 2) {
+                combined += rainLayer(uv * 0.75 + vec2(3.7, 18.9), time);
+                combined += rainLayer(uv * 0.9 + vec2(5.7, 30.1), time);
+                combined += rainLayer(uv * 1.0 + vec2(10.5, 5.7), time);
+            }
+            return combined;
         }
 
         // Actor impulses (player + wading actors): expanding rings around

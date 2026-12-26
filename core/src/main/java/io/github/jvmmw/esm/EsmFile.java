@@ -120,7 +120,8 @@ public final class EsmFile {
      */
     private final Map<String, LinkedHashMap<String, String>> movedByOrigin = new HashMap<>();
     /**
-     * {@code LTEX} INTV index → DATA path, later records win by index.
+     * {@code LTEX} INTV index → DATA path, later records win by index,
+     * DELE erases by index.
      * Flat compatibility view for existing consumers; per-file
      * resolution uses {@link #landTextureIdsByFile} (upstream
      * {@code Store<LandTexture>::load}, store.cpp:399-415 @ f4bec41).
@@ -3452,12 +3453,14 @@ public final class EsmFile {
     private void readLandTexture(EsmReader esm) {
         LandTexture lt = new LandTexture();
         boolean deleted = false;
+        boolean hasIndex = false;
         while (esm.hasMoreSubs()) {
             if (esm.isNextSub("NAME")) {
                 lt.id = esm.getHString();
             } else if (esm.isNextSub("INTV")) {
                 esm.getSubHeader();
                 lt.index = esm.getI32();
+                hasIndex = true;
                 esm.skipRestOfSub();
             } else if (esm.isNextSub("DATA")) {
                 lt.texture = esm.getHString();
@@ -3473,7 +3476,13 @@ public final class EsmFile {
         if (deleted) {
             // Upstream: not stored, and eraseStatic drops mStatic[id]
             // (store.cpp:404-421 @ f4bec41); (plugin,index) mappings stay.
+            // The flat compat map has no upstream analog, so its index
+            // entry is erased per index here, mirroring SKIL/MGEF DELE
+            // (erase by id and by the record's own index).
             landTexturePathsById.remove(idKey);
+            if (hasIndex) {
+                landTextures.remove(lt.index);
+            }
             return;
         }
         landTexturePathsById.put(idKey, lt.texture);

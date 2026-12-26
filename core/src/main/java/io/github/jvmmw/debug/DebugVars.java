@@ -119,6 +119,14 @@ public final class DebugVars {
      */
     public static float firstPersonFov = f("firstPersonFov", io.github.jvmmw.render.FirstPersonRules.DEFAULT_FOV);
 
+    /**
+     * Rain ripple detail 0..2 ([Water] rain ripple detail,
+     * water.hpp:25 @ f4bec41, settings-default.cfg:676-678 default 1).
+     * Detail 2 adds the dense extra shader layers. Clamped at write
+     * and at upload. Live.
+     */
+    public static int rainRippleDetail = i("rainRippleDetail", 1);
+
     /** Land isolation for renderer debugging: draw only terrain-pass meshes. */
     public static boolean landOnly = b("landOnly", false);
     /** Land isolation: draw only coarse (stride-4) terrain meshes. */
@@ -366,6 +374,8 @@ public final class DebugVars {
         shared.register("textureAnisotropy", () -> Float.toString(textureAnisotropy),
                 DebugVars::writeTextureAnisotropy);
         shared.register("msaa", () -> Integer.toString(msaa), DebugVars::writeMsaa);
+        shared.register("rainRippleDetail", () -> Integer.toString(rainRippleDetail),
+                DebugVars::writeRainRippleDetail);
         shared.register("ssao", () -> ssao ? "1" : "0", DebugVars::writeSsao);
         shared.register("ssaoRadius", () -> Float.toString(ssaoRadius), DebugVars::writeSsaoRadius);
         shared.register("ssaoStrength", () -> Float.toString(ssaoStrength), DebugVars::writeSsaoStrength);
@@ -438,6 +448,15 @@ public final class DebugVars {
     private static void writeMsaa(String raw) {
         try {
             msaa = Math.max(0, Math.min(8, Integer.parseInt(raw.trim())));
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeRainRippleDetail(String raw) {
+        try {
+            rainRippleDetail = io.github.jvmmw.render.WaterRipples.clampRainRippleDetail(
+                Integer.parseInt(raw.trim()));
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }

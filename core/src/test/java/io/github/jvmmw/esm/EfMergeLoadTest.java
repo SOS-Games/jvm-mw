@@ -400,6 +400,13 @@ class EfMergeLoadTest {
         assertThrows(IllegalStateException.class, () -> file.loadInterior("Merge Cell"));
     }
 
+    private static byte[] ltexNameIndexSubs(String name, int index) {
+        ByteArrayOutputStream subs = new ByteArrayOutputStream();
+        sub(subs, "NAME", str(name));
+        sub(subs, "INTV", ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0, index).array());
+        return subs.toByteArray();
+    }
+
     private static byte[] mgefIndexNameSubs(int index, String name) {
         ByteArrayOutputStream subs = new ByteArrayOutputStream();
         sub(subs, "INDX", ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0, index).array());
@@ -456,5 +463,38 @@ class EfMergeLoadTest {
         // Upstream mStatic is keyed by LTEX NAME: file 0's index now yields file 1's path.
         assertEquals("b.dds", file.landTexturesForFile(0).get(5));
         assertEquals("b.dds", file.landTextures.get(5));
+    }
+
+    @Test
+    void ltexDeleErasesFlatMapByIndexOnly() {
+        byte[] master = contentFile(
+            ltexRecord(0, "tex0.dds"),
+            ltexRecord(1, "tex1.dds"),
+            ltexRecord(2, "tex2.dds"));
+        byte[] plugin = contentFile(
+            deleRecord("LTEX", ltexNameIndexSubs("ltex_1", 1)));
+        EsmFile file = EsmFile.loadAll(List.of(new EsmReader(master), new EsmReader(plugin)));
+        // Flat compat map: DELE erases exactly index 1; 0 and 2 survive.
+        assertEquals(2, file.landTextures.size());
+        assertEquals("tex0.dds", file.landTextures.get(0));
+        assertNull(file.landTextures.get(1));
+        assertEquals("tex2.dds", file.landTextures.get(2));
+        // Per-file view agrees: the deleted id no longer resolves.
+        assertNull(file.landTexturesForFile(0).get(1));
+        assertEquals("tex0.dds", file.landTexturesForFile(0).get(0));
+    }
+
+    @Test
+    void ltexOverwriteReplacesFlatTextureByIndex() {
+        byte[] master = contentFile(
+            ltexRecord(0, "tex0.dds"),
+            ltexRecord(1, "tex1.dds"),
+            ltexRecord(2, "tex2.dds"));
+        byte[] plugin = contentFile(ltexRecord(1, "tex1_new.dds"));
+        EsmFile file = EsmFile.loadAll(List.of(new EsmReader(master), new EsmReader(plugin)));
+        assertEquals(3, file.landTextures.size());
+        assertEquals("tex0.dds", file.landTextures.get(0));
+        assertEquals("tex1_new.dds", file.landTextures.get(1));
+        assertEquals("tex2.dds", file.landTextures.get(2));
     }
 }

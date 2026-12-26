@@ -39,6 +39,48 @@ public final class WaterRipples {
      */
     public static final int SHADER_IMPULSE_CAP = 32;
 
+    /**
+     * Rain ripple detail default and maximum (settings-default.cfg:676-678
+     * {@code rain ripple detail = 1} @ f4bec41; sanitizer clamp 0..2,
+     * components/settings/categories/water.hpp:25 @ f4bec41). Upstream
+     * injects the value as the compile-time {@code @rainRippleDetail}
+     * define (mwrender/water.cpp:683-684 @ f4bec41); here it is a runtime
+     * uniform ({@code u_rainRippleDetail} in ForwardRenderer.WATER_FRAG)
+     * so the gate can change live, and this clamp is the sanitizer.
+     * Placement: like {@link #packShaderImpulses}, this is shader-input
+     * contract kept in step with the GLSL by the parent, so it lives here.
+     */
+    public static final int RAIN_RIPPLE_DETAIL_DEFAULT = 1;
+    public static final int RAIN_RIPPLE_DETAIL_MAX = 2;
+
+    /** Sanitizer clamp 0..2 (water.hpp:25 @ f4bec41). */
+    public static int clampRainRippleDetail(int detail) {
+        return Math.max(0, Math.min(detail, RAIN_RIPPLE_DETAIL_MAX));
+    }
+
+    /**
+     * Dense layers on: clamped detail {@code == 2}, mirroring
+     * {@code #if @rainRippleDetail == 2} (rain_ripples.glsl:116 @ f4bec41).
+     */
+    public static boolean rainRippleDense(int detail) {
+        return clampRainRippleDetail(detail) == RAIN_RIPPLE_DETAIL_MAX;
+    }
+
+    /**
+     * {@code rainCombined} layer count (rain_ripples.glsl:111-122 @ f4bec41):
+     * the base two layers (plain {@code rain(uv, time)} plus the
+     * {@code complex_mult(uv, (0.4, 0.7)) + (1.2, 3.0)} layer) at every
+     * detail, plus the three dense layers at detail 2
+     * ({@code uv * 0.75 + (3.7, 18.9)}, {@code uv * 0.9 + (5.7, 30.1)},
+     * {@code uv * 1.0 + (10.5, 5.7)}). DIFFERS: detail 0 here still uses
+     * the detail-1 normal-mapped layers — upstream detail 0 is ring-only
+     * (rain_ripples.glsl:72-81,102-104 @ f4bec41), which this port never
+     * implemented; only the detail-2 addition is mirrored.
+     */
+    public static int rainLayerCount(int detail) {
+        return rainRippleDense(detail) ? 5 : 2;
+    }
+
     // OpenMW apps/openmw/mwrender/ripples.cpp:150-151 @ f4bec41
     public static final double UPDATE_FREQUENCY = 60.0;
     public static final double UPDATE_PERIOD = 1.0 / UPDATE_FREQUENCY;

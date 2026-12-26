@@ -464,4 +464,61 @@ class WaterRipplesTest {
         assertEquals(10f, out[0], 1e-4f);
         assertEquals(20f, out[1], 1e-4f);
     }
+
+    @Test
+    void clampRainRippleDetailMatchesSanitizer() {
+        // water.hpp:25 @ f4bec41: makeClampSanitizerInt(0, 2);
+        // settings-default.cfg:678 @ f4bec41: default 1.
+        assertEquals(1, WaterRipples.RAIN_RIPPLE_DETAIL_DEFAULT);
+        assertEquals(2, WaterRipples.RAIN_RIPPLE_DETAIL_MAX);
+        assertEquals(0, WaterRipples.clampRainRippleDetail(-5));
+        assertEquals(0, WaterRipples.clampRainRippleDetail(0));
+        assertEquals(1, WaterRipples.clampRainRippleDetail(1));
+        assertEquals(2, WaterRipples.clampRainRippleDetail(2));
+        assertEquals(2, WaterRipples.clampRainRippleDetail(99));
+        assertEquals(0, WaterRipples.clampRainRippleDetail(Integer.MIN_VALUE));
+        assertEquals(2, WaterRipples.clampRainRippleDetail(Integer.MAX_VALUE));
+    }
+
+    @Test
+    void rainRippleDenseOnlyAtClampedDetail2() {
+        // rain_ripples.glsl:116 @ f4bec41: #if @rainRippleDetail == 2,
+        // on the sanitizer-clamped value (water.cpp:683-684 @ f4bec41).
+        assertFalse(WaterRipples.rainRippleDense(0));
+        assertFalse(WaterRipples.rainRippleDense(1));
+        assertTrue(WaterRipples.rainRippleDense(2));
+        assertFalse(WaterRipples.rainRippleDense(-1));
+        assertTrue(WaterRipples.rainRippleDense(3), "clamps to 2 before the == 2 gate");
+    }
+
+    @Test
+    void rainLayerCountTwoBasePlusThreeDense() {
+        // rainCombined (rain_ripples.glsl:111-122 @ f4bec41): base
+        // rain(uv, time) + rain(complex_mult(uv, (0.4, 0.7)) + (1.2, 3.0));
+        // detail 2 adds uv*0.75+(3.7,18.9), uv*0.9+(5.7,30.1),
+        // uv*1.0+(10.5,5.7) at :117-119. Hand counts: 2+0=2, 2+3=5.
+        assertEquals(2, WaterRipples.rainLayerCount(0));
+        assertEquals(2, WaterRipples.rainLayerCount(1), "default detail 1 unchanged");
+        assertEquals(5, WaterRipples.rainLayerCount(2));
+        assertEquals(5, WaterRipples.rainLayerCount(99), "clamped to dense");
+        assertEquals(2, WaterRipples.rainLayerCount(-99), "clamped to base");
+    }
+
+    @Test
+    void waterFragMirrorsUpstreamDetail2Layers() {
+        // GLSL is not compiled headless; pin the mirrored source instead.
+        // Base two layers stay (detail-1 behavior), dense three sit
+        // behind the == 2 gate (rain_ripples.glsl:116-119 @ f4bec41).
+        String frag = ForwardRenderer.WATER_FRAG;
+        assertTrue(frag.contains("uniform int u_rainRippleDetail;"));
+        assertTrue(frag.contains("rainLayer(uv, time)"));
+        assertTrue(frag.contains(
+                "rainLayer(complexMult(uv, vec2(0.4, 0.7)) + vec2(1.2, 3.0), time)"));
+        assertTrue(frag.contains("if (u_rainRippleDetail == 2)"));
+        assertTrue(frag.contains("rainLayer(uv * 0.75 + vec2(3.7, 18.9), time)"));
+        assertTrue(frag.contains("rainLayer(uv * 0.9 + vec2(5.7, 30.1), time)"));
+        assertTrue(frag.contains("rainLayer(uv * 1.0 + vec2(10.5, 5.7), time)"));
+        // Actor path untouched by this change.
+        assertTrue(frag.contains("actorRing(u_actorRipples[i], float(i), waterTimer)"));
+    }
 }

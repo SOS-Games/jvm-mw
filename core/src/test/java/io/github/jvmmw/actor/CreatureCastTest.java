@@ -174,6 +174,76 @@ class CreatureCastTest {
     }
 
     @Test
+    void meleeMixedTouchTargetBeatsPureBoltAndSelf() {
+        // Band eligibility is bitfield membership (upstream tests range
+        // bits, never a primary kind): the mixed spell's touch line
+        // puts it in the melee touch bucket ahead of the pure bolt
+        // (primary kind Bolt) and pure self, while its reported
+        // delivery stays primary Bolt and the Touch bit sets the
+        // 128 stand-off.
+        EsmSpell boltSpell = bolt("fireball");
+        EsmSpell selfSpell = self("shield");
+        EsmSpell mixed = spell("searing bolt",
+            MagicRules.EFFECT_RANGE_TOUCH, MagicRules.EFFECT_RANGE_TARGET);
+        CreatureCast.Decision decision = CreatureCast.choose(
+            List.of(boltSpell, selfSpell, mixed), 100f, REACH, true, true);
+        assertSame(mixed, decision.spell);
+        assertEquals(CreatureCast.Delivery.BOLT, decision.delivery);
+        assertEquals(MagicRules.RANGE_TOUCH | MagicRules.RANGE_TARGET, decision.rangeTypes);
+        assertEquals(128f, decision.standoff, 0.0001f);
+        assertTrue(decision.meleeBand);
+    }
+
+    @Test
+    void rangedMixedTouchSelfBeatsPureTouch() {
+        // At range Self outranks Touch, and the mixed spell carries a
+        // Self line, so it wins the self bucket over the pure touch
+        // spell listed first. Delivery stays primary Touch; the Touch
+        // bit still sets the 128 stand-off.
+        EsmSpell touchSpell = touch("fire touch");
+        EsmSpell mixed = spell("burning guard",
+            MagicRules.EFFECT_RANGE_SELF, MagicRules.EFFECT_RANGE_TOUCH);
+        CreatureCast.Decision decision = CreatureCast.choose(
+            List.of(touchSpell, mixed), 500f, REACH, true, true);
+        assertSame(mixed, decision.spell);
+        assertEquals(CreatureCast.Delivery.TOUCH, decision.delivery);
+        assertEquals(MagicRules.RANGE_SELF | MagicRules.RANGE_TOUCH, decision.rangeTypes);
+        assertEquals(128f, decision.standoff, 0.0001f);
+        assertFalse(decision.meleeBand);
+    }
+
+    @Test
+    void meleeMixedSelfTargetListedFirstWinsSelfBucket() {
+        // No touch line anywhere, so melee falls to the self bucket;
+        // bitfield membership puts the mixed spell (listed first) in
+        // it ahead of the pure self spell. No Touch bit: 1024 stand-off.
+        EsmSpell mixed = spell("frost shield bolt",
+            MagicRules.EFFECT_RANGE_SELF, MagicRules.EFFECT_RANGE_TARGET);
+        EsmSpell selfSpell = self("shield");
+        CreatureCast.Decision decision = CreatureCast.choose(
+            List.of(mixed, selfSpell), 100f, REACH, true, true);
+        assertSame(mixed, decision.spell);
+        assertEquals(CreatureCast.Delivery.BOLT, decision.delivery);
+        assertEquals(1024f, decision.standoff, 0.0001f);
+        assertTrue(decision.meleeBand);
+    }
+
+    @Test
+    void rangedMixedSelfTargetBeatsPureSelf() {
+        // At range the mixed spell's target line wins the bolt bucket
+        // over a pure self spell listed first, as before.
+        EsmSpell selfSpell = self("shield");
+        EsmSpell mixed = spell("frost shield bolt",
+            MagicRules.EFFECT_RANGE_SELF, MagicRules.EFFECT_RANGE_TARGET);
+        CreatureCast.Decision decision = CreatureCast.choose(
+            List.of(selfSpell, mixed), 500f, REACH, true, true);
+        assertSame(mixed, decision.spell);
+        assertEquals(CreatureCast.Delivery.BOLT, decision.delivery);
+        assertEquals(1024f, decision.standoff, 0.0001f);
+        assertFalse(decision.meleeBand);
+    }
+
+    @Test
     void deterministicFirstWinsWithinKind() {
         EsmSpell first = bolt("fireball a");
         EsmSpell second = bolt("fireball b");

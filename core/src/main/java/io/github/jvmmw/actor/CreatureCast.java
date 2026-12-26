@@ -25,10 +25,16 @@ import java.util.function.Function;
  * {@code pickCastSpell} pattern in NpcMannequin); this class applies
  * only the range ordering and the combat-range standoff upstream
  * attaches to the choice (aicombataction.cpp:26-48 suggestCombatRange,
- * :61-68 getCombatRange, where Self counts as ranged). Within one
- * delivery kind the first spell in input order wins, matching the
- * strict-greater-than contest; pass a rating-sorted list to keep
- * upstream's winner.
+ * :61-68 getCombatRange, where Self counts as ranged). Upstream makes
+ * no range-band preference when picking (rating alone decides, then
+ * the caster closes or backs to the stand-off); the ordering here is
+ * a local simplification for pre-filtered lists. Band eligibility
+ * tests the full range bitfield, as upstream does everywhere
+ * (spellpriority.hpp:18-24, aicombataction.cpp:42,66): a mixed-range
+ * spell counts in every band it carries a line for, not only its
+ * primary delivery. Within one delivery kind the first spell in
+ * input order wins, matching the strict-greater-than contest; pass a
+ * rating-sorted list to keep upstream's winner.
  *
  * <p>Delivery kinds map to the mannequin's existing helpers for the
  * integrator to fire: BOLT flies as a bolt (range-2 lines land through
@@ -88,6 +94,15 @@ public final class CreatureCast {
         return null;
     }
 
+    /** True when the range bitfield carries a line for this delivery band. */
+    private static boolean hasRangeBit(int rangeTypes, Delivery wanted) {
+        return switch (wanted) {
+            case SELF -> (rangeTypes & MagicRules.RANGE_SELF) != 0;
+            case TOUCH -> (rangeTypes & MagicRules.RANGE_TOUCH) != 0;
+            case BOLT -> (rangeTypes & MagicRules.RANGE_TARGET) != 0;
+        };
+    }
+
     /** Inside melee reach: a non-positive reach never bands (callers pass the actor reach, always above zero). */
     public static boolean isMeleeBand(float boundsDist, float meleeReach) {
         return meleeReach > 0f && boundsDist <= meleeReach;
@@ -100,7 +115,9 @@ public final class CreatureCast {
      * known, or every known spell effect-less. In melee reach Touch
      * then Self beat Bolt; out of reach Bolt then Self beat Touch (a
      * Touch choice still returns at range with its 128 stand-off, so
-     * the caller closes before firing). {@code boundsDist} is the
+     * the caller closes before firing). A mixed-range spell is
+     * eligible in every band its bitfield touches; the returned
+     * delivery stays its primary kind. {@code boundsDist} is the
      * bounds distance (CombatRules.distanceToBounds), {@code meleeReach}
      * the attacker's melee reach (actorReach); both in TES units.
      */
@@ -119,8 +136,8 @@ public final class CreatureCast {
                     continue;
                 }
                 int types = MagicRules.getRangeTypes(spell.effects);
-                if (primaryDelivery(types) == wanted) {
-                    return new Decision(spell, wanted, types,
+                if (hasRangeBit(types, wanted)) {
+                    return new Decision(spell, primaryDelivery(types), types,
                         CombatRules.suggestCombatRange(types), melee);
                 }
             }
