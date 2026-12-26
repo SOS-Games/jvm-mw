@@ -518,6 +518,21 @@ applies the record scale as upstream does. Left behind: NCC-camera
 and AvoidNode body routing, skinned-geometry collision shapes,
 depth wind parity; all VISUAL-unverified until a GL run.
 
+### Batch AN — shipped, with seams left
+
+MWScript remainders: locals are now cell-qualified (identical
+takeKeys in different cells no longer share locals), and ticking
+honors the scripts-enabled toggle plus the upstream pause rule
+(paused alone still ticks; paused in the main menu does not).
+Save import converts QUES quest stages (the SSCR pool wording was
+wrong: saved script state is GSCR). Collider routing: NCC files
+and empty root collision nodes classify as camera-only, NC as
+visual-only, AvoidNode triangles collect separately, and the
+camera pull-in query uses the camera mask. Left behind: recast
+avoid-area consumption, skinned-geometry collision shapes, the
+remaining save families, and the Lua era below. The slice pool
+is now drained.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -531,17 +546,11 @@ VISUAL need a GL run to confirm.
 
 ### AI, dialogue, and quests
 
-- MWScript remainders: cell-qualified locals keys (identical
-  takeKeys across cells share locals today), pause/scripts-enabled
-  gate. Attached per-frame flow and player-held scripts shipped
-  in Batch AL. M
 
 ### Rendering, world, and physics
 
-- Collider remainders: NCC-camera and AvoidNode routing,
-  skinned-geometry shapes (static colliders, Bounding Box hulls,
-  switch gating, and center-offset posing shipped in Batches
-  AK/AM). M
+- Collider remainders: recast avoid-area consumption,
+  skinned-geometry shapes (routing shipped in Batch AN). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -554,9 +563,10 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  world-state families (CSTA/QUES/DLGS/SSCR), Lua/input/window
-  state, format-version gate (faction reputation shipped in
-  Batch AL; writes stay disabled by design). M
+  CSTA changed-cell state, DIAS dialogue state, GSCR global
+  script state, Lua/input/window state, format-version gate
+  (faction reputation in Batch AL, quest stages in Batch AN;
+  writes stay disabled by design). M
 
 ## After batch 17
 
