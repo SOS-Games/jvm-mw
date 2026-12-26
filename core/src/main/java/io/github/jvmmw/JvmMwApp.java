@@ -68,6 +68,7 @@ import io.github.jvmmw.actor.CreatureTravelRules;
 import io.github.jvmmw.actor.DetectMarksRules;
 import io.github.jvmmw.actor.QuickKeyDispatch;
 import io.github.jvmmw.actor.QuickKeys;
+import io.github.jvmmw.actor.ContentReloadRules;
 import io.github.jvmmw.esm.PluginLoadOrder;
 import io.github.jvmmw.ui.MerchantRepairScreen;
 import io.github.jvmmw.ui.CompanionWindow;
@@ -2081,6 +2082,103 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         synchronized (merged) {
             return merged.loadExterior(gridX, gridY);
+        }
+    }
+
+    /**
+     * Apply a load-order edit live (multi-plugin leftovers): decide via
+     * ContentReloadRules, rebuild the merged content first and swap on
+     * success (old merge stays live on rejection/failure), re-apply
+     * GMSTs in the new order, then reload the current cell. Session
+     * state (takenKeys, merchant stores) survives the reload exactly
+     * like a door-driven cell swap.
+     */
+    private void applyLoadOrderChange(java.util.List<String> names) {
+        java.util.Map<String, PluginLoadOrder.Plugin> discoveredByName = new java.util.LinkedHashMap<>();
+        for (PluginLoadOrder.Plugin plugin : discoverContentPlugins()) {
+            discoveredByName.putIfAbsent(plugin.name().toLowerCase(java.util.Locale.ROOT), plugin);
+        }
+        java.util.List<PluginLoadOrder.Plugin> enabled = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String name : names) {
+            if (name == null || name.isBlank() || !isLoadableContentKind(name)) {
+                continue;
+            }
+            PluginLoadOrder.Plugin plugin = discoveredByName.get(name.toLowerCase(java.util.Locale.ROOT));
+            if (plugin != null && seen.add(plugin.name().toLowerCase(java.util.Locale.ROOT))) {
+                enabled.add(plugin);
+            }
+        }
+        ContentReloadRules.CurrentCell cell;
+        if (loadedCell == null || chargenActive) {
+            cell = ContentReloadRules.CurrentCell.none();
+        } else if (loadedCell.interior) {
+            cell = ContentReloadRules.CurrentCell.interior(loadedCell.name);
+        } else {
+            cell = ContentReloadRules.CurrentCell.exterior(loadedCell.gridX, loadedCell.gridY);
+        }
+        ContentReloadRules.Plan plan = ContentReloadRules.decideEnabled(orderedContentNames, enabled, cell);
+        switch (plan.action()) {
+            case NO_CHANGE -> {
+                if (settingsStore != null) {
+                    settingsStore.setStringArray("content", "Game", names);
+                }
+                saveSettingsUser();
+            }
+            case REJECTED_KEEP_OLD -> {
+                for (PluginLoadOrder.Violation violation : plan.violations()) {
+                    Gdx.app.error("JVM-MW", "Load order rejected: " + violation.kind() + " "
+                        + violation.plugin() + " <- " + violation.master());
+                }
+                if (settingsStore != null) {
+                    settingsStore.setStringArray("content", "Game", plan.orderedNames());
+                }
+                saveSettingsUser();
+            }
+            case REBUILD_ONLY, REBUILD_AND_RELOAD_CELL -> {
+                java.util.Map<String, java.nio.file.Path> pathsByName = contentPathsByName();
+                java.util.List<java.nio.file.Path> ordered = new java.util.ArrayList<>();
+                for (String name : plan.orderedNames()) {
+                    java.nio.file.Path path = pathsByName.get(name.toLowerCase(java.util.Locale.ROOT));
+                    if (path != null) {
+                        ordered.add(path);
+                    }
+                }
+                if (ordered.isEmpty()) {
+                    ordered.add(TestData.esmPath());
+                }
+                EsmFile rebuilt;
+                try {
+                    rebuilt = EsmFile.loadAllPaths(ordered);
+                } catch (Throwable e) {
+                    Gdx.app.error("JVM-MW", "Content rebuild failed, keeping current load order", e);
+                    return;
+                }
+                if (settingsStore != null) {
+                    settingsStore.setStringArray("content", "Game", plan.orderedNames());
+                }
+                saveSettingsUser();
+                mergedContent = rebuilt;
+                orderedContentNames = java.util.List.copyOf(plan.orderedNames());
+                luaEsm = rebuilt;
+                if (plan.reapplyGmsts()) {
+                    java.util.List<java.nio.file.Path> gmstDirs = new java.util.ArrayList<>(
+                        io.github.jvmmw.esm.PluginGmsts.dataDirs(io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
+                    java.nio.file.Path extraRoot = TestData.dataRoot();
+                    if (extraRoot != null && !gmstDirs.contains(extraRoot)) {
+                        gmstDirs.add(extraRoot);
+                    }
+                    io.github.jvmmw.esm.PluginGmsts.Result result =
+                        io.github.jvmmw.esm.PluginGmsts.applyOverrides(rebuilt.gmsts,
+                            orderedContentNames, gmstDirs, null);
+                    Gdx.app.log("JVM-MW", "GMST overrides re-applied: " + result.files()
+                        + " files, " + result.settings() + " settings");
+                }
+                Gdx.app.log("JVM-MW", "Content rebuilt for new load order: " + orderedContentNames);
+                if (plan.reloadCell() && !isLoading()) {
+                    requestLoad(plan.reloadKey(), false);
+                }
+            }
         }
     }
 
@@ -14601,10 +14699,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
             @Override
             public void onOrderChanged(java.util.List<String> names) {
-                if (settingsStore != null) {
-                    settingsStore.setStringArray("content", "Game", names);
-                }
-                saveSettingsUser();
+                applyLoadOrderChange(names);
             }
         });
         merchantRepair = new MerchantRepairScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());

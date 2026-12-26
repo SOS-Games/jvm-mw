@@ -80,10 +80,10 @@ public final class EsmFile {
     public final Map<Long, String> exteriorRegions = new LinkedHashMap<>();
     /**
      * Merged CELL winners by lowercase interior name, filled by
-     * {@link #loadAll}: a later content file's CELL replaces the earlier
-     * record wholesale (refs included). Divergence from OpenMW, which
-     * merges every file's refs into one cell via contexts
-     * ({@code Store<ESM::Cell>::load}, store.cpp:643-724 @ f4bec41).
+     * {@link #loadAll}: cell identity/data/name come from the last file
+     * defining the cell, while refs union across files in load order
+     * ({@code Store<ESM::Cell>::load} context merge, store.cpp:643-724
+     * and loadcell.cpp:180-184 @ f4bec41). See {@link #mergedCellRefs}.
      */
     public final Map<String, LoadedCell> interiorCells = new LinkedHashMap<>();
     /** Merged CELL winners by packed exterior grid ({@link #gridKey}); see {@link #interiorCells}. */
@@ -101,12 +101,41 @@ public final class EsmFile {
      */
     private final Map<String, LinkedHashMap<String, CellRef>> leasedByTarget = new HashMap<>();
     /**
-     * {@code LTEX} INTV index → DATA path. Later records win by index in
-     * this flat map; OpenMW keys textures by (plugin, index) instead
-     * ({@code Store<LandTexture>::load} emplace per pair plus
-     * {@code mStatic[id]} assign, store.cpp:399-415 @ f4bec41).
+     * Content-file index (load order) currently being merged; -1 outside
+     * {@link #readMergedFile}. Single-file scans resolve as file 0.
+     */
+    private int currentFileIndex = -1;
+    /**
+     * Merged plain CELL refs by origin key → adjusted refnum key → ref,
+     * in load order. A later file's ref with the same adjusted key
+     * (upstream {@code adjustRefNum}, loadcell.cpp:19-37 @ f4bec41)
+     * replaces the earlier instance in place (LinkedHashMap put);
+     * assembled into winners by {@link #assembleMergedCellRefs}.
+     */
+    private final Map<String, LinkedHashMap<String, CellRef>> mergedCellRefs = new HashMap<>();
+    /**
+     * Moved refs by origin key → adjusted refnum key → target origin
+     * key. Newer target wins; a target change wipes the old lease
+     * (store.cpp:696-718 @ f4bec41).
+     */
+    private final Map<String, LinkedHashMap<String, String>> movedByOrigin = new HashMap<>();
+    /**
+     * {@code LTEX} INTV index → DATA path, later records win by index.
+     * Flat compatibility view for existing consumers; per-file
+     * resolution uses {@link #landTextureIdsByFile} (upstream
+     * {@code Store<LandTexture>::load}, store.cpp:399-415 @ f4bec41).
      */
     public final Map<Integer, String> landTextures = new HashMap<>();
+    /**
+     * Per-content-file LTEX tables: file index → INTV → LTEX NAME
+     * (lowercase). Emplace semantics: first record wins per
+     * (file, index) within one file (store.cpp:411 @ f4bec41).
+     */
+    public final Map<Integer, Map<Integer, String>> landTextureIdsByFile = new HashMap<>();
+    /** LTEX NAME (lowercase) → DATA path; later record wins by name (upstream {@code mStatic}). */
+    private final Map<String, String> landTexturePathsById = new HashMap<>();
+    /** LAND packed grid → owning content-file index, for per-file LTEX resolution. */
+    private final Map<Long, Integer> landFileByGrid = new HashMap<>();
     /** {@code DIAL} string id (lowercase) → dialogue record with its INFO lines. */
     public final Map<String, EsmDial> dials = new LinkedHashMap<>();
     /** {@code SCPT} script id (lowercase) → parsed script header/text (loadscpt.cpp @ f4bec41). */
@@ -152,7 +181,11 @@ public final class EsmFile {
      * Merged load of ordered content files in saved load order: every
      * record map is later-wins by key (OpenMW
      * {@code TypedDynamicStore::load} insert_or_assign,
-     * store.cpp:205-215 @ f4bec41), CELL and LAND winners are retained
+     * store.cpp:205-215 @ f4bec41), a DELE record erases the earlier
+     * same-id record instead of storing (esmstore.cpp:450-455,
+     * {@code eraseStatic}), CELL identity/data come from the last file
+     * defining the cell while refs union across files (moved refs
+     * newer-wins), and LAND winners are retained by grid
      * for {@link #loadInterior(String...)} / {@link #loadExterior(int, int)},
      * and {@code MGEF} rows win per INDX with the index array grown to
      * the largest index seen. Each reader is consumed in order; a parse
@@ -164,7 +197,7 @@ public final class EsmFile {
     public static EsmFile loadAll(List<? extends EsmReader> readers) {
         EsmFile file = new EsmFile();
         for (int i = 0; i < readers.size(); i++) {
-            file.readMergedFile(readers.get(i), "content file #" + (i + 1) + " of " + readers.size());
+            file.readMergedFile(readers.get(i), "content file #" + (i + 1) + " of " + readers.size(), i);
         }
         file.finishMergedLoad();
         return file;
@@ -178,21 +211,23 @@ public final class EsmFile {
      */
     public static EsmFile loadAllPaths(List<Path> paths) {
         EsmFile file = new EsmFile();
-        for (Path path : paths) {
+        for (int i = 0; i < paths.size(); i++) {
+            Path path = paths.get(i);
             EsmReader reader;
             try {
                 reader = EsmReader.open(path);
             } catch (Exception e) {
                 throw new IllegalStateException("Cannot open content file " + path + ": " + e.getMessage(), e);
             }
-            file.readMergedFile(reader, "content file " + path);
+            file.readMergedFile(reader, "content file " + path, i);
         }
         file.finishMergedLoad();
         return file;
     }
 
-    /** One content file into the merged maps; CELL/LAND later-wins by cell key. */
-    private void readMergedFile(EsmReader esm, String label) {
+    /** One content file into the merged maps; CELL refs union, LAND later-wins by grid. */
+    private void readMergedFile(EsmReader esm, String label, int fileIndex) {
+        currentFileIndex = fileIndex;
         try {
             while (esm.hasMoreRecs()) {
                 String rec = esm.getRecName();
@@ -248,12 +283,7 @@ public final class EsmFile {
                 } else if ("CELL".equals(rec)) {
                     LoadedCell cell = readCell(esm, null, 0, 0, 0, 0, true);
                     if (cell != null) {
-                        if (cell.interior) {
-                            forgetReplacedCell(interiorCells.put(
-                                cell.name.toLowerCase(Locale.ROOT), cell));
-                        } else {
-                            forgetReplacedCell(exteriorCells.put(gridKey(cell.gridX, cell.gridY), cell));
-                        }
+                        mergeCell(cell);
                     }
                 } else if ("LAND".equals(rec)) {
                     LandRecord parsed = readLand(esm, 0, 0, Integer.MAX_VALUE);
@@ -264,13 +294,15 @@ public final class EsmFile {
                     esm.skipRecord();
                 }
             }
+            currentFileIndex = -1;
         } catch (RuntimeException e) {
             throw new IllegalStateException("Failed to load " + label + ": " + e.getMessage(), e);
         }
     }
 
-    /** End-of-load merges: bind pathgrids against the full interior set, lease moved refs into winners, prune dials. */
+    /** End-of-load merges: assemble union refs, bind pathgrids, lease moved refs into winners, prune dials. */
     private void finishMergedLoad() {
+        assembleMergedCellRefs();
         bindPathgrids();
         for (LoadedCell cell : interiorCells.values()) {
             appendLeasedRefs(cell);
@@ -282,35 +314,128 @@ public final class EsmFile {
     }
 
     /**
-     * Drops spawn/lease state harvested from a superseded cell version so
-     * extraction sees winner-only refs. Moved refs leased OUT of the old
-     * version are removed; inbound-door candidates keep refs from cells
-     * that were not replaced.
+     * Adjusted refnum key (upstream {@code adjustRefNum},
+     * loadcell.cpp:19-37 @ f4bec41): FRMR high byte is a 1-based slot
+     * into earlier content files; 0/absent means the current file.
+     * Parents here are all earlier files in load order.
      */
-    private void forgetReplacedCell(LoadedCell replaced) {
-        if (replaced == null) {
+    private static String adjustedRefKey(int frmr, int fileIndex) {
+        int local = (frmr >>> 24) & 0xFF;
+        int index = frmr & 0xFFFFFF;
+        int owner = local >= 1 && local <= fileIndex ? local - 1 : fileIndex;
+        return owner + ":" + index;
+    }
+
+    private boolean merging() {
+        return currentFileIndex >= 0;
+    }
+
+    /** Effective LTEX/LAND owner file: merged index, or 0 for single-file scans. */
+    private int ownerFileIndex() {
+        return merging() ? currentFileIndex : 0;
+    }
+
+    /**
+     * Merged CELL ingest: identity/data from this (latest) version;
+     * plain refs union by adjusted key with in-place replace. A DELE
+     * head erases the cell instead (task semantics; upstream
+     * {@code Store<Cell>} has no {@code eraseStatic} override,
+     * store.hpp:357-415 @ f4bec41, so upstream keeps the cell).
+     */
+    private void mergeCell(LoadedCell cell) {
+        String origin = originKey(cell.interior, cell.name, cell.gridX, cell.gridY);
+        if (cell.deletedRecord) {
+            eraseCell(cell, origin);
             return;
         }
-        String origin = originKey(replaced.interior, replaced.name, replaced.gridX, replaced.gridY) + "#";
-        for (LinkedHashMap<String, CellRef> leases : leasedByTarget.values()) {
-            leases.keySet().removeIf(key -> key.startsWith(origin));
-        }
-        if (!replaced.refs.isEmpty()) {
-            Set<CellRef> refs = Collections.newSetFromMap(new IdentityHashMap<>());
-            refs.addAll(replaced.refs);
-            for (List<CellRef> candidates : inboundCandidates.values()) {
-                candidates.removeIf(refs::contains);
+        LinkedHashMap<String, CellRef> merged =
+            mergedCellRefs.computeIfAbsent(origin, k -> new LinkedHashMap<>());
+        for (CellRef ref : cell.refs) {
+            CellRef replaced = merged.put(adjustedRefKey(ref.frmr, currentFileIndex), ref);
+            if (replaced != null && replaced != ref) {
+                forgetRef(replaced);
             }
-            inboundCandidates.entrySet().removeIf(entry -> entry.getValue().isEmpty());
-            inboundSpawns.entrySet().removeIf(entry -> refs.contains(entry.getValue()));
-            for (Map.Entry<String, List<CellRef>> entry : inboundCandidates.entrySet()) {
-                if (!entry.getValue().isEmpty()) {
-                    inboundSpawns.putIfAbsent(entry.getKey(), entry.getValue().get(0));
+        }
+        if (cell.interior) {
+            interiorCells.put(cell.name.toLowerCase(Locale.ROOT), cell);
+        } else {
+            exteriorCells.put(gridKey(cell.gridX, cell.gridY), cell);
+        }
+    }
+
+    /** DELE CELL: drop winner, union refs, moved/lease state, and name retention for this cell. */
+    private void eraseCell(LoadedCell deletedCell, String origin) {
+        Set<CellRef> refs = Collections.newSetFromMap(new IdentityHashMap<>());
+        LinkedHashMap<String, CellRef> merged = mergedCellRefs.remove(origin);
+        if (merged != null) {
+            refs.addAll(merged.values());
+        }
+        refs.addAll(deletedCell.refs);
+        LoadedCell winner = deletedCell.interior
+            ? interiorCells.remove(deletedCell.name.toLowerCase(Locale.ROOT))
+            : exteriorCells.remove(gridKey(deletedCell.gridX, deletedCell.gridY));
+        if (winner != null) {
+            refs.addAll(winner.refs);
+        }
+        for (CellRef ref : refs) {
+            forgetRef(ref);
+        }
+        movedByOrigin.remove(origin);
+        String prefix = origin + "#";
+        for (LinkedHashMap<String, CellRef> leases : leasedByTarget.values()) {
+            leases.keySet().removeIf(key -> key.startsWith(prefix));
+        }
+        leasedByTarget.remove(origin);
+        if (deletedCell.interior) {
+            interiorNameSet.remove(deletedCell.name.toLowerCase(Locale.ROOT));
+            interiorNames.removeIf(name -> name.equalsIgnoreCase(deletedCell.name));
+        } else {
+            long key = GlobalMapImage.cellKey(deletedCell.gridX, deletedCell.gridY);
+            exteriorNames.remove(key);
+            exteriorRegions.remove(key);
+        }
+    }
+
+    /**
+     * Builds each winner's own refs from the union map in load order,
+     * excluding refs moved out of the cell in any file (upstream
+     * {@code mMovedRefs} exclusion, cellstore.cpp:854-860 @ f4bec41).
+     * Leased refs append afterwards in {@link #finishMergedLoad}.
+     */
+    private void assembleMergedCellRefs() {
+        List<LoadedCell> winners = new ArrayList<>(interiorCells.values());
+        winners.addAll(exteriorCells.values());
+        for (LoadedCell cell : winners) {
+            String origin = originKey(cell.interior, cell.name, cell.gridX, cell.gridY);
+            LinkedHashMap<String, CellRef> merged = mergedCellRefs.get(origin);
+            if (merged == null) {
+                continue;
+            }
+            LinkedHashMap<String, String> moved = movedByOrigin.get(origin);
+            cell.refs.clear();
+            for (Map.Entry<String, CellRef> entry : merged.entrySet()) {
+                if (moved == null || !moved.containsKey(entry.getKey())) {
+                    cell.refs.add(entry.getValue());
                 }
             }
-            if (censusExit != null && refs.contains(censusExit)) {
-                censusExit = null;
+            cell.mergedOwnRefs = cell.refs.size();
+        }
+    }
+
+    /** Drops one superseded ref object from inbound-spawn/census state. */
+    private void forgetRef(CellRef ref) {
+        for (List<CellRef> candidates : inboundCandidates.values()) {
+            candidates.remove(ref);
+        }
+        inboundCandidates.entrySet().removeIf(entry -> entry.getValue().isEmpty());
+        inboundSpawns.entrySet().removeIf(entry -> entry.getValue() == ref);
+        for (Map.Entry<String, List<CellRef>> entry : inboundCandidates.entrySet()) {
+            if (!entry.getValue().isEmpty()) {
+                inboundSpawns.putIfAbsent(entry.getKey(), entry.getValue().get(0));
             }
+        }
+        if (censusExit == ref) {
+            censusExit = null;
         }
     }
 
@@ -580,6 +705,7 @@ public final class EsmFile {
                         ordered.addAll(farPart.refs);
                     }
                     farTile.land = land;
+                    farTile.landTextures = landTexturesForLand(x, y);
                     center.tiles.add(farTile);
                     center.lands.add(land);
                     continue;
@@ -598,6 +724,7 @@ public final class EsmFile {
                     tile.refs = part.refs.size();
                 }
                 tile.land = land;
+                tile.landTextures = landTexturesForLand(x, y);
                 center.tiles.add(tile);
                 center.lands.add(land);
                 if (x == gridX && y == gridY) {
@@ -990,6 +1117,7 @@ public final class EsmFile {
     private void readObject(EsmReader esm, String rec) {
         EsmObject obj = new EsmObject();
         obj.rec = rec;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -1231,11 +1359,20 @@ public final class EsmFile {
                     }
                     obj.parts.add(part);
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!obj.id.isEmpty()) {
-            objects.put(obj.id.toLowerCase(Locale.ROOT), obj);
+            String key = obj.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                objects.remove(key);
+            } else {
+                objects.put(key, obj);
+            }
         }
     }
 
@@ -1321,6 +1458,7 @@ public final class EsmFile {
     private void readCreature(EsmReader esm) {
         EsmCreature crea = new EsmCreature();
         boolean hasWander = false;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -1441,19 +1579,29 @@ public final class EsmFile {
                         crea.inventoryCounts.merge(item.trim().toLowerCase(Locale.ROOT), count, Integer::sum);
                     }
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!crea.id.isEmpty()) {
             String key = crea.id.toLowerCase(Locale.ROOT);
-            creatures.put(key, crea);
-            actorIds.add(key);
+            if (deleted) {
+                creatures.remove(key);
+                actorIds.remove(key);
+            } else {
+                creatures.put(key, crea);
+                actorIds.add(key);
+            }
         }
     }
 
     private void readLevc(EsmReader esm) {
         EsmLevc list = new EsmLevc();
         boolean hasList = false;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -1499,7 +1647,10 @@ public final class EsmFile {
                         list.entries.add(entry);
                     }
                 }
-                case "DELE" -> esm.skipHSub();
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> {
                     if (!hasList) {
                         list.entries.clear();
@@ -1511,7 +1662,12 @@ public final class EsmFile {
             }
         }
         if (!list.id.isEmpty()) {
-            levc.put(list.id.toLowerCase(Locale.ROOT), list);
+            String key = list.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                levc.remove(key);
+            } else {
+                levc.put(key, list);
+            }
         }
     }
 
@@ -1519,6 +1675,7 @@ public final class EsmFile {
     private void readLevi(EsmReader esm) {
         EsmLevi list = new EsmLevi();
         boolean hasList = false;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -1564,7 +1721,10 @@ public final class EsmFile {
                         list.entries.add(entry);
                     }
                 }
-                case "DELE" -> esm.skipHSub();
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> {
                     if (!hasList) {
                         list.entries.clear();
@@ -1576,7 +1736,12 @@ public final class EsmFile {
             }
         }
         if (!list.id.isEmpty()) {
-            levi.put(list.id.toLowerCase(Locale.ROOT), list);
+            String key = list.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                levi.remove(key);
+            } else {
+                levi.put(key, list);
+            }
         }
     }
 
@@ -1587,6 +1752,7 @@ public final class EsmFile {
         int rawGreen = 0;
         int rawBlue = 0;
         boolean hasIndex = false;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -1645,10 +1811,20 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
+        // DELE erases by id and index (slot nulled, length kept). Divergence:
+        // upstream routes MGEF outside the deleted check (esmstore.cpp:423-430
+        // @ f4bec41) and IndexedStore::load stores regardless (store.cpp:73-81).
         if (!hasIndex || effect.index < 0) {
+            if (deleted && !effect.id.isEmpty()) {
+                magicEffects.remove(effect.id.toLowerCase(Locale.ROOT));
+            }
             return;
         }
         // Legacy format: only the modifiable bits survive the record,
@@ -1673,6 +1849,24 @@ public final class EsmFile {
                 effect.id = canonical;
             }
         }
+        if (deleted) {
+            if (!effect.id.isEmpty()) {
+                String key = effect.id.toLowerCase(Locale.ROOT);
+                EsmMagicEffect previous = magicEffects.remove(key);
+                if (previous != null && previous.index >= 0 && previous.index < magicEffectsByIndex.length
+                    && magicEffectsByIndex[previous.index] == previous) {
+                    magicEffectsByIndex[previous.index] = null;
+                }
+            }
+            if (effect.index < magicEffectsByIndex.length && magicEffectsByIndex[effect.index] != null) {
+                EsmMagicEffect occupant = magicEffectsByIndex[effect.index];
+                magicEffectsByIndex[effect.index] = null;
+                if (!occupant.id.isEmpty()) {
+                    magicEffects.remove(occupant.id.toLowerCase(Locale.ROOT));
+                }
+            }
+            return;
+        }
         if (effect.index >= magicEffectsByIndex.length) {
             magicEffectsByIndex = java.util.Arrays.copyOf(magicEffectsByIndex, effect.index + 1);
         }
@@ -1684,6 +1878,7 @@ public final class EsmFile {
 
     private void readSpell(EsmReader esm) {
         EsmSpell spell = new EsmSpell();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -1710,11 +1905,20 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!spell.id.isEmpty()) {
-            spells.put(spell.id.toLowerCase(Locale.ROOT), spell);
+            String key = spell.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                spells.remove(key);
+            } else {
+                spells.put(key, spell);
+            }
         }
     }
 
@@ -1883,6 +2087,7 @@ public final class EsmFile {
 
     private void readEnchantment(EsmReader esm) {
         EsmEnchantment enchantment = new EsmEnchantment();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -1911,17 +2116,27 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!enchantment.id.isEmpty()) {
-            enchants.put(enchantment.id.toLowerCase(Locale.ROOT), enchantment);
+            String key = enchantment.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                enchants.remove(key);
+            } else {
+                enchants.put(key, enchantment);
+            }
         }
     }
 
     private void readNpc(EsmReader esm) {
         EsmNpc npc = new EsmNpc();
         boolean hasWander = false;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2051,19 +2266,29 @@ public final class EsmFile {
                     }
                 }
                 case "CNDT" -> readPackageCell(esm, npc.id, npc.packages);
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!npc.id.isEmpty()) {
             String key = npc.id.toLowerCase(Locale.ROOT);
-            npcs.put(key, npc);
-            actorIds.add(key);
+            if (deleted) {
+                npcs.remove(key);
+                actorIds.remove(key);
+            } else {
+                npcs.put(key, npc);
+                actorIds.add(key);
+            }
         }
     }
 
     // OpenMW components/esm3/loadscpt.cpp:19-80 @ f4bec41 (SCHD/SCVR/SCTX; SCDT skipped until the VM lands).
     private void readScript(EsmReader esm) {
         EsmScript script = new EsmScript();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2092,11 +2317,19 @@ public final class EsmFile {
                 }
                 case "SCTX" -> script.text = esm.getHString();
                 case "SCDT" -> esm.skipHSub();
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!script.id.isEmpty()) {
-            scripts.put(script.lowerId(), script);
+            if (deleted) {
+                scripts.remove(script.lowerId());
+            } else {
+                scripts.put(script.lowerId(), script);
+            }
         }
     }
 
@@ -2324,6 +2557,7 @@ public final class EsmFile {
         float value = 0f;
         char type = 'f';
         boolean seen = false;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2349,13 +2583,22 @@ public final class EsmFile {
                     seen = true;
                     esm.skipRestOfSub();
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
-        if (!name.isEmpty() && seen) {
+        if (!name.isEmpty()) {
             String key = name.toLowerCase(Locale.ROOT);
-            globals.put(key, value);
-            globalTypes.put(key, type);
+            if (deleted) {
+                globals.remove(key);
+                globalTypes.remove(key);
+            } else if (seen) {
+                globals.put(key, value);
+                globalTypes.put(key, type);
+            }
         }
     }
 
@@ -2364,6 +2607,7 @@ public final class EsmFile {
         String name = "";
         Object value = null;
         boolean seen = false;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2384,16 +2628,26 @@ public final class EsmFile {
                     value = esm.getHString();
                     seen = true;
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
-        if (!name.isEmpty() && seen) {
-            gmsts.put(name.toLowerCase(Locale.ROOT), value);
+        if (!name.isEmpty()) {
+            String key = name.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                gmsts.remove(key);
+            } else if (seen) {
+                gmsts.put(key, value);
+            }
         }
     }
 
     private void readRace(EsmReader esm) {
         EsmRace race = new EsmRace();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2425,17 +2679,27 @@ public final class EsmFile {
                         race.powers.add(spellId.toLowerCase(Locale.ROOT));
                     }
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!race.id.isEmpty()) {
-            races.put(race.id.toLowerCase(Locale.ROOT), race);
+            String key = race.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                races.remove(key);
+            } else {
+                races.put(key, race);
+            }
         }
     }
 
     /** BSGN record (loadbsgn.cpp:17-51 @ f4bec41): NAME, FNAM, TNAM, DESC, NPCS powers. */
     private void readBirthSign(EsmReader esm) {
         EsmBirthSign sign = new EsmBirthSign();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2449,17 +2713,27 @@ public final class EsmFile {
                         sign.powers.add(spellId.toLowerCase(Locale.ROOT));
                     }
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!sign.id.isEmpty()) {
-            birthSigns.put(sign.id.toLowerCase(Locale.ROOT), sign);
+            String key = sign.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                birthSigns.remove(key);
+            } else {
+                birthSigns.put(key, sign);
+            }
         }
     }
 
     private void readSkill(EsmReader esm) {
         EsmSkill skill = new EsmSkill();
         boolean hasIndex = false;
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2485,8 +2759,27 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
+        }
+        // DELE erases by id and by index. Divergence: upstream routes
+        // SKIL outside the deleted check (esmstore.cpp:427-430 @ f4bec41).
+        if (deleted) {
+            if (!skill.id.isEmpty()) {
+                EsmSkill previous = skills.remove(skill.id.toLowerCase(Locale.ROOT));
+                if (previous != null && previous.index >= 0 && previous.index < skillsByIndex.length
+                    && skillsByIndex[previous.index] == previous) {
+                    skillsByIndex[previous.index] = null;
+                }
+            }
+            if (hasIndex && skill.index >= 0 && skill.index < skillsByIndex.length) {
+                skillsByIndex[skill.index] = null;
+            }
+            return;
         }
         if (!skill.id.isEmpty()) {
             skills.put(skill.id.toLowerCase(Locale.ROOT), skill);
@@ -2498,6 +2791,7 @@ public final class EsmFile {
 
     private void readClass(EsmReader esm) {
         EsmClass cls = new EsmClass();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2522,16 +2816,26 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!cls.id.isEmpty()) {
-            classes.put(cls.id.toLowerCase(Locale.ROOT), cls);
+            String key = cls.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                classes.remove(key);
+            } else {
+                classes.put(key, cls);
+            }
         }
     }
 
     private void readBody(EsmReader esm) {
         EsmBodyPart body = new EsmBodyPart();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             String sub = esm.getSubName();
             switch (sub) {
@@ -2546,11 +2850,20 @@ public final class EsmFile {
                     body.type = esm.getU8();
                     esm.skipRestOfSub();
                 }
+                case "DELE" -> {
+                    esm.skipHSub();
+                    deleted = true;
+                }
                 default -> esm.skipHSub();
             }
         }
         if (!body.id.isEmpty()) {
-            bodies.put(body.id.toLowerCase(Locale.ROOT), body);
+            String key = body.id.toLowerCase(Locale.ROOT);
+            if (deleted) {
+                bodies.remove(key);
+            } else {
+                bodies.put(key, body);
+            }
         }
     }
 
@@ -2562,7 +2875,7 @@ public final class EsmFile {
                                  boolean takeAll) {
         CellHead head = readCellHead(esm);
         boolean interior = (head.flags & CELL_INTERIOR) != 0;
-        if (interior && !head.name.isEmpty()) {
+        if (interior && !head.name.isEmpty() && !head.deleted) {
             interiorNames.add(head.name);
             interiorNameSet.add(head.name.toLowerCase(Locale.ROOT));
         }
@@ -2571,10 +2884,10 @@ public final class EsmFile {
             // exterior NAME and RGNN per packed grid for every cell
             // this scan passes, taken or not.
             long gridKey = GlobalMapImage.cellKey(head.gridX, head.gridY);
-            if (!head.name.isEmpty()) {
+            if (!head.name.isEmpty() && !head.deleted) {
                 exteriorNames.put(gridKey, head.name);
             }
-            if (!head.region.isEmpty()) {
+            if (!head.region.isEmpty() && !head.deleted) {
                 exteriorRegions.put(gridKey, head.region);
             }
         }
@@ -2596,6 +2909,7 @@ public final class EsmFile {
         cell.waterLevel = head.waterLevel;
         cell.region = head.region;
         cell.hasWater = !interior || (head.flags & CELL_HAS_WATER) != 0;
+        cell.deletedRecord = head.deleted;
         cell.noSleep = (head.flags & CELL_NO_SLEEP) != 0;
         if (interior) {
             colourFromRgb(head.ambiAmbient, cell.ambient);
@@ -2747,6 +3061,7 @@ public final class EsmFile {
                 head.gridX = esm.getI32();
                 head.gridY = esm.getI32();
             } else if (esm.isNextSub("DELE")) {
+                head.deleted = true;
                 esm.skipHSub();
             } else {
                 headerDone = true;
@@ -2943,9 +3258,26 @@ public final class EsmFile {
         if (esm.peekNextSub("FRMR")) {
             CellRef moved = readRef(esm);
             noteRef(originName, originInterior, moved);
+            String refKey = merging()
+                ? adjustedRefKey(moved.frmr, currentFileIndex) : String.valueOf(moved.frmr);
+            if (merging()) {
+                // Newer moved-ref wins; target change wipes the old lease
+                // (store.cpp:696-718 @ f4bec41). Lease itself replaces in
+                // place below via LinkedHashMap put (store.cpp:527-532).
+                String target = targetKey == null ? "" : targetKey;
+                LinkedHashMap<String, String> movedRefs =
+                    movedByOrigin.computeIfAbsent(originKey, k -> new LinkedHashMap<>());
+                String previousTarget = movedRefs.put(refKey, target);
+                if (previousTarget != null && !previousTarget.equals(target)) {
+                    LinkedHashMap<String, CellRef> oldLeases = leasedByTarget.get(previousTarget);
+                    if (oldLeases != null) {
+                        oldLeases.remove(originKey + "#" + refKey);
+                    }
+                }
+            }
             if (targetKey != null) {
                 leasedByTarget.computeIfAbsent(targetKey, k -> new LinkedHashMap<>())
-                    .put(originKey + "#" + moved.frmr, moved);
+                    .put(originKey + "#" + refKey, moved);
             }
         }
     }
@@ -3033,6 +3365,7 @@ public final class EsmFile {
                 esm.skipHSub();
             }
         }
+        landFileByGrid.put(gridKey(x, y), ownerFileIndex());
         return land;
     }
 
@@ -3089,8 +3422,36 @@ public final class EsmFile {
         }
     }
 
+    /**
+     * Resolves one content file's LTEX table: INTV → DATA path via
+     * that file's INTV→NAME mapping into the by-name paths (upstream
+     * {@code Store<LandTexture>::search}, store.cpp:383-392 @ f4bec41).
+     * Files with no table (or unknown index) fall back to the flat
+     * later-wins {@link #landTextures} map.
+     */
+    public Map<Integer, String> landTexturesForFile(int fileIndex) {
+        Map<Integer, String> byIndex = landTextureIdsByFile.get(fileIndex);
+        if (byIndex == null) {
+            return landTextures;
+        }
+        Map<Integer, String> resolved = new HashMap<>();
+        for (Map.Entry<Integer, String> entry : byIndex.entrySet()) {
+            String path = landTexturePathsById.get(entry.getValue());
+            if (path != null) {
+                resolved.put(entry.getKey(), path);
+            }
+        }
+        return resolved;
+    }
+
+    private Map<Integer, String> landTexturesForLand(int gridX, int gridY) {
+        Integer owner = landFileByGrid.get(gridKey(gridX, gridY));
+        return owner == null ? landTextures : landTexturesForFile(owner);
+    }
+
     private void readLandTexture(EsmReader esm) {
         LandTexture lt = new LandTexture();
+        boolean deleted = false;
         while (esm.hasMoreSubs()) {
             if (esm.isNextSub("NAME")) {
                 lt.id = esm.getHString();
@@ -3100,11 +3461,24 @@ public final class EsmFile {
                 esm.skipRestOfSub();
             } else if (esm.isNextSub("DATA")) {
                 lt.texture = esm.getHString();
+            } else if (esm.isNextSub("DELE")) {
+                esm.skipHSub();
+                deleted = true;
             } else {
                 esm.getSubName();
                 esm.skipHSub();
             }
         }
+        String idKey = (lt.id.isEmpty() ? "#index" + lt.index : lt.id).toLowerCase(Locale.ROOT);
+        if (deleted) {
+            // Upstream: not stored, and eraseStatic drops mStatic[id]
+            // (store.cpp:404-421 @ f4bec41); (plugin,index) mappings stay.
+            landTexturePathsById.remove(idKey);
+            return;
+        }
+        landTexturePathsById.put(idKey, lt.texture);
+        landTextureIdsByFile.computeIfAbsent(ownerFileIndex(), k -> new HashMap<>())
+            .putIfAbsent(lt.index, idKey);
         landTextures.put(lt.index, lt.texture);
     }
 
@@ -3133,6 +3507,8 @@ public final class EsmFile {
         public final List<CellRef> refs = new ArrayList<>();
         /** Own (non-leased) ref count when parsed by the merged loader; -1 otherwise. */
         int mergedOwnRefs = -1;
+        /** True when parsed from a DELE CELL head; the merged loader erases instead of storing. */
+        boolean deletedRecord;
         /**
          * Groundcover instances by grid key, from separate content files
          * (GroundcoverStore). Empty unless the caller attaches a store;
@@ -3214,6 +3590,12 @@ public final class EsmFile {
         public int refStart;
         public int refs;
         public LandRecord land;
+        /**
+         * VTEX palette resolved against this tile's LAND owning file
+         * ({@link #landTexturesForFile(int)}); the flat
+         * {@link LoadedCell#landTextures} when the owner is unknown.
+         */
+        public Map<Integer, String> landTextures = Map.of();
         public EsmPathgrid pathgrid = EsmPathgrid.NONE;
     }
 
@@ -3245,5 +3627,7 @@ public final class EsmFile {
         float waterLevel = -1f;
         /** RGNN region name; empty for regionless cells. */
         String region = "";
+        /** DELE subrecord present in the CELL head (merged loader erases the cell). */
+        boolean deleted;
     }
 }

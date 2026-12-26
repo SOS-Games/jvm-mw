@@ -671,7 +671,10 @@ public final class CellSceneBuilder {
                     PerfTrace.begin("load.land");
                     List<LandRecord> neighbors = cell.lands.isEmpty() ? List.of(land) : cell.lands;
                     SceneNode landParent = tileNodes.getOrDefault(gridKeyOf(land.gridX, land.gridY), buildingRoot);
-                    landMesh.attach(landParent, land, cell.landTextures, neighbors, coarse, fineEdges);
+                    landMesh.attach(landParent, land,
+                        landTile != null && !landTile.landTextures.isEmpty()
+                            ? landTile.landTextures : cell.landTextures,
+                        neighbors, coarse, fineEdges);
                     PerfTrace.end();
                     landIndex++;
                     if (System.nanoTime() - start >= budgetNanos) {
