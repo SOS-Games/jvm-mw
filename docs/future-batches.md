@@ -245,6 +245,26 @@ per index, mirroring the SKIL/MGEF merge. Left behind: `WATER_FRAG`
 detail-2 compilation is VISUAL-unverified, and `CreatureCast.choose`
 stays unwired by design (upstream has no band re-pick).
 
+### Batch X — shipped, with seams left
+
+Simple-water fallback ships behind the bound `Water/simple water`
+setting: upstream `[Water] shader=false` selects an unlit
+transparent material (alpha 0.75, fog through generic shaders),
+and ours draws the water mesh with a minimal unlit program plus
+the normal fog tail, fail-open back to the full shader. Our flat
+colour omits upstream's animated surface flipbook. Vampire NPC
+heads: placed NPC builds now pass the vampire flag computed from
+the record's permanent spell-store grants (`PlayerBodyRules.
+isVampireNpc`; werewolf races excluded, unknown state fails open
+to the normal head); a live in-place swap on later grants stays
+deferred. Magic dialogs: used-effect rows now show the MGEF icon
+and a per-line cost split (`SpellMakingRules.iconPath`,
+`lineCostContributions`) — icons are upstream; per-line costs are
+derived here because upstream shows totals only. Left behind: the
+simple-water program and dialog icons are VISUAL-unverified, and
+simple-water frames still fill the reflection/refraction
+targets (the weak-hardware saving is only partial).
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -284,7 +304,6 @@ VISUAL need a GL run to confirm.
   (doors, movers; today spawn-once). M
 - Creature GPU skinning (creatures still CPU-reskin). M
 - Bloom and eye adaptation passes. M each
-- Simple-water fallback mode (shader-off water as a setting). S
 - Grass: instanced draws, wind/stomp/fade shaders, shadow
   casting, reflection. M each
 - NPC-versus-NPC hull collision. M
@@ -307,11 +326,9 @@ VISUAL need a GL run to confirm.
   change; debug probes read merged content. S each
 - Quickkey `USE_ITEM` equip sequencing for worn equippables
   (approximate today). S
-- Magic dialog icons and costs (today feed order, no icons). S
 - Werewolf overlay, wolf sounds, projectile silver (melee
   silver shipped), NPC meshes. S each
-- Vampire NPC heads (helper and player path done; NPC builds
-  never pass the flag) and contraction particle. S each
+- Vampire contraction particle. S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
 - New-game reset paths that clear per-run state, audited against
