@@ -471,6 +471,21 @@ record the pin-faithful no-spawn decision. Left behind: the
 near-water loop (terrain-grid sampling), voice-type volume, and
 all of it VISUAL-unverified until a GL run.
 
+### Batch AK — shipped, with seams left
+
+Colliders: static mesh colliders already shipped end to end, so
+the true gaps closed were the named Bounding Box resolution
+(extents plus center, first-match stop) feeding actor hull shape
+picks, inactive collision-switch subtrees contributing nothing,
+and NiFltAnimationNode collision taking its first child. Rotation
+modifiers closed premise-false: the pin parses them but the
+loader branch is an explicit no-op, so retention stays
+presence-only (the modifier/collider chain split stays open). The
+near-water loop now samples the terrain grid inside the outdoor
+tolerance and plays by submerged-point share. Left behind: hull
+body center-offset posing, NCC-camera and AvoidNode body routing,
+skinned-geometry collision shapes; all VISUAL-unverified.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -490,7 +505,9 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- Rotation modifiers, colliders. M each
+- Collider remainders: hull center-offset posing, NCC-camera and
+  AvoidNode routing, skinned-geometry shapes (static colliders,
+  Bounding Box hulls, and switch gating shipped in Batch AK). M
 - Grass: wind/stomp/fade shaders, shadow casting, reflection
   (instanced draws shipped in Batch AH, eviction in Batch AI). M each
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
@@ -501,8 +518,6 @@ VISUAL need a GL run to confirm.
 
 ### Sound
 
-- Near-water ambient loop (terrain-grid sampling; the rest of the
-  ambient mix shipped in Batch AJ). S
 
 ### Systems and correctness
 
