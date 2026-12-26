@@ -91,6 +91,11 @@ public final class SettingsCatalog {
         // @ f4bec41; settings-default.cfg:676-678 default 1).
         table.add(new Entry("Water", "rain ripple detail", Kind.INT, "1",
                 SanitizerKind.CLAMP, 0, 2, SettingsScreen.Tab.VIDEO, "rainRippleDetail"));
+        // Water/simple water (upstream [Water] shader=false selects
+        // the simple material, water.hpp:21 @ f4bec41; named by its
+        // effect here so polarity matches DebugVars.simpleWater).
+        table.add(new Entry("Water", "simple water", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.VIDEO, "simpleWater"));
         // AUDIO. Music catalog default is the cfg 0.5; the store
         // default stays the tuned DebugVars 0.24 via override.
         table.add(new Entry("Sound", "music volume", Kind.FLOAT, "0.5",

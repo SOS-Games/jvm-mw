@@ -127,6 +127,18 @@ public final class DebugVars {
      */
     public static int rainRippleDetail = i("rainRippleDetail", 1);
 
+    /**
+     * Simple-water fallback on/off ([Water] shader, settings-default.
+     * cfg:664-665 @ f4bec41; water.hpp:21 @ f4bec41). Upstream the
+     * default false means simple water; this port inverts it because
+     * its only water is the full WATER_FRAG shader, so off (default,
+     * sysprop jvmmw.debug.simpleWater) keeps that shader exactly and
+     * on draws a flat unlit transparent plane (Water_World_Alpha 0.75,
+     * files/openmw.cfg:37 @ f4bec41). No SettingsCatalog entry yet;
+     * this DebugVars lever is the setting. Live at drawWater.
+     */
+    public static boolean simpleWater = b("simpleWater", false);
+
     /** Land isolation for renderer debugging: draw only terrain-pass meshes. */
     public static boolean landOnly = b("landOnly", false);
     /** Land isolation: draw only coarse (stride-4) terrain meshes. */
@@ -376,6 +388,7 @@ public final class DebugVars {
         shared.register("msaa", () -> Integer.toString(msaa), DebugVars::writeMsaa);
         shared.register("rainRippleDetail", () -> Integer.toString(rainRippleDetail),
                 DebugVars::writeRainRippleDetail);
+        shared.register("simpleWater", () -> simpleWater ? "1" : "0", DebugVars::writeSimpleWater);
         shared.register("ssao", () -> ssao ? "1" : "0", DebugVars::writeSsao);
         shared.register("ssaoRadius", () -> Float.toString(ssaoRadius), DebugVars::writeSsaoRadius);
         shared.register("ssaoStrength", () -> Float.toString(ssaoStrength), DebugVars::writeSsaoStrength);
@@ -460,6 +473,10 @@ public final class DebugVars {
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
+    }
+
+    private static void writeSimpleWater(String raw) {
+        simpleWater = parseOn(raw);
     }
 
     private static void writeSsao(String raw) {
@@ -827,6 +844,7 @@ public final class DebugVars {
             .append(" ssaoStrength=").append(ssaoStrength)
             .append(" firstPersonPass=").append(firstPersonPass ? 1 : 0)
             .append(" firstPersonFov=").append(firstPersonFov)
+            .append(" simpleWater=").append(simpleWater ? 1 : 0)
             .append(" mercantile=").append(mercantile)
             .append(" merchantGold=").append(merchantGold)
             .append(" activateDist=").append(activateDist)

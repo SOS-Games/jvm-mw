@@ -29,14 +29,14 @@ class SettingsScreenProviderTest {
         throw new AssertionError("no entry " + id + " on tab " + tab);
     }
 
-    // Slice mapping (catalog): VIDEO 9 / AUDIO 5 / GAMEPLAY 8 /
+    // Slice mapping (catalog): VIDEO 10 / AUDIO 5 / GAMEPLAY 8 /
     // CONTROLS 3; toggles carry min==max==1 with value 0/1
     // (HUD/crosshair and Saves/autosave default true -> 1).
     @Test
     void entriesPerTabAndToggleShape() {
         SettingsScreenProvider provider =
                 new SettingsScreenProvider(new SettingsStore(SettingsCatalog.slice1()));
-        assertEquals(9, provider.entries(SettingsScreen.Tab.VIDEO).size());
+        assertEquals(10, provider.entries(SettingsScreen.Tab.VIDEO).size());
         assertEquals(5, provider.entries(SettingsScreen.Tab.AUDIO).size());
         assertEquals(8, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, provider.entries(SettingsScreen.Tab.CONTROLS).size());
@@ -192,7 +192,7 @@ class SettingsScreenProviderTest {
         SettingsScreenProvider provider = new SettingsScreenProvider(store,
                 (entry, value) -> calls.add(entry.debugVarsKey() + "=" + value));
         List<SettingsCatalog.Entry> bound = provider.debugVarsBoundEntries();
-        assertEquals(8, bound.size());
+        assertEquals(9, bound.size());
         assertEquals("exteriorViewDistance", bound.get(0).debugVarsKey());
         assertEquals("useDistantFog", bound.get(1).debugVarsKey());
         assertEquals("distantLandFogStart", bound.get(2).debugVarsKey());
@@ -200,7 +200,8 @@ class SettingsScreenProviderTest {
         assertEquals("guiScale", bound.get(4).debugVarsKey());
         assertEquals("hud", bound.get(5).debugVarsKey());
         assertEquals("rainRippleDetail", bound.get(6).debugVarsKey());
-        assertEquals("musicVolume", bound.get(7).debugVarsKey());
+        assertEquals("simpleWater", bound.get(7).debugVarsKey());
+        assertEquals("musicVolume", bound.get(8).debugVarsKey());
 
         provider.apply("Video/gamma", 2.0f);
         assertEquals(List.of(), calls);
@@ -225,7 +226,7 @@ class SettingsScreenProviderTest {
                 snapshot.put(entry.id(), entry.value());
             }
         }
-        assertEquals(25, snapshot.size());
+        assertEquals(26, snapshot.size());
 
         provider.apply("GUI/menu transparency", 0.1f);
         provider.apply("GUI/font size", 13f);

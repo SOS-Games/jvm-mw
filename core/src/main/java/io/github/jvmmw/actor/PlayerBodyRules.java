@@ -1,7 +1,10 @@
 package io.github.jvmmw.actor;
 
 import io.github.jvmmw.esm.EsmBodyPart;
+import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmRace;
+import io.github.jvmmw.esm.EsmSpell;
+import io.github.jvmmw.esm.MagicRules;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -155,6 +158,53 @@ public final class PlayerBodyRules {
             }
         }
         return skins;
+    }
+
+    /**
+     * Build-time vampire decision for a placed NPC record: true when
+     * one of its known spells is a permanent spell-store grant
+     * carrying a self-range Vampirism line with a positive rolled
+     * magnitude (upstream type test, npcanimation.cpp:225-235
+     * @ f4bec41: aggregated Vampirism magnitude above zero is
+     * Type_Vampire, and the head swap at npcanimation.cpp:489-491
+     * @ f4bec41 additionally requires not-werewolf, so the werewolf
+     * race never takes the vampire head here either). Plain spells
+     * and powers never grant permanently (EffectInstances
+     * refreshSpellStore lands only ability, blight, disease, and
+     * curse lines), so they do not count. At NPC build time the
+     * actor's effect list is still empty, so the decision predicts
+     * that first-tick grant from the record spells instead of
+     * reading live magnitudes the way the player path does. Spell
+     * ids and the map key case-insensitively (cell spell maps key
+     * lowercase). Unknown ids, missing records, and null or empty
+     * input select nothing: with no grant on the record there is no
+     * evidence of vampirism, and the caller keeps the normal head.
+     */
+    public static boolean isVampireNpc(String raceId, Collection<String> spellIds,
+                                       Map<String, EsmSpell> spellsById) {
+        if (raceId != null && raceId.equalsIgnoreCase("werewolf")) {
+            return false;
+        }
+        if (spellIds == null || spellsById == null) {
+            return false;
+        }
+        for (String spellId : spellIds) {
+            if (spellId == null || spellId.isEmpty()) {
+                continue;
+            }
+            EsmSpell spell = spellsById.get(spellId.toLowerCase(Locale.ROOT));
+            if (spell == null || spell.type == EsmSpell.TYPE_SPELL
+                    || spell.type == EsmSpell.TYPE_POWER) {
+                continue;
+            }
+            for (EsmEffect line : spell.effects) {
+                if (line != null && line.effectId == MagicRules.EFFECT_VAMPIRISM
+                        && line.range == 0 && line.magnMax > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

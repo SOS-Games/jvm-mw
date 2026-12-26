@@ -343,6 +343,23 @@ public final class ForwardRenderer {
     // detail-1 rendering unchanged.
     private final int uWaterActorRipples;
     private final int uWaterActorRippleCount;
+    // Simple-water fallback program (lazy, sunglare pattern): flat unlit
+    // transparent pass over the same water meshes, used only when
+    // DebugVars.simpleWater is on ([Water] shader = false upstream,
+    // settings-default.cfg:665 @ f4bec41). Compile/draw failure latches
+    // it off and drawWater keeps the full WATER_FRAG path (fail-open).
+    private int simpleWaterProgram;
+    private int uSimpleMvp;
+    private int uSimpleModel;
+    private int uSimpleView;
+    private int uSimpleColor;
+    private int uSimpleFogEnabled;
+    private int uSimpleFogStart;
+    private int uSimpleFogScale;
+    private int uSimpleFogColor;
+    private boolean simpleWaterProgsReady;
+    private boolean simpleWaterBroken;
+    private final float[] simpleWaterRgb = new float[3];
     /** Atmosphere, clouds, sun disc, stars. Follows the camera, never the cell origin. */
     private final int skyProgram;
     private final int uSkyMvp;
@@ -2935,6 +2952,17 @@ public final class ForwardRenderer {
      */
     private void drawWater(PerspectiveCamera cam, SceneNode root, CellLighting lighting, boolean underwater) {
         waterDraws = 0;
+        // Simple-water fallback ([Water] shader = false upstream,
+        // settings-default.cfg:665 @ f4bec41): flat unlit transparent
+        // plane instead of WATER_FRAG + its reflection/refraction maps.
+        // Read live like u_rainRippleDetail below; off (default) never
+        // reaches the lazy compile, so the full-shader draw under this
+        // gate is unchanged. Any fallback failure latches off and this
+        // same call falls through to the full path (fail-open).
+        if (WaterRipples.useSimpleWater(DebugVars.simpleWater) && ensureSimpleWaterProgram()) {
+            drawSimpleWater(cam, root, lighting, underwater);
+            return;
+        }
         if (glCache.bindProgram(waterProgram)) {
             Gdx.gl.glUseProgram(waterProgram);
         }
@@ -3053,6 +3081,118 @@ public final class ForwardRenderer {
         }
         for (SceneNode child : node.children) {
             drawWaterNode(cam, child);
+        }
+    }
+
+    /**
+     * Simple-water fallback program, compiled once lazily (sunglare
+     * pattern). No VAO of its own: the draw reuses the water mesh VAOs,
+     * whose attribute locations the vertex shader mirrors. A failure
+     * latches the fallback off for the session; the full shader stands.
+     */
+    private boolean ensureSimpleWaterProgram() {
+        if (simpleWaterProgsReady) {
+            return true;
+        }
+        if (simpleWaterBroken) {
+            return false;
+        }
+        int prog = 0;
+        try {
+            prog = compile(SIMPLE_WATER_VERT, SIMPLE_WATER_FRAG);
+            simpleWaterProgram = prog;
+            uSimpleMvp = Gdx.gl.glGetUniformLocation(prog, "u_mvp");
+            uSimpleModel = Gdx.gl.glGetUniformLocation(prog, "u_model");
+            uSimpleView = Gdx.gl.glGetUniformLocation(prog, "u_view");
+            uSimpleColor = Gdx.gl.glGetUniformLocation(prog, "u_simpleColor");
+            uSimpleFogEnabled = Gdx.gl.glGetUniformLocation(prog, "u_fogEnabled");
+            uSimpleFogStart = Gdx.gl.glGetUniformLocation(prog, "u_fogStart");
+            uSimpleFogScale = Gdx.gl.glGetUniformLocation(prog, "u_fogScale");
+            uSimpleFogColor = Gdx.gl.glGetUniformLocation(prog, "u_fogColor");
+            simpleWaterProgsReady = true;
+            return true;
+        } catch (RuntimeException e) {
+            simpleWaterBroken = true;
+            Gdx.app.log("ForwardRenderer", "simple water unavailable: " + e.getMessage());
+            if (prog != 0) {
+                Gdx.gl.glDeleteProgram(prog);
+            }
+            simpleWaterProgram = 0;
+            return false;
+        }
+    }
+
+    /**
+     * Simple-water draw: the same water meshes through a flat unlit
+     * transparent program, mirroring upstream's simple state set
+     * (waterutil.cpp:68-89 @ f4bec41: blend on, cull off, depth write
+     * off) at alpha {@link WaterRipples#SIMPLE_WATER_ALPHA}, with the
+     * same per-pixel fog tail as {@link #WATER_FRAG} (upstream recreates
+     * the simple material through its scene shaders for exactly that,
+     * water.cpp:603-606 @ f4bec41). DIFFERS: no animated surface
+     * flipbook texture (water.cpp:576-601 @ f4bec41) and the caller
+     * still fills the reflection/refraction maps this frame; both are
+     * cost, not correctness. Fail-open: a draw failure latches the
+     * fallback off and the next frame uses the full shader.
+     */
+    private void drawSimpleWater(PerspectiveCamera cam, SceneNode root, CellLighting lighting,
+                                 boolean underwater) {
+        if (glCache.bindProgram(simpleWaterProgram)) {
+            Gdx.gl.glUseProgram(simpleWaterProgram);
+        }
+        upload(uSimpleView, cam.view);
+        float ambientR = 0.35f;
+        float ambientG = 0.35f;
+        float ambientB = 0.35f;
+        if (lighting != null) {
+            ambientR = lighting.ambient[0];
+            ambientG = lighting.ambient[1];
+            ambientB = lighting.ambient[2];
+        }
+        WaterRipples.simpleWaterRgb(ambientR, ambientG, ambientB, simpleWaterRgb);
+        Gdx.gl.glUniform4f(uSimpleColor, simpleWaterRgb[0], simpleWaterRgb[1], simpleWaterRgb[2],
+                WaterRipples.SIMPLE_WATER_ALPHA);
+        bindFog(uSimpleFogEnabled, uSimpleFogStart, uSimpleFogScale, uSimpleFogColor, lighting, false,
+                underwater);
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        Gdx.gl.glEnable(GL20.GL_BLEND);
+        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
+        Gdx.gl.glDepthMask(false);
+        Gdx.gl.glFrontFace(GL20.GL_CCW);
+        try {
+            drawSimpleWaterNode(cam, root);
+        } catch (RuntimeException e) {
+            simpleWaterBroken = true;
+            Gdx.app.log("ForwardRenderer", "simple water: " + e.getMessage());
+        }
+        Gdx.gl.glDepthMask(true);
+        Gdx.gl.glDisable(GL20.GL_BLEND);
+        Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+        pipeline.recordDraws(FramePasses.WATER, waterDraws);
+    }
+
+    private void drawSimpleWaterNode(PerspectiveCamera cam, SceneNode node) {
+        if (!node.skipMeshes) {
+            for (MeshInstance inst : node.meshes) {
+                MeshGpu mesh = inst.mesh;
+                if (!mesh.waterShader) {
+                    continue;
+                }
+                mvp.set(drawCombined).mul(node.world);
+                upload(uSimpleMvp, mvp);
+                upload(uSimpleModel, node.world);
+                Gdx.gl30.glBindVertexArray(mesh.vao);
+                Gdx.gl.glDrawElements(GL20.GL_TRIANGLES, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
+                waterDraws++;
+                if (profiler != null) {
+                    profiler.addDraw(-1, mesh.indexCount, mesh.farChunk);
+                }
+            }
+        }
+        for (SceneNode child : node.children) {
+            drawSimpleWaterNode(cam, child);
         }
     }
 
@@ -3713,6 +3853,9 @@ public final class ForwardRenderer {
         }
         shadowMap.dispose();
         Gdx.gl.glDeleteProgram(waterProgram);
+        if (simpleWaterProgram != 0) {
+            Gdx.gl.glDeleteProgram(simpleWaterProgram);
+        }
         Gdx.gl.glDeleteProgram(skyProgram);
         Gdx.gl.glDeleteProgram(occProgram);
         if (waterNm != null) {
@@ -5676,6 +5819,52 @@ public final class ForwardRenderer {
                 rgb = mix(rgb, u_fogColor, fogValue);
             }
             frag = vec4(rgb, 1.0);
+        }
+        """;
+
+    // Simple-water fallback vertex shader: same attribute locations and
+    // view-Z varying as WATER_VERT, minus the TES position the flat
+    // fragment shader never reads. Package-visible for the source-pin
+    // tests, like WATER_FRAG.
+    static final String SIMPLE_WATER_VERT = """
+        #version 330
+        layout(location = 0) in vec3 a_pos;
+        layout(location = 1) in vec3 a_normal;
+        layout(location = 2) in vec2 a_uv;
+        layout(location = 3) in vec4 a_color;
+        uniform mat4 u_mvp;
+        uniform mat4 u_model;
+        uniform mat4 u_view;
+        out float v_viewZ;
+        void main() {
+            vec4 world = u_model * vec4(a_pos, 1.0);
+            v_viewZ = (u_view * world).z;
+            gl_Position = u_mvp * vec4(a_pos, 1.0);
+        }
+        """;
+
+    // Simple-water fallback fragment shader ([Water] shader = false
+    // upstream, settings-default.cfg:665 @ f4bec41): flat colour at
+    // Water_World_Alpha (files/openmw.cfg:37 @ f4bec41) with the same
+    // per-pixel fog tail as WATER_FRAG. No normal/reflection/refraction
+    // sampling, so weak hardware skips the wave loops and the RTT maps
+    // the full shader reads.
+    static final String SIMPLE_WATER_FRAG = """
+        #version 330
+        in float v_viewZ;
+        uniform vec4 u_simpleColor;
+        uniform int u_fogEnabled;
+        uniform float u_fogStart;
+        uniform float u_fogScale;
+        uniform vec3 u_fogColor;
+        out vec4 frag;
+        void main() {
+            vec3 rgb = u_simpleColor.rgb;
+            if (u_fogEnabled != 0) {
+                float fogValue = clamp((abs(v_viewZ) - u_fogStart) * u_fogScale, 0.0, 1.0);
+                rgb = mix(rgb, u_fogColor, fogValue);
+            }
+            frag = vec4(rgb, u_simpleColor.a);
         }
         """;
 

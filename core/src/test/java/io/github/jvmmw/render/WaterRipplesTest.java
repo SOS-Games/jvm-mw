@@ -521,4 +521,77 @@ class WaterRipplesTest {
         // Actor path untouched by this change.
         assertTrue(frag.contains("actorRing(u_actorRipples[i], float(i), waterTimer)"));
     }
+
+    @Test
+    void simpleWaterGateMirrorsFlagAndAlpha() {
+        // [Water] shader = false upstream (settings-default.cfg:665,
+        // water.hpp:21 @ f4bec41) -> simple material at Fallback
+        // Water_World_Alpha (files/openmw.cfg:37 @ f4bec41).
+        assertFalse(WaterRipples.useSimpleWater(false), "default keeps full shader");
+        assertTrue(WaterRipples.useSimpleWater(true));
+        assertEquals(0.75f, WaterRipples.SIMPLE_WATER_ALPHA, 0f);
+    }
+
+    @Test
+    void simpleWaterRgbScalesBaseColourByAmbientLength() {
+        // Full shader: waterColor = WATER_COLOR * length(u_ambientLight)
+        // (WATER_FRAG sunFade). Hand counts on the WATER_COLOR triple
+        // (0.090195, 0.115685, 0.12745):
+        //  ambient (1,0,0): length 1 -> base unchanged.
+        float[] out = new float[3];
+        WaterRipples.simpleWaterRgb(1f, 0f, 0f, out);
+        assertEquals(0.090195f, out[0], 1e-6f);
+        assertEquals(0.115685f, out[1], 1e-6f);
+        assertEquals(0.12745f, out[2], 1e-6f);
+
+        //  ambient (0.3,0.4,0): length sqrt(0.09+0.16) = 0.5 -> halves:
+        //  0.090195/2 = 0.0450975, 0.115685/2 = 0.0578425, 0.12745/2 = 0.063725.
+        WaterRipples.simpleWaterRgb(0.3f, 0.4f, 0f, out);
+        assertEquals(0.0450975f, out[0], 1e-6f);
+        assertEquals(0.0578425f, out[1], 1e-6f);
+        assertEquals(0.063725f, out[2], 1e-6f);
+
+        //  ambient (0,0,0): length 0 -> black (night water).
+        WaterRipples.simpleWaterRgb(0f, 0f, 0f, out);
+        assertEquals(0f, out[0], 0f);
+        assertEquals(0f, out[1], 0f);
+        assertEquals(0f, out[2], 0f);
+    }
+
+    @Test
+    void simpleWaterRgbFailsOpenOnBadBuffersAndNaN() {
+        // Null/short buffers write nothing and never throw.
+        WaterRipples.simpleWaterRgb(1f, 1f, 1f, null);
+        float[] shortOut = {7f, 8f};
+        WaterRipples.simpleWaterRgb(1f, 0f, 0f, shortOut);
+        assertEquals(7f, shortOut[0], 0f);
+        assertEquals(8f, shortOut[1], 0f);
+
+        // NaN ambient reads as no light (feetInWater convention).
+        float[] out = {1f, 1f, 1f};
+        WaterRipples.simpleWaterRgb(Float.NaN, 0f, 0f, out);
+        assertEquals(0f, out[0], 0f);
+        assertEquals(0f, out[1], 0f);
+        assertEquals(0f, out[2], 0f);
+    }
+
+    @Test
+    void simpleWaterShadersMirrorFogContract() {
+        // GLSL is not compiled headless; pin the mirrored source instead.
+        // Vertex: WATER_VERT attribute locations + view-Z out.
+        String vert = ForwardRenderer.SIMPLE_WATER_VERT;
+        assertTrue(vert.contains("layout(location = 0) in vec3 a_pos;"));
+        assertTrue(vert.contains("layout(location = 3) in vec4 a_color;"));
+        assertTrue(vert.contains("v_viewZ = (u_view * world).z;"));
+        // Fragment: flat colour in, WATER_FRAG fog tail out, no RTT maps.
+        String frag = ForwardRenderer.SIMPLE_WATER_FRAG;
+        assertTrue(frag.contains("uniform vec4 u_simpleColor;"));
+        assertTrue(frag.contains("uniform vec3 u_fogColor;"));
+        assertTrue(frag.contains("rgb = mix(rgb, u_fogColor, fogValue);"));
+        assertTrue(frag.contains("frag = vec4(rgb, u_simpleColor.a);"));
+        assertFalse(frag.contains("u_reflectionMap"), "fallback reads no reflection RTT");
+        assertFalse(frag.contains("u_normalMap"), "fallback reads no normal map");
+        // Full path untouched by this change.
+        assertTrue(ForwardRenderer.WATER_FRAG.contains("uniform int u_rainRippleDetail;"));
+    }
 }

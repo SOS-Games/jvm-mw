@@ -1,11 +1,15 @@
 package io.github.jvmmw.ui;
 
+import io.github.jvmmw.esm.EnchantingRules;
 import io.github.jvmmw.esm.EsmEffect;
+import io.github.jvmmw.esm.EsmEnchantment;
 import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.MagicRules;
 import io.github.jvmmw.esm.SpellMakingRules;
 
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
@@ -13,10 +17,14 @@ import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Shared available/used effect editor behind spellmaking and
@@ -27,6 +35,14 @@ import java.util.List;
  * TargetSkill/TargetAttribute picks are delegated to the
  * listener; the integrator opens its picker and calls
  * addEffectWithSkill / addEffectWithAttribute / cancelEffectPick.
+ * Used-effect rows carry the effect icon (widgets.cpp:479-480
+ * @ f4bec41) beside the caption and a per-line cost term: the
+ * spellmaking contribution (contributions sum to the magicka
+ * total) or the enchanting points term, matching each mode's
+ * displayed total. Upstream shows totals only
+ * (spellcreationdialog.cpp:722 @ f4bec41); the split is derived
+ * here from SpellMakingRules and EnchantingRules without
+ * changing either total.
  */
 public final class EffectEditorWidget extends Group {
     public interface Listener {
@@ -52,6 +68,10 @@ public final class EffectEditorWidget extends Group {
     private EsmMagicEffect[] byIndex;
     private int mode = SpellMakingRules.MODE_SPELLMAKING;
     private boolean constantEffect;
+    /** Resolved effect-icon drawables by normalized ITEX path; a null value means tried and missing. */
+    private static final Map<String, TextureRegionDrawable> EFFECT_ICONS = new HashMap<>();
+    private static final float ICON_SIZE = 24f;
+
     private Listener listener;
     private int pendingPickEffectId = -1;
     private int editingIndex = -1;
@@ -124,6 +144,7 @@ public final class EffectEditorWidget extends Group {
 
     // OpenMW spellcreationdialog.cpp:1019-1026 @ f4bec41 (setConstantEffect).
     public void setConstantEffect(boolean constant) {
+        boolean toggled = constant != constantEffect;
         constantEffect = constant;
         if (constant) {
             boolean changed = false;
@@ -138,7 +159,12 @@ public final class EffectEditorWidget extends Group {
             if (changed) {
                 rebuildUsed();
                 fireEffectsChanged();
+            } else if (toggled) {
+                // Row cost terms change with constant mode even when every line already sits at self range.
+                rebuildUsed();
             }
+        } else if (toggled) {
+            rebuildUsed();
         }
     }
 
@@ -270,10 +296,11 @@ public final class EffectEditorWidget extends Group {
     // OpenMW spellcreationdialog.cpp:948-999 @ f4bec41 (updateEffectsView).
     private void rebuildUsed() {
         usedRows.clear();
+        List<String> terms = rowCostTerms();
         for (int i = 0; i < used.size(); i++) {
             EsmEffect line = used.get(i);
             int index = i;
-            TextButton button = new TextButton(effectLineText(line), skin);
+            TextButton button = new TextButton(effectLineText(line) + terms.get(i), skin);
             button.addListener(new ChangeListener() {
                 @Override
                 public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
@@ -286,8 +313,102 @@ public final class EffectEditorWidget extends Group {
                     editPanel.openEdit(line, MagicRules.mgefAt(byIndex, line.effectId), constantEffect);
                 }
             });
-            usedRows.add(button).fillX().padBottom(2f).row();
+            Table row = new Table(skin);
+            TextureRegionDrawable iconDrawable = resolveEffectIcon(MagicRules.mgefAt(byIndex, line.effectId));
+            if (iconDrawable != null) {
+                Image icon = new Image(iconDrawable);
+                icon.setSize(ICON_SIZE, ICON_SIZE);
+                // Decorative only: clicks fall through to the row button below.
+                icon.setTouchable(Touchable.disabled);
+                row.add(icon).size(ICON_SIZE, ICON_SIZE).padRight(4f);
+            }
+            row.add(button).fillX();
+            usedRows.add(row).fillX().padBottom(2f).row();
         }
+    }
+
+    /**
+     * Per-row cost suffixes in used-line order. Spellmaking rows
+     * show the contribution (the running-total delta, so the
+     * terms sum to the raw magicka cost); enchanting rows show
+     * the floored cumulative points term EnchantingRules sums
+     * into the displayed enchant points. Cost terms never feed
+     * the totals, which the screens recompute from the lines.
+     */
+    private List<String> rowCostTerms() {
+        List<String> terms = new ArrayList<>(used.size());
+        if (mode == SpellMakingRules.MODE_ENCHANTING) {
+            int castStyle = constantEffect ? EsmEnchantment.CONSTANT_EFFECT : EsmEnchantment.CAST_ONCE;
+            List<Float> costs = EnchantingRules.effectCosts(used, byIndex, castStyle);
+            for (int i = 0; i < used.size(); i++) {
+                float term = i < costs.size() ? costs.get(i) : 0f;
+                terms.add(", points: " + (int) Math.floor(term));
+            }
+        } else {
+            List<Float> contributions = SpellMakingRules.lineCostContributions(used, byIndex);
+            for (int i = 0; i < used.size(); i++) {
+                float term = i < contributions.size() ? contributions.get(i) : 0f;
+                terms.add(", cost: " + formatCost(term));
+            }
+        }
+        return terms;
+    }
+
+    /** Trimmed decimal for one cost term: 1, 1.25, 2.375 (three places absorb float noise). */
+    static String formatCost(float value) {
+        String text = String.format(Locale.ROOT, "%.3f", value);
+        if (text.contains(".")) {
+            int end = text.length();
+            while (end > 0 && text.charAt(end - 1) == '0') {
+                end--;
+            }
+            if (end > 0 && text.charAt(end - 1) == '.') {
+                end--;
+            }
+            text = text.substring(0, end);
+        }
+        return text.isEmpty() || text.equals("-") ? "0" : text;
+    }
+
+    /**
+     * Effect icon drawable for one row, or null when the record
+     * carries no icon or no texture resolves (the row then keeps
+     * its text caption alone). Candidates mirror
+     * ItemWidget.correctPath: icons/ first, then the path as
+     * stored, with the .dds spelling of a .tga name.
+     */
+    static TextureRegionDrawable resolveEffectIcon(EsmMagicEffect mgef) {
+        String path = SpellMakingRules.iconPath(mgef);
+        if (path.isEmpty()) {
+            return null;
+        }
+        if (EFFECT_ICONS.containsKey(path)) {
+            return EFFECT_ICONS.get(path);
+        }
+        TextureRegionDrawable drawable = null;
+        String[] candidates = {"icons/" + path, path};
+        candidates:
+        for (String candidate : candidates) {
+            for (String spelling : new String[] {candidate, ddsVariant(candidate)}) {
+                if (spelling == null) {
+                    continue;
+                }
+                try {
+                    drawable = new TextureRegionDrawable(
+                        MenuTextures.region(spelling.toLowerCase(Locale.ROOT)));
+                    break candidates;
+                } catch (Exception | LinkageError e) {
+                    drawable = null;
+                }
+            }
+        }
+        EFFECT_ICONS.put(path, drawable);
+        return drawable;
+    }
+
+    /** The .dds spelling of a .tga path, or null for other paths (ItemWidget.ddsVariant analogue). */
+    private static String ddsVariant(String path) {
+        return path.endsWith(".tga") ? path.substring(0, path.length() - 4) + ".dds" : null;
     }
 
     private void fireEffectsChanged() {

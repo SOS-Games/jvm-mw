@@ -283,6 +283,70 @@ public final class SpellMakingRules {
     }
 
     /**
+     * Normalized icon path for one effect row: the record's ITEX
+     * value (EsmMagicEffect.icon) with backslashes folded to
+     * slashes, or empty when the effect carries none. Upstream
+     * reads the same field (loadmgef.hpp:95 @ f4bec41, mIcon) for
+     * the used-effect rows (widgets.cpp:479-480 @ f4bec41) and the
+     * edit dialog (spellcreationdialog.cpp:218-219 @ f4bec41),
+     * through ResourceHelpers::correctIconPath
+     * (resourcehelpers.cpp:143-146 @ f4bec41). The icons/ prefix
+     * and .tga-to-.dds fallback stay with the UI resolver, as in
+     * ItemWidget.correctPath; this pure step only normalizes.
+     */
+    public static String iconPath(EsmMagicEffect mgef) {
+        if (mgef == null || mgef.icon == null) {
+            return "";
+        }
+        return mgef.icon.trim().replace('\\', '/');
+    }
+
+    /**
+     * Cumulative spellmaking cost after each line, in line order:
+     * Position i is the running total once line i has been added
+     * (and multiplied by 1.5 when line i is target-range), so the
+     * last entry equals rawCost. EnchantingRules.effectCosts is
+     * the same shape for enchant points. Null or empty input gives
+     * an empty list. Upstream shows no per-line figure (only the
+     * total at spellcreationdialog.cpp:722 @ f4bec41); this split
+     * exists so each row can show its own running cost without
+     * changing the total.
+     */
+    public static List<Float> lineCosts(List<EsmEffect> lines, EsmMagicEffect[] byIndex) {
+        List<Float> costs = new ArrayList<>();
+        if (lines != null) {
+            float y = 0f;
+            for (EsmEffect line : lines) {
+                y += Math.max(1f, MagicRules.effectCost(line, MagicRules.mgefAt(byIndex, line.effectId),
+                    MagicRules.COST_PLAYER_SPELL));
+                if (line.range == MagicRules.EFFECT_RANGE_TARGET) {
+                    y *= 1.5f;
+                }
+                costs.add(y);
+            }
+        }
+        return costs;
+    }
+
+    /**
+     * Per-line cost contributions: each entry is what that line
+     * adds to the running total, so the entries sum to rawCost.
+     * A target-range line's contribution includes the 1.5x it
+     * applies to earlier lines (see lineCosts); a self or touch
+     * line contributes its floored PlayerSpell cost. Null or
+     * empty input gives an empty list.
+     */
+    public static List<Float> lineCostContributions(List<EsmEffect> lines, EsmMagicEffect[] byIndex) {
+        List<Float> contributions = new ArrayList<>();
+        float previous = 0f;
+        for (float cumulative : lineCosts(lines, byIndex)) {
+            contributions.add(cumulative - previous);
+            previous = cumulative;
+        }
+        return contributions;
+    }
+
+    /**
      * Raw spellmaking cost total before truncation. OpenMW
      * spellcreationdialog.cpp:704-718 @ f4bec41
      * (notifyEffectsChanged): each line adds max(1, PlayerSpell
@@ -290,17 +354,8 @@ public final class SpellMakingRules {
      * total (including earlier lines) by 1.5.
      */
     public static float rawCost(List<EsmEffect> lines, EsmMagicEffect[] byIndex) {
-        float y = 0f;
-        if (lines != null) {
-            for (EsmEffect line : lines) {
-                y += Math.max(1f, MagicRules.effectCost(line, MagicRules.mgefAt(byIndex, line.effectId),
-                    MagicRules.COST_PLAYER_SPELL));
-                if (line.range == MagicRules.EFFECT_RANGE_TARGET) {
-                    y *= 1.5f;
-                }
-            }
-        }
-        return y;
+        List<Float> costs = lineCosts(lines, byIndex);
+        return costs.isEmpty() ? 0f : costs.get(costs.size() - 1);
     }
 
     /** Displayed magicka cost: the raw total truncated (spellcreationdialog.cpp:718 @ f4bec41). */

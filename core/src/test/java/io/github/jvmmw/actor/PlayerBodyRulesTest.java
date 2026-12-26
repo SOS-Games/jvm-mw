@@ -1,7 +1,10 @@
 package io.github.jvmmw.actor;
 
 import io.github.jvmmw.esm.EsmBodyPart;
+import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmRace;
+import io.github.jvmmw.esm.EsmSpell;
+import io.github.jvmmw.esm.MagicRules;
 
 import org.junit.jupiter.api.Test;
 
@@ -141,6 +144,63 @@ class PlayerBodyRulesTest {
         assertTrue(PlayerBodyRules.racialSkins(bodies, null, false).isEmpty());
         assertTrue(PlayerBodyRules.racialSkins(bodies, "", false).isEmpty());
         assertTrue(PlayerBodyRules.racialSkins(List.of(), "nord", false).isEmpty());
+    }
+
+    private static EsmEffect effect(int effectId, int range, int magnMin, int magnMax) {
+        return new EsmEffect(effectId, -1, -1, range, 0, 0, magnMin, magnMax);
+    }
+
+    private static EsmSpell spell(int type, EsmEffect... lines) {
+        EsmSpell spell = new EsmSpell();
+        spell.type = type;
+        spell.effects.addAll(List.of(lines));
+        return spell;
+    }
+
+    // Build-time vampire decision (npcanimation.cpp:225-235 and
+    // :489-491 @ f4bec41): only a permanent spell-store grant with a
+    // self-range Vampirism line of positive magnitude counts, so a
+    // plain spell, a power, a target-range line, a zero magnitude,
+    // and unrelated effects all keep the normal head. Spell ids
+    // match the lowercase cell map case-insensitively; unknown ids
+    // and the werewolf race never count (werewolf type wins upstream).
+    @Test
+    void vampireNpcGrantDecision() {
+        Map<String, EsmSpell> spells = Map.of(
+            "vampire attributes", spell(EsmSpell.TYPE_ABILITY,
+                effect(MagicRules.EFFECT_VAMPIRISM, 0, 100, 100)),
+            "vampire touch", spell(EsmSpell.TYPE_SPELL,
+                effect(MagicRules.EFFECT_VAMPIRISM, 0, 100, 100)),
+            "vampire power", spell(EsmSpell.TYPE_POWER,
+                effect(MagicRules.EFFECT_VAMPIRISM, 0, 100, 100)),
+            "vampire target", spell(EsmSpell.TYPE_ABILITY,
+                effect(MagicRules.EFFECT_VAMPIRISM, 2, 100, 100)),
+            "vampire zero", spell(EsmSpell.TYPE_ABILITY,
+                effect(MagicRules.EFFECT_VAMPIRISM, 0, 0, 0)),
+            "sun damage only", spell(EsmSpell.TYPE_ABILITY,
+                effect(MagicRules.EFFECT_SUN_DAMAGE, 0, 100, 100)));
+        assertTrue(PlayerBodyRules.isVampireNpc("dunmer",
+            List.of("vampire attributes"), spells));
+        assertTrue(PlayerBodyRules.isVampireNpc("Dunmer",
+            List.of("VAMPIRE ATTRIBUTES"), spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("dunmer",
+            List.of("vampire touch"), spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("dunmer",
+            List.of("vampire power"), spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("dunmer",
+            List.of("vampire target"), spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("dunmer",
+            List.of("vampire zero"), spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("dunmer",
+            List.of("sun damage only"), spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("dunmer",
+            List.of("vampire immunities"), spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("werewolf",
+            List.of("vampire attributes"), spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("dunmer", null, spells));
+        assertFalse(PlayerBodyRules.isVampireNpc("dunmer",
+            List.of("vampire attributes"), null));
+        assertFalse(PlayerBodyRules.isVampireNpc(null, List.of(), spells));
     }
 
     // Skeleton family: beast races ignore sex, other races split

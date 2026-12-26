@@ -113,6 +113,66 @@ class FirstPersonAvatarTest {
         assertSame(fore3p, tp[NpcMannequin.PRT_RFOREARM]);
     }
 
+    private static EsmBodyPart vampPart(String id, String race, int part, int type,
+                                        boolean female, String model) {
+        EsmBodyPart body = new EsmBodyPart();
+        body.id = id;
+        body.race = race;
+        body.part = part;
+        body.type = type;
+        body.vampire = 1;
+        body.flags = female ? EsmBodyPart.BPF_FEMALE : 0;
+        body.model = model;
+        return body;
+    }
+
+    // Vampire head pick (npcanimation.cpp:63-78 @ f4bec41): only the
+    // vampire-flagged skin head part of the record race and sex
+    // counts; normal heads, clothing parts, and non-head parts are
+    // skipped, and a race with no vampire head selects nothing so
+    // the caller keeps the normal head mesh.
+    @Test
+    void vampireHeadMeshSelection() {
+        EsmFile.LoadedCell cell = new EsmFile.LoadedCell();
+        Map<String, EsmBodyPart> bodies = new LinkedHashMap<>();
+        EsmBodyPart normal = skin("b_n_head_m", "nord", EsmBodyPart.MP_HEAD,
+            false, false, "heads/nord_m.nif");
+        bodies.put(normal.id.toLowerCase(java.util.Locale.ROOT), normal);
+        EsmBodyPart clothing = vampPart("b_n_head_vc", "nord", EsmBodyPart.MP_HEAD,
+            EsmBodyPart.MT_CLOTHING, false, "heads/nord_vc.nif");
+        bodies.put(clothing.id, clothing);
+        EsmBodyPart chest = vampPart("b_n_chest_v", "nord", EsmBodyPart.MP_CHEST,
+            EsmBodyPart.MT_SKIN, false, "heads/nord_chest_v.nif");
+        bodies.put(chest.id, chest);
+        EsmBodyPart nordMale = vampPart("b_n_head_vm", "nord", EsmBodyPart.MP_HEAD,
+            EsmBodyPart.MT_SKIN, false, "heads/Nord_VM.nif");
+        bodies.put(nordMale.id, nordMale);
+        EsmBodyPart nordFemale = vampPart("b_n_head_vf", "nord", EsmBodyPart.MP_HEAD,
+            EsmBodyPart.MT_SKIN, true, "heads/nord_vf.nif");
+        bodies.put(nordFemale.id, nordFemale);
+        EsmBodyPart dunmerMale = vampPart("b_d_head_vm", "dunmer", EsmBodyPart.MP_HEAD,
+            EsmBodyPart.MT_SKIN, false, "heads/dunmer_vm.nif");
+        bodies.put(dunmerMale.id, dunmerMale);
+        cell.bodies = bodies;
+
+        EsmNpc nordUpper = npc(false);
+        nordUpper.race = "NORD";
+        assertEquals("meshes/heads/nord_vm.nif", NpcMannequin.vampireHeadMesh(cell, nordUpper));
+        EsmNpc nordFemaleNpc = npc(true);
+        nordFemaleNpc.race = "nord";
+        assertEquals("meshes/heads/nord_vf.nif",
+            NpcMannequin.vampireHeadMesh(cell, nordFemaleNpc));
+        EsmNpc dunmerNpc = npc(false);
+        dunmerNpc.race = "Dunmer";
+        assertEquals("meshes/heads/dunmer_vm.nif",
+            NpcMannequin.vampireHeadMesh(cell, dunmerNpc));
+        EsmNpc orcNpc = npc(false);
+        orcNpc.race = "orc";
+        assertEquals("", NpcMannequin.vampireHeadMesh(cell, orcNpc));
+        assertEquals("", NpcMannequin.vampireHeadMesh(null, nordUpper));
+        assertEquals("", NpcMannequin.vampireHeadMesh(cell, null));
+    }
+
     @Test
     void firstPersonFlagDefaultsOffAndCloneCarries() {
         SceneNode root = new SceneNode();

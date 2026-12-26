@@ -81,6 +81,56 @@ public final class WaterRipples {
         return rainRippleDense(detail) ? 5 : 2;
     }
 
+    /**
+     * Simple-water fallback alpha. Upstream {@code [Water] shader = false}
+     * (settings-default.cfg:665 @ f4bec41; water.hpp:21 @ f4bec41) draws
+     * the plane with an unlit transparent material at Fallback
+     * {@code Water_World_Alpha} (files/openmw.cfg:37, 0.75 @ f4bec41;
+     * waterutil.cpp:74 @ f4bec41). This port's only water is the full
+     * {@code WATER_FRAG} shader, so the fallback is a Java-side lever;
+     * placement follows {@link #rainLayerCount}: shader-input contract
+     * kept in step with the GLSL by the parent.
+     */
+    public static final float SIMPLE_WATER_ALPHA = 0.75f;
+
+    /**
+     * Flat simple-water base colour, mirroring {@code WATER_COLOR} in
+     * {@code ForwardRenderer.WATER_FRAG} (upstream water.frag tint).
+     */
+    public static final float SIMPLE_WATER_R = 0.090195f;
+    public static final float SIMPLE_WATER_G = 0.115685f;
+    public static final float SIMPLE_WATER_B = 0.12745f;
+
+    /**
+     * Fallback gate decision, read live from {@code DebugVars.simpleWater}
+     * at {@code drawWater}. Off (default) keeps the full shader path
+     * exactly; compile failure there also fails open to it.
+     */
+    public static boolean useSimpleWater(boolean simpleWater) {
+        return simpleWater;
+    }
+
+    /**
+     * Flat simple-water RGB for one draw: the base colour scaled by the
+     * ambient length, mirroring {@code sunFade = length(u_ambientLight)}
+     * then {@code WATER_COLOR * sunFade} in the full fragment shader.
+     * Writes nothing for a null or short buffer; a non-finite ambient
+     * length (corrupt lighting) reads as no light, matching the NaN-out
+     * convention of {@link #feetInWater}.
+     */
+    public static void simpleWaterRgb(float ambientR, float ambientG, float ambientB, float[] out) {
+        if (out == null || out.length < 3) {
+            return;
+        }
+        float len = (float) Math.sqrt(ambientR * ambientR + ambientG * ambientG + ambientB * ambientB);
+        if (!Float.isFinite(len)) {
+            len = 0f;
+        }
+        out[0] = SIMPLE_WATER_R * len;
+        out[1] = SIMPLE_WATER_G * len;
+        out[2] = SIMPLE_WATER_B * len;
+    }
+
     // OpenMW apps/openmw/mwrender/ripples.cpp:150-151 @ f4bec41
     public static final double UPDATE_FREQUENCY = 60.0;
     public static final double UPDATE_PERIOD = 1.0 / UPDATE_FREQUENCY;

@@ -14,6 +14,7 @@ import io.github.jvmmw.actor.GearWearRules;
 import io.github.jvmmw.actor.KnockdownRules;
 import io.github.jvmmw.actor.EffectInstances;
 import io.github.jvmmw.actor.ActivatePackageRules;
+import io.github.jvmmw.actor.PlayerBodyRules;
 import io.github.jvmmw.actor.PlayerIdentity;
 import io.github.jvmmw.actor.SpentProjectileRules;
 import io.github.jvmmw.actor.PlayerStats;
@@ -975,7 +976,7 @@ public final class NpcMannequin {
     }
 
     public SceneNode build(EsmNpc npc, CellRef ref, EsmFile.LoadedCell cell) throws Exception {
-        return build(npc, ref, cell, false);
+        return build(npc, ref, cell, false, npcVampireHead(npc, cell));
     }
 
     /**
@@ -987,7 +988,7 @@ public final class NpcMannequin {
      */
     private SceneNode build(EsmNpc npc, CellRef ref, EsmFile.LoadedCell cell,
                             boolean firstPerson) throws Exception {
-        return build(npc, ref, cell, firstPerson, false);
+        return build(npc, ref, cell, firstPerson, npcVampireHead(npc, cell));
     }
 
     private SceneNode build(EsmNpc npc, CellRef ref, EsmFile.LoadedCell cell,
@@ -9335,11 +9336,28 @@ public final class NpcMannequin {
     }
 
     /**
+     * Whether a placed NPC record builds with the vampire head: its
+     * known spells carry a permanent Vampirism grant (see
+     * {@link PlayerBodyRules#isVampireNpc}, the build-time mirror of
+     * the upstream Type_Vampire test at npcanimation.cpp:225-235
+     * @ f4bec41). The player path reads live effect magnitudes
+     * instead (see {@code buildAvatar}); a fresh NPC has no live
+     * effects yet, so the record spells are the evidence. Fail-open:
+     * no grant, no cell, or no record all keep the normal head.
+     */
+    private static boolean npcVampireHead(EsmNpc npc, EsmFile.LoadedCell cell) {
+        if (npc == null || cell == null) {
+            return false;
+        }
+        return PlayerBodyRules.isVampireNpc(npc.race, npc.spells, cell.spells);
+    }
+
+    /**
      * Vampire head mesh for the race and sex (npcanimation.cpp:63-78
      * @ f4bec41, getVampireHead): the vampire-flagged skin head part.
      * Empty when the race has none.
      */
-    private static String vampireHeadMesh(EsmFile.LoadedCell cell, EsmNpc npc) {
+    static String vampireHeadMesh(EsmFile.LoadedCell cell, EsmNpc npc) {
         if (cell == null || cell.bodies == null || npc == null) {
             return "";
         }

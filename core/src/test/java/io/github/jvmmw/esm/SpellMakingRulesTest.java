@@ -204,6 +204,73 @@ class SpellMakingRulesTest {
     }
 
     @Test
+    void iconPathNormalizesStoredItexAndReadsEmptyForMissing() {
+        EsmMagicEffect fire = mgef(14, 3f, 0, "FireDamage");
+        fire.icon = "k\\k_fireball.dds";
+        // Backslashes fold to slashes; the icons/ prefix is the UI resolver's job.
+        assertEquals("k/k_fireball.dds", SpellMakingRules.iconPath(fire));
+        EsmMagicEffect slashed = mgef(15, 3f, 0, "ShockDamage");
+        slashed.icon = "k/k_shock.dds";
+        assertEquals("k/k_shock.dds", SpellMakingRules.iconPath(slashed));
+        // Surrounding whitespace is not part of the stored path.
+        EsmMagicEffect padded = mgef(16, 3f, 0, "FrostDamage");
+        padded.icon = "  k\\k_frost.dds ";
+        assertEquals("k/k_frost.dds", SpellMakingRules.iconPath(padded));
+        // No stored icon, a null field, and a missing row all read empty.
+        assertEquals("", SpellMakingRules.iconPath(mgef(17, 3f, 0, "Plain")));
+        EsmMagicEffect nullIcon = mgef(18, 3f, 0, "NullIcon");
+        nullIcon.icon = null;
+        assertEquals("", SpellMakingRules.iconPath(nullIcon));
+        assertEquals("", SpellMakingRules.iconPath(null));
+    }
+
+    @Test
+    void lineCostsCarryRunningTotalAndContributionsSumToRawCost() {
+        // Same hand-computed draft as costAccumulatesTargetMultiplierInLineOrder:
+        // cheap (base 3) standalone floored cost 1, dear (base 10) standalone 1.25.
+        EsmMagicEffect cheap = mgef(14, 3f, 0, "cheap");
+        EsmMagicEffect dear = mgef(15, 10f, 0, "dear");
+        EsmMagicEffect[] byIndex = byIndex(cheap, dear);
+        EsmEffect selfLine = line(14, 0, 0, 1, 1, 1);
+        EsmEffect targetLine = line(15, 2, 0, 1, 1, 1);
+        EsmEffect dearSelfLine = line(15, 0, 0, 1, 1, 1);
+        // Cumulative: self then target -> [1, (1 + 1.25) * 1.5 = 3.375]; last equals rawCost.
+        List<Float> cumulative = SpellMakingRules.lineCosts(List.of(selfLine, targetLine), byIndex);
+        assertEquals(2, cumulative.size());
+        assertEquals(1f, cumulative.get(0), 0.0001f);
+        assertEquals(3.375f, cumulative.get(1), 0.0001f);
+        assertEquals(SpellMakingRules.rawCost(List.of(selfLine, targetLine), byIndex),
+            cumulative.get(1), 0.0001f);
+        // Contributions: [1, 3.375 - 1 = 2.375]; the target line carries its 1.5x on the running total.
+        List<Float> contributions = SpellMakingRules.lineCostContributions(List.of(selfLine, targetLine), byIndex);
+        assertEquals(2, contributions.size());
+        assertEquals(1f, contributions.get(0), 0.0001f);
+        assertEquals(2.375f, contributions.get(1), 0.0001f);
+        // Target first: cumulative [1.25 * 1.5 = 1.875, 1.875 + 1 = 2.875], contributions [1.875, 1].
+        List<Float> targetFirst = SpellMakingRules.lineCosts(List.of(targetLine, selfLine), byIndex);
+        assertEquals(1.875f, targetFirst.get(0), 0.0001f);
+        assertEquals(2.875f, targetFirst.get(1), 0.0001f);
+        List<Float> targetFirstContributions =
+            SpellMakingRules.lineCostContributions(List.of(targetLine, selfLine), byIndex);
+        assertEquals(1.875f, targetFirstContributions.get(0), 0.0001f);
+        assertEquals(1f, targetFirstContributions.get(1), 0.0001f);
+        // Multiplier off: the same dear line at self range contributes its bare 1.25.
+        assertEquals(1.25f, SpellMakingRules.lineCosts(List.of(dearSelfLine), byIndex).get(0), 0.0001f);
+        assertEquals(1.25f, SpellMakingRules.lineCostContributions(List.of(dearSelfLine), byIndex).get(0), 0.0001f);
+        // Single target line: multiplier on, contribution 1.25 * 1.5 = 1.875.
+        assertEquals(1.875f, SpellMakingRules.lineCostContributions(List.of(targetLine), byIndex).get(0), 0.0001f);
+        // Contributions sum back to the raw total in both orders.
+        assertEquals(3.375f, SpellMakingRules.lineCostContributions(List.of(selfLine, targetLine), byIndex)
+            .stream().reduce(0f, Float::sum), 0.0001f);
+        assertEquals(2.875f, SpellMakingRules.lineCostContributions(List.of(targetLine, selfLine), byIndex)
+            .stream().reduce(0f, Float::sum), 0.0001f);
+        // Null and empty drafts split to empty lists, and the total stays 0.
+        assertEquals(List.of(), SpellMakingRules.lineCosts(null, byIndex));
+        assertEquals(List.of(), SpellMakingRules.lineCostContributions(List.of(), byIndex));
+        assertEquals(0f, SpellMakingRules.rawCost(null, byIndex), 0.0001f);
+    }
+
+    @Test
     void gmstPriceFromLinesUsesOverride() {
         // Same draft as costAccumulatesTargetMultiplierInLineOrder: raw 3.375.
         EsmMagicEffect cheap = mgef(14, 3f, 0, "cheap");
