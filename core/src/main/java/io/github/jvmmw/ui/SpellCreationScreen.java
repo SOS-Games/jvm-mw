@@ -64,6 +64,8 @@ public final class SpellCreationScreen extends UiScreen {
     private EffectPickListener effectPickListener;
     private IntUnaryOperator barterOffer = base -> base;
     private EsmMagicEffect[] byIndex;
+    /** Live spellmaking GMSTs (null: vanilla values). */
+    public io.github.jvmmw.esm.SpellMakingRules.Gmsts gmsts;
     private int playerGold;
     private int[] schoolSkills = new int[6];
     private float willpower;
@@ -222,7 +224,7 @@ public final class SpellCreationScreen extends UiScreen {
     }
 
     private int currentPrice() {
-        return barterOffer.applyAsInt(SpellMakingRules.price(effects, byIndex));
+        return barterOffer.applyAsInt(SpellMakingRules.price(gmsts, effects, byIndex));
     }
 
     private int successChance() {

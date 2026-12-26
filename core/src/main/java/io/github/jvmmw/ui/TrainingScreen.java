@@ -54,6 +54,8 @@ public final class TrainingScreen extends UiScreen {
 
     private Listener listener;
     private IntUnaryOperator barterOffer = base -> base;
+    /** Live training GMSTs (null: vanilla values). */
+    public io.github.jvmmw.esm.TrainingRules.Gmsts gmsts;
     private List<TrainingOption> options = new ArrayList<>();
     private int playerGold;
     private boolean training;
@@ -134,7 +136,7 @@ public final class TrainingScreen extends UiScreen {
     }
 
     private int priceOf(TrainingOption option) {
-        return barterOffer.applyAsInt(TrainingRules.displayPrice(option.playerBase()));
+        return barterOffer.applyAsInt(TrainingRules.displayPrice(gmsts, option.playerBase()));
     }
 
     // OpenMW trainingwindow.cpp:61-151 @ f4bec41 (setPtr labels) + :163-211 (onTrainingSelected).
@@ -168,7 +170,7 @@ public final class TrainingScreen extends UiScreen {
     private void onOptionClicked(TrainingOption option, int displayedPrice) {
         // onTrainingSelected (:172-174) recomputes the price without
         // the display floor, then runs it through the barter offer.
-        int offeredPrice = barterOffer.applyAsInt(TrainingRules.basePrice(option.playerBase()));
+        int offeredPrice = barterOffer.applyAsInt(TrainingRules.basePrice(gmsts, option.playerBase()));
         TrainingRules.Refusal refusal = TrainingRules.refusal(offeredPrice, playerGold, option.trainerValue(),
             option.playerBase(), option.governingAttributeModified());
         switch (refusal) {

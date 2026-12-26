@@ -5979,6 +5979,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 offered.add(spell);
             }
         }
+        spellBuying.gmsts = spellGmstsNow();
         spellBuying.open(offered, loadedCell.magicEffectsByIndex, playerGoldNow());
         pushService(spellBuying);
     }
@@ -5995,6 +5996,34 @@ public final class JvmMwApp extends ApplicationAdapter {
             (int) gmstFloatOr("fMagesGuildTravel", TravelRules.F_MAGES_GUILD_TRAVEL),
             gmstFloatOr("fTravelMult", TravelRules.F_TRAVEL_MULT),
             gmstFloatOr("fTravelTimeMult", TravelRules.F_TRAVEL_TIME_MULT));
+    }
+
+    /** Spell dialog GMSTs read live (spellcreationdialog.cpp:724-726 @ f4bec41). */
+    private io.github.jvmmw.esm.SpellMakingRules.Gmsts spellGmstsNow() {
+        return new io.github.jvmmw.esm.SpellMakingRules.Gmsts(
+            gmstFloatOr("fSpellMakingValueMult",
+                io.github.jvmmw.esm.SpellMakingRules.SPELL_MAKING_VALUE_MULT),
+            gmstFloatOr("fSpellValueMult",
+                io.github.jvmmw.esm.SpellMakingRules.SPELL_VALUE_MULT));
+    }
+
+    /** Training GMST read live (trainingwindow.cpp:118-121 @ f4bec41). */
+    private io.github.jvmmw.esm.TrainingRules.Gmsts trainingGmstsNow() {
+        return new io.github.jvmmw.esm.TrainingRules.Gmsts(
+            (int) gmstFloatOr("iTrainingMod", io.github.jvmmw.esm.TrainingRules.TRAINING_MOD));
+    }
+
+    /** Game-setting projectiles-enchant multiplier (settings-default.cfg:330-333 @ f4bec41). */
+    private float projectilesEnchantMultiplier() {
+        Float v = null;
+        if (settingsStore != null) {
+            try {
+                v = settingsStore.getFloat("projectiles enchant multiplier", "Game");
+            } catch (RuntimeException ignored) {
+                v = null;
+            }
+        }
+        return io.github.jvmmw.actor.EnchantingStationRules.projectilesEnchantMultiplier(v);
     }
 
     /** Crime GMSTs read live (mechanicsmanagerimp.cpp:94-127, :1251-1278 @ f4bec41). */
@@ -6152,6 +6181,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         beginServiceMerchant();
         spellCreation.setBarterOffer(base -> serviceBuyPrice(base));
+        spellCreation.gmsts = spellGmstsNow();
         spellCreation.open(knownSpellRecords(), loadedCell.magicEffectsByIndex, playerGoldNow(),
             MagicRules.schoolSkills(playerStats.skills),
             playerStats.attribute(CombatRules.ATTRIBUTE_WILLPOWER),
@@ -6213,6 +6243,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 talkNpc.skills[idx], playerStats.skills[idx],
                 playerStats.attribute(PlayerStats.SKILL_GOVERNING[idx])));
         }
+        training.gmsts = trainingGmstsNow();
         training.open(options, playerGoldNow());
         pushService(training);
     }
@@ -6520,7 +6551,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         // split the gem charge over the created item count.
         io.github.jvmmw.actor.EnchantingStationRules.CreationPlan enchPlan =
             io.github.jvmmw.actor.EnchantingStationRules.plan(effects, loadedCell.magicEffectsByIndex,
-                castStyle, 1f, enchantWeaponClassOf(base), "WEAP".equals(base.rec),
+                castStyle, projectilesEnchantMultiplier(), enchantWeaponClassOf(base), "WEAP".equals(base.rec),
                 playerCounts().getOrDefault(pendingEnchantItemId.toLowerCase(java.util.Locale.ROOT), 1),
                 true, charge, true, base.enchantPoints,
                 (int) playerStats.skill(PlayerStats.SKILL_ENCHANT));
@@ -14919,6 +14950,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                             return;
                         }
                     }
+                }
+                // Successful-ready brew breaks invisibility before rolls
+                // (alchemymanagerimp.cpp:548-554 @ f4bec41).
+                if (io.github.jvmmw.actor.AlchemyStationRules.brewBreaksInvisibility(plan)) {
+                    io.github.jvmmw.actor.AlchemyStationRules.removeBrewPurgedEffects(
+                        cellBuilder.playerEffectsLive());
                 }
                 int successes = 0;
                 for (int i = 0; i < plan.attempted(); i++) {

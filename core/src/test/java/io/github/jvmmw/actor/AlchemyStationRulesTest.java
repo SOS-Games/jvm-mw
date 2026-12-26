@@ -6,6 +6,7 @@ import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.esm.MagicRules;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -286,5 +287,61 @@ class AlchemyStationRulesTest {
         assertEquals("cheap", AlchemyStationRules.potionKindForRoll(2));
         assertEquals("m\\misc_potion_cheap_01.nif", inputs.model());
         assertEquals("m\\tx_potion_cheap_01.dds", inputs.icon());
+    }
+
+    private static EffectInstance effect(int effectId) {
+        EffectInstance inst = new EffectInstance();
+        inst.effectId = effectId;
+        return inst;
+    }
+
+    @Test
+    void brewBreaksInvisibilityOnlyOnSuccessReadyPlans() {
+        // create (alchemy.cpp:548-554 @ f4bec41): SUCCESS readiness
+        // breaks invisibility before the attempt loop; every
+        // refusal returns first. The purged effect is Invisibility
+        // alone (worldimp.cpp:3041-3047 @ f4bec41).
+        assertEquals(MagicRules.EFFECT_INVISIBILITY, AlchemyStationRules.BREW_PURGED_EFFECT);
+        assertTrue(AlchemyStationRules.brewBreaksInvisibility(successPlan()));
+        EsmObject a = ingredient("ing_a", 1f, 14);
+        EsmObject b = ingredient("ing_b", 1f, 14);
+        EsmObject c = ingredient("ing_c", 1f, 15);
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 2f, 0), mgef(15, 2f, 0));
+        var noEffects = AlchemyStationRules.planCreate(List.of(a, c), mortarTools(1f),
+            "Potion", List.of(1, 1), 1, 50f, 40f, 20f, byIndex);
+        assertFalse(AlchemyStationRules.brewBreaksInvisibility(noEffects));
+        var noMortar = AlchemyStationRules.planCreate(List.of(a, b), AlchemyRules.emptyTools(),
+            "Potion", List.of(1, 1), 1, 50f, 40f, 20f, byIndex);
+        assertFalse(AlchemyStationRules.brewBreaksInvisibility(noMortar));
+        var noName = AlchemyStationRules.planCreate(List.of(a, b), mortarTools(1f),
+            "", List.of(1, 1), 1, 50f, 40f, 20f, byIndex);
+        assertFalse(AlchemyStationRules.brewBreaksInvisibility(noName));
+        // A SUCCESS-ready plan whose quantified brew dropped every
+        // effect still breaks invisibility: the break precedes
+        // the per-attempt rolls (createSingle, :573-578).
+        var emptyBrew = AlchemyStationRules.planCreate(List.of(a, b), mortarTools(1f),
+            "Potion", List.of(2, 2), 2, 0f, 0f, 0f, byIndex);
+        assertEquals(AlchemyRules.Result.SUCCESS, emptyBrew.ready());
+        assertTrue(emptyBrew.brew().effects().isEmpty());
+        assertTrue(AlchemyStationRules.brewBreaksInvisibility(emptyBrew));
+    }
+
+    @Test
+    void removeBrewPurgedEffectsDropsInvisibilityOnly() {
+        // Two invisibility instances purge; chameleon (40) and
+        // other live effects survive, in order.
+        var live = new ArrayList<>(List.of(
+            effect(MagicRules.EFFECT_INVISIBILITY),
+            effect(MagicRules.EFFECT_CHAMELEON),
+            effect(14),
+            effect(MagicRules.EFFECT_INVISIBILITY)));
+        assertEquals(2, AlchemyStationRules.removeBrewPurgedEffects(live));
+        assertEquals(2, live.size());
+        assertEquals(MagicRules.EFFECT_CHAMELEON, live.get(0).effectId);
+        assertEquals(14, live.get(1).effectId);
+        // Nothing left to purge; empty and null lists remove 0.
+        assertEquals(0, AlchemyStationRules.removeBrewPurgedEffects(live));
+        assertEquals(0, AlchemyStationRules.removeBrewPurgedEffects(new ArrayList<>()));
+        assertEquals(0, AlchemyStationRules.removeBrewPurgedEffects(null));
     }
 }

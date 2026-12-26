@@ -8,6 +8,8 @@ import io.github.jvmmw.esm.MagicRules;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -214,5 +216,50 @@ class EnchantingStationRulesTest {
         assertEquals(1, plan.itemCount());
         assertEquals(0, plan.chargePerItem());
         assertEquals(0, plan.maxPoints());
+    }
+
+    @Test
+    void projectilesMultiplierResolvesSettingWithDefaultAndClamp() {
+        // Upstream default 0 (settings-default.cfg:333 @ f4bec41);
+        // the cfg key is the settings name verbatim (game.hpp:53-54).
+        assertEquals("projectiles enchant multiplier", EnchantingStationRules.PROJECTILES_SETTING_KEY);
+        assertEquals(0f, EnchantingStationRules.PROJECTILES_MULT_DEFAULT, 0.0001f);
+        // Raw value: null reads the default, others clamp to [0, 1].
+        assertEquals(0f, EnchantingStationRules.projectilesEnchantMultiplier((Float) null), 0.0001f);
+        assertEquals(0f, EnchantingStationRules.projectilesEnchantMultiplier(Float.valueOf(0f)), 0.0001f);
+        assertEquals(0.5f, EnchantingStationRules.projectilesEnchantMultiplier(Float.valueOf(0.5f)), 0.0001f);
+        assertEquals(1f, EnchantingStationRules.projectilesEnchantMultiplier(Float.valueOf(1f)), 0.0001f);
+        assertEquals(1f, EnchantingStationRules.projectilesEnchantMultiplier(Float.valueOf(2f)), 0.0001f);
+        assertEquals(0f, EnchantingStationRules.projectilesEnchantMultiplier(Float.valueOf(-0.5f)), 0.0001f);
+        // Map: a numeric entry wins; missing, null or text reads the default.
+        assertEquals(0.5f, EnchantingStationRules.projectilesEnchantMultiplier(
+            Map.of(EnchantingStationRules.PROJECTILES_SETTING_KEY, 0.5)), 0.0001f);
+        assertEquals(1f, EnchantingStationRules.projectilesEnchantMultiplier(
+            Map.of(EnchantingStationRules.PROJECTILES_SETTING_KEY, 2)), 0.0001f);
+        assertEquals(0f, EnchantingStationRules.projectilesEnchantMultiplier(Map.of()), 0.0001f);
+        assertEquals(0f, EnchantingStationRules.projectilesEnchantMultiplier(
+            Map.of(EnchantingStationRules.PROJECTILES_SETTING_KEY, "on")), 0.0001f);
+        assertEquals(0f, EnchantingStationRules.projectilesEnchantMultiplier((Map<String, ?>) null), 0.0001f);
+        // Lookup function: same wins and fallbacks.
+        Function<String, Object> half = key -> 0.25;
+        assertEquals(0.25f, EnchantingStationRules.projectilesEnchantMultiplier(half), 0.0001f);
+        Function<String, Object> absent = key -> null;
+        assertEquals(0f, EnchantingStationRules.projectilesEnchantMultiplier(absent), 0.0001f);
+        assertEquals(0f, EnchantingStationRules.projectilesEnchantMultiplier(
+            (Function<String, Object>) null), 0.0001f);
+    }
+
+    @Test
+    void planWithDefaultProjectilesMultiplierBatchesNothing() {
+        EsmMagicEffect[] byIndex = byIndex(mgef(14, 10f), mgef(15, 10f));
+        // Resolved default 0: thrown creation stays single-item
+        // (enchanting.cpp:384-386 clamps the zero product to 1),
+        // unlike an explicit 1f, which batches (see above).
+        float resolved = EnchantingStationRules.projectilesEnchantMultiplier((Float) null);
+        EnchantingStationRules.CreationPlan plan = EnchantingStationRules.plan(twoLines(), byIndex,
+            EsmEnchantment.WHEN_USED, resolved, EnchantingRules.WEAPON_THROWN, true, 25,
+            true, 100, true, 40, 10);
+        assertEquals(1, plan.itemCount());
+        assertEquals(100, plan.chargePerItem());
     }
 }

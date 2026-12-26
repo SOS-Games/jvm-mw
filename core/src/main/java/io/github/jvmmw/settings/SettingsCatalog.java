@@ -110,6 +110,8 @@ public final class SettingsCatalog {
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.GAMEPLAY, null));
         table.add(new Entry("Game", "rebalance soul gem values", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.GAMEPLAY, null));
+        table.add(new Entry("Game", "projectiles enchant multiplier", Kind.FLOAT, "0",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.GAMEPLAY, null));
         // GUI/font size, clamp 12..18 default 16 (gui.hpp:22 @
         // f4bec41; settings-default.cfg "font size = 16").
         table.add(new Entry("GUI", "font size", Kind.INT, "16",

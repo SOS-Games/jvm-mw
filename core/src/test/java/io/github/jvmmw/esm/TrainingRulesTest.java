@@ -44,4 +44,28 @@ class TrainingRulesTest {
         assertEquals(TrainingRules.Refusal.OK,
             TrainingRules.refusal(10, 100, 80f, 40f, 50f));
     }
+
+    @Test
+    void gmstOverridesWinAndNullFallsBackToVanilla() {
+        // Resolver: override wins, null reads vanilla iTrainingMod 10.
+        assertEquals(10, TrainingRules.trainingMod(null));
+        assertEquals(25, TrainingRules.trainingMod(25));
+        assertEquals(10, TrainingRules.Gmsts.VANILLA.trainingMod());
+        // Vanilla unchanged: (int)(10*10) = 100, (int)(10.5*10) = 105.
+        assertEquals(100, TrainingRules.basePrice(10f));
+        assertEquals(105, TrainingRules.basePrice(10.5f));
+        assertEquals(100, TrainingRules.basePrice((Integer) null, 10f));
+        assertEquals(100, TrainingRules.basePrice(TrainingRules.Gmsts.VANILLA, 10f));
+        assertEquals(100, TrainingRules.basePrice((TrainingRules.Gmsts) null, 10f));
+        assertEquals(100, TrainingRules.displayPrice((Integer) null, 10f));
+        // Override 25: (int)(10*25) = 250, (int)(10.5*25) = 262.
+        assertEquals(250, TrainingRules.basePrice(Integer.valueOf(25), 10f));
+        assertEquals(250, TrainingRules.basePrice(new TrainingRules.Gmsts(25), 10f));
+        assertEquals(262, TrainingRules.displayPrice(Integer.valueOf(25), 10.5f));
+        assertEquals(262, TrainingRules.displayPrice(new TrainingRules.Gmsts(25), 10.5f));
+        assertEquals(100, TrainingRules.displayPrice((TrainingRules.Gmsts) null, 10f));
+        // Zero override: base price 0, display price floors at 1.
+        assertEquals(0, TrainingRules.basePrice(Integer.valueOf(0), 10f));
+        assertEquals(1, TrainingRules.displayPrice(Integer.valueOf(0), 10f));
+    }
 }

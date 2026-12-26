@@ -13,8 +13,29 @@ import java.util.List;
  * at :231-236 @ f4bec41) and supplies the governing attribute.
  */
 public final class TrainingRules {
-    /** Vanilla GMST iTrainingMod (trainingwindow.cpp:118-121 @ f4bec41). */
+    /**
+     * Vanilla GMST iTrainingMod (shipped value 10,
+     * defaultgmsts.cpp:1966 @ f4bec41), read at display time
+     * (trainingwindow.cpp:118-121 @ f4bec41) and again on click
+     * (:172-173 @ f4bec41). Fallback when the caller supplies no
+     * loaded GMST value.
+     */
     public static final int TRAINING_MOD = 10;
+
+    /**
+     * The training GMST, supplied live by the integrator from
+     * the loaded cell GMSTs. {@link #VANILLA} carries the
+     * shipped Morrowind.esm value and backs the legacy
+     * no-override overloads.
+     */
+    public record Gmsts(int trainingMod) {
+        public static final Gmsts VANILLA = new Gmsts(TRAINING_MOD);
+    }
+
+    /** Loaded iTrainingMod, else the vanilla value. */
+    public static int trainingMod(Integer gmstValue) {
+        return gmstValue == null ? TRAINING_MOD : gmstValue;
+    }
 
     /** Skills a trainer offers (trainingwindow.cpp:77 @ f4bec41). */
     public static final int MAX_SKILLS = 3;
@@ -68,22 +89,51 @@ public final class TrainingRules {
     }
 
     /**
-     * Raw training price before any floor or barter offer.
-     * OpenMW trainingwindow.cpp:172-174 @ f4bec41
+     * Raw training price before any floor or barter offer,
+     * vanilla GMST. OpenMW trainingwindow.cpp:172-174 @ f4bec41
      * (onTrainingSelected): (int)(playerBase * iTrainingMod)
      * with no floor at click time.
      */
     public static int basePrice(float playerBaseSkill) {
-        return (int) (playerBaseSkill * TRAINING_MOD);
+        return basePrice((Integer) null, playerBaseSkill);
     }
 
     /**
-     * Displayed training price before the barter offer. OpenMW
-     * trainingwindow.cpp:118-121 @ f4bec41 (setPtr): the same
-     * product floored at 1.
+     * Raw training price with the loaded iTrainingMod; null
+     * falls back to the vanilla value (see basePrice(float)).
+     */
+    public static int basePrice(Integer trainingMod, float playerBaseSkill) {
+        return (int) (playerBaseSkill * trainingMod(trainingMod));
+    }
+
+    /** Raw training price with supplied GMSTs; null reads vanilla. */
+    public static int basePrice(Gmsts gmsts, float playerBaseSkill) {
+        Gmsts g = gmsts == null ? Gmsts.VANILLA : gmsts;
+        return basePrice(Integer.valueOf(g.trainingMod()), playerBaseSkill);
+    }
+
+    /**
+     * Displayed training price before the barter offer, vanilla
+     * GMST. OpenMW trainingwindow.cpp:118-121 @ f4bec41
+     * (setPtr): the same product floored at 1.
      */
     public static int displayPrice(float playerBaseSkill) {
         return Math.max(1, basePrice(playerBaseSkill));
+    }
+
+    /**
+     * Displayed training price with the loaded iTrainingMod;
+     * null falls back to the vanilla value (see
+     * displayPrice(float)).
+     */
+    public static int displayPrice(Integer trainingMod, float playerBaseSkill) {
+        return Math.max(1, basePrice(trainingMod, playerBaseSkill));
+    }
+
+    /** Displayed training price with supplied GMSTs; null reads vanilla. */
+    public static int displayPrice(Gmsts gmsts, float playerBaseSkill) {
+        Gmsts g = gmsts == null ? Gmsts.VANILLA : gmsts;
+        return displayPrice(Integer.valueOf(g.trainingMod()), playerBaseSkill);
     }
 
     /**

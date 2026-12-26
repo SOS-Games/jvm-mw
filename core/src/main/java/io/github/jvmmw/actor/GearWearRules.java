@@ -16,6 +16,30 @@ import java.util.Map;
  * side effect stays with the caller, who unequips the piece at
  * zero (combat.cpp:155-156, :441-442 @ f4bec41;
  * globalcontroller.lua:29-32 @ f4bec41), as with WearRules.
+ *
+ * <p>Spell damage never wears armor upstream (@ f4bec41), so this
+ * class deliberately has no spell entry point and callers must
+ * not route spell application here. The only wear path is the Lua
+ * combat handler: {@code applyArmor} runs solely from the local
+ * {@code onHit} when the hit succeeded and carries health damage
+ * (combat/local.lua:178-206,267-281 @ f4bec41), fed by
+ * {@code LuaManager::onHit} (luamanagerimp.cpp:585-626 @ f4bec41)
+ * whose C++ callers are melee (npc.cpp:707-708, creature.cpp:
+ * 349-350 @ f4bec41) and ranged (combat.cpp:246,305-306
+ * @ f4bec41) — no caller sends it as magical damage. A harmful
+ * magic effect instead notifies the victim with an empty damage
+ * map straight into the class handler (spelleffects.cpp:365-368
+ * @ f4bec41; npc.cpp:769-798 @ f4bec41), bypassing the Lua armor
+ * handler entirely, and its health damage lands directly after
+ * resistance scaling (spelleffects.cpp:369-389,687-712 @ f4bec41;
+ * drain/absorb/sun variants spelleffects.cpp:750-776,862-874
+ * @ f4bec41). {@code adjustDamageForArmor} has no other caller
+ * (combat/local.lua:181 @ f4bec41). An enchanted weapon's physical
+ * component still wears through the melee/ranged strike paths
+ * above; only its magic component does not. There is therefore
+ * no pre/post-armor pair for a spell to fold resistances into:
+ * for physical hits the caller passes the already-resisted
+ * damage as {@code damageBeforeArmor}, as the strike sites do.</p>
  */
 public final class GearWearRules {
     /**

@@ -29,10 +29,41 @@ public final class SpellMakingRules {
 
     /**
      * Vanilla GMST fSpellMakingValueMult value, used at
-     * spellcreationdialog.cpp:724-726 @ f4bec41. No GMST parser
-     * exists; a modded value diverges until one lands.
+     * spellcreationdialog.cpp:724-726 @ f4bec41 (shipped value
+     * 7.0f, defaultgmsts.cpp:1812 @ f4bec41). Fallback when the
+     * caller supplies no loaded GMST value.
      */
     public static final float SPELL_MAKING_VALUE_MULT = 7f;
+
+    /**
+     * Vanilla GMST fSpellValueMult value, used at
+     * spellbuyingwindow.cpp:56-58 @ f4bec41 (shipped value 10.0f,
+     * defaultgmsts.cpp:1814 @ f4bec41). Fallback when the caller
+     * supplies no loaded GMST value.
+     */
+    public static final float SPELL_VALUE_MULT = 10f;
+
+    /**
+     * The two spell price GMSTs, supplied live by the integrator
+     * from the loaded cell GMSTs (spellcreationdialog.cpp:724,
+     * spellbuyingwindow.cpp:58 @ f4bec41). {@link #VANILLA}
+     * carries the shipped Morrowind.esm values and backs the
+     * legacy no-override overloads.
+     */
+    public record Gmsts(float spellMakingValueMult, float spellValueMult) {
+        public static final Gmsts VANILLA =
+            new Gmsts(SPELL_MAKING_VALUE_MULT, SPELL_VALUE_MULT);
+    }
+
+    /** Loaded fSpellMakingValueMult, else the vanilla value. */
+    public static float spellMakingValueMult(Float gmstValue) {
+        return gmstValue == null ? SPELL_MAKING_VALUE_MULT : gmstValue;
+    }
+
+    /** Loaded fSpellValueMult, else the vanilla value. */
+    public static float spellValueMult(Float gmstValue) {
+        return gmstValue == null ? SPELL_VALUE_MULT : gmstValue;
+    }
 
     /** Buy validation outcomes in onBuyButtonClicked order. */
     public enum BuyRefusal {
@@ -278,13 +309,27 @@ public final class SpellMakingRules {
     }
 
     /**
-     * Spellmaking price before the barter offer. OpenMW
-     * spellcreationdialog.cpp:726-727 @ f4bec41:
+     * Spellmaking price before the barter offer, vanilla GMST.
+     * OpenMW spellcreationdialog.cpp:726-727 @ f4bec41:
      * max(1, (int)(y * fSpellMakingValueMult)); the caller runs
      * the result through BarterRules.buyPrice.
      */
     public static int price(float rawCost) {
-        return Math.max(1, (int) (rawCost * SPELL_MAKING_VALUE_MULT));
+        return price((Float) null, rawCost);
+    }
+
+    /**
+     * Spellmaking price with the loaded fSpellMakingValueMult;
+     * null falls back to the vanilla value (see price(float)).
+     */
+    public static int price(Float spellMakingValueMult, float rawCost) {
+        return Math.max(1, (int) (rawCost * spellMakingValueMult(spellMakingValueMult)));
+    }
+
+    /** Spellmaking price with supplied GMSTs; null reads vanilla. */
+    public static int price(Gmsts gmsts, float rawCost) {
+        Gmsts g = gmsts == null ? Gmsts.VANILLA : gmsts;
+        return price(Float.valueOf(g.spellMakingValueMult()), rawCost);
     }
 
     /** Spellmaking price from effect lines (see price(float)). */
@@ -292,17 +337,33 @@ public final class SpellMakingRules {
         return price(rawCost(lines, byIndex));
     }
 
+    /** Spellmaking price from effect lines with supplied GMSTs. */
+    public static int price(Gmsts gmsts, List<EsmEffect> lines, EsmMagicEffect[] byIndex) {
+        return price(gmsts, rawCost(lines, byIndex));
+    }
+
     /**
-     * Buying-spell price before the barter offer. OpenMW
-     * spellbuyingwindow.cpp:56-58 @ f4bec41:
+     * Buying-spell price before the barter offer, vanilla GMST.
+     * OpenMW spellbuyingwindow.cpp:56-58 @ f4bec41:
      * max(1, (int)(calcSpellCost * fSpellValueMult)).
      */
     public static int buyingPrice(int spellCost) {
-        return Math.max(1, (int) (spellCost * SPELL_VALUE_MULT));
+        return buyingPrice((Float) null, spellCost);
     }
 
-    /** Vanilla GMST fSpellValueMult (spellbuyingwindow.cpp:58 @ f4bec41). */
-    public static final float SPELL_VALUE_MULT = 10f;
+    /**
+     * Buying-spell price with the loaded fSpellValueMult; null
+     * falls back to the vanilla value (see buyingPrice(int)).
+     */
+    public static int buyingPrice(Float spellValueMult, int spellCost) {
+        return Math.max(1, (int) (spellCost * spellValueMult(spellValueMult)));
+    }
+
+    /** Buying-spell price with supplied GMSTs; null reads vanilla. */
+    public static int buyingPrice(Gmsts gmsts, int spellCost) {
+        Gmsts g = gmsts == null ? Gmsts.VANILLA : gmsts;
+        return buyingPrice(Float.valueOf(g.spellValueMult()), spellCost);
+    }
 
     /**
      * Buy validation in onBuyButtonClicked order. OpenMW

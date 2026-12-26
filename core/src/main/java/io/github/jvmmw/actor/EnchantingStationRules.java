@@ -5,6 +5,8 @@ import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EnchantingRules;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Self-enchanting ("station") decisions over one draft: which
@@ -146,6 +148,68 @@ public final class EnchantingStationRules {
             return Refusal.POINTS_OVER_MAX;
         }
         return Refusal.OK;
+    }
+
+    /**
+     * Engine setting key for the projectiles-enchant multiplier
+     * (game.hpp:53-54 @ f4bec41: category "Game", name
+     * "projectiles enchant multiplier"). This is an OpenMW
+     * settings value, not a GMST: no fProjectilesEnchantMult
+     * game setting exists in the pin.
+     */
+    public static final String PROJECTILES_SETTING_KEY = "projectiles enchant multiplier";
+
+    /**
+     * Upstream default for the projectiles-enchant multiplier
+     * (settings-default.cfg:333 @ f4bec41): 0, which enchants
+     * one projectile at a time (settings-default.cfg:330-332
+     * @ f4bec41).
+     */
+    public static final float PROJECTILES_MULT_DEFAULT = 0f;
+
+    /**
+     * Resolves one raw setting value: null reads the upstream
+     * default, any other value clamps to [0, 1] as the settings
+     * sanitizer does (game.hpp:53-54 @ f4bec41,
+     * makeClampSanitizerFloat(0, 1)). Feed the result to
+     * {@link #plan} in place of a literal.
+     */
+    public static float projectilesEnchantMultiplier(Float settingValue) {
+        if (settingValue == null) {
+            return PROJECTILES_MULT_DEFAULT;
+        }
+        return Math.max(0f, Math.min(1f, settingValue));
+    }
+
+    /**
+     * Resolves the multiplier from a settings map keyed by
+     * {@link #PROJECTILES_SETTING_KEY}; a missing, null or
+     * non-numeric entry reads the upstream default.
+     */
+    public static float projectilesEnchantMultiplier(Map<String, ?> settings) {
+        if (settings == null) {
+            return PROJECTILES_MULT_DEFAULT;
+        }
+        Object value = settings.get(PROJECTILES_SETTING_KEY);
+        return value instanceof Number number
+            ? projectilesEnchantMultiplier(number.floatValue())
+            : PROJECTILES_MULT_DEFAULT;
+    }
+
+    /**
+     * Resolves the multiplier through a settings lookup keyed
+     * by {@link #PROJECTILES_SETTING_KEY} (the WerewolfGmsts
+     * function shape); a missing, null or non-numeric entry
+     * reads the upstream default.
+     */
+    public static float projectilesEnchantMultiplier(Function<String, Object> settings) {
+        if (settings == null) {
+            return PROJECTILES_MULT_DEFAULT;
+        }
+        Object value = settings.apply(PROJECTILES_SETTING_KEY);
+        return value instanceof Number number
+            ? projectilesEnchantMultiplier(number.floatValue())
+            : PROJECTILES_MULT_DEFAULT;
     }
 
     /**

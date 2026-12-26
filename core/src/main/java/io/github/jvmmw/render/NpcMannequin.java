@@ -73,6 +73,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.Set;
@@ -988,6 +989,14 @@ public final class NpcMannequin {
         Map<String, Matrix4> boneWorld = new HashMap<>();
         Map<String, SceneNode> boneNodes = new HashMap<>();
         collectBones(skeleton, boneWorld, boneNodes);
+        // Bind-pose bone worlds, kept for wear-break skin re-attach
+        // (refreshActorDressing): the live actor.boneWorld is re-posed
+        // every frame and cannot bind a fresh skin.
+        Map<String, Matrix4> bindBoneWorld = new HashMap<>();
+        for (Map.Entry<String, Matrix4> e : boneWorld.entrySet()) {
+            bindBoneWorld.put(e.getKey(), new Matrix4(e.getValue()));
+        }
+        Map<Integer, List<SceneNode>> slotNodes = new HashMap<>();
         int[] priority = new int[PRT_COUNT];
         ResolvedInventory inv = resolveInventory(npc, cell, combatRng);
         EsmObject[] equipped = autoEquipIds(inv.ids, npc, cell);
@@ -997,8 +1006,17 @@ public final class NpcMannequin {
                 continue;
             }
             int prio = ((slot[1] + 1) << 1) + ("ARMO".equals(item.rec) ? 1 : 0);
+            // Dressing nodes this slot attaches, keyed by EquipRules
+            // slot: a wear break at zero hides exactly these (see
+            // refreshActorDressing), the NPC analogue of the player
+            // rebuildPlayerAvatar re-dress.
+            Set<SceneNode> beforeSlot = snapshotNodes(placed);
             addPartGroup(npc, cell, item, prio, priority, placed, boneWorld, boneNodes,
                 firstPerson);
+            int equipSlot = EquipRules.slotFor(item);
+            if (equipSlot >= 0) {
+                slotNodes.put(equipSlot, newTopNodes(placed, beforeSlot));
+            }
             if (slot[0] == SLOT_ROBE) {
                 for (int p : ROBE_RESERVE) {
                     if (prio > priority[p]) {
@@ -1035,12 +1053,17 @@ public final class NpcMannequin {
             priority[PRT_HAIR] = 1;
         }
         EsmBodyPart[] skins = racialSkin(npc, cell, firstPerson);
+        Set<Integer> skinShown = new HashSet<>();
         for (int part = PRT_NECK; part < PRT_COUNT; part++) {
             if (priority[part] < 1 && skins[part] != null && !skins[part].model.isEmpty()) {
                 attachPart(part, TexturePaths.normalizeMeshPath(skins[part].model), placed, boneWorld, boneNodes);
+                skinShown.add(part);
             }
         }
         NpcActor actor = new NpcActor(placed, skeleton, boneNodes);
+        actor.armorSlotNodes.putAll(slotNodes);
+        actor.bindBoneWorld = bindBoneWorld;
+        actor.skinPartsShown.addAll(skinShown);
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromNpc(npc);
         actor.stats = ActorStats.fromNpc(npc);
         actor.npcRecord = npc;
@@ -1963,6 +1986,8 @@ public final class NpcMannequin {
             actor.combatTarget = null;
             actor.lastAttacker = null;
             actor.playerStruckMe = false;
+            actor.hitAttemptOnPlayer = false;
+            actor.fleeForced = false;
             actor.attackCooldownLeft = 0f;
             actor.castCooldownLeft = 0f;
         }
@@ -2032,10 +2057,20 @@ public final class NpcMannequin {
                     // actor does not move, fight, or run packages; the timer
                     // ticked above is the get-up. Clearing knockdownPose on
                     // the standing branch re-arms the fall pose next episode.
+                    // KNOCKOUT loop (character.cpp:425-426 @ f4bec41): while
+                    // the knockout predicate holds, the pose loops instead
+                    // of ending; restart it here when it finishes. The
+                    // timer stand-in still ends the episode on its own
+                    // schedule (see playKnockdownPose).
                     actor.knockdownPose = true;
                     actor.moving = false;
                     actor.walking = false;
                     actor.moved = 0f;
+                    if (shouldRestartKnockoutPose(actor.specialIdle && idleFinished(actor),
+                            actor.vitals.fatigue, actor.vitals.baseFatigue)) {
+                        actor.knockdownPose = false;
+                        playKnockdownPose(actor, true);
+                    }
                 } else {
                     actor.knockdownPose = false;
                     if (actorInCombat(actor)) {
@@ -2365,11 +2400,137 @@ public final class NpcMannequin {
     }
 
     private void unequipActorArmorSlot(NpcActor actor, int slot) {
+        ItemUnit broken = actor.armorBySlot == null ? null : actor.armorBySlot.get(slot);
         actor.armorBySlot.remove(slot);
         actor.armorRating = armorRatingFor(actor);
         syncActorWornUnits(actor);
         if (slot == EquipRules.SLOT_CARRIED_LEFT) {
             actor.hasShield = false;
+        }
+        // Wear break at zero (combat/local.lua:182-192, combat.cpp:441-442
+        // @ f4bec41): the piece leaves the body now, not at the next
+        // cell rebuild. Player breaks already raise playerWornChanged
+        // for the app-side avatar rebuild; NPC dressing refreshes here.
+        refreshActorDressing(actor, slot, broken == null ? null : broken.obj);
+    }
+
+    /**
+     * Re-dress one actor after a worn armor or shield piece broke at
+     * zero. Upstream the unequip re-runs the inventory-store equip
+     * visuals (inventorystore.cpp:547-565 @ f4bec41; the Lua break
+     * unequips at globalcontroller.lua:29-32 @ f4bec41). Java NPC
+     * dressing is built once, so the refresh hides the dressing nodes
+     * captured for that equip slot at build time (the same hide a
+     * weapon break applies to its held wrap) and re-attaches the
+     * racial skin for part types the broken piece alone covered.
+     * Robe and skirt priority reserves (ROBE_RESERVE) are not
+     * re-derived: a broken robe leaves its reserve parts bare until
+     * the next build. First-person bodies skip the skin re-attach;
+     * the player first-person rebuild is the app-side path.
+     */
+    private void refreshActorDressing(NpcActor actor, int equipSlot, EsmObject broken) {
+        List<SceneNode> nodes = actor.armorSlotNodes.remove(equipSlot);
+        if (nodes != null) {
+            for (SceneNode node : nodes) {
+                node.visible = false;
+                node.moved = true;
+            }
+        }
+        if (broken == null || actor.npcRecord == null || currentCell == null
+            || actor.placed.firstPerson || actor.bindBoneWorld == null) {
+            return;
+        }
+        Set<Integer> covered = new HashSet<>();
+        if (actor.armorBySlot != null) {
+            for (ItemUnit unit : actor.armorBySlot.values()) {
+                if (unit != null && unit.obj != null) {
+                    for (EsmPartRef ref : unit.obj.parts) {
+                        covered.add(ref.part);
+                    }
+                }
+            }
+        }
+        for (int part : skinPartsToRestore(broken, covered, actor.skinPartsShown)) {
+            EsmBodyPart skin = racialSkin(actor.npcRecord, currentCell, false)[part];
+            if (skin == null || skin.model.isEmpty()) {
+                continue;
+            }
+            try {
+                attachPart(part, TexturePaths.normalizeMeshPath(skin.model), actor.placed,
+                    actor.bindBoneWorld, actor.boneNodes);
+            } catch (Exception e) {
+                continue;
+            }
+            actor.skinPartsShown.add(part);
+            // Register the fresh skin meshes for posing, as build does
+            // with collectSkins after its attaches.
+            List<MeshInstance> all = new ArrayList<>();
+            collectSkins(actor.placed, all);
+            for (MeshInstance inst : all) {
+                if (!actor.skins.contains(inst)) {
+                    actor.skins.add(inst);
+                }
+            }
+        }
+    }
+
+    /**
+     * Part types a broken piece frees: its own part refs that no
+     * remaining worn piece covers and no skin fallback already shows.
+     * Order follows the broken record, duplicates collapsed.
+     */
+    static List<Integer> skinPartsToRestore(EsmObject broken,
+                                            java.util.Collection<Integer> coveredParts,
+                                            java.util.Collection<Integer> shownSkinParts) {
+        List<Integer> out = new ArrayList<>();
+        if (broken == null || broken.parts == null) {
+            return out;
+        }
+        for (EsmPartRef ref : broken.parts) {
+            int part = ref.part;
+            if (part < 0 || part >= PRT_COUNT || out.contains(part)) {
+                continue;
+            }
+            if (coveredParts != null && coveredParts.contains(part)) {
+                continue;
+            }
+            if (shownSkinParts != null && shownSkinParts.contains(part)) {
+                continue;
+            }
+            out.add(part);
+        }
+        return out;
+    }
+
+    /** Identity snapshot of every node under root, for build-time slot diffs. */
+    private static Set<SceneNode> snapshotNodes(SceneNode root) {
+        Set<SceneNode> out = Collections.newSetFromMap(new IdentityHashMap<>());
+        collectNodeSet(root, out);
+        return out;
+    }
+
+    private static void collectNodeSet(SceneNode node, Set<SceneNode> out) {
+        out.add(node);
+        for (SceneNode child : node.children) {
+            collectNodeSet(child, out);
+        }
+    }
+
+    /** Topmost nodes under root that were absent from the snapshot. */
+    private static List<SceneNode> newTopNodes(SceneNode root, Set<SceneNode> before) {
+        List<SceneNode> out = new ArrayList<>();
+        collectNewTopNodes(root, before, out);
+        return out;
+    }
+
+    private static void collectNewTopNodes(SceneNode node, Set<SceneNode> before,
+                                           List<SceneNode> out) {
+        if (!before.contains(node)) {
+            out.add(node);
+            return;
+        }
+        for (SceneNode child : node.children) {
+            collectNewTopNodes(child, before, out);
         }
     }
 
@@ -2976,6 +3137,8 @@ public final class NpcMannequin {
         actor.combatTarget = null;
         actor.lastAttacker = null;
         actor.playerStruckMe = false;
+        actor.hitAttemptOnPlayer = false;
+        actor.fleeForced = false;
         stopAttack(actor);
         actor.attackCooldownLeft = 0f;
         actor.castCooldownLeft = 0f;
@@ -3568,6 +3731,33 @@ public final class NpcMannequin {
     }
 
     /**
+     * Forced flee entry (aicombat.cpp:187-225 @ f4bec41): inside
+     * attack, an actor that cannot fight its target stops attacking,
+     * and against the player (or an actor siding with the player)
+     * with a hit attempt already exchanged either way it flees
+     * outright — ActionFlee replaces prepareNextAction, so neither
+     * the flee rating decision nor the AIDT flee setting gates it.
+     * {@code canFight} is reachability (aicombataction.cpp:428-505
+     * @ f4bec41: hidden, water mediums, attack distance, levitation,
+     * terrain), supplied here by canFightNow; it is not health,
+     * weapon, or paralysis state (paralyzed or knocked-down actors
+     * return before this point upstream, aicombat.cpp:184 @ f4bec41,
+     * and Java knocked-down actors never reach combatStep). The
+     * player-side target is unconditional in this step: updateFleeing
+     * always flees the player. Remainder: upstream records are
+     * preset at combat start on the crime and guard paths
+     * (mechanicsmanagerimp.cpp:1457,1738; actors.cpp:1166 @ f4bec41);
+     * Java records landed exchanges instead (hitAttemptOnPlayer,
+     * playerStruckMe). The no-exchange branch ends combat upstream
+     * (aicombat.cpp:202-203 @ f4bec41); Java keeps chasing with
+     * attacks gated off, unchanged here.
+     */
+    static boolean forcedFleeEntry(boolean canFight, boolean actorHitAttemptOnPlayer,
+                                   boolean playerStruckMe) {
+        return !canFight && FleeRules.forcedFlee(true, actorHitAttemptOnPlayer, playerStruckMe);
+    }
+
+    /**
      * OpenMW aicombat.cpp:363-467 @ f4bec41 updateFleeing, subset: the
      * blind-run state only (Java pathing replaces the pathgrid
      * destination pick). Decisions live in FleeRules. Entry runs on
@@ -3575,9 +3765,14 @@ public final class NpcMannequin {
      * (aicombataction.cpp:242 @ f4bec41) inside flee distance, and
      * takes the ActionFlee 3s cooldown (aicombataction.hpp:30
      * @ f4bec41) so the next action pick waits; the enemy is the
-     * player NPC, never a werewolf in Java state. Fleeing ends past
-     * flee distance out of sight, or healed past the AIDT flee
-     * percent.
+     * player NPC, never a werewolf in Java state. Forced entry
+     * (forcedFleeEntry) bypasses the rating decision and the flee
+     * setting; its episode ends when the actor can fight again, and
+     * the healed-past-flee-percent exit does not apply while forced.
+     * Otherwise fleeing ends past flee distance out of sight, or
+     * healed past the AIDT flee percent. The decidesFlee summons
+     * argument stays false: Java has no summoned-creature map yet
+     * (aicombataction.cpp:549-551 @ f4bec41 branch unreachable).
      * Returns true while the flee step owned this frame.
      */
     private boolean updateFleeing(NpcActor actor, float dt, float scale, float boundsDist,
@@ -3586,38 +3781,56 @@ public final class NpcMannequin {
             ? io.github.jvmmw.actor.DetectionRules.effectiveCreatureFlee(
                 actor.creaRecord.aiFlee, actor.creaRecord.hasAidData)
             : (actor.npcRecord == null ? 0 : actor.npcRecord.aiFlee);
-        if (fleeSetting <= 0) {
-            return false;
-        }
         float healthPct = actor.vitals.maxHealth() > 0f
             ? actor.vitals.health / actor.vitals.maxHealth() * 100f : 100f;
         float dx = playerX - actor.tesPos[0];
         float dy = playerY - actor.tesPos[1];
         float dist = (float) Math.hypot(dx, dy);
+        float dzToPlayer = playerZ - actor.tesPos[2];
+        float centerDist = (float) Math.sqrt(dx * dx + dy * dy + dzToPlayer * dzToPlayer);
         if (!actor.fleeing) {
             if (!reactionElapsed) {
                 return false;
             }
-            float dzToPlayer = playerZ - actor.tesPos[2];
-            float aggroDist = actorCanMoveByZ(actor) ? dist
-                : (float) Math.sqrt(dx * dx + dy * dy + dzToPlayer * dzToPlayer);
-            float fleeRating = FleeRules.fleeRating(fleeSetting,
-                healthPct / 100f, actor.creature ? actor.creaRecord.level : actor.npcRecord.level,
-                !actor.creature, true, playerWerewolf,
-                CombatRules.fightDistanceBias(aggroDist));
-            if (!FleeRules.withinStartDistance(boundsDist)
-                || !FleeRules.decidesFlee(fleeRating, antiFleeRating(actor), false)) {
-                return false;
+            // Forced entry first (aicombat.cpp:188-225 @ f4bec41):
+            // ActionFlee replaces the decision outright, so a zero
+            // flee setting or a losing rating cannot block it.
+            boolean forced = forcedFleeEntry(
+                canFightNow(actor, boundsDist, centerDist, Math.abs(dzToPlayer)),
+                actor.hitAttemptOnPlayer, actor.playerStruckMe);
+            if (!forced) {
+                if (fleeSetting <= 0) {
+                    return false;
+                }
+                float aggroDist = actorCanMoveByZ(actor) ? dist : centerDist;
+                float fleeRating = FleeRules.fleeRating(fleeSetting,
+                    healthPct / 100f, actor.creature ? actor.creaRecord.level : actor.npcRecord.level,
+                    !actor.creature, true, playerWerewolf,
+                    CombatRules.fightDistanceBias(aggroDist));
+                if (!FleeRules.withinStartDistance(boundsDist)
+                    || !FleeRules.decidesFlee(fleeRating, antiFleeRating(actor), false)) {
+                    return false;
+                }
             }
             stopAttack(actor);
             actor.fleeing = true;
+            actor.fleeForced = forced;
             actor.fleeTimer = 0f;
             actor.actionCooldownLeft = Math.max(actor.actionCooldownLeft,
                 FleeRules.ACTION_FLEE_COOLDOWN_SECONDS);
+        } else if (actor.fleeForced
+            && canFightNow(actor, boundsDist, centerDist, Math.abs(dzToPlayer))) {
+            // Can fight again: the forced episode ends and the normal
+            // flee exits resume (aicombat.cpp:230-240 @ f4bec41 subset).
+            actor.fleeForced = false;
         }
         boolean blocked = losBlockedNow(actor, actor.tesPos[2] + 64f * actor.sz);
-        if (FleeRules.shouldStopFleeing(dist, blocked, healthPct, fleeSetting)) {
+        boolean stopNow = actor.fleeForced
+            ? (dist > FleeRules.FLEE_DISTANCE && blocked)
+            : FleeRules.shouldStopFleeing(dist, blocked, healthPct, fleeSetting);
+        if (stopNow) {
             actor.fleeing = false;
+            actor.fleeForced = false;
             return false;
         }
         actor.fleeTimer += dt;
@@ -5079,6 +5292,27 @@ public final class NpcMannequin {
             actorRef(attackerActor), source.id, false);
         applyFiltered(attackerActor.effects, enchant.effects, 0, mgefs, enchant.id, caster,
             actorTarget(attackerActor), null, null, -1, false, actorRef(attackerActor), source.id, false);
+        // Area lines explode around the hit point (spellcasting.cpp:96-97
+        // @ f4bec41), caster + direct victim excluded. No tracked contact
+        // point on this path: victim-chest fallback via the delegate.
+        float[] center = new float[3];
+        NpcActor victimActor = null;
+        if (victimEffects != playerEffects) {
+            for (NpcActor other : actors) {
+                if (other != null && other.effects == victimEffects) {
+                    victimActor = other;
+                    break;
+                }
+            }
+        }
+        float fbX = victimActor != null ? victimActor.tesPos[0] : playerX;
+        float fbY = victimActor != null ? victimActor.tesPos[2] + 64f * victimActor.sz
+            : playerZ + 64f;
+        float fbZ = victimActor != null ? victimActor.tesPos[1] : -playerY;
+        io.github.jvmmw.actor.BoltHitCenteringRules.meleeSplashCenterTes(Float.NaN, Float.NaN,
+            Float.NaN, fbX, fbY, fbZ, center);
+        splashArea(enchant.effects, enchant.id, mgefs, caster, false, castCost, 2,
+            victimActor, attackerActor, victimActor != null, center[0], center[1], center[2]);
         return true;
     }
 
@@ -5196,6 +5430,11 @@ public final class NpcMannequin {
             resisted *= CombatRules.KO_DAMAGE_MULT;
         }
         pendingPlayerDamage += (float) strike.damage;
+        // Hit-attempt record for forced flee (aicombat.cpp:40-44,199-201
+        // @ f4bec41): this actor's swing resolved on the player.
+        // Upstream presets the record at combat start on crime/guard
+        // paths; Java records the exchange here (see forcedFleeEntry).
+        actor.hitAttemptOnPlayer = true;
         pendingPlayerKnockdownStrikes.add(new float[]{(float) strike.damage, (float) strike.blockFatigueCost});
         pendingBlockFatigue += (float) strike.blockFatigueCost;
         // combat.cpp:516, 522 @ f4bec41: bare-hand hit sounds at the victim (the player here).
@@ -5429,7 +5668,26 @@ public final class NpcMannequin {
     }
 
     /**
-     * KNOCKDOWN fall clip, once per down episode (hitStateToAnimGroup,
+     * KNOCKOUT loop gate (character.cpp:392,425-426 @ f4bec41): the
+     * knockout clip loops while the fatigue predicate holds
+     * (upstream {@code current < 0 || base == 0}; Java pools clamp at
+     * zero, so {@link KnockdownRules#isKnockedOut} reads {@code <= 0}).
+     * Java restarts the pose on finish instead of enabling looping
+     * mid-clip. Remainder: upstream the state itself ends with the
+     * animation or fatigue recovery (character.cpp:412-427 @ f4bec41);
+     * the Java stand-in timer still ends the episode after
+     * {@link KnockdownRules#knockdownDurationSeconds()} even at zero
+     * fatigue, and a damage knockdown with fatigue above zero never
+     * loops. {@code poseFinished} is the caller's one-shot end check.
+     */
+    static boolean shouldRestartKnockoutPose(boolean poseFinished, float fatigueCurrent,
+                                             float fatigueBase) {
+        return poseFinished && KnockdownRules.isKnockedOut(fatigueCurrent, fatigueBase);
+    }
+
+    /**
+     * KNOCKDOWN fall clip, once per down episode, restarted by the
+     * update loop while knockout holds (hitStateToAnimGroup,
      * character.cpp:227-237 @ f4bec41: swimknockdown/knockdown,
      * swimknockout/knockout). A missing clip leaves the actor frozen
      * standing for the timer: movement and attacks still stop in
@@ -5888,8 +6146,13 @@ public final class NpcMannequin {
         // the NPC-victim half; this covers shots landing on the player.
         if (shooterPlaced != null) {
             NpcActor shooterActor = byPlaced(shooterPlaced);
-            if (shooterActor != null && !shooterActor.dead && shooterActor.rangedWeaponObj != null) {
-                wearActorWeapon(shooterActor, shooterActor.rangedWeaponObj, raw, strike.hit);
+            if (shooterActor != null && !shooterActor.dead) {
+                // Hit-attempt record for forced flee (aicombat.cpp:199-201
+                // @ f4bec41), as at the melee site in actorStrike.
+                shooterActor.hitAttemptOnPlayer = true;
+                if (shooterActor.rangedWeaponObj != null) {
+                    wearActorWeapon(shooterActor, shooterActor.rangedWeaponObj, raw, strike.hit);
+                }
             }
         }
         pendingPlayerDamage += (float) strike.damage;
@@ -6303,9 +6566,12 @@ public final class NpcMannequin {
         } else {
             applyFiltered(actor.effects, lines, 1, mgefs, sourceId, caster, actorTarget(actor));
         }
+        float[] meleeCenter = new float[3];
+        io.github.jvmmw.actor.BoltHitCenteringRules.meleeSplashCenterTes(Float.NaN, Float.NaN,
+            Float.NaN, actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1],
+            meleeCenter);
         splashArea(lines, sourceId, mgefs, caster, flags.byPlayer(), absorbCost, 1, actor, null,
-            flags.includePlayer(),
-            actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1]);
+            flags.includePlayer(), meleeCenter[0], meleeCenter[1], meleeCenter[2]);
         queueFlash(actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, -actor.tesPos[1],
             lines.isEmpty() ? 4 : ProjectilePool.elementIndex(lines.get(0).effectId));
         if (flags.setsPlayerStruckMe()) {
@@ -6424,6 +6690,15 @@ public final class NpcMannequin {
             playerEffects, playerTarget(false), -1, false, "player", weapon.id, false);
         applyFiltered(playerEffects, enchant.effects, 0, mgefs, enchant.id, caster, playerTarget(true),
             null, null, -1, false, "player", weapon.id, false);
+        // Area lines explode around the hit point (spellcasting.cpp:96-97
+        // @ f4bec41), direct victim excluded. No tracked contact point:
+        // victim-chest fallback via the delegate.
+        float[] center = new float[3];
+        io.github.jvmmw.actor.BoltHitCenteringRules.meleeSplashCenterTes(Float.NaN, Float.NaN,
+            Float.NaN, victim.tesPos[0], victim.tesPos[2] + 64f * victim.sz, victim.tesPos[1],
+            center);
+        splashArea(enchant.effects, enchant.id, mgefs, caster, true, -1, 2,
+            victim, null, false, center[0], center[1], center[2]);
         return true;
     }
 
@@ -6651,6 +6926,8 @@ public final class NpcMannequin {
         actor.combatTarget = null;
         actor.lastAttacker = null;
         actor.playerStruckMe = false;
+        actor.hitAttemptOnPlayer = false;
+        actor.fleeForced = false;
         stopAttack(actor);
         actor.attackCooldownLeft = 0f;
         actor.castCooldownLeft = 0f;
@@ -9524,7 +9801,9 @@ public final class NpcMannequin {
         /** KNOCKDOWN: the knockdown/knockout pose was already issued for the
          *  current down episode (or no such clip exists on this kf). Set on
          *  trigger, cleared in update once the timer runs out, so repeat
-         *  hits extend the timer without restarting the fall. */
+         *  hits extend the timer without restarting the fall. The update
+         *  loop clears it to restart the pose while knockout holds
+         *  (shouldRestartKnockoutPose, character.cpp:425-426 @ f4bec41). */
         boolean knockdownPose;
         /** Holding the full-draw bow pose between shots. */
         boolean bowHeld;
@@ -9563,6 +9842,8 @@ public final class NpcMannequin {
         NpcActor lastAttacker;
         /** The player's hits have landed here (retaliation tier input). */
         boolean playerStruckMe;
+        /** This actor's strikes have resolved on the player (hit-attempt record for forced flee, aicombat.cpp:40-44,199-201 @ f4bec41). */
+        boolean hitAttemptOnPlayer;
         /** Murdered by the player and reported (creaturestats.cpp:252-255 notifyMurder; OnMurder reads+clears). */
         boolean murdered;
         /** Guard arrest pursuit pending (actors.cpp:1154-1169 @ f4bec41): chase to dialogue, no strikes. */
@@ -9587,6 +9868,8 @@ public final class NpcMannequin {
         float losBlockedLeft;
         /** Flee subset state (aicombat.cpp:363-467 @ f4bec41). */
         boolean fleeing;
+        /** This flee episode entered forced (aicombat.cpp:199-225 @ f4bec41); ends when canFightNow passes again. */
+        boolean fleeForced;
         float fleeTimer;
         /** Combat-move strafe timer and sign (aicombat.cpp:533-643 @ f4bec41). */
         float combatMoveTimer;
@@ -9654,6 +9937,12 @@ public final class NpcMannequin {
         int ammoLeft;
         /** Worn armor and shield entries by equip slot; the unit is the worn object. */
         Map<Integer, ItemUnit> armorBySlot = Map.of();
+        /** Dressing nodes per EquipRules slot, captured at build; a wear break hides its slot (refreshActorDressing). */
+        final Map<Integer, List<SceneNode>> armorSlotNodes = new HashMap<>();
+        /** Bind-pose bone worlds from build, for skin re-attach after a break. */
+        Map<String, Matrix4> bindBoneWorld;
+        /** PRT_* parts already showing the racial skin fallback (build or break refresh). */
+        final Set<Integer> skinPartsShown = new HashSet<>();
         double armorRating;
         boolean hasShield;
         PathgridGraph graph = PathgridGraph.NONE;

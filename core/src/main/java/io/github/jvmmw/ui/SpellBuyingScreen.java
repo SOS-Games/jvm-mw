@@ -48,6 +48,8 @@ public final class SpellBuyingScreen extends UiScreen {
     private Listener listener;
     private IntUnaryOperator barterOffer = base -> base;
     private EsmMagicEffect[] byIndex;
+    /** Live spell GMSTs (null: vanilla values). */
+    public io.github.jvmmw.esm.SpellMakingRules.Gmsts gmsts;
     private List<EsmSpell> spells = new ArrayList<>();
     private int playerGold;
 
@@ -118,7 +120,7 @@ public final class SpellBuyingScreen extends UiScreen {
     }
 
     private int priceOf(EsmSpell spell) {
-        int base = SpellMakingRules.buyingPrice(MagicRules.spellCost(spell, byIndex));
+        int base = SpellMakingRules.buyingPrice(gmsts, MagicRules.spellCost(spell, byIndex));
         return barterOffer.applyAsInt(base);
     }
 

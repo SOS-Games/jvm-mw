@@ -4,6 +4,7 @@ import io.github.jvmmw.esm.AlchemyRules;
 import io.github.jvmmw.esm.EsmEffect;
 import io.github.jvmmw.esm.EsmMagicEffect;
 import io.github.jvmmw.esm.EsmObject;
+import io.github.jvmmw.esm.MagicRules;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -183,6 +184,45 @@ public final class AlchemyStationRules {
             return new Attempt(AlchemyRules.Result.RANDOM_FAILURE, true, false, false);
         }
         return new Attempt(AlchemyRules.Result.SUCCESS, true, true, true);
+    }
+
+    /**
+     * The one effect a brew purges: Invisibility (index 39,
+     * {@link MagicRules#EFFECT_INVISIBILITY}). OpenMW
+     * World::breakInvisibility purges exactly this effect
+     * (worldimp.cpp:3041-3047 @ f4bec41); Chameleon (index 40)
+     * and every other live effect survive the brew.
+     */
+    public static final int BREW_PURGED_EFFECT = MagicRules.EFFECT_INVISIBILITY;
+
+    /**
+     * Whether one create call breaks invisibility. OpenMW
+     * Alchemy::create breaks it once, after the readiness check
+     * passes and before the attempt loop (alchemy.cpp:548-554
+     * @ f4bec41), so a SUCCESS-ready plan breaks it even when
+     * every attempt then fails; the NO_EFFECTS spend and the
+     * other refusals return first and leave it standing. The
+     * integrator asks once per brew, before the attempt loop.
+     */
+    public static boolean brewBreaksInvisibility(BrewPlan plan) {
+        Objects.requireNonNull(plan, "plan");
+        return plan.ready() == AlchemyRules.Result.SUCCESS;
+    }
+
+    /**
+     * Removes every brew-purged instance from a live effect
+     * list in place and returns how many were removed; a null
+     * list removes nothing. The integrator passes the player's
+     * live list once per brew, guarded by
+     * {@link #brewBreaksInvisibility}.
+     */
+    public static int removeBrewPurgedEffects(List<EffectInstance> effects) {
+        if (effects == null) {
+            return 0;
+        }
+        int before = effects.size();
+        effects.removeIf(inst -> inst != null && inst.effectId == BREW_PURGED_EFFECT);
+        return before - effects.size();
     }
 
     /**

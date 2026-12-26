@@ -172,4 +172,46 @@ class SpellMakingRulesTest {
         assertEquals(SpellMakingRules.BuyRefusal.OK,
             SpellMakingRules.validateBuy(1, "Name", 5, 10, 10));
     }
+
+    @Test
+    void gmstOverridesWinAndNullFallsBackToVanilla() {
+        // Resolvers: override wins, null reads the vanilla value.
+        assertEquals(7f, SpellMakingRules.spellMakingValueMult(null), 0.0001f);
+        assertEquals(2f, SpellMakingRules.spellMakingValueMult(2f), 0.0001f);
+        assertEquals(10f, SpellMakingRules.spellValueMult(null), 0.0001f);
+        assertEquals(3f, SpellMakingRules.spellValueMult(3f), 0.0001f);
+        assertEquals(7f, SpellMakingRules.Gmsts.VANILLA.spellMakingValueMult(), 0.0001f);
+        assertEquals(10f, SpellMakingRules.Gmsts.VANILLA.spellValueMult(), 0.0001f);
+        // Spellmaking price over raw cost 3.375: vanilla (int)(3.375*7) = 23.
+        assertEquals(23, SpellMakingRules.price(3.375f));
+        assertEquals(23, SpellMakingRules.price((Float) null, 3.375f));
+        assertEquals(23, SpellMakingRules.price(SpellMakingRules.Gmsts.VANILLA, 3.375f));
+        assertEquals(23, SpellMakingRules.price((SpellMakingRules.Gmsts) null, 3.375f));
+        // Override 2: (int)(3.375*2) = 6, by value and by record.
+        assertEquals(6, SpellMakingRules.price(Float.valueOf(2f), 3.375f));
+        assertEquals(6, SpellMakingRules.price(new SpellMakingRules.Gmsts(2f, 10f), 3.375f));
+        // Zero override still floors at 1.
+        assertEquals(1, SpellMakingRules.price(Float.valueOf(0f), 3.375f));
+        // Buying price over cost 15: vanilla (int)(15*10) = 150.
+        assertEquals(150, SpellMakingRules.buyingPrice(15));
+        assertEquals(150, SpellMakingRules.buyingPrice((Float) null, 15));
+        assertEquals(150, SpellMakingRules.buyingPrice(SpellMakingRules.Gmsts.VANILLA, 15));
+        assertEquals(150, SpellMakingRules.buyingPrice((SpellMakingRules.Gmsts) null, 15));
+        // Override 2: (int)(15*2) = 30, by value and by record.
+        assertEquals(30, SpellMakingRules.buyingPrice(Float.valueOf(2f), 15));
+        assertEquals(30, SpellMakingRules.buyingPrice(new SpellMakingRules.Gmsts(7f, 2f), 15));
+        assertEquals(1, SpellMakingRules.buyingPrice(Float.valueOf(0f), 15));
+    }
+
+    @Test
+    void gmstPriceFromLinesUsesOverride() {
+        // Same draft as costAccumulatesTargetMultiplierInLineOrder: raw 3.375.
+        EsmMagicEffect cheap = mgef(14, 3f, 0, "cheap");
+        EsmMagicEffect dear = mgef(15, 10f, 0, "dear");
+        EsmMagicEffect[] byIndex = byIndex(cheap, dear);
+        List<EsmEffect> lines = List.of(line(14, 0, 0, 1, 1, 1), line(15, 2, 0, 1, 1, 1));
+        assertEquals(23, SpellMakingRules.price(lines, byIndex));
+        assertEquals(6, SpellMakingRules.price(new SpellMakingRules.Gmsts(2f, 10f), lines, byIndex));
+        assertEquals(23, SpellMakingRules.price((SpellMakingRules.Gmsts) null, lines, byIndex));
+    }
 }
