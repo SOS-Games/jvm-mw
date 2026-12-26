@@ -390,6 +390,22 @@ particle systems are not glued to their node; bloom and colour
 playback are VISUAL-unverified, and bloom taps the pre-AO frame
 on the composite path.
 
+### Batch AF — shipped, with seams left
+
+Creature GPU skinning: creature instances now attach the same
+skin buffers as NPCs and feed each tick behind the existing
+flag; over-cap or failed skins keep the CPU reskin, and flag-off
+builds are unchanged. Precipitation occlusion retests live
+particles (new XZ column or every 30 frames, budgeted per
+emitter) and kills drops that wrap under roofs; the flag-off
+spawn-only path is byte-identical. Socucius sequencing:
+script-driven `Enable*Menu` advances now bank completions and
+spawn chargen dialogs in feed order, and MWScript ticks during
+chargen so the ESM intro scripts can sequence. Left behind: the
+quiz question feed is still pre-rolled once instead of lazily
+per question; creature skinning and the script-paced intro are
+VISUAL-unverified.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -410,11 +426,9 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- Per-frame precip retest (today spawn-time only, CPU form). M
 - Rotation modifiers, colliders, spawn-on-death playback
   (retained, not played). M each
 - Textured billboards for particles (today tinted octahedra). M
-- Creature GPU skinning (creatures still CPU-reskin). M
 - Eye adaptation pass. M
 - Grass: instanced draws, wind/stomp/fade shaders, shadow
   casting, reflection. M each
@@ -432,7 +446,7 @@ VISUAL need a GL run to confirm.
 
 ### Systems and correctness
 
-- Socucius dialogue sequencing in chargen. M
+- Chargen quiz lazy question roll (steps pre-rolled once today). S
 - WolfRun werewolf run loop (equip one-shot shipped Batch AA). S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
