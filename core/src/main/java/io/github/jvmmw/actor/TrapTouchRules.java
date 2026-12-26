@@ -20,6 +20,16 @@ import java.util.Objects;
  * helper resolves every one of those flags from the caster kind
  * and whether the direct target is the player, so the trap touch
  * call site stops reusing the player hardcodes.
+ *
+ * <p>Target selection ({@link #decideTrapTouch}) is the other half of
+ * the same upstream arm: ActionTrap::executeImp receives the
+ * activating actor and casts trap-source-on-activator
+ * (actiontrap.cpp:28-33 @ f4bec41), except when the player activated
+ * from beyond the base activation distance, where it casts
+ * trap-source-on-trap-source (actiontrap.cpp:20-27 @ f4bec41). The
+ * touch lines then inflict on that target (spellcasting.cpp:439
+ * @ f4bec41) — never on whatever actor happens to stand in the
+ * activator's view arc.
  */
 public final class TrapTouchRules {
 
@@ -51,6 +61,27 @@ public final class TrapTouchRules {
                            boolean absorbRestorePending, String casterRef, boolean playerCrimeHit) {
     }
 
+    /** Who receives the touch lines of a fired trap (spellcasting.cpp:439 @ f4bec41). */
+    public enum TargetKind {ACTIVATOR, TRAP_SOURCE}
+
+    /**
+     * Resolved trap target. {@code beyondRange} echoes the caller's
+     * strict-greater-than-base-distance flag (actiontrap.cpp:20-22
+     * @ f4bec41) even when it does not select the self arm — the
+     * upstream self branch also requires the activator to be the
+     * player (:20), so an NPC activator always lands on
+     * {@link TargetKind#ACTIVATOR}. {@code flags} is the strike
+     * decision for the resolved target: decide(TRAP_SOURCE,
+     * targetIsPlayer) with targetIsPlayer true only for the
+     * in-range player activator; the self arm targets the non-actor
+     * trap source, so its direct lines drop Java-side while its
+     * area lines splash bystanders around the trap (the
+     * trapExplodeAt shape).
+     */
+    public record TrapTouch(boolean activatorIsPlayer, boolean beyondRange,
+                            TargetKind targetKind, Decision flags) {
+    }
+
     private TrapTouchRules() {
     }
 
@@ -75,5 +106,20 @@ public final class TrapTouchRules {
                 onActorVictim, onActorVictim,
                 onActorVictim ? "player" : "",
                 onActorVictim);
+    }
+
+    /**
+     * ActionTrap target selection (actiontrap.cpp:20-33 @ f4bec41):
+     * the self arm (caster == target == trap source, :24) fires only
+     * when the player activated beyond the base activation distance
+     * (:20-22); every other activation — in-range player or any NPC
+     * activator — targets the activating actor (:28-33). The flags
+     * follow the resolved target through {@link #decide}.
+     */
+    public static TrapTouch decideTrapTouch(boolean activatorIsPlayer, boolean beyondRange) {
+        boolean self = activatorIsPlayer && beyondRange;
+        return new TrapTouch(activatorIsPlayer, beyondRange,
+                self ? TargetKind.TRAP_SOURCE : TargetKind.ACTIVATOR,
+                decide(CasterKind.TRAP_SOURCE, !self && activatorIsPlayer));
     }
 }

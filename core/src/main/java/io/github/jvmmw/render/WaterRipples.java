@@ -16,9 +16,10 @@ import java.util.function.DoubleSupplier;
  *
  * <p>Two paths share {@link #emitRipple(float, float, float)}: the GPU
  * wave simulation (ripples.cpp), fed per simulation tick through
- * {@link Sink} once the parent wires a real shader input, and the legacy
- * particle sprites (ripplesimulation.cpp), pooled headlessly with the
- * same size/alpha/lifetime template. Both are pure logic here: no GL.
+ * {@link Sink} and read back by the parent via
+ * {@link #packShaderImpulses(float[], int)} for the water shader, and the
+ * legacy particle sprites (ripplesimulation.cpp), pooled headlessly with
+ * the same size/alpha/lifetime template. Both are pure logic here: no GL.
  * The parent calls {@link #updateState(double, float, float)} and
  * {@link #update(float)} per frame and reads the uniform/particle arrays.
  */
@@ -28,6 +29,15 @@ public final class WaterRipples {
     public static final int RTT_SIZE = 1024;
     public static final float WORLD_SCALE_FACTOR = 2.5f;
     public static final int MAX_POSITIONS = 100;
+
+    /**
+     * Fragment-shader impulse cap (the {@code u_actorRipples} array size in
+     * {@code ForwardRenderer.WATER_FRAG}; keep the two in step). Upstream
+     * feeds up to {@link #MAX_POSITIONS} impulses into its RTT wave sim
+     * (ripples.hpp:49-51 @ f4bec41); the shader loop reads at most this
+     * many of the last tick's impulses, first ones first.
+     */
+    public static final int SHADER_IMPULSE_CAP = 32;
 
     // OpenMW apps/openmw/mwrender/ripples.cpp:150-151 @ f4bec41
     public static final double UPDATE_FREQUENCY = 60.0;
@@ -301,6 +311,41 @@ public final class WaterRipples {
     /** Transformed impulse xyz triples of the last tick (length MAX_POSITIONS*3). */
     public float[] uniformPositions() {
         return uniformPositions;
+    }
+
+    /**
+     * Pack the last tick's impulses for the water fragment shader as world
+     * TES triples (x, y, impulse size in world units): the exact inverse
+     * of the {@code updateState} transform (ripples.cpp:184-186 @ f4bec41),
+     * using the player cell captured at that tick. Between ticks this
+     * re-reads the same parked tick, so a per-draw upload is stable.
+     *
+     * <p>Writes at most {@code min(uniformPositionCount, maxCount,
+     * out.length / 3, SHADER_IMPULSE_CAP)} triples (first ones first) and
+     * returns how many were written. A null or short buffer, a
+     * non-positive cap, or no tick yet fail-open to 0. DIFFERS from
+     * upstream: there the triples seed a persistent wave RTT
+     * (mwrender/water.cpp:647 @ f4bec41); here only the latest tick's
+     * impulses are visible, phased by shader time.
+     */
+    public int packShaderImpulses(float[] out, int maxCount) {
+        if (out == null) {
+            return 0;
+        }
+        int n = Math.min(uniformPositionCount,
+                Math.min(maxCount, Math.min(out.length / 3, SHADER_IMPULSE_CAP)));
+        if (n <= 0) {
+            return 0;
+        }
+        float halfExtent = RTT_SIZE * WORLD_SCALE_FACTOR / 2;
+        float baseX = currentPlayerX * WORLD_SCALE_FACTOR - halfExtent;
+        float baseY = currentPlayerY * WORLD_SCALE_FACTOR - halfExtent;
+        for (int i = 0; i < n; i++) {
+            out[i * 3] = uniformPositions[i * 3] * WORLD_SCALE_FACTOR + baseX;
+            out[i * 3 + 1] = uniformPositions[i * 3 + 1] * WORLD_SCALE_FACTOR + baseY;
+            out[i * 3 + 2] = uniformPositions[i * 3 + 2] * WORLD_SCALE_FACTOR;
+        }
+        return n;
     }
 
     // OpenMW apps/openmw/mwrender/ripplesimulation.cpp:266-269 @ f4bec41

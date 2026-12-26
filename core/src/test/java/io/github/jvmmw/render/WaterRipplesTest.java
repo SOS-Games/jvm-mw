@@ -373,4 +373,95 @@ class WaterRipplesTest {
         assertFalse(ripples.removeEmitter(npc2));
         assertEquals(1, ripples.emitterCount());
     }
+
+    @Test
+    void packShaderImpulsesInvertsTickTransform() {
+        // Inverse of tickTransformsPositionsAroundPlayer: the tick parked
+        // (512, 542, 4.8) for world impulse (25, 50, 12) at player cell
+        // (10, -10); packing must hand back the world triple unchanged:
+        // x = 512*2.5 - 1280 + 10*2.5 = 25, y = 542*2.5 - 1280 - 25 = 50,
+        // size = 4.8*2.5 = 12.
+        WaterRipples ripples = new WaterRipples();
+        ripples.setSink(new RecordingSink());
+        ripples.updateState(0, 25f, -25f);
+        ripples.emit(25f, 50f, 12f);
+        ripples.updateState(PERIOD, 25f, -25f);
+
+        float[] out = new float[9];
+        assertEquals(1, ripples.packShaderImpulses(out, 32));
+        assertEquals(25f, out[0], 1e-4f);
+        assertEquals(50f, out[1], 1e-4f);
+        assertEquals(12f, out[2], 1e-4f);
+    }
+
+    @Test
+    void packShaderImpulsesRoundTripsNegativeCell() {
+        // Player (-1,-1): cell (-1,-1). Impulse (0,0,12) parks at
+        // x' = (0 + 2.5 + 1280)/2.5 = 513; packing: 513*2.5 - 1280 - 2.5 = 0.
+        WaterRipples ripples = new WaterRipples();
+        ripples.setSink(new RecordingSink());
+        ripples.updateState(0, -1f, -1f);
+        ripples.emit(0f, 0f, 12f);
+        ripples.updateState(PERIOD, -1f, -1f);
+        assertEquals(513f, ripples.uniformPositions()[0], 1e-4f);
+
+        float[] out = new float[3];
+        assertEquals(1, ripples.packShaderImpulses(out, 32));
+        assertEquals(0f, out[0], 1e-4f);
+        assertEquals(0f, out[1], 1e-4f);
+        assertEquals(12f, out[2], 1e-4f);
+    }
+
+    @Test
+    void packShaderImpulsesClampsAndFailsOpen() {
+        // No tick yet, null buffer, and non-positive caps all pack nothing.
+        WaterRipples ripples = new WaterRipples();
+        ripples.setSink(new RecordingSink());
+        assertEquals(0, ripples.packShaderImpulses(new float[96], 32), "no tick yet");
+
+        ripples.updateState(0, 0, 0);
+        for (int i = 0; i < 3; i++) {
+            ripples.emit(i, i, 12f);
+        }
+        ripples.updateState(PERIOD, 0, 0);
+        assertEquals(0, ripples.packShaderImpulses(null, 32));
+        assertEquals(0, ripples.packShaderImpulses(new float[96], 0));
+        assertEquals(0, ripples.packShaderImpulses(new float[96], -1));
+        // Buffer-bound: a 2-triple buffer takes the first two impulses.
+        assertEquals(2, ripples.packShaderImpulses(new float[6], 100));
+        // Caller-bound: maxCount wins over the parked count.
+        assertEquals(1, ripples.packShaderImpulses(new float[96], 1));
+
+        // A full 100-impulse tick packs only SHADER_IMPULSE_CAP triples,
+        // however large the caller's buffer and cap are.
+        WaterRipples full = new WaterRipples();
+        full.setSink(new RecordingSink());
+        full.updateState(0, 0, 0);
+        for (int i = 0; i < 100; i++) {
+            full.emit(i, i, 12f);
+        }
+        full.updateState(PERIOD, 0, 0);
+        assertEquals(100, full.uniformPositionCount());
+        assertEquals(WaterRipples.SHADER_IMPULSE_CAP,
+                full.packShaderImpulses(new float[300], 1000));
+    }
+
+    @Test
+    void packShaderImpulsesHoldsLastTickBetweenTicks() {
+        // Sub-tick frames land no tick, so the parked impulses (and their
+        // packed world triples) survive unchanged until the next tick.
+        WaterRipples ripples = new WaterRipples();
+        ripples.setSink(new RecordingSink());
+        ripples.updateState(0, 0, 0);
+        ripples.emit(10f, 20f, 12f);
+        ripples.updateState(PERIOD, 0, 0);
+        assertTrue(ripples.activeThisUpdate());
+
+        ripples.updateState(PERIOD + PERIOD / 2, 0, 0);
+        assertFalse(ripples.activeThisUpdate());
+        float[] out = new float[3];
+        assertEquals(1, ripples.packShaderImpulses(out, 32));
+        assertEquals(10f, out[0], 1e-4f);
+        assertEquals(20f, out[1], 1e-4f);
+    }
 }

@@ -336,6 +336,8 @@ public final class ForwardRenderer {
     private final int uWaterFogScale;
     private final int uWaterFogColor;
     private final int uWaterRainIntensity;
+    private final int uWaterActorRipples;
+    private final int uWaterActorRippleCount;
     /** Atmosphere, clouds, sun disc, stars. Follows the camera, never the cell origin. */
     private final int skyProgram;
     private final int uSkyMvp;
@@ -464,14 +466,18 @@ public final class ForwardRenderer {
     private float sunglareFadeNow;
     // Actor water-ripple impulses (ripplesimulation.cpp:145-185,235-264
     // @ f4bec41): fed per water draw into waterRipples; the capturing
-    // Sink parks each 60 Hz tick's positions until the water shader
-    // gains an impulse input. See feedWaterRipples.
+    // Sink parks each 60 Hz tick's positions, and drawWater uploads them
+    // to the water shader (u_actorRipples). See feedWaterRipples.
     private WaterRipples waterRipples;
     private int rippleTickCount;
     private float rippleTickOffsetX;
     private float rippleTickOffsetY;
     private ActorPositions actorPositions;
     private final float[] rippleActorScratch = new float[3];
+    /** Packed actor impulses for the water shader (world TES triples), reused per draw. */
+    private final float[] actorRippleScratch = new float[WaterRipples.SHADER_IMPULSE_CAP * 3];
+    private final FloatBuffer actorRippleBuf =
+        BufferUtils.newFloatBuffer(WaterRipples.SHADER_IMPULSE_CAP * 3);
 
     /**
      * Live actor TES positions for water-ripple impulses, supplied by the
@@ -795,6 +801,8 @@ public final class ForwardRenderer {
         uWaterFogScale = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogScale");
         uWaterFogColor = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogColor");
         uWaterRainIntensity = Gdx.gl.glGetUniformLocation(waterProgram, "u_rainIntensity");
+        uWaterActorRipples = Gdx.gl.glGetUniformLocation(waterProgram, "u_actorRipples[0]");
+        uWaterActorRippleCount = Gdx.gl.glGetUniformLocation(waterProgram, "u_actorRippleCount");
         Pixmap nmPix = new Pixmap(Gdx.files.internal("textures/omw/water_nm.png"));
         waterNm = new Texture(nmPix);
         nmPix.dispose();
@@ -2940,9 +2948,23 @@ public final class ForwardRenderer {
                 RainRipples.enabledFor(cycle.weather().precipSource()),
                 lighting != null && lighting.exterior, underwater));
         // Actor ripple impulses (player + seam actors wading): pure CPU
-        // feed into WaterRipples; ticked positions park until the water
-        // shader gains an impulse input. Fail-open, never blocks the draw.
+        // feed into WaterRipples, then the last tick's parked triples are
+        // packed to world TES and uploaded for the shader rings. A missing
+        // uniform location (compiler kept neither input) skips the upload;
+        // the draw proceeds either way. Fail-open, never blocks the draw.
         feedWaterRipples(cam);
+        int actorRippleCount = waterRipples != null
+            ? waterRipples.packShaderImpulses(actorRippleScratch, WaterRipples.SHADER_IMPULSE_CAP)
+            : 0;
+        if (uWaterActorRipples >= 0 && actorRippleCount > 0) {
+            actorRippleBuf.clear();
+            actorRippleBuf.put(actorRippleScratch, 0, actorRippleCount * 3);
+            actorRippleBuf.flip();
+            Gdx.gl.glUniform3fv(uWaterActorRipples, actorRippleCount, actorRippleBuf);
+        }
+        if (uWaterActorRippleCount >= 0) {
+            Gdx.gl.glUniform1i(uWaterActorRippleCount, actorRippleCount);
+        }
         Gdx.gl.glUniform2f(uWaterScreen, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         bindFog(uWaterFogEnabled, uWaterFogStart, uWaterFogScale, uWaterFogColor, lighting, false, underwater);
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
@@ -4095,14 +4117,19 @@ public final class ForwardRenderer {
      * than the actor position, so shallow wading with the eye above the
      * plane feeds nothing until the seam supplies true feet positions.
      *
-     * <p>Consumption gap: the capturing Sink parks each tick in
+     * <p>Consumption: the capturing Sink parks each tick in
      * {@link #rippleTickCount} / {@code rippleTickOffsetX/Y} with the
-     * transformed triples in {@code waterRipples.uniformPositions()}.
-     * The embedded water shader samples no impulse input yet (upstream
-     * reads the RipplesSurface RTT, mwrender/water.cpp:647 @ f4bec41), so
-     * impulses are computed and parked, not yet visible; procedural rain
-     * ripples are unaffected. Fail-open and allocation-light after the
-     * first frame: one reusable scratch triple, no per-frame allocation.
+     * transformed triples in {@code waterRipples.uniformPositions()};
+     * {@code drawWater} then packs the latest tick to world TES via
+     * {@code WaterRipples.packShaderImpulses} and uploads
+     * {@code u_actorRipples} / {@code u_actorRippleCount}, where the
+     * fragment shader draws u_time-phased expanding rings around each
+     * impulse. DIFFERS from upstream, which seeds a persistent wave RTT
+     * (RipplesSurface, mwrender/water.cpp:647 @ f4bec41): here only the
+     * latest tick is visible (actors re-emit every frame while wading, so
+     * rings stay lit) and at most {@code SHADER_IMPULSE_CAP} impulses
+     * upload. Procedural rain ripples are unaffected. Fail-open and
+     * allocation-light after the first frame: reusable scratch only.
      */
     private void feedWaterRipples(PerspectiveCamera cam) {
         if (waterRipples == null) {
@@ -5333,6 +5360,10 @@ public final class ForwardRenderer {
         uniform float u_fogScale;
         uniform vec3 u_fogColor;
         uniform float u_rainIntensity;
+        // Actor impulse rings: world TES xy + impulse size per entry,
+        // packed from the last ripple tick (count clamped to the array).
+        uniform vec3 u_actorRipples[32];
+        uniform int u_actorRippleCount;
         out vec4 frag;
 
         const vec2 BIG_WAVES = vec2(0.1, 0.1);
@@ -5469,6 +5500,32 @@ public final class ForwardRenderer {
                 + rainLayer(complexMult(uv, vec2(0.4, 0.7)) + vec2(1.2, 3.0), time);
         }
 
+        // Actor impulses (player + wading actors): expanding rings around
+        // each packed tick position, phased by u_time. Upstream instead
+        // simulates waves in a RipplesSurface RTT (mwrender/water.cpp:647
+        // @ f4bec41); wading actors re-emit every frame here, so the cycle
+        // reads as continuous. Returns normal tilt in xyz (z stays 0) and
+        // ring height in w for fake specular, like rainCircle.
+        const int ACTOR_RIPPLE_MAX = 32;
+        const float ACTOR_RIPPLE_SPEED = 0.45;
+        const float ACTOR_RIPPLE_WIDTH = 0.5;
+        const float ACTOR_RIPPLE_BUMP = 6.0;
+
+        vec4 actorRing(vec3 imp, float index, float time) {
+            vec2 toImpulse = v_tesPos.xy - imp.xy;
+            float maxRadius = max(imp.z * 3.0, 1.0);
+            float dist = length(toImpulse);
+            if (dist > maxRadius || dist < 0.001) {
+                return vec4(0.0);
+            }
+            float phase = fract(time * ACTOR_RIPPLE_SPEED + index * 0.37);
+            float width = max(imp.z * ACTOR_RIPPLE_WIDTH, 1.0);
+            float x = clamp((dist - phase * maxRadius) / width, -1.0, 1.0);
+            float energy = (1.0 - phase) * (1.0 - phase);
+            vec2 normal2d = (toImpulse / dist) * blipDerivative(x) * ACTOR_RIPPLE_BUMP / width * energy;
+            return vec4(normal2d, 0.0, blip(x) * energy);
+        }
+
         void main() {
             vec2 UV = v_tesPos.xy / (8192.0 * 5.0) * 3.0;
             vec2 screenCoords = gl_FragCoord.xy / u_screenRes;
@@ -5488,12 +5545,23 @@ public final class ForwardRenderer {
             } else {
                 rainRipple = vec4(0.0);
             }
+            // Actor rings: additive alongside the rain term above; zero
+            // when the count uniform is 0, so dry frames are unchanged.
+            vec4 actorRipple = vec4(0.0);
+            int actorCount = clamp(u_actorRippleCount, 0, ACTOR_RIPPLE_MAX);
+            for (int i = 0; i < ACTOR_RIPPLE_MAX; i++) {
+                if (i >= actorCount) {
+                    break;
+                }
+                actorRipple += actorRing(u_actorRipples[i], float(i), waterTimer);
+            }
             vec3 rippleAdd = rainRipple.xyz * 10.0;
+            vec3 actorRippleAdd = actorRipple.xyz;
             vec2 midWaves = mix(MID_WAVES, MID_WAVES_RAIN, u_rainIntensity);
             vec2 smallWaves = mix(SMALL_WAVES, SMALL_WAVES_RAIN, u_rainIntensity);
             float bump = mix(BUMP, BUMP_RAIN, u_rainIntensity);
             vec3 normal = (normal0 * BIG_WAVES.x + normal1 * BIG_WAVES.y + normal2 * midWaves.x
-                + normal3 * midWaves.y + normal4 * smallWaves.x + normal5 * smallWaves.y + rippleAdd);
+                + normal3 * midWaves.y + normal4 * smallWaves.x + normal5 * smallWaves.y + rippleAdd + actorRippleAdd);
             normal = normalize(vec3(-normal.x * bump, -normal.y * bump, normal.z));
             vec3 sunWorldDir = normalize(u_sunDirTes);
             vec3 cameraPos = u_cameraTes;
@@ -5536,6 +5604,7 @@ public final class ForwardRenderer {
             vec3 skyColorEstimate = vec3(max(0.0, mix(-0.3, 1.0, sunFade)));
             vec3 rainSpecular = abs(rainRipple.w) * mix(skyColorEstimate, vec3(1.0), 0.05) * 0.5;
             rainSpecular *= clamp(fresnel * 6.0 + specular, 0.0, 1.0);
+            float actorSpecular = abs(actorRipple.w) * 0.35 * clamp(fresnel * 6.0 + specular, 0.0, 1.0);
             if (!underWater && realWaterDepth <= VISIBILITY_DEPTH && waterDepthDistorted > VISIBILITY_DEPTH) {
                 refrOffset = vec2(0.0);
             }
@@ -5558,7 +5627,7 @@ public final class ForwardRenderer {
                 refraction = mix(refraction, waterColor, clamp(factor, 0.0, 1.0));
             }
             vec3 rgb = mix(refraction, reflection, fresnel);
-            rgb += specular * u_sunDiffuse + rainSpecular;
+            rgb += specular * u_sunDiffuse + rainSpecular + actorSpecular;
             // The ring outside the dark window is this reflection. It is not in the
             // copied frame, so it still needs the underwater fog. The window itself
             // is already that fog color, and mixing toward it again stays dark.

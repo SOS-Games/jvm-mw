@@ -218,4 +218,247 @@ class TrainingRulesTest {
         // Skill 0 minor twice: round(20 + 5 + 10 + 5) = 40.
         assertEquals(40f, derived(autocalcNpc(1), clazz, 0), 0f);
     }
+
+    // ---- Autocalc stats (mwclass/npc.cpp autoCalculateAttributes @ f4bec41) ----
+    // Race male bases Str40 Int32 Wil36 Agi44 Spd48 End30 Per34 Luc40;
+    // female differs at Str38 Spd50 End28 Per36. Class: Combat, favored
+    // Str+End, pairs {{0,1},{2,3},{4,5},{6,7},{8,9}}. Skills governed:
+    // 0 Str minor, 1 Str major, 2 Int minor, 3 End major, 4 End minor,
+    // 5 Agi major, 6 Wil minor, 7 Spd major, 8 Luc minor, 9 Per major,
+    // 10 Str misc, 11 Int misc; 12-26 absent. Modifier sums (npc.cpp:140-156):
+    // Str 1.7, Int 0.7, Wil 0.5, Agi 1.0, Spd 1.0, End 1.5, Per 1.0, Luc 0.5.
+
+    private static EsmRace statsRace() {
+        EsmRace race = new EsmRace();
+        int[] male = {40, 32, 36, 44, 48, 30, 34, 40};
+        int[] female = {38, 32, 36, 44, 50, 28, 36, 40};
+        for (int i = 0; i < 8; i++) {
+            race.attributeValues[i * 2] = male[i];
+            race.attributeValues[i * 2 + 1] = female[i];
+        }
+        return race;
+    }
+
+    private static EsmClass statsClass() {
+        EsmClass clazz = fixtureClass();
+        clazz.favoredAttributes[0] = 0;
+        clazz.favoredAttributes[1] = 5;
+        return clazz;
+    }
+
+    private static EsmSkill[] statsSkills() {
+        EsmSkill[] skills = new EsmSkill[27];
+        int[] governing = {0, 0, 1, 5, 5, 3, 2, 4, 7, 6, 0, 1};
+        for (int i = 0; i < governing.length; i++) {
+            skills[i] = new EsmSkill();
+            skills[i].index = i;
+            skills[i].attribute = governing[i];
+        }
+        return skills;
+    }
+
+    private static TrainingRules.AutocalcStats statsAt(int level) {
+        return TrainingRules.autocalcStats(autocalcNpc(level), statsClass(), statsRace(), statsSkills(), null);
+    }
+
+    @Test
+    void autocalcStatsLevelOneUsesRaceFavoredAndPoolFormulas() {
+        // Level factor 0 (npc.cpp:157-160): race + favored only:
+        // Str 50, Int 32, Wil 36, Agi 44, Spd 48, End 40, Per 34, Luc 40.
+        TrainingRules.AutocalcStats stats = statsAt(1);
+        float[] expected = {50f, 32f, 36f, 44f, 48f, 40f, 34f, 40f};
+        assertEquals(8, stats.attributes().length);
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], stats.attributes()[i], 0f);
+        }
+        // Health (npc.cpp:179): floor(0.5*(50+40)) + 6*0 = 45, multiplier
+        // 3 + 2 Combat + 1 favored Endurance. Magicka 2.0 * 32 = 64.
+        // Fatigue 50+36+44+40 = 170.
+        assertEquals(45f, stats.health(), 0f);
+        assertEquals(64f, stats.magicka(), 0f);
+        assertEquals(170f, stats.fatigue(), 0f);
+    }
+
+    @Test
+    void autocalcStatsLevelElevenScalesByGoverningSkills() {
+        // Factor 10 over sums Str 1.7, Int 0.7, Wil 0.5, Agi 1.0, Spd 1.0,
+        // End 1.5, Per 1.0, Luc 0.5 on the level-1 bases:
+        // 67, 39, 41, 54, 58, 55, 44, 45.
+        TrainingRules.AutocalcStats stats = statsAt(11);
+        float[] expected = {67f, 39f, 41f, 54f, 58f, 55f, 44f, 45f};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], stats.attributes()[i], 0f);
+        }
+        // Health floor(0.5*(67+55)) + 6*10 = 61 + 60 = 121.
+        // Magicka 2.0 * 39 = 78. Fatigue 67+41+54+55 = 217.
+        assertEquals(121f, stats.health(), 0f);
+        assertEquals(78f, stats.magicka(), 0f);
+        assertEquals(217f, stats.fatigue(), 0f);
+    }
+
+    @Test
+    void autocalcStatsLevelSixRoundsHalfToEven() {
+        // Factor 5: Wil 36 + 2.5 = 38.5 rounds down to even 38; Luc
+        // 40 + 2.5 = 42.5 rounds down to even 42 (npc.cpp:96-107);
+        // Agi 44 + 5 = 49 exactly.
+        TrainingRules.AutocalcStats stats = statsAt(6);
+        assertEquals(38f, stats.attributes()[2], 0f);
+        assertEquals(42f, stats.attributes()[7], 0f);
+        assertEquals(49f, stats.attributes()[3], 0f);
+    }
+
+    @Test
+    void autocalcStatsLevelZeroKeepsNegativeTerm() {
+        // Factor -1: Str round(50-1.7)=48, Int round(32-0.7)=31,
+        // Wil round(35.5)=36 (even up), Agi 43, Spd 47,
+        // End round(38.5)=38 (even down), Per 33, Luc round(39.5)=40.
+        TrainingRules.AutocalcStats stats = statsAt(0);
+        float[] expected = {48f, 31f, 36f, 43f, 47f, 38f, 33f, 40f};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], stats.attributes()[i], 0f);
+        }
+        // Health floor(0.5*(48+38)) + 6*(-1) = 43 - 6 = 37.
+        // Magicka 2.0 * 31 = 62. Fatigue 48+36+43+38 = 165.
+        assertEquals(37f, stats.health(), 0f);
+        assertEquals(62f, stats.magicka(), 0f);
+        assertEquals(165f, stats.fatigue(), 0f);
+    }
+
+    @Test
+    void autocalcStatsCapsAttributesAt100() {
+        // Level 100 (factor 99): Str, End, Int, Agi all pass 100 and cap
+        // (npc.cpp:158-160); Wil 36 + 49.5 = 85.5 rounds to even 86.
+        TrainingRules.AutocalcStats stats = statsAt(100);
+        assertEquals(100f, stats.attributes()[0], 0f);
+        assertEquals(100f, stats.attributes()[1], 0f);
+        assertEquals(86f, stats.attributes()[2], 0f);
+        assertEquals(100f, stats.attributes()[5], 0f);
+        // Health uses capped bases: floor(0.5*200) + 6*99 = 694.
+        // Magicka 2.0 * 100 = 200. Fatigue 100+86+100+100 = 386.
+        assertEquals(694f, stats.health(), 0f);
+        assertEquals(200f, stats.magicka(), 0f);
+        assertEquals(386f, stats.fatigue(), 0f);
+    }
+
+    @Test
+    void autocalcStatsHealthMultiplierBySpecAndFavored() {
+        // Magic specialization: multiplier 3 + 0 + 1 favored End = 4;
+        // level-11 health floor(0.5*(67+55)) + 4*10 = 61 + 40 = 101.
+        EsmClass magic = statsClass();
+        magic.specialization = 1;
+        TrainingRules.AutocalcStats magicStats = TrainingRules.autocalcStats(
+            autocalcNpc(11), magic, statsRace(), statsSkills(), null);
+        assertEquals(67f, magicStats.attributes()[0], 0f);
+        assertEquals(101f, magicStats.health(), 0f);
+        // Stealth with favored Str+Wil: multiplier 3 + 1 + 0 = 4;
+        // level-11 Wil 46+5 = 51, End unfavored 30+15 = 45;
+        // health floor(0.5*(67+45)) + 4*10 = 56 + 40 = 96.
+        EsmClass stealth = statsClass();
+        stealth.specialization = 2;
+        stealth.favoredAttributes[1] = 2;
+        TrainingRules.AutocalcStats stealthStats = TrainingRules.autocalcStats(
+            autocalcNpc(11), stealth, statsRace(), statsSkills(), null);
+        assertEquals(51f, stealthStats.attributes()[2], 0f);
+        assertEquals(45f, stealthStats.attributes()[5], 0f);
+        assertEquals(96f, stealthStats.health(), 0f);
+        // Combat with favored Str+Wil: multiplier 3 + 2 + 0 = 5;
+        // health 56 + 5*10 = 106 over the same bases.
+        EsmClass combatNoEnd = statsClass();
+        combatNoEnd.favoredAttributes[1] = 2;
+        TrainingRules.AutocalcStats combatStats = TrainingRules.autocalcStats(
+            autocalcNpc(11), combatNoEnd, statsRace(), statsSkills(), null);
+        assertEquals(106f, combatStats.health(), 0f);
+    }
+
+    @Test
+    void autocalcStatsFemaleUsesFemaleRaceBases() {
+        // Female RADT column (npc.cpp:114-120): Str 38+10 = 48,
+        // End 28+10 = 38, Spd 50, Per 36 at level 1; Int unchanged 32.
+        EsmNpc npc = autocalcNpc(1);
+        npc.flags = EsmNpc.FLAG_FEMALE;
+        TrainingRules.AutocalcStats stats = TrainingRules.autocalcStats(
+            npc, statsClass(), statsRace(), statsSkills(), null);
+        assertEquals(48f, stats.attributes()[0], 0f);
+        assertEquals(50f, stats.attributes()[4], 0f);
+        assertEquals(38f, stats.attributes()[5], 0f);
+        assertEquals(36f, stats.attributes()[6], 0f);
+        // Health floor(0.5*(48+38)) = 43. Fatigue 48+36+44+38 = 166.
+        assertEquals(43f, stats.health(), 0f);
+        assertEquals(64f, stats.magicka(), 0f);
+        assertEquals(166f, stats.fatigue(), 0f);
+    }
+
+    @Test
+    void autocalcStatsLastPairAssignmentWins() {
+        // Pairs slot0 [0,10], slot1 [10,3]: skill 10 takes major 1.0 at
+        // slot 0 then minor 0.5 at slot 1 (npc.cpp:148-154 assigns, no
+        // break); skill 1 loses its major and stays miscellaneous 0.2.
+        // Str sum 0.5 + 0.2 + 0.5 = 1.2; level 11 Str 50 + 12 = 62.
+        EsmClass clazz = statsClass();
+        clazz.skillPairs[0][1] = 10;
+        clazz.skillPairs[1][0] = 10;
+        TrainingRules.AutocalcStats stats = TrainingRules.autocalcStats(
+            autocalcNpc(11), clazz, statsRace(), statsSkills(), null);
+        assertEquals(62f, stats.attributes()[0], 0f);
+    }
+
+    @Test
+    void autocalcStatsDuplicateFavoredAccumulates() {
+        // Favored Str twice: +10 per entry (npc.cpp:125-132):
+        // level-1 Str 40 + 20 = 60.
+        EsmClass clazz = statsClass();
+        clazz.favoredAttributes[1] = 0;
+        TrainingRules.AutocalcStats stats = TrainingRules.autocalcStats(
+            autocalcNpc(1), clazz, statsRace(), statsSkills(), null);
+        assertEquals(60f, stats.attributes()[0], 0f);
+    }
+
+    @Test
+    void autocalcStatsMagickaMultOverrideAndNulls() {
+        // Override 1.0: level-11 magicka 1.0 * 39 = 39 (null reads the
+        // vanilla 2.0, asserted in the level-11 test above).
+        TrainingRules.AutocalcStats overridden = TrainingRules.autocalcStats(
+            autocalcNpc(11), statsClass(), statsRace(), statsSkills(), Float.valueOf(1.0f));
+        assertEquals(39f, overridden.magicka(), 0f);
+        assertEquals(2.0f, TrainingRules.F_NPC_BASE_MAGICKA_MULT, 0f);
+        // Null record: zero attributes and pools.
+        TrainingRules.AutocalcStats nullStats = TrainingRules.autocalcStats(
+            null, statsClass(), statsRace(), statsSkills(), null);
+        assertEquals(8, nullStats.attributes().length);
+        assertEquals(0f, nullStats.attributes()[0], 0f);
+        assertEquals(0f, nullStats.health(), 0f);
+        assertEquals(0f, nullStats.magicka(), 0f);
+        assertEquals(0f, nullStats.fatigue(), 0f);
+        // Null tables at level 11: no bonuses, health multiplier stays 3:
+        // attributes 0, health 0 + 3*10 = 30, pools 0.
+        TrainingRules.AutocalcStats noTables = TrainingRules.autocalcStats(
+            autocalcNpc(11), null, null, null, null);
+        assertEquals(0f, noTables.attributes()[0], 0f);
+        assertEquals(30f, noTables.health(), 0f);
+        assertEquals(0f, noTables.magicka(), 0f);
+        assertEquals(0f, noTables.fatigue(), 0f);
+    }
+
+    @Test
+    void nonAutocalcCopiesTemplateAttributesAndPools() {
+        // ensureCustomData copy branch (npc.cpp:342-348): class, race,
+        // skills, and level ignored.
+        EsmNpc npc = new EsmNpc();
+        npc.autocalc = false;
+        npc.level = 99;
+        npc.attributes[0] = 41;
+        npc.attributes[5] = 43;
+        npc.health = 77;
+        npc.magicka = 66;
+        npc.fatigue = 55;
+        float[] attributes = TrainingRules.autocalcAttributes(
+            npc, statsClass(), statsRace(), statsSkills());
+        assertEquals(41f, attributes[0], 0f);
+        assertEquals(43f, attributes[5], 0f);
+        TrainingRules.AutocalcStats stats = TrainingRules.autocalcStats(
+            npc, statsClass(), statsRace(), statsSkills(), null);
+        assertEquals(77f, stats.health(), 0f);
+        assertEquals(66f, stats.magicka(), 0f);
+        assertEquals(55f, stats.fatigue(), 0f);
+    }
 }

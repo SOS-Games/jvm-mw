@@ -611,7 +611,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         // caster==target spawns nothing). The
         // beyond-range self arm and the gate sounds land below
         // (actiontrap.cpp:20-27; door.cpp/container.cpp @ f4bec41).
-        builder.trapFireSink = (decision, ref) -> {
+        builder.trapFireSink = (decision, ref, touch, activatorRef) -> {
             if (loadedCell == null || decision.trapSpellId() == null || cellBuilder == null) {
                 return;
             }
@@ -626,15 +626,19 @@ public final class JvmMwApp extends ApplicationAdapter {
                 cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, false, false);
                 cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
             }
-            if (spellHasRange(spell, 1)) {
-                float reach = (float) CombatRules.meleeReach(false, 0.0);
-                SceneNode target = cellBuilder.meleeTarget(reach, eye, lookDir.x, -lookDir.z);
-                if (target != null) {
-                    // Trap source is a non-actor caster (actiontrap.cpp:30-32
-                    // @ f4bec41): never byPlayer, player may splash as bystander.
-                    cellBuilder.touchStrike(target, spell.effects, mgefs, spell.id, caster,
-                        io.github.jvmmw.actor.TrapTouchRules.decide(
-                            io.github.jvmmw.actor.TrapTouchRules.CasterKind.TRAP_SOURCE, false));
+            // Touch lines land on the ACTIVATOR (actiontrap.cpp:28-33 +
+            // spellcasting.cpp:439 @ f4bec41), never a looked-at bystander.
+            // Trap source is a non-actor caster: never byPlayer.
+            if (spellHasRange(spell, 1) && touch != null
+                    && touch.targetKind() == io.github.jvmmw.actor.TrapTouchRules.TargetKind.ACTIVATOR) {
+                if (touch.activatorIsPlayer()) {
+                    cellBuilder.applyPlayerSpell(spell.effects, 1, mgefs, spell.id, caster, false, false);
+                    cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+                } else if (activatorRef != null) {
+                    SceneNode target = cellBuilder.nodeForRef(activatorRef);
+                    if (target != null) {
+                        cellBuilder.touchStrike(target, spell.effects, mgefs, spell.id, caster, touch.flags());
+                    }
                 }
             }
             if (spellHasRange(spell, 2)) {
@@ -667,7 +671,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         // launch is skipped (zero-direction parity,
         // projectilemanager.cpp:329-333) and area-0 lines still drop
         // (no trap-source actor). The trap still clears in the builder.
-        builder.trapSelfFireSink = (decision, ref) -> {
+        builder.trapSelfFireSink = (decision, ref, touch, activatorRef) -> {
             if (loadedCell == null || decision.trapSpellId() == null || cellBuilder == null) {
                 return;
             }
@@ -8613,7 +8617,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                         return false;
                     }
                 },
-                (ref, actor) -> cellBuilder == null ? null : cellBuilder.activateRef(ref));
+                (ref, actor) -> cellBuilder == null ? null : cellBuilder.activateRef(ref, actor));
             gmstLookup = new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm);
             io.github.jvmmw.mwscript.Extensions.Callbacks scriptCallbacks =
                 new io.github.jvmmw.mwscript.Extensions.Callbacks();

@@ -218,10 +218,28 @@ public final class CellSceneBuilder {
     public java.util.function.Function<String, String> lockKeyName;
     /** App-supplied message sink for the key-used line. */
     public java.util.function.Consumer<String> lockMessageSink;
-    /** App-supplied trap-fire delivery sink (decision + trapped ref for bolt origin); invoked on TRAP_FIRE before the trap clears (actiontrap.cpp:26-34 @ f4bec41). */
-    public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> trapFireSink;
-    /** App-supplied beyond-range self trap sink (actiontrap.cpp:20-27 @ f4bec41); same shape as trapFireSink. */
-    public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> trapSelfFireSink;
+    /**
+     * App-supplied trap-fire delivery sink (actiontrap.cpp:20-34
+     * @ f4bec41), invoked on TRAP_FIRE before the trap clears:
+     * decision + trapped ref (bolt origin and spell lookup) + the
+     * resolved touch target + the activator ref (null when the
+     * player activated). The touch target is the activator except
+     * on the beyond-range player self arm
+     * (TrapTouchRules.decideTrapTouch); the app must not substitute
+     * a looked-at actor for it.
+     */
+    @FunctionalInterface
+    public interface TrapFireSink {
+        void accept(io.github.jvmmw.actor.LockTrapGate.Decision decision,
+                    io.github.jvmmw.esm.CellRef trapRef,
+                    io.github.jvmmw.actor.TrapTouchRules.TrapTouch touch,
+                    io.github.jvmmw.esm.CellRef activatorRef);
+    }
+
+    /** Trap-fire delivery to the activator target (actiontrap.cpp:28-33 @ f4bec41); null = trap clears undelivered. */
+    public TrapFireSink trapFireSink;
+    /** Beyond-range player self trap sink (actiontrap.cpp:20-27 @ f4bec41); same shape as trapFireSink. */
+    public TrapFireSink trapSelfFireSink;
     /** App-supplied gate sound sink (decision + ref); fired on every arm whose Decision carries a sound (door.cpp/container.cpp @ f4bec41). */
     public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> soundSink;
     /** App-supplied positional combat sound sink (resolved play); receives NPC swing/hit/block plays from the mannequin (soundmanagerimp.cpp:518-570 @ f4bec41). Null = silent. */
@@ -1279,14 +1297,23 @@ public final class CellSceneBuilder {
     // feedback. TRAP_FIRE delivers its spell through trapFireSink when the
     // app wires one (JvmMwApp.wireLockGate); unwired, only the clear runs.
     private String applyLockGate(io.github.jvmmw.esm.CellRef ref, String lockedSound) {
-        return applyLockGate(ref, lockedSound, false);
+        return applyLockGate(ref, lockedSound, false, true, null);
     }
 
     // Beyond-range is the strict-> comparison against MAX_ACTIVATE
     // (actiontrap.cpp:20-22 @ f4bec41): the telekinesis extension only
-    // widens the pick (worldimp.cpp:916), never the trap range.
+    // widens the pick (worldimp.cpp:916), never the trap range. The
+    // player E picks below are player activations (activatorIsPlayer,
+    // no activator ref); scripted activation threads its actor
+    // through activateRef(ref, activatorRef).
     private String applyLockGate(io.github.jvmmw.esm.CellRef ref, String lockedSound,
                                  boolean beyondRange) {
+        return applyLockGate(ref, lockedSound, beyondRange, true, null);
+    }
+
+    private String applyLockGate(io.github.jvmmw.esm.CellRef ref, String lockedSound,
+                                 boolean beyondRange, boolean activatorIsPlayer,
+                                 io.github.jvmmw.esm.CellRef activatorRef) {
         if (ref == null || lockKeyProvider == null) {
             return null;
         }
@@ -1312,15 +1339,19 @@ public final class CellSceneBuilder {
             case TRAP_FIRE -> {
                 // ActionTrap casts from the trap source first, then clears
                 // (actiontrap.cpp:26-34 @ f4bec41): deliver through the sink
-                // while the ref still carries its trap spell. Beyond range
-                // the self arm casts on the trap source instead of the
-                // activating actor (:20-27); both arms still clear.
-                if (beyondRange) {
+                // while the ref still carries its trap spell. The touch
+                // target is the activating actor, except the beyond-range
+                // player arm casts on the trap source (:20-27 vs :28-33);
+                // both arms still clear.
+                io.github.jvmmw.actor.TrapTouchRules.TrapTouch touch =
+                    io.github.jvmmw.actor.TrapTouchRules.decideTrapTouch(
+                        activatorIsPlayer, beyondRange);
+                if (touch.targetKind() == io.github.jvmmw.actor.TrapTouchRules.TargetKind.TRAP_SOURCE) {
                     if (trapSelfFireSink != null) {
-                        trapSelfFireSink.accept(decision, ref);
+                        trapSelfFireSink.accept(decision, ref, touch, activatorRef);
                     }
                 } else if (trapFireSink != null) {
-                    trapFireSink.accept(decision, ref);
+                    trapFireSink.accept(decision, ref, touch, activatorRef);
                 }
                 fireGateSound(decision, ref);
                 io.github.jvmmw.actor.LockTrapGate.clearTrap(ref);
@@ -1644,12 +1675,24 @@ public final class CellSceneBuilder {
      * takeable placement in this cell.
      */
     public String activateRef(io.github.jvmmw.esm.CellRef ref) {
+        return activateRef(ref, null);
+    }
+
+    /**
+     * As {@link #activateRef(io.github.jvmmw.esm.CellRef)} with the
+     * activating actor's ref threaded to the trap sink (null = the
+     * player activated, actiontrap.cpp:28-33 @ f4bec41): a fired
+     * trap's touch lines target this actor, not a looked-at bystander.
+     */
+    public String activateRef(io.github.jvmmw.esm.CellRef ref,
+                              io.github.jvmmw.esm.CellRef activatorRef) {
         if (ref == null) {
             return null;
         }
         for (DoorSwing.Placed p : doors.doors) {
             if (p.cellRef == ref) {
-                String gated = applyLockGate(p.cellRef, "LockedDoor");
+                String gated = applyLockGate(p.cellRef, "LockedDoor", false,
+                    activatorRef == null, activatorRef);
                 if (gated != null) {
                     return gated;
                 }
@@ -1659,7 +1702,8 @@ public final class CellSceneBuilder {
         for (ContainerOpen.Placed p : containers.containers) {
             if (p.cellRef == ref) {
                 if (!p.opened && !p.moving) {
-                    String gated = applyLockGate(p.cellRef, "LockedChest");
+                    String gated = applyLockGate(p.cellRef, "LockedChest", false,
+                        activatorRef == null, activatorRef);
                     if (gated != null) {
                         return gated;
                     }

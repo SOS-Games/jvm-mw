@@ -1094,6 +1094,7 @@ public final class NpcMannequin {
         actor.skinPartsShown.addAll(skinShown);
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromNpc(npc);
         actor.stats = ActorStats.fromNpc(npc);
+        seedAutocalcStats(actor, npc, cell);
         actor.npcRecord = npc;
         actor.cellRef = ref;
         // OpenMW containerstore.cpp:709-718 @ f4bec41 (fill): the
@@ -1161,6 +1162,45 @@ public final class NpcMannequin {
         beginWander(actor, ref.pos, ref.rot[2], sx, sy, sz, activeDistance(actor), cell, false);
         actor.refKey = ref.takeKey();
         return placed;
+    }
+
+    /**
+     * Autocalc spawn seeding (npc.cpp:354-369,412-413 @ f4bec41):
+     * derived attributes, skills, and pools replace the zeroed
+     * template copies for autocalc records only. Missing class or
+     * race rows keep the template copies and person pool defaults
+     * (fail-open). The combat/cast snapshot fallbacks key on
+     * npc.autocalc and keep their 40/20/10 rows.
+     */
+    private static void seedAutocalcStats(NpcActor actor, EsmNpc npc, EsmFile.LoadedCell cell) {
+        if (actor == null || actor.stats == null || actor.vitals == null || npc == null
+                || !npc.autocalc || cell == null) {
+            return;
+        }
+        io.github.jvmmw.esm.EsmClass clazz = npc.classId == null ? null
+            : cell.classes.get(npc.classId.toLowerCase(Locale.ROOT));
+        EsmRace race = npc.race == null ? null
+            : cell.races.get(npc.race.toLowerCase(Locale.ROOT));
+        if (clazz == null || race == null) {
+            return;
+        }
+        Object gmst = cell.gmsts == null ? null : cell.gmsts.get("fnpcbasemagickamult");
+        Float magickaMult = gmst instanceof Number number ? number.floatValue() : null;
+        io.github.jvmmw.esm.TrainingRules.AutocalcStats derived =
+            io.github.jvmmw.esm.TrainingRules.autocalcStats(
+                npc, clazz, race, cell.skillsByIndex, magickaMult);
+        for (int i = 0; i < derived.attributes().length && i < actor.stats.attributes.length; i++) {
+            actor.stats.attributes[i].setBase(derived.attributes()[i]);
+        }
+        float[] skills = io.github.jvmmw.esm.TrainingRules.trainerSkillValues(
+            npc, clazz, race, cell.skillsByIndex);
+        for (int i = 0; i < skills.length && i < actor.stats.skills.length; i++) {
+            actor.stats.skills[i].setBase(skills[i]);
+        }
+        actor.vitals.baseHealth = derived.health();
+        actor.vitals.baseMagicka = derived.magicka();
+        actor.vitals.baseFatigue = derived.fatigue();
+        actor.vitals.restore();
     }
 
     public SceneNode buildCreature(EsmCreature crea, CellRef ref, EsmFile.LoadedCell cell) throws Exception {
@@ -8107,9 +8147,15 @@ public final class NpcMannequin {
     }
 
     /** idle3 while the follower is too far. Plain idle when that group is missing. */
-    /** Actor-safe activation seam, wired by the app to the builder's player-E activation. */
+    /**
+     * Actor-safe activation seam, wired by the app to the builder's
+     * activation. {@code activatorRef} is the acting actor (null = the
+     * player shape) so trap touch lines can target the activator
+     * (actiontrap.cpp:28-33 @ f4bec41).
+     */
     public interface RefActivator {
-        String activateRef(io.github.jvmmw.esm.CellRef ref);
+        String activateRef(io.github.jvmmw.esm.CellRef ref,
+                           io.github.jvmmw.esm.CellRef activatorRef);
     }
 
     private RefActivator refActivator;
@@ -8151,7 +8197,7 @@ public final class NpcMannequin {
             case ACTIVATE -> {
                 turnToward(actor, (float) Math.atan2(dx, dy), dt);
                 if (refActivator != null) {
-                    refActivator.activateRef(target);
+                    refActivator.activateRef(target, actor.cellRef);
                 }
             }
             case APPROACH -> {

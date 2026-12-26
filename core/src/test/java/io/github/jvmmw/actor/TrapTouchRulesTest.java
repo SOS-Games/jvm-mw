@@ -144,6 +144,86 @@ class TrapTouchRulesTest {
         }
     }
 
+    // ---- decideTrapTouch: ActionTrap target selection ----
+    // Upstream (actiontrap.cpp:20-33 @ f4bec41): in-range activator is
+    // the target (CastSpell(mTrapSource, actor), :30); only a player
+    // activating beyond the base distance targets the trap source
+    // itself (:20-24). Touch lines inflict on that target
+    // (spellcasting.cpp:439 @ f4bec41). Flags are the pinned
+    // decide(TRAP_SOURCE, targetIsPlayer) rows above.
+
+    @Test
+    void playerInRangeTrapTouchTargetsActivatorPlayer() {
+        TrapTouchRules.TrapTouch t = TrapTouchRules.decideTrapTouch(true, false);
+        assertTrue(t.activatorIsPlayer());
+        assertFalse(t.beyondRange());
+        assertEquals(TrapTouchRules.TargetKind.ACTIVATOR, t.targetKind());
+        // Same flags as trapTouchOnPlayerIsNeverAPlayerStrike above.
+        assertEquals(TrapTouchRules.decide(TrapTouchRules.CasterKind.TRAP_SOURCE, true), t.flags());
+        assertTrue(t.flags().targetIsPlayer());
+        assertFalse(t.flags().byPlayer());
+        assertFalse(t.flags().includePlayer());
+        assertFalse(t.flags().setsPlayerStruckMe());
+        assertFalse(t.flags().marksHostile());
+    }
+
+    @Test
+    void playerBeyondRangeTrapTouchTargetsTrapSource() {
+        TrapTouchRules.TrapTouch t = TrapTouchRules.decideTrapTouch(true, true);
+        assertTrue(t.activatorIsPlayer());
+        assertTrue(t.beyondRange());
+        assertEquals(TrapTouchRules.TargetKind.TRAP_SOURCE, t.targetKind());
+        // Non-actor self target: direct lines drop, a bystander player
+        // stays splash-eligible around the trap (trapExplodeAt shape).
+        assertEquals(TrapTouchRules.decide(TrapTouchRules.CasterKind.TRAP_SOURCE, false), t.flags());
+        assertFalse(t.flags().targetIsPlayer());
+        assertFalse(t.flags().byPlayer());
+        assertTrue(t.flags().includePlayer());
+        assertFalse(t.flags().hasActorCaster());
+    }
+
+    @Test
+    void actorInRangeTrapTouchTargetsActivatorActor() {
+        TrapTouchRules.TrapTouch t = TrapTouchRules.decideTrapTouch(false, false);
+        assertFalse(t.activatorIsPlayer());
+        assertFalse(t.beyondRange());
+        assertEquals(TrapTouchRules.TargetKind.ACTIVATOR, t.targetKind());
+        assertEquals(TrapTouchRules.decide(TrapTouchRules.CasterKind.TRAP_SOURCE, false), t.flags());
+        assertFalse(t.flags().targetIsPlayer());
+        assertTrue(t.flags().includePlayer());
+    }
+
+    @Test
+    void actorBeyondRangeStillTargetsActivatorNotTrapSource() {
+        // The self branch requires actor == player (actiontrap.cpp:20
+        // @ f4bec41); an NPC activator past the base distance still
+        // takes the else arm (:28-33) with the actor as target. This
+        // pins the regression: routing on beyondRange alone sent
+        // NPC-triggered traps to the self sink (and player-triggered
+        // touch lines to whatever actor stood in the look arc).
+        TrapTouchRules.TrapTouch t = TrapTouchRules.decideTrapTouch(false, true);
+        assertFalse(t.activatorIsPlayer());
+        assertTrue(t.beyondRange());
+        assertEquals(TrapTouchRules.TargetKind.ACTIVATOR, t.targetKind());
+        assertEquals(TrapTouchRules.decide(TrapTouchRules.CasterKind.TRAP_SOURCE, false), t.flags());
+    }
+
+    @Test
+    void trapTouchIsNeverByPlayerInAnyActivationShape() {
+        for (boolean activatorIsPlayer : new boolean[] {false, true}) {
+            for (boolean beyondRange : new boolean[] {false, true}) {
+                TrapTouchRules.TrapTouch t =
+                    TrapTouchRules.decideTrapTouch(activatorIsPlayer, beyondRange);
+                assertFalse(t.flags().byPlayer());
+                assertFalse(t.flags().setsPlayerStruckMe());
+                assertFalse(t.flags().marksHostile());
+                assertFalse(t.flags().playerCrimeHit());
+                assertEquals("", t.flags().casterRef());
+                assertFalse(t.flags().hasActorCaster());
+            }
+        }
+    }
+
     @Test
     void nullCasterKindIsRejected() {
         assertThrows(NullPointerException.class, () -> TrapTouchRules.decide(null, false));

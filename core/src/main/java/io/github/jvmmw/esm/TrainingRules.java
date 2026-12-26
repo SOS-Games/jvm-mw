@@ -14,7 +14,8 @@ import java.util.List;
  * {@link #trainerSkillValues} derives those values from an NPC
  * record the way upstream seeds {@code NpcStats} (mwclass/npc.cpp
  * @ f4bec41), including the autocalc derivation whose template
- * skill bytes are zero.
+ * skill bytes are zero. {@link #autocalcStats} derives the
+ * matching autocalc attributes and pools the same way.
  */
 public final class TrainingRules {
     /**
@@ -185,6 +186,166 @@ public final class TrainingRules {
         float derived = base + 5 + raceSkillBonus(race, skillIndex) + specBonus
             + (npc.level - 1) * (majorMultiplier + specMultiplier);
         return Math.min(roundHalfEven(derived), 100f);
+    }
+
+    /**
+     * Vanilla GMST fNPCbaseMagickaMult (shipped value 2.0,
+     * defaultgmsts.cpp:1776 @ f4bec41), read for non-player
+     * actors by {@code CreatureStats::recalculateMagicka}
+     * (creaturestats.cpp:404-414 @ f4bec41). Fallback when the
+     * caller supplies no loaded GMST value.
+     */
+    public static final float F_NPC_BASE_MAGICKA_MULT = 2.0f;
+
+    /** ESM::Attribute::Length (attr.cpp:19-28 @ f4bec41): the NPDT attribute-byte count. */
+    private static final int ATTRIBUTE_COUNT = 8;
+
+    // Stored-order attribute indices (attr.cpp:19-28 @ f4bec41).
+    private static final int ATTR_STRENGTH = 0;
+    private static final int ATTR_INTELLIGENCE = 1;
+    private static final int ATTR_WILLPOWER = 2;
+    private static final int ATTR_AGILITY = 3;
+    private static final int ATTR_ENDURANCE = 5;
+
+    // Class specialization indices (loadclas.hpp:27-32 @ f4bec41).
+    private static final int SPEC_COMBAT = 0;
+    private static final int SPEC_STEALTH = 2;
+
+    /**
+     * Derived attribute bases (stored order, {@code
+     * ESM::Attribute} indices) and health/magicka/fatigue pools
+     * for one NPC record; see {@link #autocalcStats}.
+     */
+    public record AutocalcStats(float[] attributes, float health, float magicka, float fatigue) {
+    }
+
+    /**
+     * Attribute bases for one NPC record, mirroring the
+     * {@code CreatureStats} seeding in {@code Npc::ensureCustomData}
+     * (mwclass/npc.cpp:334-369 @ f4bec41). A non-autocalc record
+     * copies its NPDT attribute bytes (npc.cpp:342-344 @ f4bec41);
+     * an autocalc record derives them via
+     * {@code autoCalculateAttributes} (npc.cpp:109-161 @ f4bec41),
+     * because the 12-byte NPDT form zeroes the template struct,
+     * so the copied bases read 0. Derivation per attribute: the
+     * race base for the record's sex (npc.cpp:112-120), +10 per
+     * favored-attribute entry naming it (npc.cpp:125-132, repeated
+     * entries accumulate), then +(level - 1) times the modifier
+     * sum over skills governed by the attribute (npc.cpp:135-156:
+     * 0.2 miscellaneous, 0.5 minor, 1.0 major, assigned in pair
+     * order so the last pair slot naming a skill wins), rounded
+     * half-to-even and capped at 100 (npc.cpp:157-160; level 0
+     * keeps the -1 term). Null class/race/skill rows contribute
+     * no bonus; a null skill row is skipped. Skills are summed in
+     * array (skill-index) order.
+     */
+    public static float[] autocalcAttributes(EsmNpc npc, EsmClass clazz, EsmRace race,
+                                             EsmSkill[] skillsByIndex) {
+        float[] values = new float[ATTRIBUTE_COUNT];
+        if (npc == null) {
+            return values;
+        }
+        if (!npc.autocalc) {
+            for (int i = 0; i < ATTRIBUTE_COUNT && i < npc.attributes.length; i++) {
+                values[i] = npc.attributes[i];
+            }
+            return values;
+        }
+        boolean male = !npc.female();
+        for (int attr = 0; attr < ATTRIBUTE_COUNT; attr++) {
+            values[attr] = race == null ? 0f : race.attributeValue(attr, male);
+        }
+        if (clazz != null) {
+            for (int favored : clazz.favoredAttributes) {
+                if (favored >= 0 && favored < ATTRIBUTE_COUNT) {
+                    values[favored] += 10f;
+                }
+            }
+        }
+        for (int attr = 0; attr < ATTRIBUTE_COUNT; attr++) {
+            float modifierSum = 0f;
+            if (skillsByIndex != null) {
+                for (EsmSkill skill : skillsByIndex) {
+                    if (skill == null || skill.attribute != attr) {
+                        continue;
+                    }
+                    float add = 0.2f;
+                    if (clazz != null) {
+                        for (int slot = 0; slot < clazz.skillPairs.length; slot++) {
+                            if (clazz.skillAt(slot, false) == skill.index) {
+                                add = 0.5f;
+                            }
+                            if (clazz.skillAt(slot, true) == skill.index) {
+                                add = 1.0f;
+                            }
+                        }
+                    }
+                    modifierSum += add;
+                }
+            }
+            values[attr] = Math.min(roundHalfEven(values[attr] + (npc.level - 1) * modifierSum), 100f);
+        }
+        return values;
+    }
+
+    /**
+     * Attribute bases and pools for one NPC record. A
+     * non-autocalc record copies its NPDT bytes and pools
+     * (npc.cpp:342-348 @ f4bec41). An autocalc record derives
+     * the attributes (see {@link #autocalcAttributes}) and pools
+     * the way upstream leaves them after {@code ensureCustomData}
+     * (npc.cpp:354-369,412-413 @ f4bec41): health is
+     * floor(0.5 * (strength + endurance)) over the derived bases
+     * plus multiplier * (level - 1), multiplier 3, +2 for a Combat
+     * specialization, +1 for Stealth, +1 when Endurance is favored
+     * (npc.cpp:163-179); magicka is fNPCbaseMagickaMult times the
+     * modified Intelligence and fatigue is Strength + Willpower +
+     * Agility + Endurance (modified, floored at 0) — the
+     * {@code setAttribute} side effects of creaturestats.cpp:139-152
+     * and recalculateMagicka at creaturestats.cpp:397-416 @ f4bec41,
+     * applied to the initial {@code setDynamic(i, 10)} pools
+     * (npc.cpp:358-359 @ f4bec41) at current-to-base ratio 1 with
+     * no live effects at spawn. A null {@code npcMagickaMult}
+     * reads the vanilla {@link #F_NPC_BASE_MAGICKA_MULT}; a null
+     * record reads zero attributes and zero pools.
+     */
+    public static AutocalcStats autocalcStats(EsmNpc npc, EsmClass clazz, EsmRace race,
+                                              EsmSkill[] skillsByIndex, Float npcMagickaMult) {
+        float[] attributes = autocalcAttributes(npc, clazz, race, skillsByIndex);
+        if (npc == null) {
+            return new AutocalcStats(attributes, 0f, 0f, 0f);
+        }
+        if (!npc.autocalc) {
+            return new AutocalcStats(attributes, npc.health, npc.magicka, npc.fatigue);
+        }
+        float health = (float) Math.floor(
+            0.5f * (attributes[ATTR_STRENGTH] + attributes[ATTR_ENDURANCE]));
+        int multiplier = 3;
+        if (clazz != null) {
+            if (clazz.specialization == SPEC_COMBAT) {
+                multiplier += 2;
+            } else if (clazz.specialization == SPEC_STEALTH) {
+                multiplier += 1;
+            }
+            for (int favored : clazz.favoredAttributes) {
+                if (favored == ATTR_ENDURANCE) {
+                    multiplier += 1;
+                    break;
+                }
+            }
+        }
+        health += multiplier * (npc.level - 1);
+        float mult = npcMagickaMult == null ? F_NPC_BASE_MAGICKA_MULT : npcMagickaMult;
+        float magicka = mult * modified(attributes[ATTR_INTELLIGENCE]);
+        float fatigue = Math.max(0f,
+            modified(attributes[ATTR_STRENGTH]) + modified(attributes[ATTR_WILLPOWER])
+                + modified(attributes[ATTR_AGILITY]) + modified(attributes[ATTR_ENDURANCE]));
+        return new AutocalcStats(attributes, health, magicka, fatigue);
+    }
+
+    // AttributeValue::getModified at spawn (stat.cpp:126-129 @ f4bec41).
+    private static float modified(float base) {
+        return Math.max(0f, base);
     }
 
     // npc.cpp:233-241 @ f4bec41: either pair position counts.
