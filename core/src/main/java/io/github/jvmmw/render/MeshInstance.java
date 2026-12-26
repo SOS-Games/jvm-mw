@@ -2,6 +2,7 @@ package io.github.jvmmw.render;
 
 import io.github.jvmmw.nif.NiTriBasedGeom;
 import io.github.jvmmw.nif.NifFile;
+import io.github.jvmmw.nif.SkinWeights;
 import io.github.jvmmw.nif.Skinning;
 
 import com.badlogic.gdx.math.Matrix4;
@@ -25,6 +26,25 @@ public final class MeshInstance {
     public float[] workVerts;
     public float[] workNorms;
     public float[] interleaved;
+    /**
+     * GPU bone uniform holder: {@link SkinBoneRules#MAX_BONES} *
+     * {@link SkinBoneRules#FLOATS_PER_BONE} column-major floats, slot
+     * {@code b} = final matrix {@code skinT * (boneWorld * invBind)} for
+     * bone {@code b} in skin.bones order, trailing slots identity. Null
+     * whenever the CPU path owns this instance (never fed, flag off, no
+     * bone buffers, or a bone missing from the pose that tick); while
+     * non-null it holds the last fed pose and the shader path applies.
+     * CPU vertex arrays ({@link #workVerts}, {@link #interleaved}) are
+     * not refreshed while GPU-fed, so {@link #expandWorldAabb} bounds
+     * the last CPU (bind) pose.
+     */
+    public float[] skinBones16;
+
+    /** True after a CPU {@link #reskin} uploaded posed verts into the VBO. */
+    private boolean vboPosed;
+
+    /** World-box padding while GPU-fed (workVerts stay at the bind pose). */
+    private static final float GPU_SKIN_PAD = 256f;
 
     private static final Vector3 POSE_TMP = new Vector3();
 
@@ -55,7 +75,62 @@ public final class MeshInstance {
             }
         }
         mesh.updateVertices(interleaved);
+        vboPosed = true;
         return skinResult;
+    }
+
+    /**
+     * Feeds this tick's final bone matrices into {@link #skinBones16}
+     * when the mesh carries GPU bone buffers and
+     * {@link SkinBoneRules#canGpuSkin} passes. Returns false — leaving
+     * the holder null so the caller runs the CPU {@link #reskin} path —
+     * for meshes without bone buffers (creatures, over-cap skins) and
+     * for poses missing a named bone.
+     */
+    public boolean feedGpuSkinBones(Map<String, Matrix4> boneWorld) {
+        SkinWeights weights = mesh == null ? null : mesh.skinWeights;
+        if (weights == null || !mesh.hasSkinBones() || !SkinBoneRules.canGpuSkin(weights, boneWorld)) {
+            skinBones16 = null;
+            return false;
+        }
+        if (skinBones16 == null || skinBones16.length < SkinBoneRules.MAX_FLOATS) {
+            skinBones16 = new float[SkinBoneRules.MAX_FLOATS];
+        }
+        SkinBoneRules.bake(weights, boneWorld, skinBones16);
+        if (vboPosed) {
+            restoreRawVbo();
+        }
+        return true;
+    }
+
+    /**
+     * Re-uploads the raw bind verts/norms into the VBO (GPU draws
+     * blend final bones over raw bind pose; a preceding CPU tick
+     * left posed verts there, which would double-transform).
+     */
+    private void restoreRawVbo() {
+        if (bindVerts == null || interleaved == null || mesh == null) {
+            return;
+        }
+        int n = bindVerts.length / 3;
+        boolean hasNorms = bindNorms != null && bindNorms.length == n * 3;
+        for (int i = 0; i < n; i++) {
+            int o = i * MeshGpu.STRIDE_FLOATS;
+            interleaved[o] = bindVerts[i * 3];
+            interleaved[o + 1] = bindVerts[i * 3 + 1];
+            interleaved[o + 2] = bindVerts[i * 3 + 2];
+            if (hasNorms) {
+                interleaved[o + 3] = bindNorms[i * 3];
+                interleaved[o + 4] = bindNorms[i * 3 + 1];
+                interleaved[o + 5] = bindNorms[i * 3 + 2];
+            } else {
+                interleaved[o + 3] = 0f;
+                interleaved[o + 4] = 1f;
+                interleaved[o + 5] = 0f;
+            }
+        }
+        mesh.updateVertices(interleaved);
+        vboPosed = false;
     }
 
     /**
@@ -69,6 +144,12 @@ public final class MeshInstance {
             for (int i = 0; i + 2 < posed.length; i += 3) {
                 POSE_TMP.set(posed[i], posed[i + 1], posed[i + 2]).mul(world);
                 box.ext(POSE_TMP);
+            }
+            if (skinBones16 != null) {
+                // GPU-fed: workVerts are the bind pose; pad so swung
+                // limbs cannot frustum/cull outside the box.
+                box.min.add(-GPU_SKIN_PAD, -GPU_SKIN_PAD, -GPU_SKIN_PAD);
+                box.max.add(GPU_SKIN_PAD, GPU_SKIN_PAD, GPU_SKIN_PAD);
             }
             return;
         }

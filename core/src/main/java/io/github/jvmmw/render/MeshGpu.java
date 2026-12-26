@@ -6,6 +6,7 @@ import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.utils.BufferUtils;
+import io.github.jvmmw.nif.SkinWeights;
 import io.github.sosgames.engine.threed.VertexLayout;
 
 import java.nio.ByteBuffer;
@@ -25,6 +26,18 @@ public final class MeshGpu {
     public static final int COLOR_NONE = 0;
     public static final int COLOR_EMISSION = 1;
     public static final int COLOR_AMB_DIFF = 2;
+
+    /** Uniform bone array size for GPU skinning; skins over this keep the CPU path. */
+    public static final int MAX_SKIN_BONES = 64;
+    /**
+     * Bone-index attribute location: vec4 float holding skin bone indices
+     * (0..63, exact in float) in separate VBOs, so the interleaved layout
+     * (locations 0-3, stride 12 floats) is untouched. Location 4 stays
+     * unused, matching the current 0-3 shader inputs.
+     */
+    public static final int BONE_ATTRIB_LOCATION = 5;
+    /** Bone-weight attribute location: vec4 float, renormalized per vertex. */
+    public static final int WEIGHT_ATTRIB_LOCATION = 6;
 
     public final int vao;
     public final int vbo;
@@ -124,6 +137,17 @@ public final class MeshGpu {
     /** Per-morph weight keyframes, parallel to {@link #morphTargets}. */
     public java.util.List<io.github.jvmmw.nif.NifKeyMap> morphKeyFrames;
     public boolean morphRelative;
+
+    /** GPU skinning bone-index VBO (location 5), or 0 when this mesh has no skin bones. */
+    public int boneBuffer;
+    /** GPU skinning bone-weight VBO (location 6), or 0 when this mesh has no skin bones. */
+    public int boneWeightBuffer;
+    /** Retained extraction for the bone-matrix combiner; null on the CPU skinning path. */
+    public SkinWeights skinWeights;
+    /** Retained CPU copies of the uploaded bone arrays, or null. */
+    public float[] skinBoneIndices;
+    public float[] skinBoneWeights;
+    private int skinBoneCount;
 
     public final float[] localMin = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
     public final float[] localMax = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
@@ -277,6 +301,103 @@ public final class MeshGpu {
         }
     }
 
+    /** True when bone buffers are uploaded and the GPU skinning path may draw this mesh. */
+    public boolean hasSkinBones() {
+        return boneBuffer != 0 && boneWeightBuffer != 0;
+    }
+
+    /** Bones in the attached skin (0 when never attached); over-cap skins report their true count. */
+    public int boneCount() {
+        return skinBoneCount;
+    }
+
+    /**
+     * Pure attach gate (headless-testable): bone buffers are uploaded only
+     * for 1..64-bone skins whose arrays hold four floats per vertex.
+     */
+    static boolean skinBuffersAllowed(int boneCount, int vertexCount,
+            float[] boneIndices, float[] boneWeights) {
+        return boneCount >= 1 && boneCount <= MAX_SKIN_BONES && vertexCount > 0
+            && boneIndices != null && boneWeights != null
+            && boneIndices.length == vertexCount * 4 && boneWeights.length == vertexCount * 4;
+    }
+
+    /**
+     * Uploads bone index/weight VBOs at locations 5 and 6 (vec4 float,
+     * 16-byte stride) into this mesh's VAO. Float indices keep one
+     * attribute format across skinned and rigid meshes; the interleaved
+     * vertex buffer (locations 0-3) is not touched, so meshes without skin
+     * bones keep a bit-identical layout. Call at build time, before the
+     * first draw. Returns false — leaving the CPU path in charge — for
+     * null weights, skins over {@link #MAX_SKIN_BONES} bones, or arrays
+     * that do not hold four floats per vertex.
+     */
+    public boolean setSkinBones(SkinWeights weights) {
+        if (weights == null) {
+            skinBoneCount = 0;
+            return false;
+        }
+        skinBoneCount = weights.boneCount;
+        int vertexCount = verts.length / STRIDE_FLOATS;
+        if (!skinBuffersAllowed(weights.boneCount, vertexCount,
+                weights.boneIndices, weights.boneWeights)) {
+            skinWeights = null;
+            skinBoneIndices = null;
+            skinBoneWeights = null;
+            return false;
+        }
+        deleteSkinBuffers();
+        IntBuffer ids = BufferUtils.newIntBuffer(1);
+        Gdx.gl.glGenBuffers(1, ids);
+        boneBuffer = ids.get(0);
+        ids.clear();
+        Gdx.gl.glGenBuffers(1, ids);
+        boneWeightBuffer = ids.get(0);
+
+        FloatBuffer indexBuf = ByteBuffer.allocateDirect(weights.boneIndices.length * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        indexBuf.put(weights.boneIndices).flip();
+        FloatBuffer weightBuf = ByteBuffer.allocateDirect(weights.boneWeights.length * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        weightBuf.put(weights.boneWeights).flip();
+
+        Gdx.gl30.glBindVertexArray(vao);
+        Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, boneBuffer);
+        Gdx.gl.glBufferData(GL20.GL_ARRAY_BUFFER, weights.boneIndices.length * 4,
+            indexBuf, GL20.GL_STATIC_DRAW);
+        Gdx.gl.glEnableVertexAttribArray(BONE_ATTRIB_LOCATION);
+        Gdx.gl.glVertexAttribPointer(BONE_ATTRIB_LOCATION, 4, GL20.GL_FLOAT, false, 16, 0);
+        Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, boneWeightBuffer);
+        Gdx.gl.glBufferData(GL20.GL_ARRAY_BUFFER, weights.boneWeights.length * 4,
+            weightBuf, GL20.GL_STATIC_DRAW);
+        Gdx.gl.glEnableVertexAttribArray(WEIGHT_ATTRIB_LOCATION);
+        Gdx.gl.glVertexAttribPointer(WEIGHT_ATTRIB_LOCATION, 4, GL20.GL_FLOAT, false, 16, 0);
+        Gdx.gl30.glBindVertexArray(0);
+        Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
+
+        skinWeights = weights;
+        skinBoneIndices = weights.boneIndices;
+        skinBoneWeights = weights.boneWeights;
+        return true;
+    }
+
+    private void deleteSkinBuffers() {
+        if (boneBuffer == 0 && boneWeightBuffer == 0) {
+            return;
+        }
+        IntBuffer ids = BufferUtils.newIntBuffer(1);
+        if (boneBuffer != 0) {
+            ids.put(0, boneBuffer);
+            Gdx.gl.glDeleteBuffers(1, ids);
+            boneBuffer = 0;
+        }
+        if (boneWeightBuffer != 0) {
+            ids.put(0, boneWeightBuffer);
+            Gdx.gl.glDeleteBuffers(1, ids);
+            boneWeightBuffer = 0;
+        }
+    }
+
     /**
      * Per-placement dynamic copy for morph containers (batch next23
      * slice 4): own vertex buffer (template verts copied), shared
@@ -331,6 +452,11 @@ public final class MeshGpu {
         copy.morphTargets = morphTargets;
         copy.morphKeyFrames = morphKeyFrames;
         copy.morphRelative = morphRelative;
+        if (skinWeights != null) {
+            copy.setSkinBones(skinWeights);
+        } else {
+            copy.skinBoneCount = skinBoneCount;
+        }
         return copy;
     }
 
@@ -360,5 +486,6 @@ public final class MeshGpu {
         Gdx.gl.glDeleteBuffers(1, ids);
         ids.put(0, ebo);
         Gdx.gl.glDeleteBuffers(1, ids);
+        deleteSkinBuffers();
     }
 }

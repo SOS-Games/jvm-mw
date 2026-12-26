@@ -5,6 +5,7 @@
  */
 package io.github.jvmmw.render;
 
+import io.github.jvmmw.debug.DebugVars;
 import io.github.jvmmw.nif.NifFile;
 import io.github.sosgames.engine.gl.GlStateCache;
 import io.github.sosgames.engine.gl.DdsImage;
@@ -187,6 +188,7 @@ public final class GpuCache {
         }
         NifFile file = nifFile(key);
         NifSceneBuilder builder = new NifSceneBuilder(file, TestData.testdataRoot(), TestData::vfsExists);
+        builder.setGpuSkinBonesEnabled(DebugVars.gpuSkinning);
         builder.shared = true;
         NifSceneBuilder prev = nifs.putIfAbsent(key, builder);
         return prev != null ? prev : builder;

@@ -120,14 +120,23 @@ public final class ForwardRenderer {
     private final WorldProg solid;
     private final WorldProg cutout;
     private final WorldProg land;
+    /** GPU-skinning variants of solid/cutout (locations 5/6, u_bones[64]); plain frags. */
+    private final WorldProg solidSkin;
+    private final WorldProg cutoutSkin;
     /** SHADOWS variants of the three above, compiled on first use. Null until then. */
     private WorldProg solidSh;
     private WorldProg cutoutSh;
     private WorldProg landSh;
+    /** SHADOWS skinning variants, compiled with the shadow set on first use. Null until then. */
+    private WorldProg solidSkinSh;
+    private WorldProg cutoutSkinSh;
     /** Program set for this frame: the shadow variants while shadows run, else the plain ones. */
     private WorldProg progSolid;
     private WorldProg progCutout;
     private WorldProg progLand;
+    /** Skinning program set for this frame, shadow variants under frameShadows like the rest. */
+    private WorldProg progSolidSkin;
+    private WorldProg progCutoutSkin;
     private WorldProg world;
     /**
      * Shadow switches. {@link #shadowsWanted} starts from the
@@ -227,6 +236,11 @@ public final class ForwardRenderer {
     };
     private int depthSolidProg;
     private int depthCutoutProg;
+    /** Skinning depth programs (VERT_SKIN + depth frags), compiled with the shadow set. */
+    private int depthSolidSkinProg;
+    private int depthCutoutSkinProg;
+    private int dSolidSkinBones;
+    private int dCutSkinBones;
     private int dSolidMvp;
     private int dSolidModel;
     private int dSolidView;
@@ -291,6 +305,7 @@ public final class ForwardRenderer {
     private int uShadowMatrix;
     private int uShadowBias;
     private int uShadowEnabled;
+    private int uBones;
     /** Harbor shader: waves, the 512 mirror, and a copy of the main frame. */
     private final int waterProgram;
     private final int uWaterMvp;
@@ -418,6 +433,8 @@ public final class ForwardRenderer {
     private float waterTime;
     private final float[] uwFog = new float[3];
     private final FloatBuffer matBuf = BufferUtils.newFloatBuffer(16);
+    /** Scratch for uploadSkinBones: 64 final bone matrices, column-major. */
+    private final FloatBuffer boneBuf = BufferUtils.newFloatBuffer(MeshGpu.MAX_SKIN_BONES * 16);
     private final FloatBuffer pointPosBuf = BufferUtils.newFloatBuffer(MAX_LIGHTS * 3);
     private final FloatBuffer pointDiffBuf = BufferUtils.newFloatBuffer(MAX_LIGHTS * 3);
     private final FloatBuffer pointAttenBuf = BufferUtils.newFloatBuffer(MAX_LIGHTS * 4);
@@ -515,10 +532,14 @@ public final class ForwardRenderer {
         final int uShadowMatrix;
         final int uShadowBias;
         final int uShadowEnabled;
+        /** u_bones[64] base location; -1 unless this is a skinning variant. */
+        final int uBones;
+        final boolean skinning;
 
-        WorldProg(boolean alphaTest, boolean landBlend, boolean shadows) {
+        WorldProg(boolean alphaTest, boolean landBlend, boolean shadows, boolean skinning) {
             this.landBlend = landBlend;
-            program = compile(VERT, worldFrag(alphaTest, landBlend, shadows));
+            this.skinning = skinning;
+            program = compile(skinning ? VERT_SKIN : VERT, worldFrag(alphaTest, landBlend, shadows));
             uMvp = Gdx.gl.glGetUniformLocation(program, "u_mvp");
             uModel = Gdx.gl.glGetUniformLocation(program, "u_model");
             uView = Gdx.gl.glGetUniformLocation(program, "u_view");
@@ -575,6 +596,7 @@ public final class ForwardRenderer {
             uShadowMatrix = Gdx.gl.glGetUniformLocation(program, "u_shadowMatrix");
             uShadowBias = Gdx.gl.glGetUniformLocation(program, "u_shadowBias");
             uShadowEnabled = Gdx.gl.glGetUniformLocation(program, "u_shadowEnabled");
+            uBones = skinning ? Gdx.gl.glGetUniformLocation(program, "u_bones[0]") : -1;
         }
     }
 
@@ -584,12 +606,16 @@ public final class ForwardRenderer {
         steps.setListener(this::captureStep);
         LightProbe.bind(lightSelector);
         ShadowProbe.bind(shadowMap);
-        solid = new WorldProg(false, false, false);
-        cutout = new WorldProg(true, false, false);
-        land = new WorldProg(false, true, false);
+        solid = new WorldProg(false, false, false, false);
+        cutout = new WorldProg(true, false, false, false);
+        land = new WorldProg(false, true, false, false);
+        solidSkin = new WorldProg(false, false, false, true);
+        cutoutSkin = new WorldProg(true, false, false, true);
         progSolid = solid;
         progCutout = cutout;
         progLand = land;
+        progSolidSkin = solidSkin;
+        progCutoutSkin = cutoutSkin;
         shadowClearOne.clear();
         shadowClearOne.put(1f);
         shadowClearOne.flip();
@@ -783,6 +809,8 @@ public final class ForwardRenderer {
         progSolid = frameShadows ? solidSh : solid;
         progCutout = frameShadows ? cutoutSh : cutout;
         progLand = frameShadows ? landSh : land;
+        progSolidSkin = frameShadows ? solidSkinSh : solidSkin;
+        progCutoutSkin = frameShadows ? cutoutSkinSh : cutoutSkin;
         shadowsActive = frameShadows;
         if (!frameShadows) {
             ShadowProbe.recordFrame(false, 0, 0);
@@ -1133,8 +1161,12 @@ public final class ForwardRenderer {
         int solidProg = 0;
         int cutoutProg = 0;
         int landProg = 0;
+        int solidSkinProg = 0;
+        int cutoutSkinProg = 0;
         int depthSolid = 0;
         int depthCut = 0;
+        int depthSolidSkin = 0;
+        int depthCutSkin = 0;
         try {
             int w = Gdx.graphics.getWidth();
             int h = Gdx.graphics.getHeight();
@@ -1142,22 +1174,34 @@ public final class ForwardRenderer {
                 // Sizes the scene target so floatDepth is known before the shadow depth texture.
                 ensureScene(w, h);
             }
-            WorldProg sSh = new WorldProg(false, false, true);
+            WorldProg sSh = new WorldProg(false, false, true, false);
             solidProg = sSh.program;
-            WorldProg cSh = new WorldProg(true, false, true);
+            WorldProg cSh = new WorldProg(true, false, true, false);
             cutoutProg = cSh.program;
-            WorldProg lSh = new WorldProg(false, true, true);
+            WorldProg lSh = new WorldProg(false, true, true, false);
             landProg = lSh.program;
+            WorldProg ssSh = new WorldProg(false, false, true, true);
+            solidSkinProg = ssSh.program;
+            WorldProg csSh = new WorldProg(true, false, true, true);
+            cutoutSkinProg = csSh.program;
             depthSolid = compile(VERT, DEPTH_FRAG);
             depthCut = compile(VERT, DEPTH_FRAG_CUTOUT);
+            depthSolidSkin = compile(VERT_SKIN, DEPTH_FRAG);
+            depthCutSkin = compile(VERT_SKIN, DEPTH_FRAG_CUTOUT);
             if (!shadowMap.ensureTarget(fboBackend)) {
                 throw new IllegalStateException("shadow target");
             }
             solidSh = sSh;
             cutoutSh = cSh;
             landSh = lSh;
+            solidSkinSh = ssSh;
+            cutoutSkinSh = csSh;
             depthSolidProg = depthSolid;
             depthCutoutProg = depthCut;
+            depthSolidSkinProg = depthSolidSkin;
+            depthCutoutSkinProg = depthCutSkin;
+            dSolidSkinBones = Gdx.gl.glGetUniformLocation(depthSolidSkinProg, "u_bones[0]");
+            dCutSkinBones = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_bones[0]");
             dSolidMvp = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_mvp");
             dSolidModel = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_model");
             dSolidView = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_view");
@@ -1183,6 +1227,18 @@ public final class ForwardRenderer {
             }
             if (landProg != 0) {
                 Gdx.gl.glDeleteProgram(landProg);
+            }
+            if (solidSkinProg != 0) {
+                Gdx.gl.glDeleteProgram(solidSkinProg);
+            }
+            if (cutoutSkinProg != 0) {
+                Gdx.gl.glDeleteProgram(cutoutSkinProg);
+            }
+            if (depthSolidSkin != 0) {
+                Gdx.gl.glDeleteProgram(depthSolidSkin);
+            }
+            if (depthCutSkin != 0) {
+                Gdx.gl.glDeleteProgram(depthCutSkin);
             }
             if (depthSolid != 0) {
                 Gdx.gl.glDeleteProgram(depthSolid);
@@ -1296,7 +1352,7 @@ public final class ForwardRenderer {
                 if (!RedrawCull.casterKept(boxValid, overlaps, mesh.indexCount)) {
                     continue;
                 }
-                drawDepthMesh(node, mesh);
+                drawDepthMesh(node, inst);
                 if (mesh.terrainPass) {
                     castTerrainVerts = mesh.verts;
                     castTerrainIndices = mesh.indices;
@@ -1310,9 +1366,15 @@ public final class ForwardRenderer {
         }
     }
 
-    private void drawDepthMesh(SceneNode node, MeshGpu mesh) {
+    private void drawDepthMesh(SceneNode node, MeshInstance inst) {
+        MeshGpu mesh = inst.mesh;
         boolean cut = mesh.alphaTest && !mesh.alphaBlend && !mesh.terrainPass;
-        int prog = cut ? depthCutoutProg : depthSolidProg;
+        // Skinning casters use the VERT_SKIN depth variants so the shadow
+        // matches the posed GPU body, not the bind pose in the VBO.
+        boolean skin = gpuSkinActive(inst)
+            && (cut ? depthCutoutSkinProg != 0 : depthSolidSkinProg != 0);
+        int prog = cut ? (skin ? depthCutoutSkinProg : depthCutoutProg)
+            : (skin ? depthSolidSkinProg : depthSolidProg);
         if (glCache.bindProgram(prog)) {
             Gdx.gl.glUseProgram(prog);
         }
@@ -1327,11 +1389,17 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform1i(dCutAlphaFunc, mesh.alphaFunc);
             Gdx.gl.glUniform1f(dCutAlphaRef, mesh.alphaRef);
             Gdx.gl.glUniform1i(dCutColorMode, mesh.colorMode);
+            if (skin) {
+                uploadSkinBones(dCutSkinBones, inst.skinBones16);
+            }
             bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
         } else {
             upload(dSolidMvp, mvp);
             upload(dSolidModel, node.world);
             upload(dSolidView, shadowView);
+            if (skin) {
+                uploadSkinBones(dSolidSkinBones, inst.skinBones16);
+            }
         }
         if (mesh.cull) {
             Gdx.gl.glEnable(GL20.GL_CULL_FACE);
@@ -1346,7 +1414,8 @@ public final class ForwardRenderer {
         shadowTris += mesh.indexCount / 3;
         if (RenderInspectProbe.isTraced(node)) {
             RenderInspectProbe.recordDrawTraced(FramePasses.SHADOW, mesh.indexCount, node.name,
-                "prog=" + (cut ? "depth-cutout" : "depth-solid") + " tris=" + (mesh.indexCount / 3)
+                "prog=" + (cut ? "depth-cutout" : "depth-solid") + (skin ? "-skin" : "")
+                    + " tris=" + (mesh.indexCount / 3)
                     + " tex0=" + mesh.baseTex + " cull=" + (mesh.cull ? 1 : 0));
         }
     }
@@ -1375,6 +1444,10 @@ public final class ForwardRenderer {
         prepareOne(progSolid, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
         prepareOne(progCutout, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
         prepareOne(progLand, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
+        // Skinning variants get the same view/fog/lighting setup; submitMesh
+        // switches to them per mesh, and useWorld alone does not re-prepare.
+        prepareOne(progSolidSkin, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
+        prepareOne(progCutoutSkin, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
     }
 
     private void prepareOne(WorldProg prog, PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
@@ -1485,6 +1558,7 @@ public final class ForwardRenderer {
         uShadowMatrix = prog.uShadowMatrix;
         uShadowBias = prog.uShadowBias;
         uShadowEnabled = prog.uShadowEnabled;
+        uBones = prog.uBones;
     }
 
     /** Sun + ambient on the world program. Point lights are bound per mesh. */
@@ -1852,6 +1926,18 @@ public final class ForwardRenderer {
         }
     }
 
+    /**
+     * GPU skinning gate for one instance: debug flag on, bone buffers
+     * uploaded (MeshGpu.hasSkinBones, 1..64 bones), and the per-instance
+     * final bone matrices present (64*16 column-major, skinT*boneWorld*
+     * invBind per bone). Anything missing keeps today's CPU-path programs.
+     */
+    private boolean gpuSkinActive(MeshInstance inst) {
+        float[] bones = inst.skinBones16;
+        return DebugVars.gpuSkinning && inst.mesh.hasSkinBones()
+            && bones != null && bones.length == MeshGpu.MAX_SKIN_BONES * 16;
+    }
+
     private void submitMesh(PerspectiveCamera cam, SceneNode node, MeshInstance inst, int pass,
         CellLighting lighting, boolean reflection) {
         MeshGpu mesh = inst.mesh;
@@ -1878,7 +1964,13 @@ public final class ForwardRenderer {
                 }
             }
         }
-        useWorld(mesh.landBlend ? progLand : mesh.alphaTest ? progCutout : progSolid);
+        boolean skin = !mesh.landBlend && gpuSkinActive(inst);
+        useWorld(mesh.landBlend ? progLand
+            : skin ? (mesh.alphaTest ? progCutoutSkin : progSolidSkin)
+            : mesh.alphaTest ? progCutout : progSolid);
+        if (skin) {
+            uploadSkinBones(uBones, inst.skinBones16);
+        }
         if (lighting != null && !suppressPointLights) {
             bindClosestLights(node, mesh, lighting.lights);
         }
@@ -1993,6 +2085,7 @@ public final class ForwardRenderer {
                 ? (pass == 1 ? FramePasses.REFLECTION_TERRAIN : FramePasses.REFLECTION_OPAQUE)
                 : pass == 1 ? FramePasses.TERRAIN : pass == 2 ? FramePasses.ALPHA : FramePasses.OPAQUE;
             String detail = "prog=" + (mesh.landBlend ? "land" : mesh.alphaTest ? "cutout" : "solid")
+                + (skin ? "-skin" : "")
                 + " tris=" + (mesh.indexCount / 3)
                 + " tex=[" + mesh.baseTex + "," + mesh.darkTex + "," + mesh.detailTex
                 + "," + mesh.glowTex + "]"
@@ -3133,6 +3226,22 @@ public final class ForwardRenderer {
     }
 
     /**
+     * Uploads all 64 final bone matrices for one GPU-skinned draw.
+     * bones is the per-instance 64*16 column-major array (already in
+     * skinT*boneWorld*invBind form); no mat4-array upload pattern
+     * existed before, so this wraps the array in the scratch buffer.
+     */
+    private void uploadSkinBones(int loc, float[] bones) {
+        if (loc < 0) {
+            return;
+        }
+        boneBuf.clear();
+        boneBuf.put(bones);
+        boneBuf.flip();
+        Gdx.gl.glUniformMatrix4fv(loc, MeshGpu.MAX_SKIN_BONES, false, boneBuf);
+    }
+
+    /**
      * Binds retained-data definitions from the weather effect
      * NIFs (settings-default.cfg:1144-1150 @ f4bec41 models) on
      * first use; a missing or unparsable effect NIF keeps that
@@ -3200,6 +3309,8 @@ public final class ForwardRenderer {
         Gdx.gl.glDeleteProgram(solid.program);
         Gdx.gl.glDeleteProgram(cutout.program);
         Gdx.gl.glDeleteProgram(land.program);
+        Gdx.gl.glDeleteProgram(solidSkin.program);
+        Gdx.gl.glDeleteProgram(cutoutSkin.program);
         if (solidSh != null) {
             Gdx.gl.glDeleteProgram(solidSh.program);
         }
@@ -3209,11 +3320,23 @@ public final class ForwardRenderer {
         if (landSh != null) {
             Gdx.gl.glDeleteProgram(landSh.program);
         }
+        if (solidSkinSh != null) {
+            Gdx.gl.glDeleteProgram(solidSkinSh.program);
+        }
+        if (cutoutSkinSh != null) {
+            Gdx.gl.glDeleteProgram(cutoutSkinSh.program);
+        }
         if (depthSolidProg != 0) {
             Gdx.gl.glDeleteProgram(depthSolidProg);
         }
         if (depthCutoutProg != 0) {
             Gdx.gl.glDeleteProgram(depthCutoutProg);
+        }
+        if (depthSolidSkinProg != 0) {
+            Gdx.gl.glDeleteProgram(depthSolidSkinProg);
+        }
+        if (depthCutoutSkinProg != 0) {
+            Gdx.gl.glDeleteProgram(depthCutoutSkinProg);
         }
         shadowMap.dispose();
         Gdx.gl.glDeleteProgram(waterProgram);
@@ -3676,6 +3799,56 @@ public final class ForwardRenderer {
             v_viewZ = (u_view * world).z;
             v_normal = mat3(u_model) * a_normal;
             gl_Position = u_mvp * vec4(a_pos, 1.0);
+            // Zero clip plane (main view) always passes. Water cameras pass ax+by+cz+d.
+            gl_ClipDistance[0] = length(u_clipPlane.xyz) < 1e-6 ? 1.0 : dot(vec4(world.xyz, 1.0), u_clipPlane);
+        }
+        """;
+
+    /**
+     * Skinning variant of VERT: same outputs and model stage, with the
+     * bind pose blended by u_bones[64] first. Bone indices (location 5)
+     * and renormalized weights (location 6) are vec4 floats from the
+     * separate MeshGpu bone VBOs. The normal blend uses mat3 of each
+     * bone with no renormalization, matching CPU Skinning.apply (the
+     * fragment shader normalizes v_normal).
+     */
+    private static final String VERT_SKIN = """
+        #version 330
+        // World-mesh vertex, GPU skinned. Clip plane is in world space (water cameras only).
+        layout(location = 0) in vec3 a_pos;
+        layout(location = 1) in vec3 a_normal;
+        layout(location = 2) in vec2 a_uv;
+        layout(location = 3) in vec4 a_color;
+        layout(location = 5) in vec4 a_boneIndex;
+        layout(location = 6) in vec4 a_boneWeight;
+        uniform mat4 u_mvp;
+        uniform mat4 u_model;
+        uniform mat4 u_view;
+        uniform mat4 u_bones[64];
+        uniform vec4 u_clipPlane;
+        out vec3 v_normal;
+        out vec3 v_worldPos;
+        out float v_viewZ;
+        out vec2 v_uv;
+        out vec4 v_color;
+        void main() {
+            v_uv = a_uv;
+            v_color = a_color;
+            vec4 pos4 = vec4(a_pos, 1.0);
+            vec3 skinPos = vec3(0.0);
+            vec3 skinNormal = vec3(0.0);
+            for (int i = 0; i < 4; i++) {
+                int bi = int(a_boneIndex[i] + 0.5);
+                float w = a_boneWeight[i];
+                skinPos += w * (u_bones[bi] * pos4).xyz;
+                skinNormal += w * (mat3(u_bones[bi]) * a_normal);
+            }
+            vec4 skinned = vec4(skinPos, 1.0);
+            vec4 world = u_model * skinned;
+            v_worldPos = world.xyz;
+            v_viewZ = (u_view * world).z;
+            v_normal = mat3(u_model) * skinNormal;
+            gl_Position = u_mvp * skinned;
             // Zero clip plane (main view) always passes. Water cameras pass ax+by+cz+d.
             gl_ClipDistance[0] = length(u_clipPlane.xyz) < 1e-6 ? 1.0 : dot(vec4(world.xyz, 1.0), u_clipPlane);
         }

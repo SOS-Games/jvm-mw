@@ -8,6 +8,7 @@ import io.github.jvmmw.nif.NiSourceTexture;
 import io.github.jvmmw.nif.NiStringExtraData;
 import io.github.jvmmw.nif.NiSwitchNode;
 import io.github.jvmmw.nif.Skinning;
+import io.github.jvmmw.nif.SkinWeights;
 import io.github.jvmmw.nif.NiSpecularProperty;
 import io.github.jvmmw.nif.NiStencilProperty;
 import io.github.jvmmw.nif.NiTexturingProperty;
@@ -51,6 +52,12 @@ public final class NifSceneBuilder {
     private boolean bonesOnly;
     private boolean hasMarkers;
     boolean shared;
+    /**
+     * Attach GPU bone buffers on the NPC/player upload path. Creatures
+     * never attach (they keep CPU skinning). The integrator wires the
+     * {@code jvmmw.debug.gpuSkinning} property (default on) into this flag.
+     */
+    private boolean gpuSkinBonesEnabled = true;
 
     public NifSceneBuilder(NifFile nif, Path testdata, Predicate<String> exists) {
         this.nif = nif;
@@ -105,6 +112,21 @@ public final class NifSceneBuilder {
         return false;
     }
 
+    /** Integrator gate for GPU bone buffers on the NPC/player path only. */
+    public void setGpuSkinBonesEnabled(boolean enabled) {
+        gpuSkinBonesEnabled = enabled;
+    }
+
+    public boolean gpuSkinBonesEnabled() {
+        return gpuSkinBonesEnabled;
+    }
+
+    /**
+     * NPC/player bodies and worn gear onto the posed bone tree
+     * ({@code NpcMannequin} parts). Skinned meshes also get GPU bone
+     * buffers when {@link #gpuSkinBonesEnabled} is set; the CPU bind-pose
+     * skin still runs so the CPU path stays intact behind the flag.
+     */
     public void copyMatchingSkinned(String filter, Map<String, Matrix4> boneWorld, SceneNode dest,
         List<MeshGpu> owned) {
         instanceGpus = owned;
@@ -141,7 +163,8 @@ public final class NifSceneBuilder {
             if (!copyAll && !filterMatches(candidates.get(i).name, filter)) {
                 continue;
             }
-            MeshInstance inst = uploadSkinned(candidates.get(i), datas.get(i), paths.get(i), boneWorld);
+            MeshInstance inst = uploadSkinned(candidates.get(i), datas.get(i), paths.get(i), boneWorld,
+                gpuSkinBonesEnabled);
             SceneNode node = new SceneNode();
             node.name = candidates.get(i).name;
             node.meshes.add(inst);
@@ -154,7 +177,8 @@ public final class NifSceneBuilder {
 
     /**
      * Creature NIF drawables onto an already-cloned bone tree. Skips names starting
-     * {@code tri bip} ({@code SceneUtil::RemoveTriBipVisitor}).
+     * {@code tri bip} ({@code SceneUtil::RemoveTriBipVisitor}). Creature meshes
+     * never get GPU bone buffers — they keep CPU skinning byte-identical.
      */
     public void copyCreatureGeometry(Map<String, Matrix4> boneWorld, SceneNode dest, SceneNode skeleton,
         List<MeshGpu> owned) {
@@ -174,7 +198,7 @@ public final class NifSceneBuilder {
             }
             List<NiAvObject> path = pathTo(geom);
             if (geom.skin >= 0) {
-                MeshInstance inst = uploadSkinned(geom, data, path, boneWorld);
+                MeshInstance inst = uploadSkinned(geom, data, path, boneWorld, false);
                 SceneNode node = new SceneNode();
                 node.name = geom.name;
                 node.meshes.add(inst);
@@ -348,8 +372,14 @@ public final class NifSceneBuilder {
         return gpu;
     }
 
+    /**
+     * Skinned upload shared by NPC/player parts and creatures. The CPU
+     * bind-pose skin always runs. {@code attachBones} is true only from
+     * {@link #copyMatchingSkinned}; creature uploads pass false so their
+     * meshes stay byte-identical on the CPU path.
+     */
     private MeshInstance uploadSkinned(NiTriBasedGeom geom, NiTriShapeData data, List<NiAvObject> path,
-        Map<String, Matrix4> boneWorld) {
+        Map<String, Matrix4> boneWorld, boolean attachBones) {
         float[] bindVerts = data.vertices.clone();
         float[] bindNorms = data.normals.length == data.numVertices * 3 ? data.normals.clone() : new float[0];
         float[] verts = bindVerts.clone();
@@ -362,6 +392,33 @@ public final class NifSceneBuilder {
         MeshGpu gpu = new MeshGpu(interleaved, data.triangles, true);
         trackGpu(gpu);
         flattenOnto(gpu, path, data.colors.length == data.numVertices * 4);
+        if (attachBones) {
+            attachSkinWeights(gpu, geom, data);
+            if (gpu.hasSkinBones()) {
+                // GPU draws blend final bones over RAW bind verts;
+                // the VBO above holds bind-skinned verts for CPU
+                // ticks. Repack raw here (MeshInstance restores the
+                // same form after any later CPU tick).
+                int n = bindVerts.length / 3;
+                boolean hasNorms = bindNorms.length == n * 3;
+                for (int i = 0; i < n; i++) {
+                    int o = i * MeshGpu.STRIDE_FLOATS;
+                    interleaved[o] = bindVerts[i * 3];
+                    interleaved[o + 1] = bindVerts[i * 3 + 1];
+                    interleaved[o + 2] = bindVerts[i * 3 + 2];
+                    if (hasNorms) {
+                        interleaved[o + 3] = bindNorms[i * 3];
+                        interleaved[o + 4] = bindNorms[i * 3 + 1];
+                        interleaved[o + 5] = bindNorms[i * 3 + 2];
+                    } else {
+                        interleaved[o + 3] = 0f;
+                        interleaved[o + 4] = 1f;
+                        interleaved[o + 5] = 0f;
+                    }
+                }
+                gpu.updateVertices(interleaved);
+            }
+        }
         MeshInstance inst = new MeshInstance(gpu);
         inst.skinNif = nif;
         inst.skinGeom = geom;
@@ -371,6 +428,19 @@ public final class NifSceneBuilder {
         inst.workNorms = norms;
         inst.interleaved = interleaved;
         return inst;
+    }
+
+    /**
+     * Extracts skin influences and uploads GPU bone buffers for an
+     * NPC/player mesh. Extraction failure (missing skin data or bone-count
+     * mismatch) and the 64-bone cap leave the mesh on the CPU path; see
+     * {@link MeshGpu#setSkinBones}.
+     */
+    private void attachSkinWeights(MeshGpu gpu, NiTriBasedGeom geom, NiTriShapeData data) {
+        SkinWeights weights = SkinWeights.extract(nif, geom, data.numVertices);
+        if (weights != null) {
+            gpu.setSkinBones(weights);
+        }
     }
 
     private static float[] pack(NiTriShapeData data, float[] vertices, float[] normals) {

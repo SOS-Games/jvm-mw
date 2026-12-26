@@ -193,6 +193,9 @@ public final class DebugVars {
     /** Spell-hit particle bursts on/off. Off hides bursts; glow flashes stay. */
     public static boolean particles = b("particles", true);
 
+    /** GPU skinning for NPC/player bodies on/off. Off keeps the CPU Skinning.apply path. */
+    public static boolean gpuSkinning = b("gpuSkinning", true);
+
     /** CPU precipitation occlusion (rain/storm spawn roof+terrain test) on/off. */
     public static boolean precipOcclusion = b("precipOcclusion", true);
 
@@ -358,6 +361,7 @@ public final class DebugVars {
         shared.register("crime", () -> crime ? "1" : "0", DebugVars::writeCrime);
         shared.register("luaProfile", () -> luaProfile ? "1" : "0", DebugVars::writeLuaProfile);
         shared.register("particles", () -> particles ? "1" : "0", DebugVars::writeParticles);
+        shared.register("gpuSkinning", () -> gpuSkinning ? "1" : "0", DebugVars::writeGpuSkinning);
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
         shared.register("combat", () -> combat ? "1" : "0", DebugVars::writeCombat);
         shared.register("travelMode", () -> travelMode ? "1" : "0", DebugVars::writeTravelMode);
@@ -636,6 +640,11 @@ public final class DebugVars {
 
     private static void writeParticles(String raw) {
         particles = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeGpuSkinning(String raw) {
+        gpuSkinning = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 

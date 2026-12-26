@@ -150,6 +150,14 @@ public final class Skinning {
         return sb.toString();
     }
 
+    /**
+     * The identity-path check {@link #apply} uses for its skinT override,
+     * exposed so {@link SkinWeights} extraction applies the identical rule.
+     */
+    public static boolean isGeometryPathIdentity(NifFile nif, NiAvObject geom) {
+        return geometryPathIsIdentity(nif, geom);
+    }
+
     private static boolean geometryPathIsIdentity(NifFile nif, NiAvObject geom) {
         Matrix4 pw = new Matrix4();
         java.util.List<NiAvObject> path = new java.util.ArrayList<>();

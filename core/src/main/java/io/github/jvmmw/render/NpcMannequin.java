@@ -9208,6 +9208,15 @@ public final class NpcMannequin {
         return dt * Math.max(0f, rate);
     }
 
+    /**
+     * GPU skinning gate: the single {@code jvmmw.debug.gpuSkinning}
+     * flag (read live per pose by the renderer gate too; bone
+     * buffers attach at load under the same flag).
+     */
+    static boolean gpuSkinningEnabled() {
+        return DebugVars.gpuSkinning;
+    }
+
     private void pose(NpcActor actor, float dt) {
         if (actor.idle == null) {
             return;
@@ -9253,7 +9262,18 @@ public final class NpcMannequin {
         actor.skeleton.updateWorld(id);
         collectWorlds(actor.skeleton, actor.boneWorld);
         PerfTrace.begin("update.skin");
+        // GPU-fed skins skip the CPU blend/re-upload and carry final
+        // bone matrices in MeshInstance.skinBones16 instead. Creatures
+        // never attach bone buffers (copyCreatureGeometry), so they
+        // always take the CPU branch; the creature flag is a second
+        // guard. Throttling is unchanged: callers gate pose() itself
+        // (update skinThisFrame/actorInView, driveAvatar visible).
+        boolean gpuFeed = gpuSkinningEnabled() && !actor.creature;
         for (MeshInstance skin : actor.skins) {
+            if (gpuFeed && skin.feedGpuSkinBones(actor.boneWorld)) {
+                continue;
+            }
+            skin.skinBones16 = null;
             skin.reskin(actor.boneWorld);
         }
         PerfTrace.end();
