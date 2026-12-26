@@ -533,6 +533,21 @@ avoid-area consumption, skinned-geometry collision shapes, the
 remaining save families, and the Lua era below. The slice pool
 is now drained.
 
+### Batch AO — Lua era opens (still off by default)
+
+MWScript init is decoupled from the Lua gate: with Lua off the
+script host previously never started, and scripts now tick
+(upstream MWScript never touches Lua states; the Lua bridge is
+data-only locals exposure, modeled as a dormant dispatch seam).
+Kinematic bodies: upstream placed objects never get kinematic
+bodies (teleport re-pose only, as here); the true gap is animated
+compound shapes, so motion classification rules landed and the
+bake delegates to them. Discovery sweep fixed SNDG parsing:
+creature SOUND_GEN rows now load and creature KF sounds resolve
+(they were silent). Left behind: animated compound shapes and
+re-pose skip, DOOR sounds, and the sweep-minted small slices in
+the pool below.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -551,6 +566,8 @@ VISUAL need a GL run to confirm.
 
 - Collider remainders: recast avoid-area consumption,
   skinned-geometry shapes (routing shipped in Batch AN). M
+- Animated compound collision shapes plus kinematic re-pose
+  skip (motion rules shipped in Batch AO). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -559,9 +576,14 @@ VISUAL need a GL run to confirm.
 
 ### Sound
 
+- DOOR open/close sounds (SNAM/ANAM dropped today). M
+
 
 ### Systems and correctness
 
+- Discovery leftovers (Batch AO sweep): strict unknown-subrecord
+  option, LAND VNML/VCLR retention, PluginGmsts DELE handling,
+  NIF unknown-block audit. S each
 - OpenMW save import gaps beyond the read-only v1 conversion:
   CSTA changed-cell state, DIAS dialogue state, GSCR global
   script state, Lua/input/window state, format-version gate
@@ -584,9 +606,16 @@ Big projects, not slices:
 - Precip occlusion and sunglare shipped (CPU spawn test, flash
   quad with visibility queries, full-screen wash). Remaining:
   the per-frame precip retest.
-- Kinematic bodies for animated mod objects. Lua-gated, above.
+- Kinematic bodies for animated mod objects. Correction
+  (Batch AO): upstream placed objects never use kinematic bodies;
+  the work is animated compound shapes (pool above). A true
+  kinematic push/carry body is a divergent design needing its
+  own owner decision.
 - Full MWScript flow (attached scripts, locals) on the Lua VM states.
-  Rolls into the Lua era rather than one batch.
+  Correction (Batch AO): upstream MWScript never runs on Lua
+  states; the bridge is data-only locals exposure. Dormant
+  dispatch seam landed; a LuaStateExecutor remains future work.
+  MWScript init no longer depends on the Lua gate.
 
 Discovery loop, mints new slices forever:
 
