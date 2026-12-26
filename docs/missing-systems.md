@@ -49,9 +49,12 @@ it must wait for data or another system first.
   the grass into far chunks. Still missing: instanced paging, wind,
   stomp, and fade.
 - **Particles and spell-hit effects. Mostly landed (batch-next28).**
-  Spell impacts now burst with pooled particles. Left: rain and
-  dust (weather precipitation source first), real NIF emitters,
-  and shaped sprites.
+  Spell impacts burst with pooled particles (batch-next28);
+  NIF point emitters now play for hit bursts, storm weather,
+  and static ambient placements, provisional constants as
+  fallback. Left: rain and dust (weather precipitation source
+  first), colour-key/bomb/rotation/collider/spawn-on-death
+  playback, PSys records, textured billboards, shaped sprites.
 - **Post-processing. Large single project.** No anti-aliasing or
   ambient-occlusion pass like the original's shader chain (the
   renderer deliberately differs).

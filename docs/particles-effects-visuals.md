@@ -15,9 +15,26 @@ the system itself stays generic so each consumer brings one emitter.
   billboard sketch below, kept until a consumer needs sprites.
 - Spell effect records now parse their VFX fields (hit/cast/area
   statics, sounds, glow colour); the burst tint reads the glow
-  colour. Cast/area/bolt NIF playback and full NIF particle
-  emitters remain deferred, as does rain (no weather precipitation
-  amount exists to drive it yet).
+  colour. Cast/area/bolt NIF playback remains deferred.
+- NIF particle emitters: the parser now retains everything it
+  used to discard (controller, data arrays, modifier chains;
+  P1). Point playback shipped on top (`NifParticleRules`
+  definitions + `NifParticlePlayer`): projectile-hit bursts
+  spawn from the effect's hit-statics NIF (mHit, else
+  VFX_DefaultHit), ash/blight/blizzard weather binds its effect
+  NIF (ashcloud/blightcloud/snow), and static placed instances
+  attach a player per particle node (torches and braziers).
+  Provisional constants remain the fallback wherever no emitter
+  data binds. Played: rate, box spawn, cone velocity, lifetime,
+  grow/fade, wind/point gravity, constant colour, stored
+  seeding. Retained but not played: colour-key curves (the
+  parser still discards NiColorData keys), particle bombs,
+  rotation modifiers, colliders, spawn-on-death, PSys records
+  (unreachable in Morrowind-version files), textured billboards
+  (texture tints the octahedra this slice). Ambient players
+  spawn once at the placement pose, so animated placements do
+  not carry their particles. Nothing here is verified in game
+  yet (GL check pending).
 - The combat magic spec applies effects with no visuals and lists
   particles as out of scope there. This spec is that scope.
 - Water already has its own shader motion and reflection targets.

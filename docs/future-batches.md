@@ -191,7 +191,11 @@ topic row in [big-topics.md](big-topics.md) or [next-topics.md](next-topics.md).
 - Sunglare: glare factors compute and drive the sun disc; the glare
   quad and sun occlusion callback remain, after precip occlusion.
 - Precip occlusion: rain and particles hidden behind roofs and terrain.
-- NIF particle emitter playback. Blocked on parser support.
+- NIF particle remainders: colour-key curves (parser still
+  discards NiColorData keys), bombs, rotation, colliders,
+  spawn-on-death playback, PSys records, textured billboards,
+  animated-placement follow for ambient players. Point
+  playback itself shipped (see particles-effects-visuals.md).
 - Simple-water fallback mode (shader-off water as a setting).
 - First-person depth-cleared pass with its own field of view, VISUAL.
 - GPU skinning. CPU reskin per actor today; this is a renderer project.
@@ -219,8 +223,9 @@ Big projects, not slices:
 
 - GPU skinning and the postprocessing chain (AA, AO). Renderer
   projects; CPU reskin and the plain passes ship today.
-- NIF particle emitter playback. Parser support first, then playback
-  slices per emitter kind.
+- NIF particle remainders above. Point playback shipped;
+  the modifier family and colour curves are the next slices
+  if a consumer needs them.
 - Precip occlusion, then sunglare. Sunglare waits on the rain
   occlusion term.
 - Kinematic bodies for animated mod objects. Lua-gated, above.
