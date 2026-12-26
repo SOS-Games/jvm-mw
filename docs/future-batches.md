@@ -208,7 +208,9 @@ topic row in [big-topics.md](big-topics.md) or [next-topics.md](next-topics.md).
 - GPU skinning: NPC/player shipped (uniform array + CPU
   fallback behind `jvmmw.debug.gpuSkinning`); creatures remain
   on CPU reskin.
-- Postprocessing chain (AA, AO). Renderer project.
+- Postprocessing: MSAA + SSAO shipped (`jvmmw.debug.msaa`,
+  `jvmmw.debug.ssao`); bloom/eye-adaptation/FXAA unbuilt,
+  SSAO radius/strength untuned in game.
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 
 ### Sound
@@ -230,8 +232,8 @@ their own design first, plus a discovery loop that mints new slices.
 
 Big projects, not slices:
 
-- Postprocessing chain (AA, AO). Renderer project; the plain
-  passes ship today. GPU skinning shipped for NPC/player;
+- Postprocessing chain shipped (MSAA + SSAO, both on by
+  default with toggles). GPU skinning shipped for NPC/player;
   creatures remain CPU.
 - NIF particle remainders above. Point playback shipped;
   the modifier family and colour curves are the next slices
