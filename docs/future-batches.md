@@ -338,6 +338,24 @@ before the knockout multiplier), through the new 10-arg
 `resolveRanged`. Left behind: timing feel is headless-verified
 only, and projectile silver does not feed armor wear.
 
+### Batch AC — shipped, with seams left
+
+Pathgrid flee destinations ship the upstream pick: a uniform
+roll over every point in the closest node's connected component
+(no farthest-node scoring exists upstream), held until arrival;
+the blind straight-line run remains the no-pathgrid and
+pure-water fallback. New-game reset: the audit found merchant
+clearing was save-load only, and per-run state leaked across a
+second chargen (latent until return-to-menu lands). Both reset
+groups are wired (run-state maps, player stats/spells/inventory,
+calendar and script globals reseeded), plus a save-load
+`stolenRegistry` clear found in passing. NiColorData keys are
+retained by the parser (times, RGBA, tangents, TCB generated
+tangents; fail-open on malformed curves); playback is the next
+slice. Left behind: new-game clears take full effect only with
+a census-cell reload; colour playback needs the particle color
+binding and a Vec4 interpolation entry point.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -353,7 +371,6 @@ VISUAL need a GL run to confirm.
 
 - Proximity greeting trigger system (no trigger exists; the
   `withinHelloRange` helpers are ready). M
-- Pathgrid flee destinations. M
 - Creature dialogue greeting, disposition, neutral seller pricing. M
 - General MWScript flow: attached cell scripts run per frame with
   per-ref locals; player-held inventory scripts are deferred and
@@ -362,8 +379,8 @@ VISUAL need a GL run to confirm.
 ### Rendering, world, and physics
 
 - Per-frame precip retest (today spawn-time only, CPU form). M
-- Colour-key curves: one parser slice to retain `NiColorData`
-  keys, then playback. M
+- Colour-key playback (`NiColorData` retention shipped Batch AC).
+  M
 - Particle bombs, rotation modifiers, colliders, spawn-on-death
   playback (retained, not played). M each
 - Textured billboards for particles (today tinted octahedra). M
@@ -392,8 +409,6 @@ VISUAL need a GL run to confirm.
 - WolfRun werewolf run loop (equip one-shot shipped Batch AA). S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
-- New-game reset paths that clear per-run state, audited against
-  the merchant map clearing added in batch 9. S
 
 ## After batch 17
 
