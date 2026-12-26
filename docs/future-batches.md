@@ -205,7 +205,9 @@ topic row in [big-topics.md](big-topics.md) or [next-topics.md](next-topics.md).
   playback itself shipped (see particles-effects-visuals.md).
 - Simple-water fallback mode (shader-off water as a setting).
 - First-person depth-cleared pass with its own field of view, VISUAL.
-- GPU skinning. CPU reskin per actor today; this is a renderer project.
+- GPU skinning: NPC/player shipped (uniform array + CPU
+  fallback behind `jvmmw.debug.gpuSkinning`); creatures remain
+  on CPU reskin.
 - Postprocessing chain (AA, AO). Renderer project.
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 
@@ -228,8 +230,9 @@ their own design first, plus a discovery loop that mints new slices.
 
 Big projects, not slices:
 
-- GPU skinning and the postprocessing chain (AA, AO). Renderer
-  projects; CPU reskin and the plain passes ship today.
+- Postprocessing chain (AA, AO). Renderer project; the plain
+  passes ship today. GPU skinning shipped for NPC/player;
+  creatures remain CPU.
 - NIF particle remainders above. Point playback shipped;
   the modifier family and colour curves are the next slices
   if a consumer needs them.

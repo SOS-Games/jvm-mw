@@ -233,7 +233,7 @@ Dressed skeleton, not `NPC_.MODL`. Creatures use `CREA.MODL` (x-prefix when that
 | `1341–1368` | Skeleton path. |
 | `1370–1491` | R escort, E package text, crosshair name. |
 | `1493–1730` | `describe` / `describeCreature` (CLI text), auto-equip, racial skin. |
-| `1743–2017` | kf play, pose, CPU reskin, `cloneTree`. |
+| `1743–2017` | kf play, pose, GPU bone feed (CPU reskin fallback), `cloneTree`. |
 
 Walk clips move `Bip01` / `root bone` in XY; the pose zeros that so the loop does not yank the actor. They still walk through shacks. Feet use Bullet. People outside the camera are not skinned and their skeleton is not updated; their feet still step, and the frame they enter view places and skins them. Someone near the camera (under 2048) is skinned every frame. Farther people in view are skinned every other frame, and past 4096 every third. At most four new paths start each frame. A walk that already has a path still steps. Visible walkers get a floor ray every frame. Hidden walkers get one every third frame, and someone standing every twelfth.
 
