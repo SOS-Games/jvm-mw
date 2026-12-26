@@ -26,14 +26,17 @@ import java.util.Set;
  * (position, inventory with worn links, attributes, skills, vitals,
  * factions, crime, known spells, birthsign, player cell), changed
  * {@code GLOB} globals, {@code JOUR} journal/topic entries, the
- * {@code WTHR} weather state, and per-faction reputation
- * ({@code FARE}, {@code npcstats.cpp:32,93-94 @ f4bec41}).
+ * {@code WTHR} weather state, per-faction reputation
+ * ({@code FARE}, {@code npcstats.cpp:32,93-94 @ f4bec41}), and
+ * quest journal stages ({@code QUES},
+ * {@code queststate.cpp:9-21 @ f4bec41}) into
+ * {@link SaveSnapshot#journalStages()}.
  * Inventory and spell entries whose RefId is not a plain string
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
  * World state (changed cells {@code CSTA}, actors {@code NPC_}/
- * {@code CREA}, quests {@code QUES}, active spells/effects, and Lua
- * state) is not converted: cells reload from the ESM like they
+ * {@code CREA}, active spells/effects, and Lua state) is not
+ * converted: cells reload from the ESM like they
  * do for native Java saves (see {@link SaveSnapshot} omissions).
  *
  * <p>Rotation mapping: OpenMW {@code POS_} euler radians
@@ -320,8 +323,11 @@ public final class OmwSaveConverter {
         private WeatherSection.Tail weatherTail;
         private final Map<String, Float> globals = new LinkedHashMap<>();
         private final List<JournalEntry> journal = new ArrayList<>();
+        private final Map<String, Integer> journalStages = new LinkedHashMap<>();
         private final Set<String> knownTopics = new LinkedHashSet<>();
         private int journalSkipped;
+        private int questSkipped;
+        private int questsFinished;
 
         Parser(byte[] bytes, PlayerBase base) {
             this.b = bytes;
@@ -346,6 +352,7 @@ public final class OmwSaveConverter {
                     case "PLAY" -> readPlayer(subs);
                     case "GLOB" -> readGlobal(subs);
                     case "JOUR" -> readJournal(subs);
+                    case "QUES" -> readQuest(subs);
                     case "WTHR" -> readWeather(subs);
                     default -> {
                     }
@@ -533,6 +540,39 @@ public final class OmwSaveConverter {
                 journal.add(new JournalEntry(topic, 0, text, info, dayOfMonth, month, day));
             } else {
                 journalSkipped++;
+            }
+        }
+
+        private void readQuest(List<Sub> subs) {
+            // QuestState::load (queststate.cpp:9-21 @ f4bec41):
+            // YETO topic RefId, QSTA int32 index, QFIN uchar finished.
+            // Written once per quest before its JOUR entries
+            // (journalimp.cpp:171-188); a duplicate applies its index
+            // over the earlier state (journalimp.cpp:249-253), so the
+            // last record wins here too. Keys lowercase to match the
+            // native journalStages convention. The finished flag has
+            // no snapshot sink (native saves drop it the same way);
+            // it is only counted. Fail-open: a missing topic or a
+            // missing/short QSTA drops the record like other families.
+            String topic = "";
+            Integer state = null;
+            int finished = 0;
+            for (Sub sub : subs) {
+                switch (sub.name()) {
+                    case "YETO" -> topic = refidString(sub);
+                    case "QSTA" -> state = sub.size() >= 4 ? intSub(sub) : null;
+                    case "QFIN" -> finished = sub.size() >= 1 ? b[sub.off()] & 0xff : 0;
+                    default -> {
+                    }
+                }
+            }
+            if (topic.isEmpty() || state == null) {
+                questSkipped++;
+                return;
+            }
+            journalStages.put(topic.toLowerCase(java.util.Locale.ROOT), state);
+            if (finished != 0) {
+                questsFinished++;
             }
         }
 
@@ -998,6 +1038,7 @@ public final class OmwSaveConverter {
                 .spells(spells)
                 .selectedSpell(selectedSpell)
                 .journalEntries(journal)
+                .journalStages(journalStages)
                 .scriptGlobals(globals)
                 .playerReputation(reputation)
                 .factionRanks(factionRanks)
@@ -1031,7 +1072,9 @@ public final class OmwSaveConverter {
             notes.add("spells kept=" + spells.size() + " skipped=" + skippedSpells);
             notes.add("globals=" + globals.size() + " journal=" + journal.size()
                 + " topics=" + knownTopics.size() + " journalSkipped=" + journalSkipped
-                + " factionReps=" + factionReputations.size());
+                + " factionReps=" + factionReputations.size()
+                + " quests=" + journalStages.size() + " questSkipped=" + questSkipped
+                + " questsFinished=" + questsFinished);
             if (weatherTail != null) {
                 notes.add("weather current=" + weatherTail.current()
                     + " region=" + weatherTail.currentRegion()

@@ -34,8 +34,11 @@ import io.github.jvmmw.esm.EsmScript;
  * declaration lookup) and the manager needs the compiler, so both hold a slot
  * filled immediately after manager construction, before {@link #create} returns.
  * No script can compile before that fill. Per-reference {@link Locals} are cached
- * by {@link #refKey} (identity upstream, the stable takeKey for cell refs here);
- * {@link #forgetRef} evicts.
+ * by {@link #refKey} (identity upstream, the stable takeKey for cell refs here,
+ * cell-qualified when the caller supplies a cell key); {@link #forgetRef} evicts.
+ * Per-frame ticks ({@link #runAttachedScript}, {@link #runItemScript},
+ * {@link #tickGlobalScripts}) respect the scripts-enabled / paused+main-menu
+ * gate (engine.cpp:239-255 @ f4bec41); see {@link #canTickScripts()}.
  */
 public final class MwScriptHost {
 
@@ -138,6 +141,11 @@ public final class MwScriptHost {
     private final Map<Object, Locals> mRefLocals = new HashMap<>();
     // Script id each cached locals was configured for (save snapshots key on it).
     private final Map<Object, String> mRefScriptIds = new HashMap<>();
+    // Tick gate (engine.cpp:246-255 @ f4bec41): scripts-enabled defaults on
+    // (worldimp.cpp:196 @ f4bec41); paused/main-menu default off.
+    private boolean mScriptsEnabled = true;
+    private boolean mPaused;
+    private boolean mMainMenuOpen;
 
     private MwScriptHost(MwScriptManager manager, Interpreter interpreter, MwGlobalsStore globals,
                          EsmScriptStore scriptStore, InterpreterContextImpl.Messages messages,
@@ -248,23 +256,48 @@ public final class MwScriptHost {
      */
     /**
      * Cache key for one reference's locals. Upstream keys on the persistent
-     * Ptr/RefData identity (refdata.hpp:48 @ f4bec41); Java rebuilds CellRef
+     * Ptr/RefData identity (ptr.hpp:73-77, refdata.hpp:48 @ f4bec41): each
+     * cell's store owns its Ptrs, so identical takeKeys in different cells
+     * never share a RefData (engine.cpp:185 @ f4bec41). Java rebuilds CellRef
      * objects on every cell load, so a cell ref keys on its stable takeKey
      * (frmr:refId:startPos, CellRef.java:85-89) — the same key the save
-     * layers use. Two placements with identical takeKeys would share locals
-     * (DIFFERS; the placed-lock sections accept the same ambiguity). Other
-     * handles (player identity, item units) key by themselves.
+     * layers use. Callers that know the owning cell pass a {@code cellKey}
+     * (see {@link #localsForRef(Object, String)}); with no cell key two
+     * placements with identical takeKeys in different cells still share
+     * locals (DIFFERS, legacy path). Other handles (player identity, item
+     * units) key by themselves regardless of {@code cellKey}.
      */
     static Object refKey(Object ref) {
-        return ref instanceof CellRef cellRef ? cellRef.takeKey() : ref;
+        return refKey(ref, null);
+    }
+
+    static Object refKey(Object ref, String cellKey) {
+        if (!(ref instanceof CellRef cellRef)) {
+            return ref;
+        }
+        String takeKey = cellRef.takeKey();
+        return cellKey == null || cellKey.isEmpty() ? takeKey : cellKey + "#" + takeKey;
     }
 
     // OpenMW apps/openmw/mwscript/locals.cpp:32-60 @ f4bec41
     public Locals localsForRef(Object ref) {
+        return localsForRef(ref, null);
+    }
+
+    /**
+     * Cell-qualified form of {@link #localsForRef(Object)}: a non-empty
+     * {@code cellKey} (stable cell identity string chosen by the caller, e.g.
+     * interior name or exterior grid) scopes a cell ref's locals to that cell,
+     * mirroring upstream per-cell-store Ptr identity (ptr.hpp:73-77 @ f4bec41).
+     * Null/empty {@code cellKey} keeps the legacy bare-takeKey entry, so
+     * restored save rows keyed by bare takeKey still resolve on that path.
+     * Non-cell-ref handles ignore {@code cellKey}.
+     */
+    public Locals localsForRef(Object ref, String cellKey) {
         if (ref == null) {
             throw new IllegalArgumentException("ref must not be null");
         }
-        Object key = refKey(ref);
+        Object key = refKey(ref, cellKey);
         Locals cached = mRefLocals.get(key);
         if (cached != null) {
             // A cached entry configured for another script (the world now
@@ -328,6 +361,60 @@ public final class MwScriptHost {
     }
 
     /**
+     * Scripts-enabled switch (worldimp.cpp:2758-2767 @ f4bec41,
+     * {@code toggleScripts}/{@code getScriptsEnabled}; defaults on,
+     * worldimp.cpp:196 @ f4bec41). While disabled, per-frame ticks
+     * ({@link #runAttachedScript}, {@link #runItemScript},
+     * {@link #tickGlobalScripts}) are skipped (engine.cpp:248-255 @ f4bec41);
+     * locals lookup itself is not gated.
+     */
+    public void setScriptsEnabled(boolean enabled) {
+        mScriptsEnabled = enabled;
+    }
+
+    public boolean isScriptsEnabled() {
+        return mScriptsEnabled;
+    }
+
+    /**
+     * Paused state mirrored from the app calendar
+     * (datetimemanager.cpp:255-261 @ f4bec41). Paused alone does not stop
+     * script ticks upstream — engine.cpp:246-248 @ f4bec41 still runs them
+     * outside the main menu; it only suppresses time advance
+     * (engine.cpp:260-265 @ f4bec41).
+     */
+    public void setPaused(boolean paused) {
+        mPaused = paused;
+    }
+
+    public boolean isPaused() {
+        return mPaused;
+    }
+
+    /**
+     * Main-menu visibility mirrored from the app
+     * (engine.cpp:246 {@code GM_MainMenu} @ f4bec41). Only together with
+     * {@link #setPaused(boolean) paused} does it suppress script ticks.
+     */
+    public void setMainMenuOpen(boolean open) {
+        mMainMenuOpen = open;
+    }
+
+    public boolean isMainMenuOpen() {
+        return mMainMenuOpen;
+    }
+
+    /**
+     * Tick predicate (engine.cpp:246-255 @ f4bec41): ticks run unless
+     * scripts are disabled, or the game is paused with the main menu open.
+     * Note paused alone (menus/console closed) still ticks upstream; a
+     * blanket paused-blocks-ticks gate would diverge from that pin.
+     */
+    public boolean canTickScripts() {
+        return mScriptsEnabled && !(mPaused && mMainMenuOpen);
+    }
+
+    /**
      * One per-frame tick of the attached script for ref (engine.cpp:177-188
      * {@code executeLocalScripts} @ f4bec41, one {@code ScriptManager::run}
      * per registered Ptr with that Ptr's RefData locals). Fail-open: a null
@@ -336,10 +423,16 @@ public final class MwScriptHost {
      * script errors are already logged and deactivated by
      * {@link MwScriptManager#run} (scriptmanagerimp.cpp:87-127 @ f4bec41).
      * The strict {@link #localsForRef} contract is unchanged for callers
-     * that resolve locals themselves.
+     * that resolve locals themselves. Skipped (false) while
+     * {@link #canTickScripts()} is false.
      */
     public boolean runAttachedScript(Object ref) {
-        if (ref == null || mWorld == null) {
+        return runAttachedScript(ref, null);
+    }
+
+    /** Cell-qualified form of {@link #runAttachedScript(Object)}; see {@link #localsForRef(Object, String)}. */
+    public boolean runAttachedScript(Object ref, String cellKey) {
+        if (ref == null || mWorld == null || !canTickScripts()) {
             return false;
         }
         String scriptId;
@@ -352,7 +445,7 @@ public final class MwScriptHost {
             return false;
         }
         try {
-            return mManager.run(scriptId, contextFor(localsForRef(ref), ref));
+            return mManager.run(scriptId, contextFor(localsForRef(ref, cellKey), ref));
         } catch (RuntimeException e) {
             return false;
         }
@@ -364,14 +457,33 @@ public final class MwScriptHost {
      * f4bec41). Holder-agnostic: the caller feeds units from any holder
      * (placed container, actor inventory, player inventory); each unit
      * keeps its own locals via {@link #localsForItemUnit}. Fail-open like
-     * {@link #runAttachedScript}: null/blank/missing script returns false.
+     * {@link #runAttachedScript}: null/blank/missing script returns false,
+     * as does a tick while {@link #canTickScripts()} is false.
      */
     public boolean runItemScript(Object unit, String scriptId) {
-        if (unit == null || scriptId == null || scriptId.isEmpty()) {
+        if (unit == null || scriptId == null || scriptId.isEmpty() || !canTickScripts()) {
             return false;
         }
         try {
             return mManager.run(scriptId, contextFor(localsForItemUnit(unit, scriptId), unit));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * One gated pass of the started global scripts (engine.cpp:253-254
+     * {@code getGlobalScripts().run()} @ f4bec41). Returns false without
+     * running while {@link #canTickScripts()} is false; fail-open false on
+     * a runtime failure (the manager already logs script errors).
+     */
+    public boolean tickGlobalScripts() {
+        if (!canTickScripts()) {
+            return false;
+        }
+        try {
+            mManager.runGlobalScripts();
+            return true;
         } catch (RuntimeException e) {
             return false;
         }
@@ -383,7 +495,10 @@ public final class MwScriptHost {
 
     /**
      * Snapshot of every takeKey-keyed (cell-ref) locals entry, sorted by
-     * key for stable save bytes. Identity-keyed entries (item units) are
+     * key for stable save bytes. Keys are the bare takeKey, or the
+     * cell-qualified {@code cellKey#takeKey} for entries cached through
+     * {@link #localsForRef(Object, String)}; {@link #restoreRefLocals}
+     * stores keys verbatim either way. Identity-keyed entries (item units) are
      * not persistable and are skipped (locals.cpp:130-181 @ f4bec41 shape).
      */
     public java.util.List<RefLocalsEntry> snapshotRefLocals() {
@@ -427,7 +542,12 @@ public final class MwScriptHost {
 
     /** Evicts the cached locals for ref (next {@link #localsForRef} reconfigures fresh). */
     public void forgetRef(Object ref) {
-        Object key = refKey(ref);
+        forgetRef(ref, null);
+    }
+
+    /** Cell-qualified form of {@link #forgetRef(Object)}; evicts only that cell's entry. */
+    public void forgetRef(Object ref, String cellKey) {
+        Object key = refKey(ref, cellKey);
         mRefLocals.remove(key);
         mRefScriptIds.remove(key);
     }

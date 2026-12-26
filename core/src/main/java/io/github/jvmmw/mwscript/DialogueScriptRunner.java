@@ -30,12 +30,20 @@ public final class DialogueScriptRunner implements DialogueManager.ScriptRunner 
     private final MwScriptHost mHost;
     private final InterpreterContextImpl.World mWorld;
     private final CompilerContext mDialogueContext;
+    private final java.util.function.Supplier<String> mCellKey;
 
     public DialogueScriptRunner(MwScriptHost host, InterpreterContextImpl.World world,
                                 CompilerContext dialogueContext) {
+        this(host, world, dialogueContext, null);
+    }
+
+    public DialogueScriptRunner(MwScriptHost host, InterpreterContextImpl.World world,
+                                CompilerContext dialogueContext,
+                                java.util.function.Supplier<String> cellKey) {
         mHost = host;
         mWorld = world;
         mDialogueContext = dialogueContext;
+        mCellKey = cellKey;
     }
 
     // OpenMW dialoguemanagerimp.cpp:199-269 @ f4bec41 (compile + executeScript)
@@ -60,7 +68,7 @@ public final class DialogueScriptRunner implements DialogueManager.ScriptRunner 
                 locals = new Locals();
             } else {
                 declarations = mHost.manager().getLocals(scriptId);
-                locals = mHost.localsForRef(ref);
+                locals = mHost.localsForRef(ref, mCellKey == null ? null : mCellKey.get());
             }
             MwProgram program = MwCompiler.compileDialogue(speakerId, script, mDialogueContext, declarations);
             mHost.interpreter().run(program, mHost.contextFor(locals, ref));

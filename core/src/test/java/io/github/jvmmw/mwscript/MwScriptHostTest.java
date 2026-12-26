@@ -584,4 +584,142 @@ class MwScriptHostTest {
         assertEquals(1, unitSwapped.mLongs.length);
         assertEquals(0, unitSwapped.mLongs[0]);
     }
+
+    /**
+     * Cell-qualified keys (ptr.hpp:73-77, engine.cpp:185 @ f4bec41): two
+     * placements with identical takeKeys in different cells keep distinct
+     * locals when the caller passes a cellKey; the legacy no-cellKey path
+     * still shares (documented DIFFERS). Hand values: cellA x=11 ticks to
+     * 12, cellB fresh x=0 ticks to 1; forgetRef(ref, cellA) spares cellB.
+     */
+    @Test
+    void cellQualifiedKeysSeparateIdenticalTakeKeysAcrossCells() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "counter", "Begin counter\nshort x\nset x to x + 1\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        CellRef inA = cellRef(7, "door1", 1f, 2f, 3f);
+        CellRef inB = cellRef(7, "door1", 1f, 2f, 3f);
+        assertEquals(inA.takeKey(), inB.takeKey());
+        world.register(inA, "door1", "counter");
+        world.register(inB, "door1", "counter");
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+
+        Locals a = host.localsForRef(inA, "i:CellA");
+        a.mShorts[0] = 11;
+        Locals b = host.localsForRef(inB, "i:CellB");
+        assertNotSame(a, b);
+        assertEquals(0, b.mShorts[0]);
+        assertSame(a, host.localsForRef(inA, "i:CellA"));
+        // Legacy path: bare takeKey entry, distinct from both qualified ones.
+        Locals legacy = host.localsForRef(inA);
+        assertNotSame(a, legacy);
+        assertNotSame(b, legacy);
+        assertSame(legacy, host.localsForRef(inB));
+
+        assertTrue(host.runAttachedScript(inA, "i:CellA"));
+        assertTrue(host.runAttachedScript(inB, "i:CellB"));
+        assertEquals(12, host.localsForRef(inA, "i:CellA").mShorts[0]);
+        assertEquals(1, host.localsForRef(inB, "i:CellB").mShorts[0]);
+
+        host.forgetRef(inA, "i:CellA");
+        assertEquals(0, host.localsForRef(inA, "i:CellA").mShorts[0]);
+        assertEquals(1, host.localsForRef(inB, "i:CellB").mShorts[0]);
+    }
+
+    /**
+     * Qualified snapshot/restore round trip: keys carry the cell prefix and
+     * restore verbatim into a fresh host (locals.cpp:130-251 @ f4bec41);
+     * each cell's values land only in its own entry. Hand values:
+     * A x=21, B x=22.
+     */
+    @Test
+    void cellQualifiedLocalsSurviveSnapshotRestoreRoundTrip() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "framed", "Begin framed\nshort x\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        CellRef inA = cellRef(7, "door1", 1f, 2f, 3f);
+        CellRef inB = cellRef(7, "door1", 1f, 2f, 3f);
+        world.register(inA, "door1", "framed");
+        world.register(inB, "door1", "framed");
+        MwScriptHost host1 = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+        host1.localsForRef(inA, "i:CellA").mShorts[0] = 21;
+        host1.localsForRef(inB, "i:CellB").mShorts[0] = 22;
+
+        java.util.List<MwScriptHost.RefLocalsEntry> snapshot = host1.snapshotRefLocals();
+        assertEquals(2, snapshot.size());
+        assertEquals("i:CellA#" + inA.takeKey(), snapshot.get(0).key());
+        assertEquals("i:CellB#" + inB.takeKey(), snapshot.get(1).key());
+
+        MwScriptHost host2 = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+        for (MwScriptHost.RefLocalsEntry entry : snapshot) {
+            host2.restoreRefLocals(entry.key(), entry.scriptId(), entry.locals());
+        }
+        assertEquals(21, host2.localsForRef(inA, "i:CellA").mShorts[0]);
+        assertEquals(22, host2.localsForRef(inB, "i:CellB").mShorts[0]);
+        // Bare-key lookup does not see qualified entries (zero-init).
+        assertEquals(0, host2.localsForRef(inA).mShorts[0]);
+    }
+
+    /**
+     * Tick gate (engine.cpp:239-255, worldimp.cpp:2758-2767 @ f4bec41):
+     * scripts-disabled blocks every tick (attached, item, global); paused
+     * alone does NOT block (upstream correction to the blanket claim);
+     * paused + main-menu blocks. Locals lookup stays available throughout.
+     * Hand counts: counter x advances only on allowed ticks.
+     */
+    @Test
+    void tickGateBlocksWhenDisabledOrPausedInMainMenuOnly() {
+        EsmFile esm = new EsmFile();
+        addScript(esm, "counter", "Begin counter\nshort x\nset x to x + 1\nEnd\n");
+        addScript(esm, "globaltick", "Begin globaltick\nlong ticks\nset ticks to ticks + 1\nEnd\n");
+        addScript(esm, "itemscript", "Begin itemscript\nshort x\nset x to x + 1\nEnd\n");
+        FakeWorld world = new FakeWorld();
+        Object ref = new Object();
+        world.register(ref, "counterref", "counter");
+        MwScriptHost host = host(esm, new MwGlobalsStore(Map.of(), Map.of()), world, null);
+        host.manager().getGlobalScripts().addScript("globaltick", null);
+        ItemUnit unit = new ItemUnit("itemrec", null, 1);
+
+        assertTrue(host.isScriptsEnabled());
+        assertTrue(host.canTickScripts());
+        assertTrue(host.runAttachedScript(ref));
+        assertTrue(host.tickGlobalScripts());
+        assertTrue(host.runItemScript(unit, "itemscript"));
+        assertEquals(1, host.localsForRef(ref).mShorts[0]);
+        assertEquals(1, host.manager().getGlobalScripts().getLocals("globaltick").mLongs[0]);
+        assertEquals(1, host.localsForItemUnit(unit, "itemscript").mShorts[0]);
+
+        // Disabled: all ticks skipped, values frozen, locals still readable.
+        host.setScriptsEnabled(false);
+        assertFalse(host.canTickScripts());
+        assertFalse(host.runAttachedScript(ref));
+        assertFalse(host.tickGlobalScripts());
+        assertFalse(host.runItemScript(unit, "itemscript"));
+        assertEquals(1, host.localsForRef(ref).mShorts[0]);
+        assertEquals(1, host.manager().getGlobalScripts().getLocals("globaltick").mLongs[0]);
+        assertEquals(1, host.localsForItemUnit(unit, "itemscript").mShorts[0]);
+        host.setScriptsEnabled(true);
+
+        // Paused alone: ticks still run (engine.cpp:246-248 @ f4bec41).
+        host.setPaused(true);
+        assertTrue(host.canTickScripts());
+        assertTrue(host.runAttachedScript(ref));
+        assertEquals(2, host.localsForRef(ref).mShorts[0]);
+
+        // Paused + main menu: ticks blocked (engine.cpp:246 @ f4bec41).
+        host.setMainMenuOpen(true);
+        assertFalse(host.canTickScripts());
+        assertFalse(host.runAttachedScript(ref));
+        assertFalse(host.tickGlobalScripts());
+        assertFalse(host.runItemScript(unit, "itemscript"));
+        assertEquals(2, host.localsForRef(ref).mShorts[0]);
+        assertEquals(1, host.manager().getGlobalScripts().getLocals("globaltick").mLongs[0]);
+
+        // Closing the menu (still paused) re-allows ticks.
+        host.setMainMenuOpen(false);
+        assertTrue(host.canTickScripts());
+        host.setPaused(false);
+        assertTrue(host.runAttachedScript(ref));
+        assertEquals(3, host.localsForRef(ref).mShorts[0]);
+    }
 }

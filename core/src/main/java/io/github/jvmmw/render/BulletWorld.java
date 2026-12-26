@@ -52,6 +52,8 @@ public final class BulletWorld {
     static final int HEIGHT_MAP = 1 << 3;
     static final int ACTOR = 1 << 2;
     static final int PROJECTILE = 1 << 4;
+    static final int CAMERA = 1 << 6;
+    static final int VISUAL = 1 << 7;
 
     public static final float EYE_HEIGHT = 96f;
     public static final float HEIGHT = 128f;
@@ -816,6 +818,16 @@ public final class BulletWorld {
         return physics.blocked(x0, y0, z0, x1, y1, z1, ACTOR, PLAYER_MASK);
     }
 
+    /** Camera pull-in query: world plus camera-only bodies, no actors
+     *  (camera.cpp:53-55 @ f4bec41: mask (Default&~Actor)|CameraOnly). */
+    public static boolean cameraSegment(float x0, float y0, float z0,
+            float x1, float y1, float z1) {
+        if (physics == null || bodies.isEmpty()) {
+            return false;
+        }
+        return physics.blocked(x0, y0, z0, x1, y1, z1, ACTOR, PLAYER_MASK | CAMERA);
+    }
+
     private static final Vector3 aabbMin = new Vector3();
     private static final Vector3 aabbMax = new Vector3();
     private static final Matrix4 aabbMat = new Matrix4();
@@ -1037,6 +1049,15 @@ public final class BulletWorld {
         }
     }
 
+    /** Body group by visual collision type (physicssystem.cpp:423-433 @ f4bec41). */
+    private static int groupFor(CollisionMesh mesh) {
+        return switch (mesh.visualCollision) {
+            case CAMERA -> CAMERA;
+            case DEFAULT -> VISUAL;
+            case NONE -> WORLD;
+        };
+    }
+
     private static Staged cookObjectMeshBody(CollisionMesh.Pending pnd) {
         float[] tris = pnd.mesh.tris;
         if (tris.length < 9) {
@@ -1052,7 +1073,7 @@ public final class BulletWorld {
             obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
             tmpMat.set(tmpT, tmpQ, ones);
             obj.setWorldTransform(tmpMat);
-            return new Staged(obj, shared.shape, shared.mesh, WORLD, false, pnd.node, false, null,
+            return new Staged(obj, shared.shape, shared.mesh, groupFor(pnd.mesh), false, pnd.node, false, null,
                 gridKey(pnd.gridX, pnd.gridY), false);
         }
         btTriangleMesh mesh = new btTriangleMesh();
@@ -1072,7 +1093,7 @@ public final class BulletWorld {
         obj.setCollisionShape(shape);
         obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
         followPose(pnd.node, obj, shape);
-        return new Staged(obj, shape, mesh, WORLD, false, pnd.node, true, null,
+        return new Staged(obj, shape, mesh, groupFor(pnd.mesh), false, pnd.node, true, null,
             gridKey(pnd.gridX, pnd.gridY), true);
     }
 

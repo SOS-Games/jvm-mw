@@ -6,6 +6,8 @@ import io.github.jvmmw.nif.NiStringExtraData;
 import io.github.jvmmw.nif.NiSwitchNode;
 import io.github.jvmmw.nif.NiTriBasedGeom;
 import io.github.jvmmw.nif.NiTriShapeData;
+import io.github.jvmmw.nif.NifCollisionRouting;
+import io.github.jvmmw.nif.NifCollisionRouting.VisualCollision;
 import io.github.jvmmw.nif.NifCollisionRules;
 import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.nif.NifRecord;
@@ -21,9 +23,13 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Triangle collision for one .nif, in that file’s root space. Shared by every
- * placement of the same mesh. Plants tagged NC have none. If the file has a
- * collision node with children, only those triangles are used; otherwise the
- * visible mesh is the collider (including for the camera).
+ * placement of the same mesh. Body routing follows upstream
+ * {@code NifCollisionRouting} (@ f4bec41): NC files (VisualCollision
+ * DEFAULT) keep no normal triangles, NCC and empty-RootCollisionNode
+ * files (CAMERA) keep theirs flagged for camera-only bodies, and
+ * AvoidNode subtrees collect into {@link #avoidTris} instead of
+ * {@link #tris}. If the file has a collision node with children, only
+ * those triangles are used; otherwise the visible mesh is the collider.
  */
 public final class CollisionMesh {
     static final CollisionMesh EMPTY = new CollisionMesh(new float[0]);
@@ -32,11 +38,25 @@ public final class CollisionMesh {
 
     /** Packed xyz triples, three verts per triangle. */
     public final float[] tris;
+    /**
+     * AvoidNode-subtree triangles (upstream mAvoidCollisionShape's
+     * soup, bulletnifloader.cpp:311-325 @ f4bec41). Empty when the
+     * file has no AvoidNode geometry. Never cooked as a normal body.
+     */
+    public final float[] avoidTris;
+    /** Upstream VisualCollisionType routing for {@link #tris}. */
+    public final VisualCollision visualCollision;
     public final float[] localMin = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
     public final float[] localMax = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
 
     private CollisionMesh(float[] tris) {
+        this(tris, new float[0], VisualCollision.NONE);
+    }
+
+    private CollisionMesh(float[] tris, float[] avoidTris, VisualCollision visualCollision) {
         this.tris = tris;
+        this.avoidTris = avoidTris;
+        this.visualCollision = visualCollision;
         for (int i = 0; i + 2 < tris.length; i += 3) {
             localMin[0] = Math.min(localMin[0], tris[i]);
             localMin[1] = Math.min(localMin[1], tris[i + 1]);
@@ -49,6 +69,11 @@ public final class CollisionMesh {
 
     public boolean isEmpty() {
         return tris.length < 9;
+    }
+
+    /** Whether any AvoidNode geometry was collected. */
+    public boolean hasAvoid() {
+        return avoidTris.length >= 9;
     }
 
     /** Worker path: the file is already parsed. No GL. */
@@ -72,45 +97,42 @@ public final class CollisionMesh {
     }
 
     static CollisionMesh build(NifFile nif) {
-        if (noCollision(nif)) {
-            return EMPTY;
-        }
+        VisualCollision routing = NifCollisionRouting.resolveVisualCollision(nif);
         NiNode col = findRootCollision(nif);
         boolean autogen = col == null || col.children.isEmpty();
         boolean markers = rootHasMrk(nif);
         List<Float> out = new ArrayList<>();
+        List<Float> avoidOut = new ArrayList<>();
         Matrix4 id = new Matrix4();
         for (int idx : nif.roots) {
             NifRecord rec = nif.get(idx);
             if (rec instanceof NiAvObject av) {
-                walk(nif, av, id, autogen, false, markers, out);
+                walk(nif, av, id, autogen, false, false, markers, routing, out, avoidOut);
             }
         }
-        if (out.size() < 9) {
+        // DEFAULT (NC): upstream still builds the shape but registers
+        // it VisualOnly, which no standard query mask includes
+        // (physicssystem.cpp:427-428, camera.cpp:53-55 @ f4bec41), so
+        // the normal channel stays empty here; avoid geometry, which
+        // upstream collects regardless, is kept below.
+        float[] tris = new float[0];
+        if (routing != VisualCollision.DEFAULT && out.size() >= 9) {
+            tris = new float[out.size()];
+            for (int i = 0; i < out.size(); i++) {
+                tris[i] = out.get(i);
+            }
+        }
+        float[] avoidTris = new float[0];
+        if (avoidOut.size() >= 9) {
+            avoidTris = new float[avoidOut.size()];
+            for (int i = 0; i < avoidOut.size(); i++) {
+                avoidTris[i] = avoidOut.get(i);
+            }
+        }
+        if (tris.length < 9 && avoidTris.length < 9) {
             return EMPTY;
         }
-        float[] tris = new float[out.size()];
-        for (int i = 0; i < out.size(); i++) {
-            tris[i] = out.get(i);
-        }
-        return new CollisionMesh(tris);
-    }
-
-    private static boolean noCollision(NifFile nif) {
-        for (int idx : nif.roots) {
-            NifRecord rec = nif.get(idx);
-            int extra = rec instanceof NiAvObject av ? av.extra : rec != null ? rec.extra : -1;
-            while (extra >= 0) {
-                NifRecord e = nif.get(extra);
-                if (e instanceof NiStringExtraData str && str.data != null
-                    && str.data.regionMatches(true, 0, "NC", 0, 2)
-                    && (str.data.length() <= 2 || str.data.charAt(2) != 'C')) {
-                    return true;
-                }
-                extra = e != null ? e.extra : -1;
-            }
-        }
-        return false;
+        return new CollisionMesh(tris, avoidTris, routing);
     }
 
     private static boolean rootHasMrk(NifFile nif) {
@@ -136,7 +158,7 @@ public final class CollisionMesh {
             }
             for (int childIdx : root.children) {
                 NifRecord child = nif.get(childIdx);
-                if (child instanceof NiNode n && n.rootCollision) {
+                if (child instanceof NiNode n && NifCollisionRouting.isRootCollisionNode(n)) {
                     return n;
                 }
             }
@@ -145,26 +167,32 @@ public final class CollisionMesh {
     }
 
     private static void walk(NifFile nif, NiAvObject av, Matrix4 parent, boolean autogen, boolean inCol,
-        boolean markers, List<Float> out) {
+        boolean inAvoid, boolean markers, VisualCollision routing, List<Float> out, List<Float> avoidOut) {
         // bulletnifloader.cpp:195 @ f4bec41: an inactive
         // NiCollisionSwitch contributes no shapes (rendering keeps
         // the subtree; only its collision is off).
         if (!NifCollisionRules.collisionSwitchActive(av)) {
             return;
         }
-        if ("AvoidNode".equals(av.recordName)) {
-            return;
-        }
+        // bulletnifloader.cpp:237-239 @ f4bec41: AvoidNode marks its
+        // subtree avoid (sticky down); geometry still collects, into
+        // the avoid channel instead of the normal one (:311-325).
+        boolean avoidHere = inAvoid || NifCollisionRouting.isAvoidNode(av);
         Matrix4 world = new Matrix4(parent);
         av.transform.toMatrix(TMP_M);
         world.mul(TMP_M);
-        boolean colHere = inCol || (av instanceof NiNode n && n.rootCollision && !autogen);
-        if (av instanceof NiNode n && n.rootCollision && autogen) {
+        boolean rcn = NifCollisionRouting.isRootCollisionNode(av);
+        boolean colHere = inCol || (rcn && !autogen);
+        // bulletnifloader.cpp:216-230 @ f4bec41: a RootCollisionNode
+        // met while autogenerating prunes only when the file already
+        // routes Camera (empty root collision node, or NCC);
+        // otherwise it is treated as a plain node and walked through.
+        if (rcn && autogen && routing == VisualCollision.CAMERA) {
             return;
         }
         if ((autogen || colHere) && av instanceof NiTriBasedGeom geom && geom.skin < 0
             && !skipDrawable(geom, markers, colHere)) {
-            addTris(nif, geom, world, out);
+            addTris(nif, geom, world, avoidHere ? avoidOut : out);
         }
         if (av instanceof NiNode group) {
             // OpenMW components/nifosg/nifloader.cpp:535 @ f4bec41: a switch
@@ -178,14 +206,14 @@ public final class CollisionMesh {
                         : Math.max(0, Math.min(sw.initialIndex, group.children.size() - 1));
                     NifRecord rec = nif.get(group.children.get(pick));
                     if (rec instanceof NiAvObject child) {
-                        walk(nif, child, world, autogen, colHere, markers, out);
+                        walk(nif, child, world, autogen, colHere, avoidHere, markers, routing, out, avoidOut);
                     }
                 }
             } else {
                 for (int childIdx : group.children) {
                     NifRecord rec = nif.get(childIdx);
                     if (rec instanceof NiAvObject child) {
-                        walk(nif, child, world, autogen, colHere, markers, out);
+                        walk(nif, child, world, autogen, colHere, avoidHere, markers, routing, out, avoidOut);
                     }
                 }
             }

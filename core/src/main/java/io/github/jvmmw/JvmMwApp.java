@@ -8810,7 +8810,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (mwHost == null) {
                         throw new IllegalStateException("world not available in this context");
                     }
-                    return mwHost.localsForRef(ref);
+                    return mwHost.localsForRef(ref, mwCellKey());
                 },
                 () -> loadedCell != null ? loadedCell.factions
                     : luaEsm == null ? java.util.Map.of() : luaEsm.factions,
@@ -8832,7 +8832,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                         if (scriptId == null || scriptId.isEmpty()) {
                             return false;
                         }
-                        mwHost.manager().run(scriptId, mwHost.contextFor(mwHost.localsForRef(ref), ref));
+                        mwHost.manager().run(scriptId,
+                            mwHost.contextFor(mwHost.localsForRef(ref, mwCellKey()), ref));
                         return true;
                     } catch (Throwable failure) {
                         if (!mwErrorLogged) {
@@ -9134,6 +9135,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                 @Override
                 public boolean getPlayerSleeping() {
                     return playerSleepingNow();
+                }
+
+                @Override
+                public boolean toggleScripts() {
+                    if (mwHost == null) {
+                        return false;
+                    }
+                    boolean enabled = !mwHost.isScriptsEnabled();
+                    mwHost.setScriptsEnabled(enabled);
+                    return enabled;
                 }
 
                 // travelwindow.cpp:185-187 @ f4bec41.
@@ -10050,7 +10061,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             // Startup globals: 'main' + SSCR ids (globalscripts.cpp:192-218 @ f4bec41).
             mwHost.manager().getGlobalScripts().addStartup();
             dialogueVmRunner = new io.github.jvmmw.mwscript.DialogueScriptRunner(mwHost, world,
-                mwHost.dialogueCompilerContext());
+                mwHost.dialogueCompilerContext(), this::mwCellKey);
             Gdx.app.log("JVM-MW", "MWScript host ready");
         } catch (Throwable failure) {
             mwHost = null;
@@ -17035,6 +17046,16 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     /** Run this cell's scripted refs (parent wiring; by-ref activation itself deferred). */
+    /** Cell qualifier for MWScript locals keys (Batch AN): interior
+     *  cells by name, exterior by grid; null before a cell loads. */
+    private String mwCellKey() {
+        if (loadedCell == null) {
+            return null;
+        }
+        return loadedCell.interior ? "i:" + loadedCell.name
+            : "g:" + loadedCell.gridX + "," + loadedCell.gridY;
+    }
+
     private void runMwScriptedRefs() {
         if (mwHost == null || mwWorld == null || loadedCell == null || isLoading()) {
             return;
@@ -17085,12 +17106,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (!mwScanSet.containsKey(ref)) {
                     it.remove();
                     mwScriptedSet.remove(ref);
-                    mwHost.forgetRef(ref);
+                    mwHost.forgetRef(ref, mwCellKey());
                 }
             }
             for (Object ref : mwScriptedRefs) {
-                String scriptId = mwWorld.scriptOf(ref);
-                mwHost.manager().run(scriptId, mwHost.contextFor(mwHost.localsForRef(ref), ref));
+                mwHost.runAttachedScript(ref, mwCellKey());
             }
             runMwScriptedItems();
         } catch (Throwable failure) {
@@ -17181,7 +17201,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         try {
-            mwHost.manager().runGlobalScripts();
+            mwHost.tickGlobalScripts();
         } catch (Throwable failure) {
             if (!mwErrorLogged) {
                 mwErrorLogged = true;
@@ -17285,7 +17305,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 camera.position.set(tmpCamPos.set(tmpHead)
                     .add(lookDir.x * -dist, lookDir.y * -dist, lookDir.z * -dist));
                 camera.position.y += dist * 0.22f;
-                if (dist <= 96f || !BulletWorld.blockedSegment(tmpHead.x, tmpHead.y, tmpHead.z,
+                if (dist <= 96f || !BulletWorld.cameraSegment(tmpHead.x, tmpHead.y, tmpHead.z,
                         camera.position.x, camera.position.y, camera.position.z)) {
                     break;
                 }
@@ -17373,6 +17393,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             // OpenMW engine.cpp:250-257 @ f4bec41: local scripts, then global
             // scripts, then markCellAsUnchanged (the CellChanged level flag
             // stays up for every poll in both passes of the entry frame).
+            mwHost.setPaused(calendar.isPaused());
+            mwHost.setMainMenuOpen(chargenActive
+                || (uiStack != null && uiStack.topScreen() == mainMenuScreen));
             runMwScriptedRefs();
             runMwGlobalScripts();
             mwCellChanged = false;
