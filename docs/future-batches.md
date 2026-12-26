@@ -303,6 +303,24 @@ behind: the headless `DebugCli` path stays single-file until
 merged discovery is bound there; overlay pixels are
 VISUAL-unverified.
 
+### Batch AA — shipped, with seams left
+
+Hostile-versus-hostile LOS is per-target now: the cache slot keys
+by target identity (null = player), a switch refreshes
+immediately on the upstream 0.5s cadence, and combat callers
+raycast to the actual foe. Player-sense behavior is unchanged.
+Awareness rolls for actor-versus-actor senses remain
+player-coupled (pre-existing). Groundcover and avatar caches now
+carry content stamps: a stale groundcover store rebuilds in
+place on the next exterior load, the inventory preview avatar
+drops and reseeds at the reload swap, and the GPU/part caches
+record the generation without clearing (their path keys are
+load-order invariant). Wolf sounds: the transform itself is
+silent upstream; the real sounds are the WolfEquip one-shot on
+weapon-type change while werewolf (wired for player and NPCs)
+and the WolfRun loop while running unarmed — the loop lifecycle
+needs voice management and stays in the pool.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -318,7 +336,6 @@ VISUAL need a GL run to confirm.
 
 ### AI, dialogue, and quests
 
-- Hostile-versus-hostile line-of-sight (still player-cached). M
 - Proximity greeting trigger system (no trigger exists; the
   `withinHelloRange` helpers are ready). M
 - Pathgrid flee destinations. M
@@ -357,9 +374,8 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - Socucius dialogue sequencing in chargen. M
-- Plugin seam: groundcover/avatar caches rebuilt on load-order
-  change. S
-- Wolf sounds, projectile silver (melee silver shipped). S each
+- WolfRun werewolf run loop (equip one-shot shipped Batch AA),
+  projectile silver (melee silver shipped). S each
 - Vampire contraction particle. S
 - OpenMW save import gaps beyond the read-only v1 conversion
   (writes stay disabled by design). M
