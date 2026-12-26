@@ -438,6 +438,22 @@ Left behind: grass wind, shadow casting, and reflection pieces plus
 batch eviction on cell unload; the instanced GL draw is
 VISUAL-unverified until a GL run confirms divisor state.
 
+### Batch AI — shipped, with seams left
+
+NPC-versus-NPC hull collision: path steps now clip against every
+other living actor hull already computed in the cell, with the
+upstream contact stop, margin backoff, and tangent slide; pairs
+whose hulls are not yet computed (beyond the near-player range)
+pass through. Positional voice: dialogue and script Say lines play
+their INFO sound file at the actor over the voice GMST ranges
+instead of being looked up as SOUN records (they were silent);
+the player flattens to 2D, and the dialogue-open greeting voice
+stays unplayed as upstream. Grass batches now evict by model and
+tile prefix when the cell builder disposes, so instanced buffers
+no longer leak across cell loads. Left behind: voice-type volume
+folding and per-actor voice interruption; hulls computed on demand
+for far pairs; all three are VISUAL-unverified in a GL run.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -462,10 +478,8 @@ VISUAL need a GL run to confirm.
 
 - Rotation modifiers, colliders, spawn-on-death playback
   (retained, not played). M each
-- Grass: wind/stomp/fade shaders, shadow casting, reflection,
-  batch eviction on cell unload (instanced draws shipped in
-  Batch AH). M each
-- NPC-versus-NPC hull collision. M
+- Grass: wind/stomp/fade shaders, shadow casting, reflection
+  (instanced draws shipped in Batch AH, eviction in Batch AI). M each
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -474,7 +488,6 @@ VISUAL need a GL run to confirm.
 
 ### Sound
 
-- Voice and greetings at the actor, positional. M
 - Full ambient mix parity beyond region music and FX gains. M
 
 ### Systems and correctness
