@@ -1958,6 +1958,15 @@ public final class CombatRules {
                                           boolean unaware, boolean blockAngleOk, boolean defenderStill,
                                           boolean critical, int hitRoll, int blockRoll,
                                           boolean alwaysHit, boolean normalWeapon) {
+        return resolveInternal(rawDamage, attacker, defender, unaware, blockAngleOk, defenderStill,
+            critical, hitRoll, blockRoll, alwaysHit, normalWeapon, 0, false);
+    }
+
+    private static Strike resolveInternal(double rawDamage, Fighter attacker, Fighter defender,
+                                          boolean unaware, boolean blockAngleOk, boolean defenderStill,
+                                          boolean critical, int hitRoll, int blockRoll,
+                                          boolean alwaysHit, boolean normalWeapon,
+                                          int projectileWeaponFlags, boolean victimIsNpcWerewolf) {
         Fighter att = orEmpty(attacker);
         Fighter def = orEmpty(defender);
         double fatigueCost = attackFatigueCost(att);
@@ -1974,6 +1983,12 @@ public final class CombatRules {
         // critical flag carries the knocked-down-or-unaware state.
         damage = resistNormalWeaponDamage(damage, normalWeapon,
             def.resistNormalWeapons, def.weaknessToNormalWeapons);
+        // OpenMW combat.cpp:272 @ f4bec41 (projectileHit): the werewolf
+        // silver multiplier reads the projectile record and lands after
+        // normal-weapon resistance, before the knockout multiplier.
+        // Melee callers pass no projectile flags here; they pre-apply
+        // the same helper to the raw damage instead.
+        damage = applyWerewolfSilverMult((float) damage, projectileWeaponFlags, victimIsNpcWerewolf);
         if (critical) {
             damage *= KO_DAMAGE_MULT;
         }
@@ -2028,6 +2043,27 @@ public final class CombatRules {
                                        boolean alwaysHit, boolean projectileNormalWeapon) {
         return resolveInternal(rawDamage, attacker, defender, unaware, false, false,
             critical, hitRoll, 0, alwaysHit, projectileNormalWeapon);
+    }
+
+    /**
+     * As {@link #resolveRanged(double, Fighter, Fighter, boolean, boolean, int, boolean, boolean)}
+     * with the projectile-side silver verdict: OpenMW combat.cpp:209-222,272
+     * @ f4bec41 (applyWerewolfDamageMult inside projectileHit) reads the
+     * silver flag off the projectile record, never the launcher: the ammo
+     * record for a bow or crossbow shot, the thrown weapon itself when it
+     * is its own projectile. Callers pass that record's weapon flags (0
+     * when there is no projectile record) and fold the victim's isNpc and
+     * isWerewolf checks into victimIsNpcWerewolf. The multiplier lands
+     * after normal-weapon resistance and before the knockout multiplier
+     * (combat.cpp:269-288 @ f4bec41), then armor.
+     */
+    public static Strike resolveRanged(double rawDamage, Fighter attacker, Fighter defender,
+                                       boolean unaware, boolean critical, int hitRoll,
+                                       boolean alwaysHit, boolean projectileNormalWeapon,
+                                       int projectileWeaponFlags, boolean victimIsNpcWerewolf) {
+        return resolveInternal(rawDamage, attacker, defender, unaware, false, false,
+            critical, hitRoll, 0, alwaysHit, projectileNormalWeapon,
+            projectileWeaponFlags, victimIsNpcWerewolf);
     }
 
     private static Fighter orEmpty(Fighter fighter) {

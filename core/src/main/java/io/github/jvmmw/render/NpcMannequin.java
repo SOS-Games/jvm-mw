@@ -17,6 +17,7 @@ import io.github.jvmmw.actor.ActivatePackageRules;
 import io.github.jvmmw.actor.PlayerBodyRules;
 import io.github.jvmmw.actor.PlayerIdentity;
 import io.github.jvmmw.actor.SpentProjectileRules;
+import io.github.jvmmw.actor.SwingTimingRules;
 import io.github.jvmmw.actor.PlayerStats;
 import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.debug.DebugVars;
@@ -1853,12 +1854,84 @@ public final class NpcMannequin {
         NpcActor actor = animAvatar();
         if (actor != null) {
             actor.weaponObj = weapon;
+            actor.swingAnimSpeed = 0f;
             playAttackAnim(actor, attackType);
             String played = actor.idle != null && actor.idle.group != null
                 ? actor.idle.group : "-";
             lastSwing = (weapon != null ? weapon.id : "-") + ":"
                 + (weapon != null ? weapon.weaponType : -99) + ":" + played;
         }
+    }
+
+    /** Player wind-up segment on the avatar ({@code <type> start} to {@code <type> max attack}); sets the weapon-speed clip clock. */
+    public void playerWindUpAnim(EsmObject weapon, int attackType) {
+        NpcActor actor = animAvatar();
+        if (actor == null) {
+            return;
+        }
+        actor.weaponObj = weapon;
+        String type = CombatRules.attackTypeName(attackType);
+        String group = weapon != null ? CombatRules.weaponAnimGroup(weapon.weaponType) : "handtohand";
+        boolean ok = playWindUpSegment(actor, group, type);
+        if (!ok && !"handtohand".equals(group)) {
+            ok = playWindUpSegment(actor, "handtohand", type);
+        }
+        if (ok) {
+            actor.specialIdle = true;
+        }
+        actor.swingAnimSpeed = weapon != null && weapon.weaponSpeed > 0f ? weapon.weaponSpeed : 1f;
+        lastSwing = (weapon != null ? weapon.id : "-") + ":windup:" + group;
+    }
+
+    /** Player release segment on the avatar (max attack to hit, entered by strength). */
+    public void playerReleaseAnim(EsmObject weapon, int attackType, float strength) {
+        NpcActor actor = animAvatar();
+        if (actor == null) {
+            return;
+        }
+        actor.weaponObj = weapon;
+        String type = CombatRules.attackTypeName(attackType);
+        String group = weapon != null ? CombatRules.weaponAnimGroup(weapon.weaponType) : "handtohand";
+        if (!playReleaseSegment(actor, group, type, strength) && !"handtohand".equals(group)) {
+            playReleaseSegment(actor, "handtohand", type, strength);
+        }
+    }
+
+    /** Player follow segment on the avatar; clears the weapon-speed clip clock. */
+    public void playerFollowAnim(EsmObject weapon, int attackType, float strength) {
+        NpcActor actor = animAvatar();
+        if (actor == null) {
+            return;
+        }
+        actor.weaponObj = weapon;
+        String type = CombatRules.attackTypeName(attackType);
+        String group = weapon != null ? CombatRules.weaponAnimGroup(weapon.weaponType) : "handtohand";
+        if (!playFollowSegment(actor, group, type, strength) && !"handtohand".equals(group)) {
+            playFollowSegment(actor, "handtohand", type, strength);
+        }
+        actor.swingAnimSpeed = 0f;
+    }
+
+    /** Current time inside {@code group} on the player avatar, or -1 when not playing it. */
+    public float playerAnimTime(String group) {
+        NpcActor actor = animAvatar();
+        if (actor == null || actor.idle == null || group == null
+                || !group.equalsIgnoreCase(actor.idle.group)) {
+            return -1f;
+        }
+        return actor.idle.time;
+    }
+
+    /** Time of {@code <group>: <event>} on the player avatar's kf, or -1. */
+    public float playerTextKeyTime(String group, String event) {
+        NpcActor actor = animAvatar();
+        return actor == null ? -1f : swingTextKeyTime(actor.kf, group, event);
+    }
+
+    /** The avatar's current clip reached its stop (release or follow segment end). */
+    public boolean playerSwingAnimFinished() {
+        NpcActor actor = animAvatar();
+        return actor != null && idleFinished(actor);
     }
 
     /** Player bow or crossbow clip on the avatar body: draw on begin, follow-through on release. */
@@ -4056,6 +4129,7 @@ public final class NpcMannequin {
     /** OpenMW aicombat.cpp:697-704 @ f4bec41 (stopAttack): only the combat-move strafe clears. */
     private static void stopAttack(NpcActor actor) {
         actor.combatMoveStrafe = 0f;
+        clearPendingSwing(actor);
     }
 
     private int itemCount(NpcActor actor, String itemIdLower) {
@@ -4749,12 +4823,13 @@ public final class NpcMannequin {
     // (canFightNow). The flee decision reads the selection's
     // anti-flee rating. Attack decisions run only on reaction
     // ticks (aitimer.hpp @ f4bec41) with the cooldown stepping by
-    // the nominal 0.25s; chase and turn stay per-frame, and the
-    // wind-up hold (updateAttack) is not modeled yet, so the
-    // sampled strength stands in for the release crossing.
+    // the nominal 0.25s; chase and turn stay per-frame. Melee swings
+    // run the SwingTimingRules wind-up/release/hit-key machine
+    // (updatePendingSwing, per frame); a swing whose clips or keys
+    // are missing resolves at once (legacySwingHit).
     // Ledgers: docs/parity/apps_openmw_mwmechanics_aicombat.cpp.md and
     // docs/parity/apps_openmw_mwmechanics_aicombataction.cpp.md.
-    /** OpenMW character.cpp:1257 @ f4bec41: strength sampled at release (no wind-up hold yet). */
+    /** Strength for the immediate paths (ranged draw, legacy melee fallback); timed melee samples at release. */
     private void sampleAttackStrength(NpcActor actor) {
         actor.strengthTarget = combatRng.nextFloat();
         actor.sampledStrength = actor.creature
@@ -4828,6 +4903,9 @@ public final class NpcMannequin {
         if (!mayFight) {
             stopAttack(actor);
         }
+        if (actor.swing != null) {
+            updatePendingSwing(actor);
+        }
         if (inRange && mayFight) {
             // OpenMW aicombat.cpp:533-578 @ f4bec41 startCombatMove: melee
             // dodge sidesteps (player flanking past 45 degrees, or a
@@ -4884,16 +4962,10 @@ public final class NpcMannequin {
                     }
                 }
                 if (actor.attackCooldownLeft <= 0f) {
-                    if (!hitPoseLocked(actor)
+                    if (actor.swing == null && !hitPoseLocked(actor)
                         && CombatRules.inHitArc(Math.sin(actor.yaw), Math.cos(actor.yaw), dx, dy)
                         && swingContactOk(actor)) {
-                        sampleAttackStrength(actor);
-                        if (foeIsPlayer) {
-                            actorStrike(actor);
-                        } else {
-                            actorStrikeActor(actor, combatFoe);
-                        }
-                        actor.attackCooldownLeft = (float) actorCooldown(actor);
+                        startMeleeSwing(actor);
                     }
                 } else {
                     actor.attackCooldownLeft -= CombatRules.AI_REACTION_TIME;
@@ -5615,19 +5687,19 @@ public final class NpcMannequin {
         CombatRules.Fighter att = attackerFighter(actor);
         // OpenMW aicombat.cpp:730-749 @ f4bec41: NPC weapon swings weight
         // slash/chop/thrust by damage averages; fists and creatures roll uniform.
-        int attackType = !actor.creature && actor.weaponObj != null
-            ? CombatRules.chooseBestAttack(actor.weaponObj, combatRng.nextFloat())
-            : combatRng.nextInt(3);
-        playAttackAnim(actor, attackType);
+        // A timed swing (actor.swing) already rolled its type, played the
+        // segmented clips, and swished at release; only the resolve remains.
+        int attackType = actor.swing != null ? actor.swingAttackType
+            : !actor.creature && actor.weaponObj != null
+                ? CombatRules.chooseBestAttack(actor.weaponObj, combatRng.nextFloat())
+                : combatRng.nextInt(3);
+        if (actor.swing == null) {
+            playAttackAnim(actor, attackType);
+        }
         double draw = actor.sampledStrength;
-        // character.cpp:1259-1268, 3034-3053 @ f4bec41: swish at the attacker.
-        playPositionalCombatSound(actor.creature ? null : actor.weaponObj,
-            io.github.jvmmw.esm.CombatSoundRules.Kind.SWING,
-            !actor.creature && actor.weaponObj == null,
-            !actor.creature && actor.stats != null && actor.stats.isWerewolf(), false, null,
-            actor.tesPos[0], actor.tesPos[1], actor.tesPos[2],
-            io.github.jvmmw.esm.CombatSoundRules.swingVolume(draw),
-            io.github.jvmmw.esm.CombatSoundRules.swingPitch(draw));
+        if (actor.swing == null) {
+            playSwingSwish(actor, draw);
+        }
         double raw;
         if (actor.creature) {
             raw = CombatRules.creatureDamage(actor.creaRecord, attackType, draw, att.strength);
@@ -5734,19 +5806,17 @@ public final class NpcMannequin {
             actor.drawState = CombatRules.DRAW_WEAPON;
         }
         CombatRules.Fighter att = attackerFighter(actor);
-        int attackType = !actor.creature && actor.weaponObj != null
-            ? CombatRules.chooseBestAttack(actor.weaponObj, combatRng.nextFloat())
-            : combatRng.nextInt(3);
-        playAttackAnim(actor, attackType);
+        int attackType = actor.swing != null ? actor.swingAttackType
+            : !actor.creature && actor.weaponObj != null
+                ? CombatRules.chooseBestAttack(actor.weaponObj, combatRng.nextFloat())
+                : combatRng.nextInt(3);
+        if (actor.swing == null) {
+            playAttackAnim(actor, attackType);
+        }
         double draw = actor.sampledStrength;
-        // character.cpp:1259-1268, 3034-3053 @ f4bec41: swish at the attacker.
-        playPositionalCombatSound(actor.creature ? null : actor.weaponObj,
-            io.github.jvmmw.esm.CombatSoundRules.Kind.SWING,
-            !actor.creature && actor.weaponObj == null,
-            !actor.creature && actor.stats != null && actor.stats.isWerewolf(), false, null,
-            actor.tesPos[0], actor.tesPos[1], actor.tesPos[2],
-            io.github.jvmmw.esm.CombatSoundRules.swingVolume(draw),
-            io.github.jvmmw.esm.CombatSoundRules.swingPitch(draw));
+        if (actor.swing == null) {
+            playSwingSwish(actor, draw);
+        }
         double raw;
         boolean targetParalyzed = effectAggregate(target.effects, MagicRules.EFFECT_PARALYZE) > 0;
         boolean targetKnockedDown = target.stats != null && target.stats.getKnockedDown();
@@ -6002,13 +6072,234 @@ public final class NpcMannequin {
     }
 
     /**
+     * Start a timed melee swing at the combat decision point
+     * (aicombat.cpp:645-684 @ f4bec41 startAttackIfReady): roll the
+     * attack type and strength target, charge the cooldown, and play
+     * the wind-up segment ({@code <type> start} to
+     * {@code <type> max attack}, character.cpp:1704-1718 @ f4bec41).
+     * Creatures play their whole attack1-3 clip (random animations
+     * never wind up). A swing whose clips or hit key are missing
+     * resolves at once through {@link #legacySwingHit}.
+     */
+    private void startMeleeSwing(NpcActor actor) {
+        if (actor.weaponObj != null) {
+            actor.drawState = CombatRules.DRAW_WEAPON;
+        }
+        int attackType = !actor.creature && actor.weaponObj != null
+            ? CombatRules.chooseBestAttack(actor.weaponObj, combatRng.nextFloat())
+            : combatRng.nextInt(3);
+        actor.strengthTarget = combatRng.nextFloat();
+        float fallbackRoll = combatRng.nextFloat();
+        String type = CombatRules.attackTypeName(attackType);
+        float minAttack = -1f;
+        float maxAttack = -1f;
+        float hitTime;
+        String group;
+        if (actor.creature) {
+            if (!playAttackAnim(actor, attackType) || actor.idle == null) {
+                legacySwingHit(actor);
+                return;
+            }
+            group = actor.idle.group;
+            hitTime = swingTextKeyTime(actor.kf, group, "hit");
+        } else {
+            String weaponGroup = actor.weaponObj != null
+                ? CombatRules.weaponAnimGroup(actor.weaponObj.weaponType) : "handtohand";
+            if (playWindUpSegment(actor, weaponGroup, type)) {
+                group = weaponGroup;
+            } else if (!"handtohand".equals(weaponGroup)
+                    && playWindUpSegment(actor, "handtohand", type)) {
+                group = "handtohand";
+            } else {
+                legacySwingHit(actor);
+                return;
+            }
+            minAttack = swingTextKeyTime(actor.kf, group, type + " min attack");
+            maxAttack = swingTextKeyTime(actor.kf, group, type + " max attack");
+            hitTime = swingTextKeyTime(actor.kf, group, type + " hit");
+            if (maxAttack < 0f || !(maxAttack < hitTime)) {
+                legacySwingHit(actor);
+                return;
+            }
+            actor.specialIdle = true;
+        }
+        actor.swing = new SwingTimingRules();
+        actor.swingAttackType = attackType;
+        actor.swingGroup = group;
+        actor.swingWeapon = actor.weaponObj;
+        actor.swingMinAttack = minAttack;
+        actor.swingMaxAttack = maxAttack;
+        actor.swingHitTime = hitTime;
+        actor.swingFallbackRoll = fallbackRoll;
+        actor.swingAnimSpeed = !actor.creature && actor.weaponObj != null
+            && actor.weaponObj.weaponSpeed > 0f ? actor.weaponObj.weaponSpeed : 1f;
+        actor.attackCooldownLeft = (float) actorCooldown(actor);
+        updatePendingSwing(actor);
+    }
+
+    /** Immediate strike for a swing with no usable wind-up or hit key; the pre-timing behavior. */
+    private void legacySwingHit(NpcActor actor) {
+        sampleAttackStrength(actor);
+        NpcActor foe = actor.combatTarget;
+        boolean foeIsPlayer = foe == null || foe.dead || foe.vitals.dead();
+        if (foeIsPlayer) {
+            actorStrike(actor);
+        } else {
+            actorStrikeActor(actor, foe);
+        }
+        actor.attackCooldownLeft = (float) actorCooldown(actor);
+    }
+
+    /**
+     * Tick the live swing once per combat frame (aicombat.cpp:686-695
+     * updateAttack hold, character.cpp:1725-1755 release,
+     * :1088-1112 hit key @ f4bec41). The NPC hold verdict samples the
+     * wind-up clip clock against the rolled target; release plays
+     * the release segment and the swish, the hit key resolves the
+     * strike exactly once, and the follow segment ends the swing.
+     * A replaced clip, a flinch, a weapon swap, or lost combat
+     * cancels the swing with no strike.
+     */
+    private void updatePendingSwing(NpcActor actor) {
+        SwingTimingRules swing = actor.swing;
+        if (swing == null) {
+            return;
+        }
+        if (actor.dead || !actorInCombat(actor) || hitPoseLocked(actor) || actor.idle == null
+                || actor.swingGroup == null || !actor.swingGroup.equalsIgnoreCase(actor.idle.group)
+                || actor.weaponObj != actor.swingWeapon) {
+            clearPendingSwing(actor);
+            return;
+        }
+        boolean randomAnim = actor.creature;
+        float animTime = actor.idle.time;
+        boolean held = randomAnim || SwingTimingRules.npcHold(false, animTime,
+            actor.swingMinAttack, actor.swingMaxAttack, true, actor.strengthTarget);
+        SwingTimingRules.Phase phaseBefore = swing.phase();
+        boolean hitKeyReached = actor.swingHitTime < 0f || animTime >= actor.swingHitTime;
+        boolean followReady = phaseBefore == SwingTimingRules.Phase.RELEASE
+            && actor.swingHitTime >= 0f && animTime >= actor.swingHitTime;
+        boolean followFinished = phaseBefore == SwingTimingRules.Phase.FOLLOW
+            && idleFinished(actor);
+        SwingTimingRules.Step step = swing.tick(new SwingTimingRules.Input(held, true, false,
+            randomAnim, animTime, actor.swingMinAttack, actor.swingMaxAttack,
+            actor.swingFallbackRoll, hitKeyReached, followReady, followFinished));
+        String type = CombatRules.attackTypeName(actor.swingAttackType);
+        if (step.released()) {
+            actor.sampledStrength = step.strength();
+            if (!randomAnim) {
+                playReleaseSegment(actor, actor.swingGroup, type, step.strength());
+            }
+            playSwingSwish(actor, step.strength());
+        }
+        if (step.hitMoment()) {
+            NpcActor foe = actor.combatTarget;
+            boolean foeIsPlayer = foe == null || foe.dead || foe.vitals.dead();
+            if (foeIsPlayer) {
+                actorStrike(actor);
+            } else {
+                actorStrikeActor(actor, foe);
+            }
+        }
+        if (step.followStarted() && !randomAnim) {
+            playFollowSegment(actor, actor.swingGroup, type, actor.sampledStrength);
+        }
+        if (step.finished()) {
+            clearPendingSwing(actor);
+        }
+    }
+
+    /** Drop the live swing without a strike; the sampled strength stays on the actor. */
+    private static void clearPendingSwing(NpcActor actor) {
+        if (actor.swing != null) {
+            actor.swing.cancel();
+        }
+        actor.swing = null;
+        actor.swingGroup = null;
+        actor.swingWeapon = null;
+        actor.swingAnimSpeed = 0f;
+        actor.swingMinAttack = -1f;
+        actor.swingMaxAttack = -1f;
+        actor.swingHitTime = -1f;
+    }
+
+    /** Wind-up segment: {@code <type> start} to {@code <type> max attack} (character.cpp:1704-1718 @ f4bec41). */
+    private boolean playWindUpSegment(NpcActor actor, String group, String type) {
+        setHeldStance(actor, false);
+        return playGroup(actor, group, type + " start", type + " max attack", false, true);
+    }
+
+    /**
+     * Release segment: {@code <type> max attack} to {@code <type> hit},
+     * entered part-way by strength (character.cpp:1761-1787 @ f4bec41).
+     */
+    private boolean playReleaseSegment(NpcActor actor, String group, String type, float strength) {
+        boolean ok = playGroup(actor, group, type + " max attack", type + " hit", false, true);
+        if (!ok || actor.idle == null) {
+            return ok;
+        }
+        float minAttack = swingTextKeyTime(actor.kf, group, type + " min attack");
+        float maxAttack = swingTextKeyTime(actor.kf, group, type + " max attack");
+        float minHit = swingTextKeyTime(actor.kf, group, type + " min hit");
+        float hit = swingTextKeyTime(actor.kf, group, type + " hit");
+        float startPoint = SwingTimingRules.releaseStartPoint(strength, minAttack, maxAttack, minHit, hit);
+        if (maxAttack >= 0f && hit > maxAttack) {
+            float t = maxAttack + startPoint * (hit - maxAttack);
+            if (t > actor.idle.time) {
+                actor.idle.time = t;
+            }
+        }
+        return ok;
+    }
+
+    /** Follow segment for the strength band (character.cpp:1792-1812 @ f4bec41), large then small as fallbacks. */
+    private boolean playFollowSegment(NpcActor actor, String group, String type, float strength) {
+        String band = SwingTimingRules.followBand(strength);
+        if (playGroup(actor, group, type + " " + band + " follow start",
+                type + " " + band + " follow stop", false, true)) {
+            return true;
+        }
+        if (!"large".equals(band) && playGroup(actor, group, type + " large follow start",
+                type + " large follow stop", false, true)) {
+            return true;
+        }
+        return playGroup(actor, group, type + " small follow start",
+            type + " small follow stop", false, true);
+    }
+
+    /** Time of {@code <group>: <event>} in a kf, or -1 (same exact match as {@link #actorTextKeyTime}). */
+    private static float swingTextKeyTime(KfFile kf, String group, String event) {
+        if (kf == null || group == null || event == null) {
+            return -1f;
+        }
+        String want = group + ": " + event;
+        for (KfFile.TextKey key : kf.textKeys) {
+            if (want.equalsIgnoreCase(key.text)) {
+                return key.time;
+            }
+        }
+        return -1f;
+    }
+
+    /** Swing swish at the attacker (character.cpp:1259-1268 @ f4bec41 prepareHit). */
+    private void playSwingSwish(NpcActor actor, double draw) {
+        playPositionalCombatSound(actor.creature ? null : actor.weaponObj,
+            io.github.jvmmw.esm.CombatSoundRules.Kind.SWING,
+            !actor.creature && actor.weaponObj == null,
+            !actor.creature && actor.stats != null && actor.stats.isWerewolf(), false, null,
+            actor.tesPos[0], actor.tesPos[1], actor.tesPos[2],
+            io.github.jvmmw.esm.CombatSoundRules.swingVolume(draw),
+            io.github.jvmmw.esm.CombatSoundRules.swingPitch(draw));
+    }
+
+    /**
      * Swing clip for an actor strike, one shot. Creatures use attack1-3 by
      * attack type. People use their weapon group's segment for the rolled
      * attack type ({@code <type> start} to {@code <type> small follow stop};
      * the groups carry no plain start/stop keys), falling back to the
      * large follow stop, then to fists.
      */
-    private void playAttackAnim(NpcActor actor, int attackType) {
+    private boolean playAttackAnim(NpcActor actor, int attackType) {
         setHeldStance(actor, false);
         boolean ok;
         if (actor.creature) {
@@ -6031,6 +6322,7 @@ public final class NpcMannequin {
         if (ok) {
             actor.specialIdle = true;
         }
+        return ok;
     }
 
     /** Flinch clip when a landed hit damages this actor, one shot. */
@@ -6266,7 +6558,9 @@ public final class NpcMannequin {
             && CombatRules.isNormalWeapon(true, projectileRecord.weaponFlags,
                 projectileRecord.enchantId != null && !projectileRecord.enchantId.isEmpty());
         CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, defender, hitUnaware, knockout,
-            rng.nextInt(100), DebugVars.balancedCombat, projectileNormal);
+            rng.nextInt(100), DebugVars.balancedCombat, projectileNormal,
+            projectileRecord != null ? projectileRecord.weaponFlags : 0,
+            !actor.creature && actor.stats != null && actor.stats.isWerewolf());
         // combat.cpp:281-288 @ f4bec41: unaware (not knocked-down) victim
         // takes the critical damage sound; healthDamage=true carries the
         // resolver gate only (upstream ranged has no healthdmg term).
@@ -6382,7 +6676,8 @@ public final class NpcMannequin {
             && CombatRules.isNormalWeapon(true, projectileRecord.weaponFlags,
                 projectileRecord.enchantId != null && !projectileRecord.enchantId.isEmpty());
         CombatRules.Strike strike = CombatRules.resolveRanged(raw, attacker, playerFighter, false, false,
-            rng.nextInt(100), DebugVars.balancedCombat, projectileNormal);
+            rng.nextInt(100), DebugVars.balancedCombat, projectileNormal,
+            projectileRecord != null ? projectileRecord.weaponFlags : 0, playerWerewolf);
         // OpenMW combat.cpp:248,265 @ f4bec41 (projectileHit): the launcher
         // wears on the shot's resolution, hit or miss. rangedStrike owns
         // the NPC-victim half; this covers shots landing on the player.
@@ -7606,9 +7901,9 @@ public final class NpcMannequin {
     }
 
     // OpenMW aicombat.cpp:663-679 @ f4bec41 (startAttackIfReady)
-    // cooldown store: base delay plus the 0.to99 roll. Reaction
-    // ticks step it by the nominal 0.25s (combatStep); the wind-up
-    // hold is not modeled yet.
+    // cooldown store: base delay plus the 0.to99 roll, charged at
+    // swing start (aicombat.cpp:679 @ f4bec41). Reaction ticks step
+    // it by the nominal 0.25s (combatStep).
     private double actorCooldown(NpcActor actor) {
         float base = actor.creature ? CombatRules.COMBAT_DELAY_CREATURE : CombatRules.COMBAT_DELAY_NPC;
         return CombatRules.aiAttackCooldownSeconds(base, combatRng.nextInt(100));
@@ -9838,6 +10133,9 @@ public final class NpcMannequin {
     }
 
     private static float walkAnimDt(NpcActor actor, float dt) {
+        if (actor.swingAnimSpeed > 0f) {
+            return dt * actor.swingAnimSpeed;
+        }
         if (!actor.moving || dt < 1e-6f) {
             return dt;
         }
@@ -10243,6 +10541,17 @@ public final class NpcMannequin {
         float strengthTarget;
         /** Strength sampled at release (aicombat.cpp:686-695, character.cpp:1257 @ f4bec41). */
         float sampledStrength = 1f;
+        /** Live melee swing timing (SwingTimingRules); null between swings. */
+        SwingTimingRules swing;
+        int swingAttackType;
+        String swingGroup;
+        EsmObject swingWeapon;
+        float swingMinAttack = -1f;
+        float swingMaxAttack = -1f;
+        float swingHitTime = -1f;
+        float swingFallbackRoll;
+        /** Weapon-speed multiplier for the swing clip clock (character.cpp:1324, :1717 @ f4bec41); 0 = unscaled. */
+        float swingAnimSpeed;
         /** Rolled inventory counts live on {@link #store}; unseeded actors fall back to the template counts. */
         boolean storeSeeded;
         /** Known spells, abilities, and spent powers (spells.cpp @ f4bec41). */

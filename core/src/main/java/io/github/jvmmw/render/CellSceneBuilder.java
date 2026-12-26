@@ -2526,6 +2526,42 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Player wind-up segment on the avatar (timed swing start). */
+    public void playerWindUpAnim(EsmObject weapon, int attackType) {
+        if (mannequin != null) {
+            mannequin.playerWindUpAnim(weapon, attackType);
+        }
+    }
+
+    /** Player release segment on the avatar (timed swing release). */
+    public void playerReleaseAnim(EsmObject weapon, int attackType, float strength) {
+        if (mannequin != null) {
+            mannequin.playerReleaseAnim(weapon, attackType, strength);
+        }
+    }
+
+    /** Player follow segment on the avatar (timed swing follow-through). */
+    public void playerFollowAnim(EsmObject weapon, int attackType, float strength) {
+        if (mannequin != null) {
+            mannequin.playerFollowAnim(weapon, attackType, strength);
+        }
+    }
+
+    /** Current time inside {@code group} on the player avatar, or -1. */
+    public float playerAnimTime(String group) {
+        return mannequin == null ? -1f : mannequin.playerAnimTime(group);
+    }
+
+    /** Time of {@code <group>: <event>} on the player avatar's kf, or -1. */
+    public float playerTextKeyTime(String group, String event) {
+        return mannequin == null ? -1f : mannequin.playerTextKeyTime(group, event);
+    }
+
+    /** The avatar's current clip reached its stop. */
+    public boolean playerSwingAnimFinished() {
+        return mannequin != null && mannequin.playerSwingAnimFinished();
+    }
+
     /** Last player swing as weapon id:type:played group, for the F3 dump. */
     public String lastSwing() {
         return mannequin == null ? "-" : mannequin.lastSwing;

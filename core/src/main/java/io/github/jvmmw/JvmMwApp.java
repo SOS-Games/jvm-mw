@@ -883,6 +883,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Combat rolls for the player's swings. Actor strikes roll inside the mannequin. */
     private final Random combatRng = new Random();
     private float playerAttackCooldownLeft;
+    /** Timed player melee swing (SwingTimingRules); NPC swings tick inside the mannequin. */
+    private final io.github.jvmmw.actor.SwingTimingRules playerSwingTiming =
+        new io.github.jvmmw.actor.SwingTimingRules();
+    private EsmObject playerSwingWeapon;
+    private int playerSwingType = -1;
+    private float playerSwingStrength = 1f;
     /** Seconds the "You died" line stays on the status label after a respawn. */
     private float playerDeathLeft;
     private Skin skin;
@@ -3283,11 +3289,32 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         EsmObject weapon = meleeWeapon();
+        if (playerSwingTiming.phase() != io.github.jvmmw.actor.SwingTimingRules.Phase.READY) {
+            return;
+        }
         boolean hasWeapon = weapon != null;
         double speed = hasWeapon ? weapon.weaponSpeed : 1.0;
         playerAttackCooldownLeft = (float) CombatRules.attackCooldownSeconds(speed);
+        playerSwingWeapon = weapon;
+        playerSwingType = combatRng.nextInt(3);
+        playerSwingStrength = 1f;
+        cellBuilder.playerWindUpAnim(weapon, playerSwingType);
+    }
+
+    /**
+     * Timed-swing hit moment (character.cpp:1088-1112 @ f4bec41): the
+     * strike body formerly inline in playerAttack, at the sampled
+     * swing strength instead of a flat 1.0.
+     */
+    private void playerSwingStrike() {
+        if (cellBuilder == null || loadedCell == null || isLoading()) {
+            return;
+        }
+        EsmObject weapon = playerSwingWeapon;
+        boolean hasWeapon = weapon != null;
+        float swingStrength = playerSwingStrength;
         CombatRules.Fighter fighter = buildPlayerFighter();
-        fighter.attackStrength = 1.0;
+        fighter.attackStrength = swingStrength;
         int skillIdx = CombatRules.SKILL_HAND_TO_HAND;
         if (hasWeapon) {
             int weaponSkill = CombatRules.weaponSkillFor(weapon.weaponType);
@@ -3300,12 +3327,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (DebugVars.balancedCombat) {
             fighter.strength += Math.min(20, fighter.skill / 5);
         }
-        int attackType = combatRng.nextInt(3);
-        cellBuilder.playerSwingAnim(weapon, attackType);
-        // character.cpp:1249-1268 @ f4bec41: the swish plays at swing
-        // start for every class except Ranged, hit or miss.
-        playCombatSound(weapon, io.github.jvmmw.esm.CombatSoundRules.Kind.SWING,
-            !hasWeapon, false, null);
+        int attackType = playerSwingType;
         double reach = hasWeapon
             ? CombatRules.meleeReach(true, weapon.weaponReach > 0f ? weapon.weaponReach : 1.0, true)
             : CombatRules.meleeReach(false, 0.0, true);
@@ -3320,9 +3342,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         boolean targetWasDead = target == null || cellBuilder.vitalsOf(target) == null
             || cellBuilder.vitalsOf(target).dead();
         double raw = hasWeapon
-            ? CombatRules.weaponDamage(weapon, attackType, 1.0, fighter.strength,
+            ? CombatRules.weaponDamage(weapon, attackType, swingStrength, fighter.strength,
                 playerNormalizedHealth(weapon))
-            : CombatRules.handToHandDamage(fighter.skill, fighter.strength, 1.0,
+            : CombatRules.handToHandDamage(fighter.skill, fighter.strength, swingStrength,
                 victimParalyzed, victimKnockedDown, playerStats.isWerewolf(), 2,
                 scriptGlobalFloat("sWerewolfClawMult", 1f));
         // OpenMW combat.cpp:209-222 @ f4bec41: silver bites a werewolf victim.
@@ -3375,6 +3397,59 @@ public final class JvmMwApp extends ApplicationAdapter {
                 enemyTarget = target;
                 enemyBarLeft = ENEMY_BAR_TIME;
             }
+        }
+    }
+
+    /**
+     * Per-frame timed melee swing tick (SwingTimingRules): starts are
+     * owned by playerAttack presses; this drives release (strength
+     * sample + segment + swish), the hit-key strike, and follow.
+     */
+    private void tickPlayerSwing() {
+        if (cellBuilder == null || loadedCell == null || isLoading()
+                || uiStack == null || !"-".equals(uiStack.currentName())
+                || drawingRanged
+                || playerSwingTiming.phase() == io.github.jvmmw.actor.SwingTimingRules.Phase.READY) {
+            return;
+        }
+        EsmObject weapon = playerSwingWeapon;
+        String type = CombatRules.attackTypeName(Math.max(0, playerSwingType));
+        String group = weapon != null ? CombatRules.weaponAnimGroup(weapon.weaponType) : "handtohand";
+        float animTime = cellBuilder.playerAnimTime(group);
+        float minT = cellBuilder.playerTextKeyTime(group, type + " min attack");
+        float maxT = cellBuilder.playerTextKeyTime(group, type + " max attack");
+        float hitT = cellBuilder.playerTextKeyTime(group, type + " hit");
+        boolean cancel = weapon != null && meleeWeapon() != weapon;
+        io.github.jvmmw.actor.SwingTimingRules.Phase phase = playerSwingTiming.phase();
+        io.github.jvmmw.actor.SwingTimingRules.Step step = playerSwingTiming.tick(
+            new io.github.jvmmw.actor.SwingTimingRules.Input(
+                attackHeldKey || attackHeldMouse,
+                playerAttackCooldownLeft <= 0f && !playerVitals.dead(),
+                cancel,
+                false,
+                animTime, minT, maxT,
+                combatRng.nextFloat(),
+                hitT >= 0f && animTime >= hitT,
+                phase == io.github.jvmmw.actor.SwingTimingRules.Phase.RELEASE && hitT >= 0f && animTime >= hitT,
+                phase == io.github.jvmmw.actor.SwingTimingRules.Phase.FOLLOW
+                    && cellBuilder.playerSwingAnimFinished()));
+        if (step.cancelled() || step.finished()) {
+            playerSwingWeapon = null;
+            playerSwingType = -1;
+            return;
+        }
+        if (step.released()) {
+            playerSwingStrength = step.strength();
+            cellBuilder.playerReleaseAnim(weapon, playerSwingType, step.strength());
+            // character.cpp:1249-1268 @ f4bec41: the swish plays at release.
+            playCombatSound(weapon, io.github.jvmmw.esm.CombatSoundRules.Kind.SWING,
+                weapon == null, false, null);
+        }
+        if (step.hitMoment()) {
+            playerSwingStrike();
+        }
+        if (step.followStarted()) {
+            cellBuilder.playerFollowAnim(weapon, playerSwingType, step.strength());
         }
     }
 
@@ -4431,6 +4506,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (playerAttackCooldownLeft > 0f) {
             playerAttackCooldownLeft = Math.max(0f, playerAttackCooldownLeft - dt);
         }
+        tickPlayerSwing();
         if (drawingRanged) {
             if (cellBuilder == null || loadedCell == null || isLoading()
                 || uiStack == null || !"-".equals(uiStack.currentName())

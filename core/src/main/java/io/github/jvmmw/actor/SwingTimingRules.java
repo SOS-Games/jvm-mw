@@ -168,6 +168,33 @@ public final class SwingTimingRules {
     }
 
     /**
+     * Release-segment entry offset (character.cpp:1772-1782 @ f4bec41):
+     * {@code 1 - strength}, scaled by the min-hit window when the keys
+     * sit between max attack and hit:
+     * {@code (minHit - max) / (hit - max)}. The caller resumes the
+     * release clip at {@code max + startPoint * (hit - max)}; a
+     * full-strength swing enters at the hit key itself.
+     */
+    public static float releaseStartPoint(float strength, float minAttackTime, float maxAttackTime,
+                                          float minHitTime, float hitTime) {
+        float clamped = Float.isFinite(strength) ? Math.max(0f, Math.min(1f, strength)) : 0f;
+        float startPoint = 1f - clamped;
+        if (minAttackTime != -1f && minAttackTime < maxAttackTime
+                && maxAttackTime <= minHitTime && minHitTime < hitTime) {
+            startPoint *= (minHitTime - maxAttackTime) / (hitTime - maxAttackTime);
+        }
+        return Math.max(0f, Math.min(1f, startPoint));
+    }
+
+    /**
+     * Follow-through band name (character.cpp:1799-1803 @ f4bec41):
+     * small below 0.33, medium below 0.66, otherwise large.
+     */
+    public static String followBand(float strength) {
+        return strength < 0.33f ? "small" : strength < 0.66f ? "medium" : "large";
+    }
+
+    /**
      * readyToStartAttack gate (character.cpp:3000-3006 @ f4bec41):
      * no hit state beyond block, and the upper body is exactly
      * WeaponEquipped.

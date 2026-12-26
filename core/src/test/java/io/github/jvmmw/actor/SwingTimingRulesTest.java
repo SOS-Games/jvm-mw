@@ -249,4 +249,103 @@ class SwingTimingRulesTest {
         assertFalse(SwingTimingRules.readyToPrepareAttack(true, Phase.RELEASE));
         assertFalse(SwingTimingRules.readyToPrepareAttack(false, Phase.READY));
     }
+
+    @Test
+    void releaseStartPointScalesByMinHitWindow() {
+        // character.cpp:1777-1782 @ f4bec41: base 1 - strength, scaled
+        // by (minHit - max) / (hit - max) only when min attack is a real
+        // window and max <= minHit < hit. Window min 1, max 2, hit 3.
+        assertEquals(0.5f, SwingTimingRules.releaseStartPoint(0.5f, 1f, 2f, -1f, 3f), 1e-6);
+        assertEquals(1f, SwingTimingRules.releaseStartPoint(0f, 1f, 2f, -1f, 3f), 1e-6);
+        assertEquals(0f, SwingTimingRules.releaseStartPoint(1f, 1f, 2f, -1f, 3f), 1e-6);
+        // minHit 2.5: (1 - 0.5) * (2.5 - 2) / (3 - 2) = 0.5 * 0.5 = 0.25.
+        assertEquals(0.25f, SwingTimingRules.releaseStartPoint(0.5f, 1f, 2f, 2.5f, 3f), 1e-6);
+        // minHit at max: scale factor 0, entry at the hit key.
+        assertEquals(0f, SwingTimingRules.releaseStartPoint(0.5f, 1f, 2f, 2f, 3f), 1e-6);
+        // (1 - 0.25) * (2.25 - 2) / (3 - 2) = 0.75 * 0.25 = 0.1875.
+        assertEquals(0.1875f, SwingTimingRules.releaseStartPoint(0.25f, 1f, 2f, 2.25f, 3f), 1e-6);
+        // Outside max <= minHit < hit the base offset stands unscaled.
+        assertEquals(0.5f, SwingTimingRules.releaseStartPoint(0.5f, 1f, 2f, 1.5f, 3f), 1e-6);
+        assertEquals(0.5f, SwingTimingRules.releaseStartPoint(0.5f, 1f, 2f, 3f, 3f), 1e-6);
+        // Missing or empty min window also leaves it unscaled.
+        assertEquals(0.5f, SwingTimingRules.releaseStartPoint(0.5f, -1f, 2f, 2.5f, 3f), 1e-6);
+        assertEquals(0.5f, SwingTimingRules.releaseStartPoint(0.5f, 2f, 2f, 2.5f, 3f), 1e-6);
+    }
+
+    @Test
+    void followBandBoundaries() {
+        // character.cpp:1799-1801 @ f4bec41: < 0.33 small, < 0.66 medium, else large.
+        assertEquals("small", SwingTimingRules.followBand(0f));
+        assertEquals("small", SwingTimingRules.followBand(0.32f));
+        assertEquals("medium", SwingTimingRules.followBand(0.33f));
+        assertEquals("medium", SwingTimingRules.followBand(0.65f));
+        assertEquals("large", SwingTimingRules.followBand(0.66f));
+        assertEquals("large", SwingTimingRules.followBand(1f));
+    }
+
+    // Window for the scaled-clock drive: segment starts at anim 0,
+    // min attack 1, max attack 3, hit key 3.5. Weapon speed scales
+    // the clip clock (character.cpp:1324 weapSpeed, :1717 playback),
+    // so anim time = wall time * speed.
+    private static float[] driveScaled(float speed, float releaseWall) {
+        SwingTimingRules swing = new SwingTimingRules();
+        float strength = -1f;
+        float hitWall = -1f;
+        for (float wall = 0f; wall <= 8f; wall += 0.25f) {
+            float anim = wall * speed;
+            Step step = swing.tick(new Input(wall < releaseWall, true, false, false,
+                anim, 1f, 3f, 0.5f, anim >= 3.5f, anim >= 3.5f, false));
+            if (wall == 0f) {
+                assertTrue(step.startedWindup());
+            }
+            if (step.released()) {
+                strength = step.strength();
+            }
+            if (step.hitMoment()) {
+                hitWall = wall;
+                break;
+            }
+        }
+        return new float[] {strength, hitWall};
+    }
+
+    @Test
+    void weaponSpeedScalesWindupAndHitClock() {
+        // Speed 2, release at wall 1.0 (anim 2.0): strength
+        // (2 - 1) / (3 - 1) = 0.5; hit key anim 3.5 at wall 1.75.
+        float[] fast = driveScaled(2f, 1f);
+        assertEquals(0.5f, fast[0], 1e-6);
+        assertEquals(1.75f, fast[1], 1e-6);
+        // Speed 1, release at wall 2.0 (anim 2.0): same strength,
+        // hit key at wall 3.5.
+        float[] plain = driveScaled(1f, 2f);
+        assertEquals(0.5f, plain[0], 1e-6);
+        assertEquals(3.5f, plain[1], 1e-6);
+        // Speed 0.5, release at wall 1.0 (anim 0.5, before min attack
+        // at 1): strength clamps to 0; hit key at wall 7.0.
+        float[] slow = driveScaled(0.5f, 1f);
+        assertEquals(0f, slow[0], 1e-6);
+        assertEquals(7f, slow[1], 1e-6);
+    }
+
+    @Test
+    void creatureHitWaitsForHitKeyAtFallbackStrength() {
+        // Random attack groups release on the start tick at the
+        // fallback strength, but the hit still waits for the hit
+        // key (character.cpp:1088-1112, :1725-1758 @ f4bec41).
+        SwingTimingRules swing = new SwingTimingRules();
+        Step start = swing.tick(new Input(true, true, false, true, 0f, 1f, 2f, 0.5f,
+            false, false, false));
+        assertTrue(start.released());
+        assertTrue(start.followStarted());
+        assertFalse(start.hitMoment());
+        assertEquals(0.6f, start.strength(), 1e-6);
+        Step before = swing.tick(new Input(true, true, false, true, 2f, 1f, 2f, 0.5f,
+            false, false, false));
+        assertFalse(before.hitMoment());
+        Step hit = swing.tick(new Input(true, true, false, true, 2.5f, 1f, 2f, 0.5f,
+            true, false, false));
+        assertTrue(hit.hitMoment());
+        assertEquals(0.6f, hit.strength(), 1e-6);
+    }
 }

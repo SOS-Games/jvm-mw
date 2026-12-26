@@ -1063,6 +1063,62 @@ class CombatRulesTest {
         assertEquals(0.0, crit.blockFatigueCost, 1e-9);
     }
 
+    // OpenMW combat.cpp:209-222,272 @ f4bec41 (projectileHit): silver is
+    // read off the projectile record (ammo for a bow shot, the thrown
+    // weapon itself for a throw), never the launcher, and bites only an
+    // NPC werewolf victim at fWereWolfSilverWeaponDamageMult 1.5. It lands
+    // after normal-weapon resistance, before the knockout multiplier,
+    // then armor. Mirrored fighters hit on rolls under 50 at armor 0
+    // unless a row says otherwise; raw damage 10 throughout.
+    @Test
+    void resolveRangedSilverBitesOnlyWerewolfVictims() {
+        CombatRules.Fighter att = mirrored(1.0);
+        CombatRules.Fighter def = mirrored(1.0);
+        int silver = CombatRules.WEAPON_FLAG_SILVER;
+
+        // Silver arrow vs werewolf: 10 * 1.5 = 15.
+        assertEquals(15.0, CombatRules.resolveRanged(10, att, def, false, false, 49, false,
+            false, silver, true).damage, 1e-9);
+        // Silver arrow vs a normal victim: no bonus.
+        assertEquals(10.0, CombatRules.resolveRanged(10, att, def, false, false, 49, false,
+            false, silver, false).damage, 1e-9);
+        // Non-silver arrow vs werewolf: no bonus.
+        assertEquals(10.0, CombatRules.resolveRanged(10, att, def, false, false, 49, false,
+            false, 0, true).damage, 1e-9);
+        // The launcher's silver flag earns nothing: only the projectile
+        // record counts (combat.cpp:272 passes projectile, not weapon).
+        // For a thrown weapon the projectile is the weapon itself, so its
+        // flags arrive through this same argument and bite as above.
+        CombatRules.Fighter silverLauncher = mirrored(1.0);
+        silverLauncher.hasWeapon = true;
+        silverLauncher.weaponFlags = silver;
+        assertEquals(10.0, CombatRules.resolveRanged(10, silverLauncher, def, false, false, 49, false,
+            false, 0, true).damage, 1e-9);
+        // Knockout stacks after silver (combat.cpp:272 then 281-284):
+        // 10 * 1.5 * 1.5 = 22.5.
+        assertEquals(22.5, CombatRules.resolveRanged(10, att, def, false, true, 49, false,
+            false, silver, true).damage, 1e-9);
+        // Silver lands before armor: 15 * 15 / (15 + 30) = 5 (after armor
+        // would give 10 * 10 / 40 * 1.5 = 3.75).
+        CombatRules.Fighter armoredDef = mirrored(1.0);
+        armoredDef.armorRating = 30;
+        assertEquals(5.0, CombatRules.resolveRanged(10, att, armoredDef, false, false, 49, false,
+            false, silver, true).damage, 1e-9);
+        // A miss stays a miss: roll 50 against hit chance 50 deals nothing.
+        CombatRules.Strike miss = CombatRules.resolveRanged(10, att, def, false, false, 50, false,
+            false, silver, true);
+        assertFalse(miss.hit);
+        assertEquals(0.0, miss.damage, 1e-9);
+        // Regression: the pre-silver overloads are untouched. Melee keeps
+        // its caller-side pre-multiply (resolve itself adds no silver),
+        // and the older ranged overload applies no bonus.
+        CombatRules.Fighter meleeAtt = mirrored(1.0);
+        meleeAtt.hasWeapon = true;
+        meleeAtt.weaponFlags = silver;
+        assertEquals(10.0, CombatRules.resolve(10, meleeAtt, def, false, false, false, false, 0, 0).damage, 1e-9);
+        assertEquals(10.0, CombatRules.resolveRanged(10, att, def, false, false, 49, false, false).damage, 1e-9);
+    }
+
     @Test
     void ammoWpdtType12LandsChopPair() {
         ByteBuffer wpdt = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
