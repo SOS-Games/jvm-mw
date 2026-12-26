@@ -35,6 +35,8 @@ public final class EsmCreature {
     public final int[] attributes = new int[8];
     /** Generalized combat stat standing in for weapon skills on creatures. */
     public int combat;
+    /** Generalized magic stat standing in for magic skills on creatures (NPDT mMagic). */
+    public int magic;
     /** NPDT soul value for soul gems. Zero on records under 96 bytes. */
     public int soul;
     /** NPDT stealth stat for awareness rolls. Zero on records under 96 bytes. */

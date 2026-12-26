@@ -78,6 +78,10 @@ class NpdtParseTest {
         npdt.putInt(40, 321);
         npdt.putInt(44, 22);
         npdt.putInt(48, 33);
+        npdt.putInt(52, 11);
+        npdt.putInt(56, 55);
+        npdt.putInt(60, 66);
+        npdt.putInt(64, 77);
         sub(subs, "NPDT", npdt.array());
         sub(subs, "FLAG", ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0).array());
         return subs.toByteArray();
@@ -123,5 +127,9 @@ class NpdtParseTest {
         assertEquals(321, crea.health);
         assertEquals(22, crea.magicka);
         assertEquals(33, crea.fatigue);
+        assertEquals(11, crea.soul);
+        assertEquals(55, crea.combat);
+        assertEquals(66, crea.magic);
+        assertEquals(77, crea.stealth);
     }
 }

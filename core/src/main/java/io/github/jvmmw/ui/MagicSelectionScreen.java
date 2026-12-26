@@ -18,19 +18,34 @@ import com.badlogic.gdx.utils.Align;
 import java.util.List;
 
 /**
- * Known-spell picker for quickkey magic assignment. The
- * integrator supplies the spell rows and applies the pick to
- * {@code QuickKeys.assignMagic}.
+ * Spell + enchanted-item picker for quickkey magic assignment.
+ * The integrator supplies both row lists and applies the pick to
+ * {@code QuickKeys.assignMagic} (spell) or
+ * {@code QuickKeys.assignMagicItem} (enchanted item).
  */
-// OpenMW mwgui/quickkeysmenu.cpp @ f4bec41 (MagicSelectionDialog)
+// OpenMW mwgui/quickkeysmenu.cpp @ f4bec41 (MagicSelectionDialog):
+// one SpellModel list mixing spells and Type_EnchantedItem rows;
+// onModelIndexSelected routes items to onAssignMagicItem and
+// spells/powers to onAssignMagic.
 public final class MagicSelectionScreen extends UiScreen {
     /** One pickable spell row. */
     public record SpellOption(String id, String name) {
     }
 
+    /** One pickable enchanted-item row (carried item id). */
+    public record ItemOption(String id, String name) {
+    }
+
     public interface Listener {
         /** A spell was picked (index into the shown list). */
         void onPicked(SpellOption spell);
+
+        /**
+         * An enchanted item was picked. Defaulted so existing
+         * spell-only listeners keep compiling unchanged.
+         */
+        default void onItemPicked(ItemOption item) {
+        }
 
         /** Cancel pressed. */
         void onCancel();
@@ -64,7 +79,7 @@ public final class MagicSelectionScreen extends UiScreen {
             }
         });
 
-        window.add(new Label("Select spell", skin, "title")).align(Align.center).padBottom(2f).row();
+        window.add(new Label("Select spell or enchanted item", skin, "title")).align(Align.center).padBottom(2f).row();
         if (divider != null) {
             window.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
@@ -79,11 +94,25 @@ public final class MagicSelectionScreen extends UiScreen {
         this.listener = listener;
     }
 
-    /** Show the pickable spells. */
+    /** Show the pickable spells (legacy spell-only feed; no item rows). */
     // OpenMW mwgui/quickkeysmenu.cpp @ f4bec41 (MagicSelectionDialog::setSpells equivalent)
     public void show(List<SpellOption> spells) {
+        show(spells, List.of());
+    }
+
+    /**
+     * Show pickable spells plus pickable enchanted items in one
+     * list (spells first, then items, matching the integrator's
+     * feed order). Empty-state placeholder shows only when both
+     * lists are empty.
+     */
+    // OpenMW mwgui/quickkeysmenu.cpp @ f4bec41
+    // (MagicSelectionDialog::onOpen SpellModel + onModelIndexSelected)
+    public void show(List<SpellOption> spells, List<ItemOption> items) {
+        List<SpellOption> spellRows = spells == null ? List.of() : spells;
+        List<ItemOption> itemRows = items == null ? List.of() : items;
         rows.clear();
-        for (SpellOption spell : spells) {
+        for (SpellOption spell : spellRows) {
             TextButton button = new TextButton(spell.name(), skin);
             button.addListener(new ChangeListener() {
                 @Override
@@ -95,8 +124,20 @@ public final class MagicSelectionScreen extends UiScreen {
             });
             rows.add(button).align(Align.left).fillX().row();
         }
-        if (spells.isEmpty()) {
-            rows.add(new Label("No spells known", skin)).align(Align.left).row();
+        for (ItemOption item : itemRows) {
+            TextButton button = new TextButton(item.name(), skin);
+            button.addListener(new ChangeListener() {
+                @Override
+                public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+                    if (listener != null) {
+                        listener.onItemPicked(item);
+                    }
+                }
+            });
+            rows.add(button).align(Align.left).fillX().row();
+        }
+        if (spellRows.isEmpty() && itemRows.isEmpty()) {
+            rows.add(new Label("No spells or enchanted items", skin)).align(Align.left).row();
         }
         window.pack();
         root().setVisible(true);

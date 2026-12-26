@@ -413,11 +413,17 @@ public final class ProjectilePool {
                 slot.py = y0 + segDy * fActor;
                 slot.pz = z0 + segDz * fActor;
                 slot.pathLength += segLen * fActor;
+                // Exact interpolated hit point (GL): bolt splash centers
+                // here upstream (projectilemanager.cpp:598 hit position,
+                // spellcasting.cpp:96-97 splash range center @ f4bec41).
+                float hitX = slot.px;
+                float hitY = slot.py;
+                float hitZ = slot.pz;
                 // The mannequin accounts the spent projectile into the
                 // victim store on a connected hit (combat.cpp:296-302
                 // @ f4bec41); the slot despawns below with no ground drop
                 // (projectilemanager.cpp:569-572,636-641 @ f4bec41).
-                resolveActorHit(slot, mannequin, rng, hitPlaced, hitPlayer);
+                resolveActorHit(slot, mannequin, rng, hitPlaced, hitPlayer, hitX, hitY, hitZ);
                 if (slot.bolt) {
                     spawnFlash(slot.px, slot.py, slot.pz, slot.element);
                     forwardBurst(slot);
@@ -457,8 +463,14 @@ public final class ProjectilePool {
         stepFlashes(dt);
     }
 
+    /**
+     * Impact dispatch at the interpolated hit point: GL coords in
+     * {@code hitX/hitY/hitZ}, captured by the step sweep. Bolt
+     * splash centers on it; arrow resolution ignores it.
+     */
     private void resolveActorHit(Slot slot, NpcMannequin mannequin, Random rng,
-                                 SceneNode hitPlaced, boolean hitPlayer) {
+                                 SceneNode hitPlaced, boolean hitPlayer,
+                                 float hitX, float hitY, float hitZ) {
         if (slot.bolt) {
             // No hit roll, armor, or block: the cast roll already
             // happened; resistance rolled at application is the armor.
@@ -467,10 +479,11 @@ public final class ProjectilePool {
             boltCaster.fatigueTerm = slot.casterFatigueTerm;
             boltCaster.uncappedChance = slot.casterUncappedChance;
             if (hitPlayer) {
-                mannequin.spellHitPlayer(slot.spell, slot.mgefs, boltCaster, slot.shooterPlaced);
+                mannequin.spellHitPlayer(slot.spell, slot.mgefs, boltCaster, slot.shooterPlaced,
+                    hitX, hitY, hitZ);
             } else if (hitPlaced != null) {
                 mannequin.spellStrike(hitPlaced, slot.spell, slot.mgefs, boltCaster,
-                    slot.shooterPlaced == null, slot.shooterPlaced);
+                    slot.shooterPlaced == null, slot.shooterPlaced, hitX, hitY, hitZ);
             }
             return;
         }

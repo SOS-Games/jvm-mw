@@ -18,6 +18,8 @@ public final class EsmBirthSign {
     public String name = "";
     /** Description from DESC (loadbsgn.cpp:31-33 @ f4bec41). */
     public String description = "";
+    /** Texture path from TNAM (loadbsgn.hpp:26, loadbsgn.cpp:28-30 @ f4bec41). */
+    public String texture = "";
     /** Granted power/ability spell ids (lowercase), from NPCS subrecords. */
     public final List<String> powers = new ArrayList<>();
 }

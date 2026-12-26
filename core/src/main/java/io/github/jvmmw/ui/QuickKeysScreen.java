@@ -18,7 +18,7 @@ import com.badlogic.gdx.utils.Align;
 import io.github.jvmmw.actor.QuickKeys;
 
 /**
- * Ten quickkey slots (plus hand-to-hand in slot 10) over the
+ * Ten quickkey slots (slot 9, key 0, is hand-to-hand by default) over the
  * {@code actor/QuickKeys} model. Assign-item opens the
  * integrator's inventory picker; assign-magic opens
  * {@link MagicSelectionScreen}; this screen only reports.
@@ -39,7 +39,7 @@ public final class QuickKeysScreen extends UiScreen {
         void onCloseRequest();
     }
 
-    private static final int SLOTS = 11;
+    private static final int SLOTS = QuickKeys.SLOT_COUNT;
 
     private final Skin skin;
     private final Table window;
@@ -136,7 +136,7 @@ public final class QuickKeysScreen extends UiScreen {
 
     /** Slot row caption; pure helper for headless tests. */
     public static String slotCaption(QuickKeys keys, int slot) {
-        String key = slot == 10 ? "H" : Integer.toString(QuickKeys.keyNumber(slot));
+        String key = slot == QuickKeys.SLOT_COUNT - 1 ? "0" : Integer.toString(QuickKeys.keyNumber(slot));
         String name = keys.nameAt(slot);
         return key + ": " + (name == null || name.isEmpty() ? "(empty)" : name);
     }

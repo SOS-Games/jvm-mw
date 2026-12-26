@@ -61,6 +61,11 @@ public final class MainMenuScreen extends UiScreen {
                 listener.onOptions();
             }
         })).align(Align.center).padBottom(6f).row();
+        window.add(menuButton(skin, "Data Files", () -> {
+            if (dataFilesAction != null) {
+                dataFilesAction.run();
+            }
+        })).align(Align.center).padBottom(6f).row();
         window.add(menuButton(skin, "Credits", () -> {
             if (listener != null) {
                 listener.onCredits();
@@ -86,13 +91,20 @@ public final class MainMenuScreen extends UiScreen {
         return button;
     }
 
+    private Runnable dataFilesAction;
+
+    /** Screen-local action for the Data Files button (load order). */
+    public void setDataFilesAction(Runnable action) {
+        this.dataFilesAction = action;
+    }
+
     public void setListener(Listener listener) {
         this.listener = listener;
     }
 
     /** Button captions in column order; pure helper for headless tests. */
     public static String[] captions() {
-        return new String[] {"New", "Load", "Options", "Credits", "Exit"};
+        return new String[] {"New", "Load", "Options", "Data Files", "Credits", "Exit"};
     }
 
     /** Place the window's bottom-left corner (preview mode). */

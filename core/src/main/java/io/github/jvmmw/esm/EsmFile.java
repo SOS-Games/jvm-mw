@@ -143,6 +143,8 @@ public final class EsmFile {
                 file.readClass(esm);
             } else if ("BSGN".equals(rec)) {
                 file.readBirthSign(esm);
+            } else if ("RACE".equals(rec)) {
+                file.readRace(esm);
             } else if ("LEVC".equals(rec)) {
                 file.readLevc(esm);
             } else if ("LEVI".equals(rec)) {
@@ -1105,7 +1107,7 @@ public final class EsmFile {
                         crea.fatigue = esm.getI32();
                         crea.soul = esm.getI32();
                         crea.combat = esm.getI32();
-                        esm.skip(4);
+                        crea.magic = esm.getI32();
                         crea.stealth = esm.getI32();
                         for (int i = 0; i < crea.attacks.length; i++) {
                             crea.attacks[i] = esm.getI32();
@@ -2177,7 +2179,7 @@ public final class EsmFile {
         }
     }
 
-    /** BSGN record (loadbsgn.cpp:17-51 @ f4bec41): NAME, FNAM, DESC, NPCS powers. */
+    /** BSGN record (loadbsgn.cpp:17-51 @ f4bec41): NAME, FNAM, TNAM, DESC, NPCS powers. */
     private void readBirthSign(EsmReader esm) {
         EsmBirthSign sign = new EsmBirthSign();
         while (esm.hasMoreSubs()) {
@@ -2185,6 +2187,7 @@ public final class EsmFile {
             switch (sub) {
                 case "NAME" -> sign.id = esm.getHString();
                 case "FNAM" -> sign.name = esm.getHString();
+                case "TNAM" -> sign.texture = esm.getHString();
                 case "DESC" -> sign.description = esm.getHString();
                 case "NPCS" -> {
                     String spellId = esm.getHString();

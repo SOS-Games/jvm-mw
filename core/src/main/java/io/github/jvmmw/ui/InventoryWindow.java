@@ -22,6 +22,8 @@ import io.github.sosgames.engine.ui.UiScale;
 
 import io.github.sosgames.engine.ui.PinState;
 
+import io.github.jvmmw.actor.PaperDollRules;
+import io.github.jvmmw.esm.EquipRules;
 import io.github.jvmmw.esm.ItemModel.ItemStack;
 import io.github.jvmmw.esm.ItemSortFilter;
 import io.github.jvmmw.esm.ItemTooltipText;
@@ -93,6 +95,22 @@ public final class InventoryWindow extends UiScreen {
     /** messageBox analogue for refusal keys (:310, :319, :332). */
     public interface MessageCallback {
         void message(String key);
+    }
+
+    /**
+     * Paper-doll drops and clicks on the avatar preview
+     * ({@link PaperDollRules}): a drag released on a body-slot rect
+     * reports the resolved target slot instead of the whole-box
+     * equip, and clicking a worn slot rect unequips it (upstream
+     * stores the same pick in the 3D preview,
+     * characterpreview.cpp:462-494 @ f4bec41). A null listener keeps
+     * today's whole-box drop behavior exactly.
+     */
+    public interface PaperDollListener {
+        /** Dragged stack dropped on an accepting slot rect. */
+        void onPaperEquip(ItemStack stack, int count, int targetSlot);
+        /** Worn slot rect clicked (or a worn entry dropped back on it). */
+        void onPaperUnequip(int slot);
     }
 
     /** One worn entry: equipment slot name + worn item label (caption feed). */
@@ -204,6 +222,16 @@ public final class InventoryWindow extends UiScreen {
     private boolean updateNextFrame;
     private Listener listener;
     private MessageCallback messageCallback;
+    // Paper doll (PaperDollRules): overlay targets ride the avatar
+    // box as plain children (never Table cells), tinted per drag.
+    private PaperDollListener paperDollListener;
+    private boolean paperClickWired;
+    private List<WornSlot> wornList = List.of();
+    private final Image[] paperDollTargets;
+    private final TextureRegion paperDollWhite;
+    private boolean paperDollVisible;
+    private int paperDollHoveredSlot = -1;
+    private java.util.Set<Integer> paperDollAcceptable = java.util.Set.of();
 
     // OpenMW inventorywindow.cpp:83-159 @ f4bec41 (ctor): avatar pane,
     // encumbrance bar, five filter buttons, name filter, item view in
@@ -272,6 +300,7 @@ public final class InventoryWindow extends UiScreen {
                 if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop()) {
                     dragAndDrop.moveGhost(stageX, stageY);
                 }
+                updatePaperHover(stageX, stageY);
             }
 
             @Override
@@ -358,6 +387,25 @@ public final class InventoryWindow extends UiScreen {
         avatarPreview.setTouchable(Touchable.disabled);
         // AvatarImage inset (layout: 3px inside the Avatar box).
         avatarBox.add(avatarPreview).expand().fill().padLeft(1f).padTop(1f).padRight(1f).row();
+        // Paper-doll slot targets: plain children over the preview,
+        // shown only while dragging with a listener bound (null
+        // listener = hidden forever, today's behavior). Bounds are
+        // re-derived from the box size on show/frame (relayout owns
+        // the box size); the tint texture mirrors EncumbranceBar.
+        Pixmap dollPx = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
+        dollPx.setColor(1f, 1f, 1f, 1f);
+        dollPx.fill();
+        paperDollWhite = new TextureRegion(new Texture(dollPx));
+        dollPx.dispose();
+        paperDollTargets = new Image[PaperDollRules.SLOT_RECTS.size()];
+        for (int i = 0; i < paperDollTargets.length; i++) {
+            Image target = new Image(new TextureRegionDrawable(paperDollWhite));
+            target.setColor(1f, 1f, 1f, 0.1f);
+            target.setTouchable(Touchable.disabled);
+            target.setVisible(false);
+            avatarBox.addActor(target);
+            paperDollTargets[i] = target;
+        }
         armorCell = avatarBox.add(armorRating).width(armorWidth).height(ARMOR_H);
 
         // Top-left aligned (UiWindow.tl): the Table default center
@@ -464,6 +512,163 @@ public final class InventoryWindow extends UiScreen {
     }
 
     /**
+     * Bind paper-doll drop/click routing on the avatar preview. The
+     * slot click listener attaches on first bind only, so a null
+     * listener keeps the pre-paper-doll input behavior untouched.
+     */
+    public void setPaperDollListener(PaperDollListener listener) {
+        this.paperDollListener = listener;
+        if (listener == null) {
+            avatarBox.setTouchable(Touchable.childrenOnly);
+            hidePaperDoll();
+            return;
+        }
+        // Table defaults to childrenOnly: presses on the (disabled)
+        // preview would fall through the box and never reach the click
+        // listener, so the box itself must be hittable while bound.
+        avatarBox.setTouchable(Touchable.enabled);
+        if (!paperClickWired) {
+            paperClickWired = true;
+            avatarBox.addListener(new ClickListener() {
+                @Override
+                public void clicked(InputEvent event, float x, float y) {
+                    if (paperDollListener == null
+                            || (dragAndDrop != null && dragAndDrop.isOnDragAndDrop())) {
+                        return;
+                    }
+                    float w = avatarBox.getWidth();
+                    float h = avatarBox.getHeight();
+                    if (w <= 0f || h <= 0f) {
+                        return;
+                    }
+                    int slot = PaperDollRules.slotAt(x / w, y / h);
+                    if (slot >= 0 && occupiedSlots().contains(slot)) {
+                        paperDollListener.onPaperUnequip(slot);
+                    }
+                }
+            });
+        }
+    }
+
+    // Occupied slots off the last updatePlayer worn list (slot labels
+    // are EquipRules slot numbers as text, as fed by the app).
+    private java.util.Set<Integer> occupiedSlots() {
+        java.util.Set<Integer> occupied = new java.util.LinkedHashSet<>();
+        for (WornSlot slot : wornList) {
+            if (slot == null || slot.slot() == null) {
+                continue;
+            }
+            try {
+                occupied.add(Integer.parseInt(slot.slot().trim()));
+            } catch (NumberFormatException ignored) {
+                // Non-numeric label: no slot to occupy.
+            }
+        }
+        return occupied;
+    }
+
+    private void showPaperDoll(ItemStack dragged) {
+        paperDollAcceptable = new java.util.LinkedHashSet<>(
+            PaperDollRules.acceptableSlots(dragged == null ? null : dragged.obj));
+        paperDollHoveredSlot = -1;
+        paperDollVisible = true;
+        for (Image target : paperDollTargets) {
+            target.setVisible(true);
+        }
+        recolorPaperDoll();
+        layoutPaperDollTargets();
+    }
+
+    private void hidePaperDoll() {
+        if (!paperDollVisible) {
+            return;
+        }
+        paperDollVisible = false;
+        paperDollHoveredSlot = -1;
+        paperDollAcceptable = java.util.Set.of();
+        for (Image target : paperDollTargets) {
+            target.setVisible(false);
+        }
+    }
+
+    private void recolorPaperDoll() {
+        for (int i = 0; i < paperDollTargets.length; i++) {
+            int slot = PaperDollRules.SLOT_RECTS.get(i).slot();
+            boolean acceptable = paperDollAcceptable.contains(slot);
+            boolean hovered = slot == paperDollHoveredSlot;
+            Image target = paperDollTargets[i];
+            if (hovered && acceptable) {
+                target.setColor(0.35f, 1f, 0.45f, 0.7f);
+            } else if (hovered) {
+                target.setColor(1f, 0.4f, 0.3f, 0.35f);
+            } else if (acceptable) {
+                target.setColor(0.25f, 0.85f, 0.35f, 0.4f);
+            } else {
+                target.setColor(1f, 1f, 1f, 0.1f);
+            }
+        }
+    }
+
+    private void layoutPaperDollTargets() {
+        float w = avatarBox.getWidth();
+        float h = avatarBox.getHeight();
+        for (int i = 0; i < paperDollTargets.length; i++) {
+            PaperDollRules.SlotRect rect = PaperDollRules.SLOT_RECTS.get(i);
+            paperDollTargets[i].setBounds(rect.x() * w, rect.y() * h, rect.w() * w, rect.h() * h);
+        }
+    }
+
+    private void updatePaperHover(float stageX, float stageY) {
+        if (!paperDollVisible) {
+            return;
+        }
+        float w = avatarBox.getWidth();
+        float h = avatarBox.getHeight();
+        if (w <= 0f || h <= 0f) {
+            return;
+        }
+        com.badlogic.gdx.math.Vector2 local = avatarBox.stageToLocalCoordinates(
+            new com.badlogic.gdx.math.Vector2(stageX, stageY));
+        int slot = PaperDollRules.slotAt(local.x / w, local.y / h);
+        if (slot != paperDollHoveredSlot) {
+            paperDollHoveredSlot = slot;
+            recolorPaperDoll();
+        }
+    }
+
+    private void resolvePaperDrop(float stageX, float stageY) {
+        float w = avatarBox.getWidth();
+        float h = avatarBox.getHeight();
+        if (w <= 0f || h <= 0f) {
+            return;
+        }
+        com.badlogic.gdx.math.Vector2 local = avatarBox.stageToLocalCoordinates(
+            new com.badlogic.gdx.math.Vector2(stageX, stageY));
+        PaperDollRules.Decision decision = PaperDollRules.resolve(
+            local.x / w, local.y / h, selected.obj, occupiedSlots());
+        switch (decision.kind()) {
+            case EQUIP -> paperDollListener.onPaperEquip(selected, dragCount, decision.targetSlot());
+            case UNEQUIP -> paperDollListener.onPaperUnequip(decision.targetSlot());
+            case NO_SLOT -> message("Drop the item onto a body slot.");
+            case REFUSE -> message(paperRefusalText(decision));
+        }
+    }
+
+    private String paperRefusalText(PaperDollRules.Decision decision) {
+        String name = displayName(selected);
+        String slotName = decision.slot() >= 0 && decision.slot() < EquipRules.SLOT_NAMES.length
+            ? EquipRules.SLOT_NAMES[decision.slot()] : "that slot";
+        return switch (decision.refuse()) {
+            case WRONG_SLOT -> name + " does not fit the " + slotName + " slot.";
+            case RINGS_FULL -> "Both ring slots are full.";
+            case AMMUNITION -> "Ammunition is carried, not worn.";
+            case ALREADY_WORN -> name + " is already worn somewhere else.";
+            case BROKEN -> name + " is broken and cannot be worn.";
+            default -> name + " cannot be worn.";
+        };
+    }
+
+    /**
      * Compat hook: the caption is not the player name. OpenMW shows the
      * readied weapon name (windowmanagerimp.cpp:1576 @ f4bec41), fed from
      * the worn list in updatePlayer. Kept so older callers still compile.
@@ -513,6 +718,7 @@ public final class InventoryWindow extends UiScreen {
     public void updatePlayer(List<ItemStack> stacks, List<WornSlot> worn,
                              int encumbranceCeil, int capacity, int armor) {
         source = stacks == null ? List.of() : List.copyOf(stacks);
+        wornList = worn == null ? List.of() : List.copyOf(worn);
         readiedWeapon = "";
         if (worn != null) {
             for (WornSlot slot : worn) {
@@ -579,6 +785,11 @@ public final class InventoryWindow extends UiScreen {
         if (updateNextFrame) {
             refreshView();
             updateNextFrame = false;
+        }
+        if (paperDollVisible) {
+            // Relayout sizes the avatar box per frame budget; keep
+            // the targets glued to it while a drag is live.
+            layoutPaperDollTargets();
         }
         if (!root().isVisible()) {
             itemTooltip.clear();
@@ -740,12 +951,28 @@ public final class InventoryWindow extends UiScreen {
             dragAndDrop.startDrag(selected, dragCount, this, itemView, sortFilter, topLayerOf(), skin);
             dragAndDrop.moveGhost(stageX, stageY);
         }
+        if (paperDollListener != null) {
+            showPaperDoll(selected);
+        }
     }
 
     private void endItemDrag(float stageX, float stageY) {
         if (selected == null) {
             return;
         }
+        // Paper doll bound: a release over the avatar box resolves
+        // to one slot rect (or refuses) instead of the whole-box
+        // equip below; the drag always ends here.
+        if (paperDollListener != null && isOverAvatar(stageX, stageY)) {
+            hidePaperDoll();
+            if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop()) {
+                dragAndDrop.finish();
+            }
+            resolvePaperDrop(stageX, stageY);
+            selected = null;
+            return;
+        }
+        hidePaperDoll();
         if (!isOverAvatar(stageX, stageY)) {
             if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop()) {
                 dragAndDrop.drop(this, true);

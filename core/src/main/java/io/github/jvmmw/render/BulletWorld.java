@@ -1,5 +1,6 @@
 package io.github.jvmmw.render;
 
+import io.github.jvmmw.actor.ActorHullRules;
 import io.github.jvmmw.debug.PerfTrace;
 import io.github.jvmmw.esm.LandRecord;
 import io.github.sosgames.engine.physics.CharacterMotor;
@@ -12,8 +13,11 @@ import io.github.sosgames.engine.physics.SweepHit;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Quaternion;
 import com.badlogic.gdx.math.Vector3;
+import com.badlogic.gdx.physics.bullet.collision.btBoxShape;
 import com.badlogic.gdx.physics.bullet.collision.btBvhTriangleMeshShape;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionObject;
+import com.badlogic.gdx.physics.bullet.collision.btCollisionShape;
+import com.badlogic.gdx.physics.bullet.collision.btCylinderShape;
 import com.badlogic.gdx.physics.bullet.collision.btSphereShape;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionWorld;
 import com.badlogic.gdx.physics.bullet.collision.btIndexedMesh;
@@ -66,6 +70,10 @@ public final class BulletWorld {
     private static final float GROUND_RAY_LIFT = 512f;
     private static final float CEILING_PROBE = 256f;
     private static final int PLAYER_MASK = WORLD | HEIGHT_MAP;
+    /** Actor hulls answer the player capsule and projectiles, first-person rays aside. */
+    private static final int HULL_MASK = ACTOR | PROJECTILE;
+    /** Mirrors PhysicsWorld DISABLE_DEACTIVATION for kinematic hull objects. */
+    private static final int DISABLE_DEACTIVATION = 4;
 
     private static final float STEP = LandRecord.CELL_SIZE / (float) (LandRecord.SIZE - 1);
     private static final float RAY_DOWN = 8192f;
@@ -88,6 +96,7 @@ public final class BulletWorld {
     private static final List<Long> landTiles = new ArrayList<>();
     private static final List<btCollisionObject> landObjs = new ArrayList<>();
     private static final Map<SceneNode, Live> byNode = new IdentityHashMap<>();
+    private static final Map<SceneNode, HullBody> hulls = new IdentityHashMap<>();
     private static final Map<ShapeKey, SharedShape> sharedShapes = new HashMap<>();
     private static final Set<Long> readyCells = new HashSet<>();
     private static boolean interiorReady;
@@ -114,9 +123,14 @@ public final class BulletWorld {
         }
         PhysicsWorld.initNatives(RADIUS, HEIGHT);
         natives = true;
+        // The motor mask alone gains ACTOR, so the player capsule sweeps
+        // against actor hull bodies. PLAYER_MASK itself is unchanged:
+        // floor rays (hitY/floorY) and LOS casts keep ignoring ACTOR
+        // bodies, so NPC placement on the floor raycast cannot stand
+        // an actor on another actor's hull.
         character = new CharacterSettings(HEIGHT, RADIUS, EYE_HEIGHT, STEP_UP, STEP_DOWN, GROUND_OFFSET, GRAVITY,
             MARGIN, SLICE, MAX_SLICE_DT, MAX_SLOPE_DEGREES, RAY_DOWN, GROUND_RAY_LIFT, CEILING_PROBE, ACTOR,
-            PLAYER_MASK, HEIGHT_MAP);
+            PLAYER_MASK | ACTOR, HEIGHT_MAP);
         motor = new CharacterMotor(character);
         projectileShape = new btSphereShape(4f);
     }
@@ -405,6 +419,138 @@ public final class BulletWorld {
     }
 
     /**
+     * Solid hull body for one actor at GL feet {@code (glX, feetY, glZ)}:
+     * the cylinder or box from {@link ActorHullRules}. One body per
+     * node, created here and moved in place on later calls, so a
+     * re-stick or a per-frame sync never duplicates it. Changed
+     * dimensions swap the shape on the same object. Bodies live in
+     * the ACTOR group with the {@link #HULL_MASK}: the player motor
+     * mask includes ACTOR (see {@link #initNatives}) and projectiles
+     * sweep ACTOR, but floor raycasts and LOS use masks without
+     * ACTOR, so placement by raycast is unaffected. Removal runs
+     * through {@link #removeActorHull}, {@link #remove(SceneNode)},
+     * and world disposal on cell unload.
+     */
+    public static void putActorHull(SceneNode node, ActorHullRules.Hull hull,
+                                    float glX, float feetY, float glZ) {
+        if (node == null || hull == null || world == null || physics == null) {
+            return;
+        }
+        if (!hullFinite(glX) || !hullFinite(feetY) || !hullFinite(glZ)) {
+            return;
+        }
+        HullBody live = hulls.get(node);
+        if (live == null) {
+            btCollisionShape shape = hullShape(hull);
+            btCollisionObject obj = new btCollisionObject();
+            obj.setCollisionShape(shape);
+            obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_KINEMATIC_OBJECT);
+            obj.setActivationState(DISABLE_DEACTIVATION);
+            live = new HullBody(obj, shape, hull);
+            hulls.put(node, live);
+            physics.addObject(obj, ACTOR, HULL_MASK);
+        } else if (!sameHullDims(live.hull, hull)) {
+            btCollisionShape shape = hullShape(hull);
+            live.obj.setCollisionShape(shape);
+            live.shape.dispose();
+            live.shape = shape;
+            live.hull = hull;
+        }
+        hullPose(live, glX, feetY, glZ);
+        world.updateSingleAabb(live.obj);
+    }
+
+    /** Move an existing hull body. No-op when the node has none. */
+    public static void syncActorHull(SceneNode node, float glX, float feetY, float glZ) {
+        if (node == null || world == null) {
+            return;
+        }
+        HullBody live = hulls.get(node);
+        if (live == null) {
+            return;
+        }
+        if (!hullFinite(glX) || !hullFinite(feetY) || !hullFinite(glZ)) {
+            return;
+        }
+        hullPose(live, glX, feetY, glZ);
+        world.updateSingleAabb(live.obj);
+    }
+
+    /** Drop one actor's hull body. Safe when absent, like {@link #remove(SceneNode)}. */
+    public static void removeActorHull(SceneNode node) {
+        if (node == null) {
+            return;
+        }
+        HullBody live = hulls.remove(node);
+        if (live == null) {
+            return;
+        }
+        if (physics != null) {
+            physics.removeObject(live.obj);
+        }
+        live.obj.dispose();
+        live.shape.dispose();
+    }
+
+    public static boolean hasActorHull(SceneNode node) {
+        return node != null && hulls.containsKey(node);
+    }
+
+    /** Live actor hull bodies. Debug readout. */
+    public static int actorHullCount() {
+        return hulls.size();
+    }
+
+    private static void clearActorHulls() {
+        if (hulls.isEmpty()) {
+            return;
+        }
+        for (HullBody live : hulls.values()) {
+            if (physics != null) {
+                physics.removeObject(live.obj);
+            }
+            live.obj.dispose();
+            live.shape.dispose();
+        }
+        hulls.clear();
+    }
+
+    private static btCollisionShape hullShape(ActorHullRules.Hull hull) {
+        if (hull.shape() == ActorHullRules.Shape.CYLINDER) {
+            return new btCylinderShape(new Vector3(hull.radius(), hull.halfZ(), hull.radius()));
+        }
+        return new btBoxShape(new Vector3(hull.halfX(), hull.halfZ(), hull.halfY()));
+    }
+
+    private static void hullPose(HullBody live, float glX, float feetY, float glZ) {
+        tmpMat.setToTranslation(glX, feetY + live.hull.halfZ(), glZ);
+        live.obj.setWorldTransform(tmpMat);
+    }
+
+    private static boolean sameHullDims(ActorHullRules.Hull a, ActorHullRules.Hull b) {
+        return a.shape() == b.shape()
+            && Math.abs(a.halfX() - b.halfX()) <= 0.01f
+            && Math.abs(a.halfY() - b.halfY()) <= 0.01f
+            && Math.abs(a.halfZ() - b.halfZ()) <= 0.01f;
+    }
+
+    private static boolean hullFinite(float value) {
+        return !Float.isNaN(value) && !Float.isInfinite(value);
+    }
+
+    private static final class HullBody {
+        final btCollisionObject obj;
+        btCollisionShape shape;
+        ActorHullRules.Hull hull;
+
+        HullBody(btCollisionObject obj, btCollisionShape shape, ActorHullRules.Hull hull) {
+            this.obj = obj;
+            this.shape = shape;
+            this.hull = hull;
+        }
+    }
+
+    /**
      * Player standing-on test for script-platform carry (batch next26):
      * motor grounded on exactly this node's live body. Terrain (id 0)
      * never matches a node. Upstream standing-on is set only by a
@@ -437,6 +583,7 @@ public final class BulletWorld {
         }
         Live live = byNode.remove(node);
         if (live == null) {
+            removeActorHull(node);
             return;
         }
         if (physics != null) {
@@ -451,6 +598,7 @@ public final class BulletWorld {
             live.mesh.dispose();
         }
         worldBodies = Math.max(0, worldBodies - 1);
+        removeActorHull(node);
     }
 
     /** Remove the land bodies of one TES tile. Object bodies go through {@link #remove(SceneNode)}. */
@@ -983,6 +1131,7 @@ public final class BulletWorld {
     }
 
     private static void disposeBodies() {
+        clearActorHulls();
         if (physics != null) {
             for (btCollisionObject obj : bodies) {
                 physics.removeObject(obj);

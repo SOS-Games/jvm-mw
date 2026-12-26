@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import io.github.jvmmw.actor.DetectMarksRules;
 import io.github.jvmmw.esm.CustomMarkers;
 import io.github.jvmmw.esm.GlobalMapImage;
 import io.github.jvmmw.esm.MapFog;
@@ -42,8 +43,8 @@ import io.github.jvmmw.settings.MapSettings;
 /**
  * World/local map window (MapWindow, mwgui/mapwindow.cpp @ f4bec41):
  * the local view shows per-cell pictures with fog, door markers,
- * custom markers, and the player arrow; the world view shows the
- * terrain-color island with explored stamps. The Local/World
+ * custom markers, detect-effect marks, and the player arrow; the
+ * world view shows the terrain-color island with explored stamps. The Local/World
  * toggle switches modes; zooming past a bound hands over to the
  * other mode (onMapZoomed). A double-click on a plotted custom
  * marker (or on empty local map) goes to the listener for note
@@ -73,15 +74,53 @@ public final class MapScreen extends UiScreen {
     }
 
     /**
+     * One detect-effect mark to plot (LocalMapBase::addDetectionMarkers,
+     * mwgui/mapwindow.cpp:550-585 @ f4bec41): world position plus the
+     * detect kind. {@link #iconTexture()} names the upstream 8px
+     * marker texture for the kind (mapwindow.cpp:559-570 @ f4bec41);
+     * null kind yields the empty view upstream leaves for unknown
+     * types.
+     */
+    public record DetectedMark(float worldX, float worldY, DetectMarksRules.Kind kind) {
+        /** Convert a rules mark (worldimp.cpp listDetectedReferences @ f4bec41) for plotting. */
+        public static DetectedMark of(DetectMarksRules.Mark mark) {
+            return mark == null ? null : new DetectedMark(mark.worldX(), mark.worldY(), mark.kind());
+        }
+
+        /** Upstream marker texture path for this kind (mapwindow.cpp:561-570 @ f4bec41). */
+        public String iconTexture() {
+            if (kind == null) {
+                return "";
+            }
+            return switch (kind) {
+                case CREATURE -> "textures\\detect_animal_icon.dds";
+                case KEY -> "textures\\detect_key_icon.dds";
+                case ENCHANTMENT -> "textures\\detect_enchantment_icon.dds";
+            };
+        }
+    }
+
+    /**
      * Local-map feed from the integrator. {@code grid} is
      * {minX, minY, maxX, maxY} exterior, or MapFog.interiorGrid()
      * for interiors; player cell/normalized coords are already
-     * decomposed for the active space.
+     * decomposed for the active space. {@code detected} carries the
+     * current detect-effect marks (empty when none are active);
+     * {@link #setDetectedMarks(List)} overrides it between feeds.
      */
     public record LocalData(int[] grid, List<LocalMapView.CellImage> cells,
                             List<CustomMarkers.Marker> markers, List<DoorWorld> doors,
                             int playerCellX, int playerCellY, float nx, float ny,
-                            float arrowRotationDeg, boolean interior) {
+                            float arrowRotationDeg, boolean interior,
+                            List<DetectedMark> detected) {
+        /** Feed without detect marks; existing integrator sites keep compiling. */
+        public LocalData(int[] grid, List<LocalMapView.CellImage> cells,
+                         List<CustomMarkers.Marker> markers, List<DoorWorld> doors,
+                         int playerCellX, int playerCellY, float nx, float ny,
+                         float arrowRotationDeg, boolean interior) {
+            this(grid, cells, markers, doors, playerCellX, playerCellY, nx, ny,
+                arrowRotationDeg, interior, List.of());
+        }
     }
 
     /** Global-map feed from the integrator. */
@@ -116,6 +155,9 @@ public final class MapScreen extends UiScreen {
     private final LocalMapView localView;
     private final GlobalMapView globalView;
     private LocalData lastLocal;
+    // Detected-marks override from setDetectedMarks; null = plot the
+    // marks carried by the last LocalData feed.
+    private List<DetectedMark> detectedOverride;
     private GlobalData lastGlobal;
     private MapFog mapFog;
     private final TitlePlate titlePlate;
@@ -319,6 +361,37 @@ public final class MapScreen extends UiScreen {
         titlePlate.setText(text);
     }
 
+    /**
+     * Replace the plotted detect marks without a new local-map feed
+     * (upstream rebuilds them on a 0.25s timer,
+     * mapwindow.cpp:595-601,726-735 @ f4bec41). The override wins
+     * over the last feed's {@code detected} list until replaced;
+     * null restores the feed-carried marks.
+     */
+    public void setDetectedMarks(List<DetectedMark> marks) {
+        detectedOverride = marks;
+        refreshLocal();
+    }
+
+    /** Clear plotted detect marks; call when the detect effects end. */
+    public void clearDetectedMarks() {
+        detectedOverride = List.of();
+        refreshLocal();
+    }
+
+    /** Marks currently plotted (override wins over the feed), as a copy. */
+    public List<DetectedMark> detectedMarks() {
+        List<DetectedMark> marks = effectiveDetected();
+        return marks == null ? List.of() : List.copyOf(marks);
+    }
+
+    private List<DetectedMark> effectiveDetected() {
+        if (detectedOverride != null) {
+            return detectedOverride;
+        }
+        return lastLocal == null ? null : lastLocal.detected();
+    }
+
     /** Feed the local map (replaces the old setMapData grid feed). */
     public void setLocalData(LocalData data) {
         lastLocal = data;
@@ -421,8 +494,34 @@ public final class MapScreen extends UiScreen {
                 }
             }
         }
+        // Detect marks plot through the door-marker idiom (8px,
+        // non-interactive, mapwindow.cpp:578-582 @ f4bec41); the
+        // kind rides the plotted name until the view grows per-kind
+        // icons.
+        List<DetectedMark> detected = effectiveDetected();
+        if (detected != null) {
+            for (DetectedMark mark : detected) {
+                if (mark == null || mark.kind() == null) {
+                    continue;
+                }
+                int[] pixel = plotWorld(data, mark.worldX(), mark.worldY(), cellPixels);
+                if (pixel != null) {
+                    doors.add(new LocalMapView.DoorPlotted(
+                        detectLabel(mark.kind()), pixel[0], pixel[1]));
+                }
+            }
+        }
         localView.show(data.grid(), data.cells(), plotted, doors,
             data.playerCellX(), data.playerCellY(), data.nx(), data.ny(), data.arrowRotationDeg());
+    }
+
+    // Plotted-name token per detect kind (MagicRules EFFECT_NAMES @ f4bec41).
+    private static String detectLabel(DetectMarksRules.Kind kind) {
+        return switch (kind) {
+            case CREATURE -> "DetectAnimal";
+            case KEY -> "DetectKey";
+            case ENCHANTMENT -> "DetectEnchantment";
+        };
     }
 
     // World -> canvas pixel for one marker/door, or null outside the grid.

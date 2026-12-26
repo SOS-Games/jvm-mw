@@ -2217,6 +2217,27 @@ public final class CellSceneBuilder {
 
     private boolean avatarTried;
 
+    /** Chosen race/sex feed for the third-person body; null (or an identity without a chosen race) keeps the heuristic template pick. */
+    private io.github.jvmmw.actor.PlayerIdentity playerBodyIdentity;
+
+    /**
+     * Supplies the chosen race/sex/head/hair the third-person body
+     * dresses from (the fields setPlayerRace writes onto the Player
+     * record, mechanicsmanagerimp.cpp:426-447 @ f4bec41). While the
+     * feed carries a race ({@link io.github.jvmmw.actor.PlayerBodyRules#useIdentity}),
+     * the first build and every worn-only re-dress rebuild on that
+     * identity instead of the heuristic male template; without a
+     * feed the build paths below are exactly today's.
+     */
+    public void setPlayerBodyIdentity(io.github.jvmmw.actor.PlayerIdentity identity) {
+        playerBodyIdentity = identity;
+    }
+
+    /** The race/sex feed last supplied, or null when none was. */
+    public io.github.jvmmw.actor.PlayerIdentity playerBodyIdentity() {
+        return playerBodyIdentity;
+    }
+
     /** Player body at the feet (TES), facing yaw. Built once per cell on first call. */
     public void updatePlayerAvatar(float dt, float feetX, float feetY, float feetZ,
                                    float yaw, float speed, boolean visible,
@@ -2229,9 +2250,21 @@ public final class CellSceneBuilder {
             try {
                 // A loaded character's first build dresses from its worn
                 // set; the template outfit is only the fresh-start stand-in.
-                SceneNode node = wornIds != null && !wornIds.isEmpty()
-                    ? mannequin.buildPlayerAvatar(cell, wornIds)
-                    : mannequin.buildPlayerAvatar(cell);
+                // With a race/sex feed the same two shapes build on the
+                // chosen identity (setPlayerRace, mechanicsmanagerimp.cpp:
+                // 426-447 @ f4bec41); the worn-set identity build goes
+                // through the rebuild overload, whose dispose is a no-op
+                // before the first build.
+                SceneNode node;
+                if (io.github.jvmmw.actor.PlayerBodyRules.useIdentity(playerBodyIdentity)) {
+                    node = wornIds != null && !wornIds.isEmpty()
+                        ? mannequin.rebuildPlayerAvatar(cell, playerBodyIdentity, wornIds)
+                        : mannequin.buildPlayerAvatar(cell, playerBodyIdentity);
+                } else {
+                    node = wornIds != null && !wornIds.isEmpty()
+                        ? mannequin.buildPlayerAvatar(cell, wornIds)
+                        : mannequin.buildPlayerAvatar(cell);
+                }
                 if (node != null) {
                     buildingRoot.addChild(node);
                 }
@@ -2244,6 +2277,13 @@ public final class CellSceneBuilder {
 
     /** Re-dress the player body from the worn item ids (equip/unequip). */
     public void rebuildPlayerAvatar(java.util.Collection<String> wornIds) {
+        // With a race/sex feed the re-dress stays on the chosen body;
+        // the worn-only mannequin path would re-pick the heuristic
+        // template and lose the chosen race/sex on every equip.
+        if (io.github.jvmmw.actor.PlayerBodyRules.useIdentity(playerBodyIdentity)) {
+            rebuildPlayerAvatar(playerBodyIdentity, wornIds);
+            return;
+        }
         if (mannequin == null) {
             return;
         }
@@ -2264,6 +2304,9 @@ public final class CellSceneBuilder {
         if (mannequin == null || identity == null) {
             return;
         }
+        // Arm the feed so later worn-only re-dresses and per-cell
+        // first builds stay on this identity without another call.
+        playerBodyIdentity = identity;
         try {
             SceneNode node = mannequin.rebuildPlayerAvatar(cell, identity, wornIds);
             if (node != null && node.parent == null) {
@@ -2698,6 +2741,13 @@ public final class CellSceneBuilder {
     public boolean touchStrike(SceneNode target, java.util.List<EsmEffect> lines,
                                EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster) {
         return mannequin != null && mannequin.touchStrike(target, lines, mgefs, sourceId, caster);
+    }
+
+    /** Touch strike with resolved caster flags (trap sources: actor.TrapTouchRules). */
+    public boolean touchStrike(SceneNode target, java.util.List<EsmEffect> lines,
+                               EsmMagicEffect[] mgefs, String sourceId, MagicRules.Caster caster,
+                               io.github.jvmmw.actor.TrapTouchRules.Decision flags) {
+        return mannequin != null && mannequin.touchStrike(target, lines, mgefs, sourceId, caster, flags);
     }
 
     /** The player's landed when-strikes weapon enchantment on one victim. */

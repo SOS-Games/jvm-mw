@@ -399,7 +399,14 @@ public final class AlchemyScreen extends UiScreen {
             case NO_MORTAR_AND_PESTLE -> statusLabel.setText("You need a mortar and pestle");
             case LESS_THAN_TWO_INGREDIENTS -> statusLabel.setText("Select at least two ingredients");
             case NO_NAME -> statusLabel.setText("Your potion must have a name");
-            case NO_EFFECTS -> statusLabel.setText("These ingredients make no potion");
+            case NO_EFFECTS -> {
+                statusLabel.setText("These ingredients make no potion");
+                // alchemy.cpp:548-549 @ f4bec41: NO_EFFECTS still spends
+                // one ingredient set; the app consumes it via onCreate.
+                if (listener != null) {
+                    listener.onCreate(nameEdit.getText(), List.of(), 1, 0);
+                }
+            }
             case RANDOM_FAILURE -> statusLabel.setText("The potion failed");
             case SUCCESS -> {
                 AlchemyRules.Brew brew = AlchemyRules.computeBrew(slots, tools, alchemySkill, intelligence, luck, byIndex);

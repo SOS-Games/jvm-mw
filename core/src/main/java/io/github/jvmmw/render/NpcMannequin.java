@@ -1978,6 +1978,10 @@ public final class NpcMannequin {
         while (it.hasNext()) {
             NpcActor actor = it.next();
             if (actor.dead) {
+                if (actor.hullRegistered) {
+                    BulletWorld.removeActorHull(actor.placed);
+                    actor.hullRegistered = false;
+                }
                 actor.moving = false;
                 if (actor.idle != null) {
                     // Hold the death clip's end pose. Unclamped time drifts
@@ -2012,6 +2016,10 @@ public final class NpcMannequin {
                 actorSpellStore(actor, cell), cell.magicEffectsByIndex, combatRng);
             if (actor.vitals.dead()) {
                 kill(actor);
+                if (actor.hullRegistered) {
+                    BulletWorld.removeActorHull(actor.placed);
+                    actor.hullRegistered = false;
+                }
                 placeActorBound(actor);
                 index++;
                 continue;
@@ -2041,7 +2049,12 @@ public final class NpcMannequin {
                     placeActorOnFloor(actor);
                 }
                 EsmTransforms.setActorLocal(actor.placed.local, actor.tesPos, actor.yaw, actor.sx, actor.sy, actor.sz);
+                syncActorHull(actor, cell, cam);
             } else {
+                if (actor.hullRegistered) {
+                    BulletWorld.removeActorHull(actor.placed);
+                    actor.hullRegistered = false;
+                }
                 actor.moving = false;
                 actor.moved = 0f;
             }
@@ -6102,6 +6115,18 @@ public final class NpcMannequin {
 
     public boolean spellStrike(SceneNode targetPlaced, EsmSpell spell, EsmMagicEffect[] mgefs,
                                MagicRules.Caster caster, boolean byPlayer, SceneNode casterPlaced) {
+        return spellStrike(targetPlaced, spell, mgefs, caster, byPlayer, casterPlaced,
+            Float.NaN, Float.NaN, Float.NaN);
+    }
+
+    /**
+     * Bolt strike with the exact GL hit point: splash centers there
+     * (projectilemanager.cpp:598 + spellcasting.cpp:96-97 @ f4bec41);
+     * a non-finite point keeps the victim-chest fallback.
+     */
+    public boolean spellStrike(SceneNode targetPlaced, EsmSpell spell, EsmMagicEffect[] mgefs,
+                               MagicRules.Caster caster, boolean byPlayer, SceneNode casterPlaced,
+                               float hitGlX, float hitGlY, float hitGlZ) {
         NpcActor actor = byPlaced(targetPlaced);
         if (actor == null || actor.dead || spell == null) {
             return false;
@@ -6113,9 +6138,12 @@ public final class NpcMannequin {
             applyFiltered(actor.effects, spell.effects, 2, mgefs, spell.id, caster, actorTarget(actor));
         }
         NpcActor casterActor = casterPlaced == null ? null : byPlaced(casterPlaced);
+        float[] center = new float[3];
+        io.github.jvmmw.actor.BoltHitCenteringRules.splashCenterTes(hitGlX, hitGlY, hitGlZ,
+            actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1], center);
         splashArea(spell.effects, spell.id, mgefs, caster, byPlayer,
             MagicRules.spellCost(spell, mgefs), 2, actor, casterActor, !byPlayer,
-            actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1]);
+            center[0], center[1], center[2]);
         if (byPlayer) {
             actor.playerStruckMe = true;
             if (!actor.creature) {
@@ -6141,11 +6169,17 @@ public final class NpcMannequin {
 
     /** Target lines of an NPC bolt arriving on the player. The player tick lands them. */
     public void spellHitPlayer(EsmSpell spell, EsmMagicEffect[] mgefs, MagicRules.Caster caster) {
-        spellHitPlayer(spell, mgefs, caster, null);
+        spellHitPlayer(spell, mgefs, caster, null, Float.NaN, Float.NaN, Float.NaN);
     }
 
     public void spellHitPlayer(EsmSpell spell, EsmMagicEffect[] mgefs, MagicRules.Caster caster,
                                SceneNode casterPlaced) {
+        spellHitPlayer(spell, mgefs, caster, casterPlaced, Float.NaN, Float.NaN, Float.NaN);
+    }
+
+    /** Player bolt impact; splash centers on the exact GL hit point when usable. */
+    public void spellHitPlayer(EsmSpell spell, EsmMagicEffect[] mgefs, MagicRules.Caster caster,
+                               SceneNode casterPlaced, float hitGlX, float hitGlY, float hitGlZ) {
         if (spell == null) {
             return;
         }
@@ -6154,9 +6188,12 @@ public final class NpcMannequin {
         applyFiltered(playerEffects, spell.effects, 2, mgefs, spell.id, caster, playerTarget(false),
             playerEffects, null, -1, false, "", "", false);
         NpcActor casterActor = casterPlaced == null ? null : byPlaced(casterPlaced);
+        float[] center = new float[3];
+        io.github.jvmmw.actor.BoltHitCenteringRules.splashCenterTes(hitGlX, hitGlY, hitGlZ,
+            playerX, playerZ + 64f, -playerY, center);
         splashArea(spell.effects, spell.id, mgefs, caster, false,
             MagicRules.spellCost(spell, mgefs), 2, null, casterActor, false,
-            playerX, playerZ + 64f, -playerY);
+            center[0], center[1], center[2]);
     }
 
     /** Terrain-impact explosion (spellcasting.cpp:40-125 @ f4bec41): no direct target. GL point. */
@@ -6190,6 +6227,15 @@ public final class NpcMannequin {
     /** Touch lines delivered into the melee reach arc. A passive NPC victim turns hostile. */
     public boolean touchStrike(SceneNode targetPlaced, List<EsmEffect> lines, EsmMagicEffect[] mgefs,
                                String sourceId, MagicRules.Caster caster) {
+        return touchStrike(targetPlaced, lines, mgefs, sourceId, caster,
+            io.github.jvmmw.actor.TrapTouchRules.decide(
+                io.github.jvmmw.actor.TrapTouchRules.CasterKind.PLAYER, false));
+    }
+
+    /** Touch strike with resolved caster flags (actor.TrapTouchRules; trap sources are never byPlayer). */
+    public boolean touchStrike(SceneNode targetPlaced, List<EsmEffect> lines, EsmMagicEffect[] mgefs,
+                               String sourceId, MagicRules.Caster caster,
+                               io.github.jvmmw.actor.TrapTouchRules.Decision flags) {
         NpcActor actor = byPlaced(targetPlaced);
         if (actor == null || actor.dead) {
             return false;
@@ -6201,17 +6247,25 @@ public final class NpcMannequin {
                 absorbCost = MagicRules.spellCost(source, mgefs);
             }
         }
-        applyFiltered(actor.effects, lines, 1, mgefs, sourceId, caster, actorTarget(actor),
-            playerEffects, playerTarget(false), absorbCost, true, "player", "", false);
-        splashArea(lines, sourceId, mgefs, caster, true, absorbCost, 1, actor, null, false,
+        if (flags.wirePlayerProtections()) {
+            applyFiltered(actor.effects, lines, 1, mgefs, sourceId, caster, actorTarget(actor),
+                playerEffects, playerTarget(false), absorbCost,
+                flags.absorbRestorePending(), flags.casterRef(), "", false);
+        } else {
+            applyFiltered(actor.effects, lines, 1, mgefs, sourceId, caster, actorTarget(actor));
+        }
+        splashArea(lines, sourceId, mgefs, caster, flags.byPlayer(), absorbCost, 1, actor, null,
+            flags.includePlayer(),
             actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, actor.tesPos[1]);
         queueFlash(actor.tesPos[0], actor.tesPos[2] + 64f * actor.sz, -actor.tesPos[1],
             lines.isEmpty() ? 4 : ProjectilePool.elementIndex(lines.get(0).effectId));
-        actor.playerStruckMe = true;
-        if (!actor.creature) {
-            actor.hostile = true;
+        if (flags.setsPlayerStruckMe()) {
+            actor.playerStruckMe = true;
+            if (flags.marksHostile() && !actor.creature) {
+                actor.hostile = true;
+            }
+            refreshCombatTarget(actor);
         }
-        refreshCombatTarget(actor);
         return true;
     }
 
@@ -6478,6 +6532,16 @@ public final class NpcMannequin {
     /** School skills into the reused scratch. Autocalc records take the ranged fallback row. */
     private void fillSchoolScratch(NpcActor actor) {
         EsmNpc npc = actor.npcRecord;
+        if (npc == null) {
+            // Creature casters rate schools from NPDT mMagic
+            // (creature.cpp:758-763 @ f4bec41), not the flat fallback.
+            int[] creatureSchools = io.github.jvmmw.actor.CreatureSchoolRules.schoolSkills(actor.creaRecord);
+            if (creatureSchools != null) {
+                System.arraycopy(creatureSchools, 0, schoolScratch, 0,
+                    Math.min(creatureSchools.length, schoolScratch.length));
+                return;
+            }
+        }
         if (npc == null || npc.autocalc) {
             for (int school = 0; school < schoolScratch.length; school++) {
                 schoolScratch[school] = 20;
@@ -8208,6 +8272,74 @@ public final class NpcMannequin {
         actor.tesPos[2] = y;
     }
 
+    /** Near-player range for solid actor hulls, in TES units. */
+    private static final float HULL_NEAR_RANGE = 1024f;
+
+    /**
+     * Solid actor hull sync (batch 16; actor.cpp:65-94 @ f4bec41):
+     * a kinematic cylinder/box body near the player so the player
+     * capsule and projectiles collide with actors. Placement and
+     * stickLand are unchanged: floor rays keep masks hulls skip.
+     */
+    private void syncActorHull(NpcActor actor, EsmFile.LoadedCell cell, PerspectiveCamera cam) {
+        if (actor == playerAvatar || actor.placed == null) {
+            return;
+        }
+        float dx = actor.tesPos[0] - cam.position.x;
+        float dz = -actor.tesPos[1] - cam.position.z;
+        boolean near = dx * dx + dz * dz < HULL_NEAR_RANGE * HULL_NEAR_RANGE;
+        if (!near || actor.dead) {
+            if (actor.hullRegistered) {
+                BulletWorld.removeActorHull(actor.placed);
+                actor.hullRegistered = false;
+            }
+            return;
+        }
+        if (!actor.hullDone) {
+            actor.hull = actorHullFor(actor, cell);
+            actor.hullDone = true;
+        }
+        if (actor.hull == null) {
+            return;
+        }
+        if (!actor.hullRegistered) {
+            BulletWorld.putActorHull(actor.placed, actor.hull,
+                actor.tesPos[0], actor.tesPos[2], -actor.tesPos[1]);
+            actor.hullRegistered = true;
+        } else {
+            BulletWorld.syncActorHull(actor.placed,
+                actor.tesPos[0], actor.tesPos[2], -actor.tesPos[1]);
+        }
+    }
+
+    private io.github.jvmmw.actor.ActorHullRules.Hull actorHullFor(NpcActor actor, EsmFile.LoadedCell cell) {
+        // Mesh extents first (upstream collision derivation); the
+        // skeleton half extents already include mannequin scale.
+        if (actor.creature) {
+            io.github.jvmmw.actor.ActorHullRules.Hull mesh = io.github.jvmmw.actor.ActorHullRules.fromMesh(
+                io.github.jvmmw.actor.ActorHullRules.Kind.CREATURE,
+                actor.halfX, actor.halfY, actor.halfZ, 0f, 0f, 1f, false);
+            if (mesh != null) {
+                return mesh;
+            }
+            return io.github.jvmmw.actor.ActorHullRules.forCreature(actor.creaRecord,
+                actor.cellRef == null ? 1f : actor.cellRef.scale, null, null);
+        }
+        EsmRace race = null;
+        if (actor.npcRecord != null && actor.npcRecord.race != null && cell != null && cell.races != null) {
+            race = cell.races.get(actor.npcRecord.race.toLowerCase(java.util.Locale.ROOT));
+        }
+        boolean beast = race != null && race.beast();
+        io.github.jvmmw.actor.ActorHullRules.Hull mesh = io.github.jvmmw.actor.ActorHullRules.fromMesh(
+            io.github.jvmmw.actor.ActorHullRules.Kind.NPC,
+            actor.halfX, actor.halfY, actor.halfZ, 0f, 0f, 1f, beast);
+        if (mesh != null) {
+            return mesh;
+        }
+        return io.github.jvmmw.actor.ActorHullRules.forNpc(actor.npcRecord, race,
+            actor.cellRef == null ? 1f : actor.cellRef.scale);
+    }
+
     private void syncWalkAnim(NpcActor actor) {
         if (actor.moving && !actor.playingWalk && !actor.specialIdle) {
             if (actor.noWalk) {
@@ -9301,6 +9433,10 @@ public final class NpcMannequin {
         float halfX = 30f;
         float halfY = 30f;
         float halfZ = 64f;
+        /** Solid hull registration (batch 16): dims computed once, body near the player only. */
+        io.github.jvmmw.actor.ActorHullRules.Hull hull;
+        boolean hullDone;
+        boolean hullRegistered;
         int wanderDistance;
         boolean water;
         boolean creature;

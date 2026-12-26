@@ -62,6 +62,13 @@ import io.github.jvmmw.ui.TravelScreen;
 import io.github.jvmmw.ui.SpellCreationScreen;
 import io.github.jvmmw.ui.EnchantingScreen;
 import io.github.jvmmw.ui.TrainingScreen;
+import io.github.jvmmw.ui.LoadOrderScreen;
+import io.github.jvmmw.actor.PaperDollRules;
+import io.github.jvmmw.actor.CreatureTravelRules;
+import io.github.jvmmw.actor.DetectMarksRules;
+import io.github.jvmmw.actor.QuickKeyDispatch;
+import io.github.jvmmw.actor.QuickKeys;
+import io.github.jvmmw.esm.PluginLoadOrder;
 import io.github.jvmmw.ui.MerchantRepairScreen;
 import io.github.jvmmw.ui.CompanionWindow;
 import io.github.jvmmw.ui.AlchemyScreen;
@@ -307,6 +314,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     /** Actor id while the dialogue pane is open, else null (F3 readout). */
     private String talkActorId;
     private EsmNpc talkNpc;
+    /** Creature carrier currently in dialogue (travel offers only). */
+    private io.github.jvmmw.esm.EsmCreature talkCreature;
     /** AIDT services bits that mean "this merchant trades" (OpenMW AllItems). */
     private static final int BARTER_SERVICES = 0x27FF;
     private BarterScreen barter;
@@ -315,6 +324,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private SpellCreationScreen spellCreation;
     private EnchantingScreen enchanting;
     private TrainingScreen training;
+    private LoadOrderScreen loadOrder;
     private MerchantRepairScreen merchantRepair;
     private CompanionWindow companionWindow;
     private AlchemyScreen alchemy;
@@ -324,6 +334,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private ItemSelectionDialog itemPicker;
     private ItemSelectionDialog namePicker;
     private SpellListScreen spellList;
+    private io.github.jvmmw.ui.QuickKeysScreen quickKeysScreen;
+    private io.github.jvmmw.ui.MagicSelectionScreen magicSelection;
     private SpellListScreen.SpellListProvider spellListProvider;
     private MapScreen mapScreen;
     private DebugTogglesScreen debugToggles;
@@ -363,11 +375,14 @@ public final class JvmMwApp extends ApplicationAdapter {
     private SettingsScreen settingsScreen;
     private LoadingScreen loadingScreen;
     // Spell-service picker routing (one pending pick at a time).
-    private enum ServicePick {NONE, ALCHEMY_INGREDIENT, ALCHEMY_TOOL, ENCHANT_ITEM, ENCHANT_SOUL, REPAIR_TOOL, RECHARGE_GEM, EDITOR_SKILL, EDITOR_ATTRIBUTE}
+    private enum ServicePick {NONE, ALCHEMY_INGREDIENT, ALCHEMY_TOOL, ENCHANT_ITEM, ENCHANT_SOUL, REPAIR_TOOL, RECHARGE_GEM, EDITOR_SKILL, EDITOR_ATTRIBUTE, QUICKKEY_ITEM}
 
     private ServicePick pendingPick = ServicePick.NONE;
+    private int pendingQuickKeySlot = -1;
     private int pendingAlchemySlot = -1;
     private int pendingAlchemyToolType = -1;
+    /** Previous apparatus choices kept across alchemy opens (alchemy.cpp:388-409 @ f4bec41). */
+    private String[] previousAlchemyToolIds = new String[AlchemyRules.TOOL_COUNT];
     private int pendingPickEffectId = -1;
     private boolean pendingPickEnchanting;
     private String pendingSoulGemId;
@@ -610,7 +625,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 float reach = (float) CombatRules.meleeReach(false, 0.0);
                 SceneNode target = cellBuilder.meleeTarget(reach, eye, lookDir.x, -lookDir.z);
                 if (target != null) {
-                    cellBuilder.touchStrike(target, spell.effects, mgefs, spell.id, caster);
+                    // Trap source is a non-actor caster (actiontrap.cpp:30-32
+                    // @ f4bec41): never byPlayer, player may splash as bystander.
+                    cellBuilder.touchStrike(target, spell.effects, mgefs, spell.id, caster,
+                        io.github.jvmmw.actor.TrapTouchRules.decide(
+                            io.github.jvmmw.actor.TrapTouchRules.CasterKind.TRAP_SOURCE, false));
                 }
             }
             if (spellHasRange(spell, 2)) {
@@ -794,6 +813,7 @@ public final class JvmMwApp extends ApplicationAdapter {
      * range kind, lowest computed cost found per kind.
      */
     private final Spells knownSpells = seededPlayerSpells();
+    private final QuickKeys quickKeys = new QuickKeys();
 
     private static Spells seededPlayerSpells() {
         Spells spells = new Spells(java.util.List.of("fireball", "hearth heal", "flame"));
@@ -1461,6 +1481,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     toggleDebugWindow();
                     return true;
                 }
+                if (keycode == Input.Keys.F1) {
+                    openQuickKeys();
+                    return true;
+                }
                 if (keycode == Input.Keys.R) {
                     if (cellBuilder != null && !isLoading()) {
                         String msg = cellBuilder.commandEscort(eye, lookDir);
@@ -1486,6 +1510,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
                 if (keycode == Input.Keys.H) {
                     cycleSpellSelected();
+                    return true;
+                }
+                if (QuickKeyDispatch.slotForKeyCode(keycode) >= 0 && !isLoading() && uiStack != null
+                        && "-".equals(uiStack.currentName())) {
+                    // Digit quickkeys (bindingsmanager.cpp:277-286 @ f4bec41).
+                    dispatchQuickKey(keycode);
                     return true;
                 }
                 if (keycode == Input.Keys.V) {
@@ -1559,6 +1589,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                         if (DebugVars.dialogue && pick.winner == 1 && pick.npc != null) {
                             openDialogue(pick.npc);
                             return true;
+                        }
+                        if (pick.winner == 1 && pick.npc == null && pick.ref != null && loadedCell != null) {
+                            io.github.jvmmw.esm.EsmCreature carrier = loadedCell.creatures.get(
+                                pick.ref.refId.toLowerCase(java.util.Locale.ROOT));
+                            if (carrier != null && CreatureTravelRules.canOfferTravel(carrier)) {
+                                openDialogue(carrier);
+                                return true;
+                            }
                         }
                         if (pick.winner == 4 && pick.book != null) {
                             openWorldBook(pick.book);
@@ -2229,6 +2267,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             onMapCellActivated(loadedCell);
             cellBuilder = new CellSceneBuilder();
             wireLockGate(cellBuilder);
+            cellBuilder.setPlayerBodyIdentity(playerIdentity);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.setDerivedDispositionFn(this::derivedDisposition);
             cellBuilder.setGroundcoverRegistry(groundcoverRegistry());
@@ -2274,6 +2313,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             lastWalkGy = loadedCell.gridY;
             cellBuilder = new CellSceneBuilder();
             wireLockGate(cellBuilder);
+            cellBuilder.setPlayerBodyIdentity(playerIdentity);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.setDerivedDispositionFn(this::derivedDisposition);
             cellBuilder.setGroundcoverRegistry(groundcoverRegistry());
@@ -2523,6 +2563,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             CellSceneBuilder old = cellBuilder;
             cellBuilder = walkBuilder;
             wireLockGate(cellBuilder);
+            cellBuilder.setPlayerBodyIdentity(playerIdentity);
             root = nextRoot;
             attachDebugOverlays();
             loadedCell = walkIncoming;
@@ -3402,6 +3443,122 @@ public final class JvmMwApp extends ApplicationAdapter {
                 (float) willpower, (float) luck, (float) fatigueTerm, 100f);
         }
         Gdx.app.log("JVM-MW", "cast item=" + obj.id);
+    }
+
+    /** Open the quickkey assignment menu (F1; bindingsmanager.cpp:267 @ f4bec41). */
+    private void openQuickKeys() {
+        if (quickKeysScreen == null || uiStack == null || isLoading()) {
+            return;
+        }
+        quickKeys.validateAll(new QuickKeys.InventoryProvider() {
+            @Override
+            public int countOf(String id) {
+                return id == null ? 0 : playerStore.count(id);
+            }
+
+            @Override
+            public String findReplacementId(String id) {
+                return id;
+            }
+        });
+        quickKeysScreen.show(quickKeys);
+        pushService(quickKeysScreen);
+    }
+
+    /** Restore saved quickkey slots (quickkeys.hpp:16-23 @ f4bec41 saved values). */
+    private void restoreQuickKeys(SaveSnapshot s) {
+        quickKeys.clear();
+        java.util.List<SaveSnapshot.QuickKey> saved = s.quickKeys();
+        for (int slot = 0; slot < QuickKeys.SLOT_COUNT && slot < saved.size(); slot++) {
+            SaveSnapshot.QuickKey entry = saved.get(slot);
+            if (entry == null) {
+                continue;
+            }
+            String id = entry.id() == null ? "" : entry.id();
+            String name = id;
+            if (loadedCell != null && !id.isEmpty()) {
+                if (entry.typeValue() == QuickKeys.Type.MAGIC.savedValue) {
+                    EsmSpell spell = loadedCell.spells.get(id.toLowerCase(java.util.Locale.ROOT));
+                    if (spell != null && spell.name != null && !spell.name.isEmpty()) {
+                        name = spell.name;
+                    }
+                } else if (loadedCell.objects != null) {
+                    EsmObject obj = loadedCell.objects.get(id.toLowerCase(java.util.Locale.ROOT));
+                    if (obj != null && obj.name != null && !obj.name.isEmpty()) {
+                        name = obj.name;
+                    }
+                }
+            }
+            switch (entry.typeValue()) {
+                case 0 -> quickKeys.assignItem(slot, id, name);
+                case 1 -> quickKeys.assignMagic(slot, id, name);
+                case 2 -> quickKeys.assignMagicItem(slot, id, name);
+                default -> quickKeys.unassign(slot);
+            }
+        }
+    }
+
+    /** Execute one digit quickkey press (quickkeysmenu.cpp:357-466 @ f4bec41). */
+    private void dispatchQuickKey(int keycode) {
+        java.util.Map<String, QuickKeyDispatch.Carried> carried = new java.util.HashMap<>();
+        java.util.Set<ItemUnit> wornSet = new java.util.HashSet<>(wornUnits.values());
+        for (ItemUnit unit : playerStore.liveEntries()) {
+            if (unit == null || unit.recordId == null) {
+                continue;
+            }
+            String id = unit.recordId.toLowerCase(java.util.Locale.ROOT);
+            boolean worn = wornSet.contains(unit);
+            boolean equippable = unit.obj != null && EquipRules.slotFor(unit.obj) >= 0;
+            boolean broken = playerItemBroken(unit);
+            QuickKeyDispatch.Carried prev = carried.get(id);
+            carried.put(id, new QuickKeyDispatch.Carried(
+                (prev == null ? 0 : prev.count()) + 1,
+                worn || (prev != null && prev.worn()),
+                equippable || (prev != null && prev.equippable()),
+                prev == null ? broken : (prev.broken() && broken)));
+        }
+        QuickKeyDispatch.Resolution r = QuickKeyDispatch.resolve(keycode, quickKeys,
+            new java.util.HashSet<>(knownSpells.getSpells()), carried);
+        switch (r.kind()) {
+            case CAST_SPELL -> io.github.jvmmw.actor.PlayerSpellSelection.selectSpell(
+                knownSpells, playerStore, r.id());
+            case SELECT_ENCHANT_ITEM -> {
+                if (r.needsEquip()) {
+                    equipFromInventory(r.id());
+                }
+                String armedId = r.id();
+                boolean nowWorn = wornUnits.values().stream()
+                    .anyMatch(u -> u != null && armedId.equalsIgnoreCase(u.recordId));
+                r = QuickKeyDispatch.afterEquip(r, nowWorn);
+                if (!r.isNoOp()) {
+                    ItemUnit armed = io.github.jvmmw.actor.PlayerSpellSelection.resolveUnit(
+                        playerStore, wornUnits.values(), r.id());
+                    if (armed != null) {
+                        io.github.jvmmw.actor.PlayerSpellSelection.selectItem(
+                            knownSpells, playerStore, armed);
+                    }
+                }
+            }
+            case USE_ITEM -> {
+                if (r.needsEquip()) {
+                    equipFromInventory(r.id());
+                }
+                useFromInventory(r.id());
+            }
+            case HAND_TO_HAND -> {
+                EquipRules.unequipUnitSlot(wornUnits, EquipRules.SLOT_CARRIED_RIGHT);
+                syncWornUnitsToStore();
+                refreshAvatarDressing();
+                refreshInventoryPane();
+            }
+            case NO_OP -> {
+                if (r.reason() == QuickKeyDispatch.Reason.SPELL_NOT_KNOWN
+                        || r.reason() == QuickKeyDispatch.Reason.ITEM_NOT_CARRIED) {
+                    String fmt = gmstString("sQuickMenu5", "%s");
+                    queueMessage(fmt.contains("%s") ? String.format(fmt, r.name()) : fmt + " " + r.name());
+                }
+            }
+        }
     }
 
     private void castSelectedSpell() {
@@ -4758,6 +4915,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             .scriptLocals(collectScriptLocals())
             .globalScripts(collectGlobalScripts())
             .weather(collectWeather())
+            .quickKeys(quickKeys.snapshot().stream()
+                .map(slot -> new SaveSnapshot.QuickKey(slot.type().savedValue, slot.id())).toList())
             .usedBooks(playerStats.usedBooksSnapshot())
             .luaState(luaHost == null ? java.util.Map.of() : luaHost.saveAll())
             .werewolf(new io.github.jvmmw.save.WerewolfSection.Tail(
@@ -5108,6 +5267,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         playerIdentity.female = s.header().playerFemale();
         playerIdentity.headId = s.header().playerHeadId();
         playerIdentity.hairId = s.header().playerHairId();
+        if (cellBuilder != null) {
+            cellBuilder.setPlayerBodyIdentity(playerIdentity);
+        }
         String classId = s.header().playerClassId();
         playerIdentity.clazz = classId == null || classId.isEmpty() || loadedCell == null
             ? null : loadedCell.classes.get(classId.toLowerCase(java.util.Locale.ROOT));
@@ -5212,6 +5374,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         knownSpells.restoreUsedPowers(s.usedPowers());
         knownSpells.setSelectedSpell(s.selectedSpell());
+        restoreQuickKeys(s);
         journalEntries.clear();
         journalEntries.addAll(s.journalEntries());
         journalStages.clear();
@@ -5666,36 +5829,38 @@ public final class JvmMwApp extends ApplicationAdapter {
      * with companion persistence).
      */
     private java.util.List<TravelEntry> travelEntries() {
-        if (loadedCell == null || talkNpc == null) {
+        if (loadedCell == null || (talkNpc == null && talkCreature == null)) {
             return java.util.List.of();
         }
         boolean merchantInterior = loadedCell.interior;
         TravelRules.Gmsts gmsts = travelGmsts();
         float feetY = eye.y - EYE_HEIGHT;
+        java.util.List<CreatureTravelRules.NormalizedDest> dests = talkNpc != null
+            ? CreatureTravelRules.normalize(talkNpc, loadedCell.interiorNameSet)
+            : CreatureTravelRules.normalize(talkCreature, loadedCell.interiorNameSet);
         java.util.List<TravelEntry> entries = new java.util.ArrayList<>();
-        for (EsmNpc.TransportDest dest : talkNpc.transport) {
-            boolean namedCell = dest.cellName != null && !dest.cellName.isEmpty();
-            if (namedCell && !loadedCell.interiorNameSet.contains(
-                    dest.cellName.toLowerCase(java.util.Locale.ROOT))) {
-                continue;
-            }
-            double dx = dest.pos[0] - eye.x;
-            double dy = dest.pos[1] + eye.z;
-            double dz = dest.pos[2] - feetY;
+        for (CreatureTravelRules.NormalizedDest dest : dests) {
+            EsmNpc.TransportDest td = new EsmNpc.TransportDest();
+            System.arraycopy(dest.pos(), 0, td.pos, 0, 3);
+            System.arraycopy(dest.rot(), 0, td.rot, 0, 3);
+            td.cellName = dest.cellName();
+            double dx = dest.pos()[0] - eye.x;
+            double dy = dest.pos()[1] + eye.z;
+            double dz = dest.pos()[2] - feetY;
             int base = TravelRules.basePrice(gmsts, merchantInterior, dx, dy, dz, 0);
             int price = TravelRules.offerPrice(base, playerStats.mercantile(),
                 barterSellerMercantile(), derivedDisposition(barterNpc != null ? barterNpc : talkNpc), playerStats.luck(),
                 playerStats.personality(), barterSellerLuck(), barterSellerPersonality(),
-                barterPlayerFatigueTerm(), barterSellerFatigueTerm(), false);
+                barterPlayerFatigueTerm(), barterSellerFatigueTerm(), talkCreature != null);
             int hours = TravelRules.travelHours(gmsts, merchantInterior, dx, dy);
-            entries.add(new TravelEntry(dest, travelLabel(dest), price, hours));
+            entries.add(new TravelEntry(td, travelLabel(td), price, hours));
         }
         return entries;
     }
 
     /** Travel destinations from the talking actor's transport list. */
     private void openTravel() {
-        if (travelScreen == null || uiStack == null || talkNpc == null) {
+        if (travelScreen == null || uiStack == null || (talkNpc == null && talkCreature == null)) {
             return;
         }
         beginServiceMerchant();
@@ -5847,18 +6012,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         alchemy.open(rows, loadedCell.magicEffectsByIndex, playerStats.skill(PlayerStats.SKILL_ALCHEMY),
             playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE),
             playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK));
-        // Auto-best owned apparatus per tool type (AlchemyRules TOOL_*).
-        for (int t = 0; t < AlchemyRules.TOOL_COUNT; t++) {
-            float best = Float.NaN;
-            for (String id : playerCounts().keySet()) {
-                EsmObject obj = barterObject(id);
-                if (obj != null && "APPA".equals(obj.rec) && obj.apparatusType == t
-                        && (Float.isNaN(best) || obj.apparatusQuality > best)) {
-                    best = obj.apparatusQuality;
-                }
+        // Best owned apparatus per type, with still-held previous
+        // choices locked in (alchemy.cpp:378-417 @ f4bec41).
+        java.util.List<EsmObject> heldTools = new java.util.ArrayList<>();
+        for (String id : playerCounts().keySet()) {
+            EsmObject obj = barterObject(id);
+            if (obj != null && "APPA".equals(obj.rec)) {
+                heldTools.add(obj);
             }
-            alchemy.setTool(t, best);
         }
+        io.github.jvmmw.actor.AlchemyStationRules.ResolvedTools resolvedTools =
+            io.github.jvmmw.actor.AlchemyStationRules.resolveTools(heldTools, previousAlchemyToolIds);
+        for (int t = 0; t < AlchemyRules.TOOL_COUNT; t++) {
+            alchemy.setTool(t, resolvedTools.qualities()[t]);
+        }
+        previousAlchemyToolIds = resolvedTools.toolIds();
         pushService(alchemy);
     }
 
@@ -5936,6 +6104,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             case ALCHEMY_TOOL -> {
                 if (obj != null && alchemy != null) {
                     alchemy.setTool(pendingAlchemyToolType, obj.apparatusQuality);
+                    if (pendingAlchemyToolType >= 0
+                            && pendingAlchemyToolType < previousAlchemyToolIds.length) {
+                        previousAlchemyToolIds[pendingAlchemyToolType] = key;
+                    }
                 }
             }
             case ENCHANT_ITEM -> {
@@ -5967,6 +6139,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (recharge != null) {
                     recharge.setGem(barterItemName(key), soulValueOfGem(key),
                         playerCounts().getOrDefault(key, 1));
+                }
+            }
+            case QUICKKEY_ITEM -> {
+                if (pendingQuickKeySlot >= 0 && pendingQuickKeySlot < QuickKeys.SLOT_COUNT) {
+                    quickKeys.assignItem(pendingQuickKeySlot, key, barterItemName(key));
+                    if (quickKeysScreen != null) {
+                        quickKeysScreen.show(quickKeys);
+                    }
                 }
             }
             default -> {
@@ -6065,9 +6245,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         } else if (!spendGold(price)) {
             return;
         }
-        int cost = EnchantingRules.baseCastCost(effects, loadedCell.magicEffectsByIndex, castStyle);
+        // enchanting.cpp:74-98,113-114 @ f4bec41: thrown/ammo batches
+        // split the gem charge over the created item count.
+        io.github.jvmmw.actor.EnchantingStationRules.CreationPlan enchPlan =
+            io.github.jvmmw.actor.EnchantingStationRules.plan(effects, loadedCell.magicEffectsByIndex,
+                castStyle, 1f, enchantWeaponClassOf(base), "WEAP".equals(base.rec),
+                playerCounts().getOrDefault(pendingEnchantItemId.toLowerCase(java.util.Locale.ROOT), 1),
+                true, charge, true, base.enchantPoints,
+                (int) playerStats.skill(PlayerStats.SKILL_ENCHANT));
         EsmEnchantment ench = GeneratedRecords.findOrInsertEnchantment(loadedCell.enchants,
-            generatedEnchantIds, generatedId("jvmmw_ench"), castStyle, cost, charge, 0, effects);
+            generatedEnchantIds, generatedId("jvmmw_ench"), castStyle, enchPlan.baseCastCost(),
+            enchPlan.chargePerItem(), 0, effects);
         String newItemId = generatedId("jvmmw_item");
         EsmObject clone = base.copy(newItemId);
         clone.enchantId = ench.id;
@@ -6076,11 +6264,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         generatedObjectIds.add(cloneKey);
         ItemUnit baseUnit = findPlayerUnit(pendingEnchantItemId);
         if (baseUnit != null) {
-            playerStore.remove(baseUnit, 1);
+            playerStore.remove(baseUnit, enchPlan.itemCount());
         }
-        ItemUnit cloneUnit = new ItemUnit(cloneKey, clone, 1);
-        cloneUnit.setEnchantmentCharge(charge);
-        playerStore.add(cloneUnit, 1, playerMaxCharge());
+        ItemUnit cloneUnit = new ItemUnit(cloneKey, clone, enchPlan.itemCount());
+        cloneUnit.setEnchantmentCharge(enchPlan.chargePerItem());
+        playerStore.add(cloneUnit, enchPlan.itemCount(), playerMaxCharge());
         if (!gemSpent && !SoulGemUse.isAzuraStarId(pendingEnchantGemId)) {
             ItemUnit gemUnit = findPlayerUnit(pendingEnchantGemId);
             if (gemUnit != null) {
@@ -6205,6 +6393,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             knownSpells.addSpell(spellId);
         }
         knownSpells.setSelectedSpell(result.spellAdds.isEmpty() ? "" : result.spellAdds.get(0));
+        quickKeys.clear();
         playerVitals.applyDerivedBases(result.attributeBases[0],
             result.attributeBases[5], result.attributeBases[1]);
         rebuildChargenAvatar(identity);
@@ -7575,6 +7764,122 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     /** Content file names for core.contentFiles (contentbindings list, lowercased). */
+    /** Saved [Game] content order, empty when none saved yet. */
+    private java.util.List<String> savedContentNames() {
+        if (settingsStore == null) {
+            return java.util.List.of();
+        }
+        try {
+            java.util.List<String> saved = settingsStore.getStringArray("content", "Game");
+            return saved == null ? java.util.List.of() : saved;
+        } catch (Exception e) {
+            return java.util.List.of();
+        }
+    }
+
+    /**
+     * Enumerate content files in the cfg data dirs plus the test
+     * data root, reading each TES3 header's MAST masters
+     * (loadtes3.hpp:39-51 @ f4bec41) for the load-order screen.
+     * Later roots lose same-name collisions; missing roots are
+     * skipped.
+     */
+    private java.util.List<PluginLoadOrder.Plugin> discoverContentPlugins() {
+        java.util.LinkedHashSet<java.nio.file.Path> roots = new java.util.LinkedHashSet<>();
+        try {
+            roots.addAll(io.github.jvmmw.esm.PluginGmsts.dataDirs(io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
+        } catch (Exception ignored) {
+        }
+        try {
+            roots.add(TestData.dataRoot());
+        } catch (Exception ignored) {
+        }
+        java.util.LinkedHashMap<String, java.nio.file.Path> byName = new java.util.LinkedHashMap<>();
+        java.util.HashSet<String> seenRoots = new java.util.HashSet<>();
+        for (java.nio.file.Path root : roots) {
+            if (root == null) {
+                continue;
+            }
+            String key;
+            try {
+                key = root.toAbsolutePath().normalize().toString();
+            } catch (Exception e) {
+                continue;
+            }
+            if (!seenRoots.add(key) || !java.nio.file.Files.isDirectory(root)) {
+                continue;
+            }
+            try (java.util.stream.Stream<java.nio.file.Path> stream = java.nio.file.Files.list(root)) {
+                stream.filter(java.nio.file.Files::isRegularFile)
+                    .filter(p -> PluginLoadOrder.isPluginFile(p.getFileName().toString()))
+                    .sorted(java.util.Comparator.comparing(
+                        p -> p.getFileName().toString().toLowerCase(java.util.Locale.ROOT)))
+                    .forEach(p -> byName.putIfAbsent(
+                        p.getFileName().toString().toLowerCase(java.util.Locale.ROOT), p));
+            } catch (Exception ignored) {
+            }
+        }
+        java.util.List<PluginLoadOrder.Plugin> out = new java.util.ArrayList<>();
+        for (java.nio.file.Path file : byName.values()) {
+            out.add(new PluginLoadOrder.Plugin(file.getFileName().toString(), readHeaderMasters(file)));
+        }
+        return out;
+    }
+
+    /** Header-only TES3 parse: MAST subrecord names in order. */
+    private java.util.List<String> readHeaderMasters(java.nio.file.Path file) {
+        java.util.List<String> masters = new java.util.ArrayList<>();
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(file)) {
+            byte[] header = new byte[16];
+            int read = 0;
+            while (read < 16) {
+                int n = in.read(header, read, 16 - read);
+                if (n < 0) {
+                    return masters;
+                }
+                read += n;
+            }
+            if (header[0] != 'T' || header[1] != 'E' || header[2] != 'S' || header[3] != '3') {
+                return masters;
+            }
+            int size = loadOrderLeInt(header, 4);
+            if (size < 0 || size > 16 * 1024 * 1024) {
+                return masters;
+            }
+            byte[] body = in.readNBytes(size);
+            if (body.length < size) {
+                return masters;
+            }
+            int pos = 0;
+            while (pos + 8 <= body.length) {
+                int subSize = loadOrderLeInt(body, pos + 4);
+                if (subSize < 0 || pos + 8 + subSize > body.length) {
+                    break;
+                }
+                if (body[pos] == 'M' && body[pos + 1] == 'A' && body[pos + 2] == 'S' && body[pos + 3] == 'T') {
+                    int end = pos + 8;
+                    int limit = pos + 8 + subSize;
+                    while (end < limit && body[end] != 0) {
+                        end++;
+                    }
+                    String name = new String(body, pos + 8, end - (pos + 8),
+                        java.nio.charset.StandardCharsets.UTF_8).trim();
+                    if (!name.isEmpty()) {
+                        masters.add(name);
+                    }
+                }
+                pos += 8 + subSize;
+            }
+        } catch (Exception ignored) {
+        }
+        return masters;
+    }
+
+    private static int loadOrderLeInt(byte[] bytes, int offset) {
+        return (bytes[offset] & 0xff) | ((bytes[offset + 1] & 0xff) << 8)
+            | ((bytes[offset + 2] & 0xff) << 16) | ((bytes[offset + 3] & 0xff) << 24);
+    }
+
     private java.util.List<String> luaContentFiles() {
         java.util.List<String> content = settingsStore == null ? java.util.List.of()
             : settingsStore.getStringArray("content", "Game");
@@ -8219,10 +8524,17 @@ public final class JvmMwApp extends ApplicationAdapter {
                     if (loadedCell == null || id == null) {
                         return;
                     }
-                    // Creature targets have no conversation path here (deferred).
                     EsmNpc npc = loadedCell.npcs.get(id.toLowerCase(java.util.Locale.ROOT));
                     if (npc != null) {
                         openDialogue(npc);
+                        return;
+                    }
+                    // Creature carriers (dialogue.cpp:588-590 @ f4bec41):
+                    // travel service only, no greeting path.
+                    io.github.jvmmw.esm.EsmCreature creature =
+                        loadedCell.creatures.get(id.toLowerCase(java.util.Locale.ROOT));
+                    if (creature != null && CreatureTravelRules.canOfferTravel(creature)) {
+                        openDialogue(creature);
                     }
                 }
 
@@ -10423,7 +10735,14 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Pane services over the NPC record; travel/companion surfaces arrive later. */
     private DialogueWindowScreen.ActorServices talkServices(EsmNpc npc) {
-        return new DialogueWindowScreen.ActorServices(npc.services, true, false, false);
+        return new DialogueWindowScreen.ActorServices(npc.services, true,
+            CreatureTravelRules.canOfferTravel(npc), false);
+    }
+
+    /** Creature services row (creature.cpp:610-613 @ f4bec41); travel is not services-gated. */
+    private DialogueWindowScreen.ActorServices talkServices(io.github.jvmmw.esm.EsmCreature creature) {
+        return new DialogueWindowScreen.ActorServices(creature.services, false,
+            CreatureTravelRules.canOfferTravel(creature), false);
     }
 
     /**
@@ -10437,6 +10756,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         ensureDialogueManager();
         talkNpc = npc;
+        talkCreature = null;
         talkActorId = npc.id;
         // Timed merchant gold restock at dialogue open (dialogue.cpp:522 @ f4bec41).
         restockMerchantGold(npc);
@@ -10446,6 +10766,27 @@ public final class JvmMwApp extends ApplicationAdapter {
             dialogueManager.startDialogue(talkActorState(npc), dialogue::addResponse);
             dialogue.updateTopics();
         }
+        if (!"dialogue".equals(uiStack.currentName())) {
+            uiStack.push(dialogue);
+            dialogue.onResize(stage.getWidth(), stage.getHeight());
+        }
+    }
+
+    /**
+     * Open talk with a creature carrier (dialogue.cpp:588-590
+     * @ f4bec41): the travel service row only. Creatures have no
+     * greeting/disposition path here, so no manager greeting runs.
+     */
+    private void openDialogue(io.github.jvmmw.esm.EsmCreature creature) {
+        if (dialogue == null || uiStack == null || loadedCell == null || creature == null) {
+            return;
+        }
+        ensureDialogueManager();
+        talkNpc = null;
+        talkCreature = creature;
+        talkActorId = creature.id;
+        String heading = creature.name == null || creature.name.isEmpty() ? creature.id : creature.name;
+        dialogue.openConversation(heading, talkServices(creature), "", "");
         if (!"dialogue".equals(uiStack.currentName())) {
             uiStack.push(dialogue);
             dialogue.onResize(stage.getWidth(), stage.getHeight());
@@ -11930,7 +12271,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         float nx = tesX / MapMath.CELL_SIZE_IN_UNITS - gx;
         float ny = tesY / MapMath.CELL_SIZE_IN_UNITS - gy;
         mapScreen.setLocalData(new MapScreen.LocalData(grid, cells, markers, exteriorDoors(grid),
-            gx, gy, nx, ny, io.github.jvmmw.ui.LocalMapView.arrowRotationDeg(dirX, dirY), false));
+            gx, gy, nx, ny, io.github.jvmmw.ui.LocalMapView.arrowRotationDeg(dirX, dirY), false,
+            detectedMarks(tesX, tesY, eye.y - EYE_HEIGHT)));
     }
 
     private void feedInteriorMap(float tesX, float tesY, float dirX, float dirY) {
@@ -11966,7 +12308,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         mapScreen.setLocalData(new MapScreen.LocalData(grid, cells,
             customMarkers.getMarkers(currentInteriorCell), interiorDoors(),
             (int) decomposed[2], (int) decomposed[3], decomposed[0], decomposed[1],
-            io.github.jvmmw.ui.LocalMapView.arrowRotationDeg(mapDir[0], mapDir[1]), true));
+            io.github.jvmmw.ui.LocalMapView.arrowRotationDeg(mapDir[0], mapDir[1]), true,
+            detectedMarks(tesX, tesY, eye.y - EYE_HEIGHT)));
     }
 
     private void feedGlobalMap(float tesX, float tesY, float dirX, float dirY) {
@@ -12173,6 +12516,97 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         return "";
+    }
+
+    /**
+     * Detect-spell marks (worldimp.cpp:3313-3426 @ f4bec41): one mark
+     * per loaded reference matching the player's active detect
+     * effects, at live actor positions where an actor exists.
+     */
+    private java.util.List<MapScreen.DetectedMark> detectedMarks(float tesX, float tesY, float tesZ) {
+        if (loadedCell == null || cellBuilder == null || loadedCell.refs == null) {
+            return java.util.List.of();
+        }
+        java.util.List<io.github.jvmmw.actor.EffectInstance> effects = cellBuilder.playerEffectsLive();
+        if (DetectMarksRules.magnitudeOf(effects, DetectMarksRules.Kind.CREATURE) == 0f
+                && DetectMarksRules.magnitudeOf(effects, DetectMarksRules.Kind.KEY) == 0f
+                && DetectMarksRules.magnitudeOf(effects, DetectMarksRules.Kind.ENCHANTMENT) == 0f) {
+            return java.util.List.of();
+        }
+        java.util.IdentityHashMap<io.github.jvmmw.esm.CellRef, io.github.jvmmw.render.ContainerOpen.Placed>
+            placedByRef = new java.util.IdentityHashMap<>();
+        if (cellBuilder.containers != null) {
+            for (io.github.jvmmw.render.ContainerOpen.Placed placed : cellBuilder.containers.containers) {
+                if (placed != null && placed.cellRef != null) {
+                    placedByRef.put(placed.cellRef, placed);
+                }
+            }
+        }
+        java.util.List<DetectMarksRules.RefDesc> descs = new java.util.ArrayList<>();
+        for (io.github.jvmmw.esm.CellRef ref : loadedCell.refs) {
+            if (ref == null || ref.pos == null) {
+                continue;
+            }
+            String lowerId = ref.refId == null ? "" : ref.refId.toLowerCase(java.util.Locale.ROOT);
+            EsmObject obj = loadedCell.objects == null ? null : loadedCell.objects.get(lowerId);
+            DetectMarksRules.RecordKind kind;
+            if (loadedCell.creatures != null && loadedCell.creatures.containsKey(lowerId)) {
+                kind = DetectMarksRules.RecordKind.CREATURE;
+            } else if (loadedCell.npcs != null && loadedCell.npcs.containsKey(lowerId)) {
+                kind = DetectMarksRules.RecordKind.NPC;
+            } else if (obj != null && "CONT".equals(obj.rec)) {
+                kind = DetectMarksRules.RecordKind.CONTAINER;
+            } else {
+                kind = DetectMarksRules.RecordKind.OTHER;
+            }
+            float[] live = cellBuilder.luaActorPositionTes(ref);
+            boolean actorExists = live != null;
+            float x = actorExists ? live[0] : ref.pos[0];
+            float y = actorExists ? live[1] : ref.pos[1];
+            float z = actorExists ? live[2] : ref.pos[2];
+            boolean dead = actorExists && !cellBuilder.luaActorAlive(ref);
+            boolean key = obj != null && (obj.miscFlags & EsmObject.MISC_KEY) != 0;
+            boolean enchanted = obj != null && obj.enchantId != null && !obj.enchantId.isEmpty();
+            java.util.List<DetectMarksRules.ItemDesc> contents = new java.util.ArrayList<>();
+            if (kind == DetectMarksRules.RecordKind.NPC) {
+                io.github.jvmmw.esm.ContainerStore store = cellBuilder.actorStoreForRefId(ref.refId);
+                if (store != null) {
+                    for (io.github.jvmmw.esm.ItemUnit unit : store.entries()) {
+                        appendDetectItem(contents, unit == null ? null : unit.recordId);
+                    }
+                }
+            } else if (kind == DetectMarksRules.RecordKind.CONTAINER) {
+                io.github.jvmmw.render.ContainerOpen.Placed placed = placedByRef.get(ref);
+                boolean filled = false;
+                if (placed != null && placed.store != null) {
+                    for (io.github.jvmmw.esm.ItemUnit unit : placed.store.entries()) {
+                        appendDetectItem(contents, unit == null ? null : unit.recordId);
+                        filled = true;
+                    }
+                }
+                if (!filled && obj != null) {
+                    for (EsmObject.ContItem item : obj.contents) {
+                        if (item != null && item.count > 0) {
+                            appendDetectItem(contents, item.item);
+                        }
+                    }
+                }
+            }
+            descs.add(new DetectMarksRules.RefDesc(x, y, z, ref.enabled, ref.deleted,
+                kind, dead, key, enchanted, contents));
+        }
+        return DetectMarksRules.compute(effects, playerStats.isWerewolf(), tesX, tesY, tesZ, descs)
+            .stream().map(MapScreen.DetectedMark::of).toList();
+    }
+
+    private void appendDetectItem(java.util.List<DetectMarksRules.ItemDesc> contents, String recordId) {
+        if (recordId == null || loadedCell.objects == null) {
+            return;
+        }
+        EsmObject itemObj = loadedCell.objects.get(recordId.toLowerCase(java.util.Locale.ROOT));
+        boolean isKey = itemObj != null && (itemObj.miscFlags & EsmObject.MISC_KEY) != 0;
+        boolean isEnchanted = itemObj != null && itemObj.enchantId != null && !itemObj.enchantId.isEmpty();
+        contents.add(new DetectMarksRules.ItemDesc(isKey, isEnchanted));
     }
 
     /** Build the world pictures once (one ESM scan), then stamp explored cells. */
@@ -13538,6 +13972,49 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         });
         inventory.setMessageCallback(key -> queueMessage(key));
+        // Paper-doll drops: the UI overlay resolves slot rects from
+        // occupancy only, so re-resolve authoritatively here (broken /
+        // already-worn included) and place on the dropped rect, mirroring
+        // equipUnit. A worn entry dropped back on its rect unequips.
+        inventory.setPaperDollListener(new InventoryWindow.PaperDollListener() {
+            @Override
+            public void onPaperEquip(ItemModel.ItemStack stack, int count, int targetSlot) {
+                ItemUnit unit = stack.ref instanceof ItemUnit u ? u : findPlayerUnit(stack.recordId);
+                if (unit == null) {
+                    return;
+                }
+                PaperDollRules.SlotRect rect = PaperDollRules.rectFor(targetSlot);
+                if (rect == null) {
+                    return;
+                }
+                PaperDollRules.Decision d = PaperDollRules.resolve(
+                    rect.centerX(), rect.centerY(), unit, wornUnits);
+                if (d.kind() == PaperDollRules.Kind.UNEQUIP) {
+                    unequipUnit(unit);
+                    return;
+                }
+                if (d.kind() != PaperDollRules.Kind.EQUIP || d.targetSlot() < 0
+                        || playerItemBroken(unit)) {
+                    return;
+                }
+                if (d.displacedHandSlot() >= 0) {
+                    EquipRules.unequipUnitSlot(wornUnits, d.displacedHandSlot());
+                }
+                EquipRules.unequipUnitSlot(wornUnits, d.targetSlot());
+                wornUnits.put(d.targetSlot(), unit);
+                syncWornUnitsToStore();
+                refreshAvatarDressing();
+                refreshInventoryPane();
+            }
+
+            @Override
+            public void onPaperUnequip(int slot) {
+                ItemUnit wornUnit = wornUnits.get(slot);
+                if (wornUnit != null) {
+                    unequipUnit(wornUnit);
+                }
+            }
+        });
         dialogue = new DialogueWindowScreen(skin, panel,
             menuTextures == null ? null : menuTextures.thinPanel(),
             menuTextures == null ? null : menuTextures.divider(),
@@ -13600,7 +14077,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                     case BARTER -> openBarter();
                     case SPELLS -> openSpellBuying();
                     case TRAVEL -> {
-                        if (talkNpc != null && ServiceTriggers.canTravel(!talkNpc.transport.isEmpty())) {
+                        if ((talkNpc != null && CreatureTravelRules.canOfferTravel(talkNpc))
+                                || (talkCreature != null && CreatureTravelRules.canOfferTravel(talkCreature))) {
                             openTravel();
                         }
                     }
@@ -13631,6 +14109,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
                 talkActorId = null;
                 talkNpc = null;
+                talkCreature = null;
             }
         });
         journal = new JournalWindowScreen(skin, panel,
@@ -13935,6 +14414,33 @@ public final class JvmMwApp extends ApplicationAdapter {
             public void onTrainingFinished() {
             }
         });
+        loadOrder = new LoadOrderScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        loadOrder.setProvider(new LoadOrderScreen.Provider() {
+            @Override
+            public java.util.List<PluginLoadOrder.Plugin> plugins() {
+                return PluginLoadOrder.mergeSavedOrder(discoverContentPlugins(), savedContentNames());
+            }
+
+            @Override
+            public java.util.Set<String> enabled() {
+                java.util.List<String> saved = savedContentNames();
+                return saved.isEmpty() ? null : new java.util.LinkedHashSet<>(saved);
+            }
+        });
+        loadOrder.setListener(new LoadOrderScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("loadorder");
+            }
+
+            @Override
+            public void onOrderChanged(java.util.List<String> names) {
+                if (settingsStore != null) {
+                    settingsStore.setStringArray("content", "Game", names);
+                }
+                saveSettingsUser();
+            }
+        });
         merchantRepair = new MerchantRepairScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         merchantRepair.setListener(new MerchantRepairScreen.Listener() {
             @Override
@@ -14045,45 +14551,70 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (loadedCell == null) {
                     return;
                 }
-                Map<String, Integer> need = new java.util.LinkedHashMap<>();
                 java.util.List<EsmObject> slotObjs = new java.util.ArrayList<>();
+                java.util.List<Integer> slotCounts = new java.util.ArrayList<>();
+                Map<String, Integer> heldCounts = playerCounts();
                 for (String slotId : alchemySlotIds) {
                     if (slotId != null) {
-                        need.merge(slotId.toLowerCase(java.util.Locale.ROOT), brewCount, Integer::sum);
                         slotObjs.add(barterObject(slotId));
+                        slotCounts.add(heldCounts.getOrDefault(
+                            slotId.toLowerCase(java.util.Locale.ROOT), 0));
                     }
                 }
-                for (Map.Entry<String, Integer> e : need.entrySet()) {
-                    if (!tryRemoveLootUnits(e.getKey(), e.getValue())) {
-                        queueMessage("Not enough ingredients");
-                        return;
-                    }
-                }
+                io.github.jvmmw.actor.AlchemyStationRules.BrewPlan plan =
+                    io.github.jvmmw.actor.AlchemyStationRules.planCreate(slotObjs, alchemy.tools(),
+                        name, slotCounts, brewCount,
+                        playerStats.skill(PlayerStats.SKILL_ALCHEMY),
+                        playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE),
+                        playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK),
+                        loadedCell.magicEffectsByIndex);
                 // OpenMW alchemy.cpp:543-593 @ f4bec41 (create/createSingle):
-                // one roll per attempted potion; a failed roll (or an
-                // effect list nullified by skill) still spends the
-                // ingredients, a success adds one potion and trains
-                // Alchemy_CreatePotion. The factor reads the live skill,
-                // so mid-loop gains feed later rolls.
-                int successes = 0;
-                if (!effects.isEmpty()) {
-                    for (int i = 0; i < brewCount; i++) {
-                        float factor = AlchemyRules.alchemyFactor(
-                            playerStats.skill(PlayerStats.SKILL_ALCHEMY),
-                            playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE),
-                            playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK));
-                        if (AlchemyRules.brewSucceeds(factor, combatRng.nextInt(100))) {
-                            successes++;
-                            playerSkillUsed(PlayerStats.SKILL_ALCHEMY,
-                                SkillRules.USE_ALCHEMY_CREATE_POTION, 1f);
+                // NO_EFFECTS spends one set, other refusals spend nothing,
+                // each attempt spends its set before rolling. The factor
+                // reads the live skill, so mid-loop gains feed later rolls.
+                int spendSets = plan.ready() == AlchemyRules.Result.NO_EFFECTS ? 1 : plan.attempted();
+                if (spendSets > 0) {
+                    Map<String, Integer> need = new java.util.LinkedHashMap<>();
+                    for (String slotId : alchemySlotIds) {
+                        if (slotId != null) {
+                            need.merge(slotId.toLowerCase(java.util.Locale.ROOT), spendSets, Integer::sum);
+                        }
+                    }
+                    for (Map.Entry<String, Integer> e : need.entrySet()) {
+                        if (!tryRemoveLootUnits(e.getKey(), e.getValue())) {
+                            queueMessage("Not enough ingredients");
+                            return;
                         }
                     }
                 }
+                int successes = 0;
+                for (int i = 0; i < plan.attempted(); i++) {
+                    float factor = AlchemyRules.alchemyFactor(
+                        playerStats.skill(PlayerStats.SKILL_ALCHEMY),
+                        playerStats.attribute(PlayerStats.ATTRIBUTE_INTELLIGENCE),
+                        playerStats.attribute(PlayerStats.ATTRIBUTE_LUCK));
+                    io.github.jvmmw.actor.AlchemyStationRules.Attempt outcome =
+                        io.github.jvmmw.actor.AlchemyStationRules.attempt(
+                            plan, factor, combatRng.nextInt(100));
+                    if (outcome.createPotion()) {
+                        successes++;
+                    }
+                    if (outcome.gainSkill()) {
+                        playerSkillUsed(PlayerStats.SKILL_ALCHEMY,
+                            SkillRules.USE_ALCHEMY_CREATE_POTION, 1f);
+                    }
+                }
                 if (successes > 0) {
-                    float weight = AlchemyRules.averageIngredientWeight(slotObjs);
+                    io.github.jvmmw.actor.AlchemyStationRules.PotionInputs inputs =
+                        io.github.jvmmw.actor.AlchemyStationRules.potionInputs(
+                            plan, name, slotObjs, combatRng.nextInt(6));
                     EsmObject potion = GeneratedRecords.findOrInsertPotion(loadedCell.objects,
-                        generatedObjectIds, generatedId("jvmmw_potion"), name, "", weight,
-                        potionValue, 0, effects);
+                        generatedObjectIds, generatedId("jvmmw_potion"), inputs.name(), "",
+                        inputs.weight(), inputs.value(), inputs.flags(), inputs.effects());
+                    if (potion.model == null || potion.model.isEmpty()) {
+                        potion.model = inputs.model();
+                        potion.icon = inputs.icon();
+                    }
                     addLootUnits(potion.id, successes);
                     // OpenMW alchemywindow.cpp:144-151 @ f4bec41.
                     playUiSound("potion success");
@@ -14094,7 +14625,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     queueMessage(gmstString("sNotifyMessage8", "Your potion failed."));
                     playUiSound("potion fail");
                 }
-                alchemy.afterBrew(brewCount);
+                alchemy.afterBrew(spendSets);
                 refreshInventoryWindow();
             }
         });
@@ -14465,6 +14996,90 @@ public final class JvmMwApp extends ApplicationAdapter {
                 popService("spelllist");
             }
         });
+        quickKeysScreen = new io.github.jvmmw.ui.QuickKeysScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        quickKeysScreen.setListener(new io.github.jvmmw.ui.QuickKeysScreen.Listener() {
+            @Override
+            public void onAssignItemRequest(int slot) {
+                pendingQuickKeySlot = slot;
+                openServicePicker(ServicePick.QUICKKEY_ITEM, playerItemStacks(null, "player"), 0);
+            }
+
+            @Override
+            public void onAssignMagicRequest(int slot) {
+                pendingQuickKeySlot = slot;
+                java.util.List<io.github.jvmmw.ui.MagicSelectionScreen.SpellOption> options =
+                    new java.util.ArrayList<>();
+                for (EsmSpell spell : knownSpellRecords()) {
+                    options.add(new io.github.jvmmw.ui.MagicSelectionScreen.SpellOption(spell.id,
+                        spell.name == null || spell.name.isEmpty() ? spell.id : spell.name));
+                }
+                java.util.List<io.github.jvmmw.ui.MagicSelectionScreen.ItemOption> itemOptions =
+                    new java.util.ArrayList<>();
+                java.util.Set<String> seenItems = new java.util.HashSet<>();
+                if (loadedCell != null && loadedCell.enchants != null) {
+                    for (ItemUnit unit : playerStore.liveEntries()) {
+                        if (unit == null || unit.obj == null || unit.obj.enchantId == null
+                                || unit.obj.enchantId.isEmpty() || unit.recordId == null) {
+                            continue;
+                        }
+                        // SpellModel criteria (spellmodel.cpp:111-141 @ f4bec41):
+                        // enchantment exists and is cast-on-use or cast-once.
+                        EsmEnchantment enchant = loadedCell.enchants.get(
+                            unit.obj.enchantId.toLowerCase(java.util.Locale.ROOT));
+                        if (enchant == null || (enchant.type != EsmEnchantment.WHEN_USED
+                                && enchant.type != EsmEnchantment.CAST_ONCE)) {
+                            continue;
+                        }
+                        if (seenItems.add(unit.recordId.toLowerCase(java.util.Locale.ROOT))) {
+                            itemOptions.add(new io.github.jvmmw.ui.MagicSelectionScreen.ItemOption(
+                                unit.recordId, barterItemName(unit.recordId)));
+                        }
+                    }
+                }
+                magicSelection.show(options, itemOptions);
+                pushService(magicSelection);
+            }
+
+            @Override
+            public void onUnassign(int slot) {
+            }
+
+            @Override
+            public void onCloseRequest() {
+                popService("quickkeys");
+            }
+        });
+        magicSelection = new io.github.jvmmw.ui.MagicSelectionScreen(skin, panel,
+            menuTextures == null ? null : menuTextures.divider());
+        magicSelection.setListener(new io.github.jvmmw.ui.MagicSelectionScreen.Listener() {
+            @Override
+            public void onItemPicked(io.github.jvmmw.ui.MagicSelectionScreen.ItemOption item) {
+                if (pendingQuickKeySlot >= 0 && pendingQuickKeySlot < QuickKeys.SLOT_COUNT) {
+                    quickKeys.assignMagicItem(pendingQuickKeySlot, item.id(), item.name());
+                }
+                popService("magic-selection");
+                if (quickKeysScreen != null) {
+                    quickKeysScreen.show(quickKeys);
+                }
+            }
+
+            @Override
+            public void onPicked(io.github.jvmmw.ui.MagicSelectionScreen.SpellOption spell) {
+                if (pendingQuickKeySlot >= 0 && pendingQuickKeySlot < QuickKeys.SLOT_COUNT) {
+                    quickKeys.assignMagic(pendingQuickKeySlot, spell.id(), spell.name());
+                }
+                popService("magic-selection");
+                if (quickKeysScreen != null) {
+                    quickKeysScreen.show(quickKeys);
+                }
+            }
+
+            @Override
+            public void onCancel() {
+                popService("magic-selection");
+            }
+        });
         mapScreen = new MapScreen(skin, menuTextures);
         debugToggles = new DebugTogglesScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
@@ -14692,6 +15307,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         // loading overlay, and the controller over the eight chargen
         // screens. Stores stay empty until the first load pumps (J-5).
         mainMenuScreen = new MainMenuScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        mainMenuScreen.setDataFilesAction(() -> {
+            if (loadOrder != null) {
+                loadOrder.open();
+                pushService(loadOrder);
+            }
+        });
         saveGameScreen = new SaveGameScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
         saveGameScreen.setProvider(new SaveGameScreen.Provider() {
             @Override
