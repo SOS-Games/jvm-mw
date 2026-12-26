@@ -308,6 +308,20 @@ public final class BulletWorld {
         return physics.rayDown(glX, glY, glZ, RAY_DOWN, ACTOR, PLAYER_MASK);
     }
 
+    /**
+     * World + HeightMap hit TES z on a downward ray at
+     * {@code (tesX, tesY)} cast from {@code fromZ}, or NaN.
+     * TES seam over {@link #hitY} (GL is (x, z, -y), as in
+     * {@link #readyAtGl}), for column tests like precip
+     * occlusion; non-finite input fails open to NaN.
+     */
+    public static float rayDownTes(float tesX, float tesY, float fromZ) {
+        if (!Float.isFinite(tesX) || !Float.isFinite(tesY) || !Float.isFinite(fromZ)) {
+            return Float.NaN;
+        }
+        return hitY(tesX, fromZ, -tesY);
+    }
+
     /** Land or kit bodies for the current cell. Empty during Chair and while a cell is still placing. */
     public static boolean hasPhysics() {
         return world != null && !bodies.isEmpty();

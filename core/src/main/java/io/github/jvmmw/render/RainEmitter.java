@@ -43,6 +43,7 @@ public final class RainEmitter {
     private float prevCamZ;
     private boolean hasPrevCam;
     private int liveCount;
+    private PrecipOccluder occluder;
 
     private SceneNode node;
     private MeshGpu mesh;
@@ -63,6 +64,34 @@ public final class RainEmitter {
 
     public int liveCount() {
         return liveCount;
+    }
+
+    /**
+     * Spawn-time occlusion test ({@link PrecipOccluder}); null
+     * (the default) never occludes and keeps the exact
+     * pre-occlusion spawn/RNG path. Drops already falling are
+     * not retested when they drift under a roof (spawn-time
+     * only, the documented remainder).
+     */
+    public void setOccluder(PrecipOccluder occluder) {
+        this.occluder = occluder;
+    }
+
+    /** The spawn-time occluder, or null when never occluded. */
+    public PrecipOccluder occluder() {
+        return occluder;
+    }
+
+    /** Fail-open spawn test: no occluder (or a throwing one) never hides. */
+    private boolean occludedSpawn(float x, float y, float z) {
+        if (occluder == null) {
+            return false;
+        }
+        try {
+            return occluder.occluded(x, y, z);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Hangs the rain node under the scene root (TES space, identity local). */
@@ -133,11 +162,20 @@ public final class RainEmitter {
         int spawn = (int) emitAcc;
         emitAcc -= spawn;
         for (int i = 0; i < spawn; i++) {
+            // Draw the position exactly as before, then test it:
+            // an occluded spawn consumes no ring slot and the
+            // null/visible path keeps today's RNG sequence.
+            float sx = camX + (rng.nextFloat() - 0.5f) * rangeX;
+            float sy = camY + (rng.nextFloat() - 0.5f) * rangeY;
+            float sz = camZ + (rng.nextFloat() - 0.5f) * rangeZ;
+            if (occludedSpawn(sx, sy, sz)) {
+                continue;
+            }
             int s = nextSlot;
             nextSlot = (nextSlot + 1) % MAX_DROPS;
-            px[s] = camX + (rng.nextFloat() - 0.5f) * rangeX;
-            py[s] = camY + (rng.nextFloat() - 0.5f) * rangeY;
-            pz[s] = camZ + (rng.nextFloat() - 0.5f) * rangeZ;
+            px[s] = sx;
+            py[s] = sy;
+            pz[s] = sz;
             age[s] = 0f;
         }
 

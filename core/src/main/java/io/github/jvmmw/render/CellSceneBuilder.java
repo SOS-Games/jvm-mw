@@ -296,6 +296,14 @@ public final class CellSceneBuilder {
     /** Spell-hit burst pool (batch-next28); stepped and drawn beside the projectiles. */
     private final ParticleBursts bursts = new ParticleBursts();
 
+    /** CPU precipitation occluder for the loaded cell (rebuilt per load). */
+    private PrecipOccluder precipOccluder = new PrecipOccluder();
+
+    /** The loaded cell's precipitation occluder (terrain + roof spawn test). */
+    public PrecipOccluder precipOccluder() {
+        return precipOccluder;
+    }
+
     /** Per-cell cap on ambient emitter players (each owns a small node pool). */
     private static final int MAX_AMBIENT_PLAYERS = 96;
 
@@ -433,6 +441,8 @@ public final class CellSceneBuilder {
         projectiles.clear();
         bursts.clear();
         clearAmbientParticles();
+        precipOccluder = PrecipOccluder.fromLands(cell.lands.isEmpty()
+            ? (cell.land == null ? List.of() : List.of(cell.land)) : cell.lands);
         mannequin.clearPlayerEffects();
         mannequin.pendingShotCount = 0;
         projectiles.attach(buildingRoot);

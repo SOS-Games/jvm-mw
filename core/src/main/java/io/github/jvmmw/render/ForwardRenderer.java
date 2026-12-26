@@ -355,6 +355,12 @@ public final class ForwardRenderer {
     /** Pooled ash/blight/blizzard weather particles; own storage. */
     private final WeatherParticles weatherParticles = new WeatherParticles();
     private boolean weatherEmittersBound;
+
+    /** CPU precipitation occluder for rain/storm spawns (null: never occluded). */
+    public void setPrecipOccluder(PrecipOccluder occluder) {
+        rain.setOccluder(occluder);
+        weatherParticles.setOccluder(occluder);
+    }
     public FrameProfiler profiler;
     /** Last frame's eye Y and the two underwater flags, for the F3 line. */
     public float surfaceEyeY;
@@ -402,6 +408,10 @@ public final class ForwardRenderer {
     /** True once an occlusion result has arrived. Until then the frustum test keeps the mirror. */
     private boolean occlusionKnown;
     private final WaterOcclusion occlusion = new WaterOcclusion();
+    private final SunVisibility sunVisibility = new SunVisibility();
+    private final float[] sunCorners = new float[12];
+    private final Matrix4 sunSkyView = new Matrix4();
+    private final Matrix4 sunDiscWorld = new Matrix4();
     // Frame targets live in sceneTarget / reflectTarget / refractTarget above,
     // made through fboBackend. Ids come from the backend accessors, not fields.
     private final Texture waterNm;
@@ -617,6 +627,7 @@ public final class ForwardRenderer {
         occProgram = compile(OCC_VERT, OCC_FRAG);
         uOccMvp = Gdx.gl.glGetUniformLocation(occProgram, "u_mvp");
         occlusion.init();
+        sunVisibility.init();
         refractTarget = RenderTargetFactory.create(fboBackend,
                 RenderTargetDesc.rgba("refraction", 1, 1).depthTexture(true));
         // Column-major: scale Y by −1, translate Y by 2 * waterHeight.
@@ -814,6 +825,7 @@ public final class ForwardRenderer {
                     cycle.precipRow, cycle.precipAlpha, cycle.windSpeed,
                     lighting != null && lighting.exterior && !underwater);
             occlusion.advanceFrame();
+            sunVisibility.advanceFrame(frameDt);
             PerfTrace.begin("water.query");
             try {
                 noteOcclusion(occlusion.poll());
@@ -1010,6 +1022,14 @@ public final class ForwardRenderer {
                 PerfTrace.begin("water.occlude");
                 try {
                     queryWater(root);
+                } finally {
+                    PerfTrace.end();
+                }
+            }
+            if (!underwater) {
+                PerfTrace.begin("sun.occlude");
+                try {
+                    querySun(cam);
                 } finally {
                     PerfTrace.end();
                 }
@@ -2641,6 +2661,63 @@ public final class ForwardRenderer {
         }
     }
 
+    /**
+     * Measures how much of the sun disc is visible (visible/total
+     * sample counts over the disc quad, mirroring {@link #queryWater}).
+     * Fail-open: without query support the ratio stays 1.
+     */
+    private void querySun(PerspectiveCamera cam) {
+        if (!DebugVars.sunglare || sun == null || sun.root == null || cycle.sunAlpha <= 0.01f) {
+            return;
+        }
+        if (!sun.sunQuadWorldCorners(sunCorners)) {
+            return;
+        }
+        if (!sunVisibility.beginFrame(sunCorners)) {
+            return;
+        }
+        sunSkyView.set(cam.view);
+        sunSkyView.val[12] = 0f;
+        sunSkyView.val[13] = 0f;
+        sunSkyView.val[14] = 0f;
+        Gdx.gl.glColorMask(false, false, false, false);
+        Gdx.gl.glDepthMask(false);
+        Gdx.gl.glDisable(GL20.GL_BLEND);
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+        Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        Gdx.gl.glDepthFunc(GL20.GL_GEQUAL);
+        if (glCache.bindProgram(occProgram)) {
+            Gdx.gl.glUseProgram(occProgram);
+        }
+        try {
+            try {
+                drawSunQueryQuad();
+            } finally {
+                sunVisibility.endFrameVisible();
+            }
+            if (sunVisibility.beginTotalFrame()) {
+                try {
+                    Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+                    drawSunQueryQuad();
+                } finally {
+                    sunVisibility.endTotalFrame();
+                }
+            }
+        } finally {
+            Gdx.gl.glColorMask(true, true, true, true);
+            Gdx.gl.glDepthMask(true);
+        }
+    }
+
+    private void drawSunQueryQuad() {
+        mvp.set(drawProj).mul(sunSkyView).mul(sun.discWorldMatrix(sunDiscWorld));
+        upload(uOccMvp, mvp);
+        Gdx.gl30.glBindVertexArray(sun.discMesh().vao);
+        Gdx.gl.glDrawElements(GL20.GL_TRIANGLES, sun.discMesh().indexCount,
+            GL20.GL_UNSIGNED_SHORT, 0);
+    }
+
     private void drawOccWater(SceneNode node) {
         if (!node.skipMeshes) {
             for (MeshInstance inst : node.meshes) {
@@ -2772,9 +2849,36 @@ public final class ForwardRenderer {
             drawMoon(secunda, secundaRed, reflection);
         }
         if (haveSun) {
+            float ratio = sunVisibility.pollRatio();
+            sun.setFlashVisibleRatio(ratio);
+            float angle = SkyGlareRules.angleBetween(cam.direction.x, cam.direction.y,
+                cam.direction.z, cycle.sunPosTes[0], cycle.sunPosTes[2],
+                -cycle.sunPosTes[1]);
+            float fade = DebugVars.sunglare
+                ? SkyGlareRules.glareFade(angle, ClearCycle.glareFade(cycle.hour),
+                    cycle.glareView, ratio)
+                : 0f;
+            sun.setGlareFade(fade);
             Gdx.gl.glUniform1i(uSkyPass, SkySun.PASS);
             Gdx.gl.glUniform1f(uSkyOpacity, cycle.sunAlpha * cycle.glareView);
+            SceneNode flashNode = sun.flashNode();
+            boolean flashSkipped = flashNode != null && flashNode.skipMeshes;
+            if (flashNode != null) {
+                flashNode.skipMeshes = true;
+            }
             drawSkyNode(sun.root, reflection);
+            if (flashNode != null) {
+                flashNode.skipMeshes = flashSkipped;
+                if (!flashSkipped && sun.hasFlash() && fade > 0f) {
+                    Gdx.gl.glUniform1f(uSkyOpacity,
+                        cycle.sunAlpha * cycle.glareView * sun.flashMesh().matAlpha);
+                    Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE);
+                    Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+                    drawSkyNode(flashNode, reflection);
+                    Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+                    Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+                }
+            }
         }
         if (haveClouds) {
             Gdx.gl.glUniform1i(uSkyPass, SkyClouds.PASS);
@@ -3092,6 +3196,7 @@ public final class ForwardRenderer {
             gpuTimer.dispose();
         }
         occlusion.dispose();
+        sunVisibility.dispose();
         Gdx.gl.glDeleteProgram(solid.program);
         Gdx.gl.glDeleteProgram(cutout.program);
         Gdx.gl.glDeleteProgram(land.program);

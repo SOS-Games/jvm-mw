@@ -391,6 +391,41 @@ public final class LandMesh {
      * gradients at tile borders pull neighbour columns/rows, like
      * {@link #sampleVtex}). Missing neighbours clamp to the own edge.
      */
+    /**
+     * Bilinear terrain height at TES {@code (tesX, tesY)} over indexed
+     * lands ({@link #indexLands}), or NaN outside every tile / on
+     * non-finite input. Heightfield samples sit
+     * {@code CELL_SIZE / (SIZE - 1)} apart; a tile-edge point belongs
+     * to the tile {@link LandRecord#cellGrid} puts it in.
+     */
+    public static float heightAtTes(Map<Long, LandRecord> byGrid, float tesX, float tesY) {
+        if (byGrid == null || byGrid.isEmpty()
+                || !Float.isFinite(tesX) || !Float.isFinite(tesY)) {
+            return Float.NaN;
+        }
+        int gx = LandRecord.cellGrid(tesX);
+        int gy = LandRecord.cellGrid(tesY);
+        LandRecord land = byGrid.get(gridKey(gx, gy));
+        if (land == null) {
+            return Float.NaN;
+        }
+        float step = LandRecord.CELL_SIZE / (float) (LandRecord.SIZE - 1);
+        int last = LandRecord.SIZE - 1;
+        float fx = (tesX - gx * (float) LandRecord.CELL_SIZE) / step;
+        float fy = (tesY - gy * (float) LandRecord.CELL_SIZE) / step;
+        int x0 = Math.max(0, Math.min(last - 1, (int) Math.floor(fx)));
+        int y0 = Math.max(0, Math.min(last - 1, (int) Math.floor(fy)));
+        float tx = Math.max(0f, Math.min(1f, fx - x0));
+        float ty = Math.max(0f, Math.min(1f, fy - y0));
+        float h00 = land.height(x0, y0);
+        float h10 = land.height(x0 + 1, y0);
+        float h01 = land.height(x0, y0 + 1);
+        float h11 = land.height(x0 + 1, y0 + 1);
+        float top = h00 + (h10 - h00) * tx;
+        float bottom = h01 + (h11 - h01) * tx;
+        return top + (bottom - top) * ty;
+    }
+
     static float sampleHeight(LandRecord land, Map<Long, LandRecord> byGrid, int x, int y) {
         int last = LandRecord.SIZE - 1;
         int cellX = Math.floorDiv(x, last);

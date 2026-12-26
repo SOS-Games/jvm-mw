@@ -193,6 +193,12 @@ public final class DebugVars {
     /** Spell-hit particle bursts on/off. Off hides bursts; glow flashes stay. */
     public static boolean particles = b("particles", true);
 
+    /** CPU precipitation occlusion (rain/storm spawn roof+terrain test) on/off. */
+    public static boolean precipOcclusion = b("precipOcclusion", true);
+
+    /** Sunglare flash and sun visibility queries on/off. */
+    public static boolean sunglare = b("sunglare", true);
+
     /**
      * Better Balanced Combat mode (Nexus 46596): every swing connects
      * unless blocked, +20 Speed as a stat only (walk speed does not

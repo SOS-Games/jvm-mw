@@ -123,6 +123,7 @@ public final class WeatherParticles {
     private final NifParticleRules.Definition[] boundByKind =
         new NifParticleRules.Definition[4];
     private NifParticleRules.Definition activeDef;
+    private PrecipOccluder occluder;
 
     private SceneNode node;
     private MeshGpu mesh;
@@ -173,6 +174,34 @@ public final class WeatherParticles {
     public NifParticleRules.Definition boundEmitter(String effect) {
         int kind = kindOf(effect);
         return kind == KIND_NONE ? null : boundByKind[kind];
+    }
+
+    /**
+     * Spawn-time occlusion test ({@link PrecipOccluder}); null
+     * (the default) never occludes and keeps the exact
+     * pre-occlusion spawn/RNG path. Particles already falling
+     * are not retested when they drift under a roof
+     * (spawn-time only, the documented remainder).
+     */
+    public void setOccluder(PrecipOccluder occluder) {
+        this.occluder = occluder;
+    }
+
+    /** The spawn-time occluder, or null when never occluded. */
+    public PrecipOccluder occluder() {
+        return occluder;
+    }
+
+    /** Fail-open spawn test: no occluder (or a throwing one) never hides. */
+    private boolean occludedSpawn(float x, float y, float z) {
+        if (occluder == null) {
+            return false;
+        }
+        try {
+            return occluder.occluded(x, y, z);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Hangs the particle node under the scene root (TES space, identity local). */
@@ -326,11 +355,21 @@ public final class WeatherParticles {
         emitAcc -= spawn;
         float driftBase = KIND_DRIFT[currentKind] + Math.max(0f, windSpeed);
         for (int i = 0; i < spawn; i++) {
+            // Position draws first, in today's order; an occluded
+            // spawn stops there (no ring slot, none of the
+            // velocity/life/size draws), so the null/visible path
+            // keeps the exact pre-occlusion RNG sequence.
+            float sx = camX + (rng.nextFloat() - 0.5f) * rangeX;
+            float sy = camY + (rng.nextFloat() - 0.5f) * rangeY;
+            float sz = camZ + (rng.nextFloat() - 0.5f) * rangeZ;
+            if (occludedSpawn(sx, sy, sz)) {
+                continue;
+            }
             int s = nextSlot;
             nextSlot = (nextSlot + 1) % MAX_PARTICLES;
-            px[s] = camX + (rng.nextFloat() - 0.5f) * rangeX;
-            py[s] = camY + (rng.nextFloat() - 0.5f) * rangeY;
-            pz[s] = camZ + (rng.nextFloat() - 0.5f) * rangeZ;
+            px[s] = sx;
+            py[s] = sy;
+            pz[s] = sz;
             float speed;
             if (useSpeed) {
                 speed = ParticleBursts.shooterSpeed(activeDef.speedMin,

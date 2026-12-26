@@ -16597,6 +16597,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             // leaves program/texture state the preview draws must not
             // inherit (drawing in that state crashed the GL driver).
             renderInventoryPreview(Gdx.graphics.getDeltaTime());
+            if (cellBuilder != null) {
+                renderer.setPrecipOccluder(io.github.jvmmw.debug.DebugVars.precipOcclusion
+                    ? cellBuilder.precipOccluder() : null);
+            }
             renderer.render(camera, root, mood);
         }
         if (io.github.jvmmw.debug.RenderInspectProbe.consumeDumpRequest()) {
