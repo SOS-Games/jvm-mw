@@ -596,6 +596,21 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch AW — shipped, with seams left
+
+CSTA remainders now persist in native saves (format v18 tail) and
+apply at snapshot load: deleted/moved refs suppress placement;
+spawned bodies, moved retarget scene creation, and water/respawn/
+fog live application remain. Per-ref HLOC locals parse into
+`CellRefScriptLocals` on the converter Result (held app-side;
+script-id resolution from the ESM ref is the pending sink; PLAY/
+inventory HLOC still skipped). GSCR FRMR targets remap from save
+master order to the local load order (`GscrRemapRules`, first
+case-insensitive match; misses clear the target, row kept) and the
+app passes its content list when settings are loaded. Left behind:
+HLOC sink, spawned/moved scene bodies, Lua/input/window save
+state, and the pool below.
+
 ### Batch AV — shipped, with seams left
 
 Skinned tris are promoted into the static collision bake (appended
@@ -653,9 +668,12 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- CSTA application sinks: consume `pendingOmwCstaRemainders`
-  (deleted/spawned suppression by takeKey, moved retargeting,
-  water level, respawn, fog) and persist into native saves. M
+- CSTA remainders scene bodies: spawned-ref creation and moved
+  retargeting (tags carry no full ref data), water/respawn/fog
+  live application (scalars exposed by `scalarsFor`). M
+- HLOC sink: map `pendingOmwRefScriptLocals` entries to
+  `SaveSnapshot.scriptLocals` resolving script ids from ESM refs;
+  PLAY/inventory HLOC parsing. M
 - Lua bridge sources: scriptId→source discovery for
   `MwScriptLuaBridgeLoader` (loader + executor wired AU/AV;
   provider currently null). M
@@ -672,11 +690,11 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA application sinks (parsed AV); per-ref HLOC locals; GSCR
-  target content-file remapping; Lua/input/window state (faction
+  CSTA scene bodies/water/respawn/fog live application; HLOC
+  sink + PLAY/inventory HLOC; Lua/input/window state (faction
   AL, quest AN, dialogue AQ, globals AR, CSTA core AS, version
-  gate 31..37 AU, CSTA remainders parsed AV; writes stay disabled
-  by design). M
+  gate 31..37 AU, CSTA parse+sinks AV/AW, HLOC parse AW, GSCR
+  remap AW; writes stay disabled by design). M
 
 ## After batch 17
 
