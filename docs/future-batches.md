@@ -559,6 +559,19 @@ behind: compound-shape cooking and per-step child re-pose,
 teleport-door non-positional playback, door start-offset/fade
 (backend lacks both), and the remaining pool below.
 
+### Batch AQ — shipped, with seams left
+
+Save import converts DIAS dialogue state (known topics plus
+changed faction reactions, merged with JOUR). Plugin GMST
+walking applies DELE erasures mirroring the main parser (a
+deliberate local divergence: upstream GMST records cannot be
+deleted) and counts partial files in the result and logs.
+AvoidNode triangles now ride separate recast snaps through
+snapshot, live append, disable removal, and rebake enqueue.
+Left behind: NavmeshBaker blocked-area stamping (its input
+provider has no per-triangle area channel), skinned-geometry
+collision shapes, and the remaining pool below.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -575,8 +588,8 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- Collider remainders: recast avoid-area consumption,
-  skinned-geometry shapes (routing shipped in Batch AN). M
+- Collider remainders: NavmeshBaker blocked-area stamping,
+  skinned-geometry shapes (routing in AN, avoid snaps in AQ). M
 - Animated compound collision shapes: compound cooking,
   per-step child re-pose, node-path retention (signal slices
   and re-pose skip shipped in Batch AP; motion rules in AO). M
@@ -593,12 +606,12 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - Discovery leftovers (Batch AO sweep): strict unknown-subrecord
-  option, LAND VNML/VCLR retention, PluginGmsts DELE handling,
-  NIF unknown-block audit. S each
+  option, LAND VNML/VCLR retention, NIF unknown-block audit
+  (PluginGmsts DELE shipped in Batch AQ). S each
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA changed-cell state, DIAS dialogue state, GSCR global
-  script state, Lua/input/window state, format-version gate
-  (faction reputation in Batch AL, quest stages in Batch AN;
+  CSTA changed-cell state, GSCR global script state,
+  Lua/input/window state, format-version gate (faction
+  reputation in AL, quest stages in AN, dialogue state in AQ;
   writes stay disabled by design). M
 
 ## After batch 17
