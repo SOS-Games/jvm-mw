@@ -3588,10 +3588,16 @@ public final class CellSceneBuilder {
         if (pnd == null || pnd.mesh == null || pnd.node == null) {
             return null;
         }
+        long tileKey = ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL);
         com.badlogic.gdx.math.collision.BoundingBox box = recastTris.appendSnap(
-            new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world),
-                ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL), ref));
+            new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world), tileKey, ref));
         enqueueLiveRebake(navWorld, box);
+        if (pnd.mesh.hasAvoid()) {
+            com.badlogic.gdx.math.collision.BoundingBox avoidBox = recastTris.appendSnap(
+                new CollisionTris.Snap(pnd.mesh.avoidTris, new Matrix4(pnd.node.world),
+                    tileKey, ref, true));
+            enqueueLiveRebake(navWorld, avoidBox);
+        }
         return box;
     }
 

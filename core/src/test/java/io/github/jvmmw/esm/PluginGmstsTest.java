@@ -11,11 +11,13 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** OpenMW content GMST merge (PluginGmsts) on synthetic plugins. */
@@ -177,6 +179,169 @@ class PluginGmstsTest {
         assertTrue(PluginGmsts.dataDirs(tmp.resolve("absent.cfg")).isEmpty());
     }
 
+    @Test
+    void deleErasesSetting() throws IOException {
+        Map<String, Object> into = new LinkedHashMap<>();
+        into.put("fx", 1f);
+        PluginGmsts.WalkStats stats = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(plugin(gmstDelete("fX"))), into, stats);
+        assertFalse(into.containsKey("fx"));
+        assertEquals(0, stats.merged);
+        assertEquals(1, stats.deleted);
+        assertFalse(stats.partial);
+        // The compat entry point agrees: no put counted, key gone.
+        Map<String, Object> again = new LinkedHashMap<>();
+        again.put("fx", 1f);
+        assertEquals(0, PluginGmsts.collectGmsts(new ByteArrayInputStream(plugin(gmstDelete("fX"))), again));
+        assertFalse(again.containsKey("fx"));
+    }
+
+    @Test
+    void deleThenLaterRecordReadds() throws IOException {
+        Map<String, Object> into = new LinkedHashMap<>();
+        into.put("fx", 1f);
+        // Same plugin: DELE record first, then a put record re-adds.
+        PluginGmsts.collectGmsts(
+            new ByteArrayInputStream(plugin(gmstDelete("fX"), gmstFloat("fX", 2f))), into);
+        assertEquals(2f, into.get("fx"));
+        // Later plugin: DELE erases, then a still-later put re-adds.
+        PluginGmsts.collectGmsts(new ByteArrayInputStream(plugin(gmstDelete("fX"))), into);
+        assertFalse(into.containsKey("fx"));
+        PluginGmsts.collectGmsts(new ByteArrayInputStream(plugin(gmstFloat("fX", 3f))), into);
+        assertEquals(3f, into.get("fx"));
+    }
+
+    @Test
+    void deleAbsentKeyIsCountedNoop() throws IOException {
+        Map<String, Object> into = new LinkedHashMap<>();
+        PluginGmsts.WalkStats stats = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(plugin(gmstDelete("fAbsent"))), into, stats);
+        assertTrue(into.isEmpty());
+        assertEquals(0, stats.merged);
+        assertEquals(1, stats.deleted);
+        assertFalse(stats.partial);
+    }
+
+    @Test
+    void deleWinsOverValueInSameRecord() throws IOException {
+        // Mirrors EsmFile.readGmst: deleted is checked before seen.
+        Map<String, Object> into = new LinkedHashMap<>();
+        into.put("fx", 1f);
+        PluginGmsts.WalkStats stats = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(plugin(gmstDeleteWithFloat("fX", 9f))), into, stats);
+        assertFalse(into.containsKey("fx"));
+        assertEquals(0, stats.merged);
+        assertEquals(1, stats.deleted);
+    }
+
+    @Test
+    void corruptSizeStopsWalkKeepsEarlierSettings() throws IOException {
+        Map<String, Object> into = new LinkedHashMap<>();
+        PluginGmsts.WalkStats stats = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(
+            plugin(gmstFloat("fKept", 1f), recordHeader("GMST", -1))), into, stats);
+        assertEquals(1f, into.get("fkept"));
+        assertEquals(1, stats.merged);
+        assertEquals(0, stats.deleted);
+        assertTrue(stats.partial);
+    }
+
+    @Test
+    void truncatedGmstBodyKeepsEarlierSettings() throws IOException {
+        Map<String, Object> into = new LinkedHashMap<>();
+        PluginGmsts.WalkStats stats = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(
+            plugin(gmstFloat("fKept", 1f), truncatedGmst("fTrunc", 2f))), into, stats);
+        assertEquals(1f, into.get("fkept"));
+        assertFalse(into.containsKey("ftrunc"));
+        assertEquals(1, stats.merged);
+        assertTrue(stats.partial);
+    }
+
+    @Test
+    void truncatedHeaderTailIsPartialCleanEofIsNot() throws IOException {
+        byte[] clean = plugin(gmstFloat("fX", 1f));
+        Map<String, Object> into = new LinkedHashMap<>();
+        PluginGmsts.WalkStats stats = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(clean), into, stats);
+        assertEquals(1, stats.merged);
+        assertFalse(stats.partial);
+        // Five stray bytes after the last record: short header at EOF.
+        byte[] tailed = Arrays.copyOf(clean, clean.length + 5);
+        Map<String, Object> into2 = new LinkedHashMap<>();
+        PluginGmsts.WalkStats stats2 = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(tailed), into2, stats2);
+        assertEquals(1f, into2.get("fx"));
+        assertEquals(1, stats2.merged);
+        assertTrue(stats2.partial);
+    }
+
+    @Test
+    void truncatedSkipIsPartial() throws IOException {
+        // Non-GMST record claims 100 body bytes; only 10 follow.
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        bytes.write(plugin(gmstFloat("fKept", 1f)));
+        bytes.write(recordHeader("STAT", 100));
+        bytes.write(new byte[10]);
+        Map<String, Object> into = new LinkedHashMap<>();
+        PluginGmsts.WalkStats stats = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(bytes.toByteArray()), into, stats);
+        assertEquals(1f, into.get("fkept"));
+        assertEquals(1, stats.merged);
+        assertTrue(stats.partial);
+    }
+
+    @Test
+    void oversizedGmstSkippedCleanly() throws IOException {
+        // GMST body over the 1 MiB parse cap is skipped whole (never
+        // applied); the following record still merges, no partial.
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(subrecord("NAME", "fBig\0".getBytes(StandardCharsets.UTF_8)));
+        body.write(subrecord("FLTV", leInt(Float.floatToRawIntBits(9f))));
+        body.write(subrecord("PAD_", new byte[1024 * 1024]));
+        Map<String, Object> into = new LinkedHashMap<>();
+        PluginGmsts.WalkStats stats = new PluginGmsts.WalkStats();
+        PluginGmsts.walkGmsts(new ByteArrayInputStream(
+            plugin(record("GMST", body.toByteArray()), gmstFloat("fAfter", 2f))), into, stats);
+        assertFalse(into.containsKey("fbig"));
+        assertEquals(2f, into.get("fafter"));
+        assertEquals(1, stats.merged);
+        assertFalse(stats.partial);
+    }
+
+    @Test
+    void applyOverridesSurfacesDeletedAndPartial(@TempDir Path tmp) throws IOException {
+        Path dataDir = Files.createDirectories(tmp.resolve("data"));
+        // corrupt.esp: one good put, then a corrupt-size record stops it.
+        Files.write(dataDir.resolve("corrupt.esp"),
+            plugin(gmstFloat("fKept", 1f), recordHeader("GMST", -1)));
+        // later.esp: DELEs fKept, puts fLater; applies despite corrupt.esp.
+        Files.write(dataDir.resolve("later.esp"),
+            plugin(gmstDelete("fKept"), gmstFloat("fLater", 5f)));
+        Map<String, Object> gmsts = new LinkedHashMap<>();
+        PluginGmsts.Result result = PluginGmsts.applyOverrides(gmsts,
+            List.of("corrupt.esp", "later.esp"), List.of(dataDir), null);
+        assertFalse(gmsts.containsKey("fkept"));
+        assertEquals(5f, gmsts.get("flater"));
+        assertEquals(2, result.files());
+        assertEquals(2, result.settings());
+        assertEquals(1, result.deleted());
+        assertEquals(1, result.partialFiles());
+    }
+
+    @Test
+    void cleanMergeReportsNoDeletedOrPartial(@TempDir Path tmp) throws IOException {
+        Path dataDir = Files.createDirectories(tmp.resolve("data"));
+        Files.write(dataDir.resolve("clean.esp"), plugin(gmstFloat("fX", 1f)));
+        Map<String, Object> gmsts = new LinkedHashMap<>();
+        PluginGmsts.Result result = PluginGmsts.applyOverrides(gmsts,
+            List.of("clean.esp"), List.of(dataDir), null);
+        assertEquals(1, result.files());
+        assertEquals(1, result.settings());
+        assertEquals(0, result.deleted());
+        assertEquals(0, result.partialFiles());
+    }
+
     // Synthetic ESM bytes: 16-byte record headers, 8-byte subrecord headers.
     private static byte[] plugin(byte[]... records) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -222,6 +387,34 @@ class PluginGmstsTest {
         out.put(type.getBytes(StandardCharsets.US_ASCII));
         out.putInt(body.length);
         out.put(body);
+        return out.array();
+    }
+
+    private static byte[] gmstDelete(String name) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(subrecord("NAME", (name + "\0").getBytes(StandardCharsets.UTF_8)));
+        body.write(subrecord("DELE", new byte[0]));
+        return record("GMST", body.toByteArray());
+    }
+
+    private static byte[] gmstDeleteWithFloat(String name, float value) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(subrecord("NAME", (name + "\0").getBytes(StandardCharsets.UTF_8)));
+        body.write(subrecord("FLTV", leInt(Float.floatToRawIntBits(value))));
+        body.write(subrecord("DELE", new byte[0]));
+        return record("GMST", body.toByteArray());
+    }
+
+    /** A GMST record whose body is cut two bytes short of its header size. */
+    private static byte[] truncatedGmst(String name, float value) throws IOException {
+        byte[] full = gmstFloat(name, value);
+        return Arrays.copyOf(full, full.length - 2);
+    }
+
+    private static byte[] recordHeader(String type, int size) {
+        ByteBuffer out = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+        out.put(type.getBytes(StandardCharsets.US_ASCII));
+        out.putInt(size);
         return out.array();
     }
 

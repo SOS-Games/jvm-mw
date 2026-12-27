@@ -2247,7 +2247,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                         io.github.jvmmw.esm.PluginGmsts.applyOverrides(rebuilt.gmsts,
                             orderedContentNames, gmstDirs, null);
                     Gdx.app.log("JVM-MW", "GMST overrides re-applied: " + result.files()
-                        + " files, " + result.settings() + " settings");
+                        + " files, " + result.settings() + " settings, " + result.deleted()
+                        + " deleted, " + result.partialFiles() + " partial");
                 }
                 Gdx.app.log("JVM-MW", "Content rebuilt for new load order: " + orderedContentNames);
                 if (plan.reloadCell() && !isLoading()) {
@@ -7642,7 +7643,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                 io.github.jvmmw.esm.PluginGmsts.applyOverrides(luaEsm.gmsts,
                     orderedContentNames, gmstDirs, null);
             Gdx.app.log("JVM-MW", "GMST overrides: " + gmstOverrides.settings() + " settings from "
-                + gmstOverrides.files() + " content files (" + gmstOverrides.millis() + " ms)");
+                + gmstOverrides.files() + " content files (" + gmstOverrides.millis()
+                + " ms), " + gmstOverrides.deleted() + " deleted, "
+                + gmstOverrides.partialFiles() + " partial");
             // Gameplay GMST lookup must not depend on Lua init finishing below.
             gmstLookup = new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm);
         } catch (Throwable esmFailure) {

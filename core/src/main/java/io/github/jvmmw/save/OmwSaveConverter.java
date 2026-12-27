@@ -30,7 +30,10 @@ import java.util.Set;
  * ({@code FARE}, {@code npcstats.cpp:32,93-94 @ f4bec41}), and
  * quest journal stages ({@code QUES},
  * {@code queststate.cpp:9-21 @ f4bec41}) into
- * {@link SaveSnapshot#journalStages()}.
+ * {@link SaveSnapshot#journalStages()}, and dialogue state
+ * ({@code DIAS}, {@code dialoguestate.cpp:9-26 @ f4bec41}) into
+ * {@link SaveSnapshot#knownTopics()} /
+ * {@link SaveSnapshot#changedFactionReactions()}.
  * Inventory and spell entries whose RefId is not a plain string
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
@@ -325,9 +328,12 @@ public final class OmwSaveConverter {
         private final List<JournalEntry> journal = new ArrayList<>();
         private final Map<String, Integer> journalStages = new LinkedHashMap<>();
         private final Set<String> knownTopics = new LinkedHashSet<>();
+        private final Map<String, Map<String, Integer>> changedFactionReactions =
+            new LinkedHashMap<>();
         private int journalSkipped;
         private int questSkipped;
         private int questsFinished;
+        private int dialogueSkipped;
 
         Parser(byte[] bytes, PlayerBase base) {
             this.b = bytes;
@@ -353,6 +359,7 @@ public final class OmwSaveConverter {
                     case "GLOB" -> readGlobal(subs);
                     case "JOUR" -> readJournal(subs);
                     case "QUES" -> readQuest(subs);
+                    case "DIAS" -> readDialogueState(subs);
                     case "WTHR" -> readWeather(subs);
                     default -> {
                     }
@@ -534,7 +541,9 @@ public final class OmwSaveConverter {
             }
             if (type == 1) {
                 if (!topic.isEmpty()) {
-                    knownTopics.add(topic);
+                    // Native knownTopics are lowercase ids; match
+                    // so JOUR and DIAS topics merge into one entry.
+                    knownTopics.add(topic.toLowerCase(java.util.Locale.ROOT));
                 }
             } else if (type == 2 && !topic.isEmpty()) {
                 journal.add(new JournalEntry(topic, 0, text, info, dayOfMonth, month, day));
@@ -573,6 +582,64 @@ public final class OmwSaveConverter {
             journalStages.put(topic.toLowerCase(java.util.Locale.ROOT), state);
             if (finished != 0) {
                 questsFinished++;
+            }
+        }
+
+        private void readDialogueState(List<Sub> subs) {
+            // DialogueState::load (dialoguestate.cpp:9-26 @ f4bec41):
+            // TOPI topic RefIds, then FACT{REA2 RefId + INTV int32}
+            // groups. Written once after the JOUR/QUES records
+            // (statemanagerimp.cpp:313-314 @ f4bec41), so file-order
+            // insertion merges DIAS topics after JOUR-derived ones.
+            // Ids lowercase to the native sink convention
+            // (dialoguestate.hpp:18,22), as with QUES keys. Fail-open:
+            // an unusable TOPI and each incomplete/invalid reaction
+            // pair (no FACT/REA2, short INTV) drops and counts; a
+            // repeated pair (or DIAS record) overwrites per pair,
+            // like QUES duplicates, instead of upstream's wholesale
+            // map replace (dialoguemanagerimp.cpp:698 @ f4bec41).
+            String faction = "";
+            String faction2 = null;
+            for (Sub sub : subs) {
+                switch (sub.name()) {
+                    case "TOPI" -> {
+                        String topic = refidString(sub);
+                        if (topic.isEmpty()) {
+                            dialogueSkipped++;
+                        } else {
+                            knownTopics.add(topic.toLowerCase(java.util.Locale.ROOT));
+                        }
+                    }
+                    case "FACT" -> {
+                        if (faction2 != null) {
+                            dialogueSkipped++;
+                            faction2 = null;
+                        }
+                        faction = refidString(sub).toLowerCase(java.util.Locale.ROOT);
+                    }
+                    case "REA2" -> {
+                        if (faction2 != null) {
+                            dialogueSkipped++;
+                        }
+                        faction2 = refidString(sub).toLowerCase(java.util.Locale.ROOT);
+                    }
+                    case "INTV" -> {
+                        if (faction2 == null || faction.isEmpty()
+                                || faction2.isEmpty() || sub.size() < 4) {
+                            dialogueSkipped++;
+                        } else {
+                            changedFactionReactions
+                                .computeIfAbsent(faction, k -> new LinkedHashMap<>())
+                                .put(faction2, intSub(sub));
+                        }
+                        faction2 = null;
+                    }
+                    default -> {
+                    }
+                }
+            }
+            if (faction2 != null) {
+                dialogueSkipped++;
             }
         }
 
@@ -1050,6 +1117,7 @@ public final class OmwSaveConverter {
                 .usedBooks(usedBooks)
                 .werewolf(new WerewolfSection.Tail(werewolf, werewolfKills, werewolfAttrs, werewolfSkills))
                 .knownTopics(new ArrayList<>(knownTopics))
+                .changedFactionReactions(changedFactionReactions)
                 .feet(pos[0], pos[1], pos[2])
                 .yaw(yawDeg)
                 .pitch(pitchDeg)
@@ -1070,11 +1138,17 @@ public final class OmwSaveConverter {
             notes.add("items kept=" + items.size() + " skipped=" + skippedItems
                 + " worn=" + wornByIndex.size());
             notes.add("spells kept=" + spells.size() + " skipped=" + skippedSpells);
+            int reactionPairs = 0;
+            for (Map<String, Integer> inner : changedFactionReactions.values()) {
+                reactionPairs += inner.size();
+            }
             notes.add("globals=" + globals.size() + " journal=" + journal.size()
                 + " topics=" + knownTopics.size() + " journalSkipped=" + journalSkipped
                 + " factionReps=" + factionReputations.size()
                 + " quests=" + journalStages.size() + " questSkipped=" + questSkipped
-                + " questsFinished=" + questsFinished);
+                + " questsFinished=" + questsFinished
+                + " factionReactions=" + reactionPairs
+                + " dialogueSkipped=" + dialogueSkipped);
             if (weatherTail != null) {
                 notes.add("weather current=" + weatherTail.current()
                     + " region=" + weatherTail.currentRegion()

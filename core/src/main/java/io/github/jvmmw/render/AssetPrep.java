@@ -258,13 +258,21 @@ public final class AssetPrep {
             return snaps;
         }
         for (CollisionMesh.Pending pnd : pending) {
-            if (pnd == null || pnd.mesh == null || pnd.mesh.isEmpty() || pnd.node == null) {
+            if (pnd == null || pnd.mesh == null || pnd.node == null
+                    || (pnd.mesh.isEmpty() && !pnd.mesh.hasAvoid())) {
                 continue;
             }
+            long tileKey = ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL);
             // Batch-next20 slice 2: tag with the placing ref so a later
             // disable can remove exactly this placement's chunks.
-            snaps.add(new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world),
-                    ((long) pnd.gridX << 32) ^ (pnd.gridY & 0xffffffffL), pnd.ref));
+            if (!pnd.mesh.isEmpty()) {
+                snaps.add(new CollisionTris.Snap(pnd.mesh.tris, new Matrix4(pnd.node.world),
+                        tileKey, pnd.ref));
+            }
+            if (pnd.mesh.hasAvoid()) {
+                snaps.add(new CollisionTris.Snap(pnd.mesh.avoidTris, new Matrix4(pnd.node.world),
+                        tileKey, pnd.ref, true));
+            }
         }
         return snaps;
     }
