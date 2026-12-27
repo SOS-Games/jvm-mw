@@ -212,6 +212,9 @@ public final class EsmFile {
      * opened and TES3-checked via {@link EsmReader#open} in list order,
      * and any open or parse failure aborts naming the path.
      */
+    /** First unknown subrecord tag per record from strict tracking (Batch AS). */
+    public final java.util.List<String> unknownSubrecords = new java.util.ArrayList<>();
+
     public static EsmFile loadAllPaths(List<Path> paths) {
         EsmFile file = new EsmFile();
         for (int i = 0; i < paths.size(); i++) {
@@ -222,7 +225,9 @@ public final class EsmFile {
             } catch (Exception e) {
                 throw new IllegalStateException("Cannot open content file " + path + ": " + e.getMessage(), e);
             }
+            reader.setStrictSubrecords(true);
             file.readMergedFile(reader, "content file " + path, i);
+            file.unknownSubrecords.addAll(reader.getUnknownSubrecords());
         }
         file.finishMergedLoad();
         return file;
@@ -1389,7 +1394,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!obj.id.isEmpty()) {
@@ -2020,7 +2028,12 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                // loadsndg.cpp:39-41 @ f4bec41 fails here; house style
+                // skips, and strict mode records instead (see EsmReader).
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!id.isEmpty()) {
@@ -3460,6 +3473,7 @@ public final class EsmFile {
                 decodeVclr(esm, land);
             } else {
                 esm.getSubName();
+                esm.noteUnknownSubrecord();
                 esm.skipHSub();
             }
         }

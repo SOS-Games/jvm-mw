@@ -435,7 +435,8 @@ public final class BulletWorld {
         if (staged.node != null) {
             byNode.put(staged.node, new Live(staged.obj, staged.shape, staged.mesh, staged.follow,
                 staged.ownsShape, staged.motion, staged.prevPose, staged.compoundChildren,
-                staged.compoundMeshes, staged.animatedChildren, staged.animatedRecordIndices));
+                staged.compoundMeshes, staged.animatedChildren, staged.animatedRecordIndices,
+                staged.animatedNodes, staged.animatedLoadPoses, staged.animatedChildPoses));
         }
     }
 
@@ -452,6 +453,15 @@ public final class BulletWorld {
      * re-pose and the AABB update. Any doubt (unknown motion with a
      * follow flag, contradictory motion/follow, missing or
      * non-finite cached pose) fails open to the old always-repose.
+     *
+     * <p>Compound bodies additionally re-pose their animated
+     * children every pass, root moved or not, mirroring upstream's
+     * per-step animateCollisionShapes (physicssystem.cpp:698-711
+     * @ f4bec41): each resolved child takes
+     * {@code updateChildTransform} only when its exact delta changed
+     * (object.cpp:162-166), and the AABB updates only when the body
+     * or a child actually moved. Unresolved children keep the
+     * whole-body behavior above.
      */
     public static void syncFollowers() {
         if (world == null || byNode.isEmpty()) {
@@ -466,16 +476,20 @@ public final class BulletWorld {
             }
             SceneNode node = e.getKey();
             packPose(poseScratch, node.world);
-            if (!shouldRepose(live.motion, live.follow, node.moved, live.prevPose, poseScratch)) {
-                continue;
+            boolean reposed = shouldRepose(live.motion, live.follow, node.moved,
+                live.prevPose, poseScratch);
+            if (reposed) {
+                followPose(node, live);
+                if (live.prevPose == null || live.prevPose.length != KinematicBodyRules.POSE_COMPONENTS) {
+                    live.prevPose = poseScratch.clone();
+                } else {
+                    System.arraycopy(poseScratch, 0, live.prevPose, 0, KinematicBodyRules.POSE_COMPONENTS);
+                }
             }
-            followPose(node, live);
-            if (live.prevPose == null || live.prevPose.length != KinematicBodyRules.POSE_COMPONENTS) {
-                live.prevPose = poseScratch.clone();
-            } else {
-                System.arraycopy(poseScratch, 0, live.prevPose, 0, KinematicBodyRules.POSE_COMPONENTS);
+            boolean childrenMoved = reposeAnimatedChildren(node, live);
+            if (reposed || childrenMoved) {
+                world.updateSingleAabb(live.obj);
             }
-            world.updateSingleAabb(live.obj);
         }
     }
 
@@ -718,10 +732,16 @@ public final class BulletWorld {
         final btBvhTriangleMeshShape[] compoundChildren;
         /** Per-child triangle meshes backing {@link #compoundChildren}, parallel, or null. */
         final btTriangleMesh[] compoundMeshes;
-        /** Compound child indices flagged animated, for the follow-on per-step re-pose. Null unless compound. */
+        /** Compound child indices flagged animated, re-posed per step by syncFollowers. Null unless compound. */
         final int[] animatedChildren;
         /** Geometry record index parallel to {@link #animatedChildren}. Null unless compound. */
         final int[] animatedRecordIndices;
+        /** Live geometry node parallel to {@link #animatedChildren}; null entries unresolved (whole-body only). */
+        final SceneNode[] animatedNodes;
+        /** Baked load pose (16 floats, Matrix4.val layout) parallel to {@link #animatedChildren}; null entries unresolved. */
+        final float[][] animatedLoadPoses;
+        /** Last applied child transform vals parallel to {@link #animatedChildren}, identity at cook; exact-change gate. */
+        final float[][] animatedChildPoses;
         final int group;
         final boolean land;
         final SceneNode node;
@@ -754,14 +774,15 @@ public final class BulletWorld {
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, long tileKey, boolean ownsShape) {
             this(obj, shape, mesh, group, land, node, follow, indexed, tileKey, ownsShape,
-                motionForFollow(follow), null, null, null, null, null);
+                motionForFollow(follow), null, null, null, null, null, null, null, null);
         }
 
         Staged(btCollisionObject obj, btCollisionShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, long tileKey, boolean ownsShape,
             KinematicBodyRules.Motion motion, float[] prevPose,
             btBvhTriangleMeshShape[] compoundChildren, btTriangleMesh[] compoundMeshes,
-            int[] animatedChildren, int[] animatedRecordIndices) {
+            int[] animatedChildren, int[] animatedRecordIndices,
+            SceneNode[] animatedNodes, float[][] animatedLoadPoses, float[][] animatedChildPoses) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
@@ -769,6 +790,9 @@ public final class BulletWorld {
             this.compoundMeshes = compoundMeshes;
             this.animatedChildren = animatedChildren;
             this.animatedRecordIndices = animatedRecordIndices;
+            this.animatedNodes = animatedNodes;
+            this.animatedLoadPoses = animatedLoadPoses;
+            this.animatedChildPoses = animatedChildPoses;
             this.group = group;
             this.land = land;
             this.node = node;
@@ -789,10 +813,16 @@ public final class BulletWorld {
         final btBvhTriangleMeshShape[] compoundChildren;
         /** Per-child triangle meshes backing {@link #compoundChildren}, parallel, or null. */
         final btTriangleMesh[] compoundMeshes;
-        /** Compound child indices flagged animated at cook, for the follow-on per-step re-pose. Null unless compound. */
+        /** Compound child indices flagged animated at cook, re-posed per step. Null unless compound. */
         final int[] animatedChildren;
         /** Geometry record index parallel to {@link #animatedChildren}. Null unless compound. */
         final int[] animatedRecordIndices;
+        /** Live geometry node parallel to {@link #animatedChildren}; null entries unresolved. */
+        final SceneNode[] animatedNodes;
+        /** Baked load pose (16 floats, Matrix4.val layout) parallel to {@link #animatedChildren}; null entries unresolved. */
+        final float[][] animatedLoadPoses;
+        /** Last applied child transform vals parallel to {@link #animatedChildren}; mutated by the per-step re-pose. */
+        final float[][] animatedChildPoses;
         final boolean follow;
         /** False for shapes shared by every copy of a mesh. Removing this body must not dispose them. */
         final boolean ownsShape;
@@ -809,7 +839,8 @@ public final class BulletWorld {
         Live(btCollisionObject obj, btCollisionShape shape, btTriangleIndexVertexArray mesh, boolean follow,
             boolean ownsShape, KinematicBodyRules.Motion motion, float[] prevPose,
             btBvhTriangleMeshShape[] compoundChildren, btTriangleMesh[] compoundMeshes,
-            int[] animatedChildren, int[] animatedRecordIndices) {
+            int[] animatedChildren, int[] animatedRecordIndices,
+            SceneNode[] animatedNodes, float[][] animatedLoadPoses, float[][] animatedChildPoses) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
@@ -817,6 +848,9 @@ public final class BulletWorld {
             this.compoundMeshes = compoundMeshes;
             this.animatedChildren = animatedChildren;
             this.animatedRecordIndices = animatedRecordIndices;
+            this.animatedNodes = animatedNodes;
+            this.animatedLoadPoses = animatedLoadPoses;
+            this.animatedChildPoses = animatedChildPoses;
             this.follow = follow;
             this.ownsShape = ownsShape;
             this.motion = motion;
@@ -1180,7 +1214,7 @@ public final class BulletWorld {
             obj.setWorldTransform(tmpMat);
             return new Staged(obj, shared.shape, shared.mesh, groupFor(pnd.mesh), false, pnd.node, false, null,
                 gridKey(pnd.gridX, pnd.gridY), false, KinematicBodyRules.Motion.BAKED_STATIC,
-                poseArray(pnd.node.world), null, null, null, null);
+                poseArray(pnd.node.world), null, null, null, null, null, null, null);
         }
         btTriangleMesh mesh = new btTriangleMesh();
         for (int i = 0; i + 8 < tris.length; i += 9) {
@@ -1203,7 +1237,7 @@ public final class BulletWorld {
             gridKey(pnd.gridX, pnd.gridY), true,
             pnd.mesh.hasAnimatedGeometry() ? KinematicBodyRules.Motion.ANIMATED_SHAPES
                 : KinematicBodyRules.Motion.FOLLOW_TELEPORT,
-            poseArray(pnd.node.world), null, null, null, null);
+            poseArray(pnd.node.world), null, null, null, null, null, null, null);
     }
 
     /**
@@ -1250,10 +1284,14 @@ public final class BulletWorld {
         obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
         followPose(pnd.node, obj, compound);
         int[] animatedChildren = animatedChildIndices(slices);
+        int[] animatedRecordIndices = animatedRecordIndices(slices, animatedChildren);
         return new Staged(obj, compound, null, groupFor(pnd.mesh), false, pnd.node, true, null,
             gridKey(pnd.gridX, pnd.gridY), true, KinematicBodyRules.Motion.ANIMATED_SHAPES,
             poseArray(pnd.node.world), children, meshes, animatedChildren,
-            animatedRecordIndices(slices, animatedChildren));
+            animatedRecordIndices,
+            animatedNodesFor(pnd.animatedNodes, animatedRecordIndices),
+            animatedLoadPosesFor(slices, animatedChildren),
+            identityChildPoses(animatedChildren));
     }
 
     /** Dispose one body's owned shape resources: flat shape+mesh, or compound children then the compound. */
@@ -1352,12 +1390,168 @@ public final class BulletWorld {
     }
 
     /**
+     * Live geometry node per entry of {@code animatedRecordIndices},
+     * or null entries where placement resolved none (whole-body
+     * only for those children). Null indices in, null out.
+     */
+    static SceneNode[] animatedNodesFor(Map<Integer, SceneNode> byRecord,
+            int[] animatedRecordIndices) {
+        if (animatedRecordIndices == null) {
+            return null;
+        }
+        SceneNode[] out = new SceneNode[animatedRecordIndices.length];
+        if (byRecord != null) {
+            for (int i = 0; i < animatedRecordIndices.length; i++) {
+                out[i] = byRecord.get(animatedRecordIndices[i]);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Baked load pose per entry of {@code animatedChildren}, cloned
+     * from the slices so later bake-array mutation cannot move the
+     * retained pose. Null entries where a slice carries no load pose.
+     */
+    static float[][] animatedLoadPosesFor(CollisionMesh.GeometrySlice[] slices,
+            int[] animatedChildren) {
+        if (slices == null || animatedChildren == null) {
+            return null;
+        }
+        float[][] out = new float[animatedChildren.length][];
+        for (int i = 0; i < animatedChildren.length; i++) {
+            CollisionMesh.GeometrySlice slice = slices[animatedChildren[i]];
+            if (slice != null && slice.loadPose != null && slice.loadPose.length == 16) {
+                out[i] = slice.loadPose.clone();
+            }
+        }
+        return out;
+    }
+
+    /** Identity matrix in {@link Matrix4#val} layout (16 floats). */
+    static float[] identityPose16() {
+        float[] v = new float[16];
+        v[0] = v[5] = v[10] = v[15] = 1f;
+        return v;
+    }
+
+    /** One fresh identity child pose per animated child; the exact-change gate seed. */
+    static float[][] identityChildPoses(int[] animatedChildren) {
+        if (animatedChildren == null) {
+            return null;
+        }
+        float[][] out = new float[animatedChildren.length][];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = identityPose16();
+        }
+        return out;
+    }
+
+    /**
+     * Exact equality over two 16-float poses, mirroring upstream's
+     * {@code !(transform == childTransform)} gate (object.cpp:162
+     * @ f4bec41, and {@link #REPOSE_EPSILON} zero whole-body). Null,
+     * short, or unequal arrays read as changed.
+     */
+    static boolean samePose(float[] a, float[] b) {
+        if (a == null || b == null || a.length != 16 || b.length != 16) {
+            return false;
+        }
+        for (int i = 0; i < 16; i++) {
+            if (a[i] != b[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * {@code node} world relative to the instance root:
+     * inverse(root world) times node world, the analogue of
+     * upstream's base-node-relative local-to-world path
+     * (object.cpp:138,143 @ f4bec41). Fresh matrix, or null when
+     * either node is missing or the root world is singular (fail
+     * open to whole-body posing).
+     */
+    static Matrix4 relativePose(SceneNode root, SceneNode node) {
+        if (root == null || node == null) {
+            return null;
+        }
+        float[] inv = root.world.val.clone();
+        if (!Matrix4.inv(inv)) {
+            return null;
+        }
+        Matrix4 rel = new Matrix4().set(inv);
+        rel.mul(node.world);
+        return rel;
+    }
+
+    /**
+     * Compound child delta for one animated child: live relative
+     * pose times inverse baked load pose. Upstream stores the
+     * relative pose itself under geometry-local verts
+     * (object.cpp:143-151,162-166 @ f4bec41); here slice verts are
+     * baked in mesh-root space under identity child transforms, so
+     * the delta carries the motion since load. Relative scale rides
+     * in the matrix; child shape local scaling stays one. Fresh
+     * matrix, or null on missing or singular input (fail open).
+     */
+    static Matrix4 childDelta(Matrix4 liveRel, float[] loadPose) {
+        if (liveRel == null || loadPose == null || loadPose.length != 16) {
+            return null;
+        }
+        float[] inv = loadPose.clone();
+        if (!Matrix4.inv(inv)) {
+            return null;
+        }
+        Matrix4 delta = new Matrix4().set(liveRel.val);
+        delta.mul(new Matrix4().set(inv));
+        return delta;
+    }
+
+    /**
+     * Per-step animated-child re-pose for one compound body
+     * (object.cpp:109-169 @ f4bec41): apply each resolved child's
+     * delta only when it differs exactly from the last applied
+     * child pose. Returns true when any child transform changed, so
+     * the caller refreshes the body AABB (physicssystem.cpp:700-705
+     * @ f4bec41). Unresolved nodes, poses, or matrices skip their
+     * child; non-compound bodies no-op.
+     */
+    private static boolean reposeAnimatedChildren(SceneNode root, Live live) {
+        if (root == null || live.animatedChildren == null || live.animatedNodes == null
+                || live.animatedLoadPoses == null || live.animatedChildPoses == null
+                || !(live.shape instanceof btCompoundShape compound)) {
+            return false;
+        }
+        int count = Math.min(live.animatedChildren.length,
+            Math.min(live.animatedNodes.length,
+                Math.min(live.animatedLoadPoses.length, live.animatedChildPoses.length)));
+        boolean changed = false;
+        for (int i = 0; i < count; i++) {
+            SceneNode node = live.animatedNodes[i];
+            float[] loadPose = live.animatedLoadPoses[i];
+            if (node == null || loadPose == null) {
+                continue;
+            }
+            Matrix4 delta = childDelta(relativePose(root, node), loadPose);
+            if (delta == null || samePose(live.animatedChildPoses[i], delta.val)) {
+                continue;
+            }
+            compound.updateChildTransform(live.animatedChildren[i], delta);
+            live.animatedChildPoses[i] = delta.val.clone();
+            changed = true;
+        }
+        return changed;
+    }
+
+    /**
      * Child transform for a freshly cooked slice: identity. Slice
      * verts are already baked into mesh-root space, unlike upstream's
      * geometry-local verts under a composed child transform
      * (bulletnifloader.cpp:286-309 @ f4bec41). Fresh instance per
-     * child; the follow-on re-pose slice replaces these from live
-     * node matrices.
+     * child; reposeAnimatedChildren replaces resolved children from
+     * live node matrices per step.
      */
     static Matrix4 compoundChildTransform() {
         return new Matrix4();

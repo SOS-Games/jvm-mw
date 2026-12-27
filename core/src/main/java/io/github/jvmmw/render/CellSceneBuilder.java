@@ -4431,7 +4431,8 @@ public final class CellSceneBuilder {
                 int gx = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[0]);
                 int gy = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[1]);
                 pendingCol.add(new CollisionMesh.Pending(col, inst, gx, gy,
-                    livePose(obj, ref) || col.hasAnimatedGeometry(), ref));
+                    livePose(obj, ref) || col.hasAnimatedGeometry(), ref,
+                    CollisionMesh.resolveAnimatedNodes(inst, col.geometries)));
             }
             placed++;
             if ("STAT".equals(obj.rec)) {

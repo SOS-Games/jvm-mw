@@ -10,10 +10,13 @@ import io.github.jvmmw.nif.NifRecord;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -329,6 +332,73 @@ class CollisionMeshAnimatedSignalTest {
         assertArrayEquals(TRI100, mesh.tris, EPS);
         assertEquals(1, mesh.geometries.length);
         assertSlice(mesh.geometries[0], 2, true, false, 0, 0, 9);
+    }
+
+    // ---- load-pose and name retention for per-step child re-pose ----
+
+    @Test
+    void sliceRetainsGeometryNameAndLoadPose() {
+        // root(0) -> geom(1, "DoorGeom", +100) -> data(2). The load
+        // pose is the walk world matrix that baked the verts, in
+        // Matrix4.val layout (translation at 12..14).
+        NiTriBasedGeom geom = geomAt(2, 100f);
+        geom.name = "DoorGeom";
+        NifFile file = file(node("NiNode", 0, 1), geom, triData());
+        CollisionMesh mesh = CollisionMesh.build("xdoor.nif", file);
+        assertEquals(1, mesh.geometries.length);
+        CollisionMesh.GeometrySlice slice = mesh.geometries[0];
+        assertEquals("DoorGeom", slice.name);
+        assertArrayEquals(TRI100, mesh.tris, EPS);
+        assertEquals(16, slice.loadPose.length);
+        assertEquals(100f, slice.loadPose[12], EPS);
+        assertEquals(0f, slice.loadPose[13], EPS);
+        assertEquals(1f, slice.loadPose[0], EPS);
+    }
+
+    @Test
+    void sliceLoadPoseFoldsAncestorTransform() {
+        // root(0) -> parent(1, +100) -> geom(2) -> data(3)
+        NiNode parent = node("NiNode", 0, 2);
+        parent.transform.translation.set(100f, 0f, 0f);
+        NifFile file = file(node("NiNode", 0, 1), parent, geomAt(3, 0f), triData());
+        CollisionMesh mesh = CollisionMesh.build(null, file);
+        assertArrayEquals(TRI100, mesh.tris, EPS);
+        assertEquals(100f, mesh.geometries[0].loadPose[12], EPS);
+    }
+
+    private static SceneNode namedChild(SceneNode root, String name) {
+        SceneNode child = new SceneNode();
+        child.name = name;
+        root.addChild(child);
+        return child;
+    }
+
+    @Test
+    void resolveAnimatedNodesMatchesUniqueNamesOnly() {
+        // SceneNode names are the record names (NifSceneBuilder
+        // buildAv), preserved by cloneTree. Only a name carried by
+        // exactly one subtree node resolves; duplicates, missing
+        // names, avoid slices, and non-animated slices fail open.
+        SceneNode root = new SceneNode();
+        root.name = "root";
+        namedChild(root, "Door");
+        namedChild(root, "Door");
+        SceneNode hatch = namedChild(root, "Hatch");
+        CollisionMesh.GeometrySlice[] slices = {
+            new CollisionMesh.GeometrySlice(7, true, false, 0, 0, 9, "Door", null),
+            new CollisionMesh.GeometrySlice(8, true, false, 1, 9, 9, "Hatch", null),
+            new CollisionMesh.GeometrySlice(9, true, false, 2, 18, 9, "Missing", null),
+            new CollisionMesh.GeometrySlice(10, true, true, 0, 0, 9, "Hatch", null),
+            new CollisionMesh.GeometrySlice(11, false, false, 3, 27, 9, "Hatch", null),
+        };
+        Map<Integer, SceneNode> got = CollisionMesh.resolveAnimatedNodes(root, slices);
+        assertEquals(1, got.size());
+        assertSame(hatch, got.get(8));
+        assertNull(got.get(7));
+        assertNull(got.get(9));
+        assertNull(CollisionMesh.resolveAnimatedNodes(null, slices));
+        assertNull(CollisionMesh.resolveAnimatedNodes(root, null));
+        assertNull(CollisionMesh.resolveAnimatedNodes(root, new CollisionMesh.GeometrySlice[0]));
     }
 
     @Test

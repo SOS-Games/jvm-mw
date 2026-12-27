@@ -10710,6 +10710,7 @@ public final class NpcMannequin {
     static SceneNode cloneTree(SceneNode src) {
         SceneNode n = new SceneNode();
         n.name = src.name;
+        n.recordIndex = src.recordIndex;
         n.local.set(src.local);
         n.skipMeshes = src.skipMeshes;
         n.actor = src.actor;

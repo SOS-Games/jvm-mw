@@ -5,6 +5,8 @@ import com.badlogic.gdx.math.Vector3;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -107,6 +109,110 @@ class BulletWorldCompoundTest {
         assertFalse(BulletWorld.useSharedShape(false, true));
         assertFalse(BulletWorld.useSharedShape(true, false));
         assertFalse(BulletWorld.useSharedShape(true, true));
+    }
+
+    private static float[] translation16(float x, float y, float z) {
+        float[] v = new float[16];
+        v[0] = v[5] = v[10] = v[15] = 1f;
+        v[12] = x;
+        v[13] = y;
+        v[14] = z;
+        return v;
+    }
+
+    @Test
+    void animatedNodeResolutionIsParallelAndFailOpen() {
+        SceneNode door = new SceneNode();
+        door.name = "Door";
+        Map<Integer, SceneNode> byRecord = Map.of(12, door);
+        SceneNode[] got = BulletWorld.animatedNodesFor(byRecord, new int[] {12, 99});
+        assertEquals(2, got.length);
+        assertSame(door, got[0]);
+        assertNull(got[1]);
+        SceneNode[] unresolved = BulletWorld.animatedNodesFor(null, new int[] {12});
+        assertEquals(1, unresolved.length);
+        assertNull(unresolved[0]);
+        assertNull(BulletWorld.animatedNodesFor(byRecord, null));
+    }
+
+    @Test
+    void animatedLoadPosesCloneSlicePoses() {
+        float[] pose = translation16(100f, 0f, 0f);
+        CollisionMesh.GeometrySlice posed = new CollisionMesh.GeometrySlice(
+            10, true, false, 0, 0, 9, "Door", pose);
+        CollisionMesh.GeometrySlice legacy = slice(11, true, false, 1, 9, 9);
+        assertEquals("Door", posed.name);
+        assertArrayEquals(pose, posed.loadPose, 0f);
+        assertNull(legacy.name);
+        assertNull(legacy.loadPose);
+        float[][] got = BulletWorld.animatedLoadPosesFor(
+            new CollisionMesh.GeometrySlice[] {posed, legacy}, new int[] {0, 1});
+        assertEquals(100f, got[0][12], 0f);
+        assertNull(got[1]);
+        // The retained copy must not move when the bake array does.
+        pose[12] = -1f;
+        assertEquals(100f, got[0][12], 0f);
+        assertNull(BulletWorld.animatedLoadPosesFor(null, new int[] {0}));
+        assertNull(BulletWorld.animatedLoadPosesFor(
+            new CollisionMesh.GeometrySlice[] {posed}, null));
+    }
+
+    @Test
+    void childDeltaIsLiveRelativeTimesInverseLoadPose() {
+        // Load pose baked at x=100; live relative at x=130 -> child delta x=30.
+        float[] load = translation16(100f, 0f, 0f);
+        SceneNode root = new SceneNode();
+        root.world.setToTranslation(10f, 0f, 0f);
+        SceneNode node = new SceneNode();
+        node.world.setToTranslation(140f, 0f, 0f);
+        Matrix4 rel = BulletWorld.relativePose(root, node);
+        Vector3 t = new Vector3();
+        rel.getTranslation(t);
+        assertEquals(130f, t.x, 1e-3f);
+        Matrix4 delta = BulletWorld.childDelta(rel, load);
+        delta.getTranslation(t);
+        assertEquals(30f, t.x, 1e-3f);
+        assertEquals(1f, delta.val[0], 1e-3f);
+        // Unchanged pose -> identity delta.
+        Matrix4 same = BulletWorld.childDelta(new Matrix4().set(load), load);
+        same.getTranslation(t);
+        assertEquals(0f, t.x, 1e-3f);
+        assertEquals(1f, same.val[0], 1e-3f);
+        // Missing or singular inputs fail open to null (whole-body only).
+        assertNull(BulletWorld.relativePose(null, node));
+        assertNull(BulletWorld.relativePose(root, null));
+        assertNull(BulletWorld.childDelta(null, load));
+        assertNull(BulletWorld.childDelta(rel, null));
+        assertNull(BulletWorld.childDelta(rel, new float[15]));
+        assertNull(BulletWorld.childDelta(rel, new float[16]));
+    }
+
+    @Test
+    void childPoseGateIsExactAndSeededIdentity() {
+        float[][] seeds = BulletWorld.identityChildPoses(new int[] {0, 2});
+        assertEquals(2, seeds.length);
+        assertTrue(BulletWorld.samePose(seeds[0], BulletWorld.identityPose16()));
+        assertNotSame(seeds[0], seeds[1]);
+        float[] copy = seeds[0].clone();
+        assertTrue(BulletWorld.samePose(seeds[0], copy));
+        copy[12] = Math.nextUp(copy[12]);
+        assertFalse(BulletWorld.samePose(seeds[0], copy));
+        assertFalse(BulletWorld.samePose(null, seeds[0]));
+        assertFalse(BulletWorld.samePose(seeds[0], null));
+        assertFalse(BulletWorld.samePose(seeds[0], new float[15]));
+        assertNull(BulletWorld.identityChildPoses(null));
+    }
+
+    @Test
+    void pendingRetainsResolvedAnimatedNodes() {
+        SceneNode door = new SceneNode();
+        Map<Integer, SceneNode> byRecord = Map.of(12, door);
+        CollisionMesh.Pending pending = new CollisionMesh.Pending(
+            CollisionMesh.EMPTY, new SceneNode(), 0, 0, true, null, byRecord);
+        assertSame(byRecord, pending.animatedNodes);
+        CollisionMesh.Pending legacy = new CollisionMesh.Pending(
+            CollisionMesh.EMPTY, new SceneNode());
+        assertNull(legacy.animatedNodes);
     }
 
     @Test

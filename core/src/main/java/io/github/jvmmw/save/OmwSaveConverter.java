@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -37,13 +38,22 @@ import java.util.Set;
  * state ({@code GSCR},
  * {@code globalscripts.cpp:225-241} +
  * {@code globalscript.cpp:11-44 @ f4bec41}) into
- * {@link SaveSnapshot#globalScripts()}.
+ * {@link SaveSnapshot#globalScripts()}, and changed-cell state
+ * ({@code CSTA}, {@code worldmodel.cpp:170-186} +
+ * {@code cellstore.cpp:146-175,1029-1044} +
+ * {@code objectstate.cpp:53-80 @ f4bec41}): per-ref disabled
+ * ({@code ENAB}) and lock/trap ({@code FLTV/KNAM/TNAM/UNAM}) slices
+ * into {@link SaveSnapshot#placedEnabledByCell()} /
+ * {@link SaveSnapshot#placedLocksByCell()}, keyed by cellKey +
+ * {@code CellRef.takeKey()} form. Deleted (count 0 / {@code DELE}),
+ * spawned (no content file), moved ({@code MVRF}), fog, water
+ * level and respawn state have no sink and are only counted.
  * Inventory and spell entries whose RefId is not a plain string
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
- * World state (changed cells {@code CSTA}, actors {@code NPC_}/
- * {@code CREA}, active spells/effects, and Lua state) is not
- * converted: cells reload from the ESM like they
+ * World state (actors {@code NPC_}/ {@code CREA}, active
+ * spells/effects, and Lua state) is not converted: cells reload
+ * from the ESM like they
  * do for native Java saves (see {@link SaveSnapshot} omissions).
  *
  * <p>Rotation mapping: OpenMW {@code POS_} euler radians
@@ -337,6 +347,16 @@ public final class OmwSaveConverter {
         private final Map<String, ScriptStateSection.SavedGlobal> globalScriptsById =
             new LinkedHashMap<>();
         private int globalScriptSkipped;
+        private final List<PlacedEnabledByCellSection.PlacedEnabledByCell> cellDisabled =
+            new ArrayList<>();
+        private final List<PlacedLockByCellSection.PlacedLockByCell> cellLocks =
+            new ArrayList<>();
+        private int cstaCells;
+        private int cellSkipped;
+        private int cellDeleted;
+        private int cellSpawned;
+        private int cellMoved;
+        private int cellFog;
         private int journalSkipped;
         private int questSkipped;
         private int questsFinished;
@@ -368,6 +388,7 @@ public final class OmwSaveConverter {
                     case "QUES" -> readQuest(subs);
                     case "DIAS" -> readDialogueState(subs);
                     case "GSCR" -> readGlobalScript(subs);
+                    case "CSTA" -> readCellState(subs);
                     case "WTHR" -> readWeather(subs);
                     default -> {
                     }
@@ -737,6 +758,151 @@ public final class OmwSaveConverter {
                 key, running, targetId, targetRefIndex, targetRefContentFile, variables));
         }
 
+        private void readCellState(List<Sub> subs) {
+            // WorldModel::writeCell (worldmodel.cpp:170-186 @ f4bec41):
+            // NAME cellId (writeCellId; interior string / exterior grid
+            // at format 37), CellState subs (WLVL/HFOW/RESP,
+            // cellstate.cpp:23-31), optional fog (FTEX PNGs), then
+            // OBJE ref groups (cellstore.cpp:146-175) and MVRF tags
+            // (cellstore.cpp:1034-1043). Only the disabled (ENAB,
+            // objectstate.cpp:65-66) and lock (FLTV/KNAM/TNAM/UNAM,
+            // cellref.cpp:231-245) slices have sinks; deleted
+            // (NAM9 count 0 / DELE; livecellref.cpp:129-132),
+            // spawned (wide FRMR content file -1), moved, fog, water
+            // and respawn pieces are counted only. Fail-open like
+            // DIAS/GSCR: an undecodable cell NAME drops the record;
+            // a malformed ref drops to the next OBJE/MVRF boundary.
+            // Refs key on the DATA pose (the ESM start pose for an
+            // unmoved ref), matching CellRef.takeKey().
+            cstaCells++;
+            Cursor cursor = new Cursor(subs);
+            Sub cellSub = cursor.take("NAME");
+            if (cellSub == null) {
+                cellSkipped++;
+                return;
+            }
+            RefVal cell = refid(cellSub);
+            String cellKey;
+            if (cell.kind() == RefVal.EXTCELL) {
+                cellKey = "E:" + cell.x() + "," + cell.y();
+            } else if (cell.isString()) {
+                cellKey = "I:" + cell.text();
+            } else {
+                cellSkipped++;
+                return;
+            }
+            while (cursor.hasMore()) {
+                if (cursor.at("OBJE")) {
+                    cursor.next();
+                    readCellRef(cursor, cellKey);
+                } else if (cursor.at("MVRF")) {
+                    cursor.next();
+                    cursor.takeOpt("NAME");
+                    cellMoved++;
+                } else if (cursor.at("HFOW")) {
+                    Sub fog = cursor.next();
+                    if (fog.size() >= 4 && intSub(fog) != 0) {
+                        cellFog++;
+                    }
+                } else {
+                    cursor.next();
+                }
+            }
+        }
+
+        private void skipToRefBoundary(Cursor cursor) {
+            while (cursor.hasMore() && !cursor.at("OBJE") && !cursor.at("MVRF")) {
+                cursor.next();
+            }
+        }
+
+        private void readCellRef(Cursor cursor, String cellKey) {
+            // ObjectState::load order (objectstate.cpp:14-51): wide
+            // FRMR + NAME (loadIdImpl, cellref.cpp:20-45), loadData
+            // subs, HLOC locals, Lua, ENAB, POS_, FLAG, animation,
+            // HCUS, then a type-specific tail this converter ignores.
+            cursor.takeOpt("NAM0");
+            Sub frmr = cursor.take("FRMR");
+            if (frmr == null || frmr.size() < 8) {
+                cellSkipped++;
+                skipToRefBoundary(cursor);
+                return;
+            }
+            int refIndex = i32(frmr.off());
+            int refContent = i32(frmr.off() + 4);
+            if (!cursor.at("NAME")) {
+                cellSkipped++;
+                skipToRefBoundary(cursor);
+                return;
+            }
+            RefVal id = refid(cursor.next());
+            if (!id.isString()) {
+                cellSkipped++;
+                skipToRefBoundary(cursor);
+                return;
+            }
+            EntryData data = readLoadData(cursor);
+            if (cursor.takeOpt("HLOC")) {
+                skipScriptLocals(cursor);
+            }
+            skipLocalsAndLua(cursor);
+            boolean disabled = false;
+            Sub enab = cursor.take("ENAB");
+            if (enab != null) {
+                if (enab.size() >= 4) {
+                    disabled = intSub(enab) == 0;
+                } else {
+                    cellSkipped++;
+                }
+            }
+            cursor.takeOpt("POS_");
+            cursor.takeOpt("FLAG");
+            while (cursor.at("ANIS")) {
+                cursor.next();
+                cursor.takeOpt("TIME");
+                cursor.takeOpt("ABST");
+                cursor.takeOpt("COUN");
+            }
+            cursor.takeOpt("HCUS");
+            skipToRefBoundary(cursor);
+            if (data.deleted || data.count == 0) {
+                cellDeleted++;
+                return;
+            }
+            if (refContent == -1) {
+                cellSpawned++;
+                return;
+            }
+            String takeKey = refIndex + ":" + id.text() + ":"
+                + data.pos[0] + ":" + data.pos[1] + ":" + data.pos[2];
+            if (disabled) {
+                cellDisabled.add(new PlacedEnabledByCellSection.PlacedEnabledByCell(
+                    cellKey, takeKey));
+            }
+            int rawLevel = data.lockLevelRaw == null ? 0 : data.lockLevelRaw;
+            boolean locked = rawLevel > 0;
+            if (locked || rawLevel != 0 || !data.lockKey.isEmpty()
+                    || !data.lockTrap.isEmpty() || data.referenceBlocked != -1) {
+                cellLocks.add(new PlacedLockByCellSection.PlacedLockByCell(cellKey, takeKey,
+                    rawLevel, locked, data.lockKey, data.lockTrap, data.referenceBlocked));
+            }
+        }
+
+        private List<PlacedEnabledByCellSection.PlacedEnabledByCell> sortedDisabled() {
+            List<PlacedEnabledByCellSection.PlacedEnabledByCell> out =
+                new ArrayList<>(cellDisabled);
+            out.sort(Comparator.comparing(PlacedEnabledByCellSection.PlacedEnabledByCell::cellKey)
+                .thenComparing(PlacedEnabledByCellSection.PlacedEnabledByCell::takeKey));
+            return out;
+        }
+
+        private List<PlacedLockByCellSection.PlacedLockByCell> sortedLocks() {
+            List<PlacedLockByCellSection.PlacedLockByCell> out = new ArrayList<>(cellLocks);
+            out.sort(Comparator.comparing(PlacedLockByCellSection.PlacedLockByCell::cellKey)
+                .thenComparing(PlacedLockByCellSection.PlacedLockByCell::takeKey));
+            return out;
+        }
+
         // WeatherState::load (weatherstate.cpp:26-51 @ f4bec41):
         // CREG region, TMPS/FAST (no Tail fields), WUPD timer, TRFC
         // factor, CWTH/NWTH/QWTH picks, then RGNN/RGNW/RGNC rows.
@@ -807,6 +973,10 @@ public final class OmwSaveConverter {
             String globalVariable = "";
             final float[] pos = new float[6];
             boolean deleted;
+            Integer lockLevelRaw;
+            String lockKey = "";
+            String lockTrap = "";
+            int referenceBlocked = -1;
         }
 
         private EntryData readLoadData(Cursor cursor) {
@@ -824,6 +994,11 @@ public final class OmwSaveConverter {
                     case "INDX" -> data.factionRank = intSub(sub);
                     case "BNAM" -> data.globalVariable = plainSub(sub);
                     case "DELE" -> data.deleted = true;
+                    case "FLTV" -> data.lockLevelRaw = sub.size() >= 4 ? intSub(sub) : null;
+                    case "KNAM" -> data.lockKey = refidString(sub);
+                    case "TNAM" -> data.lockTrap = refidString(sub);
+                    case "UNAM" -> data.referenceBlocked = sub.size() >= 1
+                        ? (int) (byte) b[sub.off()] : -1;
                     case "DATA" -> {
                         for (int k = 0; k < 6 && sub.size() >= 4 * (k + 1); k++) {
                             data.pos[k] = f32(sub.off() + 4 * k);
@@ -1211,6 +1386,8 @@ public final class OmwSaveConverter {
                 .usedBooks(usedBooks)
                 .werewolf(new WerewolfSection.Tail(werewolf, werewolfKills, werewolfAttrs, werewolfSkills))
                 .globalScripts(new ArrayList<>(globalScriptsById.values()))
+                .placedEnabledByCell(sortedDisabled())
+                .placedLocksByCell(sortedLocks())
                 .knownTopics(new ArrayList<>(knownTopics))
                 .changedFactionReactions(changedFactionReactions)
                 .feet(pos[0], pos[1], pos[2])
@@ -1246,6 +1423,10 @@ public final class OmwSaveConverter {
                 + " dialogueSkipped=" + dialogueSkipped
                 + " globalScripts=" + globalScriptsById.size()
                 + " globalScriptSkipped=" + globalScriptSkipped);
+            notes.add("cells=" + cstaCells + " disabledRefs=" + cellDisabled.size()
+                + " placedLocks=" + cellLocks.size() + " cellSkipped=" + cellSkipped
+                + " cellDeleted=" + cellDeleted + " cellSpawned=" + cellSpawned
+                + " cellMoved=" + cellMoved + " cellFog=" + cellFog);
             if (weatherTail != null) {
                 notes.add("weather current=" + weatherTail.current()
                     + " region=" + weatherTail.currentRegion()

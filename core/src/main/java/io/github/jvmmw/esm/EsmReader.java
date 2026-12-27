@@ -10,6 +10,9 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Byte stream over Morrowind.esm: record headers, leftover counts,
@@ -27,12 +30,61 @@ public final class EsmReader {
     private String subName = "";
     /** String decoding for this reader; WINDOWS_1252 until the app threads the data encoding. */
     private TextEncoding encoding = TextEncoding.WINDOWS_1252;
+    /**
+     * Strict unknown-subrecord tracking, off by default. Lenient mode
+     * ({@code false}) is byte-identical to the historical behavior:
+     * reader sites skip unrecognized subrecords silently. Strict mode
+     * only records; it never throws, so a strict parse still yields
+     * the same partial result a lenient parse would.
+     */
+    private boolean strictSubrecords;
+    /** First unknown subrecord tag per record, in encounter order; see {@link #noteUnknownSubrecord()}. */
+    private final List<String> unknownSubrecords = new ArrayList<>();
+    /** Whether the current record already contributed its first unknown tag. */
+    private boolean unknownNotedInCurrentRecord;
 
     /** Set the text encoding used by string reads (null keeps the current one). */
     public void setEncoding(TextEncoding encoding) {
         if (encoding != null) {
             this.encoding = encoding;
         }
+    }
+
+    /** Enable or disable strict unknown-subrecord tracking (default {@code false}, lenient). */
+    public void setStrictSubrecords(boolean strict) {
+        strictSubrecords = strict;
+    }
+
+    public boolean isStrictSubrecords() {
+        return strictSubrecords;
+    }
+
+    /**
+     * Record the current subrecord ({@link #getSubName()}) as unknown.
+     * Reader sites call this from their default/else arm, mirroring
+     * upstream {@code esm.fail("Unknown subrecord")}
+     * (loadsndg.cpp:39-41, loaddoor.cpp:42-44, loadland.cpp:127-129
+     * @ f4bec41) without failing the load. Only the first unknown tag
+     * of each record is kept, so {@link #getUnknownSubrecordCount()}
+     * counts records with at least one unknown subrecord and always
+     * equals {@code getUnknownSubrecords().size()}. No-op unless
+     * strict mode is on.
+     */
+    public void noteUnknownSubrecord() {
+        if (strictSubrecords && !unknownNotedInCurrentRecord) {
+            unknownSubrecords.add(subName);
+            unknownNotedInCurrentRecord = true;
+        }
+    }
+
+    /** Number of records that carried at least one unknown subrecord (strict mode only). */
+    public int getUnknownSubrecordCount() {
+        return unknownSubrecords.size();
+    }
+
+    /** First unknown subrecord tag per offending record, in encounter order (unmodifiable copy). */
+    public List<String> getUnknownSubrecords() {
+        return Collections.unmodifiableList(new ArrayList<>(unknownSubrecords));
     }
 
     public EsmReader(byte[] data) {
@@ -96,6 +148,7 @@ public final class EsmReader {
         recName = readName();
         leftFile -= 4;
         subCached = false;
+        unknownNotedInCurrentRecord = false;
         return recName;
     }
 

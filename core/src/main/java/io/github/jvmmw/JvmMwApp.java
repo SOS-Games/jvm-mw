@@ -2078,6 +2078,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         orderedContentNames = java.util.List.copyOf(orderedNames);
         merged = EsmFile.loadAllPaths(ordered);
+        if (!merged.unknownSubrecords.isEmpty()) {
+            Gdx.app.log("JVM-MW", "Strict: unknown subrecords in " + merged.unknownSubrecords.size()
+                + " record(s): " + merged.unknownSubrecords);
+        }
         mergedContent = merged;
         io.github.jvmmw.debug.ProbeContent.bind(merged);
         io.github.jvmmw.render.GpuCache.bindContent(merged);
@@ -2219,6 +2223,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 EsmFile rebuilt;
                 try {
                     rebuilt = EsmFile.loadAllPaths(ordered);
+                    if (!rebuilt.unknownSubrecords.isEmpty()) {
+                        Gdx.app.log("JVM-MW", "Strict: unknown subrecords in "
+                            + rebuilt.unknownSubrecords.size() + " record(s): "
+                            + rebuilt.unknownSubrecords);
+                    }
                 } catch (Throwable e) {
                     Gdx.app.error("JVM-MW", "Content rebuild failed, keeping current load order", e);
                     return;

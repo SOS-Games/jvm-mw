@@ -18,8 +18,11 @@ import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -37,9 +40,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * child (x/X mesh basename or an active motion controller on the
  * walk path, skinned geometry excluded;
  * bulletnifloader.cpp:21-26,69,198-214,279-280,316-317 @ f4bec41,
- * via {@link KinematicBodyRules#animatedShapeSignal}). Retention
- * only: bodies are still baked from the flat triangle arrays, so
- * non-animated meshes bake byte-identically to before.
+ * via {@link KinematicBodyRules#animatedShapeSignal}). Each slice
+ * also retains the geometry record name and the load-pose world
+ * matrix that baked its verts, so BulletWorld can re-pose animated
+ * compound children from live node matrices (object.cpp:109-169
+ * @ f4bec41). Retention only: bodies are still baked from the flat
+ * triangle arrays, so non-animated meshes bake byte-identically.
  */
 public final class CollisionMesh {
     static final CollisionMesh EMPTY = new CollisionMesh(new float[0]);
@@ -259,7 +265,8 @@ public final class CollisionMesh {
                 int channel = avoidHere ? 1 : 0;
                 slices.add(new GeometrySlice(geom.recordIndex,
                     KinematicBodyRules.animatedShapeSignal(meshPath, animatedHere, geom.skin >= 0),
-                    avoidHere, channelChildren[channel]++, offset, length));
+                    avoidHere, channelChildren[channel]++, offset, length,
+                    geom.name, world.val.clone()));
             }
         }
         if (av instanceof NiNode group) {
@@ -375,7 +382,13 @@ public final class CollisionMesh {
      * (geometry record index to compound child index,
      * bulletnifloader.cpp:316-318 @ f4bec41); {@link #triOffset} and
      * {@link #triLength} locate its floats in the channel array.
-     * Retained for compound cooking only; no body reads this yet.
+     * {@link #name} and {@link #loadPose} retain the geometry's
+     * record name and baked load-pose world matrix for BulletWorld's
+     * per-step child re-pose (object.cpp:109-169 @ f4bec41): the
+     * child delta is live-relative times inverse load pose, because
+     * slice verts are baked in mesh-root space instead of upstream's
+     * geometry-local verts. Legacy slices built without them carry
+     * nulls and fail open to whole-body posing.
      */
     public static final class GeometrySlice {
         /** Geometry record index in the source NIF. */
@@ -390,15 +403,104 @@ public final class CollisionMesh {
         public final int triOffset;
         /** Floats emitted for this geometry. */
         public final int triLength;
+        /** Geometry record name at bake, or null on legacy paths. */
+        public final String name;
+        /** Baked load-pose world matrix ({@link Matrix4#val} layout, 16 floats), or null on legacy paths. */
+        public final float[] loadPose;
 
         GeometrySlice(int recordIndex, boolean animated, boolean avoid, int childIndex,
                 int triOffset, int triLength) {
+            this(recordIndex, animated, avoid, childIndex, triOffset, triLength, null, null);
+        }
+
+        GeometrySlice(int recordIndex, boolean animated, boolean avoid, int childIndex,
+                int triOffset, int triLength, String name, float[] loadPose) {
             this.recordIndex = recordIndex;
             this.animated = animated;
             this.avoid = avoid;
             this.childIndex = childIndex;
             this.triOffset = triOffset;
             this.triLength = triLength;
+            this.name = name;
+            this.loadPose = loadPose;
+        }
+    }
+
+    /**
+     * Resolve animated slices to live geometry nodes under one placed
+     * instance root, keyed by geometry record index (upstream's
+     * record-index to node-path resolution, object.cpp:121-143
+     * @ f4bec41, retargeted at SceneNodes). SceneNode names are the
+     * record names, so a slice resolves only when its name is carried
+     * by exactly one node in the subtree; duplicates and missing
+     * names stay unresolved and BulletWorld fails open to whole-body
+     * posing for those children. Returns null when nothing resolves.
+     * Reads names only; safe before the first world refresh.
+     */
+    static Map<Integer, SceneNode> resolveAnimatedNodes(SceneNode root,
+            GeometrySlice[] geometries) {
+        if (root == null || geometries == null) {
+            return null;
+        }
+        boolean anyAnimated = false;
+        for (GeometrySlice slice : geometries) {
+            if (slice != null && slice.animated && !slice.avoid) {
+                anyAnimated = true;
+                break;
+            }
+        }
+        if (!anyAnimated) {
+            return null;
+        }
+        Map<String, SceneNode> unique = new HashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        collectByName(root, unique, ambiguous);
+        Map<Integer, SceneNode> byIndex = new HashMap<>();
+        Set<Integer> ambiguousIndex = new HashSet<>();
+        collectByIndex(root, byIndex, ambiguousIndex);
+        Map<Integer, SceneNode> out = new HashMap<>();
+        for (GeometrySlice slice : geometries) {
+            if (slice == null || !slice.animated || slice.avoid) {
+                continue;
+            }
+            SceneNode node = ambiguousIndex.contains(slice.recordIndex) ? null
+                : byIndex.get(slice.recordIndex);
+            if (node == null && slice.name != null && !slice.name.isEmpty()
+                    && !ambiguous.contains(slice.name)) {
+                node = unique.get(slice.name);
+            }
+            if (node != null) {
+                out.put(slice.recordIndex, node);
+            }
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    private static void collectByIndex(SceneNode node, Map<Integer, SceneNode> unique,
+            Set<Integer> ambiguous) {
+        int idx = node.recordIndex;
+        if (idx >= 0 && !ambiguous.contains(idx)) {
+            if (unique.put(idx, node) != null) {
+                unique.remove(idx);
+                ambiguous.add(idx);
+            }
+        }
+        for (int i = 0; i < node.children.size(); i++) {
+            collectByIndex(node.children.get(i), unique, ambiguous);
+        }
+    }
+
+    private static void collectByName(SceneNode node, Map<String, SceneNode> unique,
+            Set<String> ambiguous) {
+        String name = node.name;
+        if (name != null && !name.isEmpty() && !ambiguous.contains(name)) {
+            if (unique.put(name, node) != null) {
+                unique.remove(name);
+                ambiguous.add(name);
+            }
+        }
+        for (int i = 0; i < node.children.size(); i++) {
+            collectByName(node.children.get(i), unique, ambiguous);
         }
     }
 
@@ -415,6 +517,14 @@ public final class CollisionMesh {
          * construction paths.
          */
         final io.github.jvmmw.esm.CellRef ref;
+        /**
+         * Geometry record index to live geometry SceneNode for
+         * animated slices, resolved at placement (see
+         * {@link #resolveAnimatedNodes}). Null on legacy paths and
+         * when nothing resolved; BulletWorld then keeps whole-body
+         * posing only, as before.
+         */
+        final Map<Integer, SceneNode> animatedNodes;
 
         public Pending(CollisionMesh mesh, SceneNode node) {
             this(mesh, node, 0, 0, false);
@@ -430,12 +540,18 @@ public final class CollisionMesh {
 
         public Pending(CollisionMesh mesh, SceneNode node, int gridX, int gridY, boolean live,
                 io.github.jvmmw.esm.CellRef ref) {
+            this(mesh, node, gridX, gridY, live, ref, null);
+        }
+
+        public Pending(CollisionMesh mesh, SceneNode node, int gridX, int gridY, boolean live,
+                io.github.jvmmw.esm.CellRef ref, Map<Integer, SceneNode> animatedNodes) {
             this.mesh = mesh;
             this.node = node;
             this.gridX = gridX;
             this.gridY = gridY;
             this.live = live;
             this.ref = ref;
+            this.animatedNodes = animatedNodes;
         }
     }
 }

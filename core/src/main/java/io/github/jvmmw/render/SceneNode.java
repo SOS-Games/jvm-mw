@@ -24,6 +24,8 @@ public final class SceneNode {
     private static final BoundingBox SCRATCH_BOX = new BoundingBox();
 
     public String name = "";
+    /** NIF record index stamped at build/clone (Batch AS); -1 unstamped. */
+    public int recordIndex = -1;
     public SceneNode parent;
     public final List<SceneNode> children = new ArrayList<>();
     public final Matrix4 local = new Matrix4();

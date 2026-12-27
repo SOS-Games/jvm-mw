@@ -302,6 +302,7 @@ public final class NifSceneBuilder {
     private SceneNode buildAv(NiAvObject av, boolean skip, List<NiAvObject> ancestors) {
         SceneNode node = new SceneNode();
         node.name = av.name;
+        node.recordIndex = av.recordIndex;
         av.transform.toMatrix(node.local);
         boolean skipHere = skip || av.skipMeshes || av instanceof NiNode n && n.rootCollision;
         node.skipMeshes = skipHere;
