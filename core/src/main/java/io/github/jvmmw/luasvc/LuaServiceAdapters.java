@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -68,10 +69,33 @@ public final class LuaServiceAdapters {
     public static CoreBindings.CoreSeam coreSeam(SettingsStore settings, DoubleSupplier gameTimeSeconds,
             DoubleSupplier simulationTimeSeconds, DoubleSupplier simulationTimeScale, BooleanSupplier worldPaused,
             DoubleSupplier realFrameDuration, Function<String, Object> gmstLookup) {
+        return coreSeam(settings, gameTimeSeconds, simulationTimeSeconds, null, simulationTimeScale,
+                worldPaused, realFrameDuration, gmstLookup);
+    }
+
+    /**
+     * As {@link #coreSeam(SettingsStore, DoubleSupplier, DoubleSupplier, DoubleSupplier, BooleanSupplier,
+     * DoubleSupplier, Function)} plus the restore setter (upstream
+     * {@code luamanagerimp.cpp:750 @ f4bec41}): a finite value from a
+     * loaded {@code _simulationTime} slot is forwarded to
+     * {@code simulationTimeSetter}; null/non-finite is ignored, so the
+     * 7-arg factory above stays a getter-only seam (fail-open).
+     */
+    public static CoreBindings.CoreSeam coreSeam(SettingsStore settings, DoubleSupplier gameTimeSeconds,
+            DoubleSupplier simulationTimeSeconds, DoubleConsumer simulationTimeSetter,
+            DoubleSupplier simulationTimeScale, BooleanSupplier worldPaused,
+            DoubleSupplier realFrameDuration, Function<String, Object> gmstLookup) {
         return new CoreBindings.CoreSeam() {
             @Override
             public double simulationTime() {
                 return simulationTimeSeconds == null ? 0 : simulationTimeSeconds.getAsDouble();
+            }
+
+            @Override
+            public void setSimulationTime(double seconds) {
+                if (simulationTimeSetter != null && Double.isFinite(seconds)) {
+                    simulationTimeSetter.accept(seconds);
+                }
             }
 
             @Override

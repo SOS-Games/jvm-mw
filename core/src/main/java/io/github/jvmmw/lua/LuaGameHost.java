@@ -1,5 +1,6 @@
 package io.github.jvmmw.lua;
 
+import io.github.jvmmw.esm.ItemRefNum;
 import io.github.sosgames.engine.lua.LuaApiModule;
 import io.github.sosgames.engine.lua.LuaHost;
 import io.github.sosgames.engine.lua.LuaOutput;
@@ -12,6 +13,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleSupplier;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -104,6 +109,24 @@ public final class LuaGameHost {
     private final List<QueuedEvent> pendingPlayerEvents = new ArrayList<>();
     private final List<QueuedEvent> pendingMenuEvents = new ArrayList<>();
 
+    // Batch BC slot consumers. Upstream writes both scalars in LUAM
+    // (luamanagerimp.cpp:732-733 @ f4bec41) and consumes them on load
+    // (:748-754): sim time into the clock, last-generated ref into the
+    // world model (refusing a content-file ref). Keys mirror
+    // save.LuaStateSection (package-private there); values are held so
+    // loaded slots survive a native re-save even with no seam wired.
+    static final String KEY_SIMULATION_TIME = "_simulationTime";
+    static final String KEY_LAST_GENERATED_REF = "_lastGeneratedRef";
+
+    private DoubleConsumer simulationTimeSetter;
+    private DoubleSupplier simulationTimeSupplier;
+    private Consumer<ItemRefNum> lastGeneratedRefSeeder;
+    private Supplier<ItemRefNum> lastGeneratedRefSupplier;
+    private boolean heldHasSimulationTime;
+    private double heldSimulationTime;
+    private boolean heldHasLastGeneratedRef;
+    private ItemRefNum heldLastGeneratedRef;
+
     private LuaHost host;
     private final LuaStageStats stageStats = new LuaStageStats();
     private boolean pendingProfiler;
@@ -176,6 +199,50 @@ public final class LuaGameHost {
     /** Per-script {@code openmw.self} builder for local/player scripts. Set before loading them. */
     public synchronized void setSelfFactory(SelfFactory selfFactory) {
         this.selfFactory = selfFactory;
+    }
+
+    /**
+     * Simulation-clock restore seam (integrator-owned): receives the
+     * finite {@code _simulationTime} slot from {@link #loadAll}
+     * (upstream {@code luamanagerimp.cpp:750 @ f4bec41}). Null (the
+     * default) leaves the clock untouched; the slot is still held for
+     * {@link #saveAll}. E.g. {@code host.setSimulationTimeSetter(luaCore::setSimulationTime)}
+     * with a {@code CoreSeam} that overrides {@code setSimulationTime}.
+     */
+    public synchronized void setSimulationTimeSetter(DoubleConsumer setter) {
+        this.simulationTimeSetter = setter;
+    }
+
+    /**
+     * Live simulation-clock supplier for {@link #saveAll} (upstream
+     * write at {@code luamanagerimp.cpp:732 @ f4bec41}); when set, its
+     * finite value wins over the held slot. Null falls back to held.
+     */
+    public synchronized void setSimulationTimeSupplier(DoubleSupplier supplier) {
+        this.simulationTimeSupplier = supplier;
+    }
+
+    /**
+     * Last-generated-ref seed seam (integrator-owned): receives the
+     * validated {@code _lastGeneratedRef} slot from {@link #loadAll}
+     * (upstream {@code luamanagerimp.cpp:752-754 @ f4bec41}; a ref with
+     * a content file is refused and never reaches this consumer). This
+     * host owns no generator: the integrator seeds its own, e.g.
+     * {@code seed -> holder.set(new ItemRefNum.Generator(seed))}.
+     * Null (the default) only preserves the slot for {@link #saveAll}.
+     */
+    public synchronized void setLastGeneratedRefSeeder(Consumer<ItemRefNum> seeder) {
+        this.lastGeneratedRefSeeder = seeder;
+    }
+
+    /**
+     * Live last-generated-ref supplier for {@link #saveAll} (upstream
+     * write at {@code luamanagerimp.cpp:733 @ f4bec41}); a non-null
+     * value without a content file wins over the held slot. Null (or an
+     * invalid live value) falls back to held.
+     */
+    public synchronized void setLastGeneratedRefSupplier(Supplier<ItemRefNum> supplier) {
+        this.lastGeneratedRefSupplier = supplier;
     }
 
     public synchronized void setOutput(LuaOutput output) {
@@ -592,6 +659,9 @@ public final class LuaGameHost {
         pendingPlayerEvents.clear();
         pendingMenuEvents.clear();
         pendingLocalStates.clear();
+        heldHasSimulationTime = false;
+        heldHasLastGeneratedRef = false;
+        heldLastGeneratedRef = null;
         unloadAll(globalScripts);
         unloadAll(loadScripts);
         unloadAll(menuScripts);
@@ -639,6 +709,10 @@ public final class LuaGameHost {
      * Full Lua state for a save: {@code {"global": {path: state}, "local": {objectKey: {path: state}}}}.
      * Player scripts save under their object key (upstream per-object mLuaScripts);
      * menu scripts are intentionally unsaved (luamanagerimp.cpp @ f4bec41).
+     * Slot keys ({@code _simulationTime}/{@code _lastGeneratedRef}, upstream
+     * LUAM scalars) are appended only when a live seam supplier yields a
+     * valid value or a loaded slot is held; with neither, the map is
+     * exactly the pre-slot {@code global}/{@code local} shape.
      */
     public synchronized Map<String, Object> saveAll() {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -666,19 +740,69 @@ public final class LuaGameHost {
                     LuaRuntimeContext.Kind.PLAYER, key, selfHandleOf(entry.getValue())));
         }
         out.put("local", locals);
+        emitSlots(out);
         return out;
+    }
+
+    // Live seam value wins over the held slot per slot (upstream writes
+    // the live clock/generator at luamanagerimp.cpp:732-733 @ f4bec41);
+    // a throwing/invalid supplier fails open to held, then to absent.
+    private void emitSlots(Map<String, Object> out) {
+        Double liveTime = null;
+        if (simulationTimeSupplier != null) {
+            try {
+                double value = simulationTimeSupplier.getAsDouble();
+                if (Double.isFinite(value)) {
+                    liveTime = value;
+                }
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "simulation-time supplier failed; using held slot", e);
+            }
+        }
+        if (liveTime != null) {
+            out.put(KEY_SIMULATION_TIME, liveTime);
+        } else if (heldHasSimulationTime) {
+            out.put(KEY_SIMULATION_TIME, heldSimulationTime);
+        }
+
+        ItemRefNum liveRef = null;
+        if (lastGeneratedRefSupplier != null) {
+            try {
+                ItemRefNum value = lastGeneratedRefSupplier.get();
+                if (value != null && !value.hasContentFile()) {
+                    liveRef = value;
+                }
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "last-generated-ref supplier failed; using held slot", e);
+            }
+        }
+        ItemRefNum emitRef = liveRef != null ? liveRef
+                : heldHasLastGeneratedRef ? heldLastGeneratedRef : null;
+        if (emitRef != null) {
+            Map<String, Object> ref = new LinkedHashMap<>();
+            ref.put("index", (long) emitRef.index);
+            ref.put("contentFile", (long) emitRef.contentFile);
+            out.put(KEY_LAST_GENERATED_REF, ref);
+        }
     }
 
     /**
      * Restore state from {@link #saveAll()}. Local entries whose objects have
      * no scripts attached yet stay pending and fire onLoad when the object
      * attaches its scripts (upstream lazy load, scriptscontainer.cpp:530-618).
+     * Slot siblings are consumed first, fail-open per slot (upstream
+     * {@code luamanagerimp.cpp:748-754 @ f4bec41}): a finite
+     * {@code _simulationTime} is held and offered to the registered clock
+     * setter; a valid {@code _lastGeneratedRef} (no content file) is held
+     * and offered to the registered seeder. Absent slots clear any held
+     * value from an earlier restore.
      */
     @SuppressWarnings("unchecked")
     public synchronized void loadAll(Map<String, Object> saved) {
         if (!initialized || disposed || saved == null || saved.isEmpty()) {
             return;
         }
+        consumeSlots(saved);
         Object globalsRaw = saved.get("global");
         if (globalsRaw instanceof Map) {
             loadScripts((Map<String, Object>) globalsRaw);
@@ -711,6 +835,60 @@ public final class LuaGameHost {
                 }
             }
         }
+    }
+
+    // Fail-open per slot, mirroring save.LuaStateSection.slotsOf: a
+    // missing/mistyped/non-finite/out-of-range value reads as absent
+    // for that slot only. Seam failures are logged, never thrown into
+    // the load path (host rule: per-script failures never escape).
+    private void consumeSlots(Map<String, Object> saved) {
+        heldHasSimulationTime = false;
+        heldHasLastGeneratedRef = false;
+        heldLastGeneratedRef = null;
+        if (saved.get(KEY_SIMULATION_TIME) instanceof Number number
+                && Double.isFinite(number.doubleValue())) {
+            heldHasSimulationTime = true;
+            heldSimulationTime = number.doubleValue();
+            if (simulationTimeSetter != null) {
+                try {
+                    simulationTimeSetter.accept(heldSimulationTime);
+                } catch (RuntimeException e) {
+                    LOG.log(Level.WARNING, "simulation-time slot setter failed", e);
+                }
+            }
+        }
+        if (saved.get(KEY_LAST_GENERATED_REF) instanceof Map<?, ?> ref) {
+            Integer index = slotAsInt(ref.get("index"));
+            Integer contentFile = slotAsInt(ref.get("contentFile"));
+            if (index != null && contentFile != null) {
+                ItemRefNum last = new ItemRefNum(index, contentFile);
+                // luamanagerimp.cpp:752-754 @ f4bec41 refuses a generated
+                // ref with a content file; fail-open here = seed/hold
+                // nothing for this slot, sibling slot unaffected.
+                if (!last.hasContentFile()) {
+                    heldHasLastGeneratedRef = true;
+                    heldLastGeneratedRef = last;
+                    if (lastGeneratedRefSeeder != null) {
+                        try {
+                            lastGeneratedRefSeeder.accept(last);
+                        } catch (RuntimeException e) {
+                            LOG.log(Level.WARNING, "last-generated-ref seeder failed", e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Integral {@code Number} within int range, else null (mirrors LuaStateSection.asInt). */
+    private static Integer slotAsInt(Object value) {
+        if (!(value instanceof Byte || value instanceof Short
+                || value instanceof Integer || value instanceof Long)) {
+            return null;
+        }
+        long number = ((Number) value).longValue();
+        return number < Integer.MIN_VALUE || number > Integer.MAX_VALUE
+            ? null : (int) number;
     }
 
     // No OpenMW counterpart: LuaManager lives for the whole process (luamanagerimp.hpp:42

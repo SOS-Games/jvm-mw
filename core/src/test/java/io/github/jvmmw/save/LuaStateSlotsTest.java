@@ -66,7 +66,7 @@ class LuaStateSlotsTest {
         Map<String, Object> state = LuaStateSection.withSlots(baseState(), SAMPLE);
         byte[] bytes = SaveFormat.serialize(
             SaveSnapshot.builder(header()).luaState(state).build());
-        assertEquals(18, bytes[7]);
+        assertEquals(19, bytes[7]);
         SaveSnapshot loaded = SaveFormat.deserialize(bytes);
         assertEquals(state, loaded.luaState());
         assertEquals(SAMPLE, LuaStateSection.slotsOf(loaded.luaState()));

@@ -2940,6 +2940,21 @@ public final class ForwardRenderer {
             }
             return true;
         }
+        // Horizon culling inside the mirror (fps-improvement lever 5,
+        // gated off by default): cullBox is mirrored by now, so the test
+        // un-mirrors it and runs the real eye-to-real-box sight lines
+        // (mirror invariance; ReflectionHorizonRules). The main view's
+        // debounce state is not touched.
+        if (reflection && DebugVars.reflectionHorizon && horizonWanted && frameLighting != null
+            && frameLighting.horizonHeights != null
+            && ReflectionHorizonRules.mirroredBoxBlocked(frameLighting, cam.position.x, cam.position.y,
+                cam.position.z, cullBox.min.x, cullBox.min.y, cullBox.min.z, cullBox.max.x, cullBox.max.y,
+                cullBox.max.z, WaterMesh.HEIGHT, ReflectionHorizonRules.BLOCK_MARGIN)) {
+            if (profiler != null) {
+                profiler.addCulledHorizon();
+            }
+            return true;
+        }
         if ((tiny || tooFar || grassFar || reflFar) && profiler != null) {
             profiler.addCulledFeature();
         }

@@ -493,6 +493,12 @@ public final class OmwSaveConverter {
             new ArrayList<>();
         private final List<CellStateRemainders.CellScalars> cellScalars =
             new ArrayList<>();
+        private final List<CellStateRemainders.MovedBody> movedBodies =
+            new ArrayList<>();
+        // Per-CSTA source bodies awaiting their MVRF tag (tags
+        // follow bodies in the same record, cellstore.cpp:1034-1043
+        // @ f4bec41); cleared at each CSTA start.
+        private final List<MovedCandidate> movedCandidates = new ArrayList<>();
         private final List<CellRefScriptLocals.Entry> refLocals =
             new ArrayList<>();
         private int hlocSkipped;
@@ -940,6 +946,7 @@ public final class OmwSaveConverter {
         }
 
         private void readCellState(List<Sub> subs) {
+            movedCandidates.clear();
             // WorldModel::writeCell (worldmodel.cpp:170-186 @ f4bec41):
             // NAME cellId (writeCellId; interior string / exterior grid
             // at format 37), CellState subs (WLVL float, HFOW int32,
@@ -1006,9 +1013,27 @@ public final class OmwSaveConverter {
                     String targetKey = targetSub == null ? null
                         : cellKeyOf(refid(targetSub));
                     if (mvrf.size() >= 8 && targetKey != null) {
+                        int movedIndex = i32(mvrf.off());
+                        int movedContent = i32(mvrf.off() + 4);
                         movedRefs.add(new CellStateRemainders.MovedRef(
-                            cellKey, targetKey,
-                            i32(mvrf.off()), i32(mvrf.off() + 4)));
+                            cellKey, targetKey, movedIndex, movedContent));
+                        // A changed moved ref saved its body as an
+                        // ordinary OBJE earlier in this same CSTA
+                        // (cellstore.cpp:146-175 @ f4bec41); retain
+                        // it keyed to this tag. No body = unchanged
+                        // move, rebuilt from ESM downstream.
+                        for (MovedCandidate candidate : movedCandidates) {
+                            if (candidate.refIndex() == movedIndex
+                                    && candidate.refContentFile() == movedContent) {
+                                movedBodies.add(new CellStateRemainders.MovedBody(
+                                    cellKey, targetKey, movedIndex, movedContent,
+                                    candidate.refId(), candidate.takeKey(),
+                                    candidate.posX(), candidate.posY(), candidate.posZ(),
+                                    candidate.rotX(), candidate.rotY(), candidate.rotZ(),
+                                    candidate.scale(), candidate.count()));
+                                break;
+                            }
+                        }
                     } else {
                         cellSkipped++;
                     }
@@ -1145,7 +1170,25 @@ public final class OmwSaveConverter {
                     cellSkipped++;
                 }
             }
-            cursor.takeOpt("POS_");
+            // POS_ live-pose override (objectstate.cpp:40-41):
+            // the effective pose of this ref, replacing DATA when
+            // a well-formed composite is present. takeKey below
+            // stays DATA-based (the save identity).
+            float effPosX = data.pos[0];
+            float effPosY = data.pos[1];
+            float effPosZ = data.pos[2];
+            float effRotX = data.pos[3];
+            float effRotY = data.pos[4];
+            float effRotZ = data.pos[5];
+            Sub posSub = cursor.take("POS_");
+            if (posSub != null && posSub.size() >= 24) {
+                effPosX = f32(posSub.off());
+                effPosY = f32(posSub.off() + 4);
+                effPosZ = f32(posSub.off() + 8);
+                effRotX = f32(posSub.off() + 12);
+                effRotY = f32(posSub.off() + 16);
+                effRotZ = f32(posSub.off() + 20);
+            }
             cursor.takeOpt("FLAG");
             while (cursor.at("ANIS")) {
                 cursor.next();
@@ -1177,13 +1220,19 @@ public final class OmwSaveConverter {
                 cellSpawned++;
                 spawnedRefs.add(new CellStateRemainders.SpawnedRef(
                     cellKey, takeKey, refIndex, refContent, id.text(),
-                    data.pos[0], data.pos[1], data.pos[2], data.count));
+                    effPosX, effPosY, effPosZ, effRotX, effRotY, effRotZ,
+                    data.scale, data.count));
                 return;
             }
             if (disabled) {
                 cellDisabled.add(new PlacedEnabledByCellSection.PlacedEnabledByCell(
                     cellKey, takeKey));
             }
+            // Changed content-file body: candidate for a later
+            // MVRF tag in this CSTA (retained only on a tag match).
+            movedCandidates.add(new MovedCandidate(refIndex, refContent, id.text(), takeKey,
+                effPosX, effPosY, effPosZ, effRotX, effRotY, effRotZ,
+                data.scale, data.count));
             int rawLevel = data.lockLevelRaw == null ? 0 : data.lockLevelRaw;
             boolean locked = rawLevel > 0;
             if (locked || rawLevel != 0 || !data.lockKey.isEmpty()
@@ -1222,7 +1271,12 @@ public final class OmwSaveConverter {
                 .thenComparingInt(CellStateRemainders.MovedRef::refContentFile));
             List<CellStateRemainders.CellScalars> scalars = new ArrayList<>(cellScalars);
             scalars.sort(Comparator.comparing(CellStateRemainders.CellScalars::cellKey));
-            return new CellStateRemainders(deleted, spawned, moved, scalars);
+            List<CellStateRemainders.MovedBody> bodies = new ArrayList<>(movedBodies);
+            bodies.sort(Comparator.comparing(CellStateRemainders.MovedBody::sourceCellKey)
+                .thenComparingInt(CellStateRemainders.MovedBody::refIndex)
+                .thenComparingInt(CellStateRemainders.MovedBody::refContentFile)
+                .thenComparing(CellStateRemainders.MovedBody::refId));
+            return new CellStateRemainders(deleted, spawned, moved, scalars, bodies);
         }
 
         private CellRefScriptLocals buildRefLocals() {
@@ -1304,11 +1358,19 @@ public final class OmwSaveConverter {
             int factionRank = -1;
             String globalVariable = "";
             final float[] pos = new float[6];
+            float scale = 1f;
             boolean deleted;
             Integer lockLevelRaw;
             String lockKey = "";
             String lockTrap = "";
             int referenceBlocked = -1;
+        }
+
+        /** One CSTA content-file body buffered for a following MVRF tag. */
+        private record MovedCandidate(int refIndex, int refContentFile, String refId,
+                                      String takeKey, float posX, float posY, float posZ,
+                                      float rotX, float rotY, float rotZ, float scale,
+                                      int count) {
         }
 
         private EntryData readLoadData(Cursor cursor) {
@@ -1318,6 +1380,11 @@ public final class OmwSaveConverter {
                 Sub sub = cursor.next();
                 switch (sub.name()) {
                     case "NAM9" -> data.count = intSub(sub);
+                    case "XSCL" -> {
+                        if (sub.size() >= 4) {
+                            data.scale = CellStateRemainders.clampScale(floatSub(sub));
+                        }
+                    }
                     case "INTV" -> data.chargeInt = intSub(sub);
                     case "XCHG" -> data.enchantCharge = floatSub(sub);
                     case "XSOL" -> data.soul = refidString(sub);

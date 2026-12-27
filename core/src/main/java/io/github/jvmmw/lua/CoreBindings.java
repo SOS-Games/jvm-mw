@@ -46,6 +46,13 @@ public final class CoreBindings implements LuaApiModule, LuaBindingPackage {
             return 0;
         }
 
+        // Upstream restore writes the clock directly
+        // (luamanagerimp.cpp:750 @ f4bec41, DateTimeManager::setSimulationTime).
+        // Default no-op keeps every pre-existing seam fail-open/unchanged;
+        // owners that can set their clock override this.
+        default void setSimulationTime(double seconds) {
+        }
+
         default double simulationTimeScale() {
             return 1;
         }
@@ -163,6 +170,20 @@ public final class CoreBindings implements LuaApiModule, LuaBindingPackage {
         } : seam;
     }
 
+    /** Live simulation clock via the seam getter (written at luamanagerimp.cpp:732 @ f4bec41). */
+    public double simulationTime() {
+        return seam.simulationTime();
+    }
+
+    /**
+     * Apply a restored simulation clock via the seam setter
+     * (luamanagerimp.cpp:750 @ f4bec41). The default seam ignores this,
+     * so unwired hosts keep their current clock (fail-open).
+     */
+    public void setSimulationTime(double seconds) {
+        seam.setSimulationTime(seconds);
+    }
+
     /**
      * Difficulty backed by the real {@code SettingsStore}
      * ({@code getInt("difficulty", "Game")}, falling back to the
@@ -192,6 +213,11 @@ public final class CoreBindings implements LuaApiModule, LuaBindingPackage {
             @Override
             public double simulationTime() {
                 return base.simulationTime();
+            }
+
+            @Override
+            public void setSimulationTime(double seconds) {
+                base.setSimulationTime(seconds);
             }
 
             @Override

@@ -72,7 +72,7 @@ class FactionReputationSaveTest {
             "mages guild", 300);
         Set<String> expelled = Set.of("thieves guild", "fighters guild");
         byte[] bytes = SaveFormat.serialize(snapshot(ranks, reputations, expelled));
-        assertEquals(18, bytes[7]);
+        assertEquals(19, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(ranks, restored.factionRanks());
         assertEquals(reputations, restored.factionReputations());
@@ -103,13 +103,15 @@ class FactionReputationSaveTest {
         // 14 chars: 4-byte prefix + 14 + 4 value bytes) = 26;
         // v6b expelled: count (4) + one entry ("thieves guild"
         // 13 chars: 4 + 13) = 21; v6c placed-enabled (slice 3,
-        // empty): count (4) = 4. Total drop 26 + 21 + 4 = 51.
+        // empty): count (4) = 4; plus the empty v7-v19 tails
+        // (incl. v18 16 and v19 8). Total drop 26 + 21 + 4 = 51
+        // plus those empty tails.
         // The v5 rank tail stays, so ranks read back intact.
         Map<String, Integer> ranks = Map.of("fighters guild", 2, "mages guild", 0);
         Map<String, Integer> reputations = Map.of("fighters guild", 10);
         Set<String> expelled = Set.of("thieves guild");
         byte[] v6 = SaveFormat.serialize(snapshot(ranks, reputations, expelled));
-        byte[] v5 = Arrays.copyOf(v6, v6.length - 67);
+        byte[] v5 = Arrays.copyOf(v6, v6.length - 75);
         v5[7] = 5;
         SaveSnapshot restored = SaveFormat.deserialize(v5);
         assertEquals(ranks, restored.factionRanks());
@@ -125,7 +127,7 @@ class FactionReputationSaveTest {
         // v5; ranks still read back, rep/expelled default empty.
         Map<String, Integer> ranks = Map.of("fighters guild", 2);
         byte[] v6 = SaveFormat.serialize(snapshot(ranks, Map.of(), Set.of()));
-        byte[] v5 = Arrays.copyOf(v6, v6.length - 28);
+        byte[] v5 = Arrays.copyOf(v6, v6.length - 36);
         v5[7] = 5;
         SaveSnapshot restored = SaveFormat.deserialize(v5);
         assertEquals(ranks, restored.factionRanks());
@@ -135,7 +137,7 @@ class FactionReputationSaveTest {
 
     @Test
     void currentVersionIsTen() {
-        assertEquals(18, SaveFormat.CURRENT_FORMAT_VERSION);
+        assertEquals(19, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
     }
 }

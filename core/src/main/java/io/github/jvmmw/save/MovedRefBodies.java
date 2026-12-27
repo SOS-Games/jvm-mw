@@ -1,7 +1,12 @@
 package io.github.jvmmw.save;
 
+import io.github.jvmmw.esm.CellRef;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.function.Predicate;
 
 /**
  * Batch BB W2: moved-ref target-cell appearance rules over the
@@ -45,25 +50,21 @@ import java.util.List;
  * {@code appendLeasedRefs}), so these descriptors cover
  * save-time moves only and must not double-place leased refs.
  *
- * <p>Java shape (verified): {@link CellStateRemainders.MovedRef}
- * carries only {@code sourceCellKey} (the {@code CSTA} cell
- * holding the tag), {@code targetCellKey}, {@code refIndex}
- * (the {@code MVRF} frmr) and {@code refContentFile} -- no
- * refId, no pose, no body
- * ({@code CellStateRemainders.java:63-65};
- * {@code OmwSaveConverter.java:1002-1011}). The converter
- * retains a source-{@code CSTA} {@code OBJE} body only as a
- * {@link CellStateRemainders.DeletedRef} or
- * {@link CellStateRemainders.SpawnedRef} under the source
- * cellKey ({@code OmwSaveConverter.java:1168-1182}); a changed
- * content-file moved body falls through to the ENAB/lock
- * sinks and its pose/state is dropped today. A descriptor is
- * therefore body-resolved exactly when a deleted/spawned
- * record matches the tag in the <em>source</em> cell (never
- * the target), and otherwise stays keyed to the source
- * identity ({@code refIndex}+{@code refContentFile}), missing
- * the refId, takeKey and pose the ESM source record holds
- * ({@code CellRef.takeKey()}, {@code CellRef.java:85-89}:
+ * <p>Java shape (verified, Batch BC widening):
+ * {@link CellStateRemainders.MovedRef} carries only
+ * {@code sourceCellKey} (the {@code CSTA} cell holding the
+ * tag), {@code targetCellKey}, {@code refIndex} (the
+ * {@code MVRF} frmr) and {@code refContentFile}. Since v19 the
+ * converter also retains a changed content-file moved body
+ * ({@link CellStateRemainders.MovedBody}: refId, DATA-pose
+ * takeKey, effective {@code POS_}-overridden pose, clamped
+ * {@code XSCL} scale, count) keyed to the tag identity, so a
+ * descriptor is body-resolved exactly when a deleted, spawned
+ * or moved-body record matches the tag in the <em>source</em>
+ * cell (never the target), and otherwise stays keyed to the
+ * source identity ({@code refIndex}+{@code refContentFile}),
+ * missing the refId, takeKey and pose the ESM source record
+ * holds ({@code CellRef.takeKey()}, {@code CellRef.java:85-89}:
  * {@code frmr:refId:startPos} -- the start pose is the save
  * identity a moved ref keeps, {@code CellRef.java:23-28}).
  * An unresolved descriptor is not empty evidence: upstream
@@ -82,14 +83,13 @@ import java.util.List;
  * body from its refId/pose/count (or feed
  * {@link Appearance#spawnedBody()} to
  * {@code SpawnedRefBodies.synthesize} with a
- * {@code SpawnedRefBodies.presenceIn} resolver, Batch BB W1);
- * for an unresolved one,
+ * {@code SpawnedRefBodies.presenceIn} resolver, Batch BB W1)
+ * or place a resolved moved body via {@link Appearance#toRef}
+ * (its refId/pose/count, Batch BC); for an unresolved one,
  * resolve the ESM source record by
  * {@code sourceCellKey + refIndex + refContentFile} (the
  * {@code getPtr(refnum)} lookup, {@code cellstore.cpp:1102})
- * and place it at the ESM pose -- changed-state fidelity
- * needs a future converter slice retaining moved source
- * bodies. If the target cell is not loaded/known, drop the
+ * and place it at the ESM pose. If the target cell is not loaded/known, drop the
  * descriptor (upstream drops the tag likewise,
  * {@code cellstore.cpp:1110-1121}; note AW's source
  * suppression then diverges from upstream's
@@ -112,10 +112,13 @@ public final class MovedRefBodies {
      * deleted, which never appears. {@code selfMove} mirrors
      * the AW enumeration (upstream ignores such tags --
      * {@code cellstore.cpp:1123-1128} -- so the integrator
-     * skips them). {@code spawnedBody}/{@code deletedBody}
-     * carry the matched retained record (exactly one non-null
-     * iff {@code bodyResolved}) so a resolved spawned body can
-     * go straight to {@code SpawnedRefBodies.synthesize}.
+     * skips them). {@code spawnedBody}/{@code deletedBody}/
+     * {@code movedBody} carry the matched retained record
+     * (exactly one non-null iff {@code bodyResolved}) so a
+     * resolved spawned body can go straight to
+     * {@code SpawnedRefBodies.synthesize}; rot/scale mirror the
+     * matched body (blank() defaults 0/1 when unresolved or
+     * legacy).
      */
     public record Appearance(
             CellStateRemainders.MovedRef movedRef,
@@ -125,9 +128,11 @@ public final class MovedRefBodies {
             String refId,
             String takeKey,
             float posX, float posY, float posZ,
+            float rotX, float rotY, float rotZ, float scale,
             int count,
             CellStateRemainders.SpawnedRef spawnedBody,
-            CellStateRemainders.DeletedRef deletedBody) {
+            CellStateRemainders.DeletedRef deletedBody,
+            CellStateRemainders.MovedBody movedBody) {
 
         public String sourceCellKey() {
             return movedRef == null ? null : movedRef.sourceCellKey();
@@ -161,6 +166,42 @@ public final class MovedRefBodies {
         public boolean needsEsmResolution() {
             return !bodyResolved;
         }
+
+        /**
+         * Builds the live {@link CellRef} for a resolved,
+         * appearing body (spawned or retained moved body) when
+         * {@code resolvable} accepts the lowercased refId -- the
+         * {@code SpawnedRefBodies.synthesize} shape (start pose ==
+         * live pose, rot/scale/count verbatim). Empty for
+         * self-moves, deleted bodies, unresolved descriptors,
+         * and unresolvable refIds (upstream drops those,
+         * {@code cellstore.cpp:233-236} @ f4bec41).
+         */
+        public Optional<CellRef> toRef(Predicate<String> resolvable) {
+            if (!appearsLive() || !bodyResolved || refId == null || refId.isEmpty()
+                    || resolvable == null
+                    || !resolvable.test(refId.toLowerCase(Locale.ROOT))) {
+                return Optional.empty();
+            }
+            CellRef ref = new CellRef();
+            ref.frmr = refIndex();
+            ref.refId = refId;
+            ref.pos[0] = posX;
+            ref.pos[1] = posY;
+            ref.pos[2] = posZ;
+            ref.startPos[0] = posX;
+            ref.startPos[1] = posY;
+            ref.startPos[2] = posZ;
+            ref.rot[0] = rotX;
+            ref.rot[1] = rotY;
+            ref.rot[2] = rotZ;
+            ref.startRot[0] = rotX;
+            ref.startRot[1] = rotY;
+            ref.startRot[2] = rotZ;
+            ref.scale = scale;
+            ref.count = count;
+            return Optional.of(ref);
+        }
     }
 
     /**
@@ -193,12 +234,12 @@ public final class MovedRefBodies {
 
     /**
      * The appearance descriptor for one moved tag: body-resolved
-     * from a matching deleted/spawned record in the tag's source
-     * cell (deleted wins when both somehow match -- the more
-     * suppressive reading, and the converter never emits both),
-     * otherwise keyed to the source identity with refId/pose
-     * missing. Null tag reads null; null remainders resolve no
-     * body.
+     * from a matching deleted/spawned/moved-body record in the
+     * tag's source cell (deleted wins when several somehow match
+     * -- the more suppressive reading, and the converter never
+     * emits more than one per ref), otherwise keyed to the source
+     * identity with refId/pose missing. Null tag reads null; null
+     * remainders resolve no body.
      */
     public static Appearance appearanceFor(CellStateRemainders.MovedRef tag,
                                            CellStateRemainders remainders) {
@@ -210,17 +251,29 @@ public final class MovedRefBodies {
             return new Appearance(tag, isSelfMove(tag), true, true,
                     deleted.refId(), deleted.takeKey(),
                     deleted.posX(), deleted.posY(), deleted.posZ(),
-                    deleted.count(), null, deleted);
+                    0f, 0f, 0f, 1f,
+                    deleted.count(), null, deleted, null);
         }
         CellStateRemainders.SpawnedRef spawned = spawnedBodyFor(tag, remainders);
         if (spawned != null) {
             return new Appearance(tag, isSelfMove(tag), true, false,
                     spawned.refId(), spawned.takeKey(),
                     spawned.posX(), spawned.posY(), spawned.posZ(),
-                    spawned.count(), spawned, null);
+                    spawned.rotX(), spawned.rotY(), spawned.rotZ(), spawned.scale(),
+                    spawned.count(), spawned, null, null);
+        }
+        CellStateRemainders.MovedBody moved = CellStateRemainderSection.movedBodyFor(
+                remainders, tag.sourceCellKey(), tag.refIndex(), tag.refContentFile())
+            .orElse(null);
+        if (moved != null) {
+            return new Appearance(tag, isSelfMove(tag), true, false,
+                    moved.refId(), moved.takeKey(),
+                    moved.posX(), moved.posY(), moved.posZ(),
+                    moved.rotX(), moved.rotY(), moved.rotZ(), moved.scale(),
+                    moved.count(), null, null, moved);
         }
         return new Appearance(tag, isSelfMove(tag), false, false,
-                null, null, 0f, 0f, 0f, 0, null, null);
+                null, null, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0, null, null, null);
     }
 
     /**

@@ -8015,12 +8015,16 @@ public final class JvmMwApp extends ApplicationAdapter {
             };
             io.github.jvmmw.lua.CoreBindings.CoreSeam luaCoreBase =
                 io.github.jvmmw.luasvc.LuaServiceAdapters.coreSeam(settingsStore,
-                    null, () -> timePlayedSeconds, null, this::isLoading,
+                    null, () -> timePlayedSeconds, t -> timePlayedSeconds = t, null,
+                    this::isLoading,
                     () -> Gdx.graphics.getDeltaTime(), new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm));
             io.github.jvmmw.lua.CoreBindings luaCore = new io.github.jvmmw.lua.CoreBindings(
                 new io.github.jvmmw.lua.CoreBindings.CoreSeam() {
                     @Override public int gameDifficulty() { return difficultySetting(); }
                     @Override public double simulationTime() { return luaCoreBase.simulationTime(); }
+                    @Override public void setSimulationTime(double s) {
+                        luaCoreBase.setSimulationTime(s);
+                    }
                     @Override public double simulationTimeScale() { return luaCoreBase.simulationTimeScale(); }
                     @Override public double gameTime() { return luaCoreBase.gameTime(); }
                     @Override public double gameTimeScale() { return calendar.getGameTimeScale(); }
@@ -8423,6 +8427,8 @@ public final class JvmMwApp extends ApplicationAdapter {
                 new io.github.jvmmw.lua.MenuBindings(),
                 new io.github.jvmmw.lua.AsyncBindings()));
             luaHost.setScriptSource(luaScriptSource);
+            luaHost.setSimulationTimeSetter(luaCore::setSimulationTime);
+            luaHost.setSimulationTimeSupplier(luaCore::simulationTime);
             luaHost.setSelfFactory((key, handle, isPlayer) ->
                 io.github.jvmmw.luasvc.LuaLiveAdapters.selfModule(luaServices, luaObjectCallbacks,
                     isPlayer ? luaPlayerSelfCallbacks() : null, key, handle, isPlayer));

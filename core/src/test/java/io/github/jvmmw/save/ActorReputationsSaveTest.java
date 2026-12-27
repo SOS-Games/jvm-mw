@@ -126,21 +126,21 @@ class ActorReputationsSaveTest {
         assertEquals("V2Body", loaded.header().description());
     }
 
-    // Pin 4: version gate. CURRENT is 18 (CSTA remainder tail; MIN
-    // stays 1), the serialized version int ends in byte 18 at index
-    // 7 (writeInt(18) = 00 00 00 12 at bytes 4-7), and preamble
-    // version 19 is too new, mirroring SaveFormatTest's gate.
+    // Pin 4: version gate. CURRENT is 19 (CSTA pose/moved-body
+    // tail; MIN stays 1), the serialized version int ends in byte
+    // 19 at index 7 (writeInt(19) = 00 00 00 13 at bytes 4-7), and
+    // preamble version 20 is too new, mirroring SaveFormatTest's gate.
     // Gate: // OpenMW apps/openmw/mwstate/statemanagerimp.cpp:462-466 @ f4bec41
     @Test
-    void version19RejectedTooNewAndCurrentIs18() throws IOException {
-        assertEquals(18, SaveFormat.CURRENT_FORMAT_VERSION);
+    void version20RejectedTooNewAndCurrentIs19() throws IOException {
+        assertEquals(19, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
         byte[] v6 = SaveFormat.serialize(SaveSnapshot.headerOnly(header("V6", 1)));
-        assertEquals(18, v6[7]);
+        assertEquals(19, v6[7]);
 
         SaveFormat.TooNewException newer = assertThrows(SaveFormat.TooNewException.class,
-                () -> SaveFormat.deserialize(preambleBytes(19)));
-        assertEquals(19, newer.version);
+                () -> SaveFormat.deserialize(preambleBytes(20)));
+        assertEquals(20, newer.version);
         assertTrue(newer.getMessage().contains("too new"));
     }
 

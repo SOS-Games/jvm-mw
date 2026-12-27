@@ -37,8 +37,8 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java format written by this class (v18: v17 + CSTA remainder tail; older bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 18;
+    /** Java format written by this class (v19: v18 + CSTA spawned pose/moved-body tail; older bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 19;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -552,6 +552,11 @@ public final class SaveFormat {
         // byte-identical prefixes. Empty remainders write four
         // zero counts; absent (pre-v18) reads empty = no-op.
         CellStateRemainderSection.write(out, s.cellRemainders());
+        // v19 tail (spawned rot/scale extras + retained moved
+        // bodies) after v18, so v1-v18 bodies stay byte-identical
+        // prefixes. Default-shaped remainders write two zero
+        // counts; pre-v19 reads keep rot 0 / scale 1 and no bodies.
+        CellStateRemainderSection.writeV19(out, s.cellRemainders());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -703,6 +708,9 @@ public final class SaveFormat {
                 ? MerchantSection.read(in) : java.util.List.of();
         CellStateRemainders cellRemainders = version >= 18
                 ? CellStateRemainderSection.read(in) : CellStateRemainders.empty();
+        if (version >= 19) {
+            cellRemainders = CellStateRemainderSection.readV19(in, cellRemainders);
+        }
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,

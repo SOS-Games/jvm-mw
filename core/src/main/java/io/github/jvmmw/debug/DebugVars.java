@@ -225,6 +225,14 @@ public final class DebugVars {
         io.github.jvmmw.render.GrassReflectionRules.DEFAULT_REFLECTION_DETAIL);
 
     /**
+     * Horizon culling inside the water reflection (docs/fps-improvement.md
+     * lever 5): meshes hidden behind a ridge from the real eye also skip
+     * the mirror pass (ReflectionHorizonRules). Off by default, so the
+     * reflection walk is unchanged until a GL shot check enables it.
+     */
+    public static boolean reflectionHorizon = b("reflectionHorizon", false);
+
+    /**
      * Debug weather force (batch next30): -1 = auto (Clear until the
      * weather system rolls its own), otherwise a weather index
      * (0 Clear, 3 Overcast) queued through the normal transition.
@@ -468,6 +476,7 @@ public final class DebugVars {
                 DebugVars::writeReflectionDistance);
         shared.register("reflectionDetail", () -> Integer.toString(reflectionDetail),
                 DebugVars::writeReflectionDetail);
+        shared.register("reflectionHorizon", () -> reflectionHorizon ? "1" : "0", DebugVars::writeReflectionHorizon);
         shared.register("weatherForce", () -> Integer.toString(weatherForce),
                 DebugVars::writeWeatherForce);
         shared.register("groundcover", () -> groundcover ? "1" : "0", DebugVars::writeGroundcover);
@@ -714,6 +723,11 @@ public final class DebugVars {
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
+    }
+
+    private static void writeReflectionHorizon(String raw) {
+        reflectionHorizon = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
     private static void writeReflectionDistance(String raw) {
@@ -1011,6 +1025,7 @@ public final class DebugVars {
             .append(" gpuTimers=").append(gpuTimers ? 1 : 0)
             .append(" exteriorViewDistance=").append(exteriorViewDistance)
             .append(" reflectionDistance=").append(reflectionDistance)
+            .append(" reflectionHorizon=").append(reflectionHorizon ? 1 : 0)
             .append(" weatherForce=").append(weatherForce)
             .append(" groundcover=").append(groundcover ? 1 : 0)
             .append(" groundcoverDensity=").append(groundcoverDensity)

@@ -7,7 +7,9 @@ import java.util.List;
  * Parsed remainder of an OpenMW {@code CSTA} cell record
  * ({@code worldmodel.cpp:170-186 @ f4bec41}) that has no native
  * {@link SaveSnapshot} sink yet: deleted and spawned refs, moved-ref
- * tags, and the per-cell scalars (water level, fog-of-war flag and
+ * tags plus their retained changed bodies (Batch BC; absent for
+ * unchanged moves, which upstream rebuilds from ESM), and the
+ * per-cell scalars (water level, fog-of-war flag and
  * textures, last respawn). Values are kept verbatim from the save;
  * malformed pieces are dropped by the converter and never appear
  * here. The integrator seam is
@@ -17,13 +19,36 @@ public record CellStateRemainders(
         List<DeletedRef> deletedRefs,
         List<SpawnedRef> spawnedRefs,
         List<MovedRef> movedRefs,
-        List<CellScalars> cells) {
+        List<CellScalars> cells,
+        List<MovedBody> movedBodies) {
 
     public CellStateRemainders {
         deletedRefs = deletedRefs == null ? List.of() : List.copyOf(deletedRefs);
         spawnedRefs = spawnedRefs == null ? List.of() : List.copyOf(spawnedRefs);
         movedRefs = movedRefs == null ? List.of() : List.copyOf(movedRefs);
         cells = cells == null ? List.of() : List.copyOf(cells);
+        movedBodies = movedBodies == null ? List.of() : List.copyOf(movedBodies);
+    }
+
+    /** Legacy four-list form (pre-v19): no retained moved bodies. */
+    public CellStateRemainders(List<DeletedRef> deletedRefs,
+                               List<SpawnedRef> spawnedRefs,
+                               List<MovedRef> movedRefs,
+                               List<CellScalars> cells) {
+        this(deletedRefs, spawnedRefs, movedRefs, cells, List.of());
+    }
+
+    /**
+     * Upstream {@code XSCL} clamp ({@code cellref.cpp:86} load,
+     * {@code cellref.cpp:198} save @ f4bec41): 0.5..2.0. A
+     * non-finite stored value reads the {@code blank()} default 1
+     * ({@code cellref.cpp:255}) instead of propagating.
+     */
+    static float clampScale(float scale) {
+        if (!Float.isFinite(scale)) {
+            return 1f;
+        }
+        return Math.max(0.5f, Math.min(2.0f, scale));
     }
 
     public static CellStateRemainders empty() {
@@ -46,11 +71,62 @@ public record CellStateRemainders(
     /**
      * A spawned {@code OBJE} ref: wide {@code FRMR} content file -1
      * (no content file, {@code formid.hpp:18 @ f4bec41}) and not
-     * deleted. {@code takeKey} as on {@link DeletedRef}.
+     * deleted. {@code takeKey} as on {@link DeletedRef} (the
+     * {@code DATA}-pose identity). Pose fields are the effective
+     * pose: the {@code POS_} override when the record carried one
+     * ({@code objectstate.cpp:40-41 @ f4bec41}), else {@code DATA}
+     * ({@code cellref.cpp:247-248}); rotation is the trailing
+     * {@code DATA}/{@code POS_} euler triple verbatim, as the ESM
+     * loader keeps it on {@code CellRef.rot}. {@code scale} is the
+     * clamped {@code XSCL} ({@code cellref.cpp:86,198}). Tags built
+     * or read before v19 carry the {@code blank()} defaults
+     * rot 0 / scale 1 ({@code cellref.cpp:255,277-278}).
      */
     public record SpawnedRef(String cellKey, String takeKey, int refIndex,
                              int refContentFile, String refId,
-                             float posX, float posY, float posZ, int count) {
+                             float posX, float posY, float posZ,
+                             float rotX, float rotY, float rotZ, float scale, int count) {
+
+        public SpawnedRef {
+            scale = clampScale(scale);
+        }
+
+        /** Legacy form (Batch AV tags, pre-v19 reads): blank() rot/scale defaults. */
+        public SpawnedRef(String cellKey, String takeKey, int refIndex,
+                          int refContentFile, String refId,
+                          float posX, float posY, float posZ, int count) {
+            this(cellKey, takeKey, refIndex, refContentFile, refId,
+                 posX, posY, posZ, 0f, 0f, 0f, 1f, count);
+        }
+
+        /** Copy carrying stored rot/scale (the v19-tail merge). */
+        public SpawnedRef withRotScale(float rotX, float rotY, float rotZ, float scale) {
+            return new SpawnedRef(cellKey, takeKey, refIndex, refContentFile, refId,
+                                  posX, posY, posZ, rotX, rotY, rotZ, scale, count);
+        }
+    }
+
+    /**
+     * Retained body of a changed content-file ref that moved
+     * cells: the source-{@code CSTA} {@code OBJE} record upstream
+     * writes for a changed moved ref ({@code cellstore.cpp:146-175}
+     * write, {@code cellstore.cpp:1034-1043} tag @ f4bec41), keyed
+     * to its {@code MVRF} tag by
+     * {@code sourceCellKey+refIndex+refContentFile}. Pose/scale as
+     * on {@link SpawnedRef} (effective {@code POS_}-overridden
+     * pose, clamped {@code XSCL}); {@code takeKey} stays the
+     * {@code DATA}-pose identity. An unchanged moved ref writes
+     * no body upstream ({@code cellstore.cpp:156-160}) and retains
+     * none here -- it stays unresolved and is rebuilt from ESM.
+     */
+    public record MovedBody(String sourceCellKey, String targetCellKey,
+                            int refIndex, int refContentFile, String refId, String takeKey,
+                            float posX, float posY, float posZ,
+                            float rotX, float rotY, float rotZ, float scale, int count) {
+
+        public MovedBody {
+            scale = clampScale(scale);
+        }
     }
 
     /**

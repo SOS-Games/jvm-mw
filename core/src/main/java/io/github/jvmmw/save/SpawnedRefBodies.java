@@ -33,20 +33,19 @@ import java.util.function.Predicate;
  * ({@code cellstore.cpp:233-236}; same drop in
  * {@code CellRefList::load}, {@code cellstore.cpp:409-427}).
  *
- * <p>What the Java tag kept: the AV converter reads all six
- * {@code DATA} floats ({@code OmwSaveConverter.java:1334-1337}) but
- * persists only pos[0..2] on {@code SpawnedRef}
- * ({@code OmwSaveConverter.java:1178-1180};
- * {@code CellStateRemainders.java:51-53}); {@code XSCL} is in the
- * load-data set but has no switch case, so scale is dropped too
- * ({@code OmwSaveConverter.java:1292-1294,1339-1340}), and
- * {@code POS_} is consumed only as a boundary skip
- * ({@code OmwSaveConverter.java:1148}). Synthesis therefore copies
- * the spawned position verbatim and falls back to the upstream
- * {@code blank()} defaults for the lost pieces -- rotation 0
- * ({@code cellref.cpp:277-278}) and scale 1
- * ({@code cellref.cpp:255}) -- never invented values. Widening the
- * AV tag with rot/scale/{@code POS_} is a separate converter slice.
+ * <p>What the Java tag kept (Batch BC widening): the converter now
+ * captures all six {@code DATA} floats, the {@code XSCL} scale
+ * (clamped 0.5-2.0 at capture, {@code cellref.cpp:86}) and the
+ * {@code POS_} override pose when present
+ * ({@code objectstate.cpp:40-41}); the v19 tail persists rot/scale
+ * beside the v18 row. Synthesis copies the effective pose and
+ * scale verbatim. Tags read from pre-v19 saves (or built with the
+ * legacy constructor) carry the upstream {@code blank()} defaults
+ * -- rotation 0 ({@code cellref.cpp:277-278}) and scale 1
+ * ({@code cellref.cpp:255}) -- never invented values. The tag
+ * {@code takeKey} stays the {@code DATA}-pose identity, so with a
+ * {@code POS_} override the synthesized start-pose key differs
+ * from it (live pose wins, as upstream {@code mPosition} does).
  *
  * <p>Placement needs (read-only evidence): {@code CellSceneBuilder}
  * iterates {@code LoadedCell.refs} ({@code CellSceneBuilder.java:
@@ -157,11 +156,17 @@ public final class SpawnedRefBodies {
         ref.startPos[0] = spawned.posX();
         ref.startPos[1] = spawned.posY();
         ref.startPos[2] = spawned.posZ();
-        // rot/startRot stay 0 and scale stays 1: the upstream
-        // blank() defaults (cellref.cpp:255,277-278 @ f4bec41) for
-        // the pieces the AV tag did not persist. deleted=false and
-        // enabled=true are the CellRef fresh-load defaults
-        // (CellRef.java:16-18); count passes through verbatim.
+        ref.rot[0] = spawned.rotX();
+        ref.rot[1] = spawned.rotY();
+        ref.rot[2] = spawned.rotZ();
+        ref.startRot[0] = spawned.rotX();
+        ref.startRot[1] = spawned.rotY();
+        ref.startRot[2] = spawned.rotZ();
+        // Real stored scale (clamped on the tag); legacy tags read
+        // the blank() default 1 (cellref.cpp:255 @ f4bec41).
+        // deleted=false and enabled=true are the CellRef fresh-load
+        // defaults (CellRef.java:16-18); count passes through verbatim.
+        ref.scale = spawned.scale();
         ref.count = spawned.count();
         return Optional.of(new Synthesized(ref, spawned.refContentFile()));
     }

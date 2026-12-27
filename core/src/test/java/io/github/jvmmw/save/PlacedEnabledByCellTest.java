@@ -370,7 +370,7 @@ class PlacedEnabledByCellTest {
     void v7ByCellSurvivesRoundTrip() throws IOException {
         List<PlacedEnabledByCellSection.PlacedEnabledByCell> records = byCellRecords();
         byte[] bytes = SaveFormat.serialize(snapshot(v6cRecords(), records));
-        assertEquals(18, bytes[7]);
+        assertEquals(19, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(records, restored.placedEnabledByCell());
         assertEquals(v6cRecords(), restored.placedEnabled());
@@ -388,9 +388,9 @@ class PlacedEnabledByCellTest {
     @Test
     void v6BodyDefaultsToEmptyByCell() throws IOException {
         byte[] v7 = SaveFormat.serialize(snapshot(v6cRecords(), byCellRecords()));
-        assertEquals(18, v7[7]);
+        assertEquals(19, v7[7]);
         int drop = 4 + (4 + 7 + 4 + 27) + (4 + 11 + 4 + 23);
-        byte[] v6 = Arrays.copyOf(v7, v7.length - drop - 16);
+        byte[] v6 = Arrays.copyOf(v7, v7.length - drop - 24);
         v6[7] = 6;
         SaveSnapshot restored = SaveFormat.deserialize(v6);
         assertEquals(List.of(), restored.placedEnabledByCell());
@@ -401,8 +401,8 @@ class PlacedEnabledByCellTest {
     @Test
     void emptyByCellSurvivesV6Stamp() throws IOException {
         byte[] v7 = SaveFormat.serialize(snapshot(List.of(), List.of()));
-        assertEquals(18, v7[7]);
-        byte[] v6 = Arrays.copyOf(v7, v7.length - 20);
+        assertEquals(19, v7[7]);
+        byte[] v6 = Arrays.copyOf(v7, v7.length - 28);
         v6[7] = 6;
         assertEquals(List.of(), SaveFormat.deserialize(v6).placedEnabledByCell());
     }

@@ -19,7 +19,8 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 
 /**
- * Save v18 tail: the {@code CSTA} remainders parsed by Batch AV
+ * Save v18 tail (v19 appends spawned pose extras + retained moved
+ * bodies after it, {@link #writeV19}): the {@code CSTA} remainders parsed by Batch AV
  * ({@link CellStateRemainders}) carried on the native snapshot, plus
  * the pure apply rules the integrator consults at snapshot-apply
  * time. Upstream writes deleted refs as ordinary {@code OBJE}
@@ -231,6 +232,170 @@ public final class CellStateRemainderSection {
                     textures));
         }
         return new CellStateRemainders(deleted, spawned, moved, cells);
+    }
+
+    // ---- wire (v19 tail: spawned pose extras + moved bodies) ----
+
+    /** One spawned row's v19 pose extra, matched to a v18 row on read. */
+    private record SpawnedPoseExtra(String cellKey, String takeKey, int refIndex,
+                                    int refContentFile, String refId,
+                                    float posX, float posY, float posZ,
+                                    float rotX, float rotY, float rotZ, float scale,
+                                    int count) {
+    }
+
+    private static final Comparator<CellStateRemainders.SpawnedRef> SPAWNED_ORDER =
+        Comparator.comparing(CellStateRemainders.SpawnedRef::cellKey,
+                Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(CellStateRemainders.SpawnedRef::takeKey,
+                Comparator.nullsFirst(Comparator.naturalOrder()));
+
+    /**
+     * Writes the v19 tail after the v18 body ({@link #write}):
+     * spawned pose extras, then retained moved bodies. Only
+     * spawned refs whose rot/scale differ from the v18
+     * {@code blank()} defaults (rot 0 / scale 1) get an extra row,
+     * so a remainder set shaped like a pre-v19 one writes two zero
+     * counts and the v18 prefix stays byte-identical. Lists sort
+     * by their keys for deterministic bytes.
+     */
+    public static void writeV19(DataOutput out, CellStateRemainders remainders) throws IOException {
+        Objects.requireNonNull(out, "out");
+        Objects.requireNonNull(remainders, "remainders");
+        List<CellStateRemainders.SpawnedRef> extras = new ArrayList<>();
+        for (CellStateRemainders.SpawnedRef ref : remainders.spawnedRefs()) {
+            if (ref != null && (ref.rotX() != 0f || ref.rotY() != 0f || ref.rotZ() != 0f
+                    || ref.scale() != 1f)) {
+                extras.add(ref);
+            }
+        }
+        extras.sort(SPAWNED_ORDER);
+        out.writeInt(extras.size());
+        for (CellStateRemainders.SpawnedRef ref : extras) {
+            writeString(out, ref.cellKey());
+            writeString(out, ref.takeKey());
+            out.writeInt(ref.refIndex());
+            out.writeInt(ref.refContentFile());
+            writeString(out, ref.refId());
+            out.writeFloat(ref.posX());
+            out.writeFloat(ref.posY());
+            out.writeFloat(ref.posZ());
+            out.writeFloat(ref.rotX());
+            out.writeFloat(ref.rotY());
+            out.writeFloat(ref.rotZ());
+            out.writeFloat(ref.scale());
+            out.writeInt(ref.count());
+        }
+        List<CellStateRemainders.MovedBody> bodies = new ArrayList<>(remainders.movedBodies());
+        bodies.sort(Comparator.comparing(CellStateRemainders.MovedBody::sourceCellKey,
+                Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparingInt(CellStateRemainders.MovedBody::refIndex)
+            .thenComparingInt(CellStateRemainders.MovedBody::refContentFile)
+            .thenComparing(CellStateRemainders.MovedBody::refId,
+                Comparator.nullsFirst(Comparator.naturalOrder())));
+        out.writeInt(bodies.size());
+        for (CellStateRemainders.MovedBody body : bodies) {
+            writeString(out, body.sourceCellKey());
+            writeString(out, body.targetCellKey());
+            out.writeInt(body.refIndex());
+            out.writeInt(body.refContentFile());
+            writeString(out, body.refId());
+            writeString(out, body.takeKey());
+            out.writeFloat(body.posX());
+            out.writeFloat(body.posY());
+            out.writeFloat(body.posZ());
+            out.writeFloat(body.rotX());
+            out.writeFloat(body.rotY());
+            out.writeFloat(body.rotZ());
+            out.writeFloat(body.scale());
+            out.writeInt(body.count());
+        }
+    }
+
+    /**
+     * Reads the v19 tail written by {@link #writeV19} over a v18
+     * {@code base}: each extra widens the first still-unmatched
+     * spawned row carrying its full v18 identity (cellKey, takeKey,
+     * refIndex, refContentFile, refId, pose, count); unmatched
+     * extras drop, unmatched rows keep the blank() defaults.
+     * Moved bodies ride through as their own list.
+     */
+    public static CellStateRemainders readV19(DataInput in, CellStateRemainders base)
+            throws IOException {
+        Objects.requireNonNull(in, "in");
+        Objects.requireNonNull(base, "base");
+        int extraCount = readCount(in, "CSTA spawned pose extras");
+        List<SpawnedPoseExtra> extras = new ArrayList<>(extraCount);
+        for (int i = 0; i < extraCount; i++) {
+            extras.add(new SpawnedPoseExtra(readString(in), readString(in),
+                    in.readInt(), in.readInt(), readString(in),
+                    in.readFloat(), in.readFloat(), in.readFloat(),
+                    in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(),
+                    in.readInt()));
+        }
+        List<CellStateRemainders.SpawnedRef> spawned = new ArrayList<>(base.spawnedRefs());
+        boolean[] used = new boolean[extras.size()];
+        for (int i = 0; i < spawned.size(); i++) {
+            CellStateRemainders.SpawnedRef ref = spawned.get(i);
+            if (ref == null) {
+                continue;
+            }
+            for (int e = 0; e < extras.size(); e++) {
+                if (!used[e] && matchesExtra(ref, extras.get(e))) {
+                    SpawnedPoseExtra extra = extras.get(e);
+                    spawned.set(i, ref.withRotScale(extra.rotX(), extra.rotY(), extra.rotZ(),
+                            extra.scale()));
+                    used[e] = true;
+                    break;
+                }
+            }
+        }
+        int bodyCount = readCount(in, "CSTA moved bodies");
+        List<CellStateRemainders.MovedBody> bodies = new ArrayList<>(bodyCount);
+        for (int i = 0; i < bodyCount; i++) {
+            bodies.add(new CellStateRemainders.MovedBody(readString(in), readString(in),
+                    in.readInt(), in.readInt(), readString(in), readString(in),
+                    in.readFloat(), in.readFloat(), in.readFloat(),
+                    in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(),
+                    in.readInt()));
+        }
+        return new CellStateRemainders(base.deletedRefs(), spawned, base.movedRefs(),
+                base.cells(), bodies);
+    }
+
+    private static boolean matchesExtra(CellStateRemainders.SpawnedRef ref,
+                                        SpawnedPoseExtra extra) {
+        return Objects.equals(ref.cellKey(), extra.cellKey())
+            && Objects.equals(ref.takeKey(), extra.takeKey())
+            && ref.refIndex() == extra.refIndex()
+            && ref.refContentFile() == extra.refContentFile()
+            && Objects.equals(ref.refId(), extra.refId())
+            && Float.compare(ref.posX(), extra.posX()) == 0
+            && Float.compare(ref.posY(), extra.posY()) == 0
+            && Float.compare(ref.posZ(), extra.posZ()) == 0
+            && ref.count() == extra.count();
+    }
+
+    /**
+     * Retained moved body for one tag identity
+     * (source+index+content file, the {@code cellstore.cpp:1102}
+     * {@code getPtr(refnum)} key @ f4bec41); empty when none/null.
+     * Absent exactly for unchanged moves and pre-v19 remainders.
+     */
+    public static Optional<CellStateRemainders.MovedBody> movedBodyFor(
+            CellStateRemainders remainders, String sourceCellKey, int refIndex,
+            int refContentFile) {
+        if (remainders == null) {
+            return Optional.empty();
+        }
+        String source = sourceCellKey == null ? "" : sourceCellKey;
+        for (CellStateRemainders.MovedBody body : remainders.movedBodies()) {
+            if (body != null && source.equals(body.sourceCellKey())
+                    && body.refIndex() == refIndex && body.refContentFile() == refContentFile) {
+                return Optional.of(body);
+            }
+        }
+        return Optional.empty();
     }
 
     // ---- apply rules (pure, fail-open on nulls) ----

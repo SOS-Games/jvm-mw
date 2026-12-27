@@ -50,7 +50,7 @@ class FactionRankSaveTest {
             "mages guild", 0,
             "thieves guild", 7);
         byte[] bytes = SaveFormat.serialize(snapshot(ranks));
-        assertEquals(18, bytes[7]);
+        assertEquals(19, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(ranks, restored.factionRanks());
         assertEquals(17, restored.playerReputation());
@@ -61,10 +61,12 @@ class FactionRankSaveTest {
     void v4BodyDefaultsToEmptyRanks() throws IOException {
         // Drop the v5 tail (count 4 + entries (4+14+4) + (4+11+4) = 45)
         // plus the empty v6 tails (reps count 4 + expelled count 4 +
-        // enabled count 4) = 57 bytes total to reach the v4 body end.
+        // enabled count 4), the empty v7-v17 tails, the empty v18
+        // remainder tail (16) and the empty v19 tail (8) to reach
+        // the v4 body end.
         Map<String, Integer> ranks = Map.of("fighters guild", 2, "mages guild", 0);
         byte[] v5 = SaveFormat.serialize(snapshot(ranks));
-        byte[] v4 = Arrays.copyOf(v5, v5.length - 73);
+        byte[] v4 = Arrays.copyOf(v5, v5.length - 81);
         v4[7] = 4;
         SaveSnapshot restored = SaveFormat.deserialize(v4);
         assertEquals(Map.of(), restored.factionRanks());
@@ -74,7 +76,7 @@ class FactionRankSaveTest {
     @Test
     void emptyRanksSurviveV4Stamp() throws IOException {
         byte[] v5 = SaveFormat.serialize(snapshot(Map.of()));
-        byte[] v4 = Arrays.copyOf(v5, v5.length - 20);
+        byte[] v4 = Arrays.copyOf(v5, v5.length - 28);
         v4[7] = 4;
         assertEquals(Map.of(), SaveFormat.deserialize(v4).factionRanks());
     }
@@ -90,7 +92,7 @@ class FactionRankSaveTest {
     void currentVersionIsTen() {
         // v8 landed in batch-next13 (placed locks by cell); pins
         // below still read v5 tails.
-        assertEquals(18, SaveFormat.CURRENT_FORMAT_VERSION);
+        assertEquals(19, SaveFormat.CURRENT_FORMAT_VERSION);
         assertEquals(1, SaveFormat.MIN_FORMAT_VERSION);
     }
 }

@@ -35,7 +35,7 @@ class WerewolfSaveTest {
                 .werewolf(new WerewolfSection.Tail(true, 3, savedAttributes, savedSkills))
                 .build();
         byte[] bytes = SaveFormat.serialize(snapshot);
-        assertEquals(18, bytes[7]);
+        assertEquals(19, bytes[7]);
         SaveSnapshot loaded = SaveFormat.deserialize(bytes);
         assertTrue(loaded.werewolf().werewolf());
         assertEquals(3, loaded.werewolf().kills());

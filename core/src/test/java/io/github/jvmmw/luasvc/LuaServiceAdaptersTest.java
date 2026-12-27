@@ -49,6 +49,25 @@ class LuaServiceAdaptersTest {
     }
 
     @Test
+    void coreSeamSetterOverloadAppliesFiniteOnly() {
+        double[] clock = {3.25};
+        CoreBindings.CoreSeam seam = LuaServiceAdapters.coreSeam(null,
+                null, () -> clock[0], t -> clock[0] = t, null, null, null, null);
+        seam.setSimulationTime(44.5);
+        // Setter wrote the backing clock the getter supplier reads.
+        assertEquals(44.5, seam.simulationTime(), 0.0);
+        // Non-finite restores are dropped (fail-open).
+        seam.setSimulationTime(Double.NaN);
+        seam.setSimulationTime(Double.POSITIVE_INFINITY);
+        assertEquals(44.5, seam.simulationTime(), 0.0);
+        // The pre-existing 7-arg factory stays getter-only: no-op setter.
+        CoreBindings.CoreSeam legacy = LuaServiceAdapters.coreSeam(null,
+                null, () -> clock[0], null, null, null, null);
+        legacy.setSimulationTime(1.0);
+        assertEquals(44.5, legacy.simulationTime(), 0.0);
+    }
+
+    @Test
     void coreSeamNullSuppliersFallBackToDefaults() {
         CoreBindings.CoreSeam seam = LuaServiceAdapters.coreSeam(null, null, null, null, null, null, null);
         assertEquals(0.0, seam.gameTime(), 0.0);

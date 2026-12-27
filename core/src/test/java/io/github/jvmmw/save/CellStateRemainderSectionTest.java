@@ -76,7 +76,7 @@ class CellStateRemainderSectionTest {
             .build();
         SaveSnapshot restored = SaveFormat.deserialize(SaveFormat.serialize(snapshot));
         assertEquals(sortedSample(), restored.cellRemainders());
-        assertEquals(18, SaveFormat.CURRENT_FORMAT_VERSION);
+        assertEquals(19, SaveFormat.CURRENT_FORMAT_VERSION);
         // Deterministic bytes: re-serialize of the restored snapshot matches.
         assertTrue(Arrays.equals(SaveFormat.serialize(snapshot),
             SaveFormat.serialize(restored)));
@@ -95,8 +95,9 @@ class CellStateRemainderSectionTest {
         assertTrue(Arrays.equals(a, SaveFormat.serialize(nulled)));
         assertEquals(CellStateRemainders.empty(),
             SaveFormat.deserialize(a).cellRemainders());
-        // v18 empty tail is exactly four zero counts after the v17 body.
-        byte[] v17 = Arrays.copyOf(a, a.length - 16);
+        // Empty v18+v19 tails are six zero counts after the v17 body
+        // (four v18 counts + two v19 counts).
+        byte[] v17 = Arrays.copyOf(a, a.length - 24);
         v17[7] = 17;
         assertEquals(CellStateRemainders.empty(),
             SaveFormat.deserialize(v17).cellRemainders());
