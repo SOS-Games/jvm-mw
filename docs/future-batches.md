@@ -596,6 +596,19 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch AX — shipped, with seams left
+
+HLOC locals now flow end to end: PLAY-self and inventory HLOC
+parse alongside CSTA refs, `HlocLocalsSink` maps entries to
+snapshot script locals (deleted refs dropped, script ids resolved
+from the ESM record, fail-open), folded into the pending snapshot
+at conversion. Lua bridge discovery resolves `CUSTOM:
+mwscript/<id>.lua` config entries (the on-demand tag; autostart
+variants deliberately ignored so chunks never load twice) and the
+loader `loadAll`s discovered ids after config discovery. Left
+behind: CSTA scene bodies/water/respawn/fog live application,
+Lua/input/window save state, and the pool below.
+
 ### Batch AW — shipped, with seams left
 
 CSTA remainders now persist in native saves (format v18 tail) and
@@ -671,12 +684,8 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- HLOC sink: map `pendingOmwRefScriptLocals` entries to
-  `SaveSnapshot.scriptLocals` resolving script ids from ESM refs;
-  PLAY/inventory HLOC parsing. M
-- Lua bridge sources: scriptId→source discovery for
-  `MwScriptLuaBridgeLoader` (loader + executor wired AU/AV;
-  provider currently null). M
+- (HLOC sink + PLAY/inventory parse shipped AX.)
+- (Lua bridge discovery shipped AX: CUSTOM mwscript/<id>.lua.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -690,11 +699,11 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA scene bodies/water/respawn/fog live application; HLOC
-  sink + PLAY/inventory HLOC; Lua/input/window state (faction
-  AL, quest AN, dialogue AQ, globals AR, CSTA core AS, version
-  gate 31..37 AU, CSTA parse+sinks AV/AW, HLOC parse AW, GSCR
-  remap AW; writes stay disabled by design). M
+  CSTA scene bodies/water/respawn/fog live application;
+  Lua/input/window state (faction AL, quest AN, dialogue AQ,
+  globals AR, CSTA core AS, version gate 31..37 AU, CSTA
+  parse+sinks AV/AW, HLOC parse+sink AW/AX incl. PLAY/inventory,
+  GSCR remap AW; writes stay disabled by design). M
 
 ## After batch 17
 
