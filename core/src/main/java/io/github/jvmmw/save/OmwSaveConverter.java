@@ -70,7 +70,15 @@ import java.util.Set;
  * {@code MVRF} tags, water level, fog flag/textures, respawn
  * stamp) have no snapshot sink yet and are parsed verbatim into
  * {@link Result#cellRemainders()} ({@link CellStateRemainders});
- * the conversion notes counts are unchanged.
+ * the conversion notes counts are unchanged. Per-ref script
+ * locals ({@code HLOC} + {@code LOCA} rows,
+ * {@code objectstate.cpp:22-26} + {@code locals.cpp:9-20 @ f4bec41})
+ * on {@code CSTA} refs are likewise parsed verbatim into
+ * {@link Result#refScriptLocals()} ({@link CellRefScriptLocals});
+ * the save carries no script id (upstream resolves it from the
+ * ref's class at load, {@code livecellref.cpp:71-83 @ f4bec41}),
+ * so the integrator resolves it from the ESM. {@code PLAY} and
+ * inventory {@code HLOC} blocks keep the pre-existing skip.
  * Inventory and spell entries whose RefId is not a plain string
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
@@ -103,16 +111,24 @@ public final class OmwSaveConverter {
 
     /** Converted snapshot plus human-readable conversion notes. */
     public record Result(SaveSnapshot snapshot, List<String> notes,
-                         CellStateRemainders cellRemainders) {
+                         CellStateRemainders cellRemainders,
+                         CellRefScriptLocals refScriptLocals) {
 
         public Result(SaveSnapshot snapshot, List<String> notes) {
             this(snapshot, notes, CellStateRemainders.empty());
+        }
+
+        public Result(SaveSnapshot snapshot, List<String> notes,
+                      CellStateRemainders cellRemainders) {
+            this(snapshot, notes, cellRemainders, CellRefScriptLocals.empty());
         }
 
         public Result {
             notes = notes == null ? List.of() : List.copyOf(notes);
             cellRemainders = cellRemainders == null
                 ? CellStateRemainders.empty() : cellRemainders;
+            refScriptLocals = refScriptLocals == null
+                ? CellRefScriptLocals.empty() : refScriptLocals;
         }
     }
 
@@ -121,11 +137,34 @@ public final class OmwSaveConverter {
 
     /** Converts save bytes with an already-scanned (or empty) base. */
     public static Result convert(byte[] saveBytes, PlayerBase base) throws IOException {
-        return new Parser(saveBytes, base == null ? PlayerBase.empty() : base).run();
+        return convert(saveBytes, base, null);
     }
+
+    // ===== Batch AW W3 (AW3-GSCR-REMAP): local-order overload =====
+    /**
+     * Converts save bytes, remapping {@code GSCR} {@code FRMR} target
+     * content-file indices from the save's master order
+     * ({@code statemanagerimp.cpp:80-99,468-470 @ f4bec41}) into
+     * {@code localContentFiles} (the current load order, names or
+     * paths) via {@link GscrRemapRules}. A null or empty list gates
+     * the remap off and keeps the raw save indices byte-identical,
+     * which is what the two-arg overload above does.
+     */
+    public static Result convert(byte[] saveBytes, PlayerBase base,
+                                 List<String> localContentFiles) throws IOException {
+        return new Parser(saveBytes, base == null ? PlayerBase.empty() : base,
+            localContentFiles).run();
+    }
+    // ===== end Batch AW W3 overload =====
 
     /** Reads a save file (never writes it) and scans the base record. */
     public static Result convert(Path omwSave, Path esmForBase) throws IOException {
+        return convert(omwSave, esmForBase, null);
+    }
+
+    /** Path form of the {@link #GscrRemapRules} local-order overload. */
+    public static Result convert(Path omwSave, Path esmForBase,
+                                 List<String> localContentFiles) throws IOException {
         byte[] bytes = Files.readAllBytes(omwSave);
         PlayerBase base = PlayerBase.empty();
         List<String> scanNotes = new ArrayList<>();
@@ -136,10 +175,11 @@ public final class OmwSaveConverter {
                 scanNotes.add("player base scan failed: " + e.getMessage());
             }
         }
-        Result result = convert(bytes, base);
+        Result result = convert(bytes, base, localContentFiles);
         List<String> notes = new ArrayList<>(result.notes());
         notes.addAll(scanNotes);
-        return new Result(result.snapshot(), List.copyOf(notes), result.cellRemainders());
+        return new Result(result.snapshot(), List.copyOf(notes),
+            result.cellRemainders(), result.refScriptLocals());
     }
 
     /**
@@ -318,6 +358,9 @@ public final class OmwSaveConverter {
     private static final class Parser {
         private final byte[] b;
         private final PlayerBase base;
+        // Batch AW W3 (AW3-GSCR-REMAP): current load order for the
+        // GSCR FRMR remap; null = gated off (raw save indices kept).
+        private final List<String> localContentFiles;
         private final List<String> notes = new ArrayList<>();
 
         // SAVE header fields.
@@ -405,14 +448,19 @@ public final class OmwSaveConverter {
             new ArrayList<>();
         private final List<CellStateRemainders.CellScalars> cellScalars =
             new ArrayList<>();
+        private final List<CellRefScriptLocals.Entry> refLocals =
+            new ArrayList<>();
+        private int hlocSkipped;
         private int journalSkipped;
         private int questSkipped;
         private int questsFinished;
         private int dialogueSkipped;
 
-        Parser(byte[] bytes, PlayerBase base) {
+        Parser(byte[] bytes, PlayerBase base, List<String> localContentFiles) {
             this.b = bytes;
             this.base = base;
+            this.localContentFiles =
+                localContentFiles == null ? null : List.copyOf(localContentFiles);
         }
 
         Result run() throws IOException {
@@ -449,7 +497,8 @@ public final class OmwSaveConverter {
                     + " (supported " + MIN_SUPPORTED_FORMAT_VERSION + ".."
                     + MAX_SUPPORTED_FORMAT_VERSION + ")");
             }
-            return new Result(buildSnapshot(), List.copyOf(notes), buildRemainders());
+            return new Result(buildSnapshot(), List.copyOf(notes),
+                buildRemainders(), buildRefLocals());
         }
 
         // ---- byte helpers ----
@@ -742,9 +791,11 @@ public final class OmwSaveConverter {
             // each malformed local or tail piece (unknown/short value
             // sub, short RUN_/FRMR, non-string TARG) drops and counts
             // while the rest survives. Duplicates last-wins per id
-            // (QUES map idiom). The FRMR content-file remapping
-            // (esmreader.cpp:90-100 @ f4bec41) needs a load order this
-            // converter does not have, so raw index/content are kept.
+            // (QUES map idiom). Raw index/content are kept here; the
+            // save-to-local content-file remap
+            // (esmreader.cpp:90-100 @ f4bec41) runs in buildSnapshot
+            // via GscrRemapRules when a local load order is supplied
+            // (Batch AW W3, AW3-GSCR-REMAP).
             String id = "";
             boolean running = false;
             String targetId = "";
@@ -990,8 +1041,10 @@ public final class OmwSaveConverter {
         private void readCellRef(Cursor cursor, String cellKey) {
             // ObjectState::load order (objectstate.cpp:14-51): wide
             // FRMR + NAME (loadIdImpl, cellref.cpp:20-45), loadData
-            // subs, HLOC locals, Lua, ENAB, POS_, FLAG, animation,
-            // HCUS, then a type-specific tail this converter ignores.
+            // subs, HLOC locals (parsed verbatim into
+            // CellRefScriptLocals, see readHlocLocals), Lua, ENAB,
+            // POS_, FLAG, animation, HCUS, then a type-specific
+            // tail this converter ignores.
             cursor.takeOpt("NAM0");
             Sub frmr = cursor.take("FRMR");
             if (frmr == null || frmr.size() < 8) {
@@ -1013,9 +1066,7 @@ public final class OmwSaveConverter {
                 return;
             }
             EntryData data = readLoadData(cursor);
-            if (cursor.takeOpt("HLOC")) {
-                skipScriptLocals(cursor);
-            }
+            List<ScriptStateSection.SavedVar> hlocVars = readHlocLocals(cursor);
             skipLocalsAndLua(cursor);
             boolean disabled = false;
             Sub enab = cursor.take("ENAB");
@@ -1038,6 +1089,10 @@ public final class OmwSaveConverter {
             skipToRefBoundary(cursor);
             String takeKey = refIndex + ":" + id.text() + ":"
                 + data.pos[0] + ":" + data.pos[1] + ":" + data.pos[2];
+            if (hlocVars != null) {
+                refLocals.add(new CellRefScriptLocals.Entry(
+                    cellKey, takeKey, refIndex, refContent, id.text(), hlocVars));
+            }
             if (data.deleted || data.count == 0) {
                 cellDeleted++;
                 deletedRefs.add(new CellStateRemainders.DeletedRef(
@@ -1096,6 +1151,13 @@ public final class OmwSaveConverter {
             List<CellStateRemainders.CellScalars> scalars = new ArrayList<>(cellScalars);
             scalars.sort(Comparator.comparing(CellStateRemainders.CellScalars::cellKey));
             return new CellStateRemainders(deleted, spawned, moved, scalars);
+        }
+
+        private CellRefScriptLocals buildRefLocals() {
+            List<CellRefScriptLocals.Entry> entries = new ArrayList<>(refLocals);
+            entries.sort(Comparator.comparing(CellRefScriptLocals.Entry::cellKey)
+                .thenComparing(CellRefScriptLocals.Entry::takeKey));
+            return new CellRefScriptLocals(entries);
         }
 
         // WeatherState::load (weatherstate.cpp:26-51 @ f4bec41):
@@ -1213,8 +1275,63 @@ public final class OmwSaveConverter {
             }
         }
 
+        // HLOC block of one CSTA ref (objectstate.cpp:22-26 +
+        // locals.cpp:9-20 @ f4bec41): the HLOC sub is a 1-byte flag
+        // (written only when nonzero, objectstate.cpp:57-61), then
+        // LOCA name + one Format_Local value sub per variable
+        // (INTV/FLTV/STTV, variant.cpp:132-151). Returns the
+        // verbatim vars (GSCR type tags 0/1/2), or null when no
+        // usable block was present. Fail-open like GSCR: an unknown
+        // or short value sub drops that row and counts hlocSkipped;
+        // a short value sub is still consumed to stay in sync,
+        // while a non-value sub is left for the caller (a dangling
+        // LOCA must not eat ENAB). A zero/short flag counts once
+        // and its rows are consumed and discarded, matching the
+        // pre-existing skip's cursor movement. Names stay verbatim
+        // (incl. empty legacy rows, mwscript/locals.cpp:201-219).
+        private List<ScriptStateSection.SavedVar> readHlocLocals(Cursor cursor) {
+            Sub hloc = cursor.take("HLOC");
+            if (hloc == null) {
+                return null;
+            }
+            boolean valid = hloc.size() >= 1 && b[hloc.off()] != 0;
+            List<ScriptStateSection.SavedVar> vars = new ArrayList<>();
+            while (cursor.at("LOCA")) {
+                String varName = plainSub(cursor.next());
+                Sub value = cursor.peek();
+                if (value != null && value.name().equals("INTV") && value.size() >= 4) {
+                    cursor.next();
+                    vars.add(new ScriptStateSection.SavedVar(
+                        varName, (byte) 1, intSub(value), 0f));
+                } else if (value != null && value.name().equals("FLTV") && value.size() >= 4) {
+                    cursor.next();
+                    vars.add(new ScriptStateSection.SavedVar(
+                        varName, (byte) 2, 0, floatSub(value)));
+                } else if (value != null && value.name().equals("STTV") && value.size() >= 2) {
+                    cursor.next();
+                    int shortValue = (short) ((b[value.off()] & 0xff)
+                        | ((b[value.off() + 1] & 0xff) << 8));
+                    vars.add(new ScriptStateSection.SavedVar(
+                        varName, (byte) 0, shortValue, 0f));
+                } else {
+                    hlocSkipped++;
+                    if (value != null && (value.name().equals("INTV")
+                            || value.name().equals("FLTV")
+                            || value.name().equals("STTV"))) {
+                        cursor.next();
+                    }
+                }
+            }
+            if (!valid) {
+                hlocSkipped++;
+                return null;
+            }
+            return vars;
+        }
+
         // Locals::load (locals.cpp:11-19): LOCA name + one Variant
         // value sub (INTV/FLTV/STTV, variant.cpp Format_Local).
+        // Still used to skip PLAY/inventory HLOC blocks.
         private void skipScriptLocals(Cursor cursor) {
             while (cursor.at("LOCA")) {
                 cursor.next();
@@ -1559,6 +1676,18 @@ public final class OmwSaveConverter {
                 .build();
             float yawDeg = norm180((float) Math.toDegrees(rot[2]) + 180f);
             float pitchDeg = (float) Math.toDegrees(rot[0]);
+            // ===== Batch AW W3 (AW3-GSCR-REMAP): GSCR FRMR remap =====
+            // Integrator: this block + the aw3Globals builder line +
+            // the conditional notes line below are the whole hook;
+            // the logic lives in GscrRemapRules. Gated off (no local
+            // load order) the rows and notes stay byte-identical.
+            GscrRemapRules.RemapResult aw3Remap = GscrRemapRules.remapGlobals(
+                new ArrayList<>(globalScriptsById.values()), masters, localContentFiles);
+            List<ScriptStateSection.SavedGlobal> aw3Globals = aw3Remap.globals();
+            int aw3Remapped = aw3Remap.remapped();
+            int aw3Unmapped = aw3Remap.unmapped();
+            boolean aw3GatedOff = aw3Remap.gatedOff();
+            // ===== end Batch AW W3 remap block =====
             SaveSnapshot.Builder builder = SaveSnapshot.builder(header)
                 .levelProgress(levelProgress)
                 .skillIncreasesForAttribute(padInts(skillIncreases, 8))
@@ -1580,7 +1709,7 @@ public final class OmwSaveConverter {
                 .paidCrimeId(paidCrimeId != null ? paidCrimeId : -1)
                 .usedBooks(usedBooks)
                 .werewolf(new WerewolfSection.Tail(werewolf, werewolfKills, werewolfAttrs, werewolfSkills))
-                .globalScripts(new ArrayList<>(globalScriptsById.values()))
+                .globalScripts(aw3Globals) // Batch AW W3 (AW3-GSCR-REMAP)
                 .placedEnabledByCell(sortedDisabled())
                 .placedLocksByCell(sortedLocks())
                 .knownTopics(new ArrayList<>(knownTopics))
@@ -1618,10 +1747,19 @@ public final class OmwSaveConverter {
                 + " dialogueSkipped=" + dialogueSkipped
                 + " globalScripts=" + globalScriptsById.size()
                 + " globalScriptSkipped=" + globalScriptSkipped);
+            // Batch AW W3 (AW3-GSCR-REMAP): counts only when a local
+            // load order was supplied; gated-off notes stay identical.
+            if (!aw3GatedOff) {
+                notes.add("globalScriptRemapped=" + aw3Remapped
+                    + " globalScriptUnmapped=" + aw3Unmapped);
+            }
             notes.add("cells=" + cstaCells + " disabledRefs=" + cellDisabled.size()
                 + " placedLocks=" + cellLocks.size() + " cellSkipped=" + cellSkipped
                 + " cellDeleted=" + cellDeleted + " cellSpawned=" + cellSpawned
                 + " cellMoved=" + cellMoved + " cellFog=" + cellFog);
+            if (hlocSkipped > 0) {
+                notes.add("hlocSkipped=" + hlocSkipped);
+            }
             if (weatherTail != null) {
                 notes.add("weather current=" + weatherTail.current()
                     + " region=" + weatherTail.currentRegion()

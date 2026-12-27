@@ -29,6 +29,12 @@ import java.util.Set;
  * fallback surface for collectors that have no store body yet.
  * When {@code inventory} is non-empty it supersedes them.
  *
+ * <p>{@code cellRemainders} (v18) carries the CSTA deleted/spawned
+ * refs, moved-ref tags, and per-cell scalars parsed from an OpenMW
+ * save ({@link CellStateRemainders}); empty means no suppression,
+ * spawn, or retarget is applied. See {@link CellStateRemainderSection}
+ * for the apply rules.
+ *
  * <p>{@code merchants} (v17) carries per-merchant gold pool,
  * last-restock hours, and stock entries (see
  * {@link MerchantSection}); upstream keeps the first two on
@@ -99,7 +105,8 @@ public record SaveSnapshot(
         MapSection.Tail mapState,
         List<String> knownTopics,
         Map<String, Map<String, Integer>> changedFactionReactions,
-        List<MerchantSection.MerchantState> merchants) {
+        List<MerchantSection.MerchantState> merchants,
+        CellStateRemainders cellRemainders) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -192,11 +199,28 @@ public record SaveSnapshot(
         changedFactionReactions = changedFactionReactions == null ? Map.of()
             : copyReactions(changedFactionReactions);
         merchants = merchants == null ? List.of() : List.copyOf(merchants);
+        cellRemainders = cellRemainders == null ? CellStateRemainders.empty() : cellRemainders;
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
     public static SaveSnapshot headerOnly(SaveFormat.Header header) {
         return builder(header).build();
+    }
+
+    /** Copy carrying the given CSTA remainders (null reads empty). */
+    public SaveSnapshot withCellRemainders(CellStateRemainders remainders) {
+        return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
+                skillIncreasesForSpecialization, attributes, skills, vitals, lootIds,
+                wornBySlot, spells, selectedSpell, usedPowers, journalEntries,
+                journalStages, scriptGlobals, actorDispositions, feetX, feetY, feetZ,
+                yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys,
+                inventory, wornByInventoryIndex, placedLocks, actorReputations,
+                playerReputation, factionRanks, factionReputations,
+                expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
+                bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts,
+                weather, usedBooks, luaState, werewolf, mapState, knownTopics,
+                changedFactionReactions, merchants,
+                remainders == null ? CellStateRemainders.empty() : remainders);
     }
 
     /** Fluent construction over a required header. */
@@ -256,6 +280,7 @@ public record SaveSnapshot(
         private List<String> knownTopics = List.of();
         private Map<String, Map<String, Integer>> changedFactionReactions = Map.of();
         private List<MerchantSection.MerchantState> merchants = List.of();
+        private CellStateRemainders cellRemainders = CellStateRemainders.empty();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -358,6 +383,9 @@ public record SaveSnapshot(
         public Builder merchants(List<MerchantSection.MerchantState> value) {
             merchants = value; return this;
         }
+        public Builder cellRemainders(CellStateRemainders value) {
+            cellRemainders = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -368,7 +396,7 @@ public record SaveSnapshot(
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
                     playerReputation, factionRanks, factionReputations,
                     expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
-                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf, mapState, knownTopics, changedFactionReactions, merchants);
+                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf, mapState, knownTopics, changedFactionReactions, merchants, cellRemainders);
         }
     }
 

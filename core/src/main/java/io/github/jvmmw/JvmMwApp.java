@@ -426,6 +426,15 @@ public final class JvmMwApp extends ApplicationAdapter {
     private SaveSnapshot pendingOmwSnapshot;
     /** CSTA remainders from the same conversion (Batch AV); sinks pending. */
     private io.github.jvmmw.save.CellStateRemainders pendingOmwCstaRemainders;
+    /** Per-ref HLOC locals from the same conversion (Batch AW). */
+    private io.github.jvmmw.save.CellRefScriptLocals pendingOmwRefScriptLocals;
+    /** CSTA remainders of the last applied snapshot (Batch AW collect). */
+    private io.github.jvmmw.save.CellStateRemainders currentOmwCstaRemainders;
+
+    private io.github.jvmmw.save.CellStateRemainders currentCellRemainders() {
+        return currentOmwCstaRemainders != null ? currentOmwCstaRemainders
+            : io.github.jvmmw.save.CellStateRemainders.empty();
+    }
     /** Dormant Lua bridge loader (Batch AV); null when Lua off. */
     private io.github.jvmmw.mwscript.MwScriptLuaBridgeLoader mwLuaBridgeLoader;
     /** Seconds of world play since boot, for the save header clock. */
@@ -1471,9 +1480,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             // straight into the character (no save file is written).
             try {
                 var converted = io.github.jvmmw.save.OmwSaveConverter.convert(
-                    java.nio.file.Path.of(DebugVars.loadOmwSave.trim()), TestData.esmPath());
+                    java.nio.file.Path.of(DebugVars.loadOmwSave.trim()), TestData.esmPath(),
+                    settingsStore == null ? null : luaContentFiles());
                 pendingOmwSnapshot = converted.snapshot();
                 pendingOmwCstaRemainders = converted.cellRemainders();
+                pendingOmwRefScriptLocals = converted.refScriptLocals();
+                if (pendingOmwSnapshot != null && pendingOmwCstaRemainders != null) {
+                    pendingOmwSnapshot = pendingOmwSnapshot.withCellRemainders(
+                        pendingOmwCstaRemainders);
+                }
                 for (String note : converted.notes()) {
                     Gdx.app.log("JVM-MW", "omw load: " + note);
                 }
@@ -5398,6 +5413,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             .expelledFactions(playerStats.expelledFactions())
             .placedEnabled(placedEnabledRecords())
             .placedEnabledByCell(placedEnabledByCellRecords())
+            .cellRemainders(currentCellRemainders())
             .placedLocksByCell(placedLocksByCellRecords())
             .bounty(playerStats.getBounty())
             .currentCrimeId(playerStats.getCurrentCrimeId())
@@ -5851,6 +5867,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                 .add(entry.takeKey());
         }
         applyPlacedDisabledByCell(loadedCell);
+        currentOmwCstaRemainders = s.cellRemainders();
+        if (loadedCell != null) {
+            String cstaKey = loadedCell.interior ? "I:" + loadedCell.name
+                : "E:" + loadedCell.gridX + "," + loadedCell.gridY;
+            io.github.jvmmw.save.CellStateRemainderSection.applySuppression(
+                s.cellRemainders(), cstaKey, loadedCell.refs);
+            io.github.jvmmw.save.CellStateRemainderSection.applyMovedSuppression(
+                s.cellRemainders(), cstaKey, loadedCell.refs);
+        }
         placedLocksByCell.clear();
         for (io.github.jvmmw.save.PlacedLockByCellSection.PlacedLockByCell entry
                 : s.placedLocksByCell()) {

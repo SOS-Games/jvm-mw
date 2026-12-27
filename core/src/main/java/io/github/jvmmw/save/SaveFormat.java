@@ -37,8 +37,8 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java format written by this class (v17: v16 + merchant tail; older bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 17;
+    /** Java format written by this class (v18: v17 + CSTA remainder tail; older bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 18;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -546,6 +546,12 @@ public final class SaveFormat {
         // inventory, creaturestats.cpp:514-515 @ f4bec41) after v16,
         // so v1-v16 bodies stay byte-identical prefixes.
         MerchantSection.write(out, s.merchants());
+        // v18 tail (CSTA deleted/spawned/moved refs + per-cell
+        // scalars from an OpenMW save, cellstore.cpp:1034-1093
+        // @ f4bec41) after v17, so v1-v17 bodies stay
+        // byte-identical prefixes. Empty remainders write four
+        // zero counts; absent (pre-v18) reads empty = no-op.
+        CellStateRemainderSection.write(out, s.cellRemainders());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -695,6 +701,8 @@ public final class SaveFormat {
                 ? DialogueStateSection.read(in) : DialogueStateSection.Tail.defaults();
         java.util.List<MerchantSection.MerchantState> merchants = version >= 17
                 ? MerchantSection.read(in) : java.util.List.of();
+        CellStateRemainders cellRemainders = version >= 18
+                ? CellStateRemainderSection.read(in) : CellStateRemainders.empty();
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -707,7 +715,8 @@ public final class SaveFormat {
                 placedLocksByCell, crimeTail.bounty(), crimeTail.currentCrimeId(),
                 crimeTail.paidCrimeId(), crimeTail.witnesses(),
                 scriptTail.locals(), scriptTail.globals(), weatherTail, usedBooks, luaState, werewolfTail, mapTail,
-                dialogueTail.knownTopics(), dialogueTail.changedFactionReactions(), merchants);
+                dialogueTail.knownTopics(), dialogueTail.changedFactionReactions(), merchants,
+                cellRemainders);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:
