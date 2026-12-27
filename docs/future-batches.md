@@ -596,6 +596,19 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch AU — shipped, with seams left
+
+Skinned geometry now retains bind-pose tris in separate
+`skinnedTris`/`skinnedAvoidTris` channels (upstream never excludes
+skinned from collision; only `mAnimated` is cleared) with the
+partition pointer and derived true strips/triangles retained.
+Save import gained its version gate (31..37; families vary below,
+invariant inside; refused saves fail open to normal boot). The
+dormant LuaStateExecutor is wired through `MwScriptHost`/`Manager`
+dispatch and `JvmMwApp` (gated null when Lua off; bridge scripts
+claim ticks by id). Left behind: static-bake promotion of the
+skinned channel, bridge-script loading, and the pool below.
+
 ### Batch AT — shipped, with seams left
 
 Avoid areas now stamp blocked in baked navmeshes (convex-volume
@@ -626,8 +639,13 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- Collider remainders: skinned-geometry shapes (routing AN,
-  avoid snaps AQ, baker stamping AT). M
+- Collider remainders: skinned static-bake promotion (channel
+  landed AU; append `skinnedTris` into the static bake or cook as
+  identity compound children, `hasSkinnedGeometry()` in the
+  placement gate, tris-tiling validation; strip-based partitioned
+  geoms need `trueStrips` triangulation). M
+- Lua bridge-script loading: per-script `mwscript/<id>` chunks into
+  the engine host (executor wired AU, claims only when loaded). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -643,9 +661,9 @@ VISUAL need a GL run to confirm.
 - OpenMW save import gaps beyond the read-only v1 conversion:
   CSTA deleted/spawned/moved refs, water level, respawn, fog
   sinks; per-ref HLOC locals; GSCR target content-file
-  remapping; Lua/input/window state; format-version gate
-  (faction AL, quest AN, dialogue AQ, globals AR, CSTA core
-  AS; writes stay disabled by design). M
+  remapping; Lua/input/window state (faction AL, quest AN,
+  dialogue AQ, globals AR, CSTA core AS, version gate 31..37 AU;
+  writes stay disabled by design). M
 
 ## After batch 17
 
