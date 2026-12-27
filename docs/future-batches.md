@@ -596,6 +596,20 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch AV — shipped, with seams left
+
+Skinned tris are promoted into the static collision bake (appended
+slices satisfy BulletWorld tiling unchanged; partitioned geoms emit
+true triangles and triangulated true strips; placement gate accepts
+skinned-only meshes). CSTA remainders (deleted/spawned/moved refs,
+water level, respawn timestamp, fog BOUN/ANGL/CNTR/FTEX) parse
+verbatim into `CellStateRemainders` on the converter Result, held
+app-side in `pendingOmwCstaRemainders` (application sinks pending).
+`MwScriptLuaBridgeLoader` loads `mwscript/<id>` bridge chunks
+fail-open per script and is constructed gated after `luaHost.init()`
+(null provider today: no in-tree bridge sources yet). Left behind:
+CSTA app sinks, bridge source discovery, and the pool below.
+
 ### Batch AU — shipped, with seams left
 
 Skinned geometry now retains bind-pose tris in separate
@@ -639,13 +653,12 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- Collider remainders: skinned static-bake promotion (channel
-  landed AU; append `skinnedTris` into the static bake or cook as
-  identity compound children, `hasSkinnedGeometry()` in the
-  placement gate, tris-tiling validation; strip-based partitioned
-  geoms need `trueStrips` triangulation). M
-- Lua bridge-script loading: per-script `mwscript/<id>` chunks into
-  the engine host (executor wired AU, claims only when loaded). M
+- CSTA application sinks: consume `pendingOmwCstaRemainders`
+  (deleted/spawned suppression by takeKey, moved retargeting,
+  water level, respawn, fog) and persist into native saves. M
+- Lua bridge sources: scriptId→source discovery for
+  `MwScriptLuaBridgeLoader` (loader + executor wired AU/AV;
+  provider currently null). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -659,11 +672,11 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA deleted/spawned/moved refs, water level, respawn, fog
-  sinks; per-ref HLOC locals; GSCR target content-file
-  remapping; Lua/input/window state (faction AL, quest AN,
-  dialogue AQ, globals AR, CSTA core AS, version gate 31..37 AU;
-  writes stay disabled by design). M
+  CSTA application sinks (parsed AV); per-ref HLOC locals; GSCR
+  target content-file remapping; Lua/input/window state (faction
+  AL, quest AN, dialogue AQ, globals AR, CSTA core AS, version
+  gate 31..37 AU, CSTA remainders parsed AV; writes stay disabled
+  by design). M
 
 ## After batch 17
 
