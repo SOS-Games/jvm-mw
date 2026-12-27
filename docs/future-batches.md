@@ -596,6 +596,21 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch AY — shipped, with seams left
+
+CSTA scalar rules landed (`effectiveWaterLevel` wired at cell
+load — saved interior water wins upstream-style; `respawnDue`/
+`fogPresent` rules ready, live respawn state and FTEX→MapFog
+decode pending). The LUAM record now imports verbatim (premise
+corrected: Lua state IS saved upstream, version-branched at 36/37;
+input bindings and open-window state are not saved upstream —
+INPU/GMAP/KEYS/ASPL/MARK held raw), plus a real desync fix in
+per-ref LUAS timer consumption. Precip occlusion retest now hides
+instead of kills, so drops re-emerge when uncovered (upstream
+non-destructive model; VISUAL still owed). Left behind: LUAD
+decode, per-ref local Lua capture, fog/respawn live state, and
+the pool below.
+
 ### Batch AX — shipped, with seams left
 
 HLOC locals now flow end to end: PLAY-self and inventory HLOC
@@ -684,8 +699,8 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- (HLOC sink + PLAY/inventory parse shipped AX.)
-- (Lua bridge discovery shipped AX: CUSTOM mwscript/<id>.lua.)
+- LUAM decode: LUAD blobs into native luaState (holder verbatim
+  AY); per-ref local Lua capture keyed cell+takeKey. M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -699,11 +714,12 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA scene bodies/water/respawn/fog live application;
-  Lua/input/window state (faction AL, quest AN, dialogue AQ,
-  globals AR, CSTA core AS, version gate 31..37 AU, CSTA
-  parse+sinks AV/AW, HLOC parse+sink AW/AX incl. PLAY/inventory,
-  GSCR remap AW; writes stay disabled by design). M
+  CSTA scene bodies, fog FTEX decode, live respawn state; LUAM
+  LUAD decode + per-ref local Lua capture (LUAM/INPU/window raw
+  AY) (faction AL, quest AN, dialogue AQ, globals AR, CSTA core
+  AS, version gate 31..37 AU, CSTA parse+sinks AV/AW + water AY,
+  HLOC parse+sink AW/AX incl. PLAY/inventory, GSCR remap AW;
+  writes stay disabled by design). M
 
 ## After batch 17
 
@@ -719,8 +735,8 @@ Big projects, not slices:
   the modifier family and colour curves are the next slices
   if a consumer needs them.
 - Precip occlusion and sunglare shipped (CPU spawn test, flash
-  quad with visibility queries, full-screen wash). Remaining:
-  the per-frame precip retest.
+  quad with visibility queries, full-screen wash; retest hides
+  instead of kills since AY — VISUAL confirmation owed).
 - Kinematic bodies for animated mod objects. Correction
   (Batch AO): upstream placed objects never use kinematic bodies;
   the work is animated compound shapes (pool above). A true
