@@ -989,7 +989,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         pendingPgrd.add(new PendingPgrd(g, deleted));
@@ -1614,11 +1617,17 @@ public final class EsmFile {
                         crea.inventoryCounts.merge(item.trim().toLowerCase(Locale.ROOT), count, Integer::sum);
                     }
                 }
+                // loadcrea.cpp:48-50 (CNAM mOriginal), :96-101 (INDX, .ESS only)
+                // @ f4bec41: known tags not stored here; skip without noting.
+                case "CNAM", "INDX" -> esm.skipHSub();
                 case "DELE" -> {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!crea.id.isEmpty()) {
@@ -1691,6 +1700,9 @@ public final class EsmFile {
                         list.entries.clear();
                         esm.skipRecord();
                     } else {
+                        // loadlevlist.cpp:67 @ f4bec41 fails here; the !hasList
+                        // arm above mirrors upstream ignore-rest (:59-63), unnoted.
+                        esm.noteUnknownSubrecord();
                         esm.skipHSub();
                     }
                 }
@@ -1765,6 +1777,9 @@ public final class EsmFile {
                         list.entries.clear();
                         esm.skipRecord();
                     } else {
+                        // loadlevlist.cpp:67 @ f4bec41 fails here; the !hasList
+                        // arm above mirrors upstream ignore-rest (:59-63), unnoted.
+                        esm.noteUnknownSubrecord();
                         esm.skipHSub();
                     }
                 }
@@ -1846,11 +1861,16 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                // loadmgef.cpp:247-249 @ f4bec41: DESC not stored; known-tag skip.
+                case "DESC" -> esm.skipHSub();
                 case "DELE" -> {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         // DELE erases by id and index (slot nulled, length kept). Divergence:
@@ -1944,7 +1964,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!spell.id.isEmpty()) {
@@ -1986,7 +2009,10 @@ public final class EsmFile {
                     deleted = true;
                     esm.skipHSub();
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!sound.id.isEmpty()) {
@@ -2090,11 +2116,16 @@ public final class EsmFile {
                         esm.skipRestOfSub();
                     }
                 }
+                // loadregn.cpp:49-51 @ f4bec41: CNAM map colour not stored; known-tag skip.
+                case "CNAM" -> esm.skipHSub();
                 case "DELE" -> {
                     deleted = true;
                     esm.skipHSub();
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!region.id.isEmpty()) {
@@ -2170,7 +2201,10 @@ public final class EsmFile {
                     deleted = true;
                     esm.skipHSub();
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!faction.id.isEmpty()) {
@@ -2218,7 +2252,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!enchantment.id.isEmpty()) {
@@ -2368,7 +2405,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!npc.id.isEmpty()) {
@@ -2419,7 +2459,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!script.id.isEmpty()) {
@@ -2445,7 +2488,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!name.isEmpty()) {
@@ -2475,7 +2521,10 @@ public final class EsmFile {
                     deleted = true;
                     esm.skipHSub();
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (deleted) {
@@ -2588,7 +2637,10 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (currentDial != null) {
@@ -2681,11 +2733,17 @@ public final class EsmFile {
                     seen = true;
                     esm.skipRestOfSub();
                 }
+                // variant.cpp:78 @ f4bec41: FNAM type string; type here derives
+                // from the value tag below. Known-tag skip, never noted.
+                case "FNAM" -> esm.skipHSub();
                 case "DELE" -> {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!name.isEmpty()) {
@@ -2730,7 +2788,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!name.isEmpty()) {
@@ -2781,7 +2842,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!race.id.isEmpty()) {
@@ -2815,7 +2879,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!sign.id.isEmpty()) {
@@ -2857,11 +2924,16 @@ public final class EsmFile {
                     }
                     esm.skipRestOfSub();
                 }
+                // loadskil.cpp:68-70 @ f4bec41: DESC not stored; known-tag skip.
+                case "DESC" -> esm.skipHSub();
                 case "DELE" -> {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         // DELE erases by id and by index. Divergence: upstream routes
@@ -2918,7 +2990,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!cls.id.isEmpty()) {
@@ -2952,7 +3027,10 @@ public final class EsmFile {
                     esm.skipHSub();
                     deleted = true;
                 }
-                default -> esm.skipHSub();
+                default -> {
+                    esm.noteUnknownSubrecord();
+                    esm.skipHSub();
+                }
             }
         }
         if (!body.id.isEmpty()) {
@@ -3612,6 +3690,7 @@ public final class EsmFile {
                 deleted = true;
             } else {
                 esm.getSubName();
+                esm.noteUnknownSubrecord();
                 esm.skipHSub();
             }
         }

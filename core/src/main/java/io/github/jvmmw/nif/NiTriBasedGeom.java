@@ -9,4 +9,5 @@ public class NiTriBasedGeom extends NiAvObject {
     public int data = -1;
     public int skin = -1;
     public boolean strips;
+    public boolean lines;
 }

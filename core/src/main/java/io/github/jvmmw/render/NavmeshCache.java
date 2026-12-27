@@ -199,7 +199,8 @@ public final class NavmeshCache {
             String id = world + "/" + key;
             try {
                 float[] geom = NavmeshBaker.gatherTesRecast(collision, cell, tx, ty);
-                Tile baked = NavmeshBaker.bakeRecastTile(geom, tx, ty);
+                float[] avoid = NavmeshBaker.gatherTesAvoidRecast(collision, tx, ty);
+                Tile baked = NavmeshBaker.bakeRecastTile(geom, avoid, tx, ty);
                 if (baked != null) {
                     replace(world, baked);
                     markPatched(world, key);
@@ -256,7 +257,8 @@ public final class NavmeshCache {
                 }
                 bakedReady.remove(id);
                 float[] geom = NavmeshBaker.gatherTesRecast(collision, cell, tx, ty);
-                Tile baked = NavmeshBaker.bakeRecastTile(geom, tx, ty);
+                float[] avoid = NavmeshBaker.gatherTesAvoidRecast(collision, tx, ty);
+                Tile baked = NavmeshBaker.bakeRecastTile(geom, avoid, tx, ty);
                 if (baked != null) {
                     replace(world, baked);
                     markPatched(world, key);

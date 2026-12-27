@@ -16,11 +16,10 @@ import java.util.List;
  * a separate avoid list, never the ground soup {@link
  * #appendObjectTris} returns: upstream registers them with the
  * navigator as blocked {@code AreaType_null} areas
- * (navigatorimpl.cpp:51-63 @ f4bec41), but NavmeshBaker's
- * single-soup input has no blocked-area channel yet, so they are
- * retained here (owner-tagged, owner-removable, readable via
- * {@link #appendAvoidTris}) until that seam lands. No avoid snaps
- * means byte-identical ground behavior.
+ * (navigatorimpl.cpp:51-63 @ f4bec41). NavmeshBaker stamps them
+ * as blocked convex volumes via {@link #appendAvoidTris} (owner-
+ * tagged, owner-removable); they never enter the walkable soup.
+ * No avoid snaps means byte-identical ground behavior.
  */
 public final class CollisionTris {
     private final List<Chunk> chunks = new ArrayList<>();
@@ -241,7 +240,7 @@ public final class CollisionTris {
         }
     }
 
-    /** Whether any AvoidNode chunk is retained. No baker consumer yet; fail-open guard for the seam. */
+    /** Whether any AvoidNode chunk is retained (NavmeshBaker stamps them blocked; empty = plain bake). */
     public synchronized boolean hasAvoidTris() {
         return !avoidChunks.isEmpty();
     }

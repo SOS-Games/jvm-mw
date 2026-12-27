@@ -79,6 +79,13 @@ public final class NifFile {
                 yield n;
             }
             case "NiTriShape" -> new NiTriBasedGeom();
+            // NiLines upstream: NiTriBasedGeom with no own read
+            // (node.hpp:189-192 @ f4bec41); same AV+data+skin body.
+            case "NiLines" -> {
+                NiTriBasedGeom g = new NiTriBasedGeom();
+                g.lines = true;
+                yield g;
+            }
             case "NiTriStrips" -> {
                 NiTriBasedGeom g = new NiTriBasedGeom();
                 g.strips = true;
@@ -111,7 +118,15 @@ public final class NifFile {
                  "NiStringsExtraData" -> new ExtraStub(rec);
             case "NiVisController", "NiUVController", "NiAlphaController",
                  "NiMaterialColorController", "NiPathController",
-                 "NiLookAtController", "NiRollController" -> new ControllerStub(rec);
+                 "NiLookAtController", "NiLightColorController", "NiRollController" -> new ControllerStub(rec);
+            // 4.0.0.2 registrations upstream (niffile.cpp:98,111,115,
+            // 201-202,288-289,292 @ f4bec41) missing locally; readers below.
+            case "NiCamera" -> new NiCamera();
+            case "NiFlipController" -> new FlipControllerStub(rec);
+            case "NiPalette" -> new PaletteData(rec);
+            case "NiPixelData" -> new PixelData(rec);
+            case "NiLinesData" -> new LinesData(rec);
+            case "NiSkinPartition" -> new SkinPartitionData(rec);
             // Aliases upstream (controller.hpp:162 @ f4bec41; factory at
             // niffile.cpp:110 and :415 @ f4bec41): one retained class.
             case "NiParticleSystemController", "NiBSPArrayController" ->
@@ -229,6 +244,10 @@ public final class NifFile {
             }
             return;
         }
+        if (r instanceof NiCamera cam) {
+            readCamera(nif, cam);
+            return;
+        }
         if (r instanceof NiParticlesData pdata) {
             readParticlesData(nif, pdata);
             return;
@@ -243,6 +262,12 @@ public final class NifFile {
         }
         if (r instanceof NiParticleSystemController pc) {
             readParticleSystemController(nif, pc);
+            return;
+        }
+        // LinesData extends NiTriShapeData for the shared geometry
+        // prefix fields; it must dispatch before the tri branch.
+        if (r instanceof LinesData lines) {
+            readLinesData(nif, lines);
             return;
         }
         if (r instanceof NiTriShapeData data) {
@@ -414,6 +439,22 @@ public final class NifFile {
             readColorData(nif, data);
             return;
         }
+        if (r instanceof FlipControllerStub flip) {
+            readFlipController(nif, flip);
+            return;
+        }
+        if (r instanceof PaletteData palette) {
+            readPalette(nif, palette);
+            return;
+        }
+        if (r instanceof PixelData pixel) {
+            readPixelData(nif, pixel);
+            return;
+        }
+        if (r instanceof SkinPartitionData partitions) {
+            readSkinPartition(nif, partitions);
+            return;
+        }
         if (r instanceof MorpherControllerStub stub) {
             readMorpherController(nif, stub);
             return;
@@ -545,6 +586,14 @@ public final class NifFile {
     }
 
     private static void readGeometryData(NifStream nif, NiTriShapeData data) {
+        readGeometryDataPrefix(nif, data);
+        readGeometryDataTail(nif, data);
+    }
+
+    // NiGeometryData base (data.cpp:87-167 @ f4bec41) at VER_MW / 4.0.0.0:
+    // vertices, normals, bounding sphere, colors, dataFlags-as-UV-count,
+    // UV sets. Shared by tri data and NiLinesData (data.cpp:204-209).
+    private static void readGeometryDataPrefix(NifStream nif, NiTriShapeData data) {
         data.numVertices = nif.getU16();
         if (nif.getBool()) {
             data.vertices = new float[data.numVertices * 3];
@@ -578,6 +627,9 @@ public final class NifFile {
                 nif.skip(data.numVertices * 8);
             }
         }
+    }
+
+    private static void readGeometryDataTail(NifStream nif, NiTriShapeData data) {
         int numTriangles = nif.getU16();
         if (data.strips) {
             int numStrips = nif.getU16();
@@ -703,7 +755,7 @@ public final class NifFile {
         skipTimeController(nif);
         switch (stub.kind) {
             case "NiKeyframeController", "NiVisController", "NiAlphaController", "NiMaterialColorController",
-                 "NiRollController" -> nif.getI32();
+                 "NiLightColorController", "NiRollController" -> nif.getI32();
             case "NiUVController" -> {
                 nif.getU16();
                 nif.getI32();
@@ -966,6 +1018,184 @@ public final class NifFile {
                 }
             }
             default -> throw new IllegalArgumentException("Extra stub " + extra.kind);
+        }
+    }
+
+    // NiCamera (node.cpp:395-418 @ f4bec41): AVObject, frustum, viewport,
+    // scene link, unused word. Camera flags / orthographic are gated
+    // >= 10.1.0.0 and the >= 4.2.1.0 unused word absent at both
+    // supported versions (4.0.0.0 / VER_MW 4.0.0.2).
+    private static void readCamera(NifStream nif, NiCamera cam) {
+        readAvObject(nif, cam);
+        cam.left = nif.getF32();
+        cam.right = nif.getF32();
+        cam.top = nif.getF32();
+        cam.bottom = nif.getF32();
+        cam.nearDist = nif.getF32();
+        cam.farDist = nif.getF32();
+        cam.vLeft = nif.getF32();
+        cam.vRight = nif.getF32();
+        cam.vTop = nif.getF32();
+        cam.vBottom = nif.getF32();
+        cam.lodAdjust = nif.getF32();
+        cam.scene = nif.getI32();
+        nif.skip(4); // unused
+    }
+
+    // NiFlipController (controller.cpp:446-457 @ f4bec41): time-controller
+    // base, texture slot, flip start (overwrites inherited mTimeStart,
+    // base.hpp:39-42) and delta, then source list. The start/delta pair
+    // is gated <= 10.1.0.103, so always present at supported versions.
+    private static void readFlipController(NifStream nif, FlipControllerStub flip) {
+        skipTimeController(nif);
+        flip.texSlot = nif.getI32();
+        flip.flipStart = nif.getF32();
+        flip.delta = nif.getF32();
+        readIndexList(nif, flip.sources);
+    }
+
+    // NiPalette (data.cpp:555-567 @ f4bec41): uint8 useAlpha, uint32 count,
+    // count uint32 colors; only the first 256 are stored upstream, with an
+    // opaque alpha mask OR-ed in when useAlpha is false.
+    private static void readPalette(NifStream nif, PaletteData palette) {
+        palette.useAlpha = nif.getI8() != 0;
+        long numEntries = nif.getU32();
+        palette.numEntries = numEntries;
+        int alphaMask = palette.useAlpha ? 0 : 0xFF000000;
+        int stored = (int) Math.min(numEntries, 256);
+        palette.colors = new int[stored];
+        for (long i = 0; i < numEntries; i++) {
+            int color = nif.getI32();
+            if (i < 256) {
+                palette.colors[(int) i] = color | alphaMask;
+            }
+        }
+    }
+
+    // NiPixelData (data.cpp:294-305 @ f4bec41) at supported versions:
+    // pre-10.4.0.1 pixel format (data.cpp:254-264; pixel tiling gated
+    // >= 10.1.0.0 absent), palette link, mipmap table, then numPixels
+    // bytes (numFaces gated >= 10.4.0.2 absent, defaults to 1,
+    // data.hpp:183).
+    private static void readPixelData(NifStream nif, PixelData pixel) {
+        pixel.format = nif.getI32();
+        for (int i = 0; i < pixel.colorMasks.length; i++) {
+            pixel.colorMasks[i] = nif.getI32();
+        }
+        pixel.bitsPerPixel = nif.getI32();
+        for (int i = 0; i < pixel.compareBits.length; i++) {
+            pixel.compareBits[i] = nif.getI32();
+        }
+        pixel.palette = nif.getI32();
+        long mipmaps = nif.getU32();
+        if (mipmaps > nif.remaining() / 12) {
+            throw new IllegalStateException("NiPixelData mipmap table truncated");
+        }
+        pixel.bytesPerPixel = nif.getI32();
+        for (long i = 0; i < mipmaps; i++) {
+            PixelData.Mipmap m = new PixelData.Mipmap();
+            m.width = nif.getI32();
+            m.height = nif.getI32();
+            m.offset = nif.getI32();
+            pixel.mipmaps.add(m);
+        }
+        long numPixels = nif.getU32();
+        if (numPixels > nif.remaining()) {
+            throw new IllegalStateException("NiPixelData pixel data truncated");
+        }
+        pixel.data = new byte[(int) numPixels];
+        for (int i = 0; i < pixel.data.length; i++) {
+            pixel.data[i] = nif.getI8();
+        }
+    }
+
+    // NiLinesData (data.cpp:204-231 @ f4bec41): geometry prefix, then one
+    // connectivity flag byte per vertex; derived line index pairs follow
+    // upstream (flag bit 0 connects i to i+1, last wraps to 0).
+    private static void readLinesData(NifStream nif, LinesData data) {
+        readGeometryDataPrefix(nif, data);
+        data.connectFlags = new byte[data.numVertices];
+        for (int i = 0; i < data.connectFlags.length; i++) {
+            data.connectFlags[i] = nif.getI8();
+        }
+        if (data.numVertices < 2) {
+            return;
+        }
+        List<Short> lines = new ArrayList<>();
+        for (int i = 0; i < data.numVertices - 1; i++) {
+            if ((data.connectFlags[i] & 1) != 0) {
+                lines.add((short) i);
+                lines.add((short) (i + 1));
+            }
+        }
+        if ((data.connectFlags[data.numVertices - 1] & 1) != 0) {
+            lines.add((short) (data.numVertices - 1));
+            lines.add((short) 0);
+        }
+        data.lines = new short[lines.size()];
+        for (int i = 0; i < lines.size(); i++) {
+            data.lines[i] = lines.get(i);
+        }
+    }
+
+    // NiSkinPartition (data.cpp:446-463,465-522 @ f4bec41) at supported
+    // versions: presence flags gated >= 10.1.0.0 absent, so vertex map,
+    // weights and strips/triangles always follow; SSE/Bethesda tails
+    // absent. Element types per data.hpp:280-287. Derived true
+    // strips/triangles (data.cpp:505-521) are not retained.
+    private static void readSkinPartition(NifStream nif, SkinPartitionData out) {
+        long numPartitions = nif.getU32();
+        if (numPartitions > nif.remaining()) {
+            throw new IllegalStateException("NiSkinPartition table truncated");
+        }
+        for (long p = 0; p < numPartitions; p++) {
+            SkinPartitionData.Partition part = new SkinPartitionData.Partition();
+            part.numVertices = nif.getU16();
+            part.numTriangles = nif.getU16();
+            part.numBones = nif.getU16();
+            part.numStrips = nif.getU16();
+            part.bonesPerVertex = nif.getU16();
+            long weighted = (long) part.numVertices * part.bonesPerVertex;
+            if (weighted > nif.remaining()) {
+                throw new IllegalStateException("NiSkinPartition weights truncated");
+            }
+            part.bones = new short[part.numBones];
+            for (int i = 0; i < part.bones.length; i++) {
+                part.bones[i] = nif.getI16();
+            }
+            part.vertexMap = new short[part.numVertices];
+            for (int i = 0; i < part.vertexMap.length; i++) {
+                part.vertexMap[i] = nif.getI16();
+            }
+            part.weights = new float[(int) weighted];
+            for (int i = 0; i < part.weights.length; i++) {
+                part.weights[i] = nif.getF32();
+            }
+            int[] stripLengths = new int[part.numStrips];
+            for (int i = 0; i < stripLengths.length; i++) {
+                stripLengths[i] = nif.getU16();
+            }
+            if (part.numStrips > 0) {
+                for (int s : stripLengths) {
+                    short[] strip = new short[s];
+                    for (int i = 0; i < s; i++) {
+                        strip[i] = nif.getI16();
+                    }
+                    part.strips.add(strip);
+                }
+            } else {
+                part.triangles = new short[part.numTriangles * 3];
+                for (int i = 0; i < part.triangles.length; i++) {
+                    part.triangles[i] = nif.getI16();
+                }
+            }
+            if (nif.getI8() != 0) {
+                part.boneIndices = new byte[(int) weighted];
+                for (int i = 0; i < part.boneIndices.length; i++) {
+                    part.boneIndices[i] = nif.getI8();
+                }
+            }
+            out.partitions.add(part);
         }
     }
 
@@ -1245,6 +1475,100 @@ public final class NifFile {
         public int dataIndex = -1;
 
         MorpherControllerStub(String kind) {
+        }
+    }
+
+    /** NiCamera (node.hpp:205-218 @ f4bec41): frustum, viewport, scene link. */
+    public static final class NiCamera extends NiAvObject {
+        public float left;
+        public float right;
+        public float top;
+        public float bottom;
+        public float nearDist;
+        public float farDist;
+        public float vLeft;
+        public float vRight;
+        public float vTop;
+        public float vBottom;
+        public float lodAdjust;
+        public int scene = -1;
+    }
+
+    /** NiFlipController (controller.hpp:298-306 @ f4bec41): slot, flip timing, sources. */
+    public static final class FlipControllerStub extends NifRecord {
+        public int texSlot;
+        public float flipStart;
+        public float delta;
+        public final List<Integer> sources = new ArrayList<>();
+
+        FlipControllerStub(String kind) {
+        }
+    }
+
+    /** NiPalette (data.hpp:350-353 @ f4bec41): first 256 entries, alpha mask applied. */
+    public static final class PaletteData extends NifRecord {
+        public boolean useAlpha;
+        public long numEntries;
+        public int[] colors = new int[0];
+
+        PaletteData(String kind) {
+        }
+    }
+
+    /** NiPixelData (data.hpp:168-188 @ f4bec41): format header, mipmaps, pixel bytes. */
+    public static final class PixelData extends NifRecord {
+        public int format;
+        public final int[] colorMasks = new int[4];
+        public int bitsPerPixel;
+        public final int[] compareBits = new int[2];
+        public int palette = -1;
+        public int bytesPerPixel;
+        public final List<Mipmap> mipmaps = new ArrayList<>();
+        public byte[] data = new byte[0];
+
+        PixelData(String kind) {
+        }
+
+        public static final class Mipmap {
+            public int width;
+            public int height;
+            public int offset;
+        }
+    }
+
+    /**
+     * NiLinesData (data.hpp:64 @ f4bec41): geometry prefix fields inherited
+     * from NiTriShapeData storage, plus per-vertex connectivity flags and
+     * the derived line index pairs. {@code triangles} stays empty, so
+     * triangle consumers skip it.
+     */
+    public static final class LinesData extends NiTriShapeData {
+        public byte[] connectFlags = new byte[0];
+        public short[] lines = new short[0];
+
+        LinesData(String kind) {
+        }
+    }
+
+    /** NiSkinPartition (data.hpp:278-301 @ f4bec41): per-partition skinning tables. */
+    public static final class SkinPartitionData extends NifRecord {
+        public final List<Partition> partitions = new ArrayList<>();
+
+        SkinPartitionData(String kind) {
+        }
+
+        public static final class Partition {
+            public int numVertices;
+            public int numTriangles;
+            public int numBones;
+            public int numStrips;
+            public int bonesPerVertex;
+            public short[] bones = new short[0];
+            public short[] vertexMap = new short[0];
+            public float[] weights = new float[0];
+            public final List<short[]> strips = new ArrayList<>();
+            public short[] triangles = new short[0];
+            public byte[] boneIndices = new byte[0];
         }
     }
 }

@@ -23,6 +23,17 @@ import java.util.Optional;
  * the center cell from land and CollisionMesh shack tris. Cracked sqlite tiles are
  * rebaked one Recast square at a time in TES space so they join the live
  * mesh. Straight wander dests query the same tiles through Detour.
+ *
+ * <p>AvoidNode triangles (CollisionTris avoid list) never enter the
+ * walkable soup: recast4j 1.5.7 TriMesh/InputGeomProvider carry no
+ * per-triangle area (RecastVoxelization assigns the single walkable
+ * areaMod to every soup triangle), so each avoid triangle stamps a
+ * blocked convex volume instead — the recast4j-native area channel
+ * RecastBuilder applies in buildCompactHeightfield. Upstream stamps
+ * the same AreaType_null at rasterize time (navigatorimpl.cpp:54-63,
+ * areatype.hpp:10, makenavmesh.cpp:200-222 @ f4bec41); region
+ * building skips null cells, so stamped footprints bake no polys.
+ * No avoid triangles = no volumes = byte-identical bake.
  */
 public final class NavmeshBaker {
     public static final float SCALE = 0.029411764705882353f;
@@ -34,6 +45,9 @@ public final class NavmeshBaker {
     private static final int TILE_SIZE = 128;
     private static final int BORDER = 16;
     private static final float LIFT = 6f;
+    /** Blocked area id for AvoidNode stamps: RC_NULL_AREA (areatype.hpp:10 @ f4bec41). */
+    static final int AVOID_AREA = 0;
+    private static final AreaModification AVOID_AREA_MOD = new AreaModification(AVOID_AREA);
     public static String lastBakeWhy = "";
 
     static float walkableHeight() {
@@ -83,6 +97,8 @@ public final class NavmeshBaker {
             }
         }
         collision.appendObjectTris(minX, maxX, minZ, maxZ, gl);
+        FloatBuf glAvoid = new FloatBuf();
+        collision.appendAvoidTris(minX, maxX, minZ, maxZ, glAvoid);
         if (gl.size() < 9) {
             return out;
         }
@@ -95,6 +111,11 @@ public final class NavmeshBaker {
             faces[i / 3] = i / 3;
         }
         SimpleInputGeomProvider geom = new SimpleInputGeomProvider(verts, faces);
+        float[] avoidRecast = new float[glAvoid.size()];
+        for (int i = 0; i < glAvoid.size(); i++) {
+            avoidRecast[i] = glAvoid.get(i) * SCALE;
+        }
+        stampAvoidConvexVolumes(geom, avoidRecast);
         RecastConfig cfg = recastConfig();
         RecastBuilder builder = new RecastBuilder();
         @SuppressWarnings("unchecked")
@@ -153,10 +174,16 @@ public final class NavmeshBaker {
      * db tile without rebaking the rest of Town.
      */
     public static NavmeshCache.Tile bakeRecastTile(CollisionTris collision, EsmFile.LoadedCell cell, int tx, int ty) {
-        return bakeRecastTile(gatherTesRecast(collision, cell, tx, ty), tx, ty);
+        return bakeRecastTile(gatherTesRecast(collision, cell, tx, ty),
+            gatherTesAvoidRecast(collision, tx, ty), tx, ty);
     }
 
     public static NavmeshCache.Tile bakeRecastTile(float[] packed, int tx, int ty) {
+        return bakeRecastTile(packed, null, tx, ty);
+    }
+
+    /** Bake one TES recast tile, stamping packedAvoid (Recast-space avoid triples; null/empty = none) as blocked volumes. */
+    public static NavmeshCache.Tile bakeRecastTile(float[] packed, float[] packedAvoid, int tx, int ty) {
         if (packed == null || packed.length < 9) {
             return null;
         }
@@ -165,6 +192,7 @@ public final class NavmeshBaker {
             faces[i] = i;
         }
         SimpleInputGeomProvider geom = new SimpleInputGeomProvider(packed, faces);
+        stampAvoidConvexVolumes(geom, packedAvoid);
         RecastConfig cfg = recastConfig();
         float ymin = packed[1];
         float ymax = packed[1];
@@ -251,6 +279,182 @@ public final class NavmeshBaker {
             recast.add(-gl.get(i + 2) * SCALE);
         }
         return recast.toArray();
+    }
+
+    /**
+     * AvoidNode triangles for one TES recast tile as Recast-space triples,
+     * mirroring gatherTesRecast's GL->recast conversion (x, height, -z,
+     * all * SCALE) over the same tile+border box. Empty when the tile has
+     * no avoid chunks (or collision is null), so callers stay fail-open.
+     */
+    public static float[] gatherTesAvoidRecast(CollisionTris collision, int tx, int ty) {
+        if (collision == null) {
+            return new float[0];
+        }
+        float tileTes = TILE_SIZE * CELL_SIZE / SCALE;
+        float pad = BORDER * CELL_SIZE / SCALE;
+        float minX = tx * tileTes - pad;
+        float maxX = (tx + 1) * tileTes + pad;
+        float minY = ty * tileTes - pad;
+        float maxY = (ty + 1) * tileTes + pad;
+        FloatBuf gl = new FloatBuf();
+        collision.appendAvoidTris(minX, maxX, -maxY, -minY, gl);
+        FloatBuf recast = new FloatBuf();
+        for (int i = 0; i + 2 < gl.size(); i += 3) {
+            recast.add(gl.get(i) * SCALE);
+            recast.add(gl.get(i + 1) * SCALE);
+            recast.add(-gl.get(i + 2) * SCALE);
+        }
+        return recast.toArray();
+    }
+
+    /**
+     * Stamp Recast-space avoid triples as blocked (AreaType_null)
+     * convex volumes on geom, one per triangle: the triangle's XZ
+     * footprint over its Y band (padded one cell), expanded by the
+     * walkable radius. Expansion matches upstream order, where null
+     * spans exist before erosion (makenavmesh.cpp:221-222 rasterize,
+     * :447-451 compact+erode @ f4bec41) while recast4j stamps after
+     * erosion (RecastBuilder.buildCompactHeightfield). Returns the
+     * volume count; null/short input adds nothing. Triangles are 9
+     * floats (x, y, z) * 3; a trailing partial triangle is ignored.
+     */
+    static int stampAvoidConvexVolumes(SimpleInputGeomProvider geom, float[] recastAvoidTris) {
+        if (geom == null || recastAvoidTris == null || recastAvoidTris.length < 9) {
+            return 0;
+        }
+        float expand = walkableRadius();
+        int added = 0;
+        for (int i = 0; i + 8 < recastAvoidTris.length; i += 9) {
+            float[] tri = new float[9];
+            System.arraycopy(recastAvoidTris, i, tri, 0, 9);
+            float ymin = Math.min(tri[1], Math.min(tri[4], tri[7]));
+            float ymax = Math.max(tri[1], Math.max(tri[4], tri[7]));
+            geom.addConvexVolume(offsetAvoidTriangle(tri, expand),
+                ymin - CELL_HEIGHT, ymax + CELL_HEIGHT, AVOID_AREA_MOD);
+            added++;
+        }
+        return added;
+    }
+
+    /**
+     * XZ-offset one Recast-space triangle (9 floats) outward by expand
+     * (recast units): offset edge lines intersected at new corners,
+     * winding preserved, corner displacement clamped. Y components
+     * pass through per corner. A degenerate XZ triangle (segment or
+     * point, e.g. a vertical wall) becomes a rectangle strip (square
+     * for a point) so it still stamps. expand <= 0 returns a copy.
+     */
+    static float[] offsetAvoidTriangle(float[] tri, float expand) {
+        if (tri == null) {
+            return new float[9];
+        }
+        float[] copy = new float[9];
+        System.arraycopy(tri, 0, copy, 0, Math.min(9, tri.length));
+        if (tri.length < 9 || expand <= 0f) {
+            return copy;
+        }
+        float[] xs = {tri[0], tri[3], tri[6]};
+        float[] zs = {tri[2], tri[5], tri[8]};
+        float cx = (xs[0] + xs[1] + xs[2]) / 3f;
+        float cz = (zs[0] + zs[1] + zs[2]) / 3f;
+        float area2 = (xs[1] - xs[0]) * (zs[2] - zs[0]) - (xs[2] - xs[0]) * (zs[1] - zs[0]);
+        float maxEdge2 = 0f;
+        for (int e = 0; e < 3; e++) {
+            float ddx = xs[(e + 1) % 3] - xs[e];
+            float ddz = zs[(e + 1) % 3] - zs[e];
+            maxEdge2 = Math.max(maxEdge2, ddx * ddx + ddz * ddz);
+        }
+        if (Math.abs(area2) > 1e-6f * maxEdge2) {
+            float[] ox = new float[3];
+            float[] oz = new float[3];
+            float[] ex = new float[3];
+            float[] ez = new float[3];
+            for (int e = 0; e < 3; e++) {
+                int a = e;
+                int b = (e + 1) % 3;
+                float ddx = xs[b] - xs[a];
+                float ddz = zs[b] - zs[a];
+                float len = (float) Math.sqrt(ddx * ddx + ddz * ddz);
+                float nx = -ddz / len;
+                float nz = ddx / len;
+                float mx = (xs[a] + xs[b]) * 0.5f - cx;
+                float mz = (zs[a] + zs[b]) * 0.5f - cz;
+                if (nx * mx + nz * mz < 0f) {
+                    nx = -nx;
+                    nz = -nz;
+                }
+                ex[e] = ddx;
+                ez[e] = ddz;
+                ox[e] = xs[a] + nx * expand;
+                oz[e] = zs[a] + nz * expand;
+            }
+            float limit = expand * 4f + (float) Math.sqrt(maxEdge2);
+            float[] expanded = new float[9];
+            for (int v = 0; v < 3; v++) {
+                int prev = (v + 2) % 3;
+                float d1x = ex[prev];
+                float d1z = ez[prev];
+                float d2x = ex[v];
+                float d2z = ez[v];
+                float det = d1x * d2z - d2x * d1z;
+                float vx = xs[v];
+                float vz = zs[v];
+                if (Math.abs(det) > 1e-12f) {
+                    float rx = ox[v] - ox[prev];
+                    float rz = oz[v] - oz[prev];
+                    float t = (rx * d2z - rz * d2x) / det;
+                    vx = ox[prev] + d1x * t;
+                    vz = oz[prev] + d1z * t;
+                    float dvx = vx - xs[v];
+                    float dvz = vz - zs[v];
+                    float dist = (float) Math.sqrt(dvx * dvx + dvz * dvz);
+                    if (dist > limit && dist > 0f) {
+                        vx = xs[v] + dvx / dist * limit;
+                        vz = zs[v] + dvz / dist * limit;
+                    }
+                }
+                expanded[v * 3] = vx;
+                expanded[v * 3 + 1] = tri[v * 3 + 1];
+                expanded[v * 3 + 2] = vz;
+            }
+            return expanded;
+        }
+        // Degenerate XZ: farthest pair is the strip spine.
+        float sx = xs[0];
+        float sz = zs[0];
+        float exx = xs[0];
+        float ezz = zs[0];
+        float best = -1f;
+        for (int e = 0; e < 3; e++) {
+            int a = e;
+            int b = (e + 1) % 3;
+            float ddx = xs[b] - xs[a];
+            float ddz = zs[b] - zs[a];
+            float d2 = ddx * ddx + ddz * ddz;
+            if (d2 > best) {
+                best = d2;
+                sx = xs[a];
+                sz = zs[a];
+                exx = xs[b];
+                ezz = zs[b];
+            }
+        }
+        if (best <= 1e-18f) {
+            return new float[] {
+                sx - expand, 0f, sz - expand,
+                sx + expand, 0f, sz - expand,
+                sx + expand, 0f, sz + expand,
+                sx - expand, 0f, sz + expand};
+        }
+        float len = (float) Math.sqrt(best);
+        float nx = -(ezz - sz) / len * expand;
+        float nz = (exx - sx) / len * expand;
+        return new float[] {
+            sx + nx, 0f, sz + nz,
+            exx + nx, 0f, ezz + nz,
+            exx - nx, 0f, ezz - nz,
+            sx - nx, 0f, sz - nz};
     }
 
     /** Fills the thin TES cell-edge crack Recast otherwise erodes away. */
