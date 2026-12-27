@@ -583,6 +583,19 @@ targets deferred). Left behind: per-step child re-pose with
 node-path retention, terrain consumption of authored normals,
 and the remaining pool below.
 
+### Batch AS — shipped, with seams left
+
+Animated collision children re-pose per step (exact-change gate,
+delta in baked root space) with record-index node stamps
+preferred over name resolution; save import converts CSTA
+disabled refs and placed locks (deleted/spawned/moved refs,
+water level, respawn timers, and fog have no sinks yet); content
+loading tracks unknown subrecords in strict mode (lenient
+parsing unchanged, counts logged, SNDG/placeable/LAND readers
+wired). Left behind: non-uniform child scale fidelity, the
+remaining reader families for strict notes, CSTA sink remainders,
+and the pool below.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -601,8 +614,6 @@ VISUAL need a GL run to confirm.
 
 - Collider remainders: NavmeshBaker blocked-area stamping,
   skinned-geometry shapes (routing in AN, avoid snaps in AQ). M
-- Animated compound collision shapes: per-step child re-pose,
-  node-path retention (rules AO, slices + skip AP, cooking AR). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -615,14 +626,15 @@ VISUAL need a GL run to confirm.
 
 ### Systems and correctness
 
-- Discovery leftovers (Batch AO sweep): strict unknown-subrecord
-  option, NIF unknown-block audit (PluginGmsts DELE in AQ, LAND
-  VNML/VCLR retention in AR). S each
+- Discovery leftovers (Batch AO sweep): NIF unknown-block audit,
+  strict notes for remaining reader families (option + SNDG/
+  placeable/LAND shipped in Batch AS; DELE in AQ, LAND in AR). S each
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA changed-cell state, per-ref HLOC locals, GSCR target
-  content-file remapping, Lua/input/window state,
-  format-version gate (faction AL, quest AN, dialogue AQ,
-  globals AR; writes stay disabled by design). M
+  CSTA deleted/spawned/moved refs, water level, respawn, fog
+  sinks; per-ref HLOC locals; GSCR target content-file
+  remapping; Lua/input/window state; format-version gate
+  (faction AL, quest AN, dialogue AQ, globals AR, CSTA core
+  AS; writes stay disabled by design). M
 
 ## After batch 17
 
