@@ -572,6 +572,17 @@ Left behind: NavmeshBaker blocked-area stamping (its input
 provider has no per-triangle area channel), skinned-geometry
 collision shapes, and the remaining pool below.
 
+### Batch AR — shipped, with seams left
+
+Animated meshes now cook true compound shapes (one child per
+baked geometry slice, fail-open to flat cooking); LAND records
+retain DATA flags plus VNML/VCLR byte arrays (terrain shading
+stays VHGT-derived by design); save import converts GSCR global
+script state (locals blobs included, content-file remapping of
+targets deferred). Left behind: per-step child re-pose with
+node-path retention, terrain consumption of authored normals,
+and the remaining pool below.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -590,9 +601,8 @@ VISUAL need a GL run to confirm.
 
 - Collider remainders: NavmeshBaker blocked-area stamping,
   skinned-geometry shapes (routing in AN, avoid snaps in AQ). M
-- Animated compound collision shapes: compound cooking,
-  per-step child re-pose, node-path retention (signal slices
-  and re-pose skip shipped in Batch AP; motion rules in AO). M
+- Animated compound collision shapes: per-step child re-pose,
+  node-path retention (rules AO, slices + skip AP, cooking AR). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -606,13 +616,13 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - Discovery leftovers (Batch AO sweep): strict unknown-subrecord
-  option, LAND VNML/VCLR retention, NIF unknown-block audit
-  (PluginGmsts DELE shipped in Batch AQ). S each
+  option, NIF unknown-block audit (PluginGmsts DELE in AQ, LAND
+  VNML/VCLR retention in AR). S each
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA changed-cell state, GSCR global script state,
-  Lua/input/window state, format-version gate (faction
-  reputation in AL, quest stages in AN, dialogue state in AQ;
-  writes stay disabled by design). M
+  CSTA changed-cell state, per-ref HLOC locals, GSCR target
+  content-file remapping, Lua/input/window state,
+  format-version gate (faction AL, quest AN, dialogue AQ,
+  globals AR; writes stay disabled by design). M
 
 ## After batch 17
 
