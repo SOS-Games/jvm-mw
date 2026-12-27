@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * boundary, occluder seams, emitter behaviour driven headless
  * like RainEmitterTest/WeatherParticlesTest, and the live
  * retest (column-change / interval due-ness, round-robin budget,
- * mid-flight kills) mirroring upstream's per-frame discard
+ * mid-flight hide/unhide) mirroring upstream's per-frame discard
  * (sky.cpp:575, objects.frag:120 @ f4bec41).
  */
 class PrecipOcclusionTest {
@@ -326,10 +326,10 @@ class PrecipOcclusionTest {
     }
 
     @Test
-    void rainRetestKillsDropsThatWrapUnderRoof() {
+    void rainRetestHidesDropsThatWrapUnderRoof() {
         // Hidden east of x=10000. Frame 1 spawns west (visible); the
         // camera teleport wraps the live drops into hidden columns,
-        // where the column-change retest kills them (64 drops, inside
+        // where the column-change retest hides them (64 drops, inside
         // one frame's budget). Null/visible twins keep matching.
         WeatherTable.Row rain = WeatherTable.fromFallback().row(WeatherState.RAIN);
         RainEmitter plain = new RainEmitter(new Random(7));
@@ -349,7 +349,7 @@ class PrecipOcclusionTest {
         stepRainAt(eastHidden, rain, 20000f);
         assertEquals(plain.liveCount(), visible.liveCount(), "visible retest keeps drops");
         assertTrue(plain.liveCount() > 0, "null twin survives teleport " + plain.liveCount());
-        assertEquals(0, eastHidden.liveCount(), "wrapped-under-roof drops retest-killed");
+        assertEquals(0, eastHidden.liveCount(), "wrapped-under-roof drops retest-hidden");
     }
 
     @Test
@@ -375,7 +375,7 @@ class PrecipOcclusionTest {
     }
 
     @Test
-    void weatherRetestKillsParticlesThatWrapUnderRoof() {
+    void weatherRetestHidesParticlesThatWrapUnderRoof() {
         WeatherTable.Row ash = WeatherTable.fromFallback().row(WeatherState.ASHSTORM);
         WeatherParticles plain = new WeatherParticles(new Random(7));
         WeatherParticles visible = new WeatherParticles(new Random(7));
@@ -394,6 +394,86 @@ class PrecipOcclusionTest {
         stepAshAt(eastHidden, ash, 20000f);
         assertEquals(plain.liveCount(), visible.liveCount(), "visible retest keeps particles");
         assertTrue(plain.liveCount() > 0);
-        assertEquals(0, eastHidden.liveCount(), "wrapped-under-roof particles retest-killed");
+        assertEquals(0, eastHidden.liveCount(), "wrapped-under-roof particles retest-hidden");
+    }
+
+    // ---- Covered -> uncovered flips (hide, never kill) ----
+
+    private static void stepRainDtAt(RainEmitter emitter, WeatherTable.Row rain, float dt, float camX) {
+        emitter.step(dt, camX, 0f, 1000f, 0f, 1f, 0f, rain, 1f, 0f, 575f, true);
+    }
+
+    @Test
+    void rainHiddenDropsReemergeWhenUncoveredWithoutRespawn() {
+        // Tiny-dt frames after the spawn frame: ageing/emission are
+        // negligible, so any live drop later is a frame-1 drop that
+        // was hidden under the east roof and retested visible on
+        // the trip back west — the same drop, not a respawn.
+        WeatherTable.Row rain = WeatherTable.fromFallback().row(WeatherState.RAIN);
+        RainEmitter emitter = new RainEmitter(new Random(7));
+        emitter.setOccluder(new PrecipOccluder((x, y) -> x > 10000f ? FAR : -FAR,
+                (x, y, from) -> Float.NaN));
+        stepRain(emitter, rain, 1);
+        int spawned = emitter.liveCount();
+        assertTrue(spawned > 0, "spawn frame visible " + spawned);
+        stepRainDtAt(emitter, rain, 0.001f, 20000f);
+        assertEquals(0, emitter.liveCount(), "wrapped east, retest-hidden");
+        stepRainDtAt(emitter, rain, 0.001f, 20000f);
+        assertEquals(0, emitter.liveCount(), "still covered east");
+        stepRainDtAt(emitter, rain, 0.001f, 0f);
+        assertTrue(emitter.liveCount() >= spawned,
+                "covered->uncovered re-emerges the same drops: "
+                        + emitter.liveCount() + " >= " + spawned);
+    }
+
+    @Test
+    void rainClearingOccluderUnhidesHiddenDrops() {
+        // Gate-off path: dropping the occluder mid-hide makes the
+        // hidden drops visible again (fail-open), exactly the null
+        // emitter's spawn/movement behaviour.
+        WeatherTable.Row rain = WeatherTable.fromFallback().row(WeatherState.RAIN);
+        RainEmitter emitter = new RainEmitter(new Random(7));
+        emitter.setOccluder(new PrecipOccluder((x, y) -> x > 10000f ? FAR : -FAR,
+                (x, y, from) -> Float.NaN));
+        stepRain(emitter, rain, 1);
+        int spawned = emitter.liveCount();
+        assertTrue(spawned > 0);
+        stepRainDtAt(emitter, rain, 0.001f, 20000f);
+        assertEquals(0, emitter.liveCount(), "hidden east");
+        emitter.setOccluder(null);
+        stepRainDtAt(emitter, rain, 0.001f, 20000f);
+        assertTrue(emitter.liveCount() >= spawned,
+                "gate-off unhides: " + emitter.liveCount() + " >= " + spawned);
+    }
+
+    private static void stepAshDtAt(WeatherParticles emitter, WeatherTable.Row ash, float dt, float camX) {
+        emitter.step(dt, camX, 0f, 1000f, 0f, 1f, 0f, ash, 1f, 10f, true);
+    }
+
+    @Test
+    void weatherHiddenParticlesReemergeWhenUncovered() {
+        // In-column cover: the roof flips on over a stationary
+        // camera, the 30-frame interval retest hides the spawn
+        // frame's particles, and uncovering plus a column change
+        // (tiny dt, so emission/ageing stay negligible) retests
+        // the same particles visible.
+        WeatherTable.Row ash = WeatherTable.fromFallback().row(WeatherState.ASHSTORM);
+        WeatherParticles emitter = new WeatherParticles(new Random(7));
+        float[] roof = {-FAR};
+        emitter.setOccluder(new PrecipOccluder((x, y) -> roof[0],
+                (x, y, from) -> Float.NaN));
+        stepAsh(emitter, ash, 1);
+        int spawned = emitter.liveCount();
+        assertTrue(spawned > 0, "spawn frame visible " + spawned);
+        roof[0] = FAR;
+        for (int i = 0; i < 35; i++) {
+            stepAshDtAt(emitter, ash, 0.001f, 0f);
+        }
+        assertEquals(0, emitter.liveCount(), "interval retest hid everything under the roof");
+        roof[0] = -FAR;
+        stepAshDtAt(emitter, ash, 0.001f, 10000f);
+        assertTrue(emitter.liveCount() >= spawned,
+                "covered->uncovered re-emerges the same particles: "
+                        + emitter.liveCount() + " >= " + spawned);
     }
 }

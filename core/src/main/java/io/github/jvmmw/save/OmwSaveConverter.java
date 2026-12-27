@@ -38,9 +38,12 @@ import java.util.Set;
  * only 31..37 converts; anything else is refused with an
  * {@link IOException} before a snapshot is built (callers fail open
  * to a normal boot). Within 31..37 no converted family varies: the
- * 31/34/35/36 thresholds touch active spells/effects and Lua paths
- * this converter does not read, and 32 only rebuilds the id index
- * ({@code worldimp.cpp:448-452 @ f4bec41}).
+ * 31/34/35 thresholds touch active spells/effects this converter
+ * does not read, 32 only rebuilds the id index
+ * ({@code worldimp.cpp:448-452 @ f4bec41}), and the 36
+ * {@code LUAS} path-vs-id branch is handled by the {@code LUAM}
+ * reader's version gate ({@code luascripts.cpp:169-176} +
+ * {@code formatversion.hpp:33-34 @ f4bec41}).
  *
  * <p>Converted: the {@code SavedGame} header block
  * ({@code savedgame.cpp:17-45}), the {@code PLAY} player record
@@ -98,9 +101,19 @@ import java.util.Set;
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
  * World state (actors {@code NPC_}/ {@code CREA}, active
- * spells/effects, and Lua state) is not converted: cells reload
- * from the ESM like they
- * do for native Java saves (see {@link SaveSnapshot} omissions).
+ * spells/effects) is not converted: cells reload from the ESM like
+ * they do for native Java saves (see {@link SaveSnapshot}
+ * omissions). The {@code LUAM} Lua-manager record (simulation
+ * time, last-generated ref, {@code LUAP} script paths, global
+ * script saved data and timers, pending {@code LUAE} events;
+ * {@code luamanagerimp.cpp:728-771 @ f4bec41}) is parsed verbatim
+ * into {@link Result#luaInputWindow()}
+ * ({@link LuaInputWindowSaveState}); the {@code INPU} input record
+ * (control toggles only — key/controller bindings save to user
+ * config, not the save) and the {@code GMAP}/{@code KEYS}/
+ * {@code ASPL}/{@code MARK} window records are captured verbatim
+ * raw there too. Per-ref local Lua script state inside
+ * {@code ObjectState} tails stays skipped (cursor-synced).
  *
  * <p>Rotation mapping: OpenMW {@code POS_} euler radians
  * (x=pitch, z=yaw about the TES up axis) map to this port's degrees
@@ -116,6 +129,9 @@ public final class OmwSaveConverter {
     /** Newest converted save format ({@code CurrentSaveGameFormatVersion}, formatversion.hpp:34 @ f4bec41). */
     public static final int MAX_SUPPORTED_FORMAT_VERSION = 37;
 
+    /** Last format whose {@code LuaScripts} {@code LUAS} payload is a script-path string, not an int32 id ({@code MaxLuaScriptPathFormatVersion}, formatversion.hpp:33 @ f4bec41). */
+    private static final int MAX_LUA_SCRIPT_PATH_FORMAT_VERSION = 36;
+
     /** Player base identity scanned from an ESM {@code NPC_} record. */
     public record PlayerBase(String raceId, String birthsignId, boolean female,
                              String headId, String hairId, String classId) {
@@ -127,7 +143,8 @@ public final class OmwSaveConverter {
     /** Converted snapshot plus human-readable conversion notes. */
     public record Result(SaveSnapshot snapshot, List<String> notes,
                          CellStateRemainders cellRemainders,
-                         CellRefScriptLocals refScriptLocals) {
+                         CellRefScriptLocals refScriptLocals,
+                         LuaInputWindowSaveState luaInputWindow) {
 
         public Result(SaveSnapshot snapshot, List<String> notes) {
             this(snapshot, notes, CellStateRemainders.empty());
@@ -138,12 +155,21 @@ public final class OmwSaveConverter {
             this(snapshot, notes, cellRemainders, CellRefScriptLocals.empty());
         }
 
+        public Result(SaveSnapshot snapshot, List<String> notes,
+                      CellStateRemainders cellRemainders,
+                      CellRefScriptLocals refScriptLocals) {
+            this(snapshot, notes, cellRemainders, refScriptLocals,
+                LuaInputWindowSaveState.empty());
+        }
+
         public Result {
             notes = notes == null ? List.of() : List.copyOf(notes);
             cellRemainders = cellRemainders == null
                 ? CellStateRemainders.empty() : cellRemainders;
             refScriptLocals = refScriptLocals == null
                 ? CellRefScriptLocals.empty() : refScriptLocals;
+            luaInputWindow = luaInputWindow == null
+                ? LuaInputWindowSaveState.empty() : luaInputWindow;
         }
     }
 
@@ -194,7 +220,7 @@ public final class OmwSaveConverter {
         List<String> notes = new ArrayList<>(result.notes());
         notes.addAll(scanNotes);
         return new Result(result.snapshot(), List.copyOf(notes),
-            result.cellRemainders(), result.refScriptLocals());
+            result.cellRemainders(), result.refScriptLocals(), result.luaInputWindow());
     }
 
     /**
@@ -466,6 +492,19 @@ public final class OmwSaveConverter {
         private final List<CellRefScriptLocals.Entry> refLocals =
             new ArrayList<>();
         private int hlocSkipped;
+        // Batch AY W2: LUAM + INPU/window verbatim capture.
+        private boolean luaSeen;
+        private boolean luaHasSimulationTime;
+        private double luaSimulationTime;
+        private boolean luaHasLastGenerated;
+        private int luaLastGeneratedIndex;
+        private int luaLastGeneratedContentFile;
+        private final List<String> luaScriptPaths = new ArrayList<>();
+        private final List<LuaInputWindowSaveState.GlobalScript> luaGlobalScripts = new ArrayList<>();
+        private final List<LuaInputWindowSaveState.LuaEvent> luaEvents = new ArrayList<>();
+        private final List<LuaInputWindowSaveState.RawRecord> luaInputRecords = new ArrayList<>();
+        private final List<LuaInputWindowSaveState.RawRecord> luaWindowRecords = new ArrayList<>();
+        private int luaSkipped;
         private int journalSkipped;
         private int questSkipped;
         private int questsFinished;
@@ -501,6 +540,9 @@ public final class OmwSaveConverter {
                     case "GSCR" -> readGlobalScript(subs);
                     case "CSTA" -> readCellState(subs);
                     case "WTHR" -> readWeather(subs);
+                    case "LUAM" -> readLuaManager(subs);
+                    case "INPU" -> captureRawRecord("INPU", subs, luaInputRecords);
+                    case "GMAP", "KEYS", "ASPL", "MARK" -> captureRawRecord(type, subs, luaWindowRecords);
                     default -> {
                     }
                 }
@@ -513,7 +555,7 @@ public final class OmwSaveConverter {
                     + MAX_SUPPORTED_FORMAT_VERSION + ")");
             }
             return new Result(buildSnapshot(), List.copyOf(notes),
-                buildRemainders(), buildRefLocals());
+                buildRemainders(), buildRefLocals(), buildLuaInputWindow());
         }
 
         // ---- byte helpers ----
@@ -549,6 +591,10 @@ public final class OmwSaveConverter {
 
         private float floatSub(Sub sub) {
             return sub.size() >= 4 ? f32(sub.off()) : 0f;
+        }
+
+        private byte[] bytesSub(Sub sub) {
+            return Arrays.copyOfRange(b, sub.off(), sub.off() + sub.size());
         }
 
         private List<Sub> subs(int dataOff, int size) {
@@ -1286,10 +1332,141 @@ public final class OmwSaveConverter {
             return data;
         }
 
+        // ---- LUAM record (Batch AY W2): verbatim Lua-manager state ----
+        // Layout (luamanagerimp.cpp:728-741 write, :743-771 read
+        // @ f4bec41): LUAW simulation-time double, wide FRMR
+        // last-generated FormId (esmwriter.cpp:343-349), LUAP
+        // script-path strings (configuration.cpp:208-212), global
+        // LuaScripts (LUAS + opt LUAD + LUAT/LUAC/LUAD timer groups;
+        // luascripts.cpp:193-210), LUAE events (name + wide FRMR +
+        // opt LUAD; luaevents.cpp:64-70,101-114). The LUAS payload
+        // branches on the save format version: path string at
+        // <=36, int32 id at 37 (luascripts.cpp:169-176). LUAD blobs
+        // stay raw bytes (LuaUtil serialization; decode is the
+        // integrator's seam). Fail-open like HLOC: a short
+        // LUAW/FRMR/LUAT/LUAS-id drops that piece and counts
+        // luaSkipped; an absent LUAM never touches the notes.
+        private void readLuaManager(List<Sub> subs) {
+            luaSeen = true;
+            Cursor cursor = new Cursor(subs);
+            Sub luaw = cursor.take("LUAW");
+            if (luaw != null) {
+                if (luaw.size() >= 8) {
+                    luaHasSimulationTime = true;
+                    luaSimulationTime = f64(luaw.off());
+                } else {
+                    luaSkipped++;
+                }
+            }
+            Sub frmr = cursor.take("FRMR");
+            if (frmr != null) {
+                if (frmr.size() >= 8) {
+                    luaHasLastGenerated = true;
+                    luaLastGeneratedIndex = i32(frmr.off());
+                    luaLastGeneratedContentFile = i32(frmr.off() + 4);
+                } else {
+                    luaSkipped++;
+                }
+            }
+            while (cursor.at("LUAP")) {
+                luaScriptPaths.add(plainSub(cursor.next()));
+            }
+            while (cursor.at("LUAS")) {
+                Sub luas = cursor.next();
+                String path = null;
+                Integer id = null;
+                if (formatVersion <= MAX_LUA_SCRIPT_PATH_FORMAT_VERSION) {
+                    path = plainSub(luas);
+                } else if (luas.size() >= 4) {
+                    id = i32(luas.off());
+                } else {
+                    luaSkipped++;
+                }
+                byte[] data = new byte[0];
+                Sub luad = cursor.take("LUAD");
+                if (luad != null) {
+                    data = bytesSub(luad);
+                }
+                List<LuaInputWindowSaveState.Timer> timers = new ArrayList<>();
+                while (cursor.at("LUAT")) {
+                    Sub luat = cursor.next();
+                    int timerType = 0;
+                    double timerTime = 0.0;
+                    if (luat.size() >= 9) {
+                        timerType = b[luat.off()] & 0xff;
+                        timerTime = f64(luat.off() + 1);
+                    } else {
+                        luaSkipped++;
+                    }
+                    String callback = "";
+                    Sub luac = cursor.take("LUAC");
+                    if (luac != null) {
+                        callback = plainSub(luac);
+                    } else {
+                        luaSkipped++;
+                    }
+                    byte[] argument = new byte[0];
+                    Sub arg = cursor.take("LUAD");
+                    if (arg != null) {
+                        argument = bytesSub(arg);
+                    }
+                    timers.add(new LuaInputWindowSaveState.Timer(
+                        timerType, timerTime, callback, argument));
+                }
+                luaGlobalScripts.add(new LuaInputWindowSaveState.GlobalScript(
+                    path, id, data, timers));
+            }
+            while (cursor.at("LUAE")) {
+                String name = plainSub(cursor.next());
+                boolean hasDest = false;
+                int destIndex = 0;
+                int destContent = 0;
+                Sub dest = cursor.take("FRMR");
+                if (dest != null) {
+                    if (dest.size() >= 8) {
+                        hasDest = true;
+                        destIndex = i32(dest.off());
+                        destContent = i32(dest.off() + 4);
+                    } else {
+                        luaSkipped++;
+                    }
+                } else {
+                    luaSkipped++;
+                }
+                byte[] data = new byte[0];
+                Sub luad = cursor.take("LUAD");
+                if (luad != null) {
+                    data = bytesSub(luad);
+                }
+                luaEvents.add(new LuaInputWindowSaveState.LuaEvent(
+                    name, hasDest, destIndex, destContent, data));
+            }
+        }
+
+        // INPU / GMAP / KEYS / ASPL / MARK verbatim capture (Batch
+        // AY W2): record type plus raw sub payloads, no decoding.
+        private void captureRawRecord(String type, List<Sub> subs,
+                                      List<LuaInputWindowSaveState.RawRecord> sink) {
+            List<LuaInputWindowSaveState.RawSub> rawSubs = new ArrayList<>();
+            for (Sub sub : subs) {
+                rawSubs.add(new LuaInputWindowSaveState.RawSub(sub.name(), bytesSub(sub)));
+            }
+            sink.add(new LuaInputWindowSaveState.RawRecord(type, rawSubs));
+        }
+
         private void skipLocalsAndLua(Cursor cursor) {
+            // Per-ref LuaScripts block (objectstate.cpp:63 +
+            // luascripts.cpp:193-210 @ f4bec41): LUAS + opt LUAD +
+            // LUAT/LUAC/LUAD timer groups. Timer groups were left
+            // unconsumed before, desyncing the ENAB/POS_ tail.
             while (cursor.at("LUAS")) {
                 cursor.next();
                 cursor.takeOpt("LUAD");
+                while (cursor.at("LUAT")) {
+                    cursor.next();
+                    cursor.takeOpt("LUAC");
+                    cursor.takeOpt("LUAD");
+                }
             }
         }
 
@@ -1690,6 +1867,12 @@ public final class OmwSaveConverter {
             }
         }
 
+        private LuaInputWindowSaveState buildLuaInputWindow() {
+            return new LuaInputWindowSaveState(luaHasSimulationTime, luaSimulationTime,
+                luaHasLastGenerated, luaLastGeneratedIndex, luaLastGeneratedContentFile,
+                luaScriptPaths, luaGlobalScripts, luaEvents, luaInputRecords, luaWindowRecords);
+        }
+
         private SaveSnapshot buildSnapshot() {
             SaveSnapshot.Vitals vitals = new SaveSnapshot.Vitals(
                 dynCurrent[0], dynCurrent[1], dynCurrent[2],
@@ -1807,6 +1990,15 @@ public final class OmwSaveConverter {
                 + " cellMoved=" + cellMoved + " cellFog=" + cellFog);
             if (hlocSkipped > 0) {
                 notes.add("hlocSkipped=" + hlocSkipped);
+            }
+            if (luaSeen) {
+                notes.add("luaManager paths=" + luaScriptPaths.size()
+                    + " scripts=" + luaGlobalScripts.size() + " events=" + luaEvents.size()
+                    + " inputRecords=" + luaInputRecords.size()
+                    + " windowRecords=" + luaWindowRecords.size());
+            }
+            if (luaSkipped > 0) {
+                notes.add("luaManagerSkipped=" + luaSkipped);
             }
             if (weatherTail != null) {
                 notes.add("weather current=" + weatherTail.current()

@@ -16,6 +16,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalDouble;
 
 /**
  * Save v18 tail: the {@code CSTA} remainders parsed by Batch AV
@@ -51,6 +52,14 @@ import java.util.Optional;
  * spawned refs needs ref bodies the tags do not carry (the source
  * {@code OBJE} record); {@link #spawnedFor} and {@link #movedInto}
  * enumerate them for that later sink.
+ *
+ * <p>Batch AY adds the matching pure rules for the per-cell
+ * scalars ({@link #effectiveWaterLevel}, {@link #respawnAgeHours}/
+ * {@link #respawnDue}, {@link #fogPresent}), still fail-open: a
+ * null, absent, or gated-off scalar leaves the live value
+ * untouched. Wiring those rules into cell load / snapshot apply
+ * is the integrator's seam (see each rule); no live consumer
+ * consults them yet.
  */
 public final class CellStateRemainderSection {
 
@@ -344,6 +353,148 @@ public final class CellStateRemainderSection {
             }
         }
         return Optional.empty();
+    }
+
+    // ---- live cell-scalar rules (Batch AY, pure, fail-open) ----
+    // Upstream factor in the respawn test, cellstore.cpp:1225 @ f4bec41:
+    // now - mLastRespawn > 24 * 30 * iMonthsToRespawn.
+    private static final double RESPAWN_HOURS_PER_MONTH = 24.0 * 30.0;
+
+    /**
+     * Effective live water level for one loaded cell: the saved
+     * {@code WLVL} wins only where upstream applies it --
+     * {@code CellStore::loadState} assigns it solely to a
+     * non-exterior water carrier ({@code cellstore.cpp:998-999}
+     * @ f4bec41), exteriors always read the cell record height
+     * instead ({@code cellstore.cpp:701-706}; exterior records
+     * carry -1 / has-water, {@code cell.cpp:98-102}), and
+     * {@code WLVL} is written for interiors only
+     * ({@code cellstate.cpp:25-26}). A null scalar, an absent
+     * {@code WLVL} ({@code hasWaterLevel} false, distinct from a
+     * stored 0), an exterior cell, or an interior without water
+     * returns {@code loadedLevel} unchanged, so no water is ever
+     * invented for the live -1 sentinel.
+     *
+     * <p>Integrator seam: at cell load, right after the cell is
+     * installed and before any water consumer (Lua
+     * {@code waterLevel}, swim checks, scene water) reads it --
+     * i.e. next to the AW suppression seeding, which keys the
+     * cell as {@code "I:"+name} / {@code "E:"+gridX+","+gridY} --
+     * assign {@code cell.waterLevel = effectiveWaterLevel(
+     * cell.waterLevel, cell.interior, cell.hasWater, remainders,
+     * cellKey)}. The same call is a no-op on the exterior path
+     * by the interior gate.
+     */
+    public static float effectiveWaterLevel(float loadedLevel, boolean interior,
+                                            boolean hasWater,
+                                            CellStateRemainders.CellScalars scalars) {
+        if (scalars == null || !scalars.hasWaterLevel() || !interior || !hasWater) {
+            return loadedLevel;
+        }
+        return scalars.waterLevel();
+    }
+
+    /** {@link #effectiveWaterLevel(float, boolean, boolean, CellScalars)} via {@link #scalarsFor}. */
+    public static float effectiveWaterLevel(float loadedLevel, boolean interior,
+                                            boolean hasWater,
+                                            CellStateRemainders remainders, String cellKey) {
+        return effectiveWaterLevel(loadedLevel, interior, hasWater,
+                scalarsFor(remainders, cellKey).orElse(null));
+    }
+
+    /**
+     * Age in in-game hours of the saved last respawn
+     * ({@code RESP} float hour + int day, {@code cellstate.cpp:17-20}
+     * @ f4bec41) at {@code (nowHour, nowDay)}: the
+     * {@code MWWorld::TimeStamp} subtraction
+     * ({@code timestamp.cpp:90-110} @ f4bec41), hour borrow
+     * included. Empty when there is no stored respawn to age --
+     * null scalars or an absent {@code RESP} -- which is the
+     * fail-open reading: unlike upstream, where an absent
+     * {@code RESP} defaults to 0/0 ({@code cellstate.cpp:17-18})
+     * and is always assigned ({@code cellstore.cpp:1001}), an
+     * absent timestamp here never becomes due and never disturbs
+     * a cell that simply carries no scalar record.
+     */
+    public static OptionalDouble respawnAgeHours(CellStateRemainders.CellScalars scalars,
+                                                 float nowHour, int nowDay) {
+        if (scalars == null || !scalars.hasRespawn()) {
+            return OptionalDouble.empty();
+        }
+        double days = (double) nowDay - (double) scalars.respawnDay();
+        return OptionalDouble.of(days * 24.0 + ((double) nowHour - (double) scalars.respawnHour()));
+    }
+
+    /** {@link #respawnAgeHours(CellScalars, float, int)} via {@link #scalarsFor}. */
+    public static OptionalDouble respawnAgeHours(CellStateRemainders remainders, String cellKey,
+                                                 float nowHour, int nowDay) {
+        return respawnAgeHours(scalarsFor(remainders, cellKey).orElse(null), nowHour, nowDay);
+    }
+
+    /**
+     * True when the saved last respawn is due under the upstream
+     * test {@code now - mLastRespawn > 24 * 30 * iMonthsToRespawn}
+     * ({@code cellstore.cpp:1225} @ f4bec41; strict {@code >}, so
+     * an age exactly at the threshold is not due). Absent/no
+     * respawn reads false at every {@code monthsToRespawn} --
+     * see the fail-open note on {@link #respawnAgeHours}. The
+     * caller supplies the GMST {@code iMonthsToRespawn} value
+     * and the live clock ({@code GameHour}/{@code DaysPassed});
+     * on a true result upstream stamps
+     * {@code mLastRespawn = now} before respawning containers
+     * ({@code cellstore.cpp:1227}).
+     *
+     * <p>Integrator seam: there is no live per-cell last-respawn
+     * state yet, so the integrator seeds one from
+     * {@link CellStateRemainders.CellScalars#hasRespawn()} at
+     * cell load / snapshot apply and consults this rule (with
+     * the loaded cell's {@code cellKey}) before its
+     * container/actor respawn pass; absent scalars leave that
+     * pass exactly as today.
+     */
+    public static boolean respawnDue(CellStateRemainders.CellScalars scalars,
+                                     float nowHour, int nowDay, int monthsToRespawn) {
+        OptionalDouble age = respawnAgeHours(scalars, nowHour, nowDay);
+        return age.isPresent() && age.getAsDouble() > RESPAWN_HOURS_PER_MONTH * monthsToRespawn;
+    }
+
+    /** {@link #respawnDue(CellScalars, float, int, int)} via {@link #scalarsFor}. */
+    public static boolean respawnDue(CellStateRemainders remainders, String cellKey,
+                                     float nowHour, int nowDay, int monthsToRespawn) {
+        return respawnDue(scalarsFor(remainders, cellKey).orElse(null),
+                nowHour, nowDay, monthsToRespawn);
+    }
+
+    /**
+     * True when this cell carries upstream fog-of-war state to
+     * read: the {@code HFOW} flag was stored and is non-zero
+     * (the converter counts a cell as fogged on exactly this
+     * test). Mirrors the CSTA read order
+     * ({@code worldmodel.cpp:514-515} @ f4bec41: {@code readFog}
+     * runs only under {@code mHasFogOfWar}), so orphan
+     * {@code BOUN}/{@code ANGL}/{@code CNTR}/{@code FTEX} pieces
+     * without the flag are not fog, and textures alone never
+     * imply presence -- upstream reads an empty-texture fog
+     * state and falls back to a fresh fog grid
+     * ({@code localmap.cpp:274-277} @ f4bec41).
+     *
+     * <p>Integrator seam: only when this reads true may the
+     * integrator feed the scalar bounds/angle/center/textures
+     * ({@code fogstate.cpp:59-87} @ f4bec41; absent {@code CNTR}
+     * defaults to the bounds midpoint, lines 64-68) into the
+     * live map fog at cell load / snapshot apply. {@code FTEX}
+     * payloads are TGA/PNG image bytes upstream
+     * ({@code fogstate.cpp:70-83}), not the live 32x32 alpha
+     * grid, so decoding them is integrator work, not done here;
+     * when false the live fog is untouched.
+     */
+    public static boolean fogPresent(CellStateRemainders.CellScalars scalars) {
+        return scalars != null && scalars.hasFogOfWarFlag() && scalars.fogOfWarFlag() != 0;
+    }
+
+    /** {@link #fogPresent(CellScalars)} via {@link #scalarsFor}. */
+    public static boolean fogPresent(CellStateRemainders remainders, String cellKey) {
+        return fogPresent(scalarsFor(remainders, cellKey).orElse(null));
     }
 
     /**

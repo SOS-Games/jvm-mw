@@ -124,10 +124,14 @@ public final class WeatherParticles {
         new NifParticleRules.Definition[4];
     private NifParticleRules.Definition activeDef;
     private PrecipOccluder occluder;
-    // Live-retest stamps (column + frame of the last visible test)
-    // and the round-robin budget; only consulted with an occluder.
+    // Live-retest stamps (column + frame of the last test, visible
+    // or occluded) and the round-robin budget; only consulted with
+    // an occluder. Hidden particles keep falling and ageing
+    // (upstream discards fragments, not particles) and re-emerge
+    // on a later visible retest; liveCount counts visible ones only.
     private final long[] retestCell = new long[MAX_PARTICLES];
     private final int[] retestFrame = new int[MAX_PARTICLES];
+    private final boolean[] hidden = new boolean[MAX_PARTICLES];
     private final PrecipOccluder.Retester retester = new PrecipOccluder.Retester();
     private int frame;
 
@@ -188,11 +192,17 @@ public final class WeatherParticles {
      * pre-occlusion spawn/RNG path. With an occluder, live
      * particles are also retested on entering a new column (or
      * periodically in-column) under a per-frame budget, and
-     * occluded particles are killed — the CPU mirror of
-     * upstream's per-frame depth discard. Retests draw no RNG,
-     * so the visible path matches the null path exactly.
+     * occluded particles are hidden (not killed): they keep
+     * falling and a later visible retest shows the same particle
+     * again — the CPU mirror of upstream's per-frame depth
+     * discard. Clearing the occluder unhides every particle.
+     * Retests draw no RNG, so the visible path matches the null
+     * path exactly.
      */
     public void setOccluder(PrecipOccluder occluder) {
+        if (occluder == null && this.occluder != null) {
+            java.util.Arrays.fill(hidden, false);
+        }
         this.occluder = occluder;
     }
 
@@ -395,6 +405,7 @@ public final class WeatherParticles {
             age[s] = 0f;
             life[s] = ParticleBursts.burstLifetime(lifeBase, lifeVar, rng.nextFloat());
             size[s] = sizeBase * (0.6f + 0.7f * rng.nextFloat());
+            hidden[s] = false;
             retestCell[s] = PrecipOccluder.cellKey(sx, sy);
             retestFrame[s] = frame;
         }
@@ -407,7 +418,9 @@ public final class WeatherParticles {
             if (age[s] >= life[s]) {
                 continue;
             }
-            liveCount++;
+            if (!hidden[s]) {
+                liveCount++;
+            }
             age[s] += stepDt;
             float x = px[s] + vx[s] * stepDt - dx;
             float y = py[s] + vy[s] * stepDt - dy;
@@ -422,10 +435,12 @@ public final class WeatherParticles {
         hasPrevCam = true;
 
         // Live retest (CPU mirror of the per-frame depth discard):
-        // particles that drifted/wrapped under a roof die here
-        // instead of falling visibly through it. Fail-open
-        // throughout via occludedSpawn; skipped entirely with no
-        // occluder, which keeps the gate-off path byte-identical.
+        // particles that drifted/wrapped under a roof are hidden
+        // here instead of falling visibly through it, and hidden
+        // particles a later retest finds uncovered become visible
+        // again. Fail-open throughout via occludedSpawn; skipped
+        // entirely with no occluder, which keeps the gate-off path
+        // byte-identical.
         if (occluder != null) {
             retester.beginFrame(MAX_PARTICLES);
             int s;
@@ -438,12 +453,16 @@ public final class WeatherParticles {
                 }
                 retester.admit();
                 if (occludedSpawn(px[s], py[s], pz[s])) {
-                    age[s] = life[s];
-                    liveCount--;
-                } else {
-                    retestCell[s] = PrecipOccluder.cellKey(px[s], py[s]);
-                    retestFrame[s] = frame;
+                    if (!hidden[s]) {
+                        hidden[s] = true;
+                        liveCount--;
+                    }
+                } else if (hidden[s]) {
+                    hidden[s] = false;
+                    liveCount++;
                 }
+                retestCell[s] = PrecipOccluder.cellKey(px[s], py[s]);
+                retestFrame[s] = frame;
             }
             retester.endFrame();
         }
@@ -454,6 +473,7 @@ public final class WeatherParticles {
     private void killAll() {
         for (int s = 0; s < MAX_PARTICLES; s++) {
             age[s] = life[s];
+            hidden[s] = false;
         }
         liveCount = 0;
     }
@@ -494,7 +514,7 @@ public final class WeatherParticles {
             ? activeDef.initialColor[3] : KIND_ALPHA[currentKind];
         int out = 0;
         for (int s = 0; s < MAX_PARTICLES; s++) {
-            if (age[s] >= life[s]) {
+            if (age[s] >= life[s] || hidden[s]) {
                 continue;
             }
             float growT = activeDef != null ? activeDef.growTime : life[s] * 0.12f;

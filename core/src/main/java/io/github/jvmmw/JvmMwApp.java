@@ -428,8 +428,22 @@ public final class JvmMwApp extends ApplicationAdapter {
     private io.github.jvmmw.save.CellStateRemainders pendingOmwCstaRemainders;
     /** Per-ref HLOC locals from the same conversion (Batch AW). */
     private io.github.jvmmw.save.CellRefScriptLocals pendingOmwRefScriptLocals;
+    /** LUAM + raw input/window records from the same conversion (Batch AY). */
+    private io.github.jvmmw.save.LuaInputWindowSaveState pendingOmwLuaInputWindow;
     /** CSTA remainders of the last applied snapshot (Batch AW collect). */
     private io.github.jvmmw.save.CellStateRemainders currentOmwCstaRemainders;
+
+    /** Batch AY: saved interior water level wins for water carriers. */
+    private void applySavedCellWater(EsmFile.LoadedCell cell) {
+        if (cell == null) {
+            return;
+        }
+        String key = cell.interior ? "I:" + cell.name
+            : "E:" + cell.gridX + "," + cell.gridY;
+        cell.waterLevel = io.github.jvmmw.save.CellStateRemainderSection
+            .effectiveWaterLevel(cell.waterLevel, cell.interior, cell.hasWater,
+                currentCellRemainders(), key);
+    }
 
     private io.github.jvmmw.save.CellStateRemainders currentCellRemainders() {
         return currentOmwCstaRemainders != null ? currentOmwCstaRemainders
@@ -1485,6 +1499,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 pendingOmwSnapshot = converted.snapshot();
                 pendingOmwCstaRemainders = converted.cellRemainders();
                 pendingOmwRefScriptLocals = converted.refScriptLocals();
+                pendingOmwLuaInputWindow = converted.luaInputWindow();
                 if (pendingOmwSnapshot != null && pendingOmwCstaRemainders != null) {
                     pendingOmwSnapshot = pendingOmwSnapshot.withCellRemainders(
                         pendingOmwCstaRemainders);
@@ -2654,6 +2669,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         disposeScene();
         try {
             loadedCell = cell;
+            applySavedCellWater(loadedCell);
             onLuaCellLoaded(loadedCell);
             onMapCellActivated(loadedCell);
             cellBuilder = new CellSceneBuilder();
@@ -2699,6 +2715,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         try {
             disposeScene();
             loadedCell = cell;
+            applySavedCellWater(loadedCell);
             onLuaCellLoaded(loadedCell);
             onMapCellActivated(loadedCell);
             lastWalkGx = loadedCell.gridX;

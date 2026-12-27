@@ -28,9 +28,13 @@ import java.util.Map;
  * new {@link #RETEST_CELL} column, or every
  * {@link #RETEST_INTERVAL_FRAMES} frames, at most
  * {@link #RETEST_BUDGET_PER_FRAME} retests per emitter per
- * frame, killing particles found occluded. With no occluder
- * installed (the precipOcclusion gate off) emitters skip the
- * retest entirely and keep the spawn-only path.
+ * frame, hiding particles found occluded. Hidden particles
+ * keep falling (ageing and wrapping) exactly like upstream's
+ * discarded-but-alive particles, so a later retest that finds
+ * them uncovered shows the same particle again with no
+ * respawn. With no occluder installed (the precipOcclusion
+ * gate off) emitters skip the retest entirely and keep the
+ * spawn-only path.
  *
  * <p>Per-cell use: build from the cell's lands with
  * {@link #fromLands} at cell load and hand to the emitters
@@ -108,7 +112,9 @@ public final class PrecipOccluder {
      * must be retested at {@code (tesX, tesY)} on {@code frame}: its column
      * changed, or {@link #RETEST_INTERVAL_FRAMES} frames passed in-column
      * (covers world changes under a stationary particle). Pure: the caller
-     * stamps {@link #cellKey} and the frame after a visible retest.
+     * stamps {@link #cellKey} and the frame after any retest, visible or
+     * occluded, so a hidden particle is next due on its next column change
+     * or interval elapse.
      */
     public static boolean retestDue(long lastCell, int lastFrame, float tesX, float tesY, int frame) {
         if (cellKey(tesX, tesY) != lastCell) {

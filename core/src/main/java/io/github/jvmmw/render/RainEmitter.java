@@ -44,10 +44,14 @@ public final class RainEmitter {
     private boolean hasPrevCam;
     private int liveCount;
     private PrecipOccluder occluder;
-    // Live-retest stamps (column + frame of the last visible test)
-    // and the round-robin budget; only consulted with an occluder.
+    // Live-retest stamps (column + frame of the last test, visible
+    // or occluded) and the round-robin budget; only consulted with
+    // an occluder. Hidden drops keep falling and ageing (upstream
+    // discards fragments, not particles) and re-emerge on a later
+    // visible retest; liveCount counts visible drops only.
     private final long[] retestCell = new long[MAX_DROPS];
     private final int[] retestFrame = new int[MAX_DROPS];
+    private final boolean[] hidden = new boolean[MAX_DROPS];
     private final PrecipOccluder.Retester retester = new PrecipOccluder.Retester();
     private int frame;
 
@@ -78,11 +82,16 @@ public final class RainEmitter {
      * pre-occlusion spawn/RNG path. With an occluder, live drops
      * are also retested on entering a new column (or periodically
      * in-column) under a per-frame budget, and occluded drops are
-     * killed — the CPU mirror of upstream's per-frame depth
-     * discard. Retests draw no RNG, so the visible path matches
-     * the null path exactly.
+     * hidden (not killed): they keep falling and a later visible
+     * retest shows the same drop again — the CPU mirror of
+     * upstream's per-frame depth discard. Clearing the occluder
+     * unhides every drop. Retests draw no RNG, so the visible
+     * path matches the null path exactly.
      */
     public void setOccluder(PrecipOccluder occluder) {
+        if (occluder == null && this.occluder != null) {
+            java.util.Arrays.fill(hidden, false);
+        }
         this.occluder = occluder;
     }
 
@@ -187,6 +196,7 @@ public final class RainEmitter {
             py[s] = sy;
             pz[s] = sz;
             age[s] = 0f;
+            hidden[s] = false;
             retestCell[s] = PrecipOccluder.cellKey(sx, sy);
             retestFrame[s] = frame;
         }
@@ -203,7 +213,9 @@ public final class RainEmitter {
             if (age[s] > LIFE) {
                 continue;
             }
-            liveCount++;
+            if (!hidden[s]) {
+                liveCount++;
+            }
             age[s] += stepDt;
             float x = px[s] + vel[0] * stepDt - dx;
             float y = py[s] + vel[1] * stepDt - dy;
@@ -221,10 +233,11 @@ public final class RainEmitter {
         hasPrevCam = true;
 
         // Live retest (CPU mirror of the per-frame depth discard):
-        // drops that drifted/wrapped under a roof die here instead
-        // of falling visibly through it. Fail-open throughout via
-        // occludedSpawn; skipped entirely with no occluder, which
-        // keeps the gate-off path byte-identical.
+        // drops that drifted/wrapped under a roof are hidden here
+        // instead of falling visibly through it, and hidden drops a
+        // later retest finds uncovered become visible again. Fail-
+        // open throughout via occludedSpawn; skipped entirely with
+        // no occluder, which keeps the gate-off path byte-identical.
         if (occluder != null) {
             retester.beginFrame(MAX_DROPS);
             int s;
@@ -237,12 +250,16 @@ public final class RainEmitter {
                 }
                 retester.admit();
                 if (occludedSpawn(px[s], py[s], pz[s])) {
-                    age[s] = LIFE + 1f;
-                    liveCount--;
-                } else {
-                    retestCell[s] = PrecipOccluder.cellKey(px[s], py[s]);
-                    retestFrame[s] = frame;
+                    if (!hidden[s]) {
+                        hidden[s] = true;
+                        liveCount--;
+                    }
+                } else if (hidden[s]) {
+                    hidden[s] = false;
+                    liveCount++;
                 }
+                retestCell[s] = PrecipOccluder.cellKey(px[s], py[s]);
+                retestFrame[s] = frame;
             }
             retester.endFrame();
         }
@@ -283,7 +300,7 @@ public final class RainEmitter {
         }
         int out = 0;
         for (int s = 0; s < MAX_DROPS; s++) {
-            if (age[s] > LIFE) {
+            if (age[s] > LIFE || hidden[s]) {
                 continue;
             }
             float cx = px[s];
