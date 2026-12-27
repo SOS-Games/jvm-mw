@@ -548,6 +548,17 @@ creature SOUND_GEN rows now load and creature KF sounds resolve
 re-pose skip, DOOR sounds, and the sweep-minted small slices in
 the pool below.
 
+### Batch AP — shipped, with seams left
+
+Collision followers now skip re-pose and AABB updates when the
+pose is unchanged (exact-equality gate, fail-open), and animated
+meshes are flagged at bake with per-geometry slices retained
+(tris byte-identical). DOOR records parse their SNAM/ANAM sounds
+and play positionally at activation, before the swing. Left
+behind: compound-shape cooking and per-step child re-pose,
+teleport-door non-positional playback, door start-offset/fade
+(backend lacks both), and the remaining pool below.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -566,8 +577,9 @@ VISUAL need a GL run to confirm.
 
 - Collider remainders: recast avoid-area consumption,
   skinned-geometry shapes (routing shipped in Batch AN). M
-- Animated compound collision shapes plus kinematic re-pose
-  skip (motion rules shipped in Batch AO). M
+- Animated compound collision shapes: compound cooking,
+  per-step child re-pose, node-path retention (signal slices
+  and re-pose skip shipped in Batch AP; motion rules in AO). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -576,7 +588,6 @@ VISUAL need a GL run to confirm.
 
 ### Sound
 
-- DOOR open/close sounds (SNAM/ANAM dropped today). M
 
 
 ### Systems and correctness
