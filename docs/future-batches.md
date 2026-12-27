@@ -596,6 +596,20 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch AT — shipped, with seams left
+
+Avoid areas now stamp blocked in baked navmeshes (convex-volume
+stamps on both runtime and TES rebake paths; empty avoid bakes
+byte-identical). The NIF audit corrected its premise: both
+engines throw on unknown blocks (skipping is impossible at MW
+versions), and the 8 MW-relevant missing types now register
+retention-only; the other 221 upstream types are version-gated
+out. Strict subrecord notes cover every remaining reader family
+(deliberately unnoted: rec-guarded fallthroughs, second-phase
+dispatch, partial-read discards). Left behind: skinned-geometry
+collision shapes, consumption of the newly retained NIF types,
+and the pool below.
+
 ## Piece pool by system
 
 Unbundled leftovers, ready to form new batches. Refreshed inventory
@@ -612,8 +626,8 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- Collider remainders: NavmeshBaker blocked-area stamping,
-  skinned-geometry shapes (routing in AN, avoid snaps in AQ). M
+- Collider remainders: skinned-geometry shapes (routing AN,
+  avoid snaps AQ, baker stamping AT). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -626,9 +640,6 @@ VISUAL need a GL run to confirm.
 
 ### Systems and correctness
 
-- Discovery leftovers (Batch AO sweep): NIF unknown-block audit,
-  strict notes for remaining reader families (option + SNDG/
-  placeable/LAND shipped in Batch AS; DELE in AQ, LAND in AR). S each
 - OpenMW save import gaps beyond the read-only v1 conversion:
   CSTA deleted/spawned/moved refs, water level, respawn, fog
   sinks; per-ref HLOC locals; GSCR target content-file
