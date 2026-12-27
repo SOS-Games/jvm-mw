@@ -596,6 +596,22 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BD — shipped, with seams left
+
+Container respawn rules landed (premise corrected: upstream
+clears touched flagged containers' custom data, refill is lazy;
+verbatim template reset is the Java equivalent) with the pass
+site spec'd — `Placed` still needs an unfill/reset surface.
+FPS lever 4 stride-8 tier landed as rules+codec+v2 slots
+(upstream lod 3; v1 codepoints identical) with engagement
+unwired (needs GridTile tier + pop checks). Embedded textures
+now decode: `NiPixelData`/`NiPalette` wire to a pure decoder
+(mip slicing, palette expansion, BGR swap, DXT passthrough)
+behind the existing white-texture fail-open; GL upload half
+compiles but is unexercised headless. Left behind: respawn pass
+wiring, tier engagement, particle-system embedded textures,
+and the pool below.
+
 ### Batch BC — shipped, with seams left
 
 Converter tags widened (format v19): spawned refs retain DATA
@@ -765,11 +781,13 @@ VISUAL need a GL run to confirm.
 - Spawned/moved placement wiring: append synthesized refs at
   cell load (exterior tile parenting check + GL pass owed;
   rules shipped BB). M
-- Container respawn pass: gate on `CellRespawnState.isDue`,
-  stamp after (scaffold seeded BA; no live pass exists). M
+- Container respawn pass wiring: `Placed` unfill/reset surface +
+  cell-load pass gated on `ContainerRespawnRules` (rules BD). M
+- Embedded textures on particle systems (decoder wired BD,
+  particles still external-only). S
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
-  (lever 5 reflection horizon culling landed gated BC; levers
-  1–4 remain).
+  (lever 5 reflection horizon culling gated BC; lever 4
+  stride-8 codec BD, engagement unwired; levers 1–3 remain).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
