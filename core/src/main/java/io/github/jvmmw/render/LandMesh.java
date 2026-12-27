@@ -52,6 +52,32 @@ public final class LandMesh {
     public static final int EDGE_SOUTH = 8;
     /** Vertex stride of coarse far tiles. Divides 64, so coarse verts land on full verts. */
     public static final int COARSE_STRIDE = 4;
+    /** Vertex stride of the second coarse tier (fps lever 4, batch BD W2). Also divides 64. */
+    public static final int COARSE8_STRIDE = 8;
+    /** Chebyshev offset past the active radius where the first coarse tier starts (EsmFile rule). */
+    public static final int COARSE4_RING_OFFSET = 2;
+    /** Chebyshev offset past the active radius where the stride-8 tier starts (four coarse-4 rings). */
+    public static final int COARSE8_RING_OFFSET = 6;
+
+    /**
+     * Land detail tier. Strides match the power-of-two vertex LOD strides of
+     * upstream OpenMW terrain (lod 0/2/3; components/terrain quadtreeworld
+     * {@code getVertexLod} + chunkmanager {@code 1 << lod} @ f4bec41), but
+     * engagement differs: upstream picks lod by quadtree node size/distance,
+     * here by Chebyshev ring ({@link #tierForChebyshev}). No upstream parity
+     * is claimed for the engagement rule.
+     */
+    public enum Tier {
+        FINE(1),
+        COARSE4(COARSE_STRIDE),
+        COARSE8(COARSE8_STRIDE);
+
+        public final int stride;
+
+        Tier(int stride) {
+            this.stride = stride;
+        }
+    }
     /** Layers per merged land draw (phase 65): one sampler-array slot each, two RGBA weight textures. */
     static final int MERGE_CHUNK = 8;
     /** Tiles with more layers than this keep the legacy per-layer draws. */
@@ -61,7 +87,8 @@ public final class LandMesh {
     private final List<Long> gpuTiles = new ArrayList<>();
     private final List<Integer> blendIds = new ArrayList<>();
     private final List<Long> blendTileIds = new ArrayList<>();
-    // Per tile, one slot per detail class: 0 = full, 16|fineEdges = coarse.
+    // Per tile, one slot per detail class (v2 codec, see slotFor): 0 = fine,
+    // 16|fineEdges = coarse-4 (v1 codepoints unchanged), 32|fineEdges = coarse-8.
     private static final ConcurrentHashMap<Long, CpuMesh[]> CPU = new ConcurrentHashMap<>();
 
     /** Live instances for the land.tiles debug dump; registered on construction, removed on dispose. */
@@ -120,6 +147,7 @@ public final class LandMesh {
                     continue;
                 }
                 StringBuilder sb = new StringBuilder("mesh coarse=").append(gpu.landCoarse)
+                    .append(" tier=").append(gpu.landTier)
                     .append(" additive=").append(gpu.landAdditive)
                     .append(" blend=").append(gpu.landBlend)
                     .append(" farChunk=").append(gpu.farChunk)
@@ -142,17 +170,89 @@ public final class LandMesh {
         return lines;
     }
 
-    private static int slot(boolean coarse, int fineEdges) {
-        return coarse ? 16 + (fineEdges & 15) : 0;
+    // Slot codec v2 (additive over v1). V1 codepoints decode identically:
+    // 0 = fine, 16|fineEdges = coarse-4. V2 adds 32|fineEdges = coarse-8.
+    // Slots 1..15 were never written by v1; they and any out-of-range value
+    // fail open to FINE (full resolution is always safe to draw).
+    static final int SLOT_COUNT = 48;
+    private static final int SLOT_COARSE4_BASE = 16;
+    private static final int SLOT_COARSE8_BASE = 32;
+
+    /**
+     * Slot for one detail class, or 0 (fine) for a null tier. Fine ignores
+     * {@code fineEdges}, exactly as v1 {@code slot(false, _)} returned 0.
+     */
+    static int slotFor(Tier tier, int fineEdges) {
+        if (tier == Tier.COARSE4) {
+            return SLOT_COARSE4_BASE + (fineEdges & 15);
+        }
+        if (tier == Tier.COARSE8) {
+            return SLOT_COARSE8_BASE + (fineEdges & 15);
+        }
+        return 0;
+    }
+
+    /** Decode tier of a slot; v1 slots (0, 16..31) decode as before, anything unknown fails open to FINE. */
+    static Tier tierOfSlot(int slot) {
+        if (slot >= SLOT_COARSE8_BASE && slot < SLOT_COUNT) {
+            return Tier.COARSE8;
+        }
+        if (slot >= SLOT_COARSE4_BASE && slot < SLOT_COARSE8_BASE) {
+            return Tier.COARSE4;
+        }
+        return Tier.FINE;
+    }
+
+    /** Fine-edge bits carried by a slot; 0 for fine and for slots that fail open to fine. */
+    static int fineEdgesOfSlot(int slot) {
+        return tierOfSlot(slot) == Tier.FINE ? 0 : slot & 15;
+    }
+
+    /**
+     * Border-vertex stride along a fine-flagged edge: the stride of the
+     * finer neighbour the edge faces. A flagged coarse-4 edge faces fine
+     * (stride 1, the v1 behaviour); a flagged coarse-8 edge faces coarse-4
+     * (stride 4) under Chebyshev-ring engagement, where tiers differ by at
+     * most one step across any edge. Seam: a non-ring layout that puts a
+     * coarse-8 tile directly against a fine tile would need border stride 1
+     * there; the slot codec cannot express that, so such a layout must not
+     * select coarse-8 (or must widen the slot key) when this tier is wired.
+     */
+    static int borderStrideForTier(Tier tier) {
+        return tier == Tier.COARSE8 ? COARSE_STRIDE : 1;
+    }
+
+    /**
+     * Pure ring-selection rule: fine inside {@code radius + 2} (the existing
+     * EsmFile coarse boundary, preserved), coarse-4 for four rings, then
+     * coarse-8. {@code chebyshev} is the caller's max(|dx|, |dy|) grid
+     * distance from the active centre. Not wired to any caller in this
+     * slice: default selection is unchanged (see seam note on
+     * {@link #borderStrideForTier}); engagement also needs the far ring to
+     * reach {@code radius + 6} and shot-mode pop checks (fps lever 4).
+     */
+    public static Tier tierForChebyshev(int chebyshev, int radius) {
+        if (chebyshev >= radius + COARSE8_RING_OFFSET) {
+            return Tier.COARSE8;
+        }
+        if (chebyshev >= radius + COARSE4_RING_OFFSET) {
+            return Tier.COARSE4;
+        }
+        return Tier.FINE;
     }
 
     private static CpuMesh cpuFor(LandRecord land, boolean coarse, int fineEdges,
                                   Map<Long, LandRecord> byGrid) {
-        CpuMesh[] slots = CPU.computeIfAbsent(gridKey(land.gridX, land.gridY), k -> new CpuMesh[32]);
-        int slot = slot(coarse, fineEdges);
+        return cpuFor(land, coarse ? Tier.COARSE4 : Tier.FINE, fineEdges, byGrid);
+    }
+
+    private static CpuMesh cpuFor(LandRecord land, Tier tier, int fineEdges,
+                                  Map<Long, LandRecord> byGrid) {
+        CpuMesh[] slots = CPU.computeIfAbsent(gridKey(land.gridX, land.gridY), k -> new CpuMesh[SLOT_COUNT]);
+        int slot = slotFor(tier, fineEdges);
         CpuMesh mesh = slots[slot];
         if (mesh == null) {
-            mesh = buildCpu(land, coarse, fineEdges, byGrid);
+            mesh = buildCpu(land, tier, fineEdges, byGrid);
             synchronized (slots) {
                 if (slots[slot] == null) {
                     slots[slot] = mesh;
@@ -167,22 +267,40 @@ public final class LandMesh {
     /** Heightfield arrays for one tile in one detail class. Built on a worker; uploaded on the main thread. */
     public static void prepare(LandRecord land, boolean coarse, int fineEdges,
                                Map<Long, LandRecord> byGrid) {
+        prepare(land, coarse ? Tier.COARSE4 : Tier.FINE, fineEdges, byGrid);
+    }
+
+    /** Tier form of {@link #prepare(LandRecord, boolean, int, Map)} (batch BD W2). */
+    public static void prepare(LandRecord land, Tier tier, int fineEdges,
+                               Map<Long, LandRecord> byGrid) {
         if (land == null) {
             return;
         }
-        cpuFor(land, coarse, fineEdges, byGrid);
+        cpuFor(land, tier, fineEdges, byGrid);
     }
 
     public static boolean ready(LandRecord land, boolean coarse, int fineEdges) {
+        return ready(land, coarse ? Tier.COARSE4 : Tier.FINE, fineEdges);
+    }
+
+    /** Tier form of {@link #ready(LandRecord, boolean, int)} (batch BD W2). */
+    public static boolean ready(LandRecord land, Tier tier, int fineEdges) {
         if (land == null) {
             return false;
         }
         CpuMesh[] slots = CPU.get(gridKey(land.gridX, land.gridY));
-        return slots != null && slots[slot(coarse, fineEdges)] != null;
+        return slots != null && slots[slotFor(tier, fineEdges)] != null;
     }
 
     public SceneNode attach(SceneNode cellRoot, LandRecord land, Map<Integer, String> palette,
         List<LandRecord> allLands, boolean coarse, int fineEdges) {
+        return attach(cellRoot, land, palette, allLands,
+            coarse ? Tier.COARSE4 : Tier.FINE, fineEdges);
+    }
+
+    /** Tier form of the boolean attach (batch BD W2); the boolean form delegates here unchanged. */
+    public SceneNode attach(SceneNode cellRoot, LandRecord land, Map<Integer, String> palette,
+        List<LandRecord> allLands, Tier tier, int fineEdges) {
         SceneNode node = new SceneNode();
         node.name = "land:" + land.gridX + "," + land.gridY;
         Map<Integer, String> ltex = palette != null ? palette : Map.of();
@@ -212,7 +330,7 @@ public final class LandMesh {
             long tileKey = gridKey(land.gridX, land.gridY);
             for (int base = 0; base < layers.size(); base += MERGE_CHUNK) {
                 int count = Math.min(MERGE_CHUNK, layers.size() - base);
-                MeshGpu mesh = upload(land, coarse, fineEdges, byGrid);
+                MeshGpu mesh = upload(land, tier, fineEdges, byGrid);
                 int tex0 = bind(layers.get(base));
                 mesh.baseTex = tex0;
                 mesh.darkTex = tex0;
@@ -247,10 +365,10 @@ public final class LandMesh {
             cellRoot.addChild(node);
             return node;
         }
-        MeshGpu geom = upload(land, coarse, fineEdges, byGrid);
+        MeshGpu geom = upload(land, tier, fineEdges, byGrid);
         boolean first = true;
         for (Map.Entry<String, byte[]> e : images.entrySet()) {
-            MeshGpu mesh = first ? geom : upload(land, coarse, fineEdges, byGrid);
+            MeshGpu mesh = first ? geom : upload(land, tier, fineEdges, byGrid);
             first = false;
             int tex = bind(e.getKey());
             mesh.baseTex = tex;
@@ -484,8 +602,13 @@ public final class LandMesh {
 
     static CpuMesh buildCpu(LandRecord land, boolean coarse, int fineEdges,
                             Map<Long, LandRecord> byGrid) {
-        if (coarse) {
-            return buildCoarse(land, fineEdges, byGrid);
+        return buildCpu(land, coarse ? Tier.COARSE4 : Tier.FINE, fineEdges, byGrid);
+    }
+
+    static CpuMesh buildCpu(LandRecord land, Tier tier, int fineEdges,
+                            Map<Long, LandRecord> byGrid) {
+        if (tier == Tier.COARSE4 || tier == Tier.COARSE8) {
+            return buildCoarse(land, tier.stride, fineEdges, borderStrideForTier(tier), byGrid);
         }
         int n = LandRecord.SIZE;
         float[] interleaved = new float[n * n * MeshGpu.STRIDE_FLOATS];
@@ -515,17 +638,22 @@ public final class LandMesh {
     }
 
     /**
-     * Stride-{@link #COARSE_STRIDE} heightfield. An edge flagged in {@code fineEdges} faces a
-     * full-resolution neighbour, so it carries every fine border vertex and its quads fan from
-     * that fine row to the first coarse row; the shared border polyline then matches the
-     * neighbour exactly and no crack opens. All other edges stay coarse.
+     * Stride-{@code stride} heightfield (batch BD W2: was stride-{@link #COARSE_STRIDE} only).
+     * An edge flagged in {@code fineEdges} faces a finer neighbour, so it carries border
+     * vertices every {@code borderStride} fine steps (1 = every fine vertex, the v1
+     * behaviour) and its quads fan from that border row to the first coarse row; the shared
+     * border polyline then matches the neighbour exactly and no crack opens. {@code stride}
+     * and {@code borderStride} must divide {@code LandRecord.SIZE - 1} (64). All other edges
+     * stay coarse. With {@code stride == COARSE_STRIDE} and {@code borderStride == 1} the
+     * output is byte-identical to the pre-BD builder.
      */
-    private static CpuMesh buildCoarse(LandRecord land, int fineEdges,
-                                       Map<Long, LandRecord> byGrid) {
+    static CpuMesh buildCoarse(LandRecord land, int stride, int fineEdges, int borderStride,
+                               Map<Long, LandRecord> byGrid) {
         int n = LandRecord.SIZE;
-        int s = COARSE_STRIDE;
+        int s = stride;
+        int b = Math.max(1, borderStride);
         int m = (n - 1) / s + 1;
-        int borderPerEdge = (n - 1) - (n - 1) / s;
+        int borderPerEdge = (n - 1) / b - (n - 1) / s;
         float[] verts = new float[(m * m + 4 * borderPerEdge) * MeshGpu.STRIDE_FLOATS];
         for (int cy = 0; cy < m; cy++) {
             for (int cx = 0; cx < m; cx++) {
@@ -542,9 +670,9 @@ public final class LandMesh {
             for (int fy = 0; fy < n; fy++) {
                 if (fy % s == 0) {
                     east[fy] = (fy / s) * m + (m - 1);
-                } else {
+                } else if (fy % b == 0) {
                     east[fy] = next;
-                    fillLandVert(verts, next++, land, n - 1, fy, 1, byGrid);
+                    fillLandVert(verts, next++, land, n - 1, fy, b, byGrid);
                 }
             }
         }
@@ -553,9 +681,9 @@ public final class LandMesh {
             for (int fy = 0; fy < n; fy++) {
                 if (fy % s == 0) {
                     west[fy] = (fy / s) * m;
-                } else {
+                } else if (fy % b == 0) {
                     west[fy] = next;
-                    fillLandVert(verts, next++, land, 0, fy, 1, byGrid);
+                    fillLandVert(verts, next++, land, 0, fy, b, byGrid);
                 }
             }
         }
@@ -564,9 +692,9 @@ public final class LandMesh {
             for (int fx = 0; fx < n; fx++) {
                 if (fx % s == 0) {
                     north[fx] = (m - 1) * m + fx / s;
-                } else {
+                } else if (fx % b == 0) {
                     north[fx] = next;
-                    fillLandVert(verts, next++, land, fx, n - 1, 1, byGrid);
+                    fillLandVert(verts, next++, land, fx, n - 1, b, byGrid);
                 }
             }
         }
@@ -575,40 +703,42 @@ public final class LandMesh {
             for (int fx = 0; fx < n; fx++) {
                 if (fx % s == 0) {
                     south[fx] = fx / s;
-                } else {
+                } else if (fx % b == 0) {
                     south[fx] = next;
-                    fillLandVert(verts, next++, land, fx, 0, 1, byGrid);
+                    fillLandVert(verts, next++, land, fx, 0, b, byGrid);
                 }
             }
         }
         verts = Arrays.copyOf(verts, next * MeshGpu.STRIDE_FLOATS);
-        int[] tmp = new int[256 * 14 * 3];
-        int[] poly = new int[20];
+        // Scratch sized for the worst fan at this stride: (4 + 4*(s-1) - 2) tris per cell.
+        // At s=4 this is the old 256*14*3 tmp and 20-int poly exactly (4*s+4 = 20).
+        int[] tmp = new int[(m - 1) * (m - 1) * (2 + 4 * (s - 1)) * 3];
+        int[] poly = new int[4 * s + 4];
         int w = 0;
         for (int cy = 0; cy < m - 1; cy++) {
             for (int cx = 0; cx < m - 1; cx++) {
                 int p = 0;
                 poly[p++] = cy * m + cx;
                 if (cy == 0 && south != null) {
-                    for (int k = 1; k < s; k++) {
+                    for (int k = b; k < s; k += b) {
                         poly[p++] = south[cx * s + k];
                     }
                 }
                 poly[p++] = cy * m + cx + 1;
                 if (cx == m - 2 && east != null) {
-                    for (int k = 1; k < s; k++) {
+                    for (int k = b; k < s; k += b) {
                         poly[p++] = east[cy * s + k];
                     }
                 }
                 poly[p++] = (cy + 1) * m + cx + 1;
                 if (cy == m - 2 && north != null) {
-                    for (int k = 1; k < s; k++) {
+                    for (int k = b; k < s; k += b) {
                         poly[p++] = north[(cx + 1) * s - k];
                     }
                 }
                 poly[p++] = (cy + 1) * m + cx;
                 if (cx == 0 && west != null) {
-                    for (int k = 1; k < s; k++) {
+                    for (int k = b; k < s; k += b) {
                         poly[p++] = west[(cy + 1) * s - k];
                     }
                 }
@@ -628,9 +758,17 @@ public final class LandMesh {
 
     private MeshGpu upload(LandRecord land, boolean coarse, int fineEdges,
                            Map<Long, LandRecord> byGrid) {
-        CpuMesh cpu = cpuFor(land, coarse, fineEdges, byGrid);
+        return upload(land, coarse ? Tier.COARSE4 : Tier.FINE, fineEdges, byGrid);
+    }
+
+    private MeshGpu upload(LandRecord land, Tier tier, int fineEdges,
+                           Map<Long, LandRecord> byGrid) {
+        CpuMesh cpu = cpuFor(land, tier, fineEdges, byGrid);
         MeshGpu mesh = new MeshGpu(cpu.interleaved, cpu.indices);
-        mesh.landCoarse = coarse;
+        // landCoarse stays true for both coarse tiers so the existing debug
+        // filters and tile dump keep their meaning; landTier splits them.
+        mesh.landCoarse = tier == Tier.COARSE4 || tier == Tier.COARSE8;
+        mesh.landTier = tier == null ? Tier.FINE.ordinal() : tier.ordinal();
         mesh.landTileKey = gridKey(land.gridX, land.gridY);
         mesh.ambient[0] = 0.55f;
         mesh.ambient[1] = 0.58f;

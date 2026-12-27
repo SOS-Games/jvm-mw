@@ -188,6 +188,27 @@ public final class GpuCache {
         }
     }
 
+    /**
+     * Uploaded texture id for an already-decoded image under a caller
+     * key (embedded NIF textures), or 0 when the image is unusable or
+     * the upload fails. The first image stored for a key wins.
+     */
+    public static int textureImage(String key, DdsImage image) {
+        if (key == null || key.isEmpty() || image == null || !image.usable()) {
+            return 0;
+        }
+        try {
+            int hit = TEXTURES.handle(key);
+            if (hit != 0) {
+                return hit;
+            }
+            return TEXTURES.texture(key, image);
+        } catch (Exception e) {
+            Gdx.app.error("GpuCache", "Embedded texture failed: " + key + " " + e.getMessage());
+            return 0;
+        }
+    }
+
     private static DdsImage decodeLogged(String vfs) {
         try {
             return DdsParser.parse(TestData.readBytes(vfs), vfs);

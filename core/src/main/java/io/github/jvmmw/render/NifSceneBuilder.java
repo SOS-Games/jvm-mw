@@ -18,12 +18,15 @@ import io.github.jvmmw.nif.NiVertexColorProperty;
 import io.github.jvmmw.nif.NiZBufferProperty;
 import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.nif.NifRecord;
+import io.github.jvmmw.nif.PixelDataImage;
 import io.github.jvmmw.resource.TexturePaths;
+import io.github.sosgames.engine.gl.DdsImage;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.math.Matrix4;
 
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -647,7 +650,44 @@ public final class NifSceneBuilder {
                 return tex;
             }
         }
+        // Embedded pixel data (upstream getTextureImage ->
+        // handleInternalTexture, nifloader.cpp:574-575,1919 @ f4bec41).
+        // The parser only sets pixelData for internal sources, so
+        // external textures keep the prior white fallback above.
+        if (src instanceof NiSourceTexture st && st.pixelData >= 0) {
+            int tex = embeddedTexture(st);
+            if (tex != 0) {
+                return tex;
+            }
+        }
         return whiteTex;
+    }
+
+    /**
+     * Uploads the embedded NiPixelData behind a source texture through
+     * {@link PixelDataImage}; 0 (the white fallback) when the record is
+     * missing or the table is invalid.
+     */
+    private int embeddedTexture(NiSourceTexture st) {
+        if (!(nif.get(st.pixelData) instanceof NifFile.PixelData pixel)) {
+            return 0;
+        }
+        NifFile.PaletteData palette = nif.get(pixel.palette) instanceof NifFile.PaletteData p ? p : null;
+        PixelDataImage.Image decoded = PixelDataImage.decode(pixel, palette);
+        if (decoded == null) {
+            return 0;
+        }
+        List<ByteBuffer> levels = new ArrayList<>(decoded.levels.size());
+        for (byte[] level : decoded.levels) {
+            ByteBuffer buf = ByteBuffer.allocateDirect(level.length);
+            buf.put(level);
+            buf.flip();
+            levels.add(buf);
+        }
+        DdsImage image = new DdsImage(decoded.width, decoded.height, decoded.levels.size(),
+            decoded.compressed, decoded.format, decoded.bpp, 0, 0, 0, 0, levels);
+        String key = "nif-embedded:" + System.identityHashCode(nif) + ":" + st.pixelData;
+        return GpuCache.textureImage(key, image);
     }
 
     private void trackGpu(MeshGpu gpu) {

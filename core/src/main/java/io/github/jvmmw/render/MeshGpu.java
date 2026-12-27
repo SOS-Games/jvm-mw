@@ -86,6 +86,8 @@ public final class MeshGpu {
     public boolean farChunk;
     /** Land detail class (debug isolation and land.tiles dump): coarse stride-4 mesh. */
     public boolean landCoarse;
+    /** Land detail tier ({@link LandMesh.Tier} ordinal): 0 fine, 1 coarse-4, 2 coarse-8; 0 on non-land meshes. */
+    public int landTier;
     /** Land tile grid key ({@link LandMesh} {@code gridKey}) for terrainPass meshes; 0 otherwise. */
     public long landTileKey;
     /** Merged groundcover mesh (batch next25): forced cutout material, no shadow casting, distance-capped in the renderer. */

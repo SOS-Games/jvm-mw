@@ -8,4 +8,6 @@ package io.github.jvmmw.nif;
 public class NiSourceTexture extends NifRecord {
     public boolean external = true;
     public String file = "";
+    /** Embedded NiPixelData record index, or -1 when absent/external. */
+    public int pixelData = -1;
 }

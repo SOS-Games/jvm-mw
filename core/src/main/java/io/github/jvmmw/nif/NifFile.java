@@ -298,7 +298,9 @@ public final class NifFile {
                 src.file = nif.getSizedString();
             }
             if (hasData) {
-                nif.getI32(); // pixel data ptr
+                // NiPixelData ptr (texture.cpp:20-21 @ f4bec41; retained
+                // for the embedded-texture consumer, batch BD).
+                src.pixelData = nif.getI32();
             }
             nif.getI32(); // pixel layout
             nif.getI32(); // mip
