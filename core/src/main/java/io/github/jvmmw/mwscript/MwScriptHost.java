@@ -177,6 +177,18 @@ public final class MwScriptHost {
                                       InterpreterContextImpl.Activation activation,
                                       InterpreterContextImpl.Messages messages,
                                       MwScriptManager.ErrorSink errorSink) {
+        return create(esmFile, globals, callbacks, world, activation, messages, errorSink,
+            null, null);
+    }
+
+    public static MwScriptHost create(EsmFile esmFile, MwGlobalsStore globals,
+                                      Extensions.Callbacks callbacks,
+                                      InterpreterContextImpl.World world,
+                                      InterpreterContextImpl.Activation activation,
+                                      InterpreterContextImpl.Messages messages,
+                                      MwScriptManager.ErrorSink errorSink,
+                                      java.util.function.Supplier<MwScriptLuaDispatch.Route> luaRoute,
+                                      MwScriptLuaDispatch.LuaStateExecutor luaExecutor) {
         Objects.requireNonNull(esmFile, "esmFile");
         Objects.requireNonNull(globals, "globals");
         KeywordRegistry registry = MwKeywords.create();
@@ -198,6 +210,7 @@ public final class MwScriptHost {
         };
         MwScriptManager manager = new MwScriptManager(scriptStore, compiler, interpreter::run, errorSink,
             desc -> new InterpreterContextImpl(desc, globals, messages, world, activation, declLookup));
+        manager.setLuaDispatch(luaRoute, luaExecutor);
         managerSlot[0] = manager;
         return new MwScriptHost(manager, interpreter, globals, scriptStore, messages, world, activation,
             declLookup, scriptStore.localsSource(manager), dialogueContext);

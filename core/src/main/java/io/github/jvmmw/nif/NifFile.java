@@ -405,7 +405,7 @@ public final class NifFile {
             data.transform.readPacked(nif);
             int numBones = nif.getI32();
             if (nif.version >= NifStream.VER_MW && nif.version <= NifStream.generateVersion(10, 1, 0, 0)) {
-                nif.getI32(); // partition ptr
+                data.partition = nif.getI32();
             }
             for (int i = 0; i < numBones; i++) {
                 NiSkinData.Bone bone = new NiSkinData.Bone();
@@ -1142,7 +1142,7 @@ public final class NifFile {
     // versions: presence flags gated >= 10.1.0.0 absent, so vertex map,
     // weights and strips/triangles always follow; SSE/Bethesda tails
     // absent. Element types per data.hpp:280-287. Derived true
-    // strips/triangles (data.cpp:505-521) are not retained.
+    // strips/triangles (data.cpp:505-521) retained via vertexMap.
     private static void readSkinPartition(NifStream nif, SkinPartitionData out) {
         long numPartitions = nif.getU32();
         if (numPartitions > nif.remaining()) {
@@ -1195,8 +1195,21 @@ public final class NifFile {
                     part.boneIndices[i] = nif.getI8();
                 }
             }
+            part.trueTriangles = remap(part.triangles, part.vertexMap);
+            for (short[] strip : part.strips) {
+                part.trueStrips.add(remap(strip, part.vertexMap));
+            }
             out.partitions.add(part);
         }
+    }
+
+    private static short[] remap(short[] indices, short[] vertexMap) {
+        short[] out = new short[indices.length];
+        for (int i = 0; i < indices.length; i++) {
+            int idx = indices[i];
+            out[i] = idx >= 0 && idx < vertexMap.length ? vertexMap[idx] : indices[i];
+        }
+        return out;
     }
 
     // OpenMW components/nif/data.cpp:87-167 @ f4bec41 (NiGeometryData
@@ -1568,6 +1581,8 @@ public final class NifFile {
             public float[] weights = new float[0];
             public final List<short[]> strips = new ArrayList<>();
             public short[] triangles = new short[0];
+            public final List<short[]> trueStrips = new ArrayList<>();
+            public short[] trueTriangles = new short[0];
             public byte[] boneIndices = new byte[0];
         }
     }

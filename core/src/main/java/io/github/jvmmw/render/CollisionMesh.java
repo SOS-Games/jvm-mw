@@ -46,6 +46,20 @@ import java.util.concurrent.ConcurrentHashMap;
  * compound children from live node matrices (object.cpp:109-169
  * @ f4bec41). Retention only: bodies are still baked from the flat
  * triangle arrays, so non-animated meshes bake byte-identically.
+ *
+ * <p>Skinned geometry follows upstream's animated reset
+ * (bulletnifloader.cpp:279-280 @ f4bec41) but <em>not</em> an
+ * exclusion: upstream still builds the shape and adds it to the
+ * compound (bulletnifloader.cpp:282-284,311-325 @ f4bec41), using
+ * NiSkinPartition true triangles/strips when partitioned and the
+ * data triangles otherwise (node.cpp:289-304 @ f4bec41). The local
+ * partition pointer is parsed but discarded
+ * (NifFile.java:408, readSkinPartition retains raw tables without
+ * derived true lists), so this slice retains skinned bind-pose
+ * slices separately in {@link #skinnedGeometries} with triangles in
+ * {@link #skinnedTris}/{@link #skinnedAvoidTris}, still excluded
+ * from the static bake. Promoting them into {@link #tris} (with
+ * partition-true connectivity) is the integrator seam.
  */
 public final class CollisionMesh {
     static final CollisionMesh EMPTY = new CollisionMesh(new float[0]);
@@ -69,26 +83,60 @@ public final class CollisionMesh {
      * {@code DEFAULT} routing drops {@code tris} itself.
      */
     public final GeometrySlice[] geometries;
+    /**
+     * Skinned-geometry bind-pose triangles in mesh-root space
+     * (normal channel), retained separately from {@link #tris}:
+     * upstream adds skinned shapes to its static compound
+     * (bulletnifloader.cpp:282-284,311-318 @ f4bec41), but the
+     * local partition-true connectivity is not yet retained, so
+     * these stay out of the baked body. Empty when no skinned
+     * geometry emitted or DEFAULT routing dropped the channel.
+     */
+    public final float[] skinnedTris;
+    /** Avoid-channel counterpart of {@link #skinnedTris} (upstream mAvoidCollisionShape, :320-325). */
+    public final float[] skinnedAvoidTris;
+    /**
+     * Per-geometry skinned slices in emit order, one per skinned
+     * geometry that emitted into {@link #skinnedTris} or
+     * {@link #skinnedAvoidTris}; every slice has {@code skinned}
+     * set and {@code animated} false. Offsets index the skinned
+     * channels, never {@link #tris}/{@link #avoidTris}.
+     */
+    public final GeometrySlice[] skinnedGeometries;
     /** True when any retained non-avoid slice is animated (upstream's mAnimatedShapes non-empty). */
     private final boolean hasAnimated;
+    /** True when any skinned slice was retained in either channel. */
+    private final boolean hasSkinned;
     public final float[] localMin = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
     public final float[] localMax = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
 
     private CollisionMesh(float[] tris) {
-        this(tris, new float[0], VisualCollision.NONE, new GeometrySlice[0]);
+        this(tris, new float[0], VisualCollision.NONE, new GeometrySlice[0],
+            new float[0], new float[0], new GeometrySlice[0]);
     }
 
     private CollisionMesh(float[] tris, float[] avoidTris, VisualCollision visualCollision,
             GeometrySlice[] geometries) {
+        this(tris, avoidTris, visualCollision, geometries,
+            new float[0], new float[0], new GeometrySlice[0]);
+    }
+
+    private CollisionMesh(float[] tris, float[] avoidTris, VisualCollision visualCollision,
+            GeometrySlice[] geometries, float[] skinnedTris, float[] skinnedAvoidTris,
+            GeometrySlice[] skinnedGeometries) {
         this.tris = tris;
         this.avoidTris = avoidTris;
         this.visualCollision = visualCollision;
         this.geometries = geometries;
+        this.skinnedTris = skinnedTris;
+        this.skinnedAvoidTris = skinnedAvoidTris;
+        this.skinnedGeometries = skinnedGeometries;
         boolean animated = false;
         for (GeometrySlice slice : geometries) {
             animated |= slice.animated && !slice.avoid;
         }
         this.hasAnimated = animated;
+        this.hasSkinned = skinnedGeometries.length > 0;
         for (int i = 0; i + 2 < tris.length; i += 3) {
             localMin[0] = Math.min(localMin[0], tris[i]);
             localMin[1] = Math.min(localMin[1], tris[i + 1]);
@@ -111,6 +159,11 @@ public final class CollisionMesh {
     /** Whether any retained normal-channel geometry is animated (upstream mAnimatedShapes). */
     public boolean hasAnimatedGeometry() {
         return hasAnimated;
+    }
+
+    /** Whether any skinned geometry was retained in {@link #skinnedGeometries}. */
+    public boolean hasSkinnedGeometry() {
+        return hasSkinned;
     }
 
     /** Worker path: the file is already parsed. No GL. */
@@ -151,14 +204,18 @@ public final class CollisionMesh {
         boolean markers = rootHasMrk(nif);
         List<Float> out = new ArrayList<>();
         List<Float> avoidOut = new ArrayList<>();
+        List<Float> skinnedOut = new ArrayList<>();
+        List<Float> skinnedAvoidOut = new ArrayList<>();
         List<GeometrySlice> slices = new ArrayList<>();
-        int[] channelChildren = new int[2];
+        List<GeometrySlice> skinnedSlices = new ArrayList<>();
+        int[] channelChildren = new int[4];
         Matrix4 id = new Matrix4();
         for (int idx : nif.roots) {
             NifRecord rec = nif.get(idx);
             if (rec instanceof NiAvObject av) {
                 walk(nif, av, id, autogen, false, false, markers, routing, out, avoidOut,
-                    meshPath, false, slices, channelChildren);
+                    skinnedOut, skinnedAvoidOut, meshPath, false, slices, skinnedSlices,
+                    channelChildren);
             }
         }
         // DEFAULT (NC): upstream still builds the shape but registers
@@ -180,17 +237,44 @@ public final class CollisionMesh {
                 avoidTris[i] = avoidOut.get(i);
             }
         }
-        if (tris.length < 9 && avoidTris.length < 9) {
-            return EMPTY;
+        // Skinned retention mirrors the static channels: DEFAULT
+        // routing drops the normal channel here too (the avoid
+        // channel is kept regardless, as upstream collects it).
+        float[] skinnedTris = new float[0];
+        if (routing != VisualCollision.DEFAULT && skinnedOut.size() >= 9) {
+            skinnedTris = new float[skinnedOut.size()];
+            for (int i = 0; i < skinnedOut.size(); i++) {
+                skinnedTris[i] = skinnedOut.get(i);
+            }
+        }
+        float[] skinnedAvoidTris = new float[0];
+        if (skinnedAvoidOut.size() >= 9) {
+            skinnedAvoidTris = new float[skinnedAvoidOut.size()];
+            for (int i = 0; i < skinnedAvoidOut.size(); i++) {
+                skinnedAvoidTris[i] = skinnedAvoidOut.get(i);
+            }
         }
         // The normal bake was dropped above (DEFAULT routing, or a
         // sub-triangle partial emit); its slices would point into a
-        // discarded array, so retain avoid only.
+        // discarded array, so retain avoid only. Same per channel
+        // for the skinned retention arrays.
         if (tris.length == 0) {
             slices.removeIf(slice -> !slice.avoid);
         }
+        if (skinnedTris.length == 0) {
+            skinnedSlices.removeIf(slice -> !slice.avoid);
+        }
+        if (skinnedAvoidTris.length == 0) {
+            skinnedSlices.removeIf(slice -> slice.avoid);
+        }
+        if (tris.length < 9 && avoidTris.length < 9
+                && skinnedTris.length < 9 && skinnedAvoidTris.length < 9) {
+            return EMPTY;
+        }
         return new CollisionMesh(tris, avoidTris, routing,
-            slices.toArray(new GeometrySlice[0]));
+            slices.toArray(new GeometrySlice[0]),
+            skinnedTris, skinnedAvoidTris,
+            skinnedSlices.toArray(new GeometrySlice[0]));
     }
 
     private static boolean rootHasMrk(NifFile nif) {
@@ -226,7 +310,9 @@ public final class CollisionMesh {
 
     private static void walk(NifFile nif, NiAvObject av, Matrix4 parent, boolean autogen, boolean inCol,
         boolean inAvoid, boolean markers, VisualCollision routing, List<Float> out, List<Float> avoidOut,
-        String meshPath, boolean inAnimated, List<GeometrySlice> slices, int[] channelChildren) {
+        List<Float> skinnedOut, List<Float> skinnedAvoidOut,
+        String meshPath, boolean inAnimated, List<GeometrySlice> slices,
+        List<GeometrySlice> skinnedSlices, int[] channelChildren) {
         // bulletnifloader.cpp:195 @ f4bec41: an inactive
         // NiCollisionSwitch contributes no shapes (rendering keeps
         // the subtree; only its collision is off).
@@ -237,7 +323,8 @@ public final class CollisionMesh {
         // controller on this node marks its subtree animated; the
         // mark travels down the by-value args copy only, so siblings
         // keep the parent's mark (and a skinned geometry resets its
-        // own copy at :279-280, never emitting here anyway).
+        // own copy at :279-280; it still emits here, into the
+        // retained skinned channels below).
         boolean animatedHere = inAnimated || hasMotionController(nif, av);
         // bulletnifloader.cpp:237-239 @ f4bec41: AvoidNode marks its
         // subtree avoid (sticky down); geometry still collects, into
@@ -255,18 +342,21 @@ public final class CollisionMesh {
         if (rcn && autogen && routing == VisualCollision.CAMERA) {
             return;
         }
-        if ((autogen || colHere) && av instanceof NiTriBasedGeom geom && geom.skin < 0
+        if ((autogen || colHere) && av instanceof NiTriBasedGeom geom
             && !skipDrawable(geom, markers, colHere)) {
-            List<Float> target = avoidHere ? avoidOut : out;
+            boolean skinned = geom.skin >= 0;
+            List<Float> target = skinned ? (avoidHere ? skinnedAvoidOut : skinnedOut)
+                : (avoidHere ? avoidOut : out);
             int offset = target.size();
             addTris(nif, geom, world, target);
             int length = target.size() - offset;
             if (length > 0) {
-                int channel = avoidHere ? 1 : 0;
-                slices.add(new GeometrySlice(geom.recordIndex,
-                    KinematicBodyRules.animatedShapeSignal(meshPath, animatedHere, geom.skin >= 0),
+                int channel = skinned ? (avoidHere ? 3 : 2) : (avoidHere ? 1 : 0);
+                GeometrySlice slice = new GeometrySlice(geom.recordIndex,
+                    KinematicBodyRules.animatedShapeSignal(meshPath, animatedHere, skinned),
                     avoidHere, channelChildren[channel]++, offset, length,
-                    geom.name, world.val.clone()));
+                    geom.name, world.val.clone(), skinned);
+                (skinned ? skinnedSlices : slices).add(slice);
             }
         }
         if (av instanceof NiNode group) {
@@ -282,7 +372,8 @@ public final class CollisionMesh {
                     NifRecord rec = nif.get(group.children.get(pick));
                     if (rec instanceof NiAvObject child) {
                         walk(nif, child, world, autogen, colHere, avoidHere, markers, routing, out, avoidOut,
-                            meshPath, animatedHere, slices, channelChildren);
+                            skinnedOut, skinnedAvoidOut, meshPath, animatedHere, slices, skinnedSlices,
+                            channelChildren);
                     }
                 }
             } else {
@@ -290,7 +381,8 @@ public final class CollisionMesh {
                     NifRecord rec = nif.get(childIdx);
                     if (rec instanceof NiAvObject child) {
                         walk(nif, child, world, autogen, colHere, avoidHere, markers, routing, out, avoidOut,
-                            meshPath, animatedHere, slices, channelChildren);
+                            skinnedOut, skinnedAvoidOut, meshPath, animatedHere, slices, skinnedSlices,
+                            channelChildren);
                     }
                 }
             }
@@ -407,14 +499,29 @@ public final class CollisionMesh {
         public final String name;
         /** Baked load-pose world matrix ({@link Matrix4#val} layout, 16 floats), or null on legacy paths. */
         public final float[] loadPose;
+        /**
+         * Skinned geometry (upstream mSkin non-empty,
+         * bulletnifloader.cpp:279-280 @ f4bec41): slices live in
+         * {@link CollisionMesh#skinnedGeometries} and their offsets
+         * index {@link CollisionMesh#skinnedTris} (or
+         * {@link CollisionMesh#skinnedAvoidTris} when {@link #avoid}),
+         * never the static channels. {@link #animated} is always
+         * false for these. False on all legacy constructions.
+         */
+        public final boolean skinned;
 
         GeometrySlice(int recordIndex, boolean animated, boolean avoid, int childIndex,
                 int triOffset, int triLength) {
-            this(recordIndex, animated, avoid, childIndex, triOffset, triLength, null, null);
+            this(recordIndex, animated, avoid, childIndex, triOffset, triLength, null, null, false);
         }
 
         GeometrySlice(int recordIndex, boolean animated, boolean avoid, int childIndex,
                 int triOffset, int triLength, String name, float[] loadPose) {
+            this(recordIndex, animated, avoid, childIndex, triOffset, triLength, name, loadPose, false);
+        }
+
+        GeometrySlice(int recordIndex, boolean animated, boolean avoid, int childIndex,
+                int triOffset, int triLength, String name, float[] loadPose, boolean skinned) {
             this.recordIndex = recordIndex;
             this.animated = animated;
             this.avoid = avoid;
@@ -423,6 +530,7 @@ public final class CollisionMesh {
             this.triLength = triLength;
             this.name = name;
             this.loadPose = loadPose;
+            this.skinned = skinned;
         }
     }
 

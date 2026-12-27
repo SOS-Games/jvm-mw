@@ -10044,12 +10044,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                     playVoice(id, soundPath, "player".equalsIgnoreCase(id), true);
                 }
             };
+            io.github.jvmmw.mwscript.MwScriptLuaDispatch.LuaStateExecutor mwLuaExecutor =
+                io.github.jvmmw.mwscript.MwScriptLuaStateExecutor.gated(DebugVars.lua,
+                    () -> luaHost == null ? null : luaHost.host());
             mwHost = io.github.jvmmw.mwscript.MwScriptHost.create(luaEsm, mwGlobals, scriptCallbacks, world, mwActivation,
                 messages, msg -> {
                     if (firstMwFindFailure(msg)) {
                         Gdx.app.error("MWScript", msg);
                     }
-                });
+                },
+                () -> io.github.jvmmw.mwscript.MwScriptLuaDispatch.route(
+                    DebugVars.lua, mwLuaExecutor != null),
+                mwLuaExecutor);
             mwHost.setGlobalScriptPtrResolver(new io.github.jvmmw.mwscript.GlobalScripts.PtrResolver() {
                 // OpenMW globalscripts.cpp:57-69,86-96 @ f4bec41 over the live
                 // cell: by frmr (content file ignored — one content set),

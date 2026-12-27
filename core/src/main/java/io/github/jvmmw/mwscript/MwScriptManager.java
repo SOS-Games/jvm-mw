@@ -89,6 +89,15 @@ public final class MwScriptManager implements GlobalScripts.ScriptRunner {
     private final Map<String, CompiledScript> mScripts = new HashMap<>();
     private final GlobalScripts mGlobalScripts;
     private final Map<String, Locals.Declarations> mOtherLocals = new HashMap<>();
+    /** Dormant Lua dispatch (Batch AU wiring); null supplier = INTERPRETER. */
+    private java.util.function.Supplier<MwScriptLuaDispatch.Route> mLuaRouteSupplier;
+    private MwScriptLuaDispatch.LuaStateExecutor mLuaExecutor;
+
+    public void setLuaDispatch(java.util.function.Supplier<MwScriptLuaDispatch.Route> routeSupplier,
+            MwScriptLuaDispatch.LuaStateExecutor executor) {
+        mLuaRouteSupplier = routeSupplier;
+        mLuaExecutor = executor;
+    }
 
     // OpenMW apps/openmw/mwscript/scriptmanagerimp.cpp:27-37 @ f4bec41
     // (opcode installation and warnings mode have no Java counterpart yet).
@@ -175,7 +184,12 @@ public final class MwScriptManager implements GlobalScripts.ScriptRunner {
         if (compiled.mProgram.instructions.length > 0
             && !compiled.mInactive.contains(target)) {
             try {
-                mProgramRunner.run(compiled.mProgram, interpreterContext);
+                MwScriptLuaDispatch.Route route = mLuaRouteSupplier == null
+                    ? MwScriptLuaDispatch.Route.INTERPRETER : mLuaRouteSupplier.get();
+                if (!MwScriptLuaDispatch.dispatch(route, mLuaExecutor, mProgramRunner,
+                        compiled.mProgram, interpreterContext)) {
+                    return false;
+                }
                 return true;
             } catch (InterpreterContextImpl.MissingImplicitRefError e) {
                 logError("Execution of script " + name + " failed: " + e.getMessage());

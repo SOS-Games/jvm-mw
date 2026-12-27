@@ -22,6 +22,25 @@ import java.util.Set;
  * version 37 {@code @ f4bec41}) into a Java {@link SaveSnapshot}.
  * The source bytes are only ever read; nothing here writes files.
  *
+ * <p>Format-version gate: upstream loads saves 5..37
+ * ({@code formatversion.hpp:34,36} +
+ * {@code statemanagerimp.cpp:462-466 @ f4bec41}), but the converted
+ * families' layouts vary below 31 (int stats at {@code <=10},
+ * {@code statstate.cpp:22-35}; packed flags at {@code <=7},
+ * {@code creaturestats.cpp:43-57}; no {@code WWAT}/{@code WWSK} at
+ * {@code <=18}, {@code player.cpp:41-80}; plain-string RefIds at
+ * {@code <=23}, {@code esmreader.cpp:215-218}; {@code PLCE} as RefId
+ * at {@code <=24}, {@code savedgame.cpp:25-28}; cell ids as
+ * {@code SPAC}/{@code CIDX} at {@code <=26},
+ * {@code esmreader.cpp:104-117} + {@code cellid.cpp:16-31}; object
+ * {@code COUN} at {@code <=30}, {@code objectstate.cpp:33-38}), so
+ * only 31..37 converts; anything else is refused with an
+ * {@link IOException} before a snapshot is built (callers fail open
+ * to a normal boot). Within 31..37 no converted family varies: the
+ * 31/34/35/36 thresholds touch active spells/effects and Lua paths
+ * this converter does not read, and 32 only rebuilds the id index
+ * ({@code worldimp.cpp:448-452 @ f4bec41}).
+ *
  * <p>Converted: the {@code SavedGame} header block
  * ({@code savedgame.cpp:17-45}), the {@code PLAY} player record
  * (position, inventory with worn links, attributes, skills, vitals,
@@ -63,6 +82,12 @@ import java.util.Set;
  * a +Y-facing OpenMW actor rotated by z then flipped half a turn).
  */
 public final class OmwSaveConverter {
+
+    /** Oldest converted save format (first version whose converted-family layouts match v37). */
+    public static final int MIN_SUPPORTED_FORMAT_VERSION = 31;
+
+    /** Newest converted save format ({@code CurrentSaveGameFormatVersion}, formatversion.hpp:34 @ f4bec41). */
+    public static final int MAX_SUPPORTED_FORMAT_VERSION = 37;
 
     /** Player base identity scanned from an ESM {@code NPC_} record. */
     public record PlayerBase(String raceId, String birthsignId, boolean female,
@@ -394,6 +419,12 @@ public final class OmwSaveConverter {
                     }
                 }
                 off += 16 + size;
+            }
+            if (formatVersion < MIN_SUPPORTED_FORMAT_VERSION
+                    || formatVersion > MAX_SUPPORTED_FORMAT_VERSION) {
+                throw new IOException("Unsupported OpenMW save format version " + formatVersion
+                    + " (supported " + MIN_SUPPORTED_FORMAT_VERSION + ".."
+                    + MAX_SUPPORTED_FORMAT_VERSION + ")");
             }
             return new Result(buildSnapshot(), List.copyOf(notes));
         }

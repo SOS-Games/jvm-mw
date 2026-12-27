@@ -12,6 +12,8 @@ import java.util.List;
 public final class NiSkinData extends NifRecord {
     public final NiTransform transform = new NiTransform();
     public final List<Bone> bones = new ArrayList<>();
+    /** Skin partition record index (Batch AU); -1 when absent. */
+    public int partition = -1;
 
     public static final class Bone {
         public final NiTransform transform = new NiTransform();

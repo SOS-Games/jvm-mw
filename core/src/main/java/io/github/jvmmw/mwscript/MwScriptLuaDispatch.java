@@ -33,12 +33,15 @@ import java.util.Objects;
  * (LuaGameHost.java:18-38, one registry DIFFERS note), gated off by default
  * ({@code DebugVars.lua}, DebugVars.java:305-308; gate at JvmMwApp.java:1443-1447).
  *
- * <p>This class is therefore <b>dormant</b>: nothing calls it yet. With the
- * only honest inputs available today ({@code luaExecutorPresent == false} —
- * no Lua-state MWScript executor exists in Java or upstream), {@link #route}
- * always yields {@link Route#INTERPRETER} and {@link #dispatch} runs the
- * legacy runner with the exact program/context instances it was handed, so
- * wiring it in changes no behavior. A future executor may claim ticks only
+ * <p>This class is therefore <b>dormant</b>: nothing calls it yet. One
+ * executor now exists ({@link MwScriptLuaStateExecutor}, over the engine-lua
+ * {@code LuaHost}), but it is constructed nowhere and claims a tick only
+ * when a bridge script for that program id defines its handler, so with
+ * today's honest inputs ({@code luaExecutorPresent == false}, or a present
+ * executor with no bridge script loaded) {@link #route}/{@link #dispatch}
+ * yield {@link Route#INTERPRETER} behavior and run the legacy runner with
+ * the exact program/context instances handed in, so wiring it in changes
+ * no behavior. An executor may claim ticks only
  * by returning {@code true} from {@link LuaStateExecutor#tryRun}; declining
  * or throwing falls through to the legacy runner unchanged.
  */
@@ -49,14 +52,16 @@ public final class MwScriptLuaDispatch {
         /** Legacy C++-interpreter analogue: {@code Interpreter::run}
          *  (scriptmanagerimp.cpp:112 @ f4bec41) via {@link MwScriptManager.ProgramRunner}. */
         INTERPRETER,
-        /** Reserved for a future Lua VM-state executor
+        /** Reserved for a Lua VM-state executor
          *  ({@code LuaUtil::LuaState}, components/lua/luastate.hpp:122 @ f4bec41).
-         *  No implementation exists today; see class javadoc. */
+         *  {@link MwScriptLuaStateExecutor} is the dormant implementation;
+         *  see class javadoc. */
         LUA_STATE
     }
 
     /**
-     * Future Lua VM-state MWScript executor. Returns {@code true} when the
+     * Lua VM-state MWScript executor seam (see {@link MwScriptLuaStateExecutor}
+     * for the dormant implementation). Returns {@code true} when the
      * program ran on a Lua state (legacy runner skipped), {@code false} to
      * decline and fall through. Implementations must not throw for ordinary
      * declines; a {@link RuntimeException} is caught by {@link #dispatch}

@@ -240,15 +240,22 @@ class CollisionMeshAnimatedSignalTest {
 
     @Test
     void skinnedGeometryEmitsNoSliceAndNoTris() {
-        // Skinned geometry is never animated (:279-280) and never
-        // emits here (skin gate), so even an x basename retains none.
+        // Skinned geometry is never animated (:279-280) and emits
+        // into the retained skinned channels only, never the static
+        // tris/slices, so even an x basename keeps hasAnimated false.
+        // Full skinned-retention coverage: CollisionMeshSkinnedTest.
         NiTriBasedGeom geom = geomAt(2, 0f);
         geom.skin = 3;
         NifFile file = file(node("NiNode", 0, 1), geom, triData(), named("NiSkinData"));
         CollisionMesh mesh = CollisionMesh.build("xdoor.nif", file);
-        assertSame(CollisionMesh.EMPTY, mesh);
+        assertNotSame(CollisionMesh.EMPTY, mesh);
+        assertEquals(0, mesh.tris.length);
         assertEquals(0, mesh.geometries.length);
         assertFalse(mesh.hasAnimatedGeometry());
+        assertEquals(1, mesh.skinnedGeometries.length);
+        assertArrayEquals(TRI, mesh.skinnedTris, EPS);
+        assertFalse(mesh.skinnedGeometries[0].animated);
+        assertTrue(mesh.skinnedGeometries[0].skinned);
     }
 
     @Test
