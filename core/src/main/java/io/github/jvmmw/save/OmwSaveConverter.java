@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -64,9 +65,12 @@ import java.util.Set;
  * ({@code ENAB}) and lock/trap ({@code FLTV/KNAM/TNAM/UNAM}) slices
  * into {@link SaveSnapshot#placedEnabledByCell()} /
  * {@link SaveSnapshot#placedLocksByCell()}, keyed by cellKey +
- * {@code CellRef.takeKey()} form. Deleted (count 0 / {@code DELE}),
- * spawned (no content file), moved ({@code MVRF}), fog, water
- * level and respawn state have no sink and are only counted.
+ * {@code CellRef.takeKey()} form. The remaining pieces (deleted
+ * count 0 / {@code DELE}, spawned no-content-file refs, moved
+ * {@code MVRF} tags, water level, fog flag/textures, respawn
+ * stamp) have no snapshot sink yet and are parsed verbatim into
+ * {@link Result#cellRemainders()} ({@link CellStateRemainders});
+ * the conversion notes counts are unchanged.
  * Inventory and spell entries whose RefId is not a plain string
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
@@ -98,7 +102,18 @@ public final class OmwSaveConverter {
     }
 
     /** Converted snapshot plus human-readable conversion notes. */
-    public record Result(SaveSnapshot snapshot, List<String> notes) {
+    public record Result(SaveSnapshot snapshot, List<String> notes,
+                         CellStateRemainders cellRemainders) {
+
+        public Result(SaveSnapshot snapshot, List<String> notes) {
+            this(snapshot, notes, CellStateRemainders.empty());
+        }
+
+        public Result {
+            notes = notes == null ? List.of() : List.copyOf(notes);
+            cellRemainders = cellRemainders == null
+                ? CellStateRemainders.empty() : cellRemainders;
+        }
     }
 
     private OmwSaveConverter() {
@@ -124,7 +139,7 @@ public final class OmwSaveConverter {
         Result result = convert(bytes, base);
         List<String> notes = new ArrayList<>(result.notes());
         notes.addAll(scanNotes);
-        return new Result(result.snapshot(), List.copyOf(notes));
+        return new Result(result.snapshot(), List.copyOf(notes), result.cellRemainders());
     }
 
     /**
@@ -382,6 +397,14 @@ public final class OmwSaveConverter {
         private int cellSpawned;
         private int cellMoved;
         private int cellFog;
+        private final List<CellStateRemainders.DeletedRef> deletedRefs =
+            new ArrayList<>();
+        private final List<CellStateRemainders.SpawnedRef> spawnedRefs =
+            new ArrayList<>();
+        private final List<CellStateRemainders.MovedRef> movedRefs =
+            new ArrayList<>();
+        private final List<CellStateRemainders.CellScalars> cellScalars =
+            new ArrayList<>();
         private int journalSkipped;
         private int questSkipped;
         private int questsFinished;
@@ -426,7 +449,7 @@ public final class OmwSaveConverter {
                     + " (supported " + MIN_SUPPORTED_FORMAT_VERSION + ".."
                     + MAX_SUPPORTED_FORMAT_VERSION + ")");
             }
-            return new Result(buildSnapshot(), List.copyOf(notes));
+            return new Result(buildSnapshot(), List.copyOf(notes), buildRemainders());
         }
 
         // ---- byte helpers ----
@@ -789,22 +812,41 @@ public final class OmwSaveConverter {
                 key, running, targetId, targetRefIndex, targetRefContentFile, variables));
         }
 
+        private String cellKeyOf(RefVal cell) {
+            if (cell.kind() == RefVal.EXTCELL) {
+                return "E:" + cell.x() + "," + cell.y();
+            }
+            if (cell.isString()) {
+                return "I:" + cell.text();
+            }
+            return null;
+        }
+
         private void readCellState(List<Sub> subs) {
             // WorldModel::writeCell (worldmodel.cpp:170-186 @ f4bec41):
             // NAME cellId (writeCellId; interior string / exterior grid
-            // at format 37), CellState subs (WLVL/HFOW/RESP,
-            // cellstate.cpp:23-31), optional fog (FTEX PNGs), then
-            // OBJE ref groups (cellstore.cpp:146-175) and MVRF tags
-            // (cellstore.cpp:1034-1043). Only the disabled (ENAB,
+            // at format 37), CellState subs (WLVL float, HFOW int32,
+            // RESP TimeStamp hour+day; cellstate.cpp:9-31 +
+            // timestamp.cpp:9), optional fog (BOUN/ANGL/CNTR/FTEX,
+            // fogstate.cpp:59-87; read only when HFOW != 0,
+            // worldmodel.cpp:514-515), then OBJE ref groups
+            // (cellstore.cpp:146-175) and MVRF tags
+            // (cellstore.cpp:1029-1044). The disabled (ENAB,
             // objectstate.cpp:65-66) and lock (FLTV/KNAM/TNAM/UNAM,
-            // cellref.cpp:231-245) slices have sinks; deleted
-            // (NAM9 count 0 / DELE; livecellref.cpp:129-132),
-            // spawned (wide FRMR content file -1), moved, fog, water
-            // and respawn pieces are counted only. Fail-open like
-            // DIAS/GSCR: an undecodable cell NAME drops the record;
-            // a malformed ref drops to the next OBJE/MVRF boundary.
-            // Refs key on the DATA pose (the ESM start pose for an
-            // unmoved ref), matching CellRef.takeKey().
+            // cellref.cpp:231-245) slices keep their snapshot sinks;
+            // deleted (NAM9 count 0 / DELE, cellref.cpp:109-111,144-148),
+            // spawned (wide FRMR content file -1, formid.hpp:18),
+            // moved, fog, water and respawn pieces are parsed
+            // verbatim into CellStateRemainders at the same points
+            // the AS counts increment, so the notes counts are
+            // unchanged. Fail-open like DIAS/GSCR: an undecodable
+            // cell NAME drops the record; a malformed ref drops to
+            // the next OBJE/MVRF boundary; each malformed scalar/fog/
+            // MVRF piece drops and counts as skipped while the rest
+            // of the cell survives. Refs key on the DATA pose (the
+            // ESM start pose for an unmoved ref), matching
+            // CellRef.takeKey(). Duplicate scalar subs: last wins,
+            // like QUES duplicates.
             cstaCells++;
             Cursor cursor = new Cursor(subs);
             Sub cellSub = cursor.take("NAME");
@@ -812,32 +854,130 @@ public final class OmwSaveConverter {
                 cellSkipped++;
                 return;
             }
-            RefVal cell = refid(cellSub);
-            String cellKey;
-            if (cell.kind() == RefVal.EXTCELL) {
-                cellKey = "E:" + cell.x() + "," + cell.y();
-            } else if (cell.isString()) {
-                cellKey = "I:" + cell.text();
-            } else {
+            String cellKey = cellKeyOf(refid(cellSub));
+            if (cellKey == null) {
                 cellSkipped++;
                 return;
             }
+            boolean hasWater = false;
+            float water = 0f;
+            boolean hasFogFlag = false;
+            int fogFlag = 0;
+            boolean hasRespawn = false;
+            float respawnHour = 0f;
+            int respawnDay = 0;
+            boolean hasBounds = false;
+            float bMinX = 0f;
+            float bMinY = 0f;
+            float bMaxX = 0f;
+            float bMaxY = 0f;
+            boolean hasAngle = false;
+            float angle = 0f;
+            boolean hasCenter = false;
+            float centerX = 0f;
+            float centerY = 0f;
+            List<CellStateRemainders.FogTexture> fogTextures = new ArrayList<>();
+            boolean anyScalar = false;
             while (cursor.hasMore()) {
                 if (cursor.at("OBJE")) {
                     cursor.next();
                     readCellRef(cursor, cellKey);
                 } else if (cursor.at("MVRF")) {
-                    cursor.next();
-                    cursor.takeOpt("NAME");
+                    Sub mvrf = cursor.next();
+                    Sub targetSub = cursor.take("NAME");
                     cellMoved++;
+                    String targetKey = targetSub == null ? null
+                        : cellKeyOf(refid(targetSub));
+                    if (mvrf.size() >= 8 && targetKey != null) {
+                        movedRefs.add(new CellStateRemainders.MovedRef(
+                            cellKey, targetKey,
+                            i32(mvrf.off()), i32(mvrf.off() + 4)));
+                    } else {
+                        cellSkipped++;
+                    }
+                } else if (cursor.at("WLVL")) {
+                    Sub s = cursor.next();
+                    if (s.size() >= 4) {
+                        hasWater = true;
+                        water = floatSub(s);
+                        anyScalar = true;
+                    } else {
+                        cellSkipped++;
+                    }
                 } else if (cursor.at("HFOW")) {
                     Sub fog = cursor.next();
-                    if (fog.size() >= 4 && intSub(fog) != 0) {
-                        cellFog++;
+                    if (fog.size() >= 4) {
+                        hasFogFlag = true;
+                        fogFlag = intSub(fog);
+                        anyScalar = true;
+                        if (fogFlag != 0) {
+                            cellFog++;
+                        }
+                    } else {
+                        cellSkipped++;
+                    }
+                } else if (cursor.at("RESP")) {
+                    Sub s = cursor.next();
+                    if (s.size() >= 8) {
+                        hasRespawn = true;
+                        respawnHour = f32(s.off());
+                        respawnDay = i32(s.off() + 4);
+                        anyScalar = true;
+                    } else {
+                        cellSkipped++;
+                    }
+                } else if (cursor.at("BOUN")) {
+                    Sub s = cursor.next();
+                    if (s.size() >= 16) {
+                        hasBounds = true;
+                        bMinX = f32(s.off());
+                        bMinY = f32(s.off() + 4);
+                        bMaxX = f32(s.off() + 8);
+                        bMaxY = f32(s.off() + 12);
+                        anyScalar = true;
+                    } else {
+                        cellSkipped++;
+                    }
+                } else if (cursor.at("ANGL")) {
+                    Sub s = cursor.next();
+                    if (s.size() >= 4) {
+                        hasAngle = true;
+                        angle = floatSub(s);
+                        anyScalar = true;
+                    } else {
+                        cellSkipped++;
+                    }
+                } else if (cursor.at("CNTR")) {
+                    Sub s = cursor.next();
+                    if (s.size() >= 8) {
+                        hasCenter = true;
+                        centerX = f32(s.off());
+                        centerY = f32(s.off() + 4);
+                        anyScalar = true;
+                    } else {
+                        cellSkipped++;
+                    }
+                } else if (cursor.at("FTEX")) {
+                    Sub s = cursor.next();
+                    if (s.size() >= 8) {
+                        fogTextures.add(new CellStateRemainders.FogTexture(
+                            i32(s.off()), i32(s.off() + 4),
+                            Arrays.copyOfRange(b, s.off() + 8, s.off() + s.size())));
+                        anyScalar = true;
+                    } else {
+                        cellSkipped++;
                     }
                 } else {
                     cursor.next();
                 }
+            }
+            if (anyScalar) {
+                cellScalars.add(new CellStateRemainders.CellScalars(
+                    cellKey, hasWater, water, hasFogFlag, fogFlag,
+                    hasRespawn, respawnHour, respawnDay,
+                    hasBounds, bMinX, bMinY, bMaxX, bMaxY,
+                    hasAngle, angle, hasCenter, centerX, centerY,
+                    fogTextures));
             }
         }
 
@@ -896,16 +1036,23 @@ public final class OmwSaveConverter {
             }
             cursor.takeOpt("HCUS");
             skipToRefBoundary(cursor);
+            String takeKey = refIndex + ":" + id.text() + ":"
+                + data.pos[0] + ":" + data.pos[1] + ":" + data.pos[2];
             if (data.deleted || data.count == 0) {
                 cellDeleted++;
+                deletedRefs.add(new CellStateRemainders.DeletedRef(
+                    cellKey, takeKey, refIndex, refContent, id.text(),
+                    data.pos[0], data.pos[1], data.pos[2],
+                    data.deleted, data.count));
                 return;
             }
             if (refContent == -1) {
                 cellSpawned++;
+                spawnedRefs.add(new CellStateRemainders.SpawnedRef(
+                    cellKey, takeKey, refIndex, refContent, id.text(),
+                    data.pos[0], data.pos[1], data.pos[2], data.count));
                 return;
             }
-            String takeKey = refIndex + ":" + id.text() + ":"
-                + data.pos[0] + ":" + data.pos[1] + ":" + data.pos[2];
             if (disabled) {
                 cellDisabled.add(new PlacedEnabledByCellSection.PlacedEnabledByCell(
                     cellKey, takeKey));
@@ -932,6 +1079,23 @@ public final class OmwSaveConverter {
             out.sort(Comparator.comparing(PlacedLockByCellSection.PlacedLockByCell::cellKey)
                 .thenComparing(PlacedLockByCellSection.PlacedLockByCell::takeKey));
             return out;
+        }
+
+        private CellStateRemainders buildRemainders() {
+            List<CellStateRemainders.DeletedRef> deleted = new ArrayList<>(deletedRefs);
+            deleted.sort(Comparator.comparing(CellStateRemainders.DeletedRef::cellKey)
+                .thenComparing(CellStateRemainders.DeletedRef::takeKey));
+            List<CellStateRemainders.SpawnedRef> spawned = new ArrayList<>(spawnedRefs);
+            spawned.sort(Comparator.comparing(CellStateRemainders.SpawnedRef::cellKey)
+                .thenComparing(CellStateRemainders.SpawnedRef::takeKey));
+            List<CellStateRemainders.MovedRef> moved = new ArrayList<>(movedRefs);
+            moved.sort(Comparator.comparing(CellStateRemainders.MovedRef::sourceCellKey)
+                .thenComparing(CellStateRemainders.MovedRef::targetCellKey)
+                .thenComparingInt(CellStateRemainders.MovedRef::refIndex)
+                .thenComparingInt(CellStateRemainders.MovedRef::refContentFile));
+            List<CellStateRemainders.CellScalars> scalars = new ArrayList<>(cellScalars);
+            scalars.sort(Comparator.comparing(CellStateRemainders.CellScalars::cellKey));
+            return new CellStateRemainders(deleted, spawned, moved, scalars);
         }
 
         // WeatherState::load (weatherstate.cpp:26-51 @ f4bec41):

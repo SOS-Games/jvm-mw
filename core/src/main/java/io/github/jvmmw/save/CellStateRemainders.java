@@ -1,0 +1,125 @@
+package io.github.jvmmw.save;
+
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Parsed remainder of an OpenMW {@code CSTA} cell record
+ * ({@code worldmodel.cpp:170-186 @ f4bec41}) that has no native
+ * {@link SaveSnapshot} sink yet: deleted and spawned refs, moved-ref
+ * tags, and the per-cell scalars (water level, fog-of-war flag and
+ * textures, last respawn). Values are kept verbatim from the save;
+ * malformed pieces are dropped by the converter and never appear
+ * here. The integrator seam is
+ * {@code OmwSaveConverter.Result.cellRemainders()}.
+ */
+public record CellStateRemainders(
+        List<DeletedRef> deletedRefs,
+        List<SpawnedRef> spawnedRefs,
+        List<MovedRef> movedRefs,
+        List<CellScalars> cells) {
+
+    public CellStateRemainders {
+        deletedRefs = deletedRefs == null ? List.of() : List.copyOf(deletedRefs);
+        spawnedRefs = spawnedRefs == null ? List.of() : List.copyOf(spawnedRefs);
+        movedRefs = movedRefs == null ? List.of() : List.copyOf(movedRefs);
+        cells = cells == null ? List.of() : List.copyOf(cells);
+    }
+
+    public static CellStateRemainders empty() {
+        return new CellStateRemainders(List.of(), List.of(), List.of(), List.of());
+    }
+
+    /**
+     * A deleted {@code OBJE} ref: {@code DELE} sub present
+     * ({@code cellref.cpp:144-148 @ f4bec41}) or {@code NAM9} count 0
+     * ({@code cellref.cpp:109-111}), matching the converter's
+     * deleted classification. {@code takeKey} is the
+     * {@code frmr:refId:pos} form the disabled/lock sinks use.
+     */
+    public record DeletedRef(String cellKey, String takeKey, int refIndex,
+                             int refContentFile, String refId,
+                             float posX, float posY, float posZ,
+                             boolean deletedFlag, int count) {
+    }
+
+    /**
+     * A spawned {@code OBJE} ref: wide {@code FRMR} content file -1
+     * (no content file, {@code formid.hpp:18 @ f4bec41}) and not
+     * deleted. {@code takeKey} as on {@link DeletedRef}.
+     */
+    public record SpawnedRef(String cellKey, String takeKey, int refIndex,
+                             int refContentFile, String refId,
+                             float posX, float posY, float posZ, int count) {
+    }
+
+    /**
+     * A moved-ref tag: wide {@code MVRF} FormId in the source
+     * {@code CSTA} cell plus the {@code NAME} cellId it moved to
+     * ({@code cellstore.cpp:1034-1043} write,
+     * {@code cellstore.cpp:1089-1093} read @ f4bec41). Cell keys use
+     * the {@code I:name} / {@code E:x,y} form of the other sinks.
+     */
+    public record MovedRef(String sourceCellKey, String targetCellKey,
+                           int refIndex, int refContentFile) {
+    }
+
+    /**
+     * Per-cell scalars of one {@code CSTA} record, present only when
+     * at least one of the subs below was well-formed. Absent subs
+     * keep their {@code has*} flag false and the zero value, so an
+     * absent {@code WLVL} (upstream default 0,
+     * {@code cellstate.cpp:11-12 @ f4bec41}) stays distinguishable
+     * from a stored 0. {@code RESP} is the {@link TimeStamp}
+     * ({@code float} hour + {@code int32} day,
+     * {@code timestamp.cpp:9 @ f4bec41}; defaults 0/0,
+     * {@code cellstate.cpp:17-20}). The fog pieces follow
+     * {@code fogstate.cpp:59-87 @ f4bec41}: an absent {@code CNTR}
+     * defaults to the bounds midpoint upstream (lines 64-68) and is
+     * left absent here for the consumer to apply.
+     */
+    public record CellScalars(String cellKey,
+                              boolean hasWaterLevel, float waterLevel,
+                              boolean hasFogOfWarFlag, int fogOfWarFlag,
+                              boolean hasRespawn, float respawnHour, int respawnDay,
+                              boolean hasBounds, float boundsMinX, float boundsMinY,
+                              float boundsMaxX, float boundsMaxY,
+                              boolean hasNorthMarkerAngle, float northMarkerAngle,
+                              boolean hasCenter, float centerX, float centerY,
+                              List<FogTexture> fogTextures) {
+
+        public CellScalars {
+            fogTextures = fogTextures == null ? List.of() : List.copyOf(fogTextures);
+        }
+    }
+
+    /**
+     * One {@code FTEX} fog texture: int32 tile X/Y plus the image
+     * bytes verbatim (the rest of the subrecord,
+     * {@code fogstate.cpp:70-80 @ f4bec41}).
+     */
+    public record FogTexture(int x, int y, byte[] imageData) {
+
+        public FogTexture {
+            imageData = imageData == null ? new byte[0] : Arrays.copyOf(imageData, imageData.length);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof FogTexture that
+                && x == that.x && y == that.y
+                && Arrays.equals(imageData, that.imageData);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * x + y) + Arrays.hashCode(imageData);
+        }
+
+        @Override
+        public String toString() {
+            return "FogTexture[x=" + x + ", y=" + y
+                + ", imageData=" + Arrays.toString(imageData) + "]";
+        }
+    }
+}

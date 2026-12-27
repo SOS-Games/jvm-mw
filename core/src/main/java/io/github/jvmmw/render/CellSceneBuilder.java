@@ -4427,7 +4427,7 @@ public final class CellSceneBuilder {
             nodeByRef.put(ref, inst);
             attachAmbientParticles(mesh, inst);
             CollisionMesh col = CollisionMesh.intern(mesh);
-            if (!col.isEmpty()) {
+            if (!col.isEmpty() || col.hasSkinnedGeometry()) {
                 int gx = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[0]);
                 int gy = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[1]);
                 pendingCol.add(new CollisionMesh.Pending(col, inst, gx, gy,

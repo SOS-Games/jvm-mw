@@ -27,8 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * with x/X (:21-26,69), or an ancestor (or the geometry itself)
  * carries an active NiKeyframe/NiPath/NiRoll controller
  * (:198-214, Flag_Active base.hpp:28,48), skinned geometry never
- * (:279-280). Retention only: {@code tris}/{@code avoidTris} bytes
- * are unchanged in every case.
+ * (:279-280). Non-skinned {@code tris}/{@code avoidTris} bytes are
+ * unchanged; skinned tris are promoted without the animated mark
+ * (see CollisionMeshSkinnedTest).
  *
  * <p>Hand arithmetic mirrors CollisionMeshRoutingTest: one-triangle
  * geometry (0,0,0) (10,0,0) (0,0,10) under identity transforms
@@ -239,18 +240,21 @@ class CollisionMeshAnimatedSignalTest {
     // ---- skinned, avoid, DEFAULT, and emit-order retention ----
 
     @Test
-    void skinnedGeometryEmitsNoSliceAndNoTris() {
-        // Skinned geometry is never animated (:279-280) and emits
-        // into the retained skinned channels only, never the static
-        // tris/slices, so even an x basename keeps hasAnimated false.
-        // Full skinned-retention coverage: CollisionMeshSkinnedTest.
+    void skinnedGeometryPromotesButStaysNotAnimated() {
+        // Skinned geometry is never animated (:279-280): its tris are
+        // promoted into the static bake with a non-animated slice, so
+        // even an x basename keeps hasAnimated false, while the
+        // retained skinned channels are kept as well.
+        // Full skinned coverage: CollisionMeshSkinnedTest.
         NiTriBasedGeom geom = geomAt(2, 0f);
         geom.skin = 3;
         NifFile file = file(node("NiNode", 0, 1), geom, triData(), named("NiSkinData"));
         CollisionMesh mesh = CollisionMesh.build("xdoor.nif", file);
         assertNotSame(CollisionMesh.EMPTY, mesh);
-        assertEquals(0, mesh.tris.length);
-        assertEquals(0, mesh.geometries.length);
+        assertArrayEquals(TRI, mesh.tris, EPS);
+        assertEquals(1, mesh.geometries.length);
+        assertFalse(mesh.geometries[0].animated);
+        assertTrue(mesh.geometries[0].skinned);
         assertFalse(mesh.hasAnimatedGeometry());
         assertEquals(1, mesh.skinnedGeometries.length);
         assertArrayEquals(TRI, mesh.skinnedTris, EPS);

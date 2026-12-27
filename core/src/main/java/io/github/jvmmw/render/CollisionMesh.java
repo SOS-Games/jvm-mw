@@ -6,6 +6,8 @@ import io.github.jvmmw.nif.NiNode;
 import io.github.jvmmw.nif.NiStringExtraData;
 import io.github.jvmmw.nif.NiSwitchNode;
 import io.github.jvmmw.nif.NiTriBasedGeom;
+import io.github.jvmmw.nif.NiSkinData;
+import io.github.jvmmw.nif.NiSkinInstance;
 import io.github.jvmmw.nif.NiTriShapeData;
 import io.github.jvmmw.nif.NifCollisionRouting;
 import io.github.jvmmw.nif.NifCollisionRouting.VisualCollision;
@@ -44,22 +46,26 @@ import java.util.concurrent.ConcurrentHashMap;
  * also retains the geometry record name and the load-pose world
  * matrix that baked its verts, so BulletWorld can re-pose animated
  * compound children from live node matrices (object.cpp:109-169
- * @ f4bec41). Retention only: bodies are still baked from the flat
- * triangle arrays, so non-animated meshes bake byte-identically.
+ * @ f4bec41). Non-skinned meshes bake byte-identically.
  *
  * <p>Skinned geometry follows upstream's animated reset
  * (bulletnifloader.cpp:279-280 @ f4bec41) but <em>not</em> an
  * exclusion: upstream still builds the shape and adds it to the
  * compound (bulletnifloader.cpp:282-284,311-325 @ f4bec41), using
  * NiSkinPartition true triangles/strips when partitioned and the
- * data triangles otherwise (node.cpp:289-304 @ f4bec41). The local
- * partition pointer is parsed but discarded
- * (NifFile.java:408, readSkinPartition retains raw tables without
- * derived true lists), so this slice retains skinned bind-pose
- * slices separately in {@link #skinnedGeometries} with triangles in
- * {@link #skinnedTris}/{@link #skinnedAvoidTris}, still excluded
- * from the static bake. Promoting them into {@link #tris} (with
- * partition-true connectivity) is the integrator seam.
+ * data triangles otherwise (node.cpp:289-304,323-353 @ f4bec41).
+ * Locally the partition pointer is retained on NiSkinData and the
+ * derived true lists on SkinPartitionData.Partition, so skinned
+ * bind-pose triangles (partition-true when partitioned, strips
+ * triangulated per node.cpp:36-59) are promoted into the static
+ * bake: {@link #skinnedTris} is appended after the static normal
+ * triangles and {@link #skinnedAvoidTris} after the static avoid
+ * triangles, with promoted slices re-pointed into
+ * {@link #geometries}/{@link #tris}/{@link #avoidTris} (animated
+ * false, so BulletWorld's animated-child helpers skip them). The
+ * pre-promotion arrays/slices stay retained in
+ * {@link #skinnedTris}/{@link #skinnedGeometries} for inspection;
+ * consumers cook only {@code tris}/{@code geometries}.
  */
 public final class CollisionMesh {
     static final CollisionMesh EMPTY = new CollisionMesh(new float[0]);
@@ -79,28 +85,32 @@ public final class CollisionMesh {
     /**
      * Per-geometry slices in emit (walk) order, one per geometry
      * that emitted at least one float into {@link #tris} or
-     * {@link #avoidTris}. Normal-channel slices are dropped when
-     * {@code DEFAULT} routing drops {@code tris} itself.
+     * {@link #avoidTris}, plus promoted skinned slices appended
+     * after the static slices (skinned=true, animated=false, offsets
+     * re-pointed into the merged channels). Normal-channel slices
+     * are dropped when {@code DEFAULT} routing drops {@code tris}
+     * itself.
      */
     public final GeometrySlice[] geometries;
     /**
      * Skinned-geometry bind-pose triangles in mesh-root space
-     * (normal channel), retained separately from {@link #tris}:
-     * upstream adds skinned shapes to its static compound
-     * (bulletnifloader.cpp:282-284,311-318 @ f4bec41), but the
-     * local partition-true connectivity is not yet retained, so
-     * these stay out of the baked body. Empty when no skinned
-     * geometry emitted or DEFAULT routing dropped the channel.
+     * (normal channel), retained pre-promotion: the same floats are
+     * appended into {@link #tris} after the static bake (upstream
+     * bulletnifloader.cpp:282-284,311-318 @ f4bec41 adds skinned
+     * shapes to its static compound), using partition-true
+     * connectivity when partitioned. Empty when no skinned geometry
+     * emitted or DEFAULT routing dropped the channel.
      */
     public final float[] skinnedTris;
-    /** Avoid-channel counterpart of {@link #skinnedTris} (upstream mAvoidCollisionShape, :320-325). */
+    /** Avoid-channel counterpart of {@link #skinnedTris} (upstream mAvoidCollisionShape, :320-325), likewise appended into {@link #avoidTris}. */
     public final float[] skinnedAvoidTris;
     /**
      * Per-geometry skinned slices in emit order, one per skinned
      * geometry that emitted into {@link #skinnedTris} or
      * {@link #skinnedAvoidTris}; every slice has {@code skinned}
-     * set and {@code animated} false. Offsets index the skinned
-     * channels, never {@link #tris}/{@link #avoidTris}.
+     * set and {@code animated} false. These retained slices index
+     * the skinned channels; their promoted copies in
+     * {@link #geometries} index {@link #tris}/{@link #avoidTris}.
      */
     public final GeometrySlice[] skinnedGeometries;
     /** True when any retained non-avoid slice is animated (upstream's mAnimatedShapes non-empty). */
@@ -267,14 +277,58 @@ public final class CollisionMesh {
         if (skinnedAvoidTris.length == 0) {
             skinnedSlices.removeIf(slice -> slice.avoid);
         }
-        if (tris.length < 9 && avoidTris.length < 9
-                && skinnedTris.length < 9 && skinnedAvoidTris.length < 9) {
+        // Batch AV promotion: upstream adds skinned shapes to the
+        // static/avoid compounds (bulletnifloader.cpp:282-284,311-325
+        // @ f4bec41), clearing only the animated flag (:279-280).
+        // Append the retained skinned channels after the static bake
+        // and re-point promoted slices into the merged arrays:
+        // childIndex continues the static channel's counter and
+        // triOffset shifts by its length, so non-avoid slices tile
+        // tris contiguously (BulletWorld.compoundSlices) and
+        // animated=false keeps them out of animatedChildIndices /
+        // animatedLoadPosesFor. DEFAULT already dropped both normal
+        // arrays above, so NC keeps no promoted normal geometry.
+        // The retained skinned arrays/slices stay as the
+        // pre-promotion record; consumers cook only tris/geometries.
+        int normalChildren = 0;
+        int avoidChildren = 0;
+        for (GeometrySlice slice : slices) {
+            if (slice.avoid) {
+                avoidChildren++;
+            } else {
+                normalChildren++;
+            }
+        }
+        List<GeometrySlice> promoted = new ArrayList<>(slices);
+        for (GeometrySlice slice : skinnedSlices) {
+            promoted.add(new GeometrySlice(slice.recordIndex, false, slice.avoid,
+                (slice.avoid ? avoidChildren : normalChildren) + slice.childIndex,
+                (slice.avoid ? avoidTris.length : tris.length) + slice.triOffset,
+                slice.triLength, slice.name, slice.loadPose, true));
+        }
+        float[] mergedTris = concat(tris, skinnedTris);
+        float[] mergedAvoidTris = concat(avoidTris, skinnedAvoidTris);
+        if (mergedTris.length < 9 && mergedAvoidTris.length < 9) {
             return EMPTY;
         }
-        return new CollisionMesh(tris, avoidTris, routing,
-            slices.toArray(new GeometrySlice[0]),
+        return new CollisionMesh(mergedTris, mergedAvoidTris, routing,
+            promoted.toArray(new GeometrySlice[0]),
             skinnedTris, skinnedAvoidTris,
             skinnedSlices.toArray(new GeometrySlice[0]));
+    }
+
+    /** Static bake plus appended skinned channel; reuses either array when the other is empty, so non-skinned output is unchanged. */
+    private static float[] concat(float[] first, float[] second) {
+        if (second.length == 0) {
+            return first;
+        }
+        if (first.length == 0) {
+            return second;
+        }
+        float[] merged = new float[first.length + second.length];
+        System.arraycopy(first, 0, merged, 0, first.length);
+        System.arraycopy(second, 0, merged, first.length, second.length);
+        return merged;
     }
 
     private static boolean rootHasMrk(NifFile nif) {
@@ -441,15 +495,94 @@ public final class CollisionMesh {
 
     private static void addTris(NifFile nif, NiTriBasedGeom geom, Matrix4 world, List<Float> out) {
         NifRecord dataRec = nif.get(geom.data);
-        if (!(dataRec instanceof NiTriShapeData data) || data.vertices.length < 9 || data.triangles.length < 3) {
+        if (!(dataRec instanceof NiTriShapeData data) || data.vertices.length < 9) {
+            return;
+        }
+        float[] v = data.vertices;
+        if (geom.skin >= 0) {
+            NifFile.SkinPartitionData partitions = skinPartitions(nif, geom);
+            if (partitions != null) {
+                // node.cpp:289-312,323-353 @ f4bec41: partitioned
+                // connectivity replaces the data triangles -- every
+                // partition's true triangles, then its true strips
+                // triangulated (stripsToBtTriangleMesh, :36-59).
+                for (NifFile.SkinPartitionData.Partition part : partitions.partitions) {
+                    short[] idx = part.trueTriangles;
+                    for (int i = 0; i + 2 < idx.length; i += 3) {
+                        emit(v, idx[i] & 0xffff, world, out);
+                        emit(v, idx[i + 1] & 0xffff, world, out);
+                        emit(v, idx[i + 2] & 0xffff, world, out);
+                    }
+                }
+                for (NifFile.SkinPartitionData.Partition part : partitions.partitions) {
+                    for (short[] strip : part.trueStrips) {
+                        emitStrip(v, strip, world, out);
+                    }
+                }
+                return;
+            }
+        }
+        if (data.triangles.length < 3) {
             return;
         }
         short[] idx = data.triangles;
-        float[] v = data.vertices;
         for (int i = 0; i + 2 < idx.length; i += 3) {
             emit(v, idx[i] & 0xffff, world, out);
             emit(v, idx[i + 1] & 0xffff, world, out);
             emit(v, idx[i + 2] & 0xffff, world, out);
+        }
+    }
+
+    /**
+     * Skin partition record for a skinned geometry, or null when the
+     * geometry is unpartitioned (upstream getPartitions() null,
+     * node.cpp:289-291 @ f4bec41). The retained chain is
+     * geom.skin (NiSkinInstance) -&gt; instance.data (NiSkinData)
+     * -&gt; NiSkinData.partition (SkinPartitionData); the local
+     * instance carries no partition pointer of its own. A direct
+     * NiSkinData link is also accepted (synthetic fixtures).
+     */
+    private static NifFile.SkinPartitionData skinPartitions(NifFile nif, NiTriBasedGeom geom) {
+        NiSkinData skinData;
+        if (nif.get(geom.skin) instanceof NiSkinInstance skin) {
+            if (!(nif.get(skin.data) instanceof NiSkinData data)) {
+                return null;
+            }
+            skinData = data;
+        } else if (nif.get(geom.skin) instanceof NiSkinData data) {
+            skinData = data;
+        } else {
+            return null;
+        }
+        if (skinData.partition < 0) {
+            return null;
+        }
+        return nif.get(skinData.partition) instanceof NifFile.SkinPartitionData partitions
+            ? partitions : null;
+    }
+
+    /** Triangulate one true strip exactly as upstream stripsToBtTriangleMesh (node.cpp:36-59 @ f4bec41): degenerate segments skipped, winding alternates per index. */
+    private static void emitStrip(float[] v, short[] strip, Matrix4 world, List<Float> out) {
+        if (strip.length < 3) {
+            return;
+        }
+        short b = strip[0];
+        short c = strip[1];
+        for (int i = 2; i < strip.length; i++) {
+            short a = b;
+            b = c;
+            c = strip[i];
+            if (a == b || b == c || a == c) {
+                continue;
+            }
+            emit(v, a & 0xffff, world, out);
+            if ((i % 2) == 0) {
+                emit(v, b & 0xffff, world, out);
+                emit(v, c & 0xffff, world, out);
+            } else {
+                emit(v, c & 0xffff, world, out);
+                emit(v, b & 0xffff, world, out);
+            }
         }
     }
 
@@ -501,12 +634,14 @@ public final class CollisionMesh {
         public final float[] loadPose;
         /**
          * Skinned geometry (upstream mSkin non-empty,
-         * bulletnifloader.cpp:279-280 @ f4bec41): slices live in
-         * {@link CollisionMesh#skinnedGeometries} and their offsets
-         * index {@link CollisionMesh#skinnedTris} (or
-         * {@link CollisionMesh#skinnedAvoidTris} when {@link #avoid}),
-         * never the static channels. {@link #animated} is always
-         * false for these. False on all legacy constructions.
+         * bulletnifloader.cpp:279-280 @ f4bec41): {@link #animated}
+         * is always false for these. Retained slices in
+         * {@link CollisionMesh#skinnedGeometries} index
+         * {@link CollisionMesh#skinnedTris} (or
+         * {@link CollisionMesh#skinnedAvoidTris} when
+         * {@link #avoid}); their promoted copies in
+         * {@link CollisionMesh#geometries} index the merged static
+         * channels. False on all legacy constructions.
          */
         public final boolean skinned;
 

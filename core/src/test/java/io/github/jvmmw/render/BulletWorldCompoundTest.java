@@ -104,6 +104,29 @@ class BulletWorldCompoundTest {
     }
 
     @Test
+    void promotedSkinnedSliceTilesButIsNotAnimated() {
+        // Batch AV: a promoted skinned slice (skinned=true,
+        // animated=false) appended after an animated static slice
+        // tiles tris for compound cooking, cooks as an identity
+        // child, and is skipped by the animated-child helpers.
+        float[] tris = new float[18];
+        CollisionMesh.GeometrySlice animated = slice(30, true, false, 0, 0, 9);
+        CollisionMesh.GeometrySlice skinned = new CollisionMesh.GeometrySlice(
+            31, false, false, 1, 9, 9, "Body", translation16(100f, 0f, 0f), true);
+        CollisionMesh.GeometrySlice[] got = BulletWorld.compoundSlices(tris,
+            new CollisionMesh.GeometrySlice[] {animated, skinned});
+        assertEquals(2, got.length);
+        assertSame(animated, got[0]);
+        assertSame(skinned, got[1]);
+        assertTrue(skinned.skinned);
+        int[] animatedChildren = BulletWorld.animatedChildIndices(got);
+        assertArrayEquals(new int[] {0}, animatedChildren);
+        assertArrayEquals(new int[] {30},
+            BulletWorld.animatedRecordIndices(got, animatedChildren));
+        assertEquals(1, BulletWorld.animatedLoadPosesFor(got, animatedChildren).length);
+    }
+
+    @Test
     void sharedShapeGateMatrix() {
         assertTrue(BulletWorld.useSharedShape(false, false));
         assertFalse(BulletWorld.useSharedShape(false, true));

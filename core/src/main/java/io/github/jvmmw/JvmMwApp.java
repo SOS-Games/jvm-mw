@@ -424,6 +424,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     private SaveSnapshot pendingApplySnapshot;
     /** Converted OpenMW save waiting for the first frame (loadOmwSave). */
     private SaveSnapshot pendingOmwSnapshot;
+    /** CSTA remainders from the same conversion (Batch AV); sinks pending. */
+    private io.github.jvmmw.save.CellStateRemainders pendingOmwCstaRemainders;
+    /** Dormant Lua bridge loader (Batch AV); null when Lua off. */
+    private io.github.jvmmw.mwscript.MwScriptLuaBridgeLoader mwLuaBridgeLoader;
     /** Seconds of world play since boot, for the save header clock. */
     private double timePlayedSeconds;
     private String barterActorId;
@@ -1469,6 +1473,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 var converted = io.github.jvmmw.save.OmwSaveConverter.convert(
                     java.nio.file.Path.of(DebugVars.loadOmwSave.trim()), TestData.esmPath());
                 pendingOmwSnapshot = converted.snapshot();
+                pendingOmwCstaRemainders = converted.cellRemainders();
                 for (String note : converted.notes()) {
                     Gdx.app.log("JVM-MW", "omw load: " + note);
                 }
@@ -8270,6 +8275,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             luaHost.setPlayerKey("player");
             luaHost.setProfilerEnabled(DebugVars.luaProfile);
             luaHost.init();
+            mwLuaBridgeLoader = io.github.jvmmw.mwscript.MwScriptLuaBridgeLoader.gated(
+                DebugVars.lua, () -> luaHost == null ? null : luaHost.host(), id -> null);
             luaConfig = discoverLuaConfigTimed();
             if (luaConfig != null && !luaConfig.entries().isEmpty()) {
                 int loaded = luaHost.loadConfigured(luaConfig);
