@@ -1534,6 +1534,32 @@ public final class JvmMwApp extends ApplicationAdapter {
                         pendingOmwSnapshot = pendingOmwSnapshot.withScriptLocals(hlocMapped);
                     }
                 }
+                if (pendingOmwSnapshot != null && pendingOmwLuaInputWindow != null) {
+                    try {
+                        var decodedLua = io.github.jvmmw.save.LuaInputWindowDecoder
+                            .decode(pendingOmwLuaInputWindow);
+                        java.util.Map<String, Object> mergedLua = new java.util.LinkedHashMap<>(
+                            pendingOmwSnapshot.luaState());
+                        java.util.Map<String, Object> glob = new java.util.LinkedHashMap<>();
+                        if (mergedLua.get("global") instanceof java.util.Map<?, ?> existing) {
+                            for (java.util.Map.Entry<?, ?> e : existing.entrySet()) {
+                                glob.put(String.valueOf(e.getKey()), e.getValue());
+                            }
+                        }
+                        if (decodedLua.luaState().get("global")
+                                instanceof java.util.Map<?, ?> decoded) {
+                            for (java.util.Map.Entry<?, ?> e : decoded.entrySet()) {
+                                glob.put(String.valueOf(e.getKey()), e.getValue());
+                            }
+                        }
+                        if (!glob.isEmpty()) {
+                            mergedLua.put("global", glob);
+                            pendingOmwSnapshot = pendingOmwSnapshot.withLuaState(mergedLua);
+                        }
+                    } catch (Exception ignored) {
+                        // Fail-open: converted snapshot keeps prior luaState.
+                    }
+                }
                 for (String note : converted.notes()) {
                     Gdx.app.log("JVM-MW", "omw load: " + note);
                 }
@@ -5986,6 +6012,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         // explored cells, and custom markers; raster caches rebuilt
         // lazily against the restored state.
         mapFog.restore(io.github.jvmmw.save.MapSection.fogSnapshot(s.mapState()));
+        // Batch AZ: decoded CSTA interior fog merges over native fog.
+        for (io.github.jvmmw.save.CellStateRemainders.CellScalars scalars
+                : s.cellRemainders().cells()) {
+            io.github.jvmmw.esm.MapFog.InteriorState fog =
+                io.github.jvmmw.render.FogTextureDecoder.decodeInterior(scalars);
+            if (fog != null) {
+                io.github.jvmmw.esm.MapFog.Snapshot snap = mapFog.snapshot();
+                java.util.List<io.github.jvmmw.esm.MapFog.InteriorState> merged =
+                    new java.util.ArrayList<>(snap.interiorFogs());
+                merged.removeIf(st -> st.cellId().equalsIgnoreCase(fog.cellId()));
+                merged.add(fog);
+                mapFog.restore(new io.github.jvmmw.esm.MapFog.Snapshot(
+                    snap.explored(), snap.exteriorFog(), merged));
+            }
+        }
         customMarkers.clear();
         for (CustomMarkers.Marker marker : s.mapState().markers()) {
             customMarkers.addMarker(marker, false);

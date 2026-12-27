@@ -113,7 +113,11 @@ import java.util.Set;
  * config, not the save) and the {@code GMAP}/{@code KEYS}/
  * {@code ASPL}/{@code MARK} window records are captured verbatim
  * raw there too. Per-ref local Lua script state inside
- * {@code ObjectState} tails stays skipped (cursor-synced).
+ * {@code ObjectState} tails ({@code LUAS} blocks,
+ * {@code objectstate.cpp:63 @ f4bec41}) is likewise captured
+ * verbatim into the same holder's {@code refScripts} list, keyed
+ * like the {@code HLOC} locals above; the {@code CSTA} {@code HLOC}
+ * path itself is unchanged.
  *
  * <p>Rotation mapping: OpenMW {@code POS_} euler radians
  * (x=pitch, z=yaw about the TES up axis) map to this port's degrees
@@ -504,6 +508,7 @@ public final class OmwSaveConverter {
         private final List<LuaInputWindowSaveState.LuaEvent> luaEvents = new ArrayList<>();
         private final List<LuaInputWindowSaveState.RawRecord> luaInputRecords = new ArrayList<>();
         private final List<LuaInputWindowSaveState.RawRecord> luaWindowRecords = new ArrayList<>();
+        private final List<LuaInputWindowSaveState.RefScripts> luaRefScripts = new ArrayList<>();
         private int luaSkipped;
         private int journalSkipped;
         private int questSkipped;
@@ -1103,7 +1108,9 @@ public final class OmwSaveConverter {
             // ObjectState::load order (objectstate.cpp:14-51): wide
             // FRMR + NAME (loadIdImpl, cellref.cpp:20-45), loadData
             // subs, HLOC locals (parsed verbatim into
-            // CellRefScriptLocals, see readHlocLocals), Lua, ENAB,
+            // CellRefScriptLocals, see readHlocLocals), Lua scripts
+            // (parsed verbatim into the holder's refScripts, see
+            // readRefLuaScripts), ENAB,
             // POS_, FLAG, animation, HCUS, then a type-specific
             // tail this converter ignores.
             cursor.takeOpt("NAM0");
@@ -1128,7 +1135,7 @@ public final class OmwSaveConverter {
             }
             EntryData data = readLoadData(cursor);
             List<ScriptStateSection.SavedVar> hlocVars = readHlocLocals(cursor);
-            skipLocalsAndLua(cursor);
+            List<LuaInputWindowSaveState.LocalScript> luaScripts = readRefLuaScripts(cursor);
             boolean disabled = false;
             Sub enab = cursor.take("ENAB");
             if (enab != null) {
@@ -1153,6 +1160,10 @@ public final class OmwSaveConverter {
             if (hlocVars != null) {
                 refLocals.add(new CellRefScriptLocals.Entry(
                     cellKey, takeKey, refIndex, refContent, id.text(), hlocVars));
+            }
+            if (luaScripts != null) {
+                luaRefScripts.add(new LuaInputWindowSaveState.RefScripts(
+                    cellKey, takeKey, refIndex, refContent, id.text(), luaScripts));
             }
             if (data.deleted || data.count == 0) {
                 cellDeleted++;
@@ -1454,20 +1465,73 @@ public final class OmwSaveConverter {
             sink.add(new LuaInputWindowSaveState.RawRecord(type, rawSubs));
         }
 
-        private void skipLocalsAndLua(Cursor cursor) {
-            // Per-ref LuaScripts block (objectstate.cpp:63 +
-            // luascripts.cpp:193-210 @ f4bec41): LUAS + opt LUAD +
-            // LUAT/LUAC/LUAD timer groups. Timer groups were left
-            // unconsumed before, desyncing the ENAB/POS_ tail.
+        // Per-ref LuaScripts block of one ObjectState (objectstate.cpp:63
+        // + luascripts.cpp:164-210 @ f4bec41): LUAS + opt LUAD +
+        // LUAT/LUAC/opt-LUAD timer groups, captured verbatim into the
+        // holder (Batch AZ W2). Cursor movement is exactly the old
+        // skip's (LUAS, opt LUAD, per timer LUAT + opt LUAC + opt
+        // LUAD), so the ENAB/POS_ tail stays synced; timer groups left
+        // unconsumed before desynced it. Fail-open like the LUAM
+        // reader: a short LUAS id at 37 drops that script block and
+        // counts luaSkipped (its LUAD/timers are still consumed); a
+        // short LUAT keeps a placeholder timer and counts, as in
+        // readLuaManager. Returns null when no LUAS block was present
+        // or none survived.
+        private List<LuaInputWindowSaveState.LocalScript> readRefLuaScripts(Cursor cursor) {
+            List<LuaInputWindowSaveState.LocalScript> scripts = null;
             while (cursor.at("LUAS")) {
-                cursor.next();
-                cursor.takeOpt("LUAD");
+                Sub luas = cursor.next();
+                String path = null;
+                Integer id = null;
+                boolean usable = true;
+                if (formatVersion <= MAX_LUA_SCRIPT_PATH_FORMAT_VERSION) {
+                    path = plainSub(luas);
+                } else if (luas.size() >= 4) {
+                    id = i32(luas.off());
+                } else {
+                    luaSkipped++;
+                    usable = false;
+                }
+                byte[] data = new byte[0];
+                Sub luad = cursor.take("LUAD");
+                if (luad != null) {
+                    data = bytesSub(luad);
+                }
+                List<LuaInputWindowSaveState.Timer> timers = new ArrayList<>();
                 while (cursor.at("LUAT")) {
-                    cursor.next();
-                    cursor.takeOpt("LUAC");
-                    cursor.takeOpt("LUAD");
+                    Sub luat = cursor.next();
+                    int timerType = 0;
+                    double timerTime = 0.0;
+                    if (luat.size() >= 9) {
+                        timerType = b[luat.off()] & 0xff;
+                        timerTime = f64(luat.off() + 1);
+                    } else {
+                        luaSkipped++;
+                    }
+                    String callback = "";
+                    Sub luac = cursor.take("LUAC");
+                    if (luac != null) {
+                        callback = plainSub(luac);
+                    } else {
+                        luaSkipped++;
+                    }
+                    byte[] argument = new byte[0];
+                    Sub arg = cursor.take("LUAD");
+                    if (arg != null) {
+                        argument = bytesSub(arg);
+                    }
+                    timers.add(new LuaInputWindowSaveState.Timer(
+                        timerType, timerTime, callback, argument));
+                }
+                if (usable) {
+                    if (scripts == null) {
+                        scripts = new ArrayList<>();
+                    }
+                    scripts.add(new LuaInputWindowSaveState.LocalScript(
+                        path, id, data, timers));
                 }
             }
+            return scripts;
         }
 
         // HLOC block of one CSTA ref (objectstate.cpp:22-26 +
@@ -1524,9 +1588,10 @@ public final class OmwSaveConverter {
             return vars;
         }
 
-        /** ObjectState tail result: captured POS_ floats plus verbatim HLOC vars. */
+        /** ObjectState tail result: captured POS_ floats plus verbatim HLOC vars and per-ref Lua scripts. */
         private record ObjectTail(float[] pos,
-                                  List<ScriptStateSection.SavedVar> hlocVars) {
+                                  List<ScriptStateSection.SavedVar> hlocVars,
+                                  List<LuaInputWindowSaveState.LocalScript> luaScripts) {
         }
 
         /**
@@ -1534,13 +1599,16 @@ public final class OmwSaveConverter {
          * HLOC + locals, Lua scripts, ENAB, POS_, FLAG, animation
          * states, HCUS. The HLOC block is parsed verbatim by the
          * CSTA path ({@link #readHlocLocals}) instead of skipped;
-         * callers decide whether its vars form a holder entry.
-         * Returns the POS_ floats when captured, plus the HLOC
-         * vars (null when no valid block was present).
+         * callers decide whether its vars form a holder entry. The
+         * Lua block is captured verbatim the same way (Batch AZ W2:
+         * {@link #readRefLuaScripts}); callers key it like the HLOC
+         * vars. Returns the POS_ floats when captured, plus the HLOC
+         * vars (null when no valid block was present) and the Lua
+         * scripts (null when no block was present or none survived).
          */
         private ObjectTail readObjectStateTail(Cursor cursor, boolean capturePos) {
             List<ScriptStateSection.SavedVar> hlocVars = readHlocLocals(cursor);
-            skipLocalsAndLua(cursor);
+            List<LuaInputWindowSaveState.LocalScript> luaScripts = readRefLuaScripts(cursor);
             cursor.takeOpt("ENAB");
             float[] captured = null;
             Sub posSub = cursor.take("POS_");
@@ -1558,7 +1626,7 @@ public final class OmwSaveConverter {
                 cursor.takeOpt("COUN");
             }
             cursor.takeOpt("HCUS");
-            return new ObjectTail(captured, hlocVars);
+            return new ObjectTail(captured, hlocVars, luaScripts);
         }
 
         /** StatState&lt;float&gt; (statstate.cpp:39-57): returns [base, mod, currentOrNaN, damage, progress]. */
@@ -1622,6 +1690,22 @@ public final class OmwSaveConverter {
                     hlocSkipped++;
                 }
             }
+            // Player-self per-ref Lua scripts: same PLAY keying as
+            // the HLOC entry above; a valid block without a usable
+            // identity drops and counts once in luaSkipped.
+            if (tail.luaScripts() != null) {
+                if (selfId.isString() && frmr.size() >= 8) {
+                    int refIndex = i32(frmr.off());
+                    int refContent = i32(frmr.off() + 4);
+                    String takeKey = refIndex + ":" + selfId.text() + ":"
+                        + self.pos[0] + ":" + self.pos[1] + ":" + self.pos[2];
+                    luaRefScripts.add(new LuaInputWindowSaveState.RefScripts(
+                        PLAY_CELL_KEY, takeKey, refIndex, refContent,
+                        selfId.text(), tail.luaScripts()));
+                } else {
+                    luaSkipped++;
+                }
+            }
             readInventory(cursor);
             readNpcStats(cursor);
             readCreatureStats(cursor);
@@ -1661,10 +1745,22 @@ public final class OmwSaveConverter {
                             PLAY_CELL_KEY, "inv" + keptIndex + ":" + id.text(),
                             refIndex, refContent, id.text(), tail.hlocVars()));
                     }
+                    // Inventory-item per-ref Lua scripts: same PLAY
+                    // inv<keptIndex>:refId keying as its HLOC entry.
+                    if (tail.luaScripts() != null) {
+                        int refIndex = frmr.size() >= 4 ? i32(frmr.off()) : 0;
+                        int refContent = frmr.size() >= 8 ? i32(frmr.off() + 4) : -1;
+                        luaRefScripts.add(new LuaInputWindowSaveState.RefScripts(
+                            PLAY_CELL_KEY, "inv" + keptIndex + ":" + id.text(),
+                            refIndex, refContent, id.text(), tail.luaScripts()));
+                    }
                 } else {
                     skippedItems++;
                     if (tail.hlocVars() != null) {
                         hlocSkipped++;
+                    }
+                    if (tail.luaScripts() != null) {
+                        luaSkipped++;
                     }
                 }
             }
@@ -1868,9 +1964,14 @@ public final class OmwSaveConverter {
         }
 
         private LuaInputWindowSaveState buildLuaInputWindow() {
+            List<LuaInputWindowSaveState.RefScripts> refScripts =
+                new ArrayList<>(luaRefScripts);
+            refScripts.sort(Comparator.comparing(LuaInputWindowSaveState.RefScripts::cellKey)
+                .thenComparing(LuaInputWindowSaveState.RefScripts::takeKey));
             return new LuaInputWindowSaveState(luaHasSimulationTime, luaSimulationTime,
                 luaHasLastGenerated, luaLastGeneratedIndex, luaLastGeneratedContentFile,
-                luaScriptPaths, luaGlobalScripts, luaEvents, luaInputRecords, luaWindowRecords);
+                luaScriptPaths, luaGlobalScripts, luaEvents, luaInputRecords, luaWindowRecords,
+                refScripts);
         }
 
         private SaveSnapshot buildSnapshot() {

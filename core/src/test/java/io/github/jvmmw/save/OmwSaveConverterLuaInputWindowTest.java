@@ -29,7 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ({@code windowmanagerimp.cpp:2017-2036}). All are captured
  * verbatim into {@link LuaInputWindowSaveState}; malformed pieces
  * drop fail-open and count as skipped, and an absent record leaves
- * the holder empty and the notes untouched.
+ * the holder empty and the notes untouched. Per-ref {@code LUAS}
+ * blocks inside {@code ObjectState} tails (CSTA refs, the PLAY
+ * player self ref and its inventory items) are captured the same
+ * way into {@code refScripts}, keyed like the HLOC locals; the
+ * timer-bearing block must still be consumed whole so the
+ * {@code ENAB}/{@code POS_} tail stays synced (Batch AZ W2).
  */
 class OmwSaveConverterLuaInputWindowTest {
 
@@ -282,11 +287,11 @@ class OmwSaveConverterLuaInputWindowTest {
     }
 
     @Test
-    void perRefLuaTimersKeepEnabledTailSynced() throws IOException {
+    void perRefLuaTimersCapturedAndKeepEnabledTailSynced() throws IOException {
         // ObjectState tail order (objectstate.cpp:53-80 @ f4bec41):
         // loadData, HLOC, LuaScripts, ENAB. A timer-bearing LUAS
         // block must be consumed whole so ENAB 0 still lands in
-        // the disabled sink.
+        // the disabled sink, and the block is captured verbatim.
         byte[] csta = record("CSTA",
             sub("NAME", refUnsized("alpha")),
             sub("HFOW", le32(0)),
@@ -308,5 +313,208 @@ class OmwSaveConverterLuaInputWindowTest {
             List.of(new PlacedEnabledByCellSection.PlacedEnabledByCell(
                 "I:alpha", "11:timer_chest:1.0:-2.0:3.0")),
             result.snapshot().placedEnabledByCell());
+        var refScripts = result.luaInputWindow().refScripts();
+        assertEquals(1, refScripts.size());
+        var entry = refScripts.get(0);
+        assertEquals("I:alpha", entry.cellKey());
+        assertEquals("11:timer_chest:1.0:-2.0:3.0", entry.takeKey());
+        assertEquals(11, entry.refIndex());
+        assertEquals(2, entry.refContentFile());
+        assertEquals("timer_chest", entry.refId());
+        assertEquals(1, entry.scripts().size());
+        var script = entry.scripts().get(0);
+        assertNull(script.scriptPath());
+        assertEquals(0, script.scriptId());
+        assertArrayEquals(new byte[] {7}, script.data());
+        assertEquals(1, script.timers().size());
+        var timer = script.timers().get(0);
+        assertEquals(1, timer.type());
+        assertEquals(2.5, timer.time());
+        assertEquals("tick", timer.callbackName());
+        assertArrayEquals(new byte[] {8}, timer.callbackArgument());
+        assertFalse(result.notes().stream().anyMatch(n -> n.contains("luaManager")),
+            "notes: " + result.notes());
+    }
+
+    @Test
+    void cstaWithoutLuaLeavesRefScriptsEmptyAndNotesUntouched() throws IOException {
+        byte[] csta = record("CSTA",
+            sub("NAME", refUnsized("alpha")),
+            sub("HFOW", le32(0)),
+            sub("OBJE", le32(0)),
+            frmWide(11, 2),
+            sub("NAME", refUnsized("plain_chest")),
+            sub("DATA", concat(lef(1f), lef(-2f), lef(3f), lef(0f), lef(0f), lef(0f))),
+            sub("ENAB", le32(0)));
+        byte[] save = concat(tes3(37), playRecord(), csta);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(LuaInputWindowSaveState.empty(), result.luaInputWindow());
+        assertTrue(result.luaInputWindow().isEmpty());
+        assertEquals(
+            List.of(new PlacedEnabledByCellSection.PlacedEnabledByCell(
+                "I:alpha", "11:plain_chest:1.0:-2.0:3.0")),
+            result.snapshot().placedEnabledByCell());
+        assertFalse(result.notes().stream().anyMatch(n -> n.contains("luaManager")),
+            "notes: " + result.notes());
+    }
+
+    @Test
+    void perRefLua36LuasIsPathString() throws IOException {
+        byte[] csta = record("CSTA",
+            sub("NAME", refUnsized("alpha")),
+            sub("HFOW", le32(0)),
+            sub("OBJE", le32(0)),
+            frmWide(11, 2),
+            sub("NAME", refUnsized("path_chest")),
+            sub("DATA", concat(lef(1f), lef(-2f), lef(3f), lef(0f), lef(0f), lef(0f))),
+            sub("LUAS", "scripts/local/path_chest.lua".getBytes(StandardCharsets.UTF_8)),
+            sub("LUAD", new byte[] {4}),
+            sub("ENAB", le32(0)));
+        byte[] save = concat(tes3(36), playRecord(), csta);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+        var refScripts = result.luaInputWindow().refScripts();
+
+        assertEquals(1, refScripts.size());
+        var script = refScripts.get(0).scripts().get(0);
+        assertEquals("scripts/local/path_chest.lua", script.scriptPath());
+        assertNull(script.scriptId());
+        assertArrayEquals(new byte[] {4}, script.data());
+        assertEquals(
+            List.of(new PlacedEnabledByCellSection.PlacedEnabledByCell(
+                "I:alpha", "11:path_chest:1.0:-2.0:3.0")),
+            result.snapshot().placedEnabledByCell());
+    }
+
+    @Test
+    void malformedPerRefLuaDropsPieceCountsAndStaysSynced() throws IOException {
+        // Ref A: short LUAS id at 37 (2 bytes) drops its script block
+        // whole (LUAD + valid timer consumed) and counts once. Ref B:
+        // short LUAT keeps a placeholder timer (type/time 0) and
+        // counts once, like the LUAM reader. Both ENAB 0 tails still
+        // land in the disabled sink.
+        byte[] csta = record("CSTA",
+            sub("NAME", refUnsized("alpha")),
+            sub("HFOW", le32(0)),
+            sub("OBJE", le32(0)),
+            frmWide(11, 2),
+            sub("NAME", refUnsized("bad_chest")),
+            sub("DATA", concat(lef(1f), lef(-2f), lef(3f), lef(0f), lef(0f), lef(0f))),
+            sub("LUAS", new byte[] {1, 2}),
+            sub("LUAD", new byte[] {7}),
+            timerSub(1, 2.5),
+            sub("LUAC", "tick".getBytes(StandardCharsets.UTF_8)),
+            sub("LUAD", new byte[] {8}),
+            sub("ENAB", le32(0)),
+            sub("OBJE", le32(0)),
+            frmWide(12, 2),
+            sub("NAME", refUnsized("short_timer")),
+            sub("DATA", concat(lef(4f), lef(5f), lef(6f), lef(0f), lef(0f), lef(0f))),
+            sub("LUAS", le32(3)),
+            sub("LUAD", new byte[] {9}),
+            sub("LUAT", new byte[] {1, 2}),
+            sub("LUAC", "tock".getBytes(StandardCharsets.UTF_8)),
+            sub("LUAD", new byte[] {10}),
+            sub("ENAB", le32(0)));
+        byte[] save = concat(tes3(37), playRecord(), csta);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(List.of(
+            new PlacedEnabledByCellSection.PlacedEnabledByCell(
+                "I:alpha", "11:bad_chest:1.0:-2.0:3.0"),
+            new PlacedEnabledByCellSection.PlacedEnabledByCell(
+                "I:alpha", "12:short_timer:4.0:5.0:6.0")),
+            result.snapshot().placedEnabledByCell());
+        var refScripts = result.luaInputWindow().refScripts();
+        assertEquals(1, refScripts.size());
+        var entry = refScripts.get(0);
+        assertEquals("12:short_timer:4.0:5.0:6.0", entry.takeKey());
+        assertEquals("short_timer", entry.refId());
+        var script = entry.scripts().get(0);
+        assertEquals(3, script.scriptId());
+        assertArrayEquals(new byte[] {9}, script.data());
+        assertEquals(1, script.timers().size());
+        var timer = script.timers().get(0);
+        assertEquals(0, timer.type());
+        assertEquals(0.0, timer.time());
+        assertEquals("tock", timer.callbackName());
+        assertArrayEquals(new byte[] {10}, timer.callbackArgument());
+        assertTrue(result.notes().stream().anyMatch(n -> n.contains("luaManagerSkipped=2")),
+            "notes: " + result.notes());
+        assertFalse(result.notes().stream().anyMatch(n -> n.contains("luaManager paths")),
+            "notes: " + result.notes());
+    }
+
+    @Test
+    void playSelfAndInventoryLuaScriptsCaptured() throws IOException {
+        // PLAY ObjectState tails visit the same cursor path as CSTA
+        // (player.cpp:11-12 player self, inventorystate.cpp:37-40
+        // inventory items): the self entry keys on the CSTA takeKey
+        // form from its wide FRMR + DATA pose, the kept inventory
+        // item on inv0:refId. POS_ after the self Lua block and the
+        // stat tail after the item Lua block still parse.
+        ByteArrayOutputStream play = new ByteArrayOutputStream();
+        play.writeBytes(frmWide(1, -1));
+        play.writeBytes(sub("NAME", refUnsized("player")));
+        play.writeBytes(sub("DATA", new byte[24]));
+        play.writeBytes(sub("LUAS", le32(5)));
+        play.writeBytes(sub("LUAD", new byte[] {9}));
+        play.writeBytes(timerSub(0, 3.5));
+        play.writeBytes(sub("LUAC", "selfTick".getBytes(StandardCharsets.UTF_8)));
+        play.writeBytes(sub("LUAD", new byte[] {11}));
+        play.writeBytes(sub("POS_", new byte[24]));
+        play.writeBytes(sub("ICNT", le32(1)));
+        play.writeBytes(frmWide(20, 0));
+        play.writeBytes(sub("NAME", refUnsized("scripted_ring")));
+        play.writeBytes(sub("INTV", le32(2)));
+        play.writeBytes(sub("LUAS", le32(6)));
+        play.writeBytes(sub("LUAD", new byte[] {10}));
+        for (int s = 0; s < 27; s++) {
+            play.writeBytes(sub("STBA", lef(10f)));
+        }
+        for (int a = 0; a < 8; a++) {
+            play.writeBytes(sub("STBA", lef(40f)));
+        }
+        for (int d = 0; d < 3; d++) {
+            play.writeBytes(sub("STBA", lef(50f)));
+            play.writeBytes(sub("STCU", lef(45f)));
+        }
+        byte[] save = concat(tes3(37), record("PLAY", play.toByteArray()));
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        var refScripts = result.luaInputWindow().refScripts();
+        assertEquals(2, refScripts.size());
+        var self = refScripts.get(0);
+        assertEquals("PLAY", self.cellKey());
+        assertEquals("1:player:0.0:0.0:0.0", self.takeKey());
+        assertEquals(1, self.refIndex());
+        assertEquals(-1, self.refContentFile());
+        assertEquals("player", self.refId());
+        var selfScript = self.scripts().get(0);
+        assertEquals(5, selfScript.scriptId());
+        assertArrayEquals(new byte[] {9}, selfScript.data());
+        assertEquals(1, selfScript.timers().size());
+        assertEquals(0, selfScript.timers().get(0).type());
+        assertEquals(3.5, selfScript.timers().get(0).time());
+        assertEquals("selfTick", selfScript.timers().get(0).callbackName());
+        assertArrayEquals(new byte[] {11}, selfScript.timers().get(0).callbackArgument());
+        var item = refScripts.get(1);
+        assertEquals("PLAY", item.cellKey());
+        assertEquals("inv0:scripted_ring", item.takeKey());
+        assertEquals(20, item.refIndex());
+        assertEquals(0, item.refContentFile());
+        assertEquals("scripted_ring", item.refId());
+        assertEquals(6, item.scripts().get(0).scriptId());
+        assertArrayEquals(new byte[] {10}, item.scripts().get(0).data());
+        assertTrue(item.scripts().get(0).timers().isEmpty());
+        assertEquals(1, result.snapshot().inventory().items().size());
+        assertEquals("scripted_ring", result.snapshot().inventory().items().get(0).recordId());
+        assertEquals(27, result.snapshot().skills().size());
+        assertFalse(result.notes().stream().anyMatch(n -> n.contains("luaManagerSkipped")),
+            "notes: " + result.notes());
     }
 }

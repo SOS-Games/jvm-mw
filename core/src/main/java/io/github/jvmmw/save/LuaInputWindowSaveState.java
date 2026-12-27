@@ -22,11 +22,10 @@ import java.util.List;
  * {@code MaxLuaScriptPathFormatVersion=36},
  * {@code formatversion.hpp:33-34 @ f4bec41}); at 37 the id indexes
  * {@link #scriptPaths()} ({@code configuration.cpp:199-205,214-226}).
- * {@code LUAD} blobs are {@code LuaUtil}-serialized values
- * ({@code components/lua/serialization.cpp} tags 0..7, the format
- * {@link LuaStateSection} mirrors for native saves); they are kept
- * as raw bytes here because decoding them into the native
- * {@link SaveSnapshot#luaState()} map is the integrator's seam.
+ * {@code LUAD} blobs are upstream {@code LuaUtil::serialize}
+ * output verbatim ({@code serialization.cpp} tags 0x00..0x80; NOT
+ * the native {@link LuaStateSection} wire); they are kept as raw
+ * bytes here and decoded by {@link LuaInputWindowDecoder}.
  *
  * <p>Input and window records are captured verbatim (record type
  * plus raw subrecord payloads, no decoding): {@code INPU} carries
@@ -41,10 +40,20 @@ import java.util.List;
  * ({@code windowmanagerimp.cpp:2070}).
  *
  * <p>Per-ref local Lua scripts ({@code ObjectState} {@code LUAS}
- * blocks, {@code objectstate.cpp:63 @ f4bec41}) are not captured
- * here: the converter consumes them cursor-synced and discards
- * them, so keying them by cell/ref like the {@code HLOC} locals
- * remains a named remainder.
+ * blocks, {@code objectstate.cpp:63 @ f4bec41}, written between the
+ * {@code HLOC} locals and {@code ENAB}) are captured verbatim into
+ * {@link #refScripts()}, one entry per ref keyed exactly like the
+ * {@code HLOC} locals in {@link CellRefScriptLocals}: {@code CSTA}
+ * refs by {@code cellKey} + {@code takeKey}, the {@code PLAY} player
+ * self ref by {@code PLAY} + its CSTA-form takeKey, and kept
+ * inventory items by {@code PLAY} + {@code inv<keptIndex>:refId}.
+ * Each entry's scripts use the same {@code LUAS} payload branch as
+ * the global scripts (path string at format {@code <=36}, int32 id
+ * indexing {@link #scriptPaths()} at 37), with the {@code LUAD} blob
+ * and timers kept raw for the same integrator seam. A malformed
+ * script block (short {@code LUAS} id at 37) is dropped and counted
+ * by the converter; an absent block leaves no entry and touches no
+ * notes.
  */
 public record LuaInputWindowSaveState(
         boolean hasSimulationTime, double simulationTime,
@@ -53,7 +62,8 @@ public record LuaInputWindowSaveState(
         List<GlobalScript> globalScripts,
         List<LuaEvent> events,
         List<RawRecord> inputRecords,
-        List<RawRecord> windowRecords) {
+        List<RawRecord> windowRecords,
+        List<RefScripts> refScripts) {
 
     public LuaInputWindowSaveState {
         scriptPaths = scriptPaths == null ? List.of() : List.copyOf(scriptPaths);
@@ -61,17 +71,31 @@ public record LuaInputWindowSaveState(
         events = events == null ? List.of() : List.copyOf(events);
         inputRecords = inputRecords == null ? List.of() : List.copyOf(inputRecords);
         windowRecords = windowRecords == null ? List.of() : List.copyOf(windowRecords);
+        refScripts = refScripts == null ? List.of() : List.copyOf(refScripts);
+    }
+
+    /** Pre-per-ref-scripts form; {@link #refScripts()} is empty. */
+    public LuaInputWindowSaveState(boolean hasSimulationTime, double simulationTime,
+            boolean hasLastGeneratedRef, int lastGeneratedRefIndex, int lastGeneratedRefContentFile,
+            List<String> scriptPaths,
+            List<GlobalScript> globalScripts,
+            List<LuaEvent> events,
+            List<RawRecord> inputRecords,
+            List<RawRecord> windowRecords) {
+        this(hasSimulationTime, simulationTime, hasLastGeneratedRef,
+            lastGeneratedRefIndex, lastGeneratedRefContentFile, scriptPaths,
+            globalScripts, events, inputRecords, windowRecords, List.of());
     }
 
     public static LuaInputWindowSaveState empty() {
         return new LuaInputWindowSaveState(false, 0.0, false, 0, 0,
-            List.of(), List.of(), List.of(), List.of(), List.of());
+            List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
     }
 
     public boolean isEmpty() {
         return !hasSimulationTime && !hasLastGeneratedRef
             && scriptPaths.isEmpty() && globalScripts.isEmpty() && events.isEmpty()
-            && inputRecords.isEmpty() && windowRecords.isEmpty();
+            && inputRecords.isEmpty() && windowRecords.isEmpty() && refScripts.isEmpty();
     }
 
     /**
@@ -109,6 +133,71 @@ public record LuaInputWindowSaveState(
         @Override
         public String toString() {
             return "GlobalScript[scriptPath=" + scriptPath + ", scriptId=" + scriptId
+                + ", data=" + Arrays.toString(data) + ", timers=" + timers + "]";
+        }
+    }
+
+    /**
+     * One ref's local Lua scripts ({@code ObjectState}
+     * {@code LuaScripts}, {@code objectstate.cpp:63} +
+     * {@code luascripts.cpp:164-210} save/load {@code @ f4bec41}).
+     * Keying mirrors {@link CellRefScriptLocals.Entry} exactly:
+     * {@code cellKey} is the {@code I:name} / {@code E:x,y} form for
+     * {@code CSTA} refs or {@code PLAY} for {@code PLAY}-record refs,
+     * and {@code takeKey} is the {@code frmr:refId:pos} form (player
+     * self likewise) or {@code inv<keptIndex>:refId} for kept
+     * inventory items. Entries exist for every well-formed ref that
+     * carried at least one surviving {@code LUAS} block, including
+     * refs classified deleted/spawned in
+     * {@link CellStateRemainders} (same rule as the {@code HLOC}
+     * holder); {@code scripts} is never empty here.
+     */
+    public record RefScripts(String cellKey, String takeKey, int refIndex,
+                             int refContentFile, String refId,
+                             List<LocalScript> scripts) {
+
+        public RefScripts {
+            scripts = scripts == null ? List.of() : List.copyOf(scripts);
+        }
+    }
+
+    /**
+     * One local script of a {@link RefScripts} entry: the per-ref
+     * twin of {@link GlobalScript} (same {@code LUAS} path-vs-id
+     * branch, optional {@code LUAD} blob verbatim, {@code LUAT}
+     * timers; {@code luascripts.cpp:164-210 @ f4bec41}). Exactly one
+     * of {@code scriptPath} / {@code scriptId} is non-null in a
+     * surviving entry: the path at format {@code <=36}, the
+     * {@code LUAP}-indexing id at 37.
+     */
+    public record LocalScript(String scriptPath, Integer scriptId, byte[] data,
+                              List<Timer> timers) {
+
+        public LocalScript {
+            data = data == null ? new byte[0] : Arrays.copyOf(data, data.length);
+            timers = timers == null ? List.of() : List.copyOf(timers);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof LocalScript that
+                && java.util.Objects.equals(scriptPath, that.scriptPath)
+                && java.util.Objects.equals(scriptId, that.scriptId)
+                && Arrays.equals(data, that.data)
+                && timers.equals(that.timers);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = java.util.Objects.hashCode(scriptPath);
+            hash = 31 * hash + java.util.Objects.hashCode(scriptId);
+            hash = 31 * hash + Arrays.hashCode(data);
+            return 31 * hash + timers.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return "LocalScript[scriptPath=" + scriptPath + ", scriptId=" + scriptId
                 + ", data=" + Arrays.toString(data) + ", timers=" + timers + "]";
         }
     }
