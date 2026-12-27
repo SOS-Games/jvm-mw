@@ -1356,6 +1356,22 @@ public final class EsmFile {
                         esm.skipHSub();
                     }
                 }
+                case "SNAM" -> {
+                    // DOOR open sound (loaddoor.cpp:32-34 @ f4bec41).
+                    if ("DOOR".equals(rec)) {
+                        obj.doorOpenSound = esm.getHString();
+                    } else {
+                        esm.skipHSub();
+                    }
+                }
+                case "ANAM" -> {
+                    // DOOR close sound (loaddoor.cpp:35-37 @ f4bec41).
+                    if ("DOOR".equals(rec)) {
+                        obj.doorCloseSound = esm.getHString();
+                    } else {
+                        esm.skipHSub();
+                    }
+                }
                 case "INDX" -> {
                     EsmPartRef part = new EsmPartRef();
                     esm.getSubHeader();

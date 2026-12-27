@@ -1,6 +1,7 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.nif.NiAvObject;
+import io.github.jvmmw.nif.NiKeyframeController;
 import io.github.jvmmw.nif.NiNode;
 import io.github.jvmmw.nif.NiStringExtraData;
 import io.github.jvmmw.nif.NiSwitchNode;
@@ -30,6 +31,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * AvoidNode subtrees collect into {@link #avoidTris} instead of
  * {@link #tris}. If the file has a collision node with children, only
  * those triangles are used; otherwise the visible mesh is the collider.
+ *
+ * <p>Each emitted geometry also retains a {@link GeometrySlice}
+ * marking whether upstream would register it as an animated compound
+ * child (x/X mesh basename or an active motion controller on the
+ * walk path, skinned geometry excluded;
+ * bulletnifloader.cpp:21-26,69,198-214,279-280,316-317 @ f4bec41,
+ * via {@link KinematicBodyRules#animatedShapeSignal}). Retention
+ * only: bodies are still baked from the flat triangle arrays, so
+ * non-animated meshes bake byte-identically to before.
  */
 public final class CollisionMesh {
     static final CollisionMesh EMPTY = new CollisionMesh(new float[0]);
@@ -46,17 +56,33 @@ public final class CollisionMesh {
     public final float[] avoidTris;
     /** Upstream VisualCollisionType routing for {@link #tris}. */
     public final VisualCollision visualCollision;
+    /**
+     * Per-geometry slices in emit (walk) order, one per geometry
+     * that emitted at least one float into {@link #tris} or
+     * {@link #avoidTris}. Normal-channel slices are dropped when
+     * {@code DEFAULT} routing drops {@code tris} itself.
+     */
+    public final GeometrySlice[] geometries;
+    /** True when any retained non-avoid slice is animated (upstream's mAnimatedShapes non-empty). */
+    private final boolean hasAnimated;
     public final float[] localMin = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
     public final float[] localMax = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
 
     private CollisionMesh(float[] tris) {
-        this(tris, new float[0], VisualCollision.NONE);
+        this(tris, new float[0], VisualCollision.NONE, new GeometrySlice[0]);
     }
 
-    private CollisionMesh(float[] tris, float[] avoidTris, VisualCollision visualCollision) {
+    private CollisionMesh(float[] tris, float[] avoidTris, VisualCollision visualCollision,
+            GeometrySlice[] geometries) {
         this.tris = tris;
         this.avoidTris = avoidTris;
         this.visualCollision = visualCollision;
+        this.geometries = geometries;
+        boolean animated = false;
+        for (GeometrySlice slice : geometries) {
+            animated |= slice.animated && !slice.avoid;
+        }
+        this.hasAnimated = animated;
         for (int i = 0; i + 2 < tris.length; i += 3) {
             localMin[0] = Math.min(localMin[0], tris[i]);
             localMin[1] = Math.min(localMin[1], tris[i + 1]);
@@ -76,20 +102,25 @@ public final class CollisionMesh {
         return avoidTris.length >= 9;
     }
 
+    /** Whether any retained normal-channel geometry is animated (upstream mAnimatedShapes). */
+    public boolean hasAnimatedGeometry() {
+        return hasAnimated;
+    }
+
     /** Worker path: the file is already parsed. No GL. */
     public static void offer(String model, NifFile nif) {
         if (model == null || model.isEmpty() || nif == null) {
             return;
         }
         String vfs = TexturePaths.normalizeMeshPath(model);
-        interned.computeIfAbsent(vfs, k -> build(nif));
+        interned.computeIfAbsent(vfs, k -> build(k, nif));
     }
 
     public static CollisionMesh intern(String model) {
         String vfs = TexturePaths.normalizeMeshPath(model);
         return interned.computeIfAbsent(vfs, k -> {
             try {
-                return build(GpuCache.nifFile(k));
+                return build(k, GpuCache.nifFile(k));
             } catch (Exception ignored) {
                 return EMPTY;
             }
@@ -97,17 +128,31 @@ public final class CollisionMesh {
     }
 
     static CollisionMesh build(NifFile nif) {
+        return build(null, nif);
+    }
+
+    /**
+     * {@code meshPath} is the normalized VFS path the caller interns
+     * by ({@link #intern}/{@link #offer}); only its basename's first
+     * letter feeds the animated signal (bulletnifloader.cpp:21-26,69
+     * @ f4bec41). The path-less overload passes null, which fails
+     * open to not animated unless a motion controller is present.
+     */
+    static CollisionMesh build(String meshPath, NifFile nif) {
         VisualCollision routing = NifCollisionRouting.resolveVisualCollision(nif);
         NiNode col = findRootCollision(nif);
         boolean autogen = col == null || col.children.isEmpty();
         boolean markers = rootHasMrk(nif);
         List<Float> out = new ArrayList<>();
         List<Float> avoidOut = new ArrayList<>();
+        List<GeometrySlice> slices = new ArrayList<>();
+        int[] channelChildren = new int[2];
         Matrix4 id = new Matrix4();
         for (int idx : nif.roots) {
             NifRecord rec = nif.get(idx);
             if (rec instanceof NiAvObject av) {
-                walk(nif, av, id, autogen, false, false, markers, routing, out, avoidOut);
+                walk(nif, av, id, autogen, false, false, markers, routing, out, avoidOut,
+                    meshPath, false, slices, channelChildren);
             }
         }
         // DEFAULT (NC): upstream still builds the shape but registers
@@ -132,7 +177,14 @@ public final class CollisionMesh {
         if (tris.length < 9 && avoidTris.length < 9) {
             return EMPTY;
         }
-        return new CollisionMesh(tris, avoidTris, routing);
+        // The normal bake was dropped above (DEFAULT routing, or a
+        // sub-triangle partial emit); its slices would point into a
+        // discarded array, so retain avoid only.
+        if (tris.length == 0) {
+            slices.removeIf(slice -> !slice.avoid);
+        }
+        return new CollisionMesh(tris, avoidTris, routing,
+            slices.toArray(new GeometrySlice[0]));
     }
 
     private static boolean rootHasMrk(NifFile nif) {
@@ -167,13 +219,20 @@ public final class CollisionMesh {
     }
 
     private static void walk(NifFile nif, NiAvObject av, Matrix4 parent, boolean autogen, boolean inCol,
-        boolean inAvoid, boolean markers, VisualCollision routing, List<Float> out, List<Float> avoidOut) {
+        boolean inAvoid, boolean markers, VisualCollision routing, List<Float> out, List<Float> avoidOut,
+        String meshPath, boolean inAnimated, List<GeometrySlice> slices, int[] channelChildren) {
         // bulletnifloader.cpp:195 @ f4bec41: an inactive
         // NiCollisionSwitch contributes no shapes (rendering keeps
         // the subtree; only its collision is off).
         if (!NifCollisionRules.collisionSwitchActive(av)) {
             return;
         }
+        // bulletnifloader.cpp:198-214 @ f4bec41: an active motion
+        // controller on this node marks its subtree animated; the
+        // mark travels down the by-value args copy only, so siblings
+        // keep the parent's mark (and a skinned geometry resets its
+        // own copy at :279-280, never emitting here anyway).
+        boolean animatedHere = inAnimated || hasMotionController(nif, av);
         // bulletnifloader.cpp:237-239 @ f4bec41: AvoidNode marks its
         // subtree avoid (sticky down); geometry still collects, into
         // the avoid channel instead of the normal one (:311-325).
@@ -192,7 +251,16 @@ public final class CollisionMesh {
         }
         if ((autogen || colHere) && av instanceof NiTriBasedGeom geom && geom.skin < 0
             && !skipDrawable(geom, markers, colHere)) {
-            addTris(nif, geom, world, avoidHere ? avoidOut : out);
+            List<Float> target = avoidHere ? avoidOut : out;
+            int offset = target.size();
+            addTris(nif, geom, world, target);
+            int length = target.size() - offset;
+            if (length > 0) {
+                int channel = avoidHere ? 1 : 0;
+                slices.add(new GeometrySlice(geom.recordIndex,
+                    KinematicBodyRules.animatedShapeSignal(meshPath, animatedHere, geom.skin >= 0),
+                    avoidHere, channelChildren[channel]++, offset, length));
+            }
         }
         if (av instanceof NiNode group) {
             // OpenMW components/nifosg/nifloader.cpp:535 @ f4bec41: a switch
@@ -206,18 +274,59 @@ public final class CollisionMesh {
                         : Math.max(0, Math.min(sw.initialIndex, group.children.size() - 1));
                     NifRecord rec = nif.get(group.children.get(pick));
                     if (rec instanceof NiAvObject child) {
-                        walk(nif, child, world, autogen, colHere, avoidHere, markers, routing, out, avoidOut);
+                        walk(nif, child, world, autogen, colHere, avoidHere, markers, routing, out, avoidOut,
+                            meshPath, animatedHere, slices, channelChildren);
                     }
                 }
             } else {
                 for (int childIdx : group.children) {
                     NifRecord rec = nif.get(childIdx);
                     if (rec instanceof NiAvObject child) {
-                        walk(nif, child, world, autogen, colHere, avoidHere, markers, routing, out, avoidOut);
+                        walk(nif, child, world, autogen, colHere, avoidHere, markers, routing, out, avoidOut,
+                            meshPath, animatedHere, slices, channelChildren);
                     }
                 }
             }
         }
+    }
+
+    /** NiTimeController Flag_Active (components/nif/base.hpp:28,48 @ f4bec41). */
+    private static final int CONTROLLER_FLAG_ACTIVE = 0x8;
+
+    /**
+     * Whether {@code av}'s controller chain carries a motion
+     * controller (bulletnifloader.cpp:198-214 @ f4bec41:
+     * NiKeyframe/NiPath/NiRoll, active only). The head link is the
+     * retained ObjectNet controller index; the chain follows
+     * NiKeyframeController.next and stops at any other retained
+     * kind, mirroring NifParticleRules.bind. NiPath/NiRoll parse to
+     * a stub whose read discards flags and next
+     * (NifFile.skipTimeController), so for those types presence is
+     * the only retained signal and the active bit cannot be
+     * re-checked here.
+     */
+    private static boolean hasMotionController(NifFile nif, NiAvObject av) {
+        int idx = av.controller;
+        int guard = 0;
+        while (idx >= 0 && guard++ <= nif.records.size()) {
+            NifRecord rec = nif.get(idx);
+            if (rec == null) {
+                return false;
+            }
+            if (isActiveMotionController(rec)) {
+                return true;
+            }
+            idx = rec instanceof NiKeyframeController kf ? kf.next : -1;
+        }
+        return false;
+    }
+
+    private static boolean isActiveMotionController(NifRecord rec) {
+        if (rec instanceof NiKeyframeController kf) {
+            return (kf.flags & CONTROLLER_FLAG_ACTIVE) != 0;
+        }
+        String name = rec.recordName;
+        return "NiPathController".equals(name) || "NiRollController".equals(name);
     }
 
     private static boolean skipDrawable(NiTriBasedGeom geom, boolean markers, boolean inCol) {
@@ -258,6 +367,40 @@ public final class CollisionMesh {
 
     private static final Matrix4 TMP_M = new Matrix4();
     private static final Vector3 TMP_V = new Vector3();
+
+    /**
+     * One emitted geometry's slice of {@link #tris} (or
+     * {@link #avoidTris} when {@link #avoid}). {@link #recordIndex}
+     * and {@link #childIndex} mirror upstream's animated-shapes map
+     * (geometry record index to compound child index,
+     * bulletnifloader.cpp:316-318 @ f4bec41); {@link #triOffset} and
+     * {@link #triLength} locate its floats in the channel array.
+     * Retained for compound cooking only; no body reads this yet.
+     */
+    public static final class GeometrySlice {
+        /** Geometry record index in the source NIF. */
+        public final int recordIndex;
+        /** Upstream animated-shape signal for this geometry. */
+        public final boolean animated;
+        /** AvoidNode channel ({@link #avoidTris}) instead of the normal one. */
+        public final boolean avoid;
+        /** Index within its channel, in emit order (compound child index upstream). */
+        public final int childIndex;
+        /** Float offset into the channel array. */
+        public final int triOffset;
+        /** Floats emitted for this geometry. */
+        public final int triLength;
+
+        GeometrySlice(int recordIndex, boolean animated, boolean avoid, int childIndex,
+                int triOffset, int triLength) {
+            this.recordIndex = recordIndex;
+            this.animated = animated;
+            this.avoid = avoid;
+            this.childIndex = childIndex;
+            this.triOffset = triOffset;
+            this.triLength = triLength;
+        }
+    }
 
     /** One interned mesh at a placed instance. Bullet, F7, and Recast share this. */
     public static final class Pending {

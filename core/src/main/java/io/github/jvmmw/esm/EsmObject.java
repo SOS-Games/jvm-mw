@@ -108,6 +108,10 @@ public final class EsmObject {
     public float containerMaxWeight;
     /** LIGH LHDT time (burn duration) in seconds. */
     public int lightUsageTime;
+    /** DOOR open sound id from SNAM (loaddoor.cpp:32-34 @ f4bec41). Empty when none. */
+    public String doorOpenSound = "";
+    /** DOOR close sound id from ANAM (loaddoor.cpp:35-37 @ f4bec41). Empty when none. */
+    public String doorCloseSound = "";
 
     /** MISC flag: record was assigned as a key by its defining content file (loadmisc.hpp:36 @ f4bec41). */
     public static final int MISC_KEY = 0x1;
@@ -140,6 +144,27 @@ public final class EsmObject {
 
     public static boolean isBook(EsmObject obj) {
         return "BOOK".equals(obj.rec);
+    }
+
+    /**
+     * Door sound chosen at activation (door.cpp:197,213-228 @ f4bec41):
+     * teleport doors always use the open sound; animated doors use the
+     * open sound when opening and the close sound when closing. Empty
+     * means silent (an unset SNAM/ANAM stays silent upstream too).
+     */
+    public String doorSoundId(boolean teleport, boolean opening) {
+        return (teleport || opening) ? doorOpenSound : doorCloseSound;
+    }
+
+    /**
+     * Animated-door sound start offset (door.cpp:218-226 @ f4bec41):
+     * doors rotate 90 degrees per second, so the play starts where the
+     * swing already is — {@code doorRot / (PI/2)} opening, clamped
+     * {@code 1 - doorRot / (PI/2)} closing.
+     */
+    public static float doorSoundOffset(boolean opening, float doorRot) {
+        float frac = doorRot / (float) (Math.PI * 0.5);
+        return opening ? frac : Math.max(1.0f - frac, 0.0f);
     }
 
     /** Field copy under a new id (generated enchanted variants alike). */
@@ -192,6 +217,8 @@ public final class EsmObject {
         o.containerFlags = containerFlags;
         o.containerMaxWeight = containerMaxWeight;
         o.lightUsageTime = lightUsageTime;
+        o.doorOpenSound = doorOpenSound;
+        o.doorCloseSound = doorCloseSound;
         return o;
     }
 

@@ -244,6 +244,8 @@ public final class CellSceneBuilder {
     public TrapFireSink trapSelfFireSink;
     /** App-supplied gate sound sink (decision + ref); fired on every arm whose Decision carries a sound (door.cpp/container.cpp @ f4bec41). */
     public java.util.function.BiConsumer<io.github.jvmmw.actor.LockTrapGate.Decision, io.github.jvmmw.esm.CellRef> soundSink;
+    /** App-supplied door sound sink (sound id + ref); fired at activation before the swing/teleport (door.cpp:112-113,197,213-228 @ f4bec41 via action.cpp:29-58). Null = silent. */
+    public java.util.function.BiConsumer<String, io.github.jvmmw.esm.CellRef> doorSoundSink;
     /** App-supplied positional combat sound sink (resolved play); receives NPC swing/hit/block plays from the mannequin (soundmanagerimp.cpp:518-570 @ f4bec41). Null = silent. */
     public java.util.function.Consumer<io.github.jvmmw.esm.CombatSoundRules.PositionalPlay> positionalCombatSoundSink;
     /** App-supplied keyed loop sink (WolfRun); receives loop wants incl. stops. Null = silent. */
@@ -1383,6 +1385,23 @@ public final class CellSceneBuilder {
         }
     }
 
+    /** Door open/close sound at activation (door.cpp:197,213-228 + action.cpp:29-58 @ f4bec41). */
+    private void fireDoorSound(DoorSwing.Placed door) {
+        if (doorSoundSink == null || door.cellRef == null || cell == null) {
+            return;
+        }
+        EsmObject obj = cell.objects.get(door.refId.toLowerCase(Locale.ROOT));
+        if (obj == null) {
+            return;
+        }
+        boolean opening = door.state == DoorSwing.State.Closing
+            || (door.state == DoorSwing.State.Idle && door.liveRot[2] == door.closedRot[2]);
+        String soundId = obj.doorSoundId(door.teleport, opening);
+        if (soundId != null && !soundId.isEmpty()) {
+            doorSoundSink.accept(soundId, door.cellRef);
+        }
+    }
+
     /** Forwards one resolved positional combat play to the app sink when wired and audible (soundmanagerimp.cpp:518-570 @ f4bec41). */
     public void playPositionalCombatSound(io.github.jvmmw.esm.CombatSoundRules.PositionalPlay play) {
         if (play != null && play.audible() && positionalCombatSoundSink != null) {
@@ -1486,6 +1505,7 @@ public final class CellSceneBuilder {
                             door.door.cellRef.locked, door.door.cellRef.trap)) {
                     yield "";
                 }
+                fireDoorSound(door.door);
                 yield doors.activate(door);
             }
             case 3 -> {
@@ -1715,6 +1735,7 @@ public final class CellSceneBuilder {
                 if (gated != null) {
                     return gated;
                 }
+                fireDoorSound(p);
                 return doors.activate(new DoorSwing.Hit(p, 0f));
             }
         }
@@ -4403,7 +4424,8 @@ public final class CellSceneBuilder {
             if (!col.isEmpty()) {
                 int gx = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[0]);
                 int gy = cell.interior ? 0 : LandRecord.cellGrid(ref.pos[1]);
-                pendingCol.add(new CollisionMesh.Pending(col, inst, gx, gy, livePose(obj, ref), ref));
+                pendingCol.add(new CollisionMesh.Pending(col, inst, gx, gy,
+                    livePose(obj, ref) || col.hasAnimatedGeometry(), ref));
             }
             placed++;
             if ("STAT".equals(obj.rec)) {

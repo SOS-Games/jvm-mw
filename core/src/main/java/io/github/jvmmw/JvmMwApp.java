@@ -710,6 +710,17 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             playPositionalSound(sound, ref.pos[0], ref.pos[1], ref.pos[2]);
         };
+        builder.doorSoundSink = (soundId, ref) -> {
+            if (audio == null || loadedCell == null || soundId == null) {
+                return;
+            }
+            io.github.jvmmw.esm.EsmSound sound = loadedCell.sounds.get(
+                soundId.toLowerCase(java.util.Locale.ROOT));
+            if (sound == null) {
+                return;
+            }
+            playPositionalSound(sound, ref.pos[0], ref.pos[1], ref.pos[2]);
+        };
         // Bolt hit sounds (spellcasting.cpp:559-569 @ f4bec41): the
         // first effect line carrying a hit sound plays positionally
         // at the GL hit point (converted to TES here).

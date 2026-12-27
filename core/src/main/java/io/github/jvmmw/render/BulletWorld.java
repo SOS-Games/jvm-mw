@@ -76,6 +76,20 @@ public final class BulletWorld {
     private static final int HULL_MASK = ACTOR | PROJECTILE;
     /** Mirrors PhysicsWorld DISABLE_DEACTIVATION for kinematic hull objects. */
     private static final int DISABLE_DEACTIVATION = 4;
+    /**
+     * Follower re-pose tolerance passed to
+     * {@link KinematicBodyRules#needsRepose}. Zero is deliberate:
+     * upstream compares exactly (child scale {@code !=} and
+     * {@code !(transform == childTransform)} per animated child,
+     * object.cpp:156-166 @ f4bec41, over btTransform's exact
+     * operator==), so any nonzero whole-body delta reposes here too
+     * and a slow mover (door swing, lift) can never strand inside a
+     * tolerance band. The Java difference from upstream is scope,
+     * not tolerance: one decomposed whole-body pose (translation,
+     * quaternion, scale) instead of per-child local transforms, plus
+     * the node's moved flag as a short-circuit.
+     */
+    static final float REPOSE_EPSILON = 0f;
 
     private static final float STEP = LandRecord.CELL_SIZE / (float) (LandRecord.SIZE - 1);
     private static final float RAY_DOWN = 8192f;
@@ -110,6 +124,8 @@ public final class BulletWorld {
     private static final Vector3 tmpT = new Vector3();
     private static final Vector3 tmpS = new Vector3();
     private static final Vector3 ones = new Vector3(1f, 1f, 1f);
+    /** Scratch for the current follower pose in syncFollowers. Main thread only, like tmpT/tmpQ/tmpS. */
+    private static final float[] poseScratch = new float[KinematicBodyRules.POSE_COMPONENTS];
 
     public static boolean onGround;
     public static float floorY = Float.NaN;
@@ -416,20 +432,47 @@ public final class BulletWorld {
             worldBodies++;
         }
         if (staged.node != null) {
-            byNode.put(staged.node, new Live(staged.obj, staged.shape, staged.mesh, staged.follow, staged.ownsShape));
+            byNode.put(staged.node, new Live(staged.obj, staged.shape, staged.mesh, staged.follow,
+                staged.ownsShape, staged.motion, staged.prevPose));
         }
     }
 
+    /**
+     * Re-pose followers whose pose actually changed. On the frame
+     * path CellSceneBuilder.refreshMoved has already refreshed world
+     * matrices and cleared node.moved (CellSceneBuilder.java:956-981)
+     * before calling this, so the moved flag reads false there and
+     * the pose delta against the cook-seeded cache decides; the
+     * scripted-move path (CellSceneBuilder.applyScriptedMove) calls
+     * this with moved still set and reposes immediately, mirroring
+     * upstream's pending-flag whole-body teleport on commit
+     * (object.cpp:67-83 @ f4bec41). Parked followers skip both the
+     * re-pose and the AABB update. Any doubt (unknown motion with a
+     * follow flag, contradictory motion/follow, missing or
+     * non-finite cached pose) fails open to the old always-repose.
+     */
     public static void syncFollowers() {
         if (world == null || byNode.isEmpty()) {
             return;
         }
         for (Map.Entry<SceneNode, Live> e : byNode.entrySet()) {
             Live live = e.getValue();
-            if (!live.follow) {
+            KinematicBodyRules.Motion effective = live.motion != null
+                ? live.motion : motionForFollow(live.follow);
+            if (effective == KinematicBodyRules.Motion.BAKED_STATIC && !live.follow) {
                 continue;
             }
-            followPose(e.getKey(), live);
+            SceneNode node = e.getKey();
+            packPose(poseScratch, node.world);
+            if (!shouldRepose(live.motion, live.follow, node.moved, live.prevPose, poseScratch)) {
+                continue;
+            }
+            followPose(node, live);
+            if (live.prevPose == null || live.prevPose.length != KinematicBodyRules.POSE_COMPONENTS) {
+                live.prevPose = poseScratch.clone();
+            } else {
+                System.arraycopy(poseScratch, 0, live.prevPose, 0, KinematicBodyRules.POSE_COMPONENTS);
+            }
             world.updateSingleAabb(live.obj);
         }
     }
@@ -680,6 +723,10 @@ public final class BulletWorld {
         final boolean ownsShape;
         /** TES tile this body belongs to, or {@code Long.MIN_VALUE} when untagged. */
         final long tileKey;
+        /** How this body's pose tracks its node. Null only on legacy paths; see motionForFollow. */
+        final KinematicBodyRules.Motion motion;
+        /** Cook-time pose cache seed (ten components), or null when unseeded. Copied into Live at adopt. */
+        final float[] prevPose;
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land) {
@@ -698,6 +745,13 @@ public final class BulletWorld {
 
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, long tileKey, boolean ownsShape) {
+            this(obj, shape, mesh, group, land, node, follow, indexed, tileKey, ownsShape,
+                motionForFollow(follow), null);
+        }
+
+        Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
+            boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, long tileKey, boolean ownsShape,
+            KinematicBodyRules.Motion motion, float[] prevPose) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
@@ -708,6 +762,8 @@ public final class BulletWorld {
             this.indexed = indexed;
             this.tileKey = tileKey;
             this.ownsShape = ownsShape;
+            this.motion = motion;
+            this.prevPose = prevPose;
         }
     }
 
@@ -718,14 +774,26 @@ public final class BulletWorld {
         final boolean follow;
         /** False for shapes shared by every copy of a mesh. Removing this body must not dispose them. */
         final boolean ownsShape;
+        /** How this body tracks its node; null means derive from follow (see motionForFollow). */
+        final KinematicBodyRules.Motion motion;
+        /**
+         * Last re-posed pose, ten components as in
+         * {@link KinematicBodyRules#POSE_COMPONENTS}, seeded at cook.
+         * Null or malformed fails open to re-pose and is rebuilt on
+         * the next re-pose. Owned by this Live (cloned at adopt).
+         */
+        float[] prevPose;
 
         Live(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, boolean follow,
-            boolean ownsShape) {
+            boolean ownsShape, KinematicBodyRules.Motion motion, float[] prevPose) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
             this.follow = follow;
             this.ownsShape = ownsShape;
+            this.motion = motion;
+            this.prevPose = prevPose != null && prevPose.length == KinematicBodyRules.POSE_COMPONENTS
+                ? prevPose.clone() : null;
         }
     }
 
@@ -1074,7 +1142,8 @@ public final class BulletWorld {
             tmpMat.set(tmpT, tmpQ, ones);
             obj.setWorldTransform(tmpMat);
             return new Staged(obj, shared.shape, shared.mesh, groupFor(pnd.mesh), false, pnd.node, false, null,
-                gridKey(pnd.gridX, pnd.gridY), false);
+                gridKey(pnd.gridX, pnd.gridY), false, KinematicBodyRules.Motion.BAKED_STATIC,
+                poseArray(pnd.node.world));
         }
         btTriangleMesh mesh = new btTriangleMesh();
         for (int i = 0; i + 8 < tris.length; i += 9) {
@@ -1094,7 +1163,10 @@ public final class BulletWorld {
         obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
         followPose(pnd.node, obj, shape);
         return new Staged(obj, shape, mesh, groupFor(pnd.mesh), false, pnd.node, true, null,
-            gridKey(pnd.gridX, pnd.gridY), true);
+            gridKey(pnd.gridX, pnd.gridY), true,
+            pnd.mesh.hasAnimatedGeometry() ? KinematicBodyRules.Motion.ANIMATED_SHAPES
+                : KinematicBodyRules.Motion.FOLLOW_TELEPORT,
+            poseArray(pnd.node.world));
     }
 
     /** One local-space shape per mesh and scale. Main thread only. Kept for the whole process. */
@@ -1155,6 +1227,69 @@ public final class BulletWorld {
         public int hashCode() {
             return System.identityHashCode(mesh) * 31 + sx * 17 + sy * 13 + sz;
         }
+    }
+
+    /**
+     * Motion for a body whose classification was never threaded:
+     * the shipped follow flag, unchanged (follow teleports, anything
+     * else stays baked). Package-private and pure so the pose-cache
+     * gate is testable without GL or Bullet natives.
+     */
+    static KinematicBodyRules.Motion motionForFollow(boolean follow) {
+        return follow ? KinematicBodyRules.Motion.FOLLOW_TELEPORT : KinematicBodyRules.Motion.BAKED_STATIC;
+    }
+
+    /**
+     * Pure re-pose gate for one follower. Unknown motion derives
+     * from the follow flag exactly as shipped; baked bodies never
+     * re-pose unless the follow flag contradicts the motion, which
+     * fails open to today's always-repose. Follow and animated
+     * bodies delegate to {@link KinematicBodyRules#needsRepose} with
+     * {@link #REPOSE_EPSILON}, which itself fails open on missing,
+     * short, or non-finite pose data.
+     */
+    static boolean shouldRepose(KinematicBodyRules.Motion motion, boolean follow, boolean nodeMoved,
+            float[] previousPose, float[] currentPose) {
+        KinematicBodyRules.Motion effective = motion != null ? motion : motionForFollow(follow);
+        if (effective == KinematicBodyRules.Motion.BAKED_STATIC) {
+            return follow;
+        }
+        return KinematicBodyRules.needsRepose(effective, nodeMoved, previousPose, currentPose,
+            REPOSE_EPSILON);
+    }
+
+    /**
+     * Decompose a world matrix into the ten-component pose layout of
+     * {@link KinematicBodyRules#needsRepose}: translation, normalized
+     * quaternion, scale (GL axes, as posed by followPose). No-op on a
+     * null or short buffer, which needsRepose then treats as unknown
+     * and fails open. Uses the shared tmpT/tmpQ/tmpS scratch like
+     * followPose; main thread only.
+     */
+    static void packPose(float[] out, Matrix4 world) {
+        if (out == null || out.length < KinematicBodyRules.POSE_COMPONENTS || world == null) {
+            return;
+        }
+        world.getTranslation(tmpT);
+        world.getRotation(tmpQ, true);
+        world.getScale(tmpS);
+        out[0] = tmpT.x;
+        out[1] = tmpT.y;
+        out[2] = tmpT.z;
+        out[3] = tmpQ.x;
+        out[4] = tmpQ.y;
+        out[5] = tmpQ.z;
+        out[6] = tmpQ.w;
+        out[7] = tmpS.x;
+        out[8] = tmpS.y;
+        out[9] = tmpS.z;
+    }
+
+    /** Freshly allocated pose for a world matrix, for cook-time seeding. */
+    static float[] poseArray(Matrix4 world) {
+        float[] pose = new float[KinematicBodyRules.POSE_COMPONENTS];
+        packPose(pose, world);
+        return pose;
     }
 
     private static void followPose(SceneNode node, Live live) {
