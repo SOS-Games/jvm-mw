@@ -596,6 +596,22 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch AZ — shipped, with seams left
+
+LUAD decoding landed with a premise correction: LUAD blobs are
+upstream `LuaUtil::serialize` (version byte 0, tags 0x00..0x80),
+not the native LuaStateSection wire. `LuaInputWindowDecoder`
+translates them (vectors/colors/transforms/RefNums as marker
+forms) and the app folds decoded globals into the snapshot
+luaState at conversion. Per-ref local Lua scripts now capture
+into the holder keyed cell+takeKey (CSTA + PLAY + inventory).
+Fog FTEX (PNG in-gate) decodes to MapFog alpha via
+`FogTextureDecoder` and merges over native fog at apply
+(orientation rests on upstream's flip pair; VISUAL owed). Left
+behind: RefNum order remap in decoded state, sim-time/last-gen/
+timers/events native slots, CSTA scene bodies, live respawn,
+and the pool below.
+
 ### Batch AY — shipped, with seams left
 
 CSTA scalar rules landed (`effectiveWaterLevel` wired at cell
@@ -699,8 +715,9 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- LUAM decode: LUAD blobs into native luaState (holder verbatim
-  AY); per-ref local Lua capture keyed cell+takeKey. M
+- Decoded-Lua remainders: RefNum content-order remap
+  (`adjustRefNums`), sim-time/last-generated/timer/event native
+  slots, per-ref LUAD decode into local script state. M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -714,9 +731,8 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA scene bodies, fog FTEX decode, live respawn state; LUAM
-  LUAD decode + per-ref local Lua capture (LUAM/INPU/window raw
-  AY) (faction AL, quest AN, dialogue AQ, globals AR, CSTA core
+  CSTA scene bodies, live respawn state; decoded-Lua remainders
+  above (faction AL, quest AN, dialogue AQ, globals AR, CSTA core
   AS, version gate 31..37 AU, CSTA parse+sinks AV/AW + water AY,
   HLOC parse+sink AW/AX incl. PLAY/inventory, GSCR remap AW;
   writes stay disabled by design). M
