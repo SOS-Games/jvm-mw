@@ -1489,6 +1489,36 @@ public final class JvmMwApp extends ApplicationAdapter {
                     pendingOmwSnapshot = pendingOmwSnapshot.withCellRemainders(
                         pendingOmwCstaRemainders);
                 }
+                if (pendingOmwSnapshot != null && pendingOmwRefScriptLocals != null) {
+                    var hlocMapped = io.github.jvmmw.save.HlocLocalsSink.map(
+                        pendingOmwRefScriptLocals,
+                        entry -> {
+                            try {
+                                if (luaEsm == null || entry.refId() == null) {
+                                    return null;
+                                }
+                                var npc = luaEsm.npcs.get(entry.refId());
+                                if (npc != null && npc.scriptId != null
+                                        && !npc.scriptId.isBlank()) {
+                                    return npc.scriptId;
+                                }
+                                var cre = luaEsm.creatures.get(entry.refId());
+                                if (cre != null && cre.scriptId != null
+                                        && !cre.scriptId.isBlank()) {
+                                    return cre.scriptId;
+                                }
+                                var obj = luaEsm.objects.get(entry.refId());
+                                return obj != null && obj.scriptId != null
+                                    && !obj.scriptId.isBlank() ? obj.scriptId : null;
+                            } catch (Exception ignored) {
+                                return null;
+                            }
+                        },
+                        pendingOmwCstaRemainders);
+                    if (!hlocMapped.isEmpty()) {
+                        pendingOmwSnapshot = pendingOmwSnapshot.withScriptLocals(hlocMapped);
+                    }
+                }
                 for (String note : converted.notes()) {
                     Gdx.app.log("JVM-MW", "omw load: " + note);
                 }
@@ -8301,8 +8331,15 @@ public final class JvmMwApp extends ApplicationAdapter {
             luaHost.setProfilerEnabled(DebugVars.luaProfile);
             luaHost.init();
             mwLuaBridgeLoader = io.github.jvmmw.mwscript.MwScriptLuaBridgeLoader.gated(
-                DebugVars.lua, () -> luaHost == null ? null : luaHost.host(), id -> null);
+                DebugVars.lua, () -> luaHost == null ? null : luaHost.host(),
+                new io.github.jvmmw.mwscript.MwScriptLuaBridgeDiscovery(
+                    () -> luaConfig, luaScriptSource));
             luaConfig = discoverLuaConfigTimed();
+            if (mwLuaBridgeLoader != null) {
+                mwLuaBridgeLoader.loadAll(
+                    new io.github.jvmmw.mwscript.MwScriptLuaBridgeDiscovery(
+                        () -> luaConfig, luaScriptSource).discoveredIds());
+            }
             if (luaConfig != null && !luaConfig.entries().isEmpty()) {
                 int loaded = luaHost.loadConfigured(luaConfig);
                 luaHost.attachPlayerScripts("player", handles.playerHandle(),

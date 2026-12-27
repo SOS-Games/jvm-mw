@@ -223,6 +223,22 @@ public record SaveSnapshot(
                 remainders == null ? CellStateRemainders.empty() : remainders);
     }
 
+    /** Copy carrying the given per-ref script locals (null reads empty). */
+    public SaveSnapshot withScriptLocals(List<ScriptStateSection.ScriptLocals> locals) {
+        return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
+                skillIncreasesForSpecialization, attributes, skills, vitals, lootIds,
+                wornBySlot, spells, selectedSpell, usedPowers, journalEntries,
+                journalStages, scriptGlobals, actorDispositions, feetX, feetY, feetZ,
+                yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys,
+                inventory, wornByInventoryIndex, placedLocks, actorReputations,
+                playerReputation, factionRanks, factionReputations,
+                expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
+                bounty, currentCrimeId, paidCrimeId, witnesses,
+                locals == null ? List.of() : locals, globalScripts,
+                weather, usedBooks, luaState, werewolf, mapState, knownTopics,
+                changedFactionReactions, merchants, cellRemainders);
+    }
+
     /** Fluent construction over a required header. */
     public static Builder builder(SaveFormat.Header header) {
         return new Builder(header);

@@ -23,7 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ref's class, {@code livecellref.cpp:71-83}), so entries key on
  * cellKey + takeKey like the other sinks. Well-formed saves keep
  * byte-identical notes; malformed rows drop and count only in the
- * conditional {@code hlocSkipped} note.
+ * conditional {@code hlocSkipped} note. Batch AX W2 extends the
+ * same fixtures to {@code PLAY}-self (cellKey {@code PLAY}, CSTA
+ * takeKey form) and inventory items (cellKey {@code PLAY},
+ * {@code inv<keptIndex>:refId}).
  */
 class OmwSaveConverterHlocLocalsTest {
 
@@ -135,6 +138,51 @@ class OmwSaveConverterHlocLocalsTest {
             play.writeBytes(sub("STCU", lef(45f)));
         }
         return record("PLAY", play.toByteArray());
+    }
+
+    private static byte[] refGenerated(long value) {
+        return concat(new byte[] {4}, le32((int) value), le32((int) (value >>> 32)));
+    }
+
+    private static byte[] statsTail() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (int s = 0; s < 27; s++) {
+            out.writeBytes(sub("STBA", lef(10f)));
+        }
+        for (int a = 0; a < 8; a++) {
+            out.writeBytes(sub("STBA", lef(40f)));
+        }
+        for (int d = 0; d < 3; d++) {
+            out.writeBytes(sub("STBA", lef(50f)));
+            out.writeBytes(sub("STCU", lef(45f)));
+        }
+        return out.toByteArray();
+    }
+
+    // PLAY record with a known self identity (FRMR 1 wide,
+    // DATA pose 1,2,3) plus caller subs between DATA and the
+    // npc/creature stat tail: self HLOC block, POS_, ICNT,
+    // inventory entries, in file order.
+    private static byte[] playCustom(byte[]... middle) {
+        ByteArrayOutputStream play = new ByteArrayOutputStream();
+        play.writeBytes(frmWide(1, -1));
+        play.writeBytes(sub("NAME", refUnsized("player")));
+        play.writeBytes(data(1f, 2f, 3f));
+        for (byte[] part : middle) {
+            play.writeBytes(part);
+        }
+        play.writeBytes(statsTail());
+        return record("PLAY", play.toByteArray());
+    }
+
+    private static byte[] invItem(int frmrIndex, int content, byte[] namePayload,
+                                  byte[]... rest) {
+        return concat(frmWide(frmrIndex, content),
+            sub("NAME", namePayload), concat(rest));
+    }
+
+    private static byte[] posSub(float x, float y, float z) {
+        return sub("POS_", concat(lef(x), lef(y), lef(z), lef(0f), lef(0f), lef(0f)));
     }
 
     private static byte[] tes3() {
@@ -362,5 +410,152 @@ class OmwSaveConverterHlocLocalsTest {
         vars.clear();
         assertEquals(List.of(new ScriptStateSection.SavedVar("x", (byte) 1, 1, 0f)),
             entry.variables());
+    }
+
+    // ---- Batch AX W2: PLAY-self and inventory-item HLOC ----
+
+    @Test
+    void playSelfAndInventoryHlocPreservedVerbatim() throws IOException {
+        // Player self (player.cpp:11-12 + objectstate.cpp:20-26
+        // @ f4bec41) keys PLAY + CSTA takeKey form; the scripted
+        // ring is the second KEPT inventory item (open index 2,
+        // generated entry between them drops), so it keys
+        // inv1:... -- the kept-index keying openToKept already
+        // uses for worn links. POS_ after the self HLOC block and
+        // the stat tail still parse.
+        byte[] play = playCustom(
+            hloc(1),
+            locaInt("level", 7),
+            locaFloat("favor", 1.25f),
+            posSub(10f, 20f, 30f),
+            sub("ICNT", le32(3)),
+            invItem(10, -1, refUnsized("plain_potion"), sub("INTV", le32(3))),
+            invItem(11, -1, refGenerated(42L)),
+            invItem(12, 0, refUnsized("scripted_ring"),
+                sub("INTV", le32(9)),
+                hloc(1),
+                locaShort("slot", 2),
+                locaInt("power", 55)));
+        byte[] save = concat(tes3(), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(List.of(
+                new CellRefScriptLocals.Entry("PLAY",
+                    "1:player:1.0:2.0:3.0", 1, -1, "player",
+                    List.of(
+                        new ScriptStateSection.SavedVar("level", (byte) 1, 7, 0f),
+                        new ScriptStateSection.SavedVar("favor", (byte) 2, 0, 1.25f))),
+                new CellRefScriptLocals.Entry("PLAY",
+                    "inv1:scripted_ring", 12, 0, "scripted_ring",
+                    List.of(
+                        new ScriptStateSection.SavedVar("slot", (byte) 0, 2, 0f),
+                        new ScriptStateSection.SavedVar("power", (byte) 1, 55, 0f)))),
+            result.refScriptLocals().entries());
+        assertEquals(10f, result.snapshot().feetX(), 0.001f);
+        assertEquals(20f, result.snapshot().feetY(), 0.001f);
+        assertEquals(2, result.snapshot().inventory().items().size());
+        assertEquals("plain_potion",
+            result.snapshot().inventory().items().get(0).recordId());
+        assertEquals("scripted_ring",
+            result.snapshot().inventory().items().get(1).recordId());
+        assertEquals(9, result.snapshot().inventory().items().get(1).chargeInt());
+        assertEquals(27, result.snapshot().skills().size());
+        assertTrue(result.notes().stream().anyMatch(n -> n.contains("items kept=2 skipped=1")));
+        assertTrue(result.notes().stream().noneMatch(n -> n.contains("hlocSkipped")));
+    }
+
+    @Test
+    void malformedPlayAndInventoryHlocFailsOpen() throws IOException {
+        // Hand-counted hlocSkipped=2, CSTA-identical: short INTV in
+        // the self block (consumed, good row survives, POS_ still
+        // captured) and a dangling inventory LOCA right before
+        // ENAB (ENAB not eaten, item kept with its good row).
+        byte[] play = playCustom(
+            hloc(1),
+            locaInt("good", 11),
+            sub("LOCA", "shortint".getBytes(StandardCharsets.UTF_8)),
+            sub("INTV", new byte[] {1, 2}),
+            posSub(10f, 20f, 30f),
+            sub("ICNT", le32(1)),
+            invItem(20, 0, refUnsized("scripted_charm"),
+                hloc(1),
+                locaFloat("luck", 2f),
+                sub("LOCA", "dangling".getBytes(StandardCharsets.UTF_8)),
+                sub("ENAB", le32(1))));
+        byte[] save = concat(tes3(), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(List.of(
+                new CellRefScriptLocals.Entry("PLAY",
+                    "1:player:1.0:2.0:3.0", 1, -1, "player",
+                    List.of(new ScriptStateSection.SavedVar("good", (byte) 1, 11, 0f))),
+                new CellRefScriptLocals.Entry("PLAY",
+                    "inv0:scripted_charm", 20, 0, "scripted_charm",
+                    List.of(new ScriptStateSection.SavedVar("luck", (byte) 2, 0, 2f)))),
+            result.refScriptLocals().entries());
+        assertEquals(10f, result.snapshot().feetX(), 0.001f);
+        assertEquals(1, result.snapshot().inventory().items().size());
+        assertEquals(27, result.snapshot().skills().size());
+        assertTrue(result.notes().stream().anyMatch(n -> n.contains("hlocSkipped=2")));
+    }
+
+    @Test
+    void zeroFlagInventoryHlocDiscardedButItemKept() throws IOException {
+        byte[] play = playCustom(
+            posSub(10f, 20f, 30f),
+            sub("ICNT", le32(1)),
+            invItem(21, 0, refUnsized("scripted_boots"),
+                hloc(0),
+                locaInt("x", 1)));
+        byte[] save = concat(tes3(), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(CellRefScriptLocals.empty(), result.refScriptLocals());
+        assertEquals(1, result.snapshot().inventory().items().size());
+        assertTrue(result.notes().stream().anyMatch(n -> n.contains("hlocSkipped=1")));
+    }
+
+    @Test
+    void hlocOnDroppedInventoryItemDiscardedAndCounted() throws IOException {
+        // Generated RefId entry: the converter already drops it
+        // (skippedItems); its valid HLOC rows parse but form no
+        // entry and count once.
+        byte[] play = playCustom(
+            posSub(10f, 20f, 30f),
+            sub("ICNT", le32(1)),
+            invItem(22, -1, refGenerated(7L),
+                hloc(1),
+                locaInt("x", 1)));
+        byte[] save = concat(tes3(), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(CellRefScriptLocals.empty(), result.refScriptLocals());
+        assertEquals(0, result.snapshot().inventory().items().size());
+        assertTrue(result.notes().stream().anyMatch(n -> n.contains("items kept=0 skipped=1")));
+        assertTrue(result.notes().stream().anyMatch(n -> n.contains("hlocSkipped=1")));
+    }
+
+    @Test
+    void absentPlayInventoryHlocYieldsEmptyHolderAndUnchangedNotes() throws IOException {
+        byte[] play = playCustom(
+            posSub(10f, 20f, 30f),
+            sub("ICNT", le32(1)),
+            invItem(10, -1, refUnsized("plain_potion"), sub("INTV", le32(3))));
+        byte[] save = concat(tes3(), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(CellRefScriptLocals.empty(), result.refScriptLocals());
+        assertEquals(1, result.snapshot().inventory().items().size());
+        assertTrue(result.notes().stream()
+            .anyMatch(n -> n.equals("items kept=1 skipped=0 worn=0")));
+        assertTrue(result.notes().stream()
+            .anyMatch(n -> n.equals("cells=0 disabledRefs=0 placedLocks=0"
+                + " cellSkipped=0 cellDeleted=0 cellSpawned=0 cellMoved=0 cellFog=0")));
+        assertTrue(result.notes().stream().noneMatch(n -> n.contains("hlocSkipped")));
     }
 }

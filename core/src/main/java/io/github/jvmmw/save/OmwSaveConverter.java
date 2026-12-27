@@ -77,8 +77,23 @@ import java.util.Set;
  * {@link Result#refScriptLocals()} ({@link CellRefScriptLocals});
  * the save carries no script id (upstream resolves it from the
  * ref's class at load, {@code livecellref.cpp:71-83 @ f4bec41}),
- * so the integrator resolves it from the ESM. {@code PLAY} and
- * inventory {@code HLOC} blocks keep the pre-existing skip.
+ * so the integrator resolves it from the ESM. The {@code PLAY}
+ * record's own ref ({@code player.cpp:11-12 @ f4bec41}: the player
+ * {@code NpcState} ObjectState, {@code npcstate.cpp:8}) and each
+ * inventory item ({@code inventorystate.cpp:37-40}) are
+ * ObjectStates too ({@code objectstate.cpp:20-26}), so their
+ * {@code HLOC} blocks are parsed by the same verbatim path into
+ * the same holder under cellKey {@code PLAY}: the player self
+ * entry keys on the CSTA takeKey form from its wide {@code FRMR}
+ * and {@code DATA} pose, while inventory items key on
+ * {@code inv<keptIndex>:refId} (kept index into the converted
+ * inventory list, the {@code openToKept} keying the worn links
+ * already use) because an in-inventory ref saves no {@code DATA}
+ * pose at all ({@code cellref.cpp:247-249 @ f4bec41}). A valid
+ * block whose entry cannot be formed (non-string refId, short
+ * player {@code FRMR}, or an inventory entry the converter drops)
+ * discards its rows and counts once in {@code hlocSkipped}; an
+ * absent block never touches the notes.
  * Inventory and spell entries whose RefId is not a plain string
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
@@ -1214,6 +1229,9 @@ public final class OmwSaveConverter {
 
         // ---- PLAY record ----
 
+        /** Holder cellKey for PLAY-record refs (player self + inventory items). */
+        private static final String PLAY_CELL_KEY = "PLAY";
+
         private static final Set<String> LOAD_DATA = Set.of(
             "UNAM", "XSCL", "ANAM", "BNAM", "XSOL", "CNAM", "INDX", "XCHG",
             "INTV", "NAM9", "DODT", "DNAM", "FLTV", "KNAM", "TNAM", "DATA", "NAM0", "DELE");
@@ -1329,27 +1347,22 @@ public final class OmwSaveConverter {
             return vars;
         }
 
-        // Locals::load (locals.cpp:11-19): LOCA name + one Variant
-        // value sub (INTV/FLTV/STTV, variant.cpp Format_Local).
-        // Still used to skip PLAY/inventory HLOC blocks.
-        private void skipScriptLocals(Cursor cursor) {
-            while (cursor.at("LOCA")) {
-                cursor.next();
-                if (cursor.hasMore()) {
-                    cursor.next();
-                }
-            }
+        /** ObjectState tail result: captured POS_ floats plus verbatim HLOC vars. */
+        private record ObjectTail(float[] pos,
+                                  List<ScriptStateSection.SavedVar> hlocVars) {
         }
 
         /**
          * ObjectState tail after loadData (objectstate.cpp:14-51):
          * HLOC + locals, Lua scripts, ENAB, POS_, FLAG, animation
-         * states, HCUS. Returns the POS_ floats when captured.
+         * states, HCUS. The HLOC block is parsed verbatim by the
+         * CSTA path ({@link #readHlocLocals}) instead of skipped;
+         * callers decide whether its vars form a holder entry.
+         * Returns the POS_ floats when captured, plus the HLOC
+         * vars (null when no valid block was present).
          */
-        private float[] readObjectStateTail(Cursor cursor, boolean capturePos) {
-            if (cursor.takeOpt("HLOC")) {
-                skipScriptLocals(cursor);
-            }
+        private ObjectTail readObjectStateTail(Cursor cursor, boolean capturePos) {
+            List<ScriptStateSection.SavedVar> hlocVars = readHlocLocals(cursor);
             skipLocalsAndLua(cursor);
             cursor.takeOpt("ENAB");
             float[] captured = null;
@@ -1368,7 +1381,7 @@ public final class OmwSaveConverter {
                 cursor.takeOpt("COUN");
             }
             cursor.takeOpt("HCUS");
-            return captured;
+            return new ObjectTail(captured, hlocVars);
         }
 
         /** StatState&lt;float&gt; (statstate.cpp:39-57): returns [base, mod, currentOrNaN, damage, progress]. */
@@ -1404,16 +1417,34 @@ public final class OmwSaveConverter {
         private void readPlayer(List<Sub> subs) throws IOException {
             Cursor cursor = new Cursor(subs);
             cursor.takeOpt("NAM0");
-            cursor.expect("FRMR");
-            if (cursor.at("NAME")) {
-                cursor.next();
-            }
+            Sub frmr = cursor.expect("FRMR");
+            RefVal selfId = cursor.at("NAME") ? refid(cursor.next()) : RefVal.empty();
             EntryData self = readLoadData(cursor);
-            float[] captured = readObjectStateTail(cursor, true);
+            ObjectTail tail = readObjectStateTail(cursor, true);
+            float[] captured = tail.pos();
             float[] source = captured != null ? captured : self.pos;
             System.arraycopy(source, 0, pos, 0, 3);
             System.arraycopy(source, 3, rot, 0, 3);
             havePos = true;
+            // Player-self HLOC (player.cpp:11-12 + objectstate.cpp:
+            // 20-26 @ f4bec41): same holder as CSTA refs, under the
+            // PLAY cellKey and the CSTA takeKey form (wide FRMR +
+            // DATA pose). A valid block without a usable identity
+            // (non-string NAME, short FRMR) drops and counts once;
+            // the player record itself converts either way.
+            if (tail.hlocVars() != null) {
+                if (selfId.isString() && frmr.size() >= 8) {
+                    int refIndex = i32(frmr.off());
+                    int refContent = i32(frmr.off() + 4);
+                    String takeKey = refIndex + ":" + selfId.text() + ":"
+                        + self.pos[0] + ":" + self.pos[1] + ":" + self.pos[2];
+                    refLocals.add(new CellRefScriptLocals.Entry(
+                        PLAY_CELL_KEY, takeKey, refIndex, refContent,
+                        selfId.text(), tail.hlocVars()));
+                } else {
+                    hlocSkipped++;
+                }
+            }
             readInventory(cursor);
             readNpcStats(cursor);
             readCreatureStats(cursor);
@@ -1429,18 +1460,35 @@ public final class OmwSaveConverter {
             List<int[]> rawWorn = new ArrayList<>();
             for (int open = 0; open < count; open++) {
                 cursor.takeOpt("NAM0");
-                cursor.expect("FRMR");
+                Sub frmr = cursor.expect("FRMR");
                 RefVal id = cursor.at("NAME") ? refid(cursor.next()) : RefVal.empty();
                 EntryData data = readLoadData(cursor);
-                readObjectStateTail(cursor, false);
+                ObjectTail tail = readObjectStateTail(cursor, false);
                 if (id.isString() && data.count != 0 && !data.deleted) {
-                    openToKept.put(open, items.size());
+                    int keptIndex = items.size();
+                    openToKept.put(open, keptIndex);
                     items.add(new InventoryStateCodec.ItemRecord(
                         id.text(), data.count, data.chargeInt, 0f, 0f,
                         data.enchantCharge, data.soul, data.owner, data.faction,
                         data.factionRank, data.globalVariable, ItemRefNum.UNSET));
+                    // Inventory-item HLOC (inventorystate.cpp:37-40 +
+                    // objectstate.cpp:20-26 @ f4bec41): same holder
+                    // under PLAY, keyed inv<keptIndex>:refId because
+                    // an in-inventory ref saves no DATA pose
+                    // (cellref.cpp:247-249). refIndex/refContentFile
+                    // still carry the wide FRMR when present.
+                    if (tail.hlocVars() != null) {
+                        int refIndex = frmr.size() >= 4 ? i32(frmr.off()) : 0;
+                        int refContent = frmr.size() >= 8 ? i32(frmr.off() + 4) : -1;
+                        refLocals.add(new CellRefScriptLocals.Entry(
+                            PLAY_CELL_KEY, "inv" + keptIndex + ":" + id.text(),
+                            refIndex, refContent, id.text(), tail.hlocVars()));
+                    }
                 } else {
                     skippedItems++;
+                    if (tail.hlocVars() != null) {
+                        hlocSkipped++;
+                    }
                 }
             }
             while (cursor.at("LEVM")) {
