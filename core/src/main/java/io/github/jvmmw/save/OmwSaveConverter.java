@@ -33,7 +33,11 @@ import java.util.Set;
  * {@link SaveSnapshot#journalStages()}, and dialogue state
  * ({@code DIAS}, {@code dialoguestate.cpp:9-26 @ f4bec41}) into
  * {@link SaveSnapshot#knownTopics()} /
- * {@link SaveSnapshot#changedFactionReactions()}.
+ * {@link SaveSnapshot#changedFactionReactions()}, and global script
+ * state ({@code GSCR},
+ * {@code globalscripts.cpp:225-241} +
+ * {@code globalscript.cpp:11-44 @ f4bec41}) into
+ * {@link SaveSnapshot#globalScripts()}.
  * Inventory and spell entries whose RefId is not a plain string
  * (FormId / Generated / Index forms) are dropped and counted in the
  * notes, because resolving them needs a content-file index map.
@@ -330,6 +334,9 @@ public final class OmwSaveConverter {
         private final Set<String> knownTopics = new LinkedHashSet<>();
         private final Map<String, Map<String, Integer>> changedFactionReactions =
             new LinkedHashMap<>();
+        private final Map<String, ScriptStateSection.SavedGlobal> globalScriptsById =
+            new LinkedHashMap<>();
+        private int globalScriptSkipped;
         private int journalSkipped;
         private int questSkipped;
         private int questsFinished;
@@ -360,6 +367,7 @@ public final class OmwSaveConverter {
                     case "JOUR" -> readJournal(subs);
                     case "QUES" -> readQuest(subs);
                     case "DIAS" -> readDialogueState(subs);
+                    case "GSCR" -> readGlobalScript(subs);
                     case "WTHR" -> readWeather(subs);
                     default -> {
                     }
@@ -641,6 +649,92 @@ public final class OmwSaveConverter {
             if (faction2 != null) {
                 dialogueSkipped++;
             }
+        }
+
+        private void readGlobalScript(List<Sub> subs) {
+            // GlobalScript::load (globalscript.cpp:11-30 @ f4bec41):
+            // NAME RefId, LOCA locals (locals.cpp:9-20; one Format_Local
+            // Variant value sub per name: INTV int32, FLTV float,
+            // STTV int16; variant.cpp:132-151, variantimp.cpp:93-107
+            // @ f4bec41), optional RUN_ int32, optional TARG RefId,
+            // optional wide FRMR FormId (index + contentFile). One
+            // record per registered script (globalscripts.cpp:225-241
+            // @ f4bec41). Ids lowercase to the native sink convention
+            // (globalscript.hpp:17 "must be lowercase"), as with QUES
+            // keys; LOCA names stay verbatim (plain strings, not
+            // RefIds; the apply side matches declarations). Fail-open
+            // like DIAS: a missing/non-string NAME drops the record;
+            // each malformed local or tail piece (unknown/short value
+            // sub, short RUN_/FRMR, non-string TARG) drops and counts
+            // while the rest survives. Duplicates last-wins per id
+            // (QUES map idiom). The FRMR content-file remapping
+            // (esmreader.cpp:90-100 @ f4bec41) needs a load order this
+            // converter does not have, so raw index/content are kept.
+            String id = "";
+            boolean running = false;
+            String targetId = "";
+            int targetRefIndex = 0;
+            int targetRefContentFile = -1;
+            List<ScriptStateSection.SavedVar> variables = new ArrayList<>();
+            for (int k = 0; k < subs.size(); k++) {
+                Sub sub = subs.get(k);
+                switch (sub.name()) {
+                    case "NAME" -> id = refidString(sub);
+                    case "LOCA" -> {
+                        String varName = plainSub(sub);
+                        Sub valueSub = k + 1 < subs.size() ? subs.get(++k) : null;
+                        if (valueSub != null && valueSub.name().equals("INTV")
+                                && valueSub.size() >= 4) {
+                            variables.add(new ScriptStateSection.SavedVar(
+                                varName, (byte) 1, intSub(valueSub), 0f));
+                        } else if (valueSub != null && valueSub.name().equals("FLTV")
+                                && valueSub.size() >= 4) {
+                            variables.add(new ScriptStateSection.SavedVar(
+                                varName, (byte) 2, 0, floatSub(valueSub)));
+                        } else if (valueSub != null && valueSub.name().equals("STTV")
+                                && valueSub.size() >= 2) {
+                            int shortValue = (short) ((b[valueSub.off()] & 0xff)
+                                | ((b[valueSub.off() + 1] & 0xff) << 8));
+                            variables.add(new ScriptStateSection.SavedVar(
+                                varName, (byte) 0, shortValue, 0f));
+                        } else {
+                            globalScriptSkipped++;
+                        }
+                    }
+                    case "RUN_" -> {
+                        if (sub.size() >= 4) {
+                            running = intSub(sub) != 0;
+                        } else {
+                            globalScriptSkipped++;
+                        }
+                    }
+                    case "TARG" -> {
+                        RefVal target = refid(sub);
+                        if (target.isString()) {
+                            targetId = target.text().toLowerCase(java.util.Locale.ROOT);
+                        } else if (target.kind() != RefVal.EMPTY) {
+                            globalScriptSkipped++;
+                        }
+                    }
+                    case "FRMR" -> {
+                        if (sub.size() >= 8) {
+                            targetRefIndex = i32(sub.off());
+                            targetRefContentFile = i32(sub.off() + 4);
+                        } else {
+                            globalScriptSkipped++;
+                        }
+                    }
+                    default -> {
+                    }
+                }
+            }
+            if (id.isEmpty()) {
+                globalScriptSkipped++;
+                return;
+            }
+            String key = id.toLowerCase(java.util.Locale.ROOT);
+            globalScriptsById.put(key, new ScriptStateSection.SavedGlobal(
+                key, running, targetId, targetRefIndex, targetRefContentFile, variables));
         }
 
         // WeatherState::load (weatherstate.cpp:26-51 @ f4bec41):
@@ -1116,6 +1210,7 @@ public final class OmwSaveConverter {
                 .paidCrimeId(paidCrimeId != null ? paidCrimeId : -1)
                 .usedBooks(usedBooks)
                 .werewolf(new WerewolfSection.Tail(werewolf, werewolfKills, werewolfAttrs, werewolfSkills))
+                .globalScripts(new ArrayList<>(globalScriptsById.values()))
                 .knownTopics(new ArrayList<>(knownTopics))
                 .changedFactionReactions(changedFactionReactions)
                 .feet(pos[0], pos[1], pos[2])
@@ -1148,7 +1243,9 @@ public final class OmwSaveConverter {
                 + " quests=" + journalStages.size() + " questSkipped=" + questSkipped
                 + " questsFinished=" + questsFinished
                 + " factionReactions=" + reactionPairs
-                + " dialogueSkipped=" + dialogueSkipped);
+                + " dialogueSkipped=" + dialogueSkipped
+                + " globalScripts=" + globalScriptsById.size()
+                + " globalScriptSkipped=" + globalScriptSkipped);
             if (weatherTail != null) {
                 notes.add("weather current=" + weatherTail.current()
                     + " region=" + weatherTail.currentRegion()

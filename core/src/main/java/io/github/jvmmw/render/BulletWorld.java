@@ -17,6 +17,7 @@ import com.badlogic.gdx.physics.bullet.collision.btBoxShape;
 import com.badlogic.gdx.physics.bullet.collision.btBvhTriangleMeshShape;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionObject;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionShape;
+import com.badlogic.gdx.physics.bullet.collision.btCompoundShape;
 import com.badlogic.gdx.physics.bullet.collision.btCylinderShape;
 import com.badlogic.gdx.physics.bullet.collision.btSphereShape;
 import com.badlogic.gdx.physics.bullet.collision.btCollisionWorld;
@@ -416,7 +417,7 @@ public final class BulletWorld {
         world.updateSingleAabb(staged.obj);
         bodies.add(staged.obj);
         if (staged.land) {
-            landShapes.add(staged.shape);
+            landShapes.add((btBvhTriangleMeshShape) staged.shape);
             landMeshes.add(staged.mesh);
             landTiles.add(staged.tileKey);
             landObjs.add(staged.obj);
@@ -425,15 +426,16 @@ public final class BulletWorld {
             }
             landBodies++;
         } else {
-            if (staged.ownsShape) {
-                objectShapes.add(staged.shape);
+            if (staged.ownsShape && staged.compoundChildren == null) {
+                objectShapes.add((btBvhTriangleMeshShape) staged.shape);
                 objectMeshes.add(staged.mesh);
             }
             worldBodies++;
         }
         if (staged.node != null) {
             byNode.put(staged.node, new Live(staged.obj, staged.shape, staged.mesh, staged.follow,
-                staged.ownsShape, staged.motion, staged.prevPose));
+                staged.ownsShape, staged.motion, staged.prevPose, staged.compoundChildren,
+                staged.compoundMeshes, staged.animatedChildren, staged.animatedRecordIndices));
         }
     }
 
@@ -658,8 +660,7 @@ public final class BulletWorld {
         objectMeshes.remove(live.mesh);
         live.obj.dispose();
         if (live.ownsShape) {
-            live.shape.dispose();
-            live.mesh.dispose();
+            disposeCooked(live.shape, live.mesh, live.compoundChildren, live.compoundMeshes);
         }
         worldBodies = Math.max(0, worldBodies - 1);
         removeActorHull(node);
@@ -702,8 +703,7 @@ public final class BulletWorld {
         }
         staged.obj.dispose();
         if (staged.ownsShape) {
-            staged.shape.dispose();
-            staged.mesh.dispose();
+            disposeCooked(staged.shape, staged.mesh, staged.compoundChildren, staged.compoundMeshes);
         }
         if (staged.indexed != null) {
             staged.indexed.dispose();
@@ -712,8 +712,16 @@ public final class BulletWorld {
 
     public static final class Staged {
         final btCollisionObject obj;
-        final btBvhTriangleMeshShape shape;
+        final btCollisionShape shape;
         final btTriangleIndexVertexArray mesh;
+        /** Compound child shapes for animated meshes (one per retained slice), or null for flat/land bodies. Owned with the body when {@link #ownsShape}. */
+        final btBvhTriangleMeshShape[] compoundChildren;
+        /** Per-child triangle meshes backing {@link #compoundChildren}, parallel, or null. */
+        final btTriangleMesh[] compoundMeshes;
+        /** Compound child indices flagged animated, for the follow-on per-step re-pose. Null unless compound. */
+        final int[] animatedChildren;
+        /** Geometry record index parallel to {@link #animatedChildren}. Null unless compound. */
+        final int[] animatedRecordIndices;
         final int group;
         final boolean land;
         final SceneNode node;
@@ -746,15 +754,21 @@ public final class BulletWorld {
         Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, long tileKey, boolean ownsShape) {
             this(obj, shape, mesh, group, land, node, follow, indexed, tileKey, ownsShape,
-                motionForFollow(follow), null);
+                motionForFollow(follow), null, null, null, null, null);
         }
 
-        Staged(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, int group,
+        Staged(btCollisionObject obj, btCollisionShape shape, btTriangleIndexVertexArray mesh, int group,
             boolean land, SceneNode node, boolean follow, btIndexedMesh indexed, long tileKey, boolean ownsShape,
-            KinematicBodyRules.Motion motion, float[] prevPose) {
+            KinematicBodyRules.Motion motion, float[] prevPose,
+            btBvhTriangleMeshShape[] compoundChildren, btTriangleMesh[] compoundMeshes,
+            int[] animatedChildren, int[] animatedRecordIndices) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
+            this.compoundChildren = compoundChildren;
+            this.compoundMeshes = compoundMeshes;
+            this.animatedChildren = animatedChildren;
+            this.animatedRecordIndices = animatedRecordIndices;
             this.group = group;
             this.land = land;
             this.node = node;
@@ -769,8 +783,16 @@ public final class BulletWorld {
 
     private static final class Live {
         final btCollisionObject obj;
-        final btBvhTriangleMeshShape shape;
+        final btCollisionShape shape;
         final btTriangleIndexVertexArray mesh;
+        /** Compound child shapes when this body was cooked as a compound, else null. Owned with the body when {@link #ownsShape}. */
+        final btBvhTriangleMeshShape[] compoundChildren;
+        /** Per-child triangle meshes backing {@link #compoundChildren}, parallel, or null. */
+        final btTriangleMesh[] compoundMeshes;
+        /** Compound child indices flagged animated at cook, for the follow-on per-step re-pose. Null unless compound. */
+        final int[] animatedChildren;
+        /** Geometry record index parallel to {@link #animatedChildren}. Null unless compound. */
+        final int[] animatedRecordIndices;
         final boolean follow;
         /** False for shapes shared by every copy of a mesh. Removing this body must not dispose them. */
         final boolean ownsShape;
@@ -784,11 +806,17 @@ public final class BulletWorld {
          */
         float[] prevPose;
 
-        Live(btCollisionObject obj, btBvhTriangleMeshShape shape, btTriangleIndexVertexArray mesh, boolean follow,
-            boolean ownsShape, KinematicBodyRules.Motion motion, float[] prevPose) {
+        Live(btCollisionObject obj, btCollisionShape shape, btTriangleIndexVertexArray mesh, boolean follow,
+            boolean ownsShape, KinematicBodyRules.Motion motion, float[] prevPose,
+            btBvhTriangleMeshShape[] compoundChildren, btTriangleMesh[] compoundMeshes,
+            int[] animatedChildren, int[] animatedRecordIndices) {
             this.obj = obj;
             this.shape = shape;
             this.mesh = mesh;
+            this.compoundChildren = compoundChildren;
+            this.compoundMeshes = compoundMeshes;
+            this.animatedChildren = animatedChildren;
+            this.animatedRecordIndices = animatedRecordIndices;
             this.follow = follow;
             this.ownsShape = ownsShape;
             this.motion = motion;
@@ -1131,7 +1159,16 @@ public final class BulletWorld {
         if (tris.length < 9) {
             return null;
         }
-        if (!pnd.live) {
+        boolean animated = pnd.mesh.hasAnimatedGeometry();
+        CollisionMesh.GeometrySlice[] slices = animated ? compoundSlices(tris, pnd.mesh.geometries) : null;
+        if (slices != null) {
+            Staged compound = tryCookCompound(pnd, tris, slices);
+            if (compound != null) {
+                return compound;
+            }
+            // Fail open: fall through to the flat unique cook below.
+        }
+        if (useSharedShape(pnd.live, animated)) {
             pnd.node.world.getTranslation(tmpT);
             pnd.node.world.getRotation(tmpQ, true);
             pnd.node.world.getScale(tmpS);
@@ -1143,7 +1180,7 @@ public final class BulletWorld {
             obj.setWorldTransform(tmpMat);
             return new Staged(obj, shared.shape, shared.mesh, groupFor(pnd.mesh), false, pnd.node, false, null,
                 gridKey(pnd.gridX, pnd.gridY), false, KinematicBodyRules.Motion.BAKED_STATIC,
-                poseArray(pnd.node.world));
+                poseArray(pnd.node.world), null, null, null, null);
         }
         btTriangleMesh mesh = new btTriangleMesh();
         for (int i = 0; i + 8 < tris.length; i += 9) {
@@ -1166,7 +1203,164 @@ public final class BulletWorld {
             gridKey(pnd.gridX, pnd.gridY), true,
             pnd.mesh.hasAnimatedGeometry() ? KinematicBodyRules.Motion.ANIMATED_SHAPES
                 : KinematicBodyRules.Motion.FOLLOW_TELEPORT,
-            poseArray(pnd.node.world));
+            poseArray(pnd.node.world), null, null, null, null);
+    }
+
+    /**
+     * Cook one animated mesh as a compound with one child per retained
+     * non-avoid slice (upstream bulletnifloader.cpp:311-325 @ f4bec41:
+     * one addChildShape per geometry, animated children recorded by
+     * record index at :316-317). Slice triangles are already baked in
+     * mesh-root space (CollisionMesh.walk folds every ancestor and the
+     * geometry's own transform into the emitted verts), so each child
+     * takes the identity transform where upstream carries the composed
+     * geometry transform (bulletnifloader.cpp:286-309 @ f4bec41) on
+     * geometry-local verts. Returns null (disposing partial work) when
+     * a slice cooks to no triangles, so the caller fails open to the
+     * flat cook.
+     */
+    private static Staged tryCookCompound(CollisionMesh.Pending pnd, float[] tris,
+            CollisionMesh.GeometrySlice[] slices) {
+        btCompoundShape compound = new btCompoundShape();
+        btBvhTriangleMeshShape[] children = new btBvhTriangleMeshShape[slices.length];
+        btTriangleMesh[] meshes = new btTriangleMesh[slices.length];
+        for (int i = 0; i < slices.length; i++) {
+            CollisionMesh.GeometrySlice slice = slices[i];
+            btTriangleMesh mesh = new btTriangleMesh();
+            int end = slice.triOffset + slice.triLength;
+            for (int t = slice.triOffset; t + 8 < end; t += 9) {
+                va.set(tris[t], tris[t + 1], tris[t + 2]);
+                vb.set(tris[t + 3], tris[t + 4], tris[t + 5]);
+                vc.set(tris[t + 6], tris[t + 7], tris[t + 8]);
+                mesh.addTriangle(va, vb, vc, false);
+                mesh.addTriangle(va, vc, vb, false);
+            }
+            if (mesh.getNumTriangles() == 0) {
+                mesh.dispose();
+                disposeCooked(compound, null, children, meshes);
+                return null;
+            }
+            meshes[i] = mesh;
+            children[i] = new btBvhTriangleMeshShape(mesh, true, true);
+            compound.addChildShape(compoundChildTransform(), children[i]);
+        }
+        compound.recalculateLocalAabb();
+        btCollisionObject obj = new btCollisionObject();
+        obj.setCollisionShape(compound);
+        obj.setCollisionFlags(btCollisionObject.CollisionFlags.CF_STATIC_OBJECT);
+        followPose(pnd.node, obj, compound);
+        int[] animatedChildren = animatedChildIndices(slices);
+        return new Staged(obj, compound, null, groupFor(pnd.mesh), false, pnd.node, true, null,
+            gridKey(pnd.gridX, pnd.gridY), true, KinematicBodyRules.Motion.ANIMATED_SHAPES,
+            poseArray(pnd.node.world), children, meshes, animatedChildren,
+            animatedRecordIndices(slices, animatedChildren));
+    }
+
+    /** Dispose one body's owned shape resources: flat shape+mesh, or compound children then the compound. */
+    private static void disposeCooked(btCollisionShape shape, btTriangleIndexVertexArray mesh,
+            btBvhTriangleMeshShape[] children, btTriangleMesh[] meshes) {
+        if (children != null) {
+            for (int i = 0; i < children.length; i++) {
+                if (children[i] != null) {
+                    children[i].dispose();
+                }
+                if (meshes != null && meshes[i] != null) {
+                    meshes[i].dispose();
+                }
+            }
+        }
+        if (shape != null) {
+            shape.dispose();
+        }
+        if (children == null && mesh != null) {
+            mesh.dispose();
+        }
+    }
+
+    /** The shared-shape cache serves only baked-static bodies: animated meshes always cook unique. */
+    static boolean useSharedShape(boolean live, boolean animated) {
+        return !live && !animated;
+    }
+
+    /**
+     * Retained non-avoid slices for compound cooking, in child order,
+     * or null when slice data is missing or inconsistent (fail open
+     * to the flat cook). Valid means: every non-avoid slice's
+     * childIndex matches its filtered position, slices hold at least
+     * one full triangle, triLength is a whole number of triangles,
+     * and slices tile {@code tris} contiguously from 0 with no gap,
+     * overlap, or trailing floats. Pure; no natives.
+     */
+    static CollisionMesh.GeometrySlice[] compoundSlices(float[] tris,
+            CollisionMesh.GeometrySlice[] geometries) {
+        if (tris == null || tris.length < 9 || geometries == null || geometries.length == 0) {
+            return null;
+        }
+        List<CollisionMesh.GeometrySlice> out = new ArrayList<>();
+        int expectOffset = 0;
+        for (CollisionMesh.GeometrySlice slice : geometries) {
+            if (slice == null || slice.avoid) {
+                continue;
+            }
+            if (slice.childIndex != out.size() || slice.triLength < 9 || slice.triLength % 9 != 0
+                    || slice.triOffset != expectOffset) {
+                return null;
+            }
+            expectOffset += slice.triLength;
+            if (expectOffset > tris.length) {
+                return null;
+            }
+            out.add(slice);
+        }
+        if (out.isEmpty() || expectOffset != tris.length) {
+            return null;
+        }
+        return out.toArray(new CollisionMesh.GeometrySlice[0]);
+    }
+
+    /** Compound child indices whose slice is animated. Null in, null out. */
+    static int[] animatedChildIndices(CollisionMesh.GeometrySlice[] slices) {
+        if (slices == null) {
+            return null;
+        }
+        int count = 0;
+        for (CollisionMesh.GeometrySlice slice : slices) {
+            if (slice != null && slice.animated) {
+                count++;
+            }
+        }
+        int[] out = new int[count];
+        int at = 0;
+        for (int i = 0; i < slices.length; i++) {
+            if (slices[i] != null && slices[i].animated) {
+                out[at++] = i;
+            }
+        }
+        return out;
+    }
+
+    /** Geometry record index per entry of {@code animatedChildren}. */
+    static int[] animatedRecordIndices(CollisionMesh.GeometrySlice[] slices, int[] animatedChildren) {
+        if (slices == null || animatedChildren == null) {
+            return null;
+        }
+        int[] out = new int[animatedChildren.length];
+        for (int i = 0; i < animatedChildren.length; i++) {
+            out[i] = slices[animatedChildren[i]].recordIndex;
+        }
+        return out;
+    }
+
+    /**
+     * Child transform for a freshly cooked slice: identity. Slice
+     * verts are already baked into mesh-root space, unlike upstream's
+     * geometry-local verts under a composed child transform
+     * (bulletnifloader.cpp:286-309 @ f4bec41). Fresh instance per
+     * child; the follow-on re-pose slice replaces these from live
+     * node matrices.
+     */
+    static Matrix4 compoundChildTransform() {
+        return new Matrix4();
     }
 
     /** One local-space shape per mesh and scale. Main thread only. Kept for the whole process. */
@@ -1296,7 +1490,7 @@ public final class BulletWorld {
         followPose(node, live.obj, live.shape);
     }
 
-    private static void followPose(SceneNode node, btCollisionObject obj, btBvhTriangleMeshShape shape) {
+    private static void followPose(SceneNode node, btCollisionObject obj, btCollisionShape shape) {
         node.world.getTranslation(tmpT);
         node.world.getRotation(tmpQ, true);
         node.world.getScale(tmpS);
@@ -1329,6 +1523,11 @@ public final class BulletWorld {
         }
         for (btTriangleIndexVertexArray mesh : objectMeshes) {
             mesh.dispose();
+        }
+        for (Live live : byNode.values()) {
+            if (live.ownsShape && live.compoundChildren != null) {
+                disposeCooked(live.shape, live.mesh, live.compoundChildren, live.compoundMeshes);
+            }
         }
         bodies.clear();
         landShapes.clear();

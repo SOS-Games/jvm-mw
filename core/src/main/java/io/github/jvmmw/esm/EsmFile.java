@@ -3417,6 +3417,7 @@ public final class EsmFile {
     private LandRecord readLand(EsmReader esm, int gridX, int gridY, int radius) {
         int x = 0;
         int y = 0;
+        int flags = 0;
         boolean hasLocation = false;
         while (esm.hasMoreSubs()) {
             if (esm.isNextSub("INTV")) {
@@ -3424,7 +3425,14 @@ public final class EsmFile {
                 x = esm.getI32();
                 y = esm.getI32();
                 hasLocation = true;
-            } else if (esm.isNextSub("DATA") || esm.isNextSub("DELE")) {
+            } else if (esm.isNextSub("DATA")) {
+                // loadland.cpp:74-76 @ f4bec41: mFlags; retained here, not gated on.
+                esm.getSubHeader();
+                if (esm.leftSub() >= 4) {
+                    flags = esm.getI32();
+                }
+                esm.skipRestOfSub();
+            } else if (esm.isNextSub("DELE")) {
                 esm.skipHSub();
             } else {
                 break;
@@ -3438,13 +3446,18 @@ public final class EsmFile {
             return null;
         }
         LandRecord land = LandRecord.flat(x, y);
+        land.flags = flags;
         while (esm.hasMoreSubs()) {
-            if (esm.isNextSub("VHGT")) {
+            if (esm.isNextSub("VNML")) {
+                decodeVnml(esm, land);
+            } else if (esm.isNextSub("VHGT")) {
                 decodeVhgt(esm, land);
             } else if (esm.isNextSub("VTEX")) {
                 decodeVtex(esm, land);
             } else if (esm.isNextSub("WNAM")) {
                 decodeWnam(esm, land);
+            } else if (esm.isNextSub("VCLR")) {
+                decodeVclr(esm, land);
             } else {
                 esm.getSubName();
                 esm.skipHSub();
@@ -3486,6 +3499,38 @@ public final class EsmFile {
         }
         esm.skipRestOfSub();
         land.wnam = wnam;
+    }
+
+    // loadland.cpp:312-313 @ f4bec41 (VNML arm): 65x65x3 signed normal bytes
+    // (landrecorddata.hpp:28-29). Short data drops the field and keeps the land.
+    private static void decodeVnml(EsmReader esm, LandRecord land) {
+        esm.getSubHeader();
+        if (esm.leftSub() < LandRecord.NUM_NORMALS) {
+            esm.skipRestOfSub();
+            return;
+        }
+        byte[] normals = new byte[LandRecord.NUM_NORMALS];
+        for (int i = 0; i < normals.length; i++) {
+            normals[i] = esm.getI8();
+        }
+        esm.skipRestOfSub();
+        land.normals = normals;
+    }
+
+    // loadland.cpp:351-352 @ f4bec41 (VCLR arm): 65x65x3 unsigned color bytes
+    // (landrecorddata.hpp:36-37), stored raw. Short data drops the field.
+    private static void decodeVclr(EsmReader esm, LandRecord land) {
+        esm.getSubHeader();
+        if (esm.leftSub() < LandRecord.NUM_COLORS) {
+            esm.skipRestOfSub();
+            return;
+        }
+        byte[] colors = new byte[LandRecord.NUM_COLORS];
+        for (int i = 0; i < colors.length; i++) {
+            colors[i] = (byte) esm.getU8();
+        }
+        esm.skipRestOfSub();
+        land.colors = colors;
     }
 
     private static void decodeVtex(EsmReader esm, LandRecord land) {

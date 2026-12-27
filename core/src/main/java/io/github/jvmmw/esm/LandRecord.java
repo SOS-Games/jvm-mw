@@ -27,13 +27,29 @@ public final class LandRecord {
     /** WNAM grid side (loadland.hpp:102-103 sGlobalMapLodSizeSqrt @ f4bec41). */
     public static final int WNAM_SIZE = 9;
     public static final int NUM_WNAM = WNAM_SIZE * WNAM_SIZE;
+    /** VNML payload size: one signed normal per vertex, xyz (landrecorddata.hpp:28-29 @ f4bec41). */
+    public static final int NUM_NORMALS = NUM_VERTS * 3;
+    /** VCLR payload size: one unsigned RGB color per vertex (landrecorddata.hpp:36-37 @ f4bec41). */
+    public static final int NUM_COLORS = NUM_VERTS * 3;
+    /** DATA flag: heights and normals present (loadland.hpp:71 @ f4bec41). */
+    public static final int FLAG_HEIGHTS_NORMALS = 0x1;
+    /** DATA flag: vertex colors present (loadland.hpp:72 @ f4bec41). */
+    public static final int FLAG_COLORS = 0x2;
+    /** DATA flag: textures present (loadland.hpp:73 @ f4bec41). */
+    public static final int FLAG_TEXTURES = 0x4;
 
     public int gridX;
     public int gridY;
+    /** DATA flags (loadland.cpp:74-76 @ f4bec41); 0 when the record carries none. Retained, never gated on. */
+    public int flags;
     public final float[] heights = new float[NUM_VERTS];
     public final int[] textures = new int[NUM_TEXTURES];
     /** Signed worldmap colors, 9x9 (loadland.cpp:112-116 @ f4bec41); empty when the record carries none. */
     public byte[] wnam = new byte[0];
+    /** Signed vertex normals, 65x65x3 (landrecorddata.hpp:28-29 @ f4bec41); null when VNML is absent or short. */
+    public byte[] normals;
+    /** Unsigned vertex colors, 65x65x3 (landrecorddata.hpp:36-37 @ f4bec41); null when VCLR is absent or short. Read elements with {@code & 0xFF}. */
+    public byte[] colors;
     public float minHeight = DEFAULT_HEIGHT;
     public float maxHeight = DEFAULT_HEIGHT;
 
