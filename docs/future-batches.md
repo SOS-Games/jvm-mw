@@ -596,6 +596,19 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BA — shipped, with seams left
+
+Decoded Lua state now remaps RefNums from save master order to
+the local load order (misses keep the saved ref, upstream
+save-path semantics — premise corrected from the content-file
+adjustRefNums), and per-ref LUAD decodes into native local state
+keyed by the Lua pipe object key, folded in at conversion beside
+globals. `CellRespawnState` scaffold seeds stamps at snapshot
+apply (no live container respawn pass exists yet, so consult/
+stamp remain integrator-owned). Left behind: sim-time/last-gen/
+timer/event native slots, CSTA scene bodies, the container
+respawn pass, and the pool below.
+
 ### Batch AZ — shipped, with seams left
 
 LUAD decoding landed with a premise correction: LUAD blobs are
@@ -715,9 +728,10 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: RefNum content-order remap
-  (`adjustRefNums`), sim-time/last-generated/timer/event native
-  slots, per-ref LUAD decode into local script state. M
+- Decoded-Lua remainders: sim-time/last-generated/timer/event
+  native slots (RefNum remap + per-ref decode shipped BA). M
+- Container respawn pass: gate on `CellRespawnState.isDue`,
+  stamp after (scaffold seeded BA; no live pass exists). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
@@ -731,8 +745,9 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA scene bodies, live respawn state; decoded-Lua remainders
-  above (faction AL, quest AN, dialogue AQ, globals AR, CSTA core
+  CSTA scene bodies, container respawn pass; decoded-Lua
+  remainders above (faction AL, quest AN, dialogue AQ, globals
+  AR, CSTA core
   AS, version gate 31..37 AU, CSTA parse+sinks AV/AW + water AY,
   HLOC parse+sink AW/AX incl. PLAY/inventory, GSCR remap AW;
   writes stay disabled by design). M
