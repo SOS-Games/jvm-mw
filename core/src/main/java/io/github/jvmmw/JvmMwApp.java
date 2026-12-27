@@ -1549,6 +1549,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                                 glob.put(String.valueOf(e.getKey()), e.getValue());
                             }
                         }
+                        // Batch BB: carry sim-time/last-generated slots
+                        // (keys = LuaStateSection.KEY_SIMULATION_TIME /
+                        // KEY_LAST_GENERATED_REF; class is package-private).
+                        for (String slotKey : new String[] {
+                                "_simulationTime", "_lastGeneratedRef"}) {
+                            if (decodedLua.luaState().containsKey(slotKey)) {
+                                mergedLua.put(slotKey, decodedLua.luaState().get(slotKey));
+                            }
+                        }
                         if (decodedLua.luaState().get("global")
                                 instanceof java.util.Map<?, ?> decoded) {
                             for (java.util.Map.Entry<?, ?> e : decoded.entrySet()) {
@@ -1579,7 +1588,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                                 .remap(localStates, saveContent, currentContent).value();
                             mergedLua.put("local", remapped);
                         }
-                        if (mergedLua.containsKey("global") || mergedLua.containsKey("local")) {
+                        if (mergedLua.containsKey("global") || mergedLua.containsKey("local")
+                                || mergedLua.containsKey("_simulationTime")
+                                || mergedLua.containsKey("_lastGeneratedRef")) {
                             pendingOmwSnapshot = pendingOmwSnapshot.withLuaState(mergedLua);
                         }
                     } catch (Exception ignored) {

@@ -97,14 +97,21 @@ import java.util.Map;
  * resolved through {@code scriptPaths()}): {@code builder.luaState(
  * LuaInputWindowDecoder.decode(pendingOmwLuaInputWindow).luaState())}
  * plus a notes line from the {@code Result} counts. Simulation
- * time and last-generated ref have <i>no native slot</i>
- * ({@code SaveSnapshot} and {@code LuaGameHost.saveAll} carry
- * only {@code global}/{@code local} state), so they are carried
- * on the {@link Result} for a future slot and dropped by that
- * seam today; no invented {@code luaState} keys are emitted.
- * Timers and events likewise have no native save slot yet and
- * ride on the {@link Result} decoded, for the integrator to
- * re-arm or discard explicitly.
+ * time and last-generated ref now have native slots (Batch BB):
+ * when present they are embedded in {@code luaState} under
+ * {@link LuaStateSection#KEY_SIMULATION_TIME} /
+ * {@link LuaStateSection#KEY_LAST_GENERATED_REF} (siblings of
+ * {@code "global"}; absent scalars emit no keys, so the map is
+ * byte-identical to the pre-slot shape) and also carried verbatim
+ * on the {@link Result} fields. The integrator fold must copy
+ * those sibling keys alongside {@code global}/{@code local} —
+ * {@code LuaGameHost.loadAll} ignores siblings fail-open until a
+ * restore consumer exists (see {@link LuaStateSection}). Timers
+ * and events are deliberately not slotted (no native timer
+ * registry exists to re-arm into; event redelivery needs
+ * integrator-side destination resolution) and ride on the
+ * {@link Result} decoded, for the integrator to re-arm or
+ * discard explicitly.
  */
 public final class LuaInputWindowDecoder {
 
@@ -149,7 +156,8 @@ public final class LuaInputWindowDecoder {
      * state}}} (always present, possibly empty) for direct use as
      * the {@code global} half of {@code SaveSnapshot.luaState()};
      * simulation time / last-generated ref are carried through
-     * verbatim because the native shape has no slots for them yet.
+     * verbatim and, when present, also embedded as native slots
+     * in {@code luaState} (see {@link LuaStateSection}).
      * Counts: {@code scriptsDecoded} (includes empty-blob nil
      * scripts), {@code scriptsSkipped} (unresolved path/id or
      * malformed {@code LUAD}), {@code timersSkipped},
@@ -254,6 +262,13 @@ public final class LuaInputWindowDecoder {
         }
         Map<String, Object> luaState = new LinkedHashMap<>();
         luaState.put("global", globals);
+        // Batch BB: embed the LUAM scalars as native slots when
+        // present (absent emits no keys; non-finite sim time drops
+        // fail-open at embed — Result fields above stay verbatim).
+        luaState = LuaStateSection.withSlots(luaState, new LuaStateSection.Slots(
+            state.hasSimulationTime(), state.simulationTime(),
+            state.hasLastGeneratedRef(), state.lastGeneratedRefIndex(),
+            state.lastGeneratedRefContentFile()));
         return new Result(luaState, timerGroups, events,
             state.hasSimulationTime(), state.simulationTime(),
             state.hasLastGeneratedRef(), state.lastGeneratedRefIndex(),
