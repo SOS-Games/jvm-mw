@@ -432,6 +432,9 @@ public final class JvmMwApp extends ApplicationAdapter {
     private io.github.jvmmw.save.LuaInputWindowSaveState pendingOmwLuaInputWindow;
     /** CSTA remainders of the last applied snapshot (Batch AW collect). */
     private io.github.jvmmw.save.CellStateRemainders currentOmwCstaRemainders;
+    /** Live respawn stamps seeded at snapshot apply (Batch BA scaffold). */
+    private final io.github.jvmmw.save.CellRespawnState cellRespawnState =
+        new io.github.jvmmw.save.CellRespawnState();
 
     /** Batch AY: saved interior water level wins for water carriers. */
     private void applySavedCellWater(EsmFile.LoadedCell cell) {
@@ -1552,8 +1555,31 @@ public final class JvmMwApp extends ApplicationAdapter {
                                 glob.put(String.valueOf(e.getKey()), e.getValue());
                             }
                         }
+                        // Batch BA: per-ref locals decode + RefNum remap.
+                        java.util.Map<String, Object> localStates =
+                            new java.util.LinkedHashMap<>();
+                        if (io.github.jvmmw.save.RefLuaScriptsDecoder
+                                .decode(pendingOmwLuaInputWindow).luaState().get("local")
+                                instanceof java.util.Map<?, ?> locals) {
+                            for (java.util.Map.Entry<?, ?> e : locals.entrySet()) {
+                                localStates.put(String.valueOf(e.getKey()), e.getValue());
+                            }
+                        }
+                        java.util.List<String> currentContent = settingsStore == null
+                            ? null : luaContentFiles();
+                        java.util.List<String> saveContent =
+                            pendingOmwSnapshot.header().contentFiles();
                         if (!glob.isEmpty()) {
-                            mergedLua.put("global", glob);
+                            Object remapped = io.github.jvmmw.save.LuaRefNumRemap
+                                .remap(glob, saveContent, currentContent).value();
+                            mergedLua.put("global", remapped);
+                        }
+                        if (!localStates.isEmpty()) {
+                            Object remapped = io.github.jvmmw.save.LuaRefNumRemap
+                                .remap(localStates, saveContent, currentContent).value();
+                            mergedLua.put("local", remapped);
+                        }
+                        if (mergedLua.containsKey("global") || mergedLua.containsKey("local")) {
                             pendingOmwSnapshot = pendingOmwSnapshot.withLuaState(mergedLua);
                         }
                     } catch (Exception ignored) {
@@ -5941,6 +5967,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         applyPlacedDisabledByCell(loadedCell);
         currentOmwCstaRemainders = s.cellRemainders();
+        for (io.github.jvmmw.save.CellStateRemainders.CellScalars scalars
+                : s.cellRemainders().cells()) {
+            cellRespawnState.seed(scalars.cellKey(), scalars);
+        }
         if (loadedCell != null) {
             String cstaKey = loadedCell.interior ? "I:" + loadedCell.name
                 : "E:" + loadedCell.gridX + "," + loadedCell.gridY;
