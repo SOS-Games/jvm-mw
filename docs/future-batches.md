@@ -596,6 +596,21 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BB — shipped, with seams left
+
+Spawned-ref synthesis and moved-ref target descriptors landed as
+pure rules (upstream spawned OBJE is a full ObjectState; the AV
+tag keeps pos only, so rot/scale use blank() defaults pending a
+converter widening; moved bodies resolve only from source-cell
+spawned/deleted records, content-file tags stay ESM-owed).
+Placement wiring deferred: appended refs need exterior tile
+parenting checks + a GL pass. Lua sim-time/last-generated now
+ride as native map slots (`_simulationTime`/`_lastGeneratedRef`,
+no wire change) and fold in at conversion; restore consumers
+(sim-time setter, RefNum generator) and timer/event re-arm
+remain. Left behind: placement wiring, slots consumers, the
+container respawn pass, and the pool below.
+
 ### Batch BA — shipped, with seams left
 
 Decoded Lua state now remaps RefNums from save master order to
@@ -728,8 +743,12 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: sim-time/last-generated/timer/event
-  native slots (RefNum remap + per-ref decode shipped BA). M
+- Decoded-Lua remainders: slot consumers (sim-time setter,
+  RefNum generator seed), timer re-arm + event redelivery
+  (slots shipped BB). M
+- Spawned/moved placement wiring: append synthesized refs at
+  cell load (exterior tile parenting check + GL pass owed;
+  rules shipped BB). M
 - Container respawn pass: gate on `CellRespawnState.isDue`,
   stamp after (scaffold seeded BA; no live pass exists). M
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
@@ -745,9 +764,9 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA scene bodies, container respawn pass; decoded-Lua
-  remainders above (faction AL, quest AN, dialogue AQ, globals
-  AR, CSTA core
+  CSTA scene-body placement (rules BB), container respawn pass;
+  decoded-Lua remainders above (faction AL, quest AN, dialogue
+  AQ, globals AR, CSTA core
   AS, version gate 31..37 AU, CSTA parse+sinks AV/AW + water AY,
   HLOC parse+sink AW/AX incl. PLAY/inventory, GSCR remap AW;
   writes stay disabled by design). M
