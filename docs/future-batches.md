@@ -596,6 +596,22 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BC — shipped, with seams left
+
+Converter tags widened (format v19): spawned refs retain DATA
+rotation + clamped XSCL scale with POS_ override applied at
+capture; changed moved refs retain source bodies keyed to the
+MVRF tag so descriptors resolve without ESM fallback. Synthesis
+now uses real rot/scale. Slot consumers landed: `loadAll`
+applies `_simulationTime` through the new CoreSeam setter (wired
+to `timePlayedSeconds` in the app) and `saveAll` re-emits slots,
+so converted slots survive native re-saves; RefNum seeding API
+exists with no generator owner yet. FPS lever 5 landed gated off:
+horizon culling inside the water reflection via un-mirrored
+geometry (`jvmmw.debug.reflectionHorizon`, default off; GL shot
+protocol owed before enabling). Left behind: placement wiring,
+RefNum generator owner, container respawn pass, and the pool.
+
 ### Batch BB — shipped, with seams left
 
 Spawned-ref synthesis and moved-ref target descriptors landed as
@@ -743,15 +759,17 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: slot consumers (sim-time setter,
-  RefNum generator seed), timer re-arm + event redelivery
-  (slots shipped BB). M
+- Decoded-Lua remainders: RefNum generator owner + seed at
+  runtime, timer re-arm + event redelivery (sim-time consumer
+  wired BC). M
 - Spawned/moved placement wiring: append synthesized refs at
   cell load (exterior tile parenting check + GL pass owed;
   rules shipped BB). M
 - Container respawn pass: gate on `CellRespawnState.isDue`,
   stamp after (scaffold seeded BA; no live pass exists). M
-- Parked frame-rate levers in [fps-improvement.md](fps-improvement.md).
+- Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
+  (lever 5 reflection horizon culling landed gated BC; levers
+  1–4 remain).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
