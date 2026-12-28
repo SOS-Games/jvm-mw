@@ -1,6 +1,7 @@
 package io.github.jvmmw.render;
 
 import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.math.Vector3;
 
 import org.junit.jupiter.api.Test;
@@ -11,7 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * BH W2 headless rows for lever 1's first slice (merge statics beyond
- * the far groups: outermost active ring, benign STATs only).
+ * the far groups: outermost active ring, benign STATs only; BJ W3
+ * adds benign ACTI (script-less, non-bed) rows and the hidden-carrier
+ * pick-box seam).
  * Pure seams: {@link ActiveMergeRules} gate/ring/ref predicates and
  * {@code CellSceneBuilder.FarMerger} merged-geometry equivalence vs the
  * unmerged per-instance transforms. GL emission, carrier collision
@@ -48,7 +51,7 @@ class ActiveMergeRulesTest {
         // Far tiles keep the existing far-chunk path; interiors are out of scope.
         assertFalse(ActiveMergeRules.eligible(true, false, true, 2, 2, true, false, false));
         assertFalse(ActiveMergeRules.eligible(true, true, false, 2, 2, true, false, false));
-        // Non-STAT records (ACTI/DOOR/CONT/actors) stay individual.
+        // benignRecord=false rows (DOOR/CONT/actors, scripted/bed ACTI) stay individual.
         assertFalse(ActiveMergeRules.eligible(true, false, false, 2, 2, false, false, false));
         // Taken/book and scripted/moving refs stay individual.
         assertFalse(ActiveMergeRules.eligible(true, false, false, 2, 2, true, true, false));
@@ -63,6 +66,78 @@ class ActiveMergeRulesTest {
         assertEquals(2, ActiveMergeRules.chebyshev(-2, 1));
         assertEquals(3, ActiveMergeRules.chebyshev(1, -3));
         assertEquals(2, ActiveMergeRules.chebyshev(2, 2));
+    }
+
+    @Test
+    void mergeableRecordMatrix() {
+        // STAT arm unchanged (BH): record-only; a scripted STAT still
+        // falls to livePose in eligible (composition row below).
+        assertTrue(ActiveMergeRules.mergeableRecord("STAT", false, false));
+        assertTrue(ActiveMergeRules.mergeableRecord("STAT", true, false));
+        // Benign ACTI joins; scripted or bed ACTI stays individual.
+        assertTrue(ActiveMergeRules.mergeableRecord("ACTI", false, false));
+        assertFalse(ActiveMergeRules.mergeableRecord("ACTI", true, false));
+        assertFalse(ActiveMergeRules.mergeableRecord("ACTI", false, true));
+        assertFalse(ActiveMergeRules.mergeableRecord("ACTI", true, true));
+        // Door-adjacent/interactive and every other record stays individual.
+        assertFalse(ActiveMergeRules.mergeableRecord("DOOR", false, false));
+        assertFalse(ActiveMergeRules.mergeableRecord("CONT", false, false));
+        assertFalse(ActiveMergeRules.mergeableRecord("MISC", false, false));
+        assertFalse(ActiveMergeRules.mergeableRecord("WEAP", false, false));
+        assertFalse(ActiveMergeRules.mergeableRecord(null, false, false));
+        assertFalse(ActiveMergeRules.mergeableRecord("", false, false));
+    }
+
+    @Test
+    void eligibleBenignActiOuterRingOnly() {
+        boolean benignActi = ActiveMergeRules.mergeableRecord("ACTI", false, false);
+        // Happy row: same outermost-ring/barrier matrix as STAT.
+        assertTrue(ActiveMergeRules.eligible(true, false, false, 2, 2, benignActi, false, false));
+        // Gate off is always ineligible, ACTI included (byte-identical-off seam).
+        assertFalse(ActiveMergeRules.eligible(false, false, false, 2, 2, benignActi, false, false));
+        assertFalse(ActiveMergeRules.eligible(true, false, false, 1, 2, benignActi, false, false));
+        assertFalse(ActiveMergeRules.eligible(true, true, false, 2, 2, benignActi, false, false));
+        assertFalse(ActiveMergeRules.eligible(true, false, true, 2, 2, benignActi, false, false));
+        // Scripted ACTI (record arm) and bed ACTI (record arm) stay individual.
+        assertFalse(ActiveMergeRules.eligible(true, false, false, 2, 2,
+            ActiveMergeRules.mergeableRecord("ACTI", true, false), false, false));
+        assertFalse(ActiveMergeRules.eligible(true, false, false, 2, 2,
+            ActiveMergeRules.mergeableRecord("ACTI", false, true), false, false));
+        // livePose arm also excludes a scripted ACTI in composition.
+        assertFalse(ActiveMergeRules.eligible(true, false, false, 2, 2, benignActi, false, true));
+        // Scripted STAT composition: record arm passes, livePose excludes.
+        assertFalse(ActiveMergeRules.eligible(true, false, false, 2, 2,
+            ActiveMergeRules.mergeableRecord("STAT", true, false), false, true));
+        assertTrue(ActiveMergeRules.eligible(true, false, false, 2, 2,
+            ActiveMergeRules.mergeableRecord("STAT", true, false), false, false));
+    }
+
+    @Test
+    void hiddenCarrierKeepsPickBoxStrippedLosesIt() {
+        // Headless seam for the BJ W3 flush choice: nearestActi raycasts
+        // carrier.collectAabb. Posed CPU verts expand the box with no GL
+        // mesh, and collectAabb ignores SceneNode.visible, so hiding an
+        // ACTI carrier (draw walks skip it) keeps its activation pick
+        // while the STAT strip empties the box.
+        MeshInstance mi = new MeshInstance(null);
+        mi.workVerts = new float[]{0f, 0f, 0f, 2f, 0f, 0f, 0f, 3f, 0f};
+        SceneNode carrier = new SceneNode();
+        carrier.meshes.add(mi);
+        carrier.updateWorld(new Matrix4());
+        BoundingBox box = new BoundingBox();
+        box.inf();
+        carrier.collectAabb(box);
+        assertTrue(box.isValid());
+        assertEquals(0f, box.min.x, 0f);
+        assertEquals(3f, box.max.y, 0f);
+        carrier.visible = false;
+        box.inf();
+        carrier.collectAabb(box);
+        assertTrue(box.isValid());
+        carrier.meshes.clear();
+        box.inf();
+        carrier.collectAabb(box);
+        assertFalse(box.isValid());
     }
 
     @Test

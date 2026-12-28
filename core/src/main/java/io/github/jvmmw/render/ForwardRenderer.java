@@ -641,6 +641,8 @@ public final class ForwardRenderer {
     // made through fboBackend. Ids come from the backend accessors, not fields.
     private final Texture waterNm;
     private float waterTime;
+    /** Injected elapsed clock for FlipTextureRules; accumulated from frameDt in render(), never a wall-clock read here. */
+    private float flipTime;
     private final float[] uwFog = new float[3];
     private final FloatBuffer matBuf = BufferUtils.newFloatBuffer(16);
     /** Scratch for uploadSkinBones: 64 final bone matrices, column-major. */
@@ -1067,6 +1069,7 @@ public final class ForwardRenderer {
         MeshGpu.drawClock++;
         float frameDt = Gdx.graphics.getDeltaTime();
         waterTime += frameDt;
+        flipTime += frameDt;
         cycle.tickWeather(frameDt);
         cycle.evaluate();
         if (lighting != null && lighting.exterior) {
@@ -1764,6 +1767,7 @@ public final class ForwardRenderer {
             if (skin) {
                 uploadSkinBones(dCutSkinBones, inst.skinBones16);
             }
+            tickFlipTexture(mesh);
             bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
         } else {
             upload(dSolidMvp, mvp);
@@ -2483,6 +2487,7 @@ public final class ForwardRenderer {
             upload(uModel, node.world);
             lastModelNode = node;
         }
+        tickFlipTexture(mesh);
         bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
         bindUnit(GL20.GL_TEXTURE1, mesh.darkTex, mesh.darkWrapS, mesh.darkWrapT);
         bindUnit(GL20.GL_TEXTURE2, mesh.detailTex, mesh.detailWrapS, mesh.detailWrapT);
@@ -3888,6 +3893,21 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform3fv(uPointPos, count, pointPosBuf);
             Gdx.gl.glUniform3fv(uPointDiffuse, count, pointDiffBuf);
             Gdx.gl.glUniform4fv(uPointAtten, count, pointAttenBuf);
+        }
+    }
+
+    /**
+     * NiFlipController diffuse swap for this draw (batch BJ W2):
+     * repoints baseTex from the injected flipTime clock. Idempotent
+     * within a frame, and a no-op (via FlipTextureRules -1) when the
+     * mesh carries no flip data, leaving the bind-time texture
+     * byte-identical. Called at every baseTex bind site except the
+     * sky pass, whose meshes never flip.
+     */
+    private void tickFlipTexture(MeshGpu mesh) {
+        int tex = FlipTextureRules.textureFor(mesh.flipTex, mesh.flip, flipTime, mesh.flipInterp);
+        if (tex >= 0) {
+            mesh.baseTex = tex;
         }
     }
 
@@ -5391,6 +5411,7 @@ public final class ForwardRenderer {
                 Gdx.gl.glUniform1i(prog.uAlphaFunc, mesh.alphaFunc);
                 Gdx.gl.glUniform1f(prog.uAlphaRef, mesh.alphaRef);
                 Gdx.gl.glUniform1i(prog.uColorMode, mesh.colorMode);
+                tickFlipTexture(mesh);
                 bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
             }
             if (mesh.cull && !DebugVars.noCullFace) {

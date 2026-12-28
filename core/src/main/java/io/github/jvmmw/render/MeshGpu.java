@@ -144,6 +144,22 @@ public final class MeshGpu {
     public java.util.List<io.github.jvmmw.nif.NifKeyMap> morphKeyFrames;
     public boolean morphRelative;
 
+    /**
+     * NiFlipController diffuse swap (batch BJ W2), or nulls when this
+     * mesh never flips: {@link #flipTex} holds the resolved source
+     * texture ids in source order (empty sources skipped, as
+     * upstream), {@link #flip} the retained controller driving
+     * {@link FlipTextureRules}, {@link #flipInterp} its float
+     * interpolator keys for the delta==0 branch (null at VER_MW,
+     * where the link is absent). Read-only after build; shared by
+     * {@link #dynamicCopy()} like the morph arrays. The renderer
+     * repoints {@link #baseTex} per frame from these; absent flip
+     * data keeps the bind-time texture byte-identical.
+     */
+    public int[] flipTex;
+    public io.github.jvmmw.nif.NifFile.FlipControllerStub flip;
+    public io.github.jvmmw.nif.NifKeyMap flipInterp;
+
     /** GPU skinning bone-index VBO (location 5), or 0 when this mesh has no skin bones. */
     public int boneBuffer;
     /** GPU skinning bone-weight VBO (location 6), or 0 when this mesh has no skin bones. */
@@ -458,6 +474,9 @@ public final class MeshGpu {
         copy.morphTargets = morphTargets;
         copy.morphKeyFrames = morphKeyFrames;
         copy.morphRelative = morphRelative;
+        copy.flipTex = flipTex;
+        copy.flip = flip;
+        copy.flipInterp = flipInterp;
         if (skinWeights != null) {
             copy.setSkinBones(skinWeights);
         } else {

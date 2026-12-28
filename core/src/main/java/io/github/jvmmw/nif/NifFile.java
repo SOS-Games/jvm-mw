@@ -1044,15 +1044,40 @@ public final class NifFile {
         nif.skip(4); // unused
     }
 
-    // NiFlipController (controller.cpp:446-457 @ f4bec41): time-controller
-    // base, texture slot, flip start (overwrites inherited mTimeStart,
-    // base.hpp:39-42) and delta, then source list. The start/delta pair
-    // is gated <= 10.1.0.103, so always present at supported versions.
+    // NiFlipController (controller.cpp:446-457 @ f4bec41): a
+    // NiFloatInterpController, so the NiSingleInterpController chain
+    // runs first (controller.cpp:144-159): NiTimeController fields
+    // (retained here for the consumer: next/flags drive the chain and
+    // isActive, frequency/phase/start/stop/target drive the upstream
+    // ControllerFunction), then mManagerControlled in
+    // 10.1.0.104..108 and mInterpolator at >= 10.1.0.104. Both gates
+    // are unreachable at the accepted versions (VER_MW / 4.0.0.0,
+    // parse rejects the rest), so the interpolator stays -1 and byte
+    // consumption is identical to the old skip. Then texture slot,
+    // flip start (overwrites inherited mTimeStart, base.hpp:39-42)
+    // and delta (<= 10.1.0.103, always present at supported
+    // versions), then the source list.
     private static void readFlipController(NifStream nif, FlipControllerStub flip) {
-        skipTimeController(nif);
+        flip.next = nif.getI32();
+        flip.flags = nif.getU16();
+        flip.frequency = nif.getF32();
+        flip.phase = nif.getF32();
+        flip.timeStart = nif.getF32();
+        flip.timeStop = nif.getF32();
+        flip.target = nif.getI32();
+        int version = nif.getVersion();
+        if (version >= NifStream.generateVersion(10, 1, 0, 104)
+            && version <= NifStream.generateVersion(10, 1, 0, 108)) {
+            flip.managerControlled = nif.getBool();
+        }
+        if (version >= NifStream.generateVersion(10, 1, 0, 104)) {
+            flip.interpolator = nif.getI32();
+        }
         flip.texSlot = nif.getI32();
-        flip.flipStart = nif.getF32();
-        flip.delta = nif.getF32();
+        if (version <= NifStream.generateVersion(10, 1, 0, 103)) {
+            flip.flipStart = nif.getF32();
+            flip.delta = nif.getF32();
+        }
         readIndexList(nif, flip.sources);
     }
 
@@ -1509,12 +1534,38 @@ public final class NifFile {
         public int scene = -1;
     }
 
-    /** NiFlipController (controller.hpp:298-306 @ f4bec41): slot, flip timing, sources. */
+    /**
+     * NiFlipController (controller.hpp:298-306 @ f4bec41): slot, flip
+     * timing, sources, plus the retained NiTimeController base
+     * (base.hpp:24-50) and the single-interpolator link
+     * (controller.hpp:74-81). {@code interpolator} is -1 at the
+     * supported versions: the field is only read at >= 10.1.0.104
+     * (controller.cpp:157-158), which parse rejects. The consumer's
+     * delta==0 fallback therefore sees upstream's empty
+     * FloatInterpolator (default value 0) on every accepted file.
+     * {@code flipStart} is the effective mTimeStart after the flip
+     * read overwrites the inherited one; {@code timeStart} keeps the
+     * inherited value the base read stored first.
+     */
     public static final class FlipControllerStub extends NifRecord {
+        public int next = -1;
+        public int flags;
+        public float frequency;
+        public float phase;
+        public float timeStart;
+        public float timeStop;
+        public int target = -1;
+        public boolean managerControlled;
+        public int interpolator = -1;
         public int texSlot;
         public float flipStart;
         public float delta;
         public final List<Integer> sources = new ArrayList<>();
+
+        /** NiTimeController.isActive (base.hpp:48 @ f4bec41). */
+        public boolean isActive() {
+            return (flags & 0x8) != 0;
+        }
 
         FlipControllerStub(String kind) {
         }

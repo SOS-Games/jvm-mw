@@ -615,6 +615,7 @@ public final class NifSceneBuilder {
         mesh.cull = !twoSided && !stencilBoth;
 
         bindTextures(mesh, tex);
+        attachFlipTextures(mesh, tex);
 
         flattenLog.append(path.get(path.size() - 1).name)
             .append(" colorMode=").append(mesh.colorMode)
@@ -682,7 +683,14 @@ public final class NifSceneBuilder {
 
     private int resolveSource(NiTexturingProperty.TextureSlot slot) {
         NifRecord src = nif.get(slot.source);
-        if (src instanceof NiSourceTexture st && !st.file.isEmpty()) {
+        if (src instanceof NiSourceTexture st) {
+            return resolveSourceTexture(st);
+        }
+        return whiteTex;
+    }
+
+    private int resolveSourceTexture(NiSourceTexture st) {
+        if (!st.file.isEmpty()) {
             String vfs = TexturePaths.correctTexturePath(st.file, exists);
             int tex = GpuCache.texture(vfs);
             if (tex != 0) {
@@ -693,13 +701,88 @@ public final class NifSceneBuilder {
         // handleInternalTexture, nifloader.cpp:574-575,1919 @ f4bec41).
         // The parser only sets pixelData for internal sources, so
         // external textures keep the prior white fallback above.
-        if (src instanceof NiSourceTexture st && st.pixelData >= 0) {
+        if (st.pixelData >= 0) {
             int tex = embeddedTexture(st);
             if (tex != 0) {
                 return tex;
             }
         }
         return whiteTex;
+    }
+
+    /**
+     * NiFlipController consumer attach (nifloader.cpp:1119-1169 @
+     * f4bec41): resolve the texturing property's active flip
+     * controller and its source textures onto the gpu. Empty sources
+     * are skipped upstream (:1152-1155); wrap modes come from the
+     * diffuse slot (:1139-1148), which our per-bind baseWrapS/T
+     * already reproduce. Fewer than two source records keeps the
+     * bind-time diffuse texture (absent/single-source identity).
+     * The texture slot the file names is ignored upstream (the
+     * FlipController constructor forces diffuse,
+     * nifosg/controller.cpp:548-552), so the swap only ever drives
+     * baseTex here too.
+     */
+    private void attachFlipTextures(MeshGpu mesh, NiTexturingProperty tex) {
+        NifFile.FlipControllerStub flip = flipControllerFor(nif, tex);
+        if (flip == null) {
+            return;
+        }
+        int[] ids = new int[flip.sources.size()];
+        int count = 0;
+        for (int idx : flip.sources) {
+            if (nif.get(idx) instanceof NiSourceTexture st) {
+                ids[count++] = resolveSourceTexture(st);
+            }
+        }
+        if (count < 2) {
+            return;
+        }
+        mesh.flip = flip;
+        mesh.flipTex = count == ids.length ? ids : java.util.Arrays.copyOf(ids, count);
+        // No NiFloatInterpolator record type exists locally and the
+        // link is absent at VER_MW, so the delta==0 branch always
+        // sees upstream's empty interpolator (default 0) today.
+        mesh.flipInterp = null;
+    }
+
+    /**
+     * The flip controller a texturing property swaps with, or null
+     * (prior behavior). Walks the property's controller chain
+     * (nifloader.cpp:1122 @ f4bec41) through retained flip {@code
+     * next} links, skipping inactive controllers (:1124-1125) and
+     * controllers with fewer than two source records. When several
+     * qualify, the last in chain order wins, matching composite
+     * updater apply order. Package-private as the test seam.
+     */
+    static NifFile.FlipControllerStub flipControllerFor(NifFile file, NiTexturingProperty tex) {
+        if (file == null || tex == null) {
+            return null;
+        }
+        NifFile.FlipControllerStub chosen = null;
+        int guard = file.records.size() + 1;
+        int idx = tex.controller;
+        while (idx >= 0 && guard-- > 0) {
+            NifRecord rec = file.get(idx);
+            if (!(rec instanceof NifFile.FlipControllerStub flip)) {
+                break;
+            }
+            if (flip.isActive() && sourceTextureCount(file, flip) >= 2) {
+                chosen = flip;
+            }
+            idx = flip.next;
+        }
+        return chosen;
+    }
+
+    private static int sourceTextureCount(NifFile file, NifFile.FlipControllerStub flip) {
+        int count = 0;
+        for (int idx : flip.sources) {
+            if (file.get(idx) instanceof NiSourceTexture) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**

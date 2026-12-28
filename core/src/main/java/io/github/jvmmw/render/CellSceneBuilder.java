@@ -446,6 +446,8 @@ public final class CellSceneBuilder {
     public Set<String> takenKeys = new HashSet<>();
     private final LandMesh landMesh = new LandMesh();
     private final WaterMesh waterMesh = new WaterMesh();
+    /** Gate-on only: exterior water attach deferred from {@link #begin} to the first step slice. */
+    private boolean waterPending;
     private final PathgridDebug pathgridDebug = new PathgridDebug();
     private final BulletColliderDebug colliderDebug = new BulletColliderDebug();
     private NavmeshDebug navmeshDebug;
@@ -510,6 +512,8 @@ public final class CellSceneBuilder {
     private final AtomicInteger bakeGen = new AtomicInteger();
     private int prepStage;
     private int boundIndex;
+    /** Gate-on prep stage 2 lights cursor (see {@link #finishPrepBudget}). */
+    private int prepLightIndex;
     private int adoptIndex;
     private boolean bulletRebuilt;
     private volatile boolean navBakeDone;
@@ -687,7 +691,13 @@ public final class CellSceneBuilder {
             recastTris.copyRetainedFrom(keepFrom.recastTris, keptTileKeys);
         }
         if (!cell.interior) {
-            waterMesh.attach(buildingRoot, cell.gridX, cell.gridY);
+            // Batch BJ W1: gate-on defers the water GL upload to the gpu=0
+            // head of the first step slice; tile nodes already exist, so
+            // root child order and prep-stage visibility are unchanged.
+            waterPending = HITCH_SMOOTH;
+            if (!HITCH_SMOOTH) {
+                waterMesh.attach(buildingRoot, cell.gridX, cell.gridY);
+            }
         }
     }
 
@@ -881,6 +891,10 @@ public final class CellSceneBuilder {
         boolean progressMade = false;
         long predictedNs = 0;
         if (gpu == 0) {
+            if (waterPending) {
+                waterPending = false;
+                waterMesh.attach(buildingRoot, cell.gridX, cell.gridY);
+            }
             if (!cell.interior) {
                 while (landIndex < landCount()) {
                     LandRecord land = cell.lands.isEmpty() ? cell.land : cell.lands.get(landIndex);
@@ -922,9 +936,25 @@ public final class CellSceneBuilder {
                 placeParent = tileParentForRef(refIndex);
                 EsmFile.GridTile refTile = placeParent.tile
                     ? tileByKey.get(gridKeyOf(placeParent.tileGx, placeParent.tileGy)) : null;
+                // Batch BJ W1: admit-once flushes; denial leaves the pending
+                // tile intact and the same ref re-evaluates next slice.
+                // Internal flushes inside placeFarStat/bakeGroundcoverTile
+                // stay part of their placement/bake unit (see HITCH_SMOOTH).
                 if (!farPending.isEmpty() && (refTile == null || !refTile.far
                         || gridKeyOf(refTile.gridX, refTile.gridY) != farPendingTileKey)) {
+                    if (!HitchBudgetRules.admitUnit(HITCH_SMOOTH, progressMade,
+                            System.nanoTime() - start, budgetNanos, predictedNs)) {
+                        return false;
+                    }
+                    long flushStart = System.nanoTime();
                     flushFarChunk();
+                    predictedNs = System.nanoTime() - flushStart;
+                    progressMade = true;
+                }
+                if (!activePending.isEmpty()
+                        && !HitchBudgetRules.admitUnit(HITCH_SMOOTH, progressMade,
+                            System.nanoTime() - start, budgetNanos, predictedNs)) {
+                    return false;
                 }
                 flushActiveMergeIfTileChanged();
                 if (placeParent.tile && isKept(placeParent.tileGx, placeParent.tileGy)) {
@@ -954,7 +984,22 @@ public final class CellSceneBuilder {
                     return false;
                 }
             }
-            flushFarChunk();
+            if (!farPending.isEmpty()
+                    && !HitchBudgetRules.admitUnit(HITCH_SMOOTH, progressMade,
+                        System.nanoTime() - start, budgetNanos, predictedNs)) {
+                return false;
+            }
+            {
+                long flushStart = System.nanoTime();
+                flushFarChunk();
+                predictedNs = System.nanoTime() - flushStart;
+                progressMade = true;
+            }
+            if (!activePending.isEmpty()
+                    && !HitchBudgetRules.admitUnit(HITCH_SMOOTH, progressMade,
+                        System.nanoTime() - start, budgetNanos, predictedNs)) {
+                return false;
+            }
             flushActiveMerge();
             if (!bakeGroundcover(start, budgetNanos)) {
                 return false;
@@ -1015,7 +1060,17 @@ public final class CellSceneBuilder {
         boolean done = false;
         try {
             if (staged.isEmpty() && adoptIndex == 0) {
-                fillCurrentCollision(System.nanoTime(), Long.MAX_VALUE, true, false);
+                if (HITCH_SMOOTH) {
+                    // Batch BJ W1: capped resumable fill on the colObj/
+                    // colLandDone cursors, ADOPT budget like the adopt loop
+                    // below; update() retries while !bulletLive.
+                    if (!fillCurrentCollision(System.nanoTime(),
+                            HitchBudgetRules.ADOPT_BUDGET_NS, false, false)) {
+                        return;
+                    }
+                } else {
+                    fillCurrentCollision(System.nanoTime(), Long.MAX_VALUE, true, false);
+                }
                 done = true;
             } else {
                 long start = System.nanoTime();
@@ -1214,7 +1269,12 @@ public final class CellSceneBuilder {
         }
     }
 
-    /** World matrices, chunk boxes, then a background triangle bake. False means the budget ran out. */
+    /**
+     * World matrices, chunk boxes, then a background triangle bake. False
+     * means the budget ran out. Batch BJ W1: gate-on splits the old stage 2
+     * into substages 2-5 (bake, rebuild, lights cursor, colOrder) with a
+     * budget check between each; gate-off runs it in one pass as before.
+     */
     private boolean finishPrepBudget(long start, long budgetNanos) {
         PerfTrace.begin("load.prep");
         try {
@@ -1237,7 +1297,7 @@ public final class CellSceneBuilder {
                 }
                 prepStage = 2;
             }
-            if (prepStage == 2) {
+            if (prepStage == 2 && !HITCH_SMOOTH) {
                 int gen = bakeGen.incrementAndGet();
                 if (keepFrom != null) {
                     AssetPrep.bake(recastTris, AssetPrep.snapshot(pendingCol), keptTileKeys, gen, bakeGen,
@@ -1258,6 +1318,56 @@ public final class CellSceneBuilder {
                 colObj = 0;
                 colLandDone = false;
                 prepStage = 3;
+            }
+            if (prepStage == 2) {
+                int gen = bakeGen.incrementAndGet();
+                if (keepFrom != null) {
+                    AssetPrep.bake(recastTris, AssetPrep.snapshot(pendingCol), keptTileKeys, gen, bakeGen,
+                            () -> navBakeDone = true);
+                } else {
+                    AssetPrep.bake(recastTris, AssetPrep.snapshot(pendingCol), gen, bakeGen,
+                            () -> navBakeDone = true);
+                }
+                prepStage = 3;
+                if (System.nanoTime() - start >= budgetNanos) {
+                    return false;
+                }
+            }
+            if (prepStage == 3 && HITCH_SMOOTH) {
+                if (!deferBullet) {
+                    BulletWorld.rebuild();
+                    bulletRebuilt = true;
+                }
+                prepStage = 4;
+                prepLightIndex = 0;
+                if (System.nanoTime() - start >= budgetNanos) {
+                    return false;
+                }
+            }
+            if (prepStage == 4 && HITCH_SMOOTH) {
+                PerfTrace.begin("prep.lights");
+                try {
+                    finishSunDir();
+                    while (prepLightIndex < pendingLights.size()) {
+                        finishLight(pendingLights.get(prepLightIndex++));
+                        if (System.nanoTime() - start >= budgetNanos) {
+                            return false;
+                        }
+                    }
+                } finally {
+                    PerfTrace.end();
+                }
+                prepStage = 5;
+                if (System.nanoTime() - start >= budgetNanos) {
+                    return false;
+                }
+            }
+            if (prepStage == 5 && HITCH_SMOOTH) {
+                buildColOrder();
+                colTile = 0;
+                colObj = 0;
+                colLandDone = false;
+                prepStage = 6;
             }
             return true;
         } finally {
@@ -3926,30 +4036,44 @@ public final class CellSceneBuilder {
     // Gate jvmmw.debug.mergeActiveStatics, default off: with the gate
     // off, tryQueueActiveMerge returns before touching anything and the
     // placed instance keeps its individual meshes byte-identically.
-    // When on, benign STAT placements on the outermost active ring are
+    // When on, benign STAT and benign ACTI placements (BJ W3: script-less,
+    // non-bed activators; scripted/bed/door/takeable stay individual)
+    // on the outermost active ring are
     // baked per tile at full geometry (same FarMerger/material copy as
     // far chunks, but farChunk stays false so reflection/shadow treat
     // them as ordinary statics). The placed node stays as a meshless
     // carrier, so collision (Pending node world pose), lights, and
-    // nodeByRef identity are unchanged. Not retained in the far
+    // nodeByRef identity are unchanged. An ACTI carrier instead keeps its
+    // meshes and is hidden (visible=false): the activation pick raycasts
+    // the carrier AABB (collectAabb ignores visible, both draw walks
+    // skip hidden subtrees), so pick and collision survive the merge.
+    // Not retained in the far
     // rebuild maps: kept-tile far transitions keep this chunk, and a
     // later live toggle of a merged ref does not hide its baked
     // geometry (documented limitation; gate is opt-in).
     private static final boolean MERGE_ACTIVE_STATICS = ActiveMergeRules.parseGate(
         System.getProperty("jvmmw.debug.mergeActiveStatics"));
 
-    /** Batch BI lever 3: pre-unit admission gate (default off). */
+    /**
+     * Batch BI lever 3: pre-unit admission gate (default off). Batch BJ
+     * W1 also gates the step-level flushes, prep stage 2, the water
+     * attach, and the attachLiveCollision fill here. Flushes inside
+     * {@code placeFarStat}/{@code bakeGroundcoverTile}/{@code drainFarRebuild}
+     * stay inside their placement/bake/rebuild unit: the load path's
+     * tile-change flush is admitted in {@code step} before {@code place},
+     * and aborting mid-unit would duplicate retention/bake side effects.
+     */
     private static final boolean HITCH_SMOOTH = HitchBudgetRules.parseGate(
         System.getProperty("jvmmw.debug.hitchSmooth"));
 
     private record ActivePending(String mesh, Matrix4 local, SceneNode inst,
-                                 SceneNode tileNode, long tileKey) {
+                                 SceneNode tileNode, long tileKey, boolean hideCarrier) {
     }
 
     private final List<ActivePending> activePending = new ArrayList<>();
     private final List<MeshGpu> activeChunkMeshes = new ArrayList<>();
 
-    /** Queue a just-placed STAT for active-tile merge if every benign gate passes. */
+    /** Queue a just-placed STAT/ACTI for active-tile merge if every benign gate passes. */
     private void tryQueueActiveMerge(EsmObject obj, CellRef ref, SceneNode inst,
             String mesh, CollisionMesh col) {
         if (!MERGE_ACTIVE_STATICS || cell == null || cell.interior
@@ -3958,8 +4082,13 @@ public final class CellSceneBuilder {
         }
         int cheb = ActiveMergeRules.chebyshev(
             placeParent.tileGx - cell.gridX, placeParent.tileGy - cell.gridY);
+        boolean scripted = (ref != null && ref.scriptId != null && !ref.scriptId.isEmpty())
+            || (obj.scriptId != null && !obj.scriptId.isEmpty());
+        String scriptId = ref != null && ref.scriptId != null && !ref.scriptId.isEmpty()
+            ? ref.scriptId : obj.scriptId != null ? obj.scriptId : "";
+        boolean bedRecord = BedActivation.isBed(obj.rec, ref != null ? ref.refId : "", obj.name, scriptId);
         if (!ActiveMergeRules.eligible(MERGE_ACTIVE_STATICS, cell.interior, false,
-                cheb, activeRadiusOf(), "STAT".equals(obj.rec),
+                cheb, activeRadiusOf(), ActiveMergeRules.mergeableRecord(obj.rec, scripted, bedRecord),
                 EsmObject.isTakeable(obj) || EsmObject.isBook(obj), livePose(obj, ref))) {
             return;
         }
@@ -3970,7 +4099,7 @@ public final class CellSceneBuilder {
         Matrix4 local = new Matrix4();
         EsmTransforms.setLocal(local, ref.pos, ref.rot, ref.scale);
         activePending.add(new ActivePending(mesh, local, inst, placeParent,
-            gridKeyOf(placeParent.tileGx, placeParent.tileGy)));
+            gridKeyOf(placeParent.tileGx, placeParent.tileGy), "ACTI".equals(obj.rec)));
     }
 
     private int activeRadiusOf() {
@@ -4077,7 +4206,11 @@ public final class CellSceneBuilder {
                 }
             }
             for (ActivePending p : done) {
+                if (p.hideCarrier()) {
+                p.inst().visible = false;
+                } else {
                 stripMeshes(p.inst());
+                }
             }
         } finally {
             activePending.clear();
@@ -4910,15 +5043,19 @@ public final class CellSceneBuilder {
     }
 
     private void finishLights() {
+        finishSunDir();
+        for (PendingLight pending : pendingLights) {
+            finishLight(pending);
+        }
+    }
+
+    private void finishSunDir() {
         tmpPos.set(1f, (float) -Math.toRadians(45), (float) -Math.toRadians(45));
         tmpPos.rot(buildingRoot.world);
         tmpPos.nor();
         lighting.sunDir[0] = tmpPos.x;
         lighting.sunDir[1] = tmpPos.y;
         lighting.sunDir[2] = tmpPos.z;
-        for (PendingLight pending : pendingLights) {
-            finishLight(pending);
-        }
     }
 
     /** One pending light finished now (extracted from finishLights for live placement). */
