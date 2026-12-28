@@ -143,7 +143,8 @@ public final class NifSceneBuilder {
                 continue;
             }
             NifRecord dataRec = nif.get(geom.data);
-            if (!(dataRec instanceof NiTriShapeData data) || data.vertices.length == 0 || data.triangles.length < 3) {
+            if (!(dataRec instanceof NiTriShapeData data) || data.vertices.length == 0
+                || (data.triangles.length < 3 && linesIndices(geom, data) == null)) {
                 continue;
             }
             candidates.add(geom);
@@ -181,7 +182,8 @@ public final class NifSceneBuilder {
     /**
      * Creature NIF drawables onto an already-cloned bone tree. Skips names starting
      * {@code tri bip} ({@code SceneUtil::RemoveTriBipVisitor}). Creature meshes
-     * never get GPU bone buffers — they keep CPU skinning byte-identical.
+     * never get GPU bone buffers — they keep CPU skinning; skinned NiLines that
+     * were dropped now upload through it as GL_LINES.
      */
     public void copyCreatureGeometry(Map<String, Matrix4> boneWorld, SceneNode dest, SceneNode skeleton,
         List<MeshGpu> owned) {
@@ -205,9 +207,6 @@ public final class NifSceneBuilder {
             }
             List<NiAvObject> path = pathTo(geom);
             if (geom.skin >= 0) {
-                if (lines != null) {
-                    continue;
-                }
                 MeshInstance inst = uploadSkinned(geom, data, path, boneWorld, false);
                 SceneNode node = new SceneNode();
                 node.name = geom.name;
@@ -416,10 +415,25 @@ public final class NifSceneBuilder {
     }
 
     /**
+     * Indices a skinned upload draws: the NiLines pairs for a NiLines
+     * geom (see {@link #linesIndices}), else the triangle indices
+     * unchanged. Package-private as the test seam
+     * (NiLinesConsumerTest).
+     */
+    static short[] skinnedIndices(NiTriBasedGeom geom, NiTriShapeData data) {
+        short[] lines = linesIndices(geom, data);
+        return lines != null ? lines : data.triangles;
+    }
+
+    /**
      * Skinned upload shared by NPC/player parts and creatures. The CPU
      * bind-pose skin always runs. {@code attachBones} is true only from
      * {@link #copyMatchingSkinned}; creature uploads pass false so their
-     * meshes stay byte-identical on the CPU path.
+     * meshes stay byte-identical on the CPU path. A NiLines geom uploads
+     * its derived pairs as GL_LINES (nifloader.cpp:1535-1543 @ f4bec41);
+     * upstream wraps the finished geometry in the rig afterwards
+     * (:1604-1631), and both skin paths here are per-vertex, so only the
+     * indices and primitive change.
      */
     private MeshInstance uploadSkinned(NiTriBasedGeom geom, NiTriShapeData data, List<NiAvObject> path,
         Map<String, Matrix4> boneWorld, boolean attachBones) {
@@ -432,7 +446,11 @@ public final class NifSceneBuilder {
             Gdx.app.error("NifSceneBuilder", "skin " + geom.name + " result=" + result);
         }
         float[] interleaved = pack(data, verts, norms);
-        MeshGpu gpu = new MeshGpu(interleaved, data.triangles, true);
+        short[] lines = linesIndices(geom, data);
+        MeshGpu gpu = new MeshGpu(interleaved, skinnedIndices(geom, data), true);
+        if (lines != null) {
+            gpu.primitive = GL20.GL_LINES;
+        }
         trackGpu(gpu);
         flattenOnto(gpu, path, data.colors.length == data.numVertices * 4);
         if (attachBones) {

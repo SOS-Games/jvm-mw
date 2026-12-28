@@ -92,6 +92,14 @@ public final class CellSceneBuilder {
     private final List<FarPlacement> farPending = new ArrayList<>();
     private long farPendingTileKey = Long.MIN_VALUE;
     private SceneNode farPendingNode;
+    // Batch BK W1 resumable far-flush state (hitchSmooth gate on only):
+    // non-null groups mean a budgeted flush is mid-flight between
+    // placements; callers yield instead of appending to farPending
+    // until it completes (see flushFarChunkBudgeted).
+    private Map<String, FarGroup> farFlushGroups;
+    private int farFlushCursor;
+    /** Groundcover tile whose appended placements await flush completion; latch keeps bake retry exactly-once. */
+    private long groundcoverFlushTileKey = Long.MIN_VALUE;
     /** Groundcover registry (lowercase STAT id -> mesh path); empty keeps the bake off. */
     private Map<String, String> groundcoverRegistry = Map.of();
     private int groundcoverTileIndex;
@@ -597,6 +605,9 @@ public final class CellSceneBuilder {
         farPending.clear();
         farPendingTileKey = Long.MIN_VALUE;
         farPendingNode = null;
+        farFlushGroups = null;
+        farFlushCursor = 0;
+        groundcoverFlushTileKey = Long.MIN_VALUE;
         activePending.clear();
         farRetainedByTile.clear();
         farRetainedByRef.clear();
@@ -938,8 +949,11 @@ public final class CellSceneBuilder {
                     ? tileByKey.get(gridKeyOf(placeParent.tileGx, placeParent.tileGy)) : null;
                 // Batch BJ W1: admit-once flushes; denial leaves the pending
                 // tile intact and the same ref re-evaluates next slice.
-                // Internal flushes inside placeFarStat/bakeGroundcoverTile
-                // stay part of their placement/bake unit (see HITCH_SMOOTH).
+                // Batch BK W1: the far flush is chunked/resumable between
+                // placements; a yielded flush also leaves the pending tile
+                // intact (groups+cursor retained) for the next slice. The
+                // active-merge flush stays inside its step unit (see
+                // flushActiveMerge deferral note).
                 if (!farPending.isEmpty() && (refTile == null || !refTile.far
                         || gridKeyOf(refTile.gridX, refTile.gridY) != farPendingTileKey)) {
                     if (!HitchBudgetRules.admitUnit(HITCH_SMOOTH, progressMade,
@@ -947,7 +961,9 @@ public final class CellSceneBuilder {
                         return false;
                     }
                     long flushStart = System.nanoTime();
-                    flushFarChunk();
+                    if (!flushFarChunkBudgeted(start, budgetNanos)) {
+                        return false;
+                    }
                     predictedNs = System.nanoTime() - flushStart;
                     progressMade = true;
                 }
@@ -972,7 +988,8 @@ public final class CellSceneBuilder {
                 long unitStart = System.nanoTime();
                 PerfTrace.begin("load.place");
                 PerfTrace.detail(ref.refId);
-                boolean took = refTile != null && refTile.far ? placeFarStat(ref) : place(ref);
+                boolean took = refTile != null && refTile.far
+                    ? placeFarStat(ref, start, budgetNanos) : place(ref);
                 PerfTrace.end();
                 predictedNs = System.nanoTime() - unitStart;
                 progressMade = true;
@@ -991,7 +1008,9 @@ public final class CellSceneBuilder {
             }
             {
                 long flushStart = System.nanoTime();
-                flushFarChunk();
+                if (!flushFarChunkBudgeted(start, budgetNanos)) {
+                    return false;
+                }
                 predictedNs = System.nanoTime() - flushStart;
                 progressMade = true;
             }
@@ -3912,8 +3931,22 @@ public final class CellSceneBuilder {
         if (!finished) {
             return;
         }
+        long drainStart = System.nanoTime();
         while (!pendingFarRebuild.isEmpty()) {
             long tileKey = pendingFarRebuild.pollFirst();
+            // Batch BK W1: a yielded flush for this tile resumes in place;
+            // re-stripping here would delete its partially emitted chunk.
+            if (farFlushGroups != null && farPendingTileKey == tileKey) {
+                if (!flushFarChunkBudgeted(drainStart, HitchBudgetRules.PLAY_BUDGET_NS)) {
+                    pendingFarRebuild.addFirst(tileKey);
+                    return;
+                }
+                SceneNode resumedNode = tileNodes.get(tileKey);
+                if (resumedNode != null) {
+                    resumedNode.rebuildChunkBounds();
+                }
+                continue;
+            }
             List<FarPlacement> retained = farRetainedByTile.get(tileKey);
             if (retained == null || retained.isEmpty()) {
                 continue;
@@ -3935,11 +3968,16 @@ public final class CellSceneBuilder {
                 continue;
             }
             stripFarChunk(tileNode);
+            farFlushGroups = null;
+            farFlushCursor = 0;
             farPending.clear();
             farPendingTileKey = tileKey;
             farPendingNode = tileNode;
             farPending.addAll(survivors);
-            flushFarChunk();
+            if (!flushFarChunkBudgeted(drainStart, HitchBudgetRules.PLAY_BUDGET_NS)) {
+                pendingFarRebuild.addFirst(tileKey);
+                return;
+            }
             tileNode.rebuildChunkBounds();
         }
     }
@@ -3964,7 +4002,7 @@ public final class CellSceneBuilder {
      * nothing: no collision, lights, doors, containers, or items. Tiny far objects
      * are culled by size. Kept placements merge into per-tile chunks (phase 67).
      */
-    private boolean placeFarStat(CellRef ref) {
+    private boolean placeFarStat(CellRef ref, long sliceStartNs, long budgetNs) {
         if (ref.deleted || ref.refId.isEmpty() || EsmFile.isHiddenMarker(ref.refId)) {
             return true;
         }
@@ -4014,7 +4052,12 @@ public final class CellSceneBuilder {
             }
             long tileKey = gridKeyOf(placeParent.tileGx, placeParent.tileGy);
             if (!farPending.isEmpty() && farPendingTileKey != tileKey) {
-                flushFarChunk();
+                // Batch BK W1: yielded flush retries this ref next slice
+                // before anything appends; retention above replaces the
+                // same-ref record, so the retry stays exactly-once.
+                if (!flushFarChunkBudgeted(sliceStartNs, budgetNs)) {
+                    return false;
+                }
             }
             if (farPending.isEmpty()) {
                 farPendingTileKey = tileKey;
@@ -4057,11 +4100,14 @@ public final class CellSceneBuilder {
     /**
      * Batch BI lever 3: pre-unit admission gate (default off). Batch BJ
      * W1 also gates the step-level flushes, prep stage 2, the water
-     * attach, and the attachLiveCollision fill here. Flushes inside
+     * attach, and the attachLiveCollision fill here. Batch BK W1 makes
+     * the far flush itself resumable between placements
+     * ({@code flushFarChunkBudgeted}: retained groups+cursor, emit order
+     * unchanged), so the internal flushes in
      * {@code placeFarStat}/{@code bakeGroundcoverTile}/{@code drainFarRebuild}
-     * stay inside their placement/bake/rebuild unit: the load path's
-     * tile-change flush is admitted in {@code step} before {@code place},
-     * and aborting mid-unit would duplicate retention/bake side effects.
+     * yield-and-retry instead of duplicating retention/bake side effects.
+     * The active-merge flush stays inside its step unit (see the
+     * deferral note on {@code flushActiveMerge}).
      */
     private static final boolean HITCH_SMOOTH = HitchBudgetRules.parseGate(
         System.getProperty("jvmmw.debug.hitchSmooth"));
@@ -4171,7 +4217,16 @@ public final class CellSceneBuilder {
         }
     }
 
-    /** Bake queued active placements per tile; strip a carrier only on per-placement success. */
+    /**
+     * Bake queued active placements per tile; strip a carrier only on per-placement success.
+     * Batch BK W1 deferral evidence: chunking this flush needs retained
+     * byTile+done+cursor state, and its emit/strip ordering is
+     * completion-deferred (overflow groups emit mid-append at
+     * {@code appendActiveMesh} while carriers stay unstripped until the
+     * done-strip below; the finally-clear drops failed placements), so
+     * a slice-boundary yield could double-draw or resurrect failures.
+     * The far flush chunked first; this stays single-shot under the gate.
+     */
     private void flushActiveMerge() {
         if (activePending.isEmpty()) {
             return;
@@ -4278,7 +4333,7 @@ public final class CellSceneBuilder {
         }
         while (groundcoverTileIndex < cell.tiles.size()) {
             EsmFile.GridTile tile = cell.tiles.get(groundcoverTileIndex);
-            if (!bakeGroundcoverTile(tile)) {
+            if (!bakeGroundcoverTile(tile, start, budgetNanos)) {
                 return false;
             }
             groundcoverTileIndex++;
@@ -4289,12 +4344,22 @@ public final class CellSceneBuilder {
         return true;
     }
 
-    private boolean bakeGroundcoverTile(EsmFile.GridTile tile) {
+    private boolean bakeGroundcoverTile(EsmFile.GridTile tile, long sliceStartNs, long budgetNs) {
         // Kept tiles keep their transferred node, grass merges included.
         if (isKept(tile.gridX, tile.gridY)) {
             return true;
         }
         long tileKey = gridKeyOf(tile.gridX, tile.gridY);
+        // Batch BK W1: appends for this tile already landed last slice;
+        // resume only the flush so instanced carriers/pending recs are
+        // not duplicated by the bake retry.
+        if (groundcoverFlushTileKey == tileKey) {
+            if (!flushFarChunkBudgeted(sliceStartNs, budgetNs)) {
+                return false;
+            }
+            groundcoverFlushTileKey = Long.MIN_VALUE;
+            return true;
+        }
         List<CellRef> refs = cell.groundcoverByGrid.get(tileKey);
         if (refs == null || refs.isEmpty()) {
             return true;
@@ -4350,7 +4415,10 @@ public final class CellSceneBuilder {
                 farPending.add(rec);
             }
         }
-        flushFarChunk();
+        if (!flushFarChunkBudgeted(sliceStartNs, budgetNs)) {
+            groundcoverFlushTileKey = tileKey;
+            return false;
+        }
         return true;
     }
 
@@ -4637,6 +4705,71 @@ public final class CellSceneBuilder {
         }
     }
 
+    /**
+     * Batch BK W1 chunked far flush behind {@code HITCH_SMOOTH}: yields
+     * between placements while the slice budget predicts no room, keeping
+     * {@code farFlushGroups}+{@code farFlushCursor} for the next slice.
+     * Gate off delegates to the legacy single-shot {@link #flushFarChunk}
+     * unchanged. While a chunked flush is in flight callers must not
+     * append to {@code farPending} (every caller returns false/yields
+     * instead). Emit runs only after the last placement appends, in the
+     * same insertion order as the legacy flush, so chunk contents are
+     * identical; overflow emits inside one placement complete before
+     * its cursor advances, keeping emission exactly-once. Returns true
+     * when the pending tile is fully flushed and cleared.
+     */
+    private boolean flushFarChunkBudgeted(long sliceStartNs, long budgetNs) {
+        if (!HITCH_SMOOTH) {
+            flushFarChunk();
+            return true;
+        }
+        if (farFlushGroups == null && farPending.isEmpty()) {
+            return true;
+        }
+        if (farFlushGroups == null) {
+            farFlushGroups = new java.util.LinkedHashMap<>();
+            farFlushCursor = 0;
+        }
+        boolean progressThisCall = false;
+        long predictedNs = 0;
+        while (farFlushCursor < farPending.size()) {
+            if (progressThisCall
+                    && !HitchBudgetRules.admitUnit(true, true,
+                        System.nanoTime() - sliceStartNs, budgetNs, predictedNs)) {
+                return false;
+            }
+            long unitStart = System.nanoTime();
+            FarPlacement placement = farPending.get(farFlushCursor);
+            try {
+                SceneNode template = GpuCache.meshTemplate(
+                    TexturePaths.normalizeMeshPath(placement.mesh));
+                appendFarTemplate(farFlushGroups, template, placement.local, true,
+                    placement.groundcover);
+            } catch (Exception e) {
+                skippedNif++;
+                log.append("far chunk fail ").append(placement.mesh).append(' ')
+                    .append(e.getMessage()).append('\n');
+                Gdx.app.error("CellSceneBuilder", "far chunk " + placement.mesh, e);
+            }
+            farFlushCursor++;
+            predictedNs = System.nanoTime() - unitStart;
+            progressThisCall = true;
+            if (farFlushCursor < farPending.size()
+                    && System.nanoTime() - sliceStartNs >= budgetNs) {
+                return false;
+            }
+        }
+        for (FarGroup group : farFlushGroups.values()) {
+            emitFarGroup(group);
+        }
+        farFlushGroups = null;
+        farFlushCursor = 0;
+        farPending.clear();
+        farPendingTileKey = Long.MIN_VALUE;
+        farPendingNode = null;
+        return true;
+    }
+
     private void appendFarTemplate(Map<String, FarGroup> groups, SceneNode node, Matrix4 parent,
         boolean root, boolean groundcover) {
         // The instance path overwrites the template root local with the placement
@@ -4748,8 +4881,15 @@ public final class CellSceneBuilder {
         group.merger.reset();
     }
 
-    /** Everything the draw binds per mesh; merged groups must never mix these. */
-    private static String farSignature(MeshGpu m) {
+    /**
+     * Everything the draw binds per mesh; merged groups must never mix
+     * these. Flip state rides along: upstream groups merged geometry by
+     * StateSet identity (optimizer.cpp:967-968 @ f4bec41) and the
+     * FlipController lives on that StateSet (nifloader.cpp:1162-1164 @
+     * f4bec41), so only equal flip state may merge into one chunk.
+     * Package-private as the test seam.
+     */
+    static String farSignature(MeshGpu m) {
         StringBuilder sb = new StringBuilder(128);
         sb.append(m.baseTex).append(',').append(m.darkTex).append(',').append(m.detailTex).append(',')
             .append(m.glowTex).append(',').append(m.textureId).append(',')
@@ -4771,10 +4911,40 @@ public final class CellSceneBuilder {
                 .append(',').append(Float.floatToIntBits(m.diffuse[i]))
                 .append(',').append(Float.floatToIntBits(m.emissive[i]));
         }
+        sb.append('|').append(flipSignature(m.flipTex, m.flip, m.flipInterp));
         return sb.toString();
     }
 
-    private static void copyFarMaterial(MeshGpu dst, MeshGpu src) {
+    /**
+     * Flip part of {@link #farSignature}: resolved source ids plus the
+     * controller fields {@link FlipTextureRules} reads. Absent or partial
+     * flip (textureFor -1, bind-time texture kept) shares one token.
+     * Interp keys compare by identity (null on every accepted file today),
+     * which can only over-segregate, never merge unlike animations.
+     */
+    static String flipSignature(int[] flipTex, NifFile.FlipControllerStub flip,
+            io.github.jvmmw.nif.NifKeyMap flipInterp) {
+        if (flipTex == null || flipTex.length == 0 || flip == null) {
+            return "nf";
+        }
+        StringBuilder sb = new StringBuilder(48);
+        sb.append('f');
+        for (int id : flipTex) {
+            sb.append(',').append(id);
+        }
+        sb.append('|')
+            .append(Float.floatToIntBits(flip.frequency)).append(',')
+            .append(Float.floatToIntBits(flip.phase)).append(',')
+            .append(Float.floatToIntBits(flip.flipStart)).append(',')
+            .append(Float.floatToIntBits(flip.timeStop)).append(',')
+            .append(Float.floatToIntBits(flip.delta)).append(',')
+            .append(flip.flags).append('|')
+            .append(flipInterp == null ? 0 : System.identityHashCode(flipInterp));
+        return sb.toString();
+    }
+
+    /** Package-private as the test seam. Flip fields copy by reference (read-only after build, like dynamicCopy). */
+    static void copyFarMaterial(MeshGpu dst, MeshGpu src) {
         dst.baseTex = src.baseTex;
         dst.darkTex = src.darkTex;
         dst.detailTex = src.detailTex;
@@ -4809,6 +4979,9 @@ public final class CellSceneBuilder {
         System.arraycopy(src.ambient, 0, dst.ambient, 0, 3);
         System.arraycopy(src.diffuse, 0, dst.diffuse, 0, 3);
         System.arraycopy(src.emissive, 0, dst.emissive, 0, 3);
+        dst.flipTex = src.flipTex;
+        dst.flip = src.flip;
+        dst.flipInterp = src.flipInterp;
     }
 
     /**
