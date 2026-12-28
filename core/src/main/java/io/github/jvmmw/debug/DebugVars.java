@@ -241,6 +241,20 @@ public final class DebugVars {
     public static boolean reflectionQuarter = b("reflectionQuarter", false);
 
     /**
+     * Alternate-frame water reflection (docs/fps-improvement.md
+     * lever 2, second option): render the mirror on even frames only
+     * and reuse the previous target on odd frames
+     * (ReflectionCadenceRules). Size changes (window resize or
+     * {@link #reflectionQuarter} toggle) and water-state changes
+     * force a fresh render. Off by default, so the mirror renders
+     * every frame the water is visible exactly as before, until a
+     * GL shot check enables it. No upstream counterpart @ f4bec41:
+     * upstream renders its reflection every visible frame
+     * (water.cpp:809-816), so this is a perf option, no parity claim.
+     */
+    public static boolean reflectionAlternateFrame = b("reflectionAlternateFrame", false);
+
+    /**
      * Debug weather force (batch next30): -1 = auto (Clear until the
      * weather system rolls its own), otherwise a weather index
      * (0 Clear, 3 Overcast) queued through the normal transition.
@@ -486,6 +500,7 @@ public final class DebugVars {
                 DebugVars::writeReflectionDetail);
         shared.register("reflectionHorizon", () -> reflectionHorizon ? "1" : "0", DebugVars::writeReflectionHorizon);
         shared.register("reflectionQuarter", () -> reflectionQuarter ? "1" : "0", DebugVars::writeReflectionQuarter);
+        shared.register("reflectionAlternateFrame", () -> reflectionAlternateFrame ? "1" : "0", DebugVars::writeReflectionAlternateFrame);
         shared.register("weatherForce", () -> Integer.toString(weatherForce),
                 DebugVars::writeWeatherForce);
         shared.register("groundcover", () -> groundcover ? "1" : "0", DebugVars::writeGroundcover);
@@ -741,6 +756,11 @@ public final class DebugVars {
 
     private static void writeReflectionQuarter(String raw) {
         reflectionQuarter = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeReflectionAlternateFrame(String raw) {
+        reflectionAlternateFrame = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
@@ -1041,6 +1061,7 @@ public final class DebugVars {
             .append(" reflectionDistance=").append(reflectionDistance)
             .append(" reflectionHorizon=").append(reflectionHorizon ? 1 : 0)
             .append(" reflectionQuarter=").append(reflectionQuarter ? 1 : 0)
+            .append(" reflectionAlternateFrame=").append(reflectionAlternateFrame ? 1 : 0)
             .append(" weatherForce=").append(weatherForce)
             .append(" groundcover=").append(groundcover ? 1 : 0)
             .append(" groundcoverDensity=").append(groundcoverDensity)

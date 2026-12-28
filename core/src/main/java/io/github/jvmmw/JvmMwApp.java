@@ -456,10 +456,11 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     /** Batch BF: converted spawned/moved refs join an interior cell load. */
     private void appendConvertedCellRefs() {
-        if (loadedCell == null || !loadedCell.interior) {
+        if (loadedCell == null) {
             return;
         }
-        String key = "I:" + loadedCell.name;
+        String key = loadedCell.interior ? "I:" + loadedCell.name
+            : "E:" + loadedCell.gridX + "," + loadedCell.gridY;
         var remainders = currentCellRemainders();
         var presence = io.github.jvmmw.save.SpawnedRefBodies.presenceIn(
             loadedCell.objects, loadedCell.npcs, loadedCell.creatures);

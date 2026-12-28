@@ -616,6 +616,16 @@ public final class ForwardRenderer {
     /** Reflection maps stay up for a short while after the last clear view of water. */
     private boolean waterShown;
     private int waterHold;
+    /** Frame counter for the alternate-frame reflection cadence (ReflectionCadenceRules); +1 per render call. */
+    private long frameIndex;
+    /** True when reflectTarget holds a usable mirror from an earlier frame of this water stretch. */
+    private boolean reflectValid;
+    /** Last frame's reflection-wanted answer, for the water-state-change forced refresh. */
+    private boolean prevSeeReflect;
+    /** Root the valid reflection was rendered for; a new root forces a refresh. */
+    private SceneNode reflectRoot;
+    /** Set by ensureReflectSize when the target size changed on that call. */
+    private boolean reflectSizeChanged;
     private final Vector3 aabbMin = new Vector3();
     private final Vector3 aabbMax = new Vector3();
     /** True while filling the reflection map so tiny-mesh cull uses 20 px on that map. */
@@ -1033,6 +1043,7 @@ public final class ForwardRenderer {
 
     /** One frame: optional water maps, then sky / land / opaque / water / alpha. */
     public void render(PerspectiveCamera cam, SceneNode root, CellLighting lighting) {
+        long thisFrame = frameIndex++;
         frameLighting = lighting;
         // HUD and libGDX bound programs since the last frame. Wrap memory stays.
         glCache.invalidateProgram();
@@ -1177,22 +1188,43 @@ public final class ForwardRenderer {
             } else {
                 shadowMs = 0f;
             }
+            // Alternate-frame gate (ReflectionCadenceRules, off by
+            // default): with it on, odd frames reuse the previous
+            // reflectTarget (the water shader samples it every frame
+            // it draws) unless validity rules force a render — first
+            // frame of a stretch, size change, or water-state change.
+            // Gate off always renders here, exactly as before; the
+            // main-view frustum re-sync below keeps culling correct
+            // on frames the mirror is skipped.
             if (seeReflect && ensureReflectSize()) {
-                waterRtt = true;
-                if (profiler != null) {
-                    profiler.setRtt(true);
+                boolean waterStateChanged = !prevSeeReflect || root != reflectRoot;
+                if (ReflectionCadenceRules.shouldRender(DebugVars.reflectionAlternateFrame,
+                        thisFrame, reflectValid, reflectSizeChanged, waterStateChanged)) {
+                    waterRtt = true;
+                    if (profiler != null) {
+                        profiler.setRtt(true);
+                    }
+                    beginTimed(FrameProfiler.RTT_REFLECT);
+                    try {
+                        renderReflection(cam, root, lighting);
+                    } finally {
+                        endTimed(FrameProfiler.RTT_REFLECT);
+                    }
+                    chkGl("reflect");
+                    if (profiler != null) {
+                        profiler.setRtt(false);
+                    }
+                    waterRtt = false;
+                    reflectValid = true;
+                    reflectRoot = root;
                 }
-                beginTimed(FrameProfiler.RTT_REFLECT);
-                try {
-                    renderReflection(cam, root, lighting);
-                } finally {
-                    endTimed(FrameProfiler.RTT_REFLECT);
-                }
-                chkGl("reflect");
-                if (profiler != null) {
-                    profiler.setRtt(false);
-                }
-                waterRtt = false;
+            } else if (seeReflect) {
+                // ensureReflectSize failed: do not trust old contents next frame.
+                reflectValid = false;
+            }
+            prevSeeReflect = seeReflect;
+            if (!seeReflect) {
+                reflectValid = false;
             }
             // Main view. Clip plane off; water cameras used it to hide the other side of the surface.
             // Set the clear color explicitly: bindMainTarget clears with
@@ -2129,12 +2161,15 @@ public final class ForwardRenderer {
         int w = ReflectionSizeRules.dimension(Gdx.graphics.getWidth(), quarter);
         int h = ReflectionSizeRules.dimension(Gdx.graphics.getHeight(), quarter);
         boolean changed = w != reflectTarget.width() || h != reflectTarget.height();
+        reflectSizeChanged = false;
         try {
             reflectTarget.resize(w, h);
         } catch (RuntimeException e) {
             Gdx.app.log("ForwardRenderer", "reflection FBO: " + e.getMessage());
             return false;
         }
+        // Cadence forced refresh reads this: a resize (or quarter toggle) invalidates reuse.
+        reflectSizeChanged = changed;
         if (changed) {
             dirtyTextureUnits();
         }

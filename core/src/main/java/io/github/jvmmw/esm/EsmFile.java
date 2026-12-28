@@ -3764,10 +3764,61 @@ public final class EsmFile {
          */
         public Map<Long, List<CellRef>> groundcoverByGrid = Map.of();
 
+        /** The tile built for grid ({@code gridX}, {@code gridY}), or null when no tile covers it. */
+        public GridTile tileForGrid(int gridX, int gridY) {
+            for (GridTile tile : tiles) {
+                if (tile.gridX == gridX && tile.gridY == gridY) {
+                    return tile;
+                }
+            }
+            return null;
+        }
+
+        /**
+         * First index past every tile-owned ref range. Tile ranges are
+         * assigned contiguously in build order ({@code buildExteriorGrid}:
+         * each tile's {@code refStart} is the running total), so real
+         * exterior loads own {@code [0, tileOwnedRefEnd())} and refs
+         * appended past it (spawned/moved synthesis at cell load) are
+         * the ones this returns the bound for. Zero when no tile owns
+         * any ref.
+         */
+        public int tileOwnedRefEnd() {
+            int end = 0;
+            for (GridTile tile : tiles) {
+                end = Math.max(end, tile.refStart + tile.refs);
+            }
+            return end;
+        }
+
+        /**
+         * Batch BH W1: the tile a past-range appended ref belongs to,
+         * by its start pose ({@link CellRef#startPos}, the identity
+         * {@code takeKey()} keys on; synthesized spawned/moved refs
+         * carry start == live pose). Null when the ref is null, the
+         * cell has no tiles, or no loaded tile covers the start grid.
+         * Upstream has no appended-ref index ranges to match (a moved
+         * ref joins the target store's merged list by pointer,
+         * {@code updateMergedRefs}, cellstore.cpp:576-583 @ f4bec41);
+         * this is Java-side placement correctness, not upstream parity.
+         */
+        public GridTile ownerTileForAppendedRef(CellRef ref) {
+            if (ref == null || tiles.isEmpty()) {
+                return null;
+            }
+            return tileForGrid(LandRecord.cellGrid(ref.startPos[0]),
+                LandRecord.cellGrid(ref.startPos[1]));
+        }
+
         /**
          * Per-ref flags: true when the ref belongs to an active tile (phase 66).
          * Far-tile refs (visual-only statics) are false. Interior loads have no
-         * tiles, so every ref counts as active there.
+         * tiles, so every ref counts as active there. Batch BH W1: refs at
+         * indices past {@link #tileOwnedRefEnd()} (appended spawned/moved
+         * refs) read active exactly when their start-pose owner tile
+         * ({@link #ownerTileForAppendedRef}) exists and is not far; a far
+         * owner keeps the far reading (inactive), and no owner reads
+         * inactive. Owned-range readings are unchanged.
          */
         public boolean[] refActiveMask() {
             boolean[] mask = new boolean[refs.size()];
@@ -3780,6 +3831,12 @@ public final class EsmFile {
                     continue;
                 }
                 for (int i = tile.refStart; i < tile.refStart + tile.refs && i < mask.length; i++) {
+                    mask[i] = true;
+                }
+            }
+            for (int i = tileOwnedRefEnd(); i < mask.length; i++) {
+                GridTile owner = ownerTileForAppendedRef(refs.get(i));
+                if (owner != null && !owner.far) {
                     mask[i] = true;
                 }
             }

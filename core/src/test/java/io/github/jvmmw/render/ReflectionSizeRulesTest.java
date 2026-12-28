@@ -14,8 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * first option). Pure sizing rules plus the default-off gate, in the
  * ReflectionHorizonRulesTest shape; no GL. Gate-off dimensions must
  * reproduce the pre-lever {@code Math.max(1, window / 2)} exactly.
- * The alternate-frame option stays unimplemented (see
- * ReflectionSizeRules). No fps claim: the GL shot protocol in
+ * The alternate-frame option lives in ReflectionCadenceRules.
+ * No fps claim: the GL shot protocol in
  * docs/fps-improvement.md is still owed before enabling by default.
  */
 class ReflectionSizeRulesTest {

@@ -26,10 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ({@link CellSceneBuilder#shouldPlace}); absent remainders/resolver
  * leave the list byte-identical; an unresolved refId skips; a
  * deleted-referenced duplicate (same DATA-pose tag identity, AW
- * semantics) never appends, POS_ override included; exterior cells
- * append nothing (documented divergence: past-range indices would
- * parent to the last tile and read inactive in
- * {@code refActiveMask}).
+ * semantics) never appends, POS_ override included. Batch BH W1:
+ * exterior appends whose start grid a loaded tile covers join the
+ * placed list past the tile-owned ranges, parent by that owner
+ * tile (active owners read active in {@code refActiveMask}; far
+ * owners keep the inactive far reading and route far in
+ * {@code step}), while uncovered exterior refs (outside the built
+ * grid, or a tile-less exterior cell) append nothing. GL step
+ * routing itself remains owed to a GL harness.
  */
 class SpawnedRefPlacementTest {
 
@@ -49,6 +53,55 @@ class SpawnedRefPlacementTest {
 
     private static CellStateRemainders withSpawned(CellStateRemainders.SpawnedRef... spawned) {
         return new CellStateRemainders(List.of(), List.of(spawned), List.of(), List.of());
+    }
+
+    /** Center coordinate for grid index {@code gx} on either axis (8192-unit cells, LandRecord.CELL_SIZE). */
+    private static float gridCenterX(int gx) {
+        return (gx + 0.5f) * 8192f;
+    }
+
+    private static EsmFile.GridTile tile(int gx, int gy, boolean far, int refStart, int refs) {
+        EsmFile.GridTile tile = new EsmFile.GridTile();
+        tile.gridX = gx;
+        tile.gridY = gy;
+        tile.far = far;
+        tile.refStart = refStart;
+        tile.refs = refs;
+        return tile;
+    }
+
+    private static CellRef ownedRef(String refId, float x, float y) {
+        CellRef ref = new CellRef();
+        ref.refId = refId;
+        ref.pos[0] = x;
+        ref.pos[1] = y;
+        ref.startPos[0] = x;
+        ref.startPos[1] = y;
+        return ref;
+    }
+
+    /**
+     * Exterior center (3,-2) with tiles in build order partitioning
+     * refs[0,3): active (2,-2), active center (3,-2), far (4,-2).
+     */
+    private static EsmFile.LoadedCell exteriorCell() {
+        EsmFile.LoadedCell cell = new EsmFile.LoadedCell();
+        cell.interior = false;
+        cell.gridX = 3;
+        cell.gridY = -2;
+        cell.tiles.add(tile(2, -2, false, 0, 1));
+        cell.tiles.add(tile(3, -2, false, 1, 1));
+        cell.tiles.add(tile(4, -2, true, 2, 1));
+        cell.refs.add(ownedRef("neighbor_stat", gridCenterX(2), gridCenterX(-2)));
+        cell.refs.add(ownedRef("center_stat", gridCenterX(3), gridCenterX(-2)));
+        cell.refs.add(ownedRef("far_stat", gridCenterX(4), gridCenterX(-2)));
+        return cell;
+    }
+
+    private static CellStateRemainders.SpawnedRef spawnedAt(String refId, int frmr,
+                                                           float x, float y, float z) {
+        return new CellStateRemainders.SpawnedRef("E:3,-2",
+            frmr + ":" + refId + ":" + x + ":" + y + ":" + z, frmr, -1, refId, x, y, z, 1);
     }
 
     @Test
@@ -181,7 +234,8 @@ class SpawnedRefPlacementTest {
     }
 
     @Test
-    void exteriorAppendsNothing() {
+    void exteriorAppendsNothingWithoutTiles() {
+        // No tiles -> no owner tile covers the start grid -> fail-open absent.
         EsmFile.LoadedCell cell = interiorCell();
         cell.interior = false;
         cell.gridX = 3;
@@ -191,6 +245,102 @@ class SpawnedRefPlacementTest {
 
         assertEquals(0, CellSceneBuilder.appendSpawnedRefsTo(cell, withSpawned(tag), "E:3,-2", ALL));
         assertTrue(cell.refs.isEmpty());
+    }
+
+    @Test
+    void exteriorCenterTileRefAppendsActiveAndOwnedByCenter() {
+        EsmFile.LoadedCell cell = exteriorCell();
+        assertEquals(3, cell.tileOwnedRefEnd());
+        boolean[] before = cell.refActiveMask();
+        assertTrue(before[0]);
+        assertTrue(before[1]);
+        assertFalse(before[2]);
+
+        var tag = spawnedAt("spawned_rat", 900, gridCenterX(3), gridCenterX(-2), 100f);
+        assertEquals(1, CellSceneBuilder.appendSpawnedRefsTo(cell, withSpawned(tag), "E:3,-2", ALL));
+
+        assertEquals(4, cell.refs.size());
+        CellRef placed = cell.refs.get(3);
+        EsmFile.GridTile owner = cell.ownerTileForAppendedRef(placed);
+        assertSame(cell.tiles.get(1), owner);
+        assertEquals(3, owner.gridX);
+        assertEquals(-2, owner.gridY);
+        assertFalse(owner.far);
+        boolean[] mask = cell.refActiveMask();
+        assertTrue(mask[0]);
+        assertTrue(mask[1]);
+        assertFalse(mask[2]);
+        assertTrue(mask[3]);
+    }
+
+    @Test
+    void exteriorNeighborTileRefParentsByStartPosNotCenterOrLast() {
+        EsmFile.LoadedCell cell = exteriorCell();
+        // Tag targets the center cell store (E:3,-2) but its start pose
+        // sits in the active neighbor tile (2,-2), not the center tile
+        // and not the last (far) tile past-range indices used to hit.
+        var tag = spawnedAt("spawned_rat", 901, gridCenterX(2), gridCenterX(-2), 100f);
+
+        assertEquals(1, CellSceneBuilder.appendSpawnedRefsTo(cell, withSpawned(tag), "E:3,-2", ALL));
+
+        CellRef placed = cell.refs.get(3);
+        EsmFile.GridTile owner = cell.ownerTileForAppendedRef(placed);
+        assertSame(cell.tiles.get(0), owner);
+        assertEquals(2, owner.gridX);
+        assertTrue(cell.refActiveMask()[3]);
+    }
+
+    @Test
+    void exteriorFarTileRefAppendsOwnedByFarTileAndReadsInactive() {
+        EsmFile.LoadedCell cell = exteriorCell();
+        var tag = spawnedAt("spawned_rat", 902, gridCenterX(4), gridCenterX(-2), 100f);
+
+        assertEquals(1, CellSceneBuilder.appendSpawnedRefsTo(cell, withSpawned(tag), "E:3,-2", ALL));
+
+        // Appended and owned by its own far tile (step routes far
+        // owners to placeFarStat); the mask keeps the far reading.
+        CellRef placed = cell.refs.get(3);
+        EsmFile.GridTile owner = cell.ownerTileForAppendedRef(placed);
+        assertSame(cell.tiles.get(2), owner);
+        assertTrue(owner.far);
+        assertFalse(cell.refActiveMask()[3]);
+    }
+
+    @Test
+    void exteriorOutsideGridRefAppendsNothingAndStaysByteIdentical() {
+        EsmFile.LoadedCell cell = exteriorCell();
+        List<CellRef> beforeRefs = List.copyOf(cell.refs);
+        boolean[] beforeMask = cell.refActiveMask();
+        var tag = spawnedAt("spawned_rat", 903, gridCenterX(10), gridCenterX(10), 100f);
+
+        assertEquals(0, CellSceneBuilder.appendSpawnedRefsTo(cell, withSpawned(tag), "E:3,-2", ALL));
+        assertEquals(0, CellSceneBuilder.appendSpawnedRefsTo(cell, CellStateRemainders.empty(), "E:3,-2", ALL));
+
+        assertEquals(beforeRefs, cell.refs);
+        assertEquals(beforeMask.length, cell.refActiveMask().length);
+        assertTrue(java.util.Arrays.equals(beforeMask, cell.refActiveMask()));
+    }
+
+    @Test
+    void manuallyAppendedPastRangeRefUsesStartPosOwner() {
+        // The moved-append path (JvmMwApp) adds refs directly to
+        // refs, bypassing appendSpawnedRefsTo; the mask/owner layer
+        // must still resolve them by start pose, not live pos.
+        EsmFile.LoadedCell cell = exteriorCell();
+        CellRef movedActive = ownedRef("moved_thing", gridCenterX(4), gridCenterX(-2));
+        movedActive.startPos[0] = gridCenterX(2);
+        movedActive.startPos[1] = gridCenterX(-2);
+        cell.refs.add(movedActive);
+        CellRef movedFar = ownedRef("moved_far_thing", gridCenterX(3), gridCenterX(-2));
+        movedFar.startPos[0] = gridCenterX(4);
+        movedFar.startPos[1] = gridCenterX(-2);
+        cell.refs.add(movedFar);
+
+        assertSame(cell.tiles.get(0), cell.ownerTileForAppendedRef(movedActive));
+        assertSame(cell.tiles.get(2), cell.ownerTileForAppendedRef(movedFar));
+        boolean[] mask = cell.refActiveMask();
+        assertTrue(mask[3]);
+        assertFalse(mask[4]);
     }
 
     @Test

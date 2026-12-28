@@ -313,31 +313,46 @@ public final class CellSceneBuilder {
      * appended indices; refs appended after the loop has passed
      * them are never placed). {@code remainders} is the snapshot's
      * {@code cellRemainders()}; {@code cellKey} is that cell's key
-     * as seeded there ({@code "I:"+name} interior);
+     * as seeded there ({@code "I:"+name} interior,
+     * {@code "E:"+gridX+","+gridY} exterior -- the loaded center
+     * cell's key, while the ref's own tile is resolved from its
+     * start pose);
      * {@code resolvable} is
      * {@code SpawnedRefBodies.presenceIn(cell.objects, cell.npcs,
      * cell.creatures)}, so an unresolvable refId skips fail-open
      * exactly as upstream drops it. Returns how many refs appended.
      *
-     * <p>Interior only, by construction. Interior loads have no
-     * tiles: {@link #tileParentForRef} returns the building root,
-     * {@code LoadedCell.refActiveMask} reads every ref active, and
-     * the kept-tile/far dispatch in {@link #step} never engages, so
-     * an appended ref places identically to an ESM ref. Exterior
-     * appends are NOT provably safe in owned code: an index past
-     * every tile range parent to the last tile's node (kept tiles
-     * then silently skip it, far tiles route it to the visual-only
-     * {@link #placeFarStat}), and {@code refActiveMask} marks it
-     * inactive, hiding it from active-only resolution. Exterior
-     * spawned placement stays a documented divergence until the
-     * tile-range/mask support lands outside this slice. A deleted-
-     * referenced spawned duplicate never appends: the tag-level
-     * AW check below uses the DATA-pose takeKey both tags carry,
-     * so it holds in either suppression call order and under a
-     * {@code POS_} override (which moves the synthesized ref's
-     * start-pose key off the tag key). Null remainders/resolver,
-     * an exterior cell, or no tags for the cell appends nothing
-     * and mutates nothing -- placement stays byte-identical.
+     * <p>Interior loads have no tiles: {@link #tileParentForRef}
+     * returns the building root, {@code LoadedCell.refActiveMask}
+     * reads every ref active, and the kept-tile/far dispatch in
+     * {@link #step} never engages, so an appended ref places
+     * identically to an ESM ref (unchanged by Batch BH W1).
+     * Exterior loads (Batch BH W1): an appended ref's index sits
+     * past every tile-owned range, so it is parented by its
+     * start-pose tile instead -- {@link #tileParentForRef} resolves
+     * the owner tile via {@code LoadedCell.ownerTileForAppendedRef}
+     * and returns that tile's node (an active owner places fully
+     * via {@link #place}; a far owner keeps the current far
+     * behavior, routing to the visual-only {@link #placeFarStat}
+     * under its own far tile), and {@code refActiveMask} reads it
+     * active exactly when the owner tile is active. A kept owner
+     * tile skips it in {@code step} exactly like its ESM refs (the
+     * transferred subtree already carries it when the previous
+     * load appended it too). An exterior ref whose start grid no
+     * loaded tile covers (outside the built grid, or a tile-less
+     * exterior cell) never appends here -- fail-open absent, as
+     * before. Upstream has no appended-ref index-range concept
+     * (a moved ref joins the target store's merged list by
+     * pointer, {@code updateMergedRefs}, cellstore.cpp:576-583
+     * @ f4bec41); this parenting is Java-side correctness, not
+     * upstream parity. A deleted-referenced spawned duplicate
+     * never appends: the tag-level AW check below uses the
+     * DATA-pose takeKey both tags carry, so it holds in either
+     * suppression call order and under a {@code POS_} override
+     * (which moves the synthesized ref's start-pose key off the
+     * tag key). Null remainders/resolver, an uncovered exterior
+     * ref, or no tags for the cell appends nothing and mutates
+     * nothing -- placement stays byte-identical.
      */
     public int appendSpawnedRefs(EsmFile.LoadedCell target,
                                  io.github.jvmmw.save.CellStateRemainders remainders, String cellKey,
@@ -349,7 +364,7 @@ public final class CellSceneBuilder {
     static int appendSpawnedRefsTo(EsmFile.LoadedCell target,
                                    io.github.jvmmw.save.CellStateRemainders remainders, String cellKey,
                                    java.util.function.Predicate<String> resolvable) {
-        if (target == null || remainders == null || resolvable == null || !target.interior) {
+        if (target == null || remainders == null || resolvable == null) {
             return 0;
         }
         List<io.github.jvmmw.save.CellStateRemainders.SpawnedRef> tags = new ArrayList<>();
@@ -366,6 +381,14 @@ public final class CellSceneBuilder {
         for (io.github.jvmmw.save.SpawnedRefBodies.Synthesized body : synthesis.refs()) {
             CellRef ref = body.ref();
             if (hasRefWithKey(target, ref.takeKey())) {
+                continue;
+            }
+            // Batch BH W1: exterior refs append only when a loaded
+            // tile covers their start grid (active owners place
+            // fully, far owners keep far visual-only routing);
+            // uncovered refs stay absent, byte-identical to the
+            // interior-gated form. Interior refs append unchanged.
+            if (!target.interior && target.ownerTileForAppendedRef(ref) == null) {
                 continue;
             }
             target.refs.add(ref);
@@ -569,6 +592,7 @@ public final class CellSceneBuilder {
         farPending.clear();
         farPendingTileKey = Long.MIN_VALUE;
         farPendingNode = null;
+        activePending.clear();
         farRetainedByTile.clear();
         farRetainedByRef.clear();
         pendingFarRebuild.clear();
@@ -823,6 +847,23 @@ public final class CellSceneBuilder {
             placeTileIndex++;
         }
         EsmFile.GridTile tile = cell.tiles.get(placeTileIndex);
+        // Batch BH W1: an index past the last tile's owned range is
+        // an appended spawned/moved ref (owned indices never reach
+        // here past their tile, and the cursor only stops short of
+        // the range end on the last tile). Parent it by its
+        // start-pose owner tile instead of the last tile: an active
+        // owner places fully under its own node, a far owner keeps
+        // the far visual-only routing under its own far node, and
+        // no owner falls back to the building root as before.
+        if (placeTileIndex == cell.tiles.size() - 1
+                && index >= tile.refStart + tile.refs) {
+            CellRef ref = index >= 0 && index < cell.refs.size() ? cell.refs.get(index) : null;
+            EsmFile.GridTile owner = cell.ownerTileForAppendedRef(ref);
+            if (owner == null) {
+                return buildingRoot;
+            }
+            return tileNodes.getOrDefault(gridKeyOf(owner.gridX, owner.gridY), buildingRoot);
+        }
         if (index < tile.refStart) {
             return buildingRoot;
         }
@@ -875,6 +916,7 @@ public final class CellSceneBuilder {
                         || gridKeyOf(refTile.gridX, refTile.gridY) != farPendingTileKey)) {
                     flushFarChunk();
                 }
+                flushActiveMergeIfTileChanged();
                 if (placeParent.tile && isKept(placeParent.tileGx, placeParent.tileGy)) {
                     refIndex++;
                     if (System.nanoTime() - start >= budgetNanos) {
@@ -896,6 +938,7 @@ public final class CellSceneBuilder {
                 }
             }
             flushFarChunk();
+            flushActiveMerge();
             if (!bakeGroundcover(start, budgetNanos)) {
                 return false;
             }
@@ -3862,6 +3905,209 @@ public final class CellSceneBuilder {
         return true;
     }
 
+    // --- BH W2 active-stat merge region (lever 1 first slice) ---
+    // Gate jvmmw.debug.mergeActiveStatics, default off: with the gate
+    // off, tryQueueActiveMerge returns before touching anything and the
+    // placed instance keeps its individual meshes byte-identically.
+    // When on, benign STAT placements on the outermost active ring are
+    // baked per tile at full geometry (same FarMerger/material copy as
+    // far chunks, but farChunk stays false so reflection/shadow treat
+    // them as ordinary statics). The placed node stays as a meshless
+    // carrier, so collision (Pending node world pose), lights, and
+    // nodeByRef identity are unchanged. Not retained in the far
+    // rebuild maps: kept-tile far transitions keep this chunk, and a
+    // later live toggle of a merged ref does not hide its baked
+    // geometry (documented limitation; gate is opt-in).
+    private static final boolean MERGE_ACTIVE_STATICS = ActiveMergeRules.parseGate(
+        System.getProperty("jvmmw.debug.mergeActiveStatics"));
+
+    private record ActivePending(String mesh, Matrix4 local, SceneNode inst,
+                                 SceneNode tileNode, long tileKey) {
+    }
+
+    private final List<ActivePending> activePending = new ArrayList<>();
+    private final List<MeshGpu> activeChunkMeshes = new ArrayList<>();
+
+    /** Queue a just-placed STAT for active-tile merge if every benign gate passes. */
+    private void tryQueueActiveMerge(EsmObject obj, CellRef ref, SceneNode inst,
+            String mesh, CollisionMesh col) {
+        if (!MERGE_ACTIVE_STATICS || cell == null || cell.interior
+                || placeParent == null || !placeParent.tile) {
+            return;
+        }
+        int cheb = ActiveMergeRules.chebyshev(
+            placeParent.tileGx - cell.gridX, placeParent.tileGy - cell.gridY);
+        if (!ActiveMergeRules.eligible(MERGE_ACTIVE_STATICS, cell.interior, false,
+                cheb, activeRadiusOf(), "STAT".equals(obj.rec),
+                EsmObject.isTakeable(obj) || EsmObject.isBook(obj), livePose(obj, ref))) {
+            return;
+        }
+        if (col.hasAnimatedGeometry() || col.hasSkinnedGeometry()
+                || hasBoundAmbientHolder(inst) || hasMorphOrSkin(inst)) {
+            return;
+        }
+        Matrix4 local = new Matrix4();
+        EsmTransforms.setLocal(local, ref.pos, ref.rot, ref.scale);
+        activePending.add(new ActivePending(mesh, local, inst, placeParent,
+            gridKeyOf(placeParent.tileGx, placeParent.tileGy)));
+    }
+
+    private int activeRadiusOf() {
+        int radius = 0;
+        if (cell != null) {
+            for (EsmFile.GridTile tile : cell.tiles) {
+                if (!tile.far) {
+                    radius = Math.max(radius, ActiveMergeRules.chebyshev(
+                        tile.gridX - cell.gridX, tile.gridY - cell.gridY));
+                }
+            }
+        }
+        return radius;
+    }
+
+    private boolean hasBoundAmbientHolder(SceneNode inst) {
+        java.util.Set<SceneNode> subtree = Collections.newSetFromMap(new IdentityHashMap<>());
+        collectSubtree(inst, subtree);
+        for (PendingAmbient pa : pendingAmbient) {
+            if (subtree.contains(pa.node)) {
+                return true;
+            }
+        }
+        for (PendingAmbient pa : ambientPlayers) {
+            if (subtree.contains(pa.node)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void collectSubtree(SceneNode node, java.util.Set<SceneNode> out) {
+        out.add(node);
+        for (SceneNode child : node.children) {
+            collectSubtree(child, out);
+        }
+    }
+
+    private static boolean hasMorphOrSkin(SceneNode node) {
+        for (MeshInstance mi : node.meshes) {
+            if (mi.mesh != null && (mi.mesh.morphTargets != null || mi.mesh.hasSkinBones())) {
+                return true;
+            }
+        }
+        for (SceneNode child : node.children) {
+            if (hasMorphOrSkin(child)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void stripMeshes(SceneNode node) {
+        node.meshes.clear();
+        for (SceneNode child : node.children) {
+            stripMeshes(child);
+        }
+    }
+
+    /** Flush only when the step loop has moved past the pending tile. */
+    private void flushActiveMergeIfTileChanged() {
+        if (activePending.isEmpty() || placeParent == null || !placeParent.tile) {
+            flushActiveMerge();
+            return;
+        }
+        long cur = gridKeyOf(placeParent.tileGx, placeParent.tileGy);
+        if (cur != activePending.get(0).tileKey()) {
+            flushActiveMerge();
+        }
+    }
+
+    /** Bake queued active placements per tile; strip a carrier only on per-placement success. */
+    private void flushActiveMerge() {
+        if (activePending.isEmpty()) {
+            return;
+        }
+        try {
+            Map<Long, Map<String, FarGroup>> byTile = new java.util.LinkedHashMap<>();
+            Map<Long, SceneNode> tileNodesByKey = new java.util.LinkedHashMap<>();
+            List<ActivePending> done = new ArrayList<>();
+            for (ActivePending p : activePending) {
+                try {
+                    SceneNode template = GpuCache.meshTemplate(
+                        TexturePaths.normalizeMeshPath(p.mesh));
+                    Map<String, FarGroup> groups = byTile.computeIfAbsent(
+                        p.tileKey(), k -> new java.util.LinkedHashMap<>());
+                    tileNodesByKey.put(p.tileKey(), p.tileNode());
+                    appendActiveTemplate(groups, template, p.local(), true, p.tileNode());
+                    done.add(p);
+                } catch (Exception e) {
+                    skippedNif++;
+                    log.append("active merge fail ").append(p.mesh).append(' ')
+                        .append(e.getMessage()).append('\n');
+                    Gdx.app.error("CellSceneBuilder", "active merge " + p.mesh, e);
+                }
+            }
+            for (Map.Entry<Long, Map<String, FarGroup>> e : byTile.entrySet()) {
+                for (FarGroup group : e.getValue().values()) {
+                    emitActiveGroup(group, tileNodesByKey.get(e.getKey()));
+                }
+                SceneNode tileNode = tileNodesByKey.get(e.getKey());
+                if (tileNode != null) {
+                    tileNode.rebuildChunkBounds();
+                }
+            }
+            for (ActivePending p : done) {
+                stripMeshes(p.inst());
+            }
+        } finally {
+            activePending.clear();
+        }
+    }
+
+    private void appendActiveTemplate(Map<String, FarGroup> groups, SceneNode node,
+            Matrix4 parent, boolean root, SceneNode tileNode) {
+        Matrix4 m = root ? new Matrix4(parent) : new Matrix4(parent).mul(node.local);
+        if (!node.skipMeshes) {
+            for (int i = 0; i < node.meshes.size(); i++) {
+                appendActiveMesh(groups, node.meshes.get(i).mesh, m, tileNode);
+            }
+        }
+        for (int i = 0; i < node.children.size(); i++) {
+            appendActiveTemplate(groups, node.children.get(i), m, false, tileNode);
+        }
+    }
+
+    private void appendActiveMesh(Map<String, FarGroup> groups, MeshGpu src,
+            Matrix4 m, SceneNode tileNode) {
+        if (src.verts == null || src.indices == null) {
+            return;
+        }
+        FarGroup group = groups.computeIfAbsent(farSignature(src), k -> new FarGroup(src));
+        if (group.merger.tryAppend(src.verts, src.indices, m)) {
+            return;
+        }
+        emitActiveGroup(group, tileNode);
+        if (group.merger.tryAppend(src.verts, src.indices, m)) {
+            return;
+        }
+        int total = src.verts.length / MeshGpu.STRIDE_FLOATS;
+        for (int from = 0; from < total; from += 65000) {
+            group.merger.appendRange(src.verts, src.indices, m, from, Math.min(total, from + 65000));
+            emitActiveGroup(group, tileNode);
+        }
+    }
+
+    private void emitActiveGroup(FarGroup group, SceneNode tileNode) {
+        if (group.merger.vertCount == 0 || tileNode == null) {
+            return;
+        }
+        MeshGpu mesh = new MeshGpu(group.merger.trimVerts(), group.merger.trimIndices());
+        copyFarMaterial(mesh, group.src);
+        activeChunkMeshes.add(mesh);
+        tileNode.meshes.add(new MeshInstance(mesh));
+        group.merger.reset();
+    }
+    // --- end BH W2 active-stat merge region ---
+
     /**
      * Merge groundcover instances into the far chunks tile by tile (batch
      * next25; collectInstances port in GroundcoverPlacer). Runs after the
@@ -4547,6 +4793,7 @@ public final class CellSceneBuilder {
                     livePose(obj, ref) || col.hasAnimatedGeometry(), ref,
                     CollisionMesh.resolveAnimatedNodes(inst, col.geometries)));
             }
+            tryQueueActiveMerge(obj, ref, inst, mesh, col);
             placed++;
             if ("STAT".equals(obj.rec)) {
                 placedStat++;
@@ -4806,6 +5053,11 @@ public final class CellSceneBuilder {
             mesh.dispose();
         }
         farChunkMeshes.clear();
+        for (MeshGpu mesh : activeChunkMeshes) {
+            mesh.dispose();
+        }
+        activeChunkMeshes.clear();
+        activePending.clear();
         waterMesh.dispose();
         mannequin.dispose();
     }

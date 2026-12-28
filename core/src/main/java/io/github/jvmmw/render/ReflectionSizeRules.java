@@ -16,11 +16,13 @@ package io.github.jvmmw.render;
  * ({@code DebugVars.reflectionHorizon}) keys off the same walk, so
  * neither needs changes when the map shrinks.
  *
- * <p>The alternate-frame option from the same lever is deliberately
- * not taken here: there is no frame counter in ForwardRenderer today,
- * and skipping the mirror pass would need stale-target validity
- * rules (first frame, resize, gate toggle) on top of the water-hold
- * bookkeeping. Quarter-res needs none of that.
+ * <p>The alternate-frame option from the same lever lives in
+ * {@link ReflectionCadenceRules} (gate {@code reflectionAlternateFrame},
+ * off by default): a frame counter plus stale-target validity rules
+ * (first frame, resize or divisor toggle, water-state change) on top
+ * of the water-hold bookkeeping. Sizing stays here so the two levers
+ * compose: a divisor change reports as a size change and forces a
+ * fresh mirror that frame.
  */
 public final class ReflectionSizeRules {
     /** Window divisor at the default (half resolution). */
