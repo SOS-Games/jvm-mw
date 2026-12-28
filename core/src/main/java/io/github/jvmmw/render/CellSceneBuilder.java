@@ -1585,29 +1585,24 @@ public final class CellSceneBuilder {
             commitLandOrder = new ArrayList<>(landKeptTileKeys);
         }
         if (commitStage == COMMIT_KEPT_TILES) {
-            while (commitCursor < commitTileOrder.size()) {
-                long key = commitTileOrder.get(commitCursor);
+            // Bulk drain per tile, never budgeted mid-tile or
+            // mid-stage: the old root keeps rendering until install,
+            // so spreading this move across frames empties the live
+            // world tile by tile (only water left on screen) while
+            // the commit crawls at the play budget. The move itself
+            // is pointer work; one bounds rebuild per tile follows.
+            for (long key : commitTileOrder) {
                 SceneNode oldTile = keepFrom.tileNodes.get(key);
                 SceneNode mine = tileNodes.get(key);
-                if (oldTile == null || mine == null) {
-                    commitCursor++;
+                if (oldTile == null || mine == null || oldTile.children.isEmpty()) {
                     continue;
                 }
-                while (!oldTile.children.isEmpty()) {
-                    SceneNode child = oldTile.children.get(0);
-                    child.removeFromParent();
+                java.util.List<SceneNode> moving = new java.util.ArrayList<>(oldTile.children);
+                oldTile.children.clear();
+                for (SceneNode child : moving) {
                     mine.addChild(child);
-                    if (!oldTile.children.isEmpty()
-                            && System.nanoTime() - sliceStartNs >= budgetNs) {
-                        return false;
-                    }
                 }
                 mine.rebuildChunkBounds();
-                commitCursor++;
-                if (commitCursor < commitTileOrder.size()
-                        && System.nanoTime() - sliceStartNs >= budgetNs) {
-                    return false;
-                }
             }
             commitStage = COMMIT_LAND_TILES;
             commitCursor = 0;
@@ -1631,10 +1626,9 @@ public final class CellSceneBuilder {
                         break;
                     }
                 }
-                if (commitCursor < commitLandOrder.size()
-                        && System.nanoTime() - sliceStartNs >= budgetNs) {
-                    return false;
-                }
+                // No budget return here either: a half-moved land
+                // set leaves the live old root terrain-less for as
+                // long as the commit crawls (see kept-tiles note).
             }
             commitStage = COMMIT_DOORS;
             commitCursor = 0;

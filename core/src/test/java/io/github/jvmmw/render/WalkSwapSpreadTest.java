@@ -273,9 +273,13 @@ class WalkSwapSpreadTest {
             calls++;
             if (!done && !sawYield) {
                 sawYield = true;
-                // Mid-flight: no child lost or duplicated, cursors retained.
+                // Mid-flight: no child lost or duplicated. The kept-tile
+                // move itself is atomic (bulk drain): spreading it across
+                // frames emptied the still-rendered old root tile by tile
+                // in play, so after the first yield tile A is fully moved
+                // while later stages (registries) still spread.
                 assertEquals(3, budgeted.aOld.children.size() + budgeted.aNew.children.size());
-                assertTrue(budgeted.aNew.children.size() < 3, "kept-tile move must spread");
+                assertEquals(3, budgeted.aNew.children.size());
                 assertTrue(field(budgeted.newB, "commitStage").getInt(budgeted.newB) < 12);
             }
         }

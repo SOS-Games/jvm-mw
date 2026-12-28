@@ -7902,7 +7902,8 @@ public final class NpcMannequin {
             }
             pickBox.inf();
             actor.placed.collectAabb(pickBox);
-            if (!pickBox.isValid() || !Intersector.intersectRayBounds(pickRay, pickBox, pickHit)) {
+            clampPickBoxToCapsule(actor);
+            if (!Intersector.intersectRayBounds(pickRay, pickBox, pickHit)) {
                 continue;
             }
             float dist = origin.dst(pickHit);
@@ -10013,6 +10014,33 @@ public final class NpcMannequin {
         return pick;
     }
 
+    /**
+     * Clamps {@link #pickBox} (the mesh-union box just collected) to a
+     * body capsule at the actor's tesPos. GPU-fed skin bounds are
+     * bind-pose verts under animated bone worlds, so the union can
+     * sprawl well past the body and the caption popped up before
+     * the crosshair reached the actor; upstream picks the Bullet
+     * capsule. An emptied clamp falls back to the capsule alone.
+     */
+    private void clampPickBoxToCapsule(NpcActor actor) {
+        float capR = 48f * Math.max(actor.sx, actor.sy);
+        float capLoY = actor.tesPos[2] - 8f * actor.sz;
+        float capHiY = actor.tesPos[2] + 190f * actor.sz;
+        if (pickBox.isValid()) {
+            pickBox.min.x = Math.max(pickBox.min.x, actor.tesPos[0] - capR);
+            pickBox.max.x = Math.min(pickBox.max.x, actor.tesPos[0] + capR);
+            pickBox.min.y = Math.max(pickBox.min.y, capLoY);
+            pickBox.max.y = Math.min(pickBox.max.y, capHiY);
+            pickBox.min.z = Math.max(pickBox.min.z, -actor.tesPos[1] - capR);
+            pickBox.max.z = Math.min(pickBox.max.z, -actor.tesPos[1] + capR);
+        }
+        if (!pickBox.isValid()) {
+            pickBox.set(
+                new Vector3(actor.tesPos[0] - capR, capLoY, -actor.tesPos[1] - capR),
+                new Vector3(actor.tesPos[0] + capR, capHiY, -actor.tesPos[1] + capR));
+        }
+    }
+
     private NpcActor closestHit(Vector3 origin, Vector3 direction, float maxDist) {
         pickRay.set(origin, direction);
         NpcActor best = null;
@@ -10023,7 +10051,8 @@ public final class NpcMannequin {
             }
             pickBox.inf();
             actor.placed.collectAabb(pickBox);
-            if (!pickBox.isValid() || !Intersector.intersectRayBounds(pickRay, pickBox, pickHit)) {
+            clampPickBoxToCapsule(actor);
+            if (!Intersector.intersectRayBounds(pickRay, pickBox, pickHit)) {
                 continue;
             }
             float dist = origin.dst(pickHit);
