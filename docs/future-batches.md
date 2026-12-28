@@ -596,6 +596,22 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BF — shipped, with seams left
+
+Converted saves now place their spawned objects in interior
+cells: synthesized refs join the loaded cell before placement,
+with deleted duplicates excluded and re-appends idempotent.
+Moved objects resolve through the same path — retained bodies
+directly, the rest via a source-cell ESM lookup (the app loads
+the source cell and matches by reference number); unresolved
+entries stay out, fail-open. Exterior placement remains gated
+off: appended refs sit past the tile ranges and read as
+inactive until tile parenting learns to route them by position.
+Particles now bounce off their collision planes and spheres
+with the model's bounce factor (upstream bounce-only semantics;
+spawn/die-on-collision stay parsed-but-unplayed, as upstream).
+Left behind: exterior placement, the pool below.
+
 ### Batch BE — shipped, with seams left
 
 The container respawn pass is wired: at each cell load, flagged
@@ -793,9 +809,8 @@ VISUAL need a GL run to confirm.
 - Decoded-Lua remainders: RefNum generator owner + seed at
   runtime, timer re-arm + event redelivery (sim-time consumer
   wired BC). M
-- Spawned/moved placement wiring: append synthesized refs at
-  cell load (exterior tile parenting check + GL pass owed;
-  rules shipped BB). M
+- Exterior spawned/moved placement: tile parenting by position
+  for appended refs (interior wired BF). M
 - Alternate-frame reflection (lever 2 second half; quarter
   resolution gated BE). S
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
@@ -814,8 +829,8 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA scene-body placement (rules BB; container respawn pass
-  wired BE);
+  CSTA exterior scene-body placement (interior BB/BF; container
+  respawn pass wired BE);
   decoded-Lua remainders above (faction AL, quest AN, dialogue
   AQ, globals AR, CSTA core
   AS, version gate 31..37 AU, CSTA parse+sinks AV/AW + water AY,
