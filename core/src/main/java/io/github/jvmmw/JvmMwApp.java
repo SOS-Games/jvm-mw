@@ -2892,6 +2892,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.applySavedDeadStamps(currentCellRemainders(),
                 loadedCell.interior ? "I:" + loadedCell.name
                     : "E:" + loadedCell.gridX + "," + loadedCell.gridY);
+            // Batch BU: moved-in corpses carry source-cell stamps.
+            cellBuilder.applyMovedDeadStamps(currentCellRemainders(),
+                loadedCell.interior ? "I:" + loadedCell.name
+                    : "E:" + loadedCell.gridX + "," + loadedCell.gridY,
+                (sourceCellKey, refIndex, refContentFile) -> resolveMovedEsmPlacement(
+                    sourceCellKey, refIndex));
             cellBuilder.setMerchantRestorer(id -> {
                 ContainerStore fb = merchantFallbackStores.get(id);
                 return fb == null ? null
@@ -2946,6 +2952,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 "E:" + loadedCell.gridX + "," + loadedCell.gridY);
             cellBuilder.applySavedDeadStamps(currentCellRemainders(),
                 "E:" + loadedCell.gridX + "," + loadedCell.gridY);
+            // Batch BU: moved-in corpses carry source-cell stamps.
+            cellBuilder.applyMovedDeadStamps(currentCellRemainders(),
+                "E:" + loadedCell.gridX + "," + loadedCell.gridY,
+                (sourceCellKey, refIndex, refContentFile) -> resolveMovedEsmPlacement(
+                    sourceCellKey, refIndex));
             cellBuilder.setMerchantRestorer(id -> {
                 ContainerStore fb = merchantFallbackStores.get(id);
                 return fb == null ? null
@@ -16104,6 +16115,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             menuTextures == null ? null : menuTextures.titlePlate(),
             BookWindowScreen.SoundHook.NO_OP, true);
         journal.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
+        journal.setSettingsStore(settingsStore);
         journal.setListener(new JournalWindowScreen.Listener() {
             @Override
             public void onCloseRequest() {
@@ -17431,6 +17443,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         });
         // Tracked-window rects load once from [Windows] (settings-default.cfg @ f4bec41).
         loot.setSettingsStore(settingsStore);
+        loot.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         character.setSettingsStore(settingsStore);
         inventory.setSettingsStore(settingsStore);
         dialogue.setSettingsStore(settingsStore);

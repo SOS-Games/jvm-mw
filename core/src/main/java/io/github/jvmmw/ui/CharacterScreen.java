@@ -398,6 +398,29 @@ public final class CharacterScreen extends UiScreen {
         body.add(content);
         titlePlate.setText("Character");
         window.pack();
+        // pack() shrinks the frame back to the content, losing a
+        // user-grown size until the next onResize re-applies it.
+        // Pane mode has no such gap (show(SheetData) builds at
+        // curW/curH), so re-apply here as onResize's fallback
+        // branch does.
+        applyFallbackUserSize(stageW(), stageH());
+    }
+
+    // Fallback-frame user size after a pack (see show(List, Skin)
+    // and onResize): the grown size clamped [design size, stage],
+    // unless the maximized tracked rect wins.
+    private void applyFallbackUserSize(float sw, float sh) {
+        if (sw <= 0f || sh <= 0f || (userW <= 0f && userH <= 0f)) {
+            return;
+        }
+        if (winSettings != null && winSettings.isMaximized()) {
+            return;
+        }
+        float uw = userW > 0f
+            ? clampUserSize(userW, WINDOW_W, sw) : window.getWidth();
+        float uh = userH > 0f
+            ? clampUserSize(userH, WINDOW_H, sh) : window.getHeight();
+        window.setSize(uw, uh);
     }
 
     /**
@@ -839,14 +862,7 @@ public final class CharacterScreen extends UiScreen {
                 Math.max(0f, Math.min(rect[1] + rect[3] - curH, stageHeight - curH)));
         } else {
             UiWindow.packFit(window, stageWidth, stageHeight);
-            boolean maximized = winSettings != null && winSettings.isMaximized();
-            if (!maximized && (userW > 0f || userH > 0f)) {
-                float uw = userW > 0f
-                    ? clampUserSize(userW, WINDOW_W, stageWidth) : window.getWidth();
-                float uh = userH > 0f
-                    ? clampUserSize(userH, WINDOW_H, stageHeight) : window.getHeight();
-                window.setSize(uw, uh);
-            }
+            applyFallbackUserSize(stageWidth, stageHeight);
             // Inset 12px at top so the caption plate stays on screen.
             window.setPosition(0f, stageHeight - window.getHeight() - 12f);
         }

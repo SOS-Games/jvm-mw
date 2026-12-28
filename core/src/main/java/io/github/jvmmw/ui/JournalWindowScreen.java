@@ -12,6 +12,8 @@ import io.github.sosgames.engine.ui.ClippedGroup;
 
 import io.github.sosgames.engine.ui.Divider;
 
+import io.github.sosgames.engine.ui.UiScale;
+
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
@@ -166,6 +168,17 @@ public final class JournalWindowScreen extends UiScreen {
     // so a grown frame survives mode-switch packs.
     private float userW;
     private float userH;
+    // Retained so border resizes persist (bound in
+    // setSettingsStore); null until bound (persisting no-ops).
+    private WindowRectStore rectStore;
+    // Saved regular rect fractions ([Windows] journal x/y/w/h),
+    // loaded once in setSettingsStore and following every accepted
+    // resize. hasSavedRect false = no saved rect (packed+centered).
+    private float savedX;
+    private float savedY;
+    private float savedW;
+    private float savedH;
+    private boolean hasSavedRect;
     // Last resize pointer name applied by hover, or null.
     private String hoverCursor;
 
@@ -326,6 +339,30 @@ public final class JournalWindowScreen extends UiScreen {
         this.itemDragActive = Objects.requireNonNull(itemDragActive, "itemDragActive");
     }
 
+    /**
+     * Load the saved regular rect fractions once; never reloaded
+     * on resize (accepted resizes update the cache in
+     * persistResizeRect). Unlike MapScreen/CharacterScreen there
+     * is no move drag, maximize, pin or hidden gesture to bind:
+     * upstream journal (@ f4bec41) is a BookWindowBase centered in
+     * its ctor (journalwindow.cpp:96) with no tracked-window
+     * setting values, so only resize persistence carries over.
+     * Accepted resizes therefore keep the resized position (edge
+     * drags move the origin); with no saved rect the window keeps
+     * its packed, centered placement.
+     */
+    public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
+        rectStore = WindowRectStore.forJournal(store);
+        var loaded = rectStore.load("journal");
+        if (loaded != null) {
+            savedX = loaded.x();
+            savedY = loaded.y();
+            savedW = loaded.w();
+            savedH = loaded.h();
+            hasSavedRect = true;
+        }
+    }
+
     private float stageW() {
         var stage = window.getStage();
         return stage != null ? stage.getWidth() : lastStageW;
@@ -411,6 +448,26 @@ public final class JournalWindowScreen extends UiScreen {
         window.setSize(cw, ch);
         window.setPosition(WindowChrome.clampX(x, cw, sw), WindowChrome.clampY(y, ch, sh));
         window.validate();
+        persistResizeRect(sw, sh);
+    }
+
+    // Persists the accepted rect as regular fractions through the
+    // journal WindowRectStore (MapScreen.persistResizeRect pattern;
+    // regular-save clears the maximized flag there, mirrored in
+    // WindowRectStore.forJournal). The cache follows the save so
+    // the next onResize restores this rect instead of recenter.
+    private void persistResizeRect(float sw, float sh) {
+        if (rectStore == null) {
+            return;
+        }
+        var fractions = WindowChrome.toFractions(
+                window.getX(), window.getY(), window.getWidth(), window.getHeight(), sw, sh);
+        rectStore.save("journal", fractions);
+        savedX = fractions.x();
+        savedY = fractions.y();
+        savedW = fractions.w();
+        savedH = fractions.h();
+        hasSavedRect = true;
     }
 
     private static float clampUserSize(float proposed, float pref, float stage) {
@@ -433,6 +490,27 @@ public final class JournalWindowScreen extends UiScreen {
             window.setSize(cw, ch);
             window.validate();
         }
+    }
+
+    // Re-apply the saved regular rect after packFit: fractionRect
+    // inverts toFractions inside the view, then the containment
+    // clamps apply (packed size floor of the current mode, stage
+    // ceiling, position clamped on-stage), so a saved rect can
+    // never shrink the spread or leave the stage. Returns false
+    // with no saved rect, keeping the centered placement.
+    private boolean applySavedRect(float stageWidth, float stageHeight) {
+        if (!hasSavedRect || stageWidth <= 0f || stageHeight <= 0f) {
+            return false;
+        }
+        float[] rect = UiScale.fractionRect(savedX, savedY, savedW, savedH,
+                stageWidth, stageHeight);
+        float cw = clampUserSize(rect[2], window.getPrefWidth(), stageWidth);
+        float ch = clampUserSize(rect[3], window.getPrefHeight(), stageHeight);
+        window.setSize(cw, ch);
+        window.setPosition(WindowChrome.clampX(rect[0], cw, stageWidth),
+                WindowChrome.clampY(rect[1], ch, stageHeight));
+        window.validate();
+        return true;
     }
 
     private Group pageContainer(int width, int height) {
@@ -1009,12 +1087,20 @@ public final class JournalWindowScreen extends UiScreen {
         }
     }
 
-    /** Center the pane for this stage size, clamped on-stage. */
+    /**
+     * Center the pane for this stage size, clamped on-stage. A
+     * saved regular rect (setSettingsStore load or an accepted
+     * resize) wins over recenter, size and position alike, as the
+     * tracked rect does in MapScreen.onResize.
+     */
     public void onResize(float stageWidth, float stageHeight) {
         lastStageW = stageWidth;
         lastStageH = stageHeight;
         UiWindow.packFit(window, stageWidth, stageHeight);
         applyUserSize(stageWidth, stageHeight);
+        if (applySavedRect(stageWidth, stageHeight)) {
+            return;
+        }
         window.setPosition(
             WindowChrome.clampX(stageWidth * 0.5f - window.getWidth() * 0.5f,
                 window.getWidth(), stageWidth),

@@ -119,6 +119,51 @@ import java.util.function.Predicate;
  * ({@code JvmMwApp.findTeleportDoor},
  * {@code AppWorld.resolveExplicit}) read them inactive until
  * the integrator handles tile parenting/activation there.
+ *
+ * <p>Batch BU (moved dead stamps): a changed moved ref saves
+ * its {@code OBJE} body in the <em>source</em> {@code CSTA}
+ * ({@code cellstore.cpp:146-175 @ f4bec41}), CreatureStats
+ * tail included, and the converter captures its dead stamp
+ * under that source cell + DATA-pose takeKey exactly like a
+ * placed ref ({@code OmwSaveConverter} dead-stamp capture).
+ * On read the source {@code OBJE} loads into the source
+ * store ({@code cellstore.cpp:1050-1087}), then the
+ * {@code MVRF} loop {@code moveTo}s the same live object to
+ * the target store (:1089-1131, :498-535 @ f4bec41), so the
+ * {@code AFLG} Dead bit + {@code DTIM} stamp
+ * ({@code components/esm3/creaturestats.cpp:60-61,101-104}
+ * load / :227-228,251-252 save @ f4bec41) travel with the
+ * ref into the target's merged list (:576-583). The placed-ref
+ * restore (Batch BS) keys stamps by the cell being loaded,
+ * so it never matches a moved-in actor: its stamp lives
+ * under the <em>source</em> cell. {@link Appearance#deadStamp}
+ * closes that gap with the same {@code cellKey+takeKey}
+ * lookup ({@link CellStateRemainderSection#deadStampFor})
+ * keyed by {@code sourceCellKey + takeKey} instead --
+ * {@code takeKey} here is the DATA-pose identity every
+ * resolved appearance already carries (retained moved/spawned
+ * bodies keep it verbatim; an ESM-resolved descriptor builds
+ * it from the ESM start pose), which is also why a
+ * {@code POS_}-overridden moved body still matches even
+ * though its synthesized {@link CellRef#takeKey()} keys on
+ * the effective pose. {@link #restoreDeadStamp} then mirrors
+ * the BS branch logic exactly as a pure
+ * {@link RestoredDeadState} for the consumer to write onto
+ * its actor.
+ *
+ * <p>Integrator seam (actor write stays consumer-side --
+ * {@code save} never sees render actors): next to the BS
+ * {@code applySavedDeadStamps} call at cell load, for each
+ * appended moved appearance consult
+ * {@link Appearance#restoredDeadState}; when present, set
+ * {@code actor.dead = true} iff {@code state.dead()} and
+ * {@code actor.timeOfDeath = state.timeOfDeath()} when
+ * non-null -- byte-identical to the BS apply body. Match the
+ * actor by its placed ref's frmr/refId against the
+ * appearance ({@code refIndex()} / {@code refId()}), never by
+ * target-cell stamp lookup. No stamp row (unchanged move, no
+ * {@code OBJE} ever written) restores nothing, exactly as
+ * upstream rebuilds such a ref alive from the ESM placement.
  */
 public final class MovedRefBodies {
 
@@ -168,6 +213,24 @@ public final class MovedRefBodies {
     public interface EsmResolver {
         Optional<EsmPlacement> resolve(String sourceCellKey, int refIndex,
                                        int refContentFile);
+    }
+
+    /**
+     * The dead state one matched {@link CellStateRemainders.DeadStamp}
+     * restores onto its actor (Batch BU), mirroring the Batch BS
+     * apply branches exactly: {@code dead} true only writes
+     * {@code actor.dead = true} (it never clears an already-dead
+     * actor); {@code timeOfDeath} non-null stamps
+     * {@code actor.timeOfDeath}, null leaves the actor's stamp
+     * untouched. A stamp with {@code DTIM} stamps its hour/day
+     * even when not dead; a dead stamp without {@code DTIM}
+     * stamps 0/0, the upstream load default
+     * ({@code components/esm3/creaturestats.cpp:101-102
+     * @ f4bec41}; upstream writes {@code DTIM} only for a
+     * nonzero stamp, :251-252).
+     */
+    public record RestoredDeadState(boolean dead,
+                                    CellRespawnState.Stamp timeOfDeath) {
     }
 
     /**
@@ -317,6 +380,49 @@ public final class MovedRefBodies {
             ref.count = count;
             return Optional.of(ref);
         }
+
+        /**
+         * The captured dead stamp for this moved ref (Batch BU):
+         * the {@link CellStateRemainderSection#deadStampFor}
+         * {@code cellKey+takeKey} lookup keyed by the
+         * <em>source</em> cell -- where the changed ref's
+         * {@code OBJE} body and its CreatureStats tail saved
+         * ({@code cellstore.cpp:146-175 @ f4bec41}) -- instead of
+         * the target cell the placed-ref restore (Batch BS)
+         * keys by. {@code takeKey} is this descriptor's
+         * DATA-pose identity (retained bodies verbatim;
+         * ESM-resolved from the ESM start pose), so a
+         * {@code POS_}-overridden body still matches its stamp
+         * although the synthesized ref's effective-pose key
+         * differs. Fail-open: empty for a self-move or deleted
+         * body ({@code !appearsLive()}), an unresolved
+         * descriptor (no takeKey yet -- consult after
+         * {@link #withEsmResolution}), null remainders, a null
+         * tag, or no matching row (an unchanged move wrote no
+         * body and captured no stamp, and restores nothing).
+         * A row recorded under the target cell never matches.
+         */
+        public Optional<CellStateRemainders.DeadStamp> deadStamp(
+                CellStateRemainders remainders) {
+            if (movedRef == null || !appearsLive() || takeKey == null) {
+                return Optional.empty();
+            }
+            return CellStateRemainderSection.deadStampFor(
+                    remainders, sourceCellKey(), takeKey);
+        }
+
+        /**
+         * The dead state this moved ref restores onto its actor
+         * (Batch BU): {@link #deadStamp} mapped through
+         * {@link MovedRefBodies#restoreDeadStamp} -- present
+         * exactly when a stamp row matched, dead or not, as in
+         * the BS apply. Empty reads fail-open: the actor stays
+         * byte-identical to today.
+         */
+        public Optional<RestoredDeadState> restoredDeadState(
+                CellStateRemainders remainders) {
+            return deadStamp(remainders).flatMap(MovedRefBodies::restoreDeadStamp);
+        }
     }
 
     /**
@@ -434,6 +540,57 @@ public final class MovedRefBodies {
                                            EsmResolver resolver) {
         Appearance base = appearanceFor(tag, remainders);
         return base == null ? null : base.withEsmResolution(resolver);
+    }
+
+    /**
+     * {@link Appearance#deadStamp} as a static (Batch BU): the
+     * source-cell dead stamp for one appearance, empty on a
+     * null appearance/remainders or any fail-open case there.
+     */
+    public static Optional<CellStateRemainders.DeadStamp> deadStampFor(
+            Appearance appearance, CellStateRemainders remainders) {
+        return appearance == null ? Optional.empty()
+                : appearance.deadStamp(remainders);
+    }
+
+    /**
+     * {@link Appearance#restoredDeadState} as a static
+     * (Batch BU): empty on a null appearance/remainders or any
+     * fail-open case there.
+     */
+    public static Optional<RestoredDeadState> restoredDeadStateFor(
+            Appearance appearance, CellStateRemainders remainders) {
+        return appearance == null ? Optional.empty()
+                : appearance.restoredDeadState(remainders);
+    }
+
+    /**
+     * One dead stamp as the state it restores (Batch BU),
+     * mirroring the Batch BS apply branches exactly: dead
+     * stamps set the dead flag; a {@code DTIM}-carrying stamp
+     * supplies its hour/day even when alive; a dead stamp
+     * without {@code DTIM} supplies 0/0 (upstream writes
+     * {@code DTIM} only when nonzero,
+     * {@code components/esm3/creaturestats.cpp:251-252
+     * @ f4bec41}, and load defaults 0/0, :101-102); an alive
+     * stamp without {@code DTIM} supplies no time. Empty only
+     * for a null stamp.
+     */
+    public static Optional<RestoredDeadState> restoreDeadStamp(
+            CellStateRemainders.DeadStamp stamp) {
+        if (stamp == null) {
+            return Optional.empty();
+        }
+        CellRespawnState.Stamp timeOfDeath;
+        if (stamp.hasTimeOfDeath()) {
+            timeOfDeath = new CellRespawnState.Stamp(
+                    stamp.timeOfDeathHour(), stamp.timeOfDeathDay());
+        } else if (stamp.dead()) {
+            timeOfDeath = new CellRespawnState.Stamp(0f, 0);
+        } else {
+            timeOfDeath = null;
+        }
+        return Optional.of(new RestoredDeadState(stamp.dead(), timeOfDeath));
     }
 
     /**

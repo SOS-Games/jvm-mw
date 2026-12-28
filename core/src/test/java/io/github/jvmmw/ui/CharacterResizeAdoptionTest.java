@@ -188,6 +188,44 @@ class CharacterResizeAdoptionTest {
         assertTrue(!loaded.isMaximized(), "resize clears maximized, as a move does");
     }
 
+    // Fallback refresh: show(List, Skin) packs to its content, so
+    // re-showing in plain-lines mode after a user resize re-applies
+    // the grown size immediately (mirroring pane mode, whose show
+    // builds at curW/curH) instead of waiting for the next onResize.
+    @Test
+    void fallbackShowReappliesGrownSize() {
+        Skin skin = UiTestSupport.testSkin();
+        CharacterScreen screen = characterShown(skin);
+        Actor win = window(screen);
+        float w = win.getWidth();
+        float h = win.getHeight();
+
+        screen.applyResize(WindowChrome.Edge.BOTTOM_RIGHT, win.getX(), win.getY(), w + 80f, h + 40f);
+        assertEquals(w + 80f, win.getWidth(), 0.01f);
+
+        screen.show(java.util.List.of("Health 10 / 10", "Gold: 5"), skin);
+        assertEquals(w + 80f, win.getWidth(), 0.01f);
+        assertEquals(h + 40f, win.getHeight(), 0.01f);
+    }
+
+    // Fallback with no user resize: show(List, Skin) keeps its
+    // packed size across re-shows (no drift from the refresh).
+    @Test
+    void fallbackShowWithoutResizeKeepsPackedSize() {
+        Skin skin = UiTestSupport.testSkin();
+        CharacterScreen screen = characterShown(skin);
+        Actor win = window(screen);
+
+        screen.show(java.util.List.of("Health 10 / 10"), skin);
+        float w = win.getWidth();
+        float h = win.getHeight();
+        assertTrue(w > 100f && h > 100f, "packed fallback: " + w + "x" + h);
+
+        screen.show(java.util.List.of("Health 10 / 10"), skin);
+        assertEquals(w, win.getWidth(), 0.01f);
+        assertEquals(h, win.getHeight(), 0.01f);
+    }
+
     // Hit coverage: UiWindow.frame's border-hit policy, so
     // stage hits on the left edge and the top edge (strips no
     // descendant covers inside the panel insets) land on the

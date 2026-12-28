@@ -28,7 +28,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ({@code mSpawn} bool), now captured verbatim into
  * {@link CellStateRemainders#levListStates()} so the respawn
  * pass can feed {@code spawnPending} to
- * {@link ActorRespawnRules#decideLevList}.
+ * {@link ActorRespawnRules#decideLevList}. The {@code PLAY}-record
+ * {@code ObjectState} tails (player self, inventory items) carry
+ * no such row: upstream loads inventory items as plain
+ * {@code ObjectState} ({@code inventorystate.cpp:37-40 @ f4bec41};
+ * {@code mItems} is a {@code vector<ObjectState>}
+ * {@code inventorystate.hpp:20}, sliced on save
+ * {@code inventorystate.cpp:132-135}) and the player as
+ * {@code NpcState} ({@code player.cpp:11-12} +
+ * {@code npcstate.cpp:6-18} @ f4bec41); the levlist tail runs
+ * only for placed {@code CSTA} markers
+ * ({@code cellstore.cpp:120-124,221-224} @ f4bec41), markers are
+ * non-storable ({@code containerstore.hpp:252-258} @ f4bec41),
+ * and an in-inventory ref saves no {@code DATA} pose
+ * ({@code cellref.cpp:247-249} @ f4bec41) for the row's takeKey.
+ * Stray {@code SPAW}/{@code RESP} subs there are exact-skipped
+ * by size in load order so the following boundary stays correct;
+ * no row is captured and the notes counts are unchanged.
  */
 class OmwSaveConverterMarkLevListTest {
 
@@ -129,6 +145,44 @@ class OmwSaveConverterMarkLevListTest {
 
     private static byte[] tes3(int formatVersion) {
         return record("TES3", sub("FORM", le32(formatVersion)));
+    }
+
+    private static byte[] statsTail() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (int s = 0; s < 27; s++) {
+            out.writeBytes(sub("STBA", lef(10f)));
+        }
+        for (int a = 0; a < 8; a++) {
+            out.writeBytes(sub("STBA", lef(40f)));
+        }
+        for (int d = 0; d < 3; d++) {
+            out.writeBytes(sub("STBA", lef(50f)));
+            out.writeBytes(sub("STCU", lef(45f)));
+        }
+        return out.toByteArray();
+    }
+
+    // PLAY record with caller subs between the self POS_ and the
+    // npc/creature stat tail: self-tail extras, ICNT, inventory
+    // items, in file order (mirrors the HLOC locals fixture).
+    // Self POS_ pose is (10,20,30) so capture stays observable.
+    private static byte[] playWithInventory(byte[]... middle) {
+        ByteArrayOutputStream play = new ByteArrayOutputStream();
+        play.writeBytes(sub("FRMR", concat(le32(1), le32(-1))));
+        play.writeBytes(sub("NAME", refString("player")));
+        play.writeBytes(sub("DATA", new byte[24]));
+        play.writeBytes(sub("POS_", markPayload(10f, 20f, 30f, 0f, 0f, 0f)));
+        for (byte[] part : middle) {
+            play.writeBytes(part);
+        }
+        play.writeBytes(statsTail());
+        return record("PLAY", play.toByteArray());
+    }
+
+    private static byte[] invItem(int frmrIndex, int content, String refId,
+                                  byte[]... rest) {
+        return concat(frmWide(frmrIndex, content),
+            sub("NAME", refString(refId)), concat(rest));
     }
 
     private static byte[] save37(byte[]... tailSubs) {
@@ -323,6 +377,109 @@ class OmwSaveConverterMarkLevListTest {
                     false, 0, -1, true)),
             result.cellRemainders().levListStates());
         assertTrue(result.notes().stream().anyMatch(n -> n.contains("cellSkipped=0")));
+    }
+
+    @Test
+    void wideSpawRespOnInventoryItemSkipsExactNoRow() throws IOException {
+        // Format 37 inventory item carrying a stray wide SPAW +
+        // RESP tail (creaturelevliststate.cpp:29-33 shape): the
+        // ObjectState tail skips them by size, captures no
+        // LevListState row, and the next item + stat tail still
+        // parse at the right boundary (notes unchanged).
+        byte[] play = playWithInventory(
+            sub("ICNT", le32(2)),
+            invItem(30, 0, "lev_creature_inv",
+                sub("NAM9", le32(1)), sub("ENAB", le32(1)),
+                sub("SPAW", concat(le32(555), le32(3))),
+                sub("RESP", new byte[] {1})),
+            invItem(31, 0, "plain_potion", sub("INTV", le32(3))));
+        byte[] save = concat(tes3(37), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(2, result.snapshot().inventory().items().size());
+        assertEquals("lev_creature_inv",
+            result.snapshot().inventory().items().get(0).recordId());
+        assertEquals("plain_potion",
+            result.snapshot().inventory().items().get(1).recordId());
+        assertEquals(3, result.snapshot().inventory().items().get(1).chargeInt());
+        assertEquals(27, result.snapshot().skills().size());
+        assertTrue(result.cellRemainders().levListStates().isEmpty());
+        assertTrue(result.notes().stream()
+            .anyMatch(n -> n.equals("items kept=2 skipped=0 worn=0")));
+        assertTrue(result.notes().stream()
+            .noneMatch(n -> n.contains("levListStates")));
+    }
+
+    @Test
+    void narrowSpawOnInventoryItemAtFormat34SkipsExactNoRow() throws IOException {
+        // Format <=34: SPAW is the bare int32 index
+        // (creaturelevliststate.cpp:13-16); skipped by size, the
+        // following item still parses, and no row is captured.
+        byte[] play = playWithInventory(
+            sub("ICNT", le32(2)),
+            invItem(30, 0, "lev_creature_inv",
+                sub("SPAW", le32(888)),
+                sub("RESP", new byte[] {1})),
+            invItem(31, 0, "plain_potion", sub("INTV", le32(3))));
+        byte[] save = concat(tes3(34), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(2, result.snapshot().inventory().items().size());
+        assertEquals("plain_potion",
+            result.snapshot().inventory().items().get(1).recordId());
+        assertEquals(3, result.snapshot().inventory().items().get(1).chargeInt());
+        assertEquals(27, result.snapshot().skills().size());
+        assertTrue(result.cellRemainders().levListStates().isEmpty());
+        assertTrue(result.notes().stream().noneMatch(n -> n.contains("levListStates")));
+    }
+
+    @Test
+    void respOnlyOnInventoryItemSkipsExactNoRow() throws IOException {
+        // RESP without SPAW: load peeks SPAW absent then reads RESP
+        // (creaturelevliststate.cpp:18-22); the skip mirrors that
+        // order and the following item still parses.
+        byte[] play = playWithInventory(
+            sub("ICNT", le32(2)),
+            invItem(30, 0, "lev_creature_inv",
+                sub("RESP", new byte[] {1})),
+            invItem(31, 0, "plain_potion", sub("INTV", le32(3))));
+        byte[] save = concat(tes3(37), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(2, result.snapshot().inventory().items().size());
+        assertEquals("plain_potion",
+            result.snapshot().inventory().items().get(1).recordId());
+        assertTrue(result.cellRemainders().levListStates().isEmpty());
+        assertTrue(result.notes().stream().noneMatch(n -> n.contains("levListStates")));
+    }
+
+    @Test
+    void spawRespOnPlayerSelfTailSkipsExactNoRow() throws IOException {
+        // Player self is NpcState (player.cpp:11-12 +
+        // npcstate.cpp:6-18 @ f4bec41): a stray wide SPAW + RESP
+        // after its ObjectState tail skips exact; the POS_ pose,
+        // inventory and stat tail still parse, no row captured.
+        byte[] play = playWithInventory(
+            sub("SPAW", concat(le32(555), le32(3))),
+            sub("RESP", new byte[] {1}),
+            sub("ICNT", le32(1)),
+            invItem(31, 0, "plain_potion", sub("INTV", le32(3))));
+        byte[] save = concat(tes3(37), play);
+
+        var result = OmwSaveConverter.convert(save, OmwSaveConverter.PlayerBase.empty());
+
+        assertEquals(10f, result.snapshot().feetX(), 0.001f);
+        assertEquals(20f, result.snapshot().feetY(), 0.001f);
+        assertEquals(30f, result.snapshot().feetZ(), 0.001f);
+        assertEquals(1, result.snapshot().inventory().items().size());
+        assertEquals(27, result.snapshot().skills().size());
+        assertTrue(result.cellRemainders().levListStates().isEmpty());
+        assertTrue(result.notes().stream()
+            .anyMatch(n -> n.equals("items kept=1 skipped=0 worn=0")));
+        assertTrue(result.notes().stream().noneMatch(n -> n.contains("levListStates")));
     }
 
     @Test

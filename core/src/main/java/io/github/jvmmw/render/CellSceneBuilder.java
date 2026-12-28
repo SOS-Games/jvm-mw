@@ -1025,6 +1025,54 @@ public final class CellSceneBuilder {
         return restored;
     }
 
+    /**
+     * Batch BU: moved-in dead stamps. A dead actor whose ref
+     * moved cells carries its stamp under the SOURCE cell key +
+     * DATA-pose takeKey (Batch BT capture), so the BS target-cell
+     * lookup above cannot see it. Appearance descriptors
+     * ({@link io.github.jvmmw.save.MovedRefBodies#forRefInCell})
+     * supply the restored state; actors match by refIndex.
+     * Fail-open: nulls/no rows restore nothing.
+     */
+    public int applyMovedDeadStamps(io.github.jvmmw.save.CellStateRemainders remainders,
+                                     String cellKey,
+                                     io.github.jvmmw.save.MovedRefBodies.EsmResolver resolver) {
+        return applyMovedDeadStampsOver(mannequin.actors(), remainders, cellKey, resolver);
+    }
+
+    /** Pure core of {@link #applyMovedDeadStamps}; see its doc for the seam. */
+    static int applyMovedDeadStampsOver(List<NpcMannequin.NpcActor> actors,
+                                        io.github.jvmmw.save.CellStateRemainders remainders,
+                                        String cellKey,
+                                        io.github.jvmmw.save.MovedRefBodies.EsmResolver resolver) {
+        if (actors == null || remainders == null || remainders.deadStamps().isEmpty()) {
+            return 0;
+        }
+        int restored = 0;
+        for (io.github.jvmmw.save.MovedRefBodies.Appearance appearance :
+                io.github.jvmmw.save.MovedRefBodies.forRefInCell(cellKey, remainders, resolver)) {
+            java.util.Optional<io.github.jvmmw.save.MovedRefBodies.RestoredDeadState> state =
+                appearance.restoredDeadState(remainders);
+            if (state.isEmpty()) {
+                continue;
+            }
+            for (NpcMannequin.NpcActor actor : actors) {
+                if (actor == null || actor.cellRef == null || actor.cellRef.deleted
+                        || actor.cellRef.frmr != appearance.refIndex()) {
+                    continue;
+                }
+                if (state.get().dead()) {
+                    actor.dead = true;
+                }
+                if (state.get().timeOfDeath() != null) {
+                    actor.timeOfDeath = state.get().timeOfDeath();
+                }
+                restored++;
+            }
+        }
+        return restored;
+    }
+
     /** The bed sleep decision from the last standard activation, or null. Clears on read. */
     public BedActivation.Decision consumeBedSleep() {
         BedActivation.Decision bed = lastBedSleep;

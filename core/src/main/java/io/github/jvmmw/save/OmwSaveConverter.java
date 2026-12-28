@@ -1752,14 +1752,16 @@ public final class OmwSaveConverter {
         /**
          * ObjectState tail after loadData (objectstate.cpp:14-51):
          * HLOC + locals, Lua scripts, ENAB, POS_, FLAG, animation
-         * states, HCUS. The HLOC block is parsed verbatim by the
-         * CSTA path ({@link #readHlocLocals}) instead of skipped;
-         * callers decide whether its vars form a holder entry. The
-         * Lua block is captured verbatim the same way (Batch AZ W2:
-         * {@link #readRefLuaScripts}); callers key it like the HLOC
-         * vars. Returns the POS_ floats when captured, plus the HLOC
-         * vars (null when no valid block was present) and the Lua
-         * scripts (null when no block was present or none survived).
+         * states, HCUS, then the exact SPAW/RESP skip documented
+         * inline (no row captured). The HLOC block is parsed
+         * verbatim by the CSTA path ({@link #readHlocLocals})
+         * instead of skipped; callers decide whether its vars form
+         * a holder entry. The Lua block is captured verbatim the
+         * same way (Batch AZ W2: {@link #readRefLuaScripts});
+         * callers key it like the HLOC vars. Returns the POS_
+         * floats when captured, plus the HLOC vars (null when no
+         * valid block was present) and the Lua scripts (null when
+         * no block was present or none survived).
          */
         private ObjectTail readObjectStateTail(Cursor cursor, boolean capturePos) {
             List<ScriptStateSection.SavedVar> hlocVars = readHlocLocals(cursor);
@@ -1781,6 +1783,32 @@ public final class OmwSaveConverter {
                 cursor.takeOpt("COUN");
             }
             cursor.takeOpt("HCUS");
+            // CreatureLevListState tail subs (SPAW/RESP) are exact-
+            // skipped here, never captured: upstream inventory items
+            // load as plain ObjectState (inventorystate.cpp:37-40
+            // @ f4bec41; InventoryState::mItems is a
+            // vector<ObjectState>, inventorystate.hpp:20, so a
+            // marker sliced in saves via ObjectState::save,
+            // inventorystate.cpp:132-135) and the player self loads
+            // as NpcState (player.cpp:11-12 + npcstate.cpp:6-18
+            // @ f4bec41); the SPAW/RESP tail
+            // (creaturelevliststate.cpp:18-22 load / :29-33 save
+            // @ f4bec41) runs only for CSTA placed markers
+            // (cellstore.cpp:120-124,221-224 @ f4bec41), and markers
+            // are non-storable (containerstore.hpp:252-258
+            // @ f4bec41), so no well-formed save carries them here.
+            // A LevListState row would also have no consumer: rows
+            // key on the DATA-pose takeKey of a placed ref, and an
+            // in-inventory ref saves no DATA (cellref.cpp:247-249
+            // @ f4bec41), so the PLAY/invN keying the HLOC/LUAS
+            // holders use could never be looked up by the respawn
+            // pass (spawnPendingFor cell+takeKey). Consume in load
+            // order (SPAW peek, then RESP) by subrecord size so wide
+            // SPAW (8 bytes, format >34) and narrow SPAW (4 bytes,
+            // <=34) both keep the following boundary exact; notes
+            // and counts are untouched.
+            cursor.takeOpt("SPAW");
+            cursor.takeOpt("RESP");
             return new ObjectTail(captured, hlocVars, luaScripts);
         }
 

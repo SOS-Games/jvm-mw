@@ -596,6 +596,23 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BU — shipped, with seams left
+
+Moved corpses come back dead: a ref that changed cells now
+restores its death flag and time of death from the source-cell
+stamp at load, so the respawn pass fires on it like any placed
+corpse. Inventory-held leveled markers turned out to carry no
+usable identity upstream (no pose is saved for held refs), so
+the converter now skips their SPAW/RESP tail exactly instead
+of breaking the item boundary. The journal remembers its
+grown size across sessions, the stats fallback re-shows at
+the grown size, and the container window adopted border
+resize with a grid that reflows into the grown frame (its
+buttons sit closer to the upstream bottom-right than before).
+Left behind: dialogue and barter resize (both need layout
+rework first), the exterior Mark worldspace, and the pool
+below.
+
 ### Batch BT — shipped, with seams left
 
 Converted saves now bring their Mark and their leveled spawns:
@@ -1093,12 +1110,13 @@ VISUAL need a GL run to confirm.
 ### Rendering, world, and physics
 
 - CSTA remainders shipped BS (DTIM capture, dead restore,
-  levlist branch, moved-here clear-only, stats reset) and BT
+  levlist branch, moved-here clear-only, stats reset), BT
   (converter PLAY MARK + SPAW/RESP capture, v21 native tail,
   mSpawn fed to the pass, respawn pose reset + inventory
-  reseed + script forget). Left: moved-in dead stamps,
-  SPAW/RESP on PLAY/inventory-held refs, and the GL routing
-  check for appended moved refs. S VISUAL
+  reseed + script forget), and BU (moved-in dead-stamp
+  restore; SPAW/RESP on held refs proven unkeyable upstream
+  and exact-skipped). Left: the GL routing check for
+  appended moved refs. S VISUAL
 - Marked position shipped BR; persistence and Recall shipped
   BS; converter PLAY MARK capture shipped BT. Left: exterior
   Mark worldspace re-derivation at load. S
@@ -1120,11 +1138,13 @@ VISUAL need a GL run to confirm.
 - Book pitch: paper check shipped BT proves upstream height
   pitch equals the GUI font size (extra height stays zero);
   an in-game A/B look is still owed. S VISUAL
-- Resize adoption: journal (BQ), inventory (BR), map (BS),
-  stats and spells (BT) adopted after engine border-hit
-  routing landed. Left: remaining windows when their layout
-  can use grown space, journal rect persistence, and the
-  stats plain-lines fallback refresh. Cosmetic only. S VISUAL
+- Resize adoption: journal (BQ, rect persistence BU),
+  inventory (BR), map (BS), stats and spells (BT, plain-lines
+  fallback refresh BU), and container (BU) adopted. Left:
+  dialogue (needs history re-typeset on resize), barter
+  (needs ItemView reflow), companion/alchemy/settings/debug
+  (deferred picks from the BU audit); book rejected as
+  fixed-layout. Cosmetic only. S VISUAL
 - Gamepad hardware check: the mapping logic is unit-tested but
   no real pad has driven the menus; confirm D-pad, stick, and
   buttons on hardware. S
