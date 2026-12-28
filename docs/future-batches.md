@@ -596,6 +596,30 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BL — shipped, with seams left
+
+The active-ring flush now chunks under the hitch gate too,
+the same way the far flush learned to in BK: placements
+append into retained groups inside the slice budget, merged
+chunks emit in the legacy order, and hiding the originals
+happens only after their replacement is fully built, so a
+yielded flush never shows both copies at once (an overflow
+chunk built mid-append is the one deliberate exception). Left
+behind on this lever: the walk-swap spread. Particle meshes
+built outside the normal model path now carry their flipbook
+animation as well: the definition keeps the source texture
+list, the player octahedra and burst billboards attach it,
+and meshes with no flip source stay exactly as before.
+Addressed Lua events after a converted save load now also
+reach objects that had no saved Lua state, using the identity
+the converter already retained (spawned and moved objects,
+script locals); upstream queues every addressed event and
+drops it only if no script has attached by delivery time,
+which the host already mirrors. Plain untouched objects
+still have no name to resolve and keep skipping. Left
+behind: the walk-swap spread, full coverage for untouched
+objects, and the pool below.
+
 ### Batch BK — shipped, with seams left
 
 The far flush now chunks under the hitch gate: placements
@@ -899,15 +923,16 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: addressed-event coverage for refs
-  without saved Lua state (resolver shipped BI). S
+- Decoded-Lua remainders: addressed-event coverage for
+  untouched ESM refs with no retained identity (stateless
+  refs with converter identity shipped BL). S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
   (levers 2, 4, 5 landed gated/engaged BC–BG; lever 1 outermost
   active ring incl. benign activators gated BH/BJ; lever 3
-  admission + seams gated BI/BJ, chunked far flushes BK;
-  chunked active flush and the walk swap remain).
+  admission + seams gated BI/BJ, chunked far/active flushes
+  BK/BL; the walk swap remains).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
