@@ -8,6 +8,8 @@ import io.github.jvmmw.nif.NiSourceTexture;
 import io.github.jvmmw.nif.NiStringExtraData;
 import io.github.jvmmw.nif.NiSwitchNode;
 import io.github.jvmmw.nif.Skinning;
+import io.github.jvmmw.nif.NiSkinData;
+import io.github.jvmmw.nif.NiSkinInstance;
 import io.github.jvmmw.nif.SkinWeights;
 import io.github.jvmmw.nif.NiSpecularProperty;
 import io.github.jvmmw.nif.NiStencilProperty;
@@ -428,6 +430,125 @@ public final class NifSceneBuilder {
     }
 
     /**
+     * Indices a skinned upload draws when the file is available:
+     * NiLines pairs first (unchanged precedence), else partition
+     * true connectivity when {@code NiSkinData.partition} resolves
+     * and carries any, else {@code data.triangles} unchanged (same
+     * array). Partition replacement follows nifloader.cpp:1482-1507
+     * @ f4bec41 (the data-triangle fallback runs only without
+     * partitions, :1509-1518); influences still come from
+     * NiSkinData (:1613-1625) via {@link #attachSkinWeights}.
+     * {@code trueTriangles}/{@code trueStrips} are already global
+     * indices -- remapped through {@code vertexMap} at read
+     * (NifFile.java:1225-1228, == data.cpp:506-521 @ f4bec41) and
+     * consumed verbatim by CollisionMesh -- so they upload as-is,
+     * never remapped a second time. True strips are plain per-strip
+     * index lists drawn upstream as TRIANGLE_STRIP (:1498-1504);
+     * MeshGpu holds one TRIANGLES buffer, so each strip converts
+     * with the node.cpp:36-59 @ f4bec41 parity rule (as
+     * CollisionMesh emitStrip). Package-private as the test seam.
+     */
+    static short[] skinnedIndices(NifFile file, NiTriBasedGeom geom, NiTriShapeData data) {
+        short[] lines = linesIndices(geom, data);
+        if (lines != null) {
+            return lines;
+        }
+        short[] partitioned = partitionedIndices(skinPartitions(file, geom));
+        return partitioned != null ? partitioned : data.triangles;
+    }
+
+    /**
+     * Skin partition record for a skinned geometry, or null when
+     * unpartitioned/unresolvable (upstream {@code getPartitions()}
+     * null, node.cpp:289-291 @ f4bec41). Chain mirrors
+     * CollisionMesh: geom.skin (NiSkinInstance) -&gt; instance.data
+     * (NiSkinData) -&gt; NiSkinData.partition (SkinPartitionData);
+     * a direct NiSkinData link is also accepted (synthetic
+     * fixtures). Package-private as the test seam.
+     */
+    static NifFile.SkinPartitionData skinPartitions(NifFile file, NiTriBasedGeom geom) {
+        if (file == null || geom == null || geom.skin < 0) {
+            return null;
+        }
+        NiSkinData skinData;
+        if (file.get(geom.skin) instanceof NiSkinInstance skin) {
+            if (!(file.get(skin.data) instanceof NiSkinData data)) {
+                return null;
+            }
+            skinData = data;
+        } else if (file.get(geom.skin) instanceof NiSkinData data) {
+            skinData = data;
+        } else {
+            return null;
+        }
+        if (skinData.partition < 0) {
+            return null;
+        }
+        return file.get(skinData.partition) instanceof NifFile.SkinPartitionData partitions
+            ? partitions : null;
+    }
+
+    /**
+     * One TRIANGLES index list for partitioned connectivity: every
+     * partition's complete true triangles (CollisionMesh order),
+     * then each true strip triangulated (degenerates skipped,
+     * winding alternates, node.cpp:36-59 @ f4bec41). Null when the
+     * partitions carry no usable connectivity, keeping the
+     * data-triangle fallback byte-identical.
+     */
+    static short[] partitionedIndices(NifFile.SkinPartitionData partitions) {
+        if (partitions == null || partitions.partitions.isEmpty()) {
+            return null;
+        }
+        List<Short> out = new ArrayList<>();
+        for (NifFile.SkinPartitionData.Partition part : partitions.partitions) {
+            if (part == null || part.trueTriangles == null) {
+                continue;
+            }
+            int usable = part.trueTriangles.length - part.trueTriangles.length % 3;
+            for (int i = 0; i < usable; i++) {
+                out.add(part.trueTriangles[i]);
+            }
+        }
+        for (NifFile.SkinPartitionData.Partition part : partitions.partitions) {
+            if (part == null || part.trueStrips == null) {
+                continue;
+            }
+            for (short[] strip : part.trueStrips) {
+                if (strip == null || strip.length < 3) {
+                    continue;
+                }
+                short b = strip[0];
+                short c = strip[1];
+                for (int i = 2; i < strip.length; i++) {
+                    short a = b;
+                    b = c;
+                    c = strip[i];
+                    if (a == b || b == c || a == c) {
+                        continue;
+                    }
+                    out.add(a);
+                    if ((i % 2) == 0) {
+                        out.add(b);
+                        out.add(c);
+                    } else {
+                        out.add(c);
+                        out.add(b);
+                    }
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            return null;
+        }
+        short[] indices = new short[out.size()];
+        for (int i = 0; i < out.size(); i++) {
+            indices[i] = out.get(i);
+        }
+        return indices;
+    }
+
+    /**
      * Skinned upload shared by NPC/player parts and creatures. The CPU
      * bind-pose skin always runs. {@code attachBones} is true only from
      * {@link #copyMatchingSkinned}; creature uploads pass false so their
@@ -435,7 +556,10 @@ public final class NifSceneBuilder {
      * its derived pairs as GL_LINES (nifloader.cpp:1535-1543 @ f4bec41);
      * upstream wraps the finished geometry in the rig afterwards
      * (:1604-1631), and both skin paths here are per-vertex, so only the
-     * indices and primitive change.
+     * indices and primitive change. Partitioned skins upload their true
+     * connectivity instead of data triangles (see the three-arg
+     * {@link #skinnedIndices(NifFile, NiTriBasedGeom, NiTriShapeData)});
+     * the single global palette cap is unchanged.
      */
     private MeshInstance uploadSkinned(NiTriBasedGeom geom, NiTriShapeData data, List<NiAvObject> path,
         Map<String, Matrix4> boneWorld, boolean attachBones) {
@@ -449,7 +573,7 @@ public final class NifSceneBuilder {
         }
         float[] interleaved = pack(data, verts, norms);
         short[] lines = linesIndices(geom, data);
-        MeshGpu gpu = new MeshGpu(interleaved, skinnedIndices(geom, data), true);
+        MeshGpu gpu = new MeshGpu(interleaved, skinnedIndices(nif, geom, data), true);
         if (lines != null) {
             gpu.primitive = GL20.GL_LINES;
         }

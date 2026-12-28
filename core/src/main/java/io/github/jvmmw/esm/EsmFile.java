@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -116,6 +117,23 @@ public final class EsmFile {
      * assembled into winners by {@link #assembleMergedCellRefs}.
      */
     private final Map<String, LinkedHashMap<String, CellRef>> mergedCellRefs = new HashMap<>();
+    /**
+     * Adjusted {@link ItemRefNum} per merged ref, identity-keyed: parsed
+     * from the {@code owner:index} key of {@link #adjustedRefKey} at
+     * merge time (never re-derived later — a cell-wide file index would
+     * mis-own inherited refs whose zero parent byte keeps their defining
+     * file; upstream {@code adjustRefNum}, loadcell.cpp:19-37 @ f4bec41).
+     * Populated for plain refs in {@link #mergeCell} and moved refs in
+     * {@code readMovedRef}; entries are dropped by {@link #forgetRef}
+     * when a ref is replaced or its cell is erased. Merged loads only
+     * ({@link #loadAll} / {@link #loadAllPaths}, and {@link #load} via
+     * {@code loadAll}): the static single-file scans
+     * ({@link #readAllExteriorCells}, {@link #loadInterior(EsmReader, String...)},
+     * {@link #loadExterior(EsmReader, int, int)}) run on a throwaway
+     * instance and retain nothing. Read via {@link #adjustedRefNumOf} /
+     * {@link #adjustedRefNumsSnapshot}.
+     */
+    private final IdentityHashMap<CellRef, ItemRefNum> adjustedRefNumsByRef = new IdentityHashMap<>();
     /**
      * Moved refs by origin key → adjusted refnum key → target origin
      * key. Newer target wins; a target change wipes the old lease
@@ -341,6 +359,47 @@ public final class EsmFile {
         return currentFileIndex >= 0;
     }
 
+    /** Retains the {@code owner:index} adjusted key as an {@link ItemRefNum}(index, owner) for one ref identity. */
+    private void retainAdjustedRefNum(CellRef ref, String adjustedKey) {
+        int sep = adjustedKey.indexOf(':');
+        int owner = Integer.parseInt(adjustedKey.substring(0, sep));
+        int index = Integer.parseInt(adjustedKey.substring(sep + 1));
+        adjustedRefNumsByRef.put(ref, new ItemRefNum(index, owner));
+    }
+
+    /**
+     * Adjusted RefNum retained for this exact ref instance during the
+     * merged load (identity lookup), or null when the instance carries
+     * none: refs from the static single-file scans, refs superseded by
+     * a later file's replacement, and refs of erased cells. The
+     * integrator sweeps assembled winners with this value
+     * ({@code LuaHandleRegistry.indexRefNum(adjustedRefNumOf(ref), …)});
+     * a null means skip the live-index row — never re-derive the owner
+     * from the winner cell's defining file, which mis-owns inherited
+     * refs. Extraction copies ({@link #loadInterior(String...)},
+     * {@link #loadExterior(int, int)}) share ref identities with the
+     * winners, so retained values apply to their refs unchanged.
+     */
+    public ItemRefNum adjustedRefNumOf(CellRef ref) {
+        return ref == null ? null : adjustedRefNumsByRef.get(ref);
+    }
+
+    /**
+     * Snapshot copy (identity-keyed) of every retained adjusted RefNum:
+     * plain union refs and currently-leased moved refs, minus replaced
+     * and erased instances. Mutating the returned map does not affect
+     * the loader, and retained {@link ItemRefNum}s are immutable. Note
+     * a plain ref moved out of its origin cell stays in the snapshot
+     * (it remains in the union map) even though assembly excludes it
+     * from the origin winner — its leased instance in the target cell
+     * is a distinct ref identity with its own entry; sweep winners by
+     * identity via {@link #adjustedRefNumOf} rather than by snapshot
+     * membership alone.
+     */
+    public Map<CellRef, ItemRefNum> adjustedRefNumsSnapshot() {
+        return Collections.unmodifiableMap(new IdentityHashMap<>(adjustedRefNumsByRef));
+    }
+
     /** Effective LTEX/LAND owner file: merged index, or 0 for single-file scans. */
     private int ownerFileIndex() {
         return merging() ? currentFileIndex : 0;
@@ -362,7 +421,9 @@ public final class EsmFile {
         LinkedHashMap<String, CellRef> merged =
             mergedCellRefs.computeIfAbsent(origin, k -> new LinkedHashMap<>());
         for (CellRef ref : cell.refs) {
-            CellRef replaced = merged.put(adjustedRefKey(ref.frmr, currentFileIndex), ref);
+            String key = adjustedRefKey(ref.frmr, currentFileIndex);
+            CellRef replaced = merged.put(key, ref);
+            retainAdjustedRefNum(ref, key);
             if (replaced != null && replaced != ref) {
                 forgetRef(replaced);
             }
@@ -388,15 +449,25 @@ public final class EsmFile {
         if (winner != null) {
             refs.addAll(winner.refs);
         }
+        String prefix = origin + "#";
+        for (LinkedHashMap<String, CellRef> leases : leasedByTarget.values()) {
+            Iterator<Map.Entry<String, CellRef>> it = leases.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, CellRef> entry = it.next();
+                if (entry.getKey().startsWith(prefix)) {
+                    refs.add(entry.getValue());
+                    it.remove();
+                }
+            }
+        }
+        LinkedHashMap<String, CellRef> ownLeases = leasedByTarget.remove(origin);
+        if (ownLeases != null) {
+            refs.addAll(ownLeases.values());
+        }
         for (CellRef ref : refs) {
             forgetRef(ref);
         }
         movedByOrigin.remove(origin);
-        String prefix = origin + "#";
-        for (LinkedHashMap<String, CellRef> leases : leasedByTarget.values()) {
-            leases.keySet().removeIf(key -> key.startsWith(prefix));
-        }
-        leasedByTarget.remove(origin);
         if (deletedCell.interior) {
             interiorNameSet.remove(deletedCell.name.toLowerCase(Locale.ROOT));
             interiorNames.removeIf(name -> name.equalsIgnoreCase(deletedCell.name));
@@ -433,8 +504,9 @@ public final class EsmFile {
         }
     }
 
-    /** Drops one superseded ref object from inbound-spawn/census state. */
+    /** Drops one superseded ref object from inbound-spawn/census state and retained adjusted RefNums. */
     private void forgetRef(CellRef ref) {
+        adjustedRefNumsByRef.remove(ref);
         for (List<CellRef> candidates : inboundCandidates.values()) {
             candidates.remove(ref);
         }
@@ -3454,6 +3526,7 @@ public final class EsmFile {
             String refKey = merging()
                 ? adjustedRefKey(moved.frmr, currentFileIndex) : String.valueOf(moved.frmr);
             if (merging()) {
+                retainAdjustedRefNum(moved, refKey);
                 // Newer moved-ref wins; target change wipes the old lease
                 // (store.cpp:696-718 @ f4bec41). Lease itself replaces in
                 // place below via LinkedHashMap put (store.cpp:527-532).
@@ -3464,13 +3537,19 @@ public final class EsmFile {
                 if (previousTarget != null && !previousTarget.equals(target)) {
                     LinkedHashMap<String, CellRef> oldLeases = leasedByTarget.get(previousTarget);
                     if (oldLeases != null) {
-                        oldLeases.remove(originKey + "#" + refKey);
+                        CellRef removedLease = oldLeases.remove(originKey + "#" + refKey);
+                        if (removedLease != null && removedLease != moved) {
+                            forgetRef(removedLease);
+                        }
                     }
                 }
             }
             if (targetKey != null) {
-                leasedByTarget.computeIfAbsent(targetKey, k -> new LinkedHashMap<>())
+                CellRef replacedLease = leasedByTarget.computeIfAbsent(targetKey, k -> new LinkedHashMap<>())
                     .put(originKey + "#" + refKey, moved);
+                if (merging() && replacedLease != null && replacedLease != moved) {
+                    forgetRef(replacedLease);
+                }
             }
         }
     }

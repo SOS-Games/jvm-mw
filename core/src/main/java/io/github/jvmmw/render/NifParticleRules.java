@@ -313,6 +313,7 @@ public final class NifParticleRules {
         public NifKeyMap flipInterp;
         /** Flip source textures in controller order; empty iff {@link #flip} is null. */
         public final List<FlipSource> flipSources = new ArrayList<>();
+        /** Alpha blending from the node's own NiAlphaProperty, else the nearest ancestor's (see {@link #bind}); default true when none anywhere. The only alpha field retained: consumers derive blendDst from it, and alpha-test/blend-factor fields stay on the retained record, as for own-property binds before ancestor inheritance. */
         public boolean alphaBlend = true;
         /** Stored initial state for seeding (references, not copies): controller ParticleInfo list + data vertex/size arrays. */
         public List<NiParticleSystemController.ParticleInfo> storedParticles;
@@ -408,11 +409,14 @@ public final class NifParticleRules {
      * controller in its controller chain (nifloader.cpp:1372-1380
      * @ f4bec41), resolves the data record, walks the modifier and
      * collider chains, and pulls texture/alpha hints from the node
-     * properties. Texturing hints (texturePath/embedded/flip) fall
-     * back to the nearest ancestor NiTexturingProperty when the
-     * node itself has none (ancestor StateSet inheritance,
-     * applyNodeProperties nifloader.cpp:788 then particle handling
-     * :790-791 @ f4bec41; own property wins, fail-open).
+     * properties. Each hint falls back independently to the
+     * nearest ancestor carrying that property kind when the node
+     * itself has none: texturing (texturePath/embedded/flip) via
+     * ancestor StateSet inheritance (applyNodeProperties
+     * nifloader.cpp:788 then particle handling :790-791
+     * @ f4bec41) and alphaBlend via drawable-property collection
+     * (collectDrawableProperties :123-144, applied for particles
+     * at :1438-1440 @ f4bec41); own property wins, fail-open.
      * Returns null when the node carries no particle
      * controller. Only NiKeyframeController links can be followed
      * past (the other retained controller kind); an unknown link
@@ -514,6 +518,7 @@ public final class NifParticleRules {
 
     private static void applyMaterialHints(List<NifRecord> records, NiParticleNode node, Definition def) {
         boolean ownTexturing = false;
+        boolean ownAlpha = false;
         for (int propIdx : node.properties) {
             if (propIdx < 0 || propIdx >= records.size()) {
                 continue;
@@ -523,42 +528,85 @@ public final class NifParticleRules {
                 ownTexturing = true;
                 applyTexturingHint(records, texturing, def);
             } else if (prop instanceof NiAlphaProperty alpha) {
-                def.alphaBlend = alpha.blending();
+                ownAlpha = true;
+                applyAlphaHint(alpha, def);
             }
         }
-        if (ownTexturing) {
-            // Own texturing property wins (even an empty/flip-only
-            // one): identical to the pre-inheritance loop above, and
-            // to geometry flattening where a nearer texturing
-            // property displaces the inherited binding
-            // (NifSceneBuilder.flattenOnto last-wins along the path;
-            // upstream clearBoundTextures, nifloader.cpp:2072-2073
-            // @ f4bec41).
+        if (ownTexturing && ownAlpha) {
+            // Both channels own-resolved: identical to the
+            // pre-inheritance loop above, and to geometry
+            // flattening where a nearer property displaces the
+            // inherited binding (NifSceneBuilder.flattenOnto
+            // last-wins along the path; upstream clearBoundTextures,
+            // nifloader.cpp:2072-2073 @ f4bec41 for texturing).
             return;
         }
-        // No texturing property on the particle node itself: retain
-        // from the nearest ancestor that carries one (upstream
-        // applies texturing properties to every ancestor node onto
-        // its StateSet before particle handling: applyNodeProperties
-        // nifloader.cpp:788, then :790-791 @ f4bec41). Ancestor
-        // alpha is not inherited here: this slice covers the
-        // texturing retention (texturePath/embedded/flip) only.
-        // Fail-open: no ancestor texturing leaves today's hints.
+        // Each unresolved channel falls back independently to the
+        // nearest ancestor carrying that property kind: texturing
+        // via ancestor StateSet inheritance (applyNodeProperties
+        // nifloader.cpp:788, then :790-791 @ f4bec41) and alpha via
+        // drawable-property collection, which recurses to the
+        // parent first so nearer properties apply last and win
+        // (collectDrawableProperties :123-144, NiAlphaProperty
+        // case :137; applied for particles at :1438-1440
+        // @ f4bec41). Upstream keeps the channels separate
+        // (NiAlphaProperty is handled as a drawable property,
+        // :495, never in applyNodeProperties), so own texturing
+        // must not suppress ancestor alpha and vice versa.
+        // Fail-open: a channel with no ancestor property keeps
+        // today's hints (default alphaBlend true).
+        boolean needTexturing = !ownTexturing;
+        boolean needAlpha = !ownAlpha;
         for (NiAvObject ancestor : NifSceneBuilder.ancestorChain(records, node)) {
-            boolean inherited = false;
-            for (int propIdx : ancestor.properties) {
-                if (propIdx < 0 || propIdx >= records.size()) {
-                    continue;
+            if (needTexturing) {
+                boolean inherited = false;
+                for (int propIdx : ancestor.properties) {
+                    if (propIdx < 0 || propIdx >= records.size()) {
+                        continue;
+                    }
+                    if (records.get(propIdx) instanceof NiTexturingProperty texturing) {
+                        applyTexturingHint(records, texturing, def);
+                        inherited = true;
+                    }
                 }
-                if (records.get(propIdx) instanceof NiTexturingProperty texturing) {
-                    applyTexturingHint(records, texturing, def);
-                    inherited = true;
+                if (inherited) {
+                    needTexturing = false;
                 }
             }
-            if (inherited) {
+            if (needAlpha) {
+                boolean inherited = false;
+                for (int propIdx : ancestor.properties) {
+                    if (propIdx < 0 || propIdx >= records.size()) {
+                        continue;
+                    }
+                    if (records.get(propIdx) instanceof NiAlphaProperty alpha) {
+                        applyAlphaHint(alpha, def);
+                        inherited = true;
+                    }
+                }
+                if (inherited) {
+                    needAlpha = false;
+                }
+            }
+            if (!needTexturing && !needAlpha) {
                 return;
             }
         }
+    }
+
+    /**
+     * Alpha-blend retention from one NiAlphaProperty: the only
+     * alpha field {@link Definition} carries (consumers derive
+     * blendDst from it in NifParticlePlayer/ParticleBursts;
+     * alpha-test and blend-factor fields stay on the retained
+     * record, as they were for own-property binds). Applied in
+     * property order, so a later alpha property on the same node
+     * wins, exactly as upstream applyDrawableProperties
+     * overwrites per property (nifloader.cpp:2753-2760
+     * @ f4bec41).
+     */
+    private static void applyAlphaHint(NiAlphaProperty alpha, Definition def) {
+        def.alphaBlend = alpha.blending();
     }
 
     /**

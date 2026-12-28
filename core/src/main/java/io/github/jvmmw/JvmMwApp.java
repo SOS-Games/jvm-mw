@@ -6195,9 +6195,34 @@ public final class JvmMwApp extends ApplicationAdapter {
                     fallbackRefs.addAll(io.github.jvmmw.lua.LuaDestResolver
                         .fallbackFromScriptLocals(pendingOmwRefScriptLocals == null ? null
                             : pendingOmwRefScriptLocals.entries()));
+                    // Batch BN: sweep the merged winners into the
+                    // live RefNum index (loader-retained adjusted
+                    // owners; deleted refs skipped, nulls skipped)
+                    // so untouched ESM refs resolve too.
+                    if (luaEsm != null && luaHandles != null) {
+                        java.util.List<EsmFile.LoadedCell> winners = new java.util.ArrayList<>();
+                        winners.addAll(luaEsm.interiorCells.values());
+                        winners.addAll(luaEsm.exteriorCells.values());
+                        for (EsmFile.LoadedCell cell : winners) {
+                            String cellKey = io.github.jvmmw.luasvc.LuaHandleRegistry
+                                .cellKeyOf(cell);
+                            for (io.github.jvmmw.esm.CellRef ref : cell.refs) {
+                                if (ref == null || ref.deleted) {
+                                    continue;
+                                }
+                                var refNum = luaEsm.adjustedRefNumOf(ref);
+                                if (refNum != null) {
+                                    luaHandles.indexRefNum(refNum,
+                                        io.github.jvmmw.luasvc.LuaHandleRegistry
+                                            .refKeyOf(ref, cellKey));
+                                }
+                            }
+                        }
+                    }
                     luaHost.restoreDecoded(pendingOmwLuaDecoded,
-                        io.github.jvmmw.lua.LuaDestResolver.fromDecodedRefsWithFallback(
-                            refDecode.refs(), fallbackRefs));
+                        io.github.jvmmw.lua.LuaDestResolver.fromDecodedRefsWithLiveIndex(
+                            refDecode.refs(), fallbackRefs,
+                            luaHandles == null ? null : luaHandles.refNumIndex()));
                     for (var refEntry : refDecode.refs()) {
                         java.util.List<io.github.jvmmw.save.LuaInputWindowDecoder.TimerGroup> groups =
                             new java.util.ArrayList<>();
