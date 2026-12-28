@@ -10,12 +10,22 @@ import java.util.List;
  * tags plus their retained changed bodies (Batch BC; absent for
  * unchanged moves, which upstream rebuilds from ESM), the
  * per-cell scalars (water level, fog-of-war flag and
- * textures, last respawn), and per-ref dead stamps (the
+ * textures, last respawn), per-ref dead stamps (the
  * {@code AFLG} Dead bit plus {@code DTIM} time of death from the
- * per-ref CreatureStats tail). Values are kept verbatim from the save;
- * malformed pieces are dropped by the converter and never appear
- * here. The integrator seam is
+ * per-ref CreatureStats tail), and per-marker creature-levlist
+ * state ({@code SPAW} spawned-actor FormId plus {@code RESP}
+ * {@code mSpawn} from the CreatureLevListState tail). Values are
+ * kept verbatim from the save; malformed pieces are dropped by
+ * the converter and never appear here. The integrator seam is
  * {@code OmwSaveConverter.Result.cellRemainders()}.
+ *
+ * <p>Persistence note: the dead-stamp list rides the native v20
+ * tail ({@link CellStateRemainderSection#writeV20}) and the
+ * levlist list the native v21 tail
+ * ({@link CellStateRemainderSection#writeV21}), so both survive a
+ * native re-save. In memory they survive
+ * {@link CellStateRemainderSection#readV19}/{@link
+ * CellStateRemainderSection#readV20} untouched.
  */
 public record CellStateRemainders(
         List<DeletedRef> deletedRefs,
@@ -23,7 +33,8 @@ public record CellStateRemainders(
         List<MovedRef> movedRefs,
         List<CellScalars> cells,
         List<MovedBody> movedBodies,
-        List<DeadStamp> deadStamps) {
+        List<DeadStamp> deadStamps,
+        List<LevListState> levListStates) {
 
     public CellStateRemainders {
         deletedRefs = deletedRefs == null ? List.of() : List.copyOf(deletedRefs);
@@ -32,6 +43,17 @@ public record CellStateRemainders(
         cells = cells == null ? List.of() : List.copyOf(cells);
         movedBodies = movedBodies == null ? List.of() : List.copyOf(movedBodies);
         deadStamps = deadStamps == null ? List.of() : List.copyOf(deadStamps);
+        levListStates = levListStates == null ? List.of() : List.copyOf(levListStates);
+    }
+
+    /** Legacy six-list form (pre-levlist capture): no levlist states. */
+    public CellStateRemainders(List<DeletedRef> deletedRefs,
+                               List<SpawnedRef> spawnedRefs,
+                               List<MovedRef> movedRefs,
+                               List<CellScalars> cells,
+                               List<MovedBody> movedBodies,
+                               List<DeadStamp> deadStamps) {
+        this(deletedRefs, spawnedRefs, movedRefs, cells, movedBodies, deadStamps, List.of());
     }
 
     /** Legacy five-list form (pre-v20): no captured dead stamps. */
@@ -40,7 +62,7 @@ public record CellStateRemainders(
                                List<MovedRef> movedRefs,
                                List<CellScalars> cells,
                                List<MovedBody> movedBodies) {
-        this(deletedRefs, spawnedRefs, movedRefs, cells, movedBodies, List.of());
+        this(deletedRefs, spawnedRefs, movedRefs, cells, movedBodies, List.of(), List.of());
     }
 
     /** Legacy four-list form (pre-v19): no retained moved bodies. */
@@ -48,7 +70,7 @@ public record CellStateRemainders(
                                List<SpawnedRef> spawnedRefs,
                                List<MovedRef> movedRefs,
                                List<CellScalars> cells) {
-        this(deletedRefs, spawnedRefs, movedRefs, cells, List.of(), List.of());
+        this(deletedRefs, spawnedRefs, movedRefs, cells, List.of(), List.of(), List.of());
     }
 
     /**
@@ -175,6 +197,39 @@ public record CellStateRemainders(
                             int refContentFile, String refId,
                             boolean dead, boolean hasTimeOfDeath,
                             float timeOfDeathHour, int timeOfDeathDay) {
+    }
+
+    /**
+     * Per-marker creature-levlist state captured from a
+     * {@code CSTA} ref's CreatureLevListState tail
+     * ({@code creaturelevliststate.cpp:9-23} load, {@code :25-34}
+     * save @ f4bec41): the optional {@code SPAW} spawned-actor
+     * {@link FormId}-shaped pair ({@code mSpawnedActor}, wide
+     * index+contentFile at format &gt;34
+     * ({@code MaxActorIdSaveGameFormatVersion = 34},
+     * {@code formatversion.hpp:31 @ f4bec41}; plain int32 index
+     * with contentFile -1 at &lt;=34, {@code creaturelevliststate.cpp:13-16}
+     * + {@code formid.hpp:16 @ f4bec41}; written only when set,
+     * {@code :29-30}) and the {@code RESP} {@code mSpawn} flag
+     * (load defaults false then optional read, {@code :21-22};
+     * written only when true, {@code :32-33}; one-byte bool).
+     * A row is captured only when a well-formed {@code SPAW} or a
+     * well-formed {@code RESP} was present, so
+     * {@code hasSpawnedActor} false means the upstream unset
+     * default, and {@code spawnPending} false covers both an
+     * absent {@code RESP} and a stored false -- upstream reads
+     * them identically. {@code spawnPending} is the value the
+     * respawn pass feeds as {@code spawnPending} to
+     * {@link ActorRespawnRules#decideLevList}
+     * ({@code creaturelevlist.cpp:77-78 @ f4bec41}: an
+     * already-pending marker decides {@code NONE}). Keys match
+     * the other sinks: {@code cellKey} plus the {@code DATA}-pose
+     * {@code takeKey}.
+     */
+    public record LevListState(String cellKey, String takeKey, int refIndex,
+                               int refContentFile, String refId,
+                               boolean hasSpawnedActor, int spawnedActorIndex,
+                               int spawnedActorContentFile, boolean spawnPending) {
     }
 
     /**

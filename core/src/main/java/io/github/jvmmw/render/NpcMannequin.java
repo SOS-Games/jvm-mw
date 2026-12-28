@@ -8373,6 +8373,53 @@ public final class NpcMannequin {
             unit -> enchantMaxCharge(unit, cell));
     }
 
+    /**
+     * Respawn re-seed (Slice B completion): upstream discards the
+     * actor's custom data on respawn ({@code setCustomData(nullptr)},
+     * creature.cpp:866 / npc.cpp:1367 @ f4bec41), inventory store
+     * included; the next store access re-fills from the template
+     * (containerstore.cpp:709-718 fill). Java stores fill eagerly,
+     * so the builder's respawn pass calls this: existing entries
+     * zero out ({@code ContainerStore.clear}, the
+     * containerstore.cpp:788-795 keep-the-entries clear), the
+     * template re-rolls leveled entries and re-fills, and the
+     * build-time gear caches ({@link #cacheNpcGear}) re-derive
+     * from the fresh store. NPC only: creature builds never seed
+     * a store ({@code buildCreature}), so a creature respawn has
+     * no store surface here. Held/dressed visuals stay
+     * build-owned (the wraps attached at build are not
+     * re-dressed); merchant saved-store restore
+     * ({@link #restoreMerchantStore}) is not re-applied -- the
+     * template refill replaces it, as the discarded custom data
+     * does upstream.
+     */
+    static void reseedActorStoreForRespawn(NpcActor actor, EsmFile.LoadedCell cell, Random rng) {
+        if (actor == null || cell == null || actor.store == null || actor.creature
+                || actor.npcRecord == null) {
+            return;
+        }
+        actor.store.clear();
+        actor.inventoryItems.clear();
+        actor.weaponObj = null;
+        actor.weaponUnit = null;
+        actor.rangedWeaponObj = null;
+        actor.rangedWeaponUnit = null;
+        actor.selectedWeaponObj = null;
+        actor.selectedWeaponUnit = null;
+        actor.selectedItemId = "";
+        actor.ammoItemId = "";
+        actor.ammoObj = null;
+        actor.ammoLeft = 0;
+        actor.armorBySlot = Map.of();
+        actor.armorRating = 0;
+        actor.hasShield = false;
+        ResolvedInventory inv = resolveInventory(actor.npcRecord, cell,
+            rng == null ? new Random() : rng);
+        seedActorStore(actor.store, inv, actor.npcRecord, cell);
+        cacheNpcGear(actor, cell, inv);
+        actor.storeSeeded = true;
+    }
+
     private static void cacheNpcGear(NpcActor actor, EsmFile.LoadedCell cell, ResolvedInventory inv) {
         Map<Integer, ItemUnit> armor = new HashMap<>();
         // Itemized inventory for AI ratings (aicombataction.cpp:162-249

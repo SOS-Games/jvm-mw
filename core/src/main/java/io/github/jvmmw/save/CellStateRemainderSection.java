@@ -361,7 +361,7 @@ public final class CellStateRemainderSection {
                     in.readInt()));
         }
         return new CellStateRemainders(base.deletedRefs(), spawned, base.movedRefs(),
-                base.cells(), bodies, base.deadStamps());
+                base.cells(), bodies, base.deadStamps(), base.levListStates());
     }
 
     // ---- wire (v20 tail: per-ref dead stamps) ----
@@ -414,7 +414,59 @@ public final class CellStateRemainderSection {
                     in.readBoolean(), in.readBoolean(), in.readFloat(), in.readInt()));
         }
         return new CellStateRemainders(base.deletedRefs(), base.spawnedRefs(),
-                base.movedRefs(), base.cells(), base.movedBodies(), stamps);
+                base.movedRefs(), base.cells(), base.movedBodies(), stamps,
+                base.levListStates());
+    }
+
+    /**
+     * Writes the levlist tail after the v20 tail
+     * ({@link #writeV20}): per-marker creature-levlist state
+     * ({@code SPAW}/{@code RESP}, {@code creaturelevliststate.cpp:18-33}
+     * @ f4bec41). Rows sort by cellKey+takeKey for deterministic
+     * bytes; an empty list writes one zero count, so a v20-shaped
+     * snapshot keeps every earlier prefix byte-identical.
+     */
+    public static void writeV21(DataOutput out, CellStateRemainders remainders) throws IOException {
+        Objects.requireNonNull(out, "out");
+        Objects.requireNonNull(remainders, "remainders");
+        List<CellStateRemainders.LevListState> states = new ArrayList<>(remainders.levListStates());
+        states.sort(Comparator.comparing(CellStateRemainders.LevListState::cellKey,
+                Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(CellStateRemainders.LevListState::takeKey,
+                Comparator.nullsFirst(Comparator.naturalOrder())));
+        out.writeInt(states.size());
+        for (CellStateRemainders.LevListState state : states) {
+            writeString(out, state.cellKey());
+            writeString(out, state.takeKey());
+            out.writeInt(state.refIndex());
+            out.writeInt(state.refContentFile());
+            writeString(out, state.refId());
+            out.writeBoolean(state.hasSpawnedActor());
+            out.writeInt(state.spawnedActorIndex());
+            out.writeInt(state.spawnedActorContentFile());
+            out.writeBoolean(state.spawnPending());
+        }
+    }
+
+    /**
+     * Reads the levlist tail written by {@link #writeV21} over a
+     * v20-shaped {@code base}: levlist states ride through as
+     * their own list; every other list is the base's, untouched.
+     */
+    public static CellStateRemainders readV21(DataInput in, CellStateRemainders base)
+            throws IOException {
+        Objects.requireNonNull(in, "in");
+        Objects.requireNonNull(base, "base");
+        int stateCount = readCount(in, "CSTA levlist states");
+        List<CellStateRemainders.LevListState> states = new ArrayList<>(stateCount);
+        for (int i = 0; i < stateCount; i++) {
+            states.add(new CellStateRemainders.LevListState(readString(in), readString(in),
+                    in.readInt(), in.readInt(), readString(in),
+                    in.readBoolean(), in.readInt(), in.readInt(), in.readBoolean()));
+        }
+        return new CellStateRemainders(base.deletedRefs(), base.spawnedRefs(),
+                base.movedRefs(), base.cells(), base.movedBodies(), base.deadStamps(),
+                states);
     }
 
     /**
@@ -450,6 +502,57 @@ public final class CellStateRemainderSection {
             }
         }
         return List.copyOf(result);
+    }
+
+    /**
+     * Creature-levlist state for one exact cell+takeKey; empty
+     * when none/null. First stored match wins, as in
+     * {@link #deadStampFor}.
+     */
+    public static Optional<CellStateRemainders.LevListState> levListStateFor(
+            CellStateRemainders remainders, String cellKey, String takeKey) {
+        if (remainders == null || takeKey == null) {
+            return Optional.empty();
+        }
+        String cell = cellKey == null ? "" : cellKey;
+        for (CellStateRemainders.LevListState state : remainders.levListStates()) {
+            if (state != null && cell.equals(state.cellKey())
+                    && takeKey.equals(state.takeKey())) {
+                return Optional.of(state);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Levlist states recorded for one cell, in stored order; empty when none/null. */
+    public static List<CellStateRemainders.LevListState> levListStatesFor(
+            CellStateRemainders remainders, String cellKey) {
+        if (remainders == null) {
+            return List.of();
+        }
+        String cell = cellKey == null ? "" : cellKey;
+        List<CellStateRemainders.LevListState> result = new ArrayList<>();
+        for (CellStateRemainders.LevListState state : remainders.levListStates()) {
+            if (state != null && cell.equals(state.cellKey())) {
+                result.add(state);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    /**
+     * The {@code mSpawn} flag ({@code creaturelevliststate.cpp:21-22}
+     * load @ f4bec41) stored for one exact cell+takeKey, ready to
+     * feed as {@code spawnPending} to
+     * {@link ActorRespawnRules#decideLevList}: an absent row reads
+     * false, byte-identical to the pass feeding {@code false} for
+     * every marker as it does today.
+     */
+    public static boolean spawnPendingFor(
+            CellStateRemainders remainders, String cellKey, String takeKey) {
+        return levListStateFor(remainders, cellKey, takeKey)
+            .map(CellStateRemainders.LevListState::spawnPending)
+            .orElse(false);
     }
 
     private static boolean matchesExtra(CellStateRemainders.SpawnedRef ref,

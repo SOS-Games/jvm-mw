@@ -93,8 +93,8 @@ class MerchantSaveTest {
                 .merchants(List.of(sedara, bram))
                 .build();
         byte[] bytes = SaveFormat.serialize(snapshot);
-        assertEquals(20, SaveFormat.CURRENT_FORMAT_VERSION);
-        assertEquals(20, bytes[7]);
+        assertEquals(21, SaveFormat.CURRENT_FORMAT_VERSION);
+        assertEquals(21, bytes[7]);
         SaveSnapshot loaded = SaveFormat.deserialize(bytes);
         assertEquals(List.of(bram, sedara), loaded.merchants());
         assertTrue(Arrays.equals(bytes, SaveFormat.serialize(loaded)));

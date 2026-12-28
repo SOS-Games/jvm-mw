@@ -341,8 +341,35 @@ public final class CellSceneBuilder {
                                    float fCorpseRespawnDelay, float fCorpseClearDelay,
                                    java.util.function.Function<io.github.jvmmw.esm.CellRef,
                                        io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf) {
+        return runActorRespawnPass(nowHour, nowDay, fCorpseRespawnDelay, fCorpseClearDelay,
+            timeOfDeathOf, null);
+    }
+
+    /**
+     * Slice B completion: {@link #runActorRespawnPass(float, int,
+     * float, float, java.util.function.Function)} plus the
+     * {@code onRespawnReset} hook. Feeds the builder's loaded
+     * cell and leveled-roll rng to the core, so a respawn also
+     * re-seeds the NPC inventory store from the template
+     * ({@code NpcMannequin.reseedActorStoreForRespawn}) and
+     * resets the pose to the ref origin; both halves run on the
+     * hook-less form above as well. {@code onRespawnReset} is the
+     * app-side script eviction (upstream container-script
+     * removal, {@code creature.cpp:864} / {@code npc.cpp:1365}
+     * @ f4bec41): see the nine-argument core doc for the exact
+     * JvmMwApp wiring. Null reads as the hook-less form.
+     */
+    public int runActorRespawnPass(float nowHour, int nowDay,
+                                   float fCorpseRespawnDelay, float fCorpseClearDelay,
+                                   java.util.function.Function<io.github.jvmmw.esm.CellRef,
+                                       io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf,
+                                   java.util.function.Consumer<io.github.jvmmw.esm.CellRef> onRespawnReset) {
         return runActorRespawnPassOver(mannequin.actors(), nowHour, nowDay,
-            fCorpseRespawnDelay, fCorpseClearDelay, timeOfDeathOf);
+            fCorpseRespawnDelay, fCorpseClearDelay, timeOfDeathOf, null, onRespawnReset,
+            cell, levcRng != null ? levcRng : new Random(),
+            levListRemainders == null ? null
+                : ref -> io.github.jvmmw.save.CellStateRemainderSection.spawnPendingFor(
+                    levListRemainders, levListCellKey, ref.takeKey()));
     }
 
     /** Pure core of {@link #runActorRespawnPass}; see its doc for the seam. */
@@ -352,7 +379,7 @@ public final class CellSceneBuilder {
                                        java.util.function.Function<io.github.jvmmw.esm.CellRef,
                                            io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf) {
         return runActorRespawnPassOver(actors, nowHour, nowDay,
-            fCorpseRespawnDelay, fCorpseClearDelay, timeOfDeathOf, null, null);
+            fCorpseRespawnDelay, fCorpseClearDelay, timeOfDeathOf, null, null, null, null, null);
     }
 
     /**
@@ -388,13 +415,33 @@ public final class CellSceneBuilder {
      * origin loop over a moved-in actor, so leave it null until
      * origin coverage exists (the full decision on a moved-in
      * actor is that origin loop's net effect). {@code
-     * onRespawnReset} is the custom-data half with no builder
+     * onRespawnReset} is the script half with no builder
      * surface -- container-script removal and the window hook
      * ({@code creature.cpp:864-865} / {@code npc.cpp:1365-1366}
-     * @ f4bec41) plus inventory re-seed (the actor store has no
-     * lazy reseed; {@code seedActorStore} is build-owned): wire
-     * {@code MwScriptHost.forgetRef} and the re-seed app-side.
-     * A throwing hook is contained per actor.
+     * @ f4bec41; {@code World::removeContainerScripts},
+     * worldimp.cpp:740-756 @ f4bec41, evicts the local scripts
+     * of the items inside the ref's container store). The
+     * inventory re-seed and the pose reset are builder-side in
+     * the nine-argument core below ({@code cell}/{@code rng}
+     * params; the six/seven-argument forms pass no cell and
+     * skip the re-seed -- the pose still resets). A throwing
+     * hook is contained per actor.
+     *
+     * <p>Integrator seam (JvmMwApp supplies; the hook overload
+     * {@link #runActorRespawnPass(float, int, float, float,
+     * java.util.function.Function,
+     * java.util.function.Consumer)}): verbatim hookup in
+     * {@code runRespawnPassForLoadedCell} --
+     * {@code ref -> { if (mwHost != null) mwHost.forgetRef(ref, mwCellKey()); }}
+     * as {@code onRespawnReset} ({@code MwScriptHost.forgetRef(Object,
+     * String)}, MwScriptHost.java:562-566; {@code mwHost} is the
+     * app's {@code MwScriptHost} field, null until
+     * {@code initMwScriptHost}, {@code mwCellKey()} the app's
+     * current-cell key). Upstream additionally evicts each
+     * contained item's local script (worldimp.cpp:746-754);
+     * Java item units inside the actor store are not retained
+     * as CellRefs, so the actor-ref forget is the wired
+     * equivalent until item-ref retention exists.
      */
     static int runActorRespawnPassOver(List<NpcMannequin.NpcActor> actors,
                                        float nowHour, int nowDay,
@@ -403,6 +450,53 @@ public final class CellSceneBuilder {
                                            io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf,
                                        Set<Integer> movedHereFrmrs,
                                        java.util.function.Consumer<io.github.jvmmw.esm.CellRef> onRespawnReset) {
+        return runActorRespawnPassOver(actors, nowHour, nowDay,
+            fCorpseRespawnDelay, fCorpseClearDelay, timeOfDeathOf,
+            movedHereFrmrs, onRespawnReset, null, null, null);
+    }
+
+    /**
+     * Nine-argument core: the seven-argument form plus
+     * {@code cell}/{@code rng} for the builder-side halves of
+     * upstream's custom-data drop. On RESPAWN the pass resets
+     * the pose to the ref origin ({@link #resetActorPoseToOrigin},
+     * {@code creature.cpp:868-872} / {@code npc.cpp:1369-1373}
+     * @ f4bec41) and, when {@code cell} is non-null, re-seeds
+     * the NPC inventory store from the template
+     * ({@code NpcMannequin.reseedActorStoreForRespawn},
+     * {@code creature.cpp:866} / {@code npc.cpp:1367} custom-data
+     * drop; {@code rng} rolls leveled template entries, null
+     * reads a fresh {@code Random} inside the re-seed).
+     */
+    static int runActorRespawnPassOver(List<NpcMannequin.NpcActor> actors,
+                                       float nowHour, int nowDay,
+                                       float fCorpseRespawnDelay, float fCorpseClearDelay,
+                                       java.util.function.Function<io.github.jvmmw.esm.CellRef,
+                                           io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf,
+                                       Set<Integer> movedHereFrmrs,
+                                       java.util.function.Consumer<io.github.jvmmw.esm.CellRef> onRespawnReset,
+                                       EsmFile.LoadedCell cell, Random rng) {
+        return runActorRespawnPassOver(actors, nowHour, nowDay,
+            fCorpseRespawnDelay, fCorpseClearDelay, timeOfDeathOf,
+            movedHereFrmrs, onRespawnReset, cell, rng, null);
+    }
+
+    /**
+     * Ten-argument core: the nine-argument form plus
+     * {@code spawnPendingOf} (Batch BT: saved SPAW/RESP feeding
+     * {@code decideLevList}'s mSpawn arm; null reads
+     * not-pending, the pre-BT behavior).
+     */
+    static int runActorRespawnPassOver(List<NpcMannequin.NpcActor> actors,
+                                       float nowHour, int nowDay,
+                                       float fCorpseRespawnDelay, float fCorpseClearDelay,
+                                       java.util.function.Function<io.github.jvmmw.esm.CellRef,
+                                           io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf,
+                                       Set<Integer> movedHereFrmrs,
+                                       java.util.function.Consumer<io.github.jvmmw.esm.CellRef> onRespawnReset,
+                                       EsmFile.LoadedCell cell, Random rng,
+                                       java.util.function.Predicate<io.github.jvmmw.esm.CellRef>
+                                           spawnPendingOf) {
         if (actors == null) {
             return 0;
         }
@@ -425,7 +519,8 @@ public final class CellSceneBuilder {
             // routes here; a NaN hour reads not-due below.
             if (actor.creature && io.github.jvmmw.save.ActorRespawnRules.isLevListSpawned(
                     actor.creaRecord, actor.cellRef.refId)) {
-                if (io.github.jvmmw.save.ActorRespawnRules.decideLevList(false, true,
+                if (io.github.jvmmw.save.ActorRespawnRules.decideLevList(
+                        spawnPendingOf != null && spawnPendingOf.test(actor.cellRef), true,
                         actor.cellRef.count, dead,
                         death == null ? Float.NaN : death.hour(),
                         death == null ? 0 : death.day(),
@@ -478,12 +573,12 @@ public final class CellSceneBuilder {
                     // custom data discarded, back to the origin
                     // pose. Java surface here: the dead flag, the
                     // vitals pools, the lazy corpse holder, the
-                    // stats pools re-based from the record, and
-                    // live effects lapsed (all three ride the
-                    // discarded custom data upstream). The actor
-                    // store re-seed, script eviction, and the pose
-                    // move have no builder surface -- see the
-                    // reset hook in the overload doc.
+                    // stats pools re-based from the record, live
+                    // effects lapsed, the pose reset to the ref
+                    // origin, and the NPC inventory re-seed (all
+                    // ride the discarded custom data upstream).
+                    // Script eviction has no builder surface --
+                    // see the reset hook in the overload doc.
                     if (actor.cellRef.count == 0) {
                         actor.cellRef.count = 1;
                     }
@@ -495,6 +590,10 @@ public final class CellSceneBuilder {
                     resetActorStatsFromRecord(actor);
                     if (actor.effects != null) {
                         actor.effects.clear();
+                    }
+                    resetActorPoseToOrigin(actor);
+                    if (cell != null) {
+                        NpcMannequin.reseedActorStoreForRespawn(actor, cell, rng);
                     }
                     if (onRespawnReset != null) {
                         try {
@@ -557,6 +656,78 @@ public final class CellSceneBuilder {
         for (int i = 0; i < actor.stats.skills.length && i < fresh.skills.length; i++) {
             actor.stats.skills[i].setBase(fresh.skills[i].getBase(), true);
             actor.stats.skills[i].setProgress(0f);
+        }
+    }
+
+    /**
+     * The pose half of upstream's custom-data drop: move/rotate
+     * back to the CellRef placement ({@code creature.cpp:868-872}
+     * / {@code npc.cpp:1369-1373} @ f4bec41: {@code moveObject} to
+     * the origin cell at {@code getPosition()}, {@code rotateObject}
+     * to the placement rotation). Java's never-mutated placement
+     * is {@code CellRef.startPos}/{@code startRot} (snapshotted at
+     * DATA load, EsmFile.java:3459-3462; live {@code pos}/{@code rot}
+     * move under scripts). Restores {@code tesPos}/{@code yaw}
+     * (the mannequin's live pose), the wander center
+     * ({@code spawnX/Y/Z}, set from the same placement at build),
+     * the ref's live {@code pos}/{@code rot}, and the placed
+     * node's local; clears movement state and re-copies the
+     * record package stack with its timer re-armed (mirrors
+     * {@code NpcMannequin.beginWander}/{@code armPackageTimer}/
+     * {@code copyPackages}, which are mannequin-private). The
+     * pathgrid graph is left stale: mannequin updates rebuild
+     * it from {@code tesPos} when a walk actually starts.
+     */
+    private static void resetActorPoseToOrigin(NpcMannequin.NpcActor actor) {
+        io.github.jvmmw.esm.CellRef ref = actor.cellRef;
+        actor.tesPos[0] = ref.startPos[0];
+        actor.tesPos[1] = ref.startPos[1];
+        actor.tesPos[2] = ref.startPos[2];
+        actor.spawnX = ref.startPos[0];
+        actor.spawnY = ref.startPos[1];
+        actor.spawnZ = ref.startPos[2];
+        actor.yaw = ref.startRot[2];
+        ref.pos[0] = ref.startPos[0];
+        ref.pos[1] = ref.startPos[1];
+        ref.pos[2] = ref.startPos[2];
+        ref.rot[2] = ref.startRot[2];
+        if (actor.placed != null) {
+            EsmTransforms.setActorLocal(actor.placed.local, actor.tesPos, actor.yaw,
+                actor.sx, actor.sy, actor.sz);
+        }
+        actor.walking = false;
+        actor.moving = false;
+        actor.travelWalk = false;
+        actor.travelSettled = false;
+        actor.followHeld = false;
+        actor.escortTight = false;
+        actor.escortWait = false;
+        actor.escortHeld = false;
+        actor.activateHeld = false;
+        actor.waypoints.clear();
+        java.util.List<io.github.jvmmw.esm.AiPackage> source = actor.creature
+            ? (actor.creaRecord == null ? null : actor.creaRecord.packages)
+            : (actor.npcRecord == null ? null : actor.npcRecord.packages);
+        if (source != null) {
+            actor.packages.clear();
+            for (io.github.jvmmw.esm.AiPackage pack : source) {
+                actor.packages.add(pack.copy());
+            }
+        }
+        actor.badIdles = 0;
+        actor.specialIdle = false;
+        actor.idleChosen = false;
+        actor.hoursLeft = 0f;
+        actor.wanderDistance = 0;
+        if (!actor.packages.isEmpty()) {
+            io.github.jvmmw.esm.AiPackage front = actor.packages.get(0);
+            if (front.kind == io.github.jvmmw.esm.AiPackage.Kind.WANDER) {
+                actor.wanderDistance = front.distance;
+                actor.hoursLeft = front.duration;
+            } else if (front.kind == io.github.jvmmw.esm.AiPackage.Kind.FOLLOW
+                    || front.kind == io.github.jvmmw.esm.AiPackage.Kind.ESCORT) {
+                actor.hoursLeft = front.duration;
+            }
         }
     }
 
@@ -3096,6 +3267,19 @@ public final class CellSceneBuilder {
         if (mannequin != null) {
             mannequin.setDeathStampSupplier(supplier);
         }
+    }
+
+    /** Batch BT: saved levlist spawn state feeding the actor
+     * pass (SPAW/RESP capture; upstream decideLevList's
+     * mSpawn arm). Null remainders clear it (absent rows read
+     * not-pending, the pre-BT behavior). */
+    private io.github.jvmmw.save.CellStateRemainders levListRemainders;
+    private String levListCellKey;
+
+    public void setLevListState(
+            io.github.jvmmw.save.CellStateRemainders remainders, String cellKey) {
+        levListRemainders = remainders;
+        levListCellKey = cellKey;
     }
 
     private ForwardRenderer.ActorPositions actorPositionsCache;

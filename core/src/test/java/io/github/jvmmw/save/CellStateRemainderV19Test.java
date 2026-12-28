@@ -288,7 +288,7 @@ class CellStateRemainderV19Test {
             .cellRemainders(widenedSample())
             .build();
         byte[] bytes = SaveFormat.serialize(snapshot);
-        assertEquals(20, bytes[7]);
+        assertEquals(21, bytes[7]);
         SaveSnapshot restored = SaveFormat.deserialize(bytes);
         assertEquals(widenedSample(), restored.cellRemainders());
         assertTrue(Arrays.equals(bytes, SaveFormat.serialize(restored)));

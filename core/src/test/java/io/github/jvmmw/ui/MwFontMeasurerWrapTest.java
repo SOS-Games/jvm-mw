@@ -18,8 +18,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class MwFontMeasurerWrapTest {
     private static MwFontMeasurer measurer() {
+        return measurer(14, 14f);
+    }
+
+    private static MwFontMeasurer measurer(int guiSize, float fontSize) {
         MwFont.Parsed parsed = new MwFont.Parsed();
-        parsed.fontSize = 14f;
+        parsed.fontSize = fontSize;
         for (int i = 0; i < 256; i++) {
             MwFont.GlyphRec glyph = new MwFont.GlyphRec();
             glyph.index = i;
@@ -28,7 +32,7 @@ class MwFontMeasurerWrapTest {
         }
         FontRegistry fonts = new FontRegistry(TextEncoding.CP437);
         fonts.registerParsed("DefaultFont", parsed);
-        return new MwFontMeasurer(fonts, () -> 14, path -> false);
+        return new MwFontMeasurer(fonts, () -> guiSize, path -> false);
     }
 
     @Test
@@ -69,5 +73,41 @@ class MwFontMeasurerWrapTest {
             assertEquals(lines.size(), measurer.lineWidths(text, font, 30).length, text);
             assertEquals(lines.size() * 14, measurer.textHeight(text, font, 30), text);
         }
+    }
+
+    /**
+     * Pins the book pitch paper check (TEXT_HEIGHT_EXTRA = 0):
+     * upstream EditBox height pitch is mFontSize, via FontWrapper
+     * FontHeight (mwgui/formatting.cpp:480-499,505;
+     * components/widgets/fontwrapper.hpp:17-21 @ f4bec41), never
+     * the .fnt defaultHeight nor HeightLine+2. The retained
+     * fontSize stays 14 while the GUI size varies, so every
+     * pitch must follow the GUI size alone, identically for the
+     * plain and Journalbook names of the same retained font.
+     */
+    @Test
+    void bookPitchEqualsGuiFontSizeForEveryFontAndSize() {
+        List<String> pitches = List.of("DefaultFont", "Journalbook DefaultFont", "Journalbook ScrollFont");
+        for (int guiSize : new int[] {12, 14, 18}) {
+            MwFontMeasurer measurer = measurer(guiSize, 14f);
+            assertEquals(guiSize, measurer.lineHeight(), "lineHeight at gui " + guiSize);
+            for (String font : pitches) {
+                assertEquals(guiSize, measurer.fontHeight(font), font + " at gui " + guiSize);
+            }
+            assertEquals(measurer.advance("DefaultFont", 'a'),
+                measurer.advance("Journalbook DefaultFont", 'a'));
+            assertEquals(measurer.advance("DefaultFont", ' '),
+                measurer.advance("Journalbook DefaultFont", ' '));
+            for (String text : List.of("", "a", "aa bb cc dd ee", "aa\n\nbb")) {
+                for (int pageWidth : new int[] {30, 250}) {
+                    int lines = measurer.wrappedLines(text, "Journalbook DefaultFont", pageWidth).size();
+                    assertEquals(lines * guiSize,
+                        measurer.textHeight(text, "Journalbook DefaultFont", pageWidth),
+                        text + " @" + pageWidth + " gui " + guiSize);
+                }
+            }
+        }
+        assertEquals(18, measurer(99, 14f).lineHeight());
+        assertEquals(12, measurer(1, 14f).lineHeight());
     }
 }

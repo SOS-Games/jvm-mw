@@ -468,9 +468,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         cellBuilder.setDeathStampSupplier(
             () -> new io.github.jvmmw.save.CellRespawnState.Stamp(
                 calendar.getGameHour(), calendar.getDaysPassed()));
+        // Batch BT: saved SPAW/RESP state feeds the levlist
+        // decision; a respawn evicts the actor's cached script
+        // locals (upstream container-script removal).
+        cellBuilder.setLevListState(currentCellRemainders(), key);
         cellBuilder.runActorRespawnPass(calendar.getGameHour(), calendar.getDaysPassed(),
             gmstFloatOr("fCorpseRespawnDelay", 72f), gmstFloatOr("fCorpseClearDelay", 72f),
-            ref -> null);
+            ref -> null,
+            ref -> { if (mwHost != null) mwHost.forgetRef(ref, mwCellKey()); });
     }
 
     /** Batch BF: converted spawned/moved refs join an interior cell load. */
@@ -15853,6 +15858,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             menuTextures == null ? null : menuTextures.titlePlate(),
             menuTextures == null ? null : menuTextures.pinUp(),
             menuTextures == null ? null : menuTextures.pinDown());
+        character.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         character.setListener(new CharacterScreen.Listener() {
             @Override
             public void onCloseRequest() {
@@ -16949,6 +16955,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         };
         spellList.setProvider(spellListProvider);
+        spellList.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         spellList.setListener(new SpellListScreen.Listener() {
             @Override
             public void onSpellSelected(String spellId) {

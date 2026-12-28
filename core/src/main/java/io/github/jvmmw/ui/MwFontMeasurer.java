@@ -31,14 +31,29 @@ import java.util.function.Predicate;
  */
 public final class MwFontMeasurer implements BookTypeset.Measurer, BookTypeset.FontResolver,
         BookFormatter.BlockMeasurer, BookFormatter.FaceResolver, BookFormatter.ImageResolver {
-    // Unverified pitch candidate for BlockMeasurer.textHeight:
-    // upstream height is EditBox::getTextSize().height after
-    // word wrap (formatting.cpp:480-499 @ f4bec41), internal to
-    // MyGUI EditText. Candidates are guiFontSize (the verified
-    // pageSplit pitch at :505), guiFontSize + 2 (the HeightLine
-    // override at fontloader.cpp:702-728), and the font
-    // defaultHeight. Isolated here so an in-game A/B settles it
-    // in one place; 0 selects guiFontSize.
+    // BlockMeasurer.textHeight pitch extra over guiFontSize.
+    // Paper check against the pin (no in-game A/B needed):
+    // upstream block height is EditBox::getTextSize().height
+    // (mwgui/formatting.cpp:493,499 @ f4bec41) and its pageSplit
+    // pitch is Settings::gui().mFontSize (:505). The book box is
+    // a Gui::EditBox (formatting.cpp:480-482), whose
+    // FontWrapper::setFontName forces the MyGUI FontHeight
+    // property to mFontSize on every font change
+    // (components/widgets/fontwrapper.hpp:17-21 @ f4bec41).
+    // MyGUI EditText then holds mFontHeight = that custom height
+    // (setFontHeight wins over the font defaultHeight, which is
+    // only the fallback for custom height 0), and TextView
+    // height is exactly lines * mFontHeight, so the EditBox
+    // pitch equals the pageSplit pitch: mFontSize. Rejected
+    // candidates: the font defaultHeight (.fnt fontSize,
+    // fontloader.cpp:496-498) is unreachable once FontHeight is
+    // set; HeightLine = mFontSize + 2 (fontloader.cpp:702-728)
+    // is injected only into ResourceLayout Root widgets, never
+    // into this programmatic box (NormalText skin,
+    // openmw_text.skin.xml:13-19, carries no HeightLine); the
+    // EditText shadow +1 never applies (no shadow is enabled).
+    // Hence extra 0 for every font and size; see
+    // MwFontMeasurerWrapTest.bookPitchEqualsGuiFontSize.
     private static final int TEXT_HEIGHT_EXTRA = 0;
 
     private final FontRegistry fonts;
@@ -117,8 +132,8 @@ public final class MwFontMeasurer implements BookTypeset.Measurer, BookTypeset.F
     // (TextElement): height is the wrapped text height of the
     // EditBox. The wrap is replicated with the typesetter's
     // per-glyph advance sums (bookpage.cpp:601-613); the pitch
-    // is TEXT_HEIGHT_EXTRA over guiFontSize, unverified against
-    // MyGUI EditText (see the constant's comment).
+    // is TEXT_HEIGHT_EXTRA (= 0, paper-checked) over
+    // guiFontSize (see the constant's comment).
     @Override
     public int textHeight(String text, String font, int pageWidth) {
         return lineWidths(text, font, pageWidth).length * (lineHeight() + TEXT_HEIGHT_EXTRA);

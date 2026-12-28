@@ -27,6 +27,7 @@ import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
+import com.badlogic.gdx.scenes.scene2d.InputListener;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
@@ -39,6 +40,8 @@ import com.badlogic.gdx.utils.Align;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * Character sheet, rebuilt at the literal OpenMW layout geometry
@@ -117,6 +120,25 @@ public final class CharacterScreen extends UiScreen {
     private boolean paneMode;
     private float curW = WINDOW_W;
     private float curH = WINDOW_H;
+    // Border-resize adoption (WindowChrome.resizeListener), mirroring
+    // MapScreen: hover maps zones via MwCursors.cursorForZone,
+    // drag proposals apply through applyResize. Suppressed while an
+    // item drag is active (drop_ground precedence, DragAndDrop.java:109):
+    // the integrator wires the supplier to DragAndDrop.isOnDragAndDrop;
+    // unwired, hover and resize behave as if no item drag is active.
+    private BooleanSupplier itemDragActive = () -> false;
+    // User-resized window size (0 = design size). onResize
+    // re-applies it, clamped [design size, stage], unless the
+    // maximized rect wins.
+    private float userW;
+    private float userH;
+    private float lastStageW;
+    private float lastStageH;
+    // Last resize pointer name applied by hover, or null.
+    private String hoverCursor;
+    // Retained so border resizes persist through the same store the
+    // move drag uses (bound in setSettingsStore).
+    private WindowRectStore rectStore;
 
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
@@ -180,6 +202,7 @@ public final class CharacterScreen extends UiScreen {
         });
         UiWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, pinButton);
         ((Group) root()).addActor(window);
+        attachResizeAndHover();
     }
 
     public void setListener(Listener listener) {
@@ -204,6 +227,155 @@ public final class CharacterScreen extends UiScreen {
 
     private void refreshPinSkin() {
         pinButton.setDrawable(pinState.pinned() ? pinDownArt : pinUpArt);
+    }
+
+    /**
+     * Integrator seam for drop_ground precedence, mirroring
+     * MapScreen: wire to {@code dragAndDrop::isOnDragAndDrop}.
+     * While it reports an active item drag, border hover sets no
+     * resize cursor and border drags propose no resize.
+     */
+    public void setItemDragActiveSupplier(BooleanSupplier itemDragActive) {
+        this.itemDragActive = Objects.requireNonNull(itemDragActive, "itemDragActive");
+    }
+
+    private float stageW() {
+        var stage = window.getStage();
+        return stage != null ? stage.getWidth() : lastStageW;
+    }
+
+    private float stageH() {
+        var stage = window.getStage();
+        return stage != null ? stage.getHeight() : lastStageH;
+    }
+
+    // MW_Window border hover + drag (openmw_windows.skin.xml
+    // @ f4bec41; engine WindowChrome.zoneAt/resizeListener).
+    // Hover maps the zone through MwCursors.cursorForZone and
+    // restores the arrow when leaving the zones; suppressed
+    // entirely while an item drag is active (drop_ground wins).
+    // Drag proposals are applied by applyResize.
+    //
+    // Like the map window, this window also carries bubble
+    // gestures in setSettingsStore (move drag, maximize, hidden
+    // toggle), and one border press must not start two gestures:
+    // the resize listener and the guard are capture listeners, in
+    // that order, so a border press records the resize grab and
+    // then stops before the bubble phase. Interior presses pass
+    // through untouched; border double-clicks no longer reach the
+    // bubble-phase maximize/hidden gestures (8px strip only).
+    private void attachResizeAndHover() {
+        window.addCaptureListener(WindowChrome.resizeListener(window,
+                () -> WINDOW_W, () -> WINDOW_H,
+                this::stageW, this::stageH, this::applyResize));
+        window.addCaptureListener(new InputListener() {
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                if (button != 0 || itemDragActive.getAsBoolean()) {
+                    return false;
+                }
+                if (WindowChrome.zoneAt(x, y, window.getWidth(), window.getHeight())
+                        == WindowChrome.Edge.NONE) {
+                    return false;
+                }
+                event.stop();
+                return true;
+            }
+        });
+        window.addListener(new InputListener() {
+            @Override
+            public boolean mouseMoved(InputEvent event, float x, float y) {
+                boolean dragging = itemDragActive.getAsBoolean();
+                if (dragging) {
+                    hoverCursor = null;
+                    return false;
+                }
+                String name = hoverCursorAt(x, y, false);
+                if (name != null) {
+                    MwCursors.set(name);
+                    hoverCursor = name;
+                } else if (hoverCursor != null) {
+                    MwCursors.set("arrow");
+                    hoverCursor = null;
+                }
+                return false;
+            }
+
+            @Override
+            public void exit(InputEvent event, float x, float y, int pointer,
+                             com.badlogic.gdx.scenes.scene2d.Actor fromActor) {
+                if (pointer == -1 && hoverCursor != null && !itemDragActive.getAsBoolean()) {
+                    MwCursors.set("arrow");
+                    hoverCursor = null;
+                }
+            }
+        });
+    }
+
+    /**
+     * Pure hover decision for a window-local point: the resize
+     * pointer name for the border zone there, or null in the
+     * interior and while an item drag is active (drop_ground
+     * precedence). Uses the window's current size.
+     */
+    String hoverCursorAt(float localX, float localY, boolean dragActive) {
+        return MwCursors.cursorForZone(
+                WindowChrome.zoneAt(localX, localY, window.getWidth(), window.getHeight()),
+                dragActive);
+    }
+
+    // Applies one engine resize proposal. The design size
+    // (500x342, openmw_stats_window.layout:4 @ f4bec41) is the
+    // floor and the stage the ceiling. The panes rebuild at the
+    // proposed size first so the pane split derives from it
+    // (statswindow.cpp:104-148 @ f4bec41, onWindowResize, via
+    // UiScale.statsPanes in buildPane). The accepted rect
+    // persists through the same WindowRectStore the move drag
+    // uses, and the cached winSettings follow it, so the next
+    // onResize loads the grown rect instead of snapping back.
+    // Ignored while an item drag is active.
+    void applyResize(WindowChrome.Edge zone, float x, float y, float w, float h) {
+        if (itemDragActive.getAsBoolean()) {
+            return;
+        }
+        float sw = stageW();
+        float sh = stageH();
+        if (sw <= 0f || sh <= 0f) {
+            return;
+        }
+        float cw = clampUserSize(w, WINDOW_W, sw);
+        float ch = clampUserSize(h, WINDOW_H, sh);
+        userW = cw;
+        userH = ch;
+        if (paneMode && lastInput != null) {
+            buildPaneAt(cw, ch);
+            curW = cw;
+            curH = ch;
+        }
+        window.setSize(cw, ch);
+        window.setPosition(WindowChrome.clampX(x, cw, sw), WindowChrome.clampY(y, ch, sh));
+        window.validate();
+        persistResizeRect(sw, sh);
+    }
+
+    private void persistResizeRect(float sw, float sh) {
+        if (rectStore == null) {
+            return;
+        }
+        var fractions = WindowChrome.toFractions(
+                window.getX(), window.getY(), window.getWidth(), window.getHeight(), sw, sh);
+        rectStore.save("character", fractions);
+        if (winSettings != null) {
+            winSettings = new io.github.jvmmw.settings.WindowRectSettings.WindowSettings(
+                    new io.github.jvmmw.settings.WindowRectSettings.WindowRect(
+                            fractions.x(), fractions.y(), fractions.w(), fractions.h()),
+                    winSettings.maximized(), false);
+        }
+    }
+
+    private static float clampUserSize(float proposed, float floor, float stage) {
+        float f = Math.min(Math.max(0f, floor), stage);
+        return Math.min(stage, Math.max(proposed, f));
     }
 
     /** Fallback plain-lines sheet. Rebuilt on open only. */
@@ -577,8 +749,9 @@ public final class CharacterScreen extends UiScreen {
                 }
             }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        rectStore = new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.STATS);
         window.addListener(WindowChrome.dragListener(window,
-            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.STATS), "character",
+            rectStore, "character",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
         // Pin state from [Windows] (windowmanagerimp.cpp:2226-2240 @ f4bec41):
@@ -617,25 +790,68 @@ public final class CharacterScreen extends UiScreen {
      * top-left.
      */
     public void onResize(float stageWidth, float stageHeight) {
+        lastStageW = stageWidth;
+        lastStageH = stageHeight;
         if (paneMode) {
             var trackedRect = windowRect();
         float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
-            buildPaneAt(WINDOW_W, WINDOW_H);
+            // Border-resize adoption: a user-grown size (applyResize)
+            // overrides the design size so the panes rebuild at it
+            // (statswindow.cpp:104-148 @ f4bec41); a maximized
+            // tracked rect still wins (mirrors MapScreen.onResize).
+            boolean maximized = winSettings != null && winSettings.isMaximized();
+            float targetW = WINDOW_W;
+            float targetH = WINDOW_H;
+            if (!maximized && (userW > 0f || userH > 0f)) {
+                if (userW > 0f) {
+                    targetW = clampUserSize(userW, WINDOW_W, stageWidth);
+                }
+                if (userH > 0f) {
+                    targetH = clampUserSize(userH, WINDOW_H, stageHeight);
+                }
+            }
+            buildPaneAt(targetW, targetH);
             UiWindow.packFit(window, stageWidth, stageHeight, WINDOW_W, WINDOW_H);
             curW = window.getWidth();
             curH = window.getHeight();
-            if (curW != WINDOW_W || curH != WINDOW_H) {
+            float packedW = curW;
+            float packedH = curH;
+            if (!maximized && (userW > 0f || userH > 0f)) {
+                // packFit packs to the pane pref, which can fall
+                // short of the user size; restore it (the
+                // InventoryWindow applyUserSize pattern).
+                if (userW > 0f) {
+                    curW = clampUserSize(userW, WINDOW_W, stageWidth);
+                }
+                if (userH > 0f) {
+                    curH = clampUserSize(userH, WINDOW_H, stageHeight);
+                }
+            }
+            if (curW != targetW || curH != targetH) {
                 buildPaneAt(curW, curH);
+            } else if (curW != packedW || curH != packedH) {
+                // Panes already built at the target size; only the
+                // frame fell short of it in packFit.
+                window.setSize(curW, curH);
             }
             window.setPosition(
                 Math.max(0f, Math.min(rect[0], stageWidth - curW)),
                 Math.max(0f, Math.min(rect[1] + rect[3] - curH, stageHeight - curH)));
         } else {
             UiWindow.packFit(window, stageWidth, stageHeight);
+            boolean maximized = winSettings != null && winSettings.isMaximized();
+            if (!maximized && (userW > 0f || userH > 0f)) {
+                float uw = userW > 0f
+                    ? clampUserSize(userW, WINDOW_W, stageWidth) : window.getWidth();
+                float uh = userH > 0f
+                    ? clampUserSize(userH, WINDOW_H, stageHeight) : window.getHeight();
+                window.setSize(uw, uh);
+            }
             // Inset 12px at top so the caption plate stays on screen.
             window.setPosition(0f, stageHeight - window.getHeight() - 12f);
         }
     }
+
 
     /** One vitals line, for example "Health 84 / 100". */
     public static String vitalsLine(String name, float current, float max) {

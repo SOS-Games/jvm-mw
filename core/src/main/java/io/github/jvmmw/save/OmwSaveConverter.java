@@ -112,7 +112,13 @@ import java.util.Set;
  * (control toggles only — key/controller bindings save to user
  * config, not the save) and the {@code GMAP}/{@code KEYS}/
  * {@code ASPL}/{@code MARK} window records are captured verbatim
- * raw there too. Per-ref local Lua script state inside
+ * raw there too. (The {@code PLAY}-internal {@code MARK} recalled
+ * position is a different record: {@code Player::load} reads it
+ * after {@code LKEP} into the snapshot's
+ * {@code markedPosition} tail, and per-marker creature-levlist
+ * {@code SPAW}/{@code RESP} state ({@code creaturelevliststate.cpp:9-23
+ * @ f4bec41}) is captured into
+ * {@link CellStateRemainders#levListStates()}.) Per-ref local Lua script state inside
  * {@code ObjectState} tails ({@code LUAS} blocks,
  * {@code objectstate.cpp:63 @ f4bec41}) is likewise captured
  * verbatim into the same holder's {@code refScripts} list, keyed
@@ -135,6 +141,9 @@ public final class OmwSaveConverter {
 
     /** Last format whose {@code LuaScripts} {@code LUAS} payload is a script-path string, not an int32 id ({@code MaxLuaScriptPathFormatVersion}, formatversion.hpp:33 @ f4bec41). */
     private static final int MAX_LUA_SCRIPT_PATH_FORMAT_VERSION = 36;
+
+    /** Last format whose creature-levlist {@code SPAW} payload is a bare int32 actor index, not a wide FormId ({@code MaxActorIdSaveGameFormatVersion}, formatversion.hpp:31 @ f4bec41). */
+    private static final int MAX_ACTOR_ID_SAVE_GAME_FORMAT_VERSION = 34;
 
     /** Player base identity scanned from an ESM {@code NPC_} record. */
     public record PlayerBase(String raceId, String birthsignId, boolean female,
@@ -497,6 +506,12 @@ public final class OmwSaveConverter {
             new ArrayList<>();
         private final List<CellStateRemainders.DeadStamp> deadStamps =
             new ArrayList<>();
+        private final List<CellStateRemainders.LevListState> levListStates =
+            new ArrayList<>();
+        // PLAY MARK capture (player.cpp:18-20 load @ f4bec41): null
+        // = absent (snapshot reads the no-mark default).
+        private MarkedPositionSection.Tail markedTail;
+        private int markSkipped;
         // Per-CSTA source bodies awaiting their MVRF tag (tags
         // follow bodies in the same record, cellstore.cpp:1034-1043
         // @ f4bec41); cleared at each CSTA start.
@@ -1208,10 +1223,24 @@ public final class OmwSaveConverter {
             // tail keeps skipping to the next ref boundary;
             // duplicate AFLG/DTIM subs read last-wins, like the
             // CSTA scalars above.
+            //
+            // Per-ref CreatureLevListState tail capture (after
+            // ObjectState::load, creaturelevliststate.cpp:18-22
+            // load / :29-33 save @ f4bec41): SPAW spawned-actor
+            // FormId (wide index+content at format >34, bare
+            // int32 index with content -1 at <=34,
+            // formatversion.hpp:31) and RESP mSpawn bool (1 byte;
+            // absent reads false). Well-formed SPAW/RESP only;
+            // duplicate subs read last-wins like AFLG/DTIM.
             boolean refDead = false;
             boolean refHasDeathTime = false;
             float refDeathHour = 0f;
             int refDeathDay = 0;
+            boolean refHasSpawnedActor = false;
+            int refSpawnedIndex = 0;
+            int refSpawnedContent = -1;
+            boolean refSpawnPending = false;
+            boolean refHasLevList = false;
             while (cursor.hasMore() && !cursor.at("OBJE") && !cursor.at("MVRF")) {
                 Sub tailSub = cursor.next();
                 if (tailSub.name().equals("AFLG") && tailSub.size() >= 4) {
@@ -1220,6 +1249,23 @@ public final class OmwSaveConverter {
                     refHasDeathTime = true;
                     refDeathHour = f32(tailSub.off());
                     refDeathDay = i32(tailSub.off() + 4);
+                } else if (tailSub.name().equals("SPAW")) {
+                    if (formatVersion <= MAX_ACTOR_ID_SAVE_GAME_FORMAT_VERSION) {
+                        if (tailSub.size() >= 4) {
+                            refHasSpawnedActor = true;
+                            refSpawnedIndex = i32(tailSub.off());
+                            refSpawnedContent = -1;
+                            refHasLevList = true;
+                        }
+                    } else if (tailSub.size() >= 8) {
+                        refHasSpawnedActor = true;
+                        refSpawnedIndex = i32(tailSub.off());
+                        refSpawnedContent = i32(tailSub.off() + 4);
+                        refHasLevList = true;
+                    }
+                } else if (tailSub.name().equals("RESP") && tailSub.size() >= 1) {
+                    refSpawnPending = b[tailSub.off()] != 0;
+                    refHasLevList = true;
                 }
             }
             String takeKey = refIndex + ":" + id.text() + ":"
@@ -1236,6 +1282,12 @@ public final class OmwSaveConverter {
                 deadStamps.add(new CellStateRemainders.DeadStamp(
                     cellKey, takeKey, refIndex, refContent, id.text(),
                     refDead, refHasDeathTime, refDeathHour, refDeathDay));
+            }
+            if (refHasLevList) {
+                levListStates.add(new CellStateRemainders.LevListState(
+                    cellKey, takeKey, refIndex, refContent, id.text(),
+                    refHasSpawnedActor, refSpawnedIndex, refSpawnedContent,
+                    refSpawnPending));
             }
             if (data.deleted || data.count == 0) {
                 cellDeleted++;
@@ -1308,7 +1360,11 @@ public final class OmwSaveConverter {
             List<CellStateRemainders.DeadStamp> stamps = new ArrayList<>(deadStamps);
             stamps.sort(Comparator.comparing(CellStateRemainders.DeadStamp::cellKey)
                 .thenComparing(CellStateRemainders.DeadStamp::takeKey));
-            return new CellStateRemainders(deleted, spawned, moved, scalars, bodies, stamps);
+            List<CellStateRemainders.LevListState> levlists = new ArrayList<>(levListStates);
+            levlists.sort(Comparator.comparing(CellStateRemainders.LevListState::cellKey)
+                .thenComparing(CellStateRemainders.LevListState::takeKey));
+            return new CellStateRemainders(deleted, spawned, moved, scalars, bodies, stamps,
+                levlists);
         }
 
         private CellRefScriptLocals buildRefLocals() {
@@ -2042,6 +2098,53 @@ public final class OmwSaveConverter {
                     }
                 }
             }
+            // Mark-spell recalled position (Player::load,
+            // player.cpp:18-20 @ f4bec41): optional MARK composite
+            // (Position pos[3]+rot[3] floats, position.hpp:13-16)
+            // immediately after LKEP, followed by the marked cell
+            // id (getCellId: NAME RefId at format >26,
+            // esmreader.cpp:102-118; save player.cpp:91-95).
+            // Stored verbatim into the snapshot markedPosition
+            // tail; cell-existence validation stays with the
+            // integrator (Tail.validated at load,
+            // mwworld/player.cpp:393-407). An absent MARK writes
+            // no mark and touches no notes. A present but
+            // malformed MARK (short composite, missing/mistyped
+            // cell NAME) drops to the no-mark default and counts
+            // once in markSkipped, fail-open like the other
+            // families. Exterior worldspace is not stored
+            // upstream; it rides empty and is re-derived from
+            // content at load.
+            int markIdx = -1;
+            if (lkep >= 0 && lkep + 1 < subs.size()
+                    && subs.get(lkep + 1).name().equals("MARK")) {
+                markIdx = lkep + 1;
+            } else {
+                markIdx = scan.find("MARK");
+            }
+            if (markIdx >= 0) {
+                Sub markSub = subs.get(markIdx);
+                RefVal markedCell = markIdx + 1 < subs.size()
+                        && subs.get(markIdx + 1).name().equals("NAME")
+                    ? refid(subs.get(markIdx + 1)) : null;
+                boolean cellOk = markedCell != null
+                    && (markedCell.kind() == RefVal.EXTCELL || markedCell.isString());
+                if (markSub.size() >= 24 && cellOk) {
+                    float mx = f32(markSub.off());
+                    float my = f32(markSub.off() + 4);
+                    float mz = f32(markSub.off() + 8);
+                    float mrotZ = f32(markSub.off() + 20);
+                    if (markedCell.kind() == RefVal.EXTCELL) {
+                        markedTail = new MarkedPositionSection.Tail(true, mx, my, mz, mrotZ,
+                            "", "", false, markedCell.x(), markedCell.y());
+                    } else {
+                        markedTail = new MarkedPositionSection.Tail(true, mx, my, mz, mrotZ,
+                            markedCell.text(), "", true, 0, 0);
+                    }
+                } else {
+                    markSkipped++;
+                }
+            }
             if (cellDescriptor == null) {
                 if (!havePos && !cellName.isEmpty()) {
                     cellDescriptor = SaveSnapshot.CellDescriptor.interior(cellName);
@@ -2150,7 +2253,9 @@ public final class OmwSaveConverter {
                 .pitch(pitchDeg)
                 .cell(cellDescriptor)
                 .inventory(new InventoryStateCodec.InventoryData(List.copyOf(items), selectedEnchant))
-                .wornByInventoryIndex(wornByIndex);
+                .wornByInventoryIndex(wornByIndex)
+                .markedPosition(markedTail != null
+                    ? markedTail : MarkedPositionSection.Tail.defaults());
             if (weatherTail != null) {
                 builder.weather(weatherTail);
             }
@@ -2190,6 +2295,12 @@ public final class OmwSaveConverter {
                 + " cellMoved=" + cellMoved + " cellFog=" + cellFog);
             if (hlocSkipped > 0) {
                 notes.add("hlocSkipped=" + hlocSkipped);
+            }
+            if (markSkipped > 0) {
+                notes.add("markSkipped=" + markSkipped);
+            }
+            if (!levListStates.isEmpty()) {
+                notes.add("levListStates=" + levListStates.size());
             }
             if (luaSeen) {
                 notes.add("luaManager paths=" + luaScriptPaths.size()

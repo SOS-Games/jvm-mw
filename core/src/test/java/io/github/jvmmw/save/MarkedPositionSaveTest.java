@@ -50,7 +50,7 @@ class MarkedPositionSaveTest {
                 .markedPosition(tail)
                 .build();
         byte[] bytes = SaveFormat.serialize(snapshot);
-        assertEquals(20, bytes[7]);
+        assertEquals(21, bytes[7]);
         SaveSnapshot loaded = SaveFormat.deserialize(bytes);
         assertEquals(tail, loaded.markedPosition());
         assertEquals(interiorMark(), loaded.markedPosition().toMarkedPosition());

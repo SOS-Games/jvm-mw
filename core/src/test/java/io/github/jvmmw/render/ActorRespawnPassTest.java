@@ -1,21 +1,27 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.actor.EffectInstance;
+import io.github.jvmmw.esm.AiPackage;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmCreature;
+import io.github.jvmmw.esm.EsmFile;
 import io.github.jvmmw.esm.EsmNpc;
+import io.github.jvmmw.esm.EsmObject;
 import io.github.jvmmw.save.ActorRespawnRules;
 import io.github.jvmmw.save.CellRespawnState;
 import io.github.jvmmw.save.ContainerRespawnRules;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -397,5 +403,177 @@ class ActorRespawnPassTest {
                 throw new RuntimeException("hook boom");
             }));
         assertFalse(throwing.dead);
+    }
+
+    private static int run9(List<NpcMannequin.NpcActor> actors, float nowHour, int nowDay,
+                            EsmFile.LoadedCell cell, Random rng) {
+        return CellSceneBuilder.runActorRespawnPassOver(actors, nowHour, nowDay, 72f, 72f,
+            ref -> DEATH, null, null, cell, rng);
+    }
+
+    @Test
+    void respawnResetsPoseAndWanderToRecordOrigin() {
+        // Slice B completion: upstream moves/rotates the respawned
+        // actor back to its CellRef placement (creature.cpp:868-872
+        // / npc.cpp:1369-1373 @ f4bec41) and drops custom data,
+        // AI packages included. Java origin is the never-mutated
+        // startPos/startRot; the runtime package stack re-copies
+        // from the record with its timer re-armed. Undue: the
+        // drifted pose and stack stay untouched.
+        NpcMannequin.NpcActor actor = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        actor.cellRef.startPos[0] = 100f;
+        actor.cellRef.startPos[1] = 200f;
+        actor.cellRef.startPos[2] = 300f;
+        actor.cellRef.startRot[2] = 1.25f;
+        actor.cellRef.pos[0] = 999f;
+        actor.cellRef.pos[1] = 888f;
+        actor.cellRef.pos[2] = 777f;
+        actor.cellRef.rot[2] = 9f;
+        actor.tesPos[0] = -50f;
+        actor.tesPos[1] = -60f;
+        actor.tesPos[2] = -70f;
+        actor.spawnX = -50f;
+        actor.spawnY = -60f;
+        actor.spawnZ = -70f;
+        actor.yaw = 3f;
+        actor.walking = true;
+        actor.moving = true;
+        actor.travelWalk = true;
+        actor.waypoints.add(new float[] {1f, 2f, 3f});
+        actor.hoursLeft = 99f;
+        actor.wanderDistance = 7;
+        AiPackage recordWander = new AiPackage();
+        recordWander.kind = AiPackage.Kind.WANDER;
+        recordWander.distance = 256;
+        recordWander.duration = 4;
+        actor.npcRecord.packages.add(recordWander);
+        AiPackage runtimeTravel = new AiPackage();
+        runtimeTravel.kind = AiPackage.Kind.TRAVEL;
+        actor.packages.add(runtimeTravel);
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(List.of(actor));
+
+        assertEquals(0, run9(actors, 6.5f, DUE_DAY, null, null));
+        assertEquals(-50f, actor.tesPos[0], 0f);
+        assertEquals(1, actor.packages.size());
+
+        assertEquals(1, run9(actors, DUE_HOUR, DUE_DAY, null, null));
+        assertFalse(actor.dead);
+        assertEquals(100f, actor.tesPos[0], 0f);
+        assertEquals(200f, actor.tesPos[1], 0f);
+        assertEquals(300f, actor.tesPos[2], 0f);
+        assertEquals(100f, actor.spawnX, 0f);
+        assertEquals(200f, actor.spawnY, 0f);
+        assertEquals(300f, actor.spawnZ, 0f);
+        assertEquals(1.25f, actor.yaw, 0f);
+        assertEquals(100f, actor.cellRef.pos[0], 0f);
+        assertEquals(1.25f, actor.cellRef.rot[2], 0f);
+        assertEquals(100f, actor.placed.local.val[12], 0f);
+        assertEquals(200f, actor.placed.local.val[13], 0f);
+        assertEquals(300f, actor.placed.local.val[14], 0f);
+        assertFalse(actor.walking);
+        assertFalse(actor.moving);
+        assertFalse(actor.travelWalk);
+        assertTrue(actor.waypoints.isEmpty());
+        assertEquals(1, actor.packages.size());
+        assertEquals(AiPackage.Kind.WANDER, actor.packages.get(0).kind);
+        assertEquals(256, actor.wanderDistance);
+        assertEquals(4f, actor.hoursLeft, 0f);
+    }
+
+    private static EsmObject object(String id, String rec, int weaponType) {
+        EsmObject obj = new EsmObject();
+        obj.id = id;
+        obj.rec = rec;
+        obj.weaponType = weaponType;
+        return obj;
+    }
+
+    @Test
+    void respawnReseedsNpcInventoryFromTemplate() {
+        // Slice B completion: upstream discards the custom-data
+        // inventory store on respawn (creature.cpp:866 /
+        // npc.cpp:1367 @ f4bec41) and the template re-fills on
+        // next access. Java: the nine-argument core re-seeds via
+        // NpcMannequin.reseedActorStoreForRespawn when fed a cell;
+        // the cell-less forms leave the drained store drained.
+        // Undue: nothing re-seeds.
+        EsmObject sword = object("iron_sword", "WEAP", 1);
+        EsmObject bread = object("bread", "INGR", -1);
+        EsmFile.LoadedCell cell = new EsmFile.LoadedCell();
+        Map<String, EsmObject> objects = new HashMap<>();
+        objects.put("iron_sword", sword);
+        objects.put("bread", bread);
+        cell.objects = objects;
+
+        NpcMannequin.NpcActor actor = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        actor.npcRecord.id = "guard";
+        actor.npcRecord.inventory.add("iron_sword");
+        actor.npcRecord.inventory.add("bread");
+        actor.npcRecord.inventoryCounts.put("iron_sword", 1);
+        actor.npcRecord.inventoryCounts.put("bread", 2);
+        NpcMannequin.seedActorStore(actor.store,
+            NpcMannequin.resolveInventory(actor.npcRecord, cell, new Random(1)),
+            actor.npcRecord, cell);
+        actor.storeSeeded = true;
+        assertEquals(2, actor.store.remove("bread", 2));
+        assertEquals(0, actor.store.count("bread"));
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(List.of(actor));
+
+        assertEquals(0, run9(actors, 6.5f, DUE_DAY, cell, new Random(7)));
+        assertEquals(0, actor.store.count("bread"));
+
+        assertEquals(1, run9(actors, DUE_HOUR, DUE_DAY, cell, new Random(7)));
+        assertFalse(actor.dead);
+        assertEquals(2, actor.store.count("bread"));
+        assertEquals(1, actor.store.count("iron_sword"));
+        assertTrue(actor.storeSeeded);
+        assertEquals(2, actor.inventoryItems.size());
+        assertTrue(actor.inventoryItems.contains(bread));
+        assertNotNull(actor.weaponObj);
+        assertEquals("iron_sword", actor.weaponObj.id);
+
+        // Cell-less seam: pose resets but the drained store stays.
+        NpcMannequin.NpcActor bare = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        bare.npcRecord.id = "guard";
+        bare.npcRecord.inventory.add("bread");
+        bare.npcRecord.inventoryCounts.put("bread", 2);
+        NpcMannequin.seedActorStore(bare.store,
+            NpcMannequin.resolveInventory(bare.npcRecord, cell, new Random(1)),
+            bare.npcRecord, cell);
+        bare.storeSeeded = true;
+        bare.store.remove("bread", 2);
+        List<NpcMannequin.NpcActor> bareList = new ArrayList<>(List.of(bare));
+        assertEquals(1, run(bareList, DUE_HOUR, DUE_DAY));
+        assertFalse(bare.dead);
+        assertEquals(0, bare.store.count("bread"));
+    }
+
+    @Test
+    void creatureRespawnResetsPoseAndSkipsStoreReseed() {
+        // Creature builds never seed a store (buildCreature), so
+        // the re-seed is a guarded no-op for creatures even with a
+        // cell fed; the pose reset still applies.
+        EsmObject bread = object("bread", "INGR", -1);
+        EsmFile.LoadedCell cell = new EsmFile.LoadedCell();
+        cell.objects = Map.of("bread", bread);
+        NpcMannequin.NpcActor actor = creatureActor(ActorRespawnRules.CREATURE_RESPAWN, 1);
+        actor.cellRef.startPos[0] = 10f;
+        actor.cellRef.startPos[1] = 20f;
+        actor.cellRef.startPos[2] = 30f;
+        actor.cellRef.startRot[2] = 0.5f;
+        actor.tesPos[0] = -1f;
+        actor.tesPos[1] = -2f;
+        actor.tesPos[2] = -3f;
+        actor.yaw = 2f;
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(List.of(actor));
+
+        assertEquals(1, run9(actors, DUE_HOUR, DUE_DAY, cell, new Random(3)));
+        assertFalse(actor.dead);
+        assertEquals(10f, actor.tesPos[0], 0f);
+        assertEquals(20f, actor.tesPos[1], 0f);
+        assertEquals(30f, actor.tesPos[2], 0f);
+        assertEquals(0.5f, actor.yaw, 0f);
+        assertFalse(actor.storeSeeded);
+        assertEquals(0, actor.store.count("bread"));
     }
 }

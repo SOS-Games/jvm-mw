@@ -76,7 +76,7 @@ class CellStateRemainderSectionTest {
             .build();
         SaveSnapshot restored = SaveFormat.deserialize(SaveFormat.serialize(snapshot));
         assertEquals(sortedSample(), restored.cellRemainders());
-        assertEquals(20, SaveFormat.CURRENT_FORMAT_VERSION);
+        assertEquals(21, SaveFormat.CURRENT_FORMAT_VERSION);
         // Deterministic bytes: re-serialize of the restored snapshot matches.
         assertTrue(Arrays.equals(SaveFormat.serialize(snapshot),
             SaveFormat.serialize(restored)));

@@ -596,6 +596,24 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BT — shipped, with seams left
+
+Converted saves now bring their Mark and their leveled spawns:
+the converter reads the player MARK position and the per-marker
+SPAW/RESP state, the levlist rows ride the native v21 tail so a
+native re-save keeps them, and the respawn pass feeds the saved
+mSpawn into its decision instead of a literal false. A respawn
+also finishes the job upstream does: the actor returns to its
+placement pose with packages re-armed, an NPC inventory re-rolls
+from its template, and the actor's cached script locals are
+forgotten. The book pitch question closed on paper: upstream
+line height and our measurer pitch are both the GUI font size,
+so the extra-height candidate stays zero. The stats and spells
+windows adopted resize drags like the map and inventory before
+them. Left behind: moved-in dead stamps, SPAW/RESP on
+inventory-held refs, the exterior Mark worldspace, resize
+adoption for the remaining windows, and the pool below.
+
 ### Batch BS — shipped, with seams left
 
 Converted saves now remember the dead: the converter captures
@@ -1075,13 +1093,15 @@ VISUAL need a GL run to confirm.
 ### Rendering, world, and physics
 
 - CSTA remainders shipped BS (DTIM capture, dead restore,
-  levlist branch, moved-here clear-only, stats reset). Left:
-  converter PLAY MARK population, SPAW/RESP capture and
-  mSpawn persistence, moved-in dead stamps, script-forget
-  wiring on respawn, inventory reseeding, pose reset, and
-  the GL routing check for appended moved refs. M VISUAL
+  levlist branch, moved-here clear-only, stats reset) and BT
+  (converter PLAY MARK + SPAW/RESP capture, v21 native tail,
+  mSpawn fed to the pass, respawn pose reset + inventory
+  reseed + script forget). Left: moved-in dead stamps,
+  SPAW/RESP on PLAY/inventory-held refs, and the GL routing
+  check for appended moved refs. S VISUAL
 - Marked position shipped BR; persistence and Recall shipped
-  BS. Left: converter PLAY MARK capture above. S
+  BS; converter PLAY MARK capture shipped BT. Left: exterior
+  Mark worldspace re-derivation at load. S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
@@ -1097,13 +1117,14 @@ VISUAL need a GL run to confirm.
 
 ### User interface
 
-- Book pitch A/B: the measurer pitch vs MyGUI EditText
-  internal height still awaits an in-game check (Batch BO put
-  rendering and pagination on the same pitch). S VISUAL
-- Resize adoption: journal (BQ), inventory (BR), and map (BS)
-  adopted after engine border-hit routing landed. Left: other
-  windows when their layout can use grown space, and rect
-  persistence for the journal. Cosmetic only. S VISUAL
+- Book pitch: paper check shipped BT proves upstream height
+  pitch equals the GUI font size (extra height stays zero);
+  an in-game A/B look is still owed. S VISUAL
+- Resize adoption: journal (BQ), inventory (BR), map (BS),
+  stats and spells (BT) adopted after engine border-hit
+  routing landed. Left: remaining windows when their layout
+  can use grown space, journal rect persistence, and the
+  stats plain-lines fallback refresh. Cosmetic only. S VISUAL
 - Gamepad hardware check: the mapping logic is unit-tested but
   no real pad has driven the menus; confirm D-pad, stick, and
   buttons on hardware. S

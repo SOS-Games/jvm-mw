@@ -37,8 +37,8 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java format written by this class (v20: v19 + marked-position and dead-stamp tails; older bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 20;
+    /** Java format written by this class (v21: v20 + levlist-state tail; older bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 21;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -567,6 +567,12 @@ public final class SaveFormat {
         // creaturestats.cpp:251-252 @ f4bec41) last, so the marked
         // tail stays the prefix both workers pinned.
         CellStateRemainderSection.writeV20(out, s.cellRemainders());
+        // v21 tail (Batch BT): per-marker creature-levlist state
+        // (SPAW/RESP, creaturelevliststate.cpp:18-33 @ f4bec41)
+        // last, so every earlier tail stays a byte prefix. An
+        // empty list writes one zero count; pre-v21 reads the
+        // no-levlist-rows default.
+        CellStateRemainderSection.writeV21(out, s.cellRemainders());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -725,6 +731,9 @@ public final class SaveFormat {
                 ? MarkedPositionSection.read(in) : MarkedPositionSection.Tail.defaults();
         if (version >= 20) {
             cellRemainders = CellStateRemainderSection.readV20(in, cellRemainders);
+        }
+        if (version >= 21) {
+            cellRemainders = CellStateRemainderSection.readV21(in, cellRemainders);
         }
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
