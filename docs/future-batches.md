@@ -596,6 +596,23 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BJ — shipped, with seams left
+
+Hitch smoothing phase two: the prep stage splits into
+resumable substages with budget checks between them, the water
+mesh upload defers into the first budgeted slice, and the
+unbounded collision-attach branch gains the same capped,
+resumable fill as its sibling — all behind the same gate, all
+byte-identical when off. Flip controllers now animate: the
+time-controller base is retained, texture lists resolve through
+the controller chain, and the diffuse texture swaps per frame
+by the upstream delta/index math (merged meshes keep their
+bind-time picture; GL swap owed a visual check). Benign
+activators join the active-ring merge — hidden carriers keep
+their pick boxes, so activation still works; scripted activators
+and beds stay individual. Left behind: chunked flushes, the
+walk-swap spread, and the pool below.
+
 ### Batch BI — shipped, with seams left
 
 Addressed Lua events now find their targets after a converted
@@ -865,8 +882,9 @@ VISUAL need a GL run to confirm.
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
   (levers 2, 4, 5 landed gated/engaged BC–BG; lever 1 outermost
-  active ring gated BH, activators deferred; lever 3 admission
-  gated BI, unbounded seams remain).
+  active ring incl. benign activators gated BH/BJ; lever 3
+  admission + seams gated BI/BJ, chunked flushes and the walk
+  swap remain).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
