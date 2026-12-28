@@ -596,6 +596,30 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BM — shipped, with seams left
+
+Particles now inherit texture and flipbook settings from
+their parent nodes when they carry none of their own, the
+way upstream applies node properties down the tree before
+particle handling; the nearest ancestor with a texturing
+property wins, and a particle with its own property (even an
+empty one) keeps ignoring ancestors exactly as before. Alpha
+settings do not inherit yet. Skin weight extraction now
+honours skin partitions: each vertex only blends bones its
+partition allows, on top of the existing top-four rule; the
+partition weight numbers themselves stay unused, matching
+upstream, which reads influences from the skin data only.
+Drawing partitioned connectivity is still owed. The live
+object-name index for addressed events is built and tested:
+a registry-side map from saved reference numbers to object
+keys, deleted objects excluded and disabled ones included,
+ready to sit behind the decoded and fallback rows. Wiring it
+into the running app waits on the loader retaining each
+merged reference's adjusted owner file — guessed owners
+would misroute events, so that slice comes first. Left
+behind: the index wiring, partitioned draws, particle alpha
+inheritance, the walk-swap spread, and the pool below.
+
 ### Batch BL — shipped, with seams left
 
 The active-ring flush now chunks under the hitch gate too,
@@ -923,9 +947,10 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: addressed-event coverage for
-  untouched ESM refs with no retained identity (stateless
-  refs with converter identity shipped BL). S
+- Decoded-Lua remainders: live RefNum index built BM;
+  wiring needs the loader to retain each merged ref's
+  adjusted owner file (stateless refs with converter
+  identity shipped BL). S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
