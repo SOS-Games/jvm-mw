@@ -596,6 +596,24 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BG — shipped, with seams left
+
+The stride-8 far-land tier is engaged: tiles carry a tier
+(fine / coarse-4 / coarse-8 by ring), slot v2 is live, and the
+tile-reuse check compares tiers — inert at default view
+distance, where every tile stays fine exactly as before.
+The Lua reference-number generator has a runtime owner
+(`LuaRefNumGeneratorHolder`), registered with the host so
+converted saves seed it and native saves re-emit the slot.
+Saved Lua timers re-arm on load (absolute simulation/game
+times, callback-by-name firing while unpaused) and queued
+events redeliver — global events directly, addressed events
+only where a destination resolver can name the target (the
+app passes none yet). Live `openmw.async` timer creation
+remains impossible host-side (Lua functions cannot cross into
+Java) and is documented as such. Left behind: exterior
+placement, alternate-frame reflection, and the pool below.
+
 ### Batch BF — shipped, with seams left
 
 Converted saves now place their spawned objects in interior
@@ -806,17 +824,16 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: RefNum generator owner + seed at
-  runtime, timer re-arm + event redelivery (sim-time consumer
-  wired BC). M
+- Decoded-Lua remainders: addressed-event destination
+  resolver (global timers/events + generator owner shipped BG). M
 - Exterior spawned/moved placement: tile parenting by position
   for appended refs (interior wired BF). M
 - Alternate-frame reflection (lever 2 second half; quarter
   resolution gated BE). S
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
   (lever 5 reflection horizon culling gated BC; lever 2
-  quarter-res reflection gated BE; lever 4 stride-8 codec BD,
-  engagement unwired; levers 1, 3 and alternate-frame remain).
+  quarter-res reflection gated BE; lever 4 stride-8 engaged BG;
+  levers 1, 3 and alternate-frame remain).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
