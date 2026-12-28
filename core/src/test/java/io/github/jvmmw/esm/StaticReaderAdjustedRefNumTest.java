@@ -110,9 +110,13 @@ class StaticReaderAdjustedRefNumTest {
         assertEquals(new ItemRefNum(1, 0), cell.adjustedRefNumOf(cell.refs.get(0)));
         assertEquals(new ItemRefNum(2, 0), cell.adjustedRefNumOf(cell.refs.get(1)));
         // One file, no parents: the top byte cannot name a parent
-        // slot, so the present file (0) owns the masked index — the
-        // same key a one-file merged load retains for this ref.
-        assertEquals(new ItemRefNum(9, 0), cell.adjustedRefNumOf(cell.refs.get(2)));
+        // slot, so this is a (faulty) addition by the present file —
+        // owner 0 with the index verbatim, top byte included, exactly
+        // as upstream adjustRefNum leaves mIndex untouched in the
+        // addition branch (loadcell.cpp:32-36) and as LuaHandleRegistry
+        // .refNumOf computes it. A one-file merged load retains the
+        // same key for this ref.
+        assertEquals(new ItemRefNum((1 << 24) | 9, 0), cell.adjustedRefNumOf(cell.refs.get(2)));
         assertEquals(3, cell.adjustedRefNums.size());
 
         EsmFile merged = EsmFile.load(new EsmReader(master));

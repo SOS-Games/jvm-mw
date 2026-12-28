@@ -596,6 +596,29 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BQ — shipped, with seams left
+
+Actors gained their respawn pass: the ungated sibling of the
+container pass decides respawn and corpse clearing from the
+per-kind record flags and corpse delays (72h GMST defaults,
+inclusive due boundaries), live-wired at cell load next to the
+container call. It stays inert until death stamps exist,
+because Java tracks no time of death yet, and persistent
+actors clear as non-persistent until records grow the flag.
+Adjusted ref numbers now retain the upstream way in both
+branches: parent-slot refs mask to 24 bits, addition refs keep
+their index verbatim including the top byte, with an
+end-to-end regression through the Lua registry. Windows grew
+the resize groundwork: the engine chrome knows edge zones,
+drag deltas, and min/view clamps; the journal adopts it
+(grow-only above packed size, hover suppressed during item
+drags) and shows the matching cursors. The mapwindow deep
+ledger was recounted row by row against the pin (detection
+markers PORTED, marked-position PARTIAL, no MISSING rows).
+Left behind: death stamps and the persistent flag, marked-
+position plotting, resize adoption beyond the journal, and
+the pool below.
+
 ### Batch BP — shipped, with seams left
 
 Bink videos now have sound: an audio decoder ported from
@@ -1008,15 +1031,16 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- CSTA remainders shipped BP (exterior fog, levc presence,
-  gated moved append, per-load suppression, pre-load seeding).
-  Left: GL routing check for appended moved refs under far
-  tiles, and actor respawn (cellstore.cpp:1236-1254, ungated
-  upstream) has no Java pass site yet. S VISUAL
-- Decoded-Lua static readers shipped BP (per-cell adjusted
-  owners on LoadedCell). Left: the shared adjustedRefKey
-  masks indices to 24 bits where upstream's addition branch
-  keeps them verbatim (BN machinery). S
+- CSTA remainders shipped BP; actor respawn pass shipped BQ
+  but inert: no death stamps (no CreatureStats time of death
+  in Java) and no FLAG_Persistent on EsmNpc/EsmCreature yet.
+  Left: kill-time stamp stamping, record flag plumbing, the
+  leveled-list and moved-here respawn branches, and the GL
+  routing check for appended moved refs under far tiles.
+  M VISUAL
+- Marked-position map marker: the Mark spell position has no
+  state and no menu_map_smark plotting on the local map
+  (detection half landed; mapwindow ledger PARTIAL). S VISUAL
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
@@ -1034,10 +1058,10 @@ VISUAL need a GL run to confirm.
 - Book pitch A/B: the measurer pitch vs MyGUI EditText
   internal height still awaits an in-game check (Batch BO put
   rendering and pagination on the same pitch). S VISUAL
-- Resize hover: the border mapping is tested
-  (MwCursors.resizeCursorAt, Batch BO) but nothing sets it;
-  wire it when an edge-resize drag exists in the engine window
-  chrome, suppressed during item drags. Cosmetic only. S VISUAL
+- Resize adoption beyond the journal: engine resize drag and
+  cursor mapping shipped BQ with the journal as adopter
+  (grow-only, no rect persistence). Other windows adopt when
+  their layout can use grown space. Cosmetic only. S VISUAL
 - Gamepad hardware check: the mapping logic is unit-tested but
   no real pad has driven the menus; confirm D-pad, stick, and
   buttons on hardware. S

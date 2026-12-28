@@ -39,6 +39,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.Objects;
 
 /**
  * Journal window: a stack of typeset books shown two pages at a
@@ -154,6 +156,18 @@ public final class JournalWindowScreen extends UiScreen {
     private Listener listener;
     private float lastStageW;
     private float lastStageH;
+    // Border-resize adoption (WindowChrome.resizeListener): the
+    // integrator wires this to DragAndDrop.isOnDragAndDrop so the
+    // drop_ground pointer wins over resize hover; unwired, hover
+    // and resize behave as if no item drag is active.
+    private BooleanSupplier itemDragActive = () -> false;
+    // User-resized window size (0 = packed size). onResize
+    // re-applies it after packFit, clamped to [packed, stage],
+    // so a grown frame survives mode-switch packs.
+    private float userW;
+    private float userH;
+    // Last resize pointer name applied by hover, or null.
+    private String hoverCursor;
 
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
@@ -288,6 +302,7 @@ public final class JournalWindowScreen extends UiScreen {
         body.add(bookPane).expandY().fillY();
         window.pack();
         ((Group) root()).addActor(window);
+        attachResizeAndHover();
         attachKeysAndWheel();
         updateShowingPages();
         updateCloseJournalButton();
@@ -299,6 +314,125 @@ public final class JournalWindowScreen extends UiScreen {
 
     public void setTopicResolver(TopicResolver topicResolver) {
         this.topicResolver = topicResolver;
+    }
+
+    /**
+     * Integrator seam for drop_ground precedence: wire to
+     * {@code dragAndDrop::isOnDragAndDrop}. While it reports an
+     * active item drag, border hover sets no resize cursor and
+     * border drags propose no resize.
+     */
+    public void setItemDragActiveSupplier(BooleanSupplier itemDragActive) {
+        this.itemDragActive = Objects.requireNonNull(itemDragActive, "itemDragActive");
+    }
+
+    private float stageW() {
+        var stage = window.getStage();
+        return stage != null ? stage.getWidth() : lastStageW;
+    }
+
+    private float stageH() {
+        var stage = window.getStage();
+        return stage != null ? stage.getHeight() : lastStageH;
+    }
+
+    // MW_Window border hover + drag (openmw_windows.skin.xml
+    // @ f4bec41; engine WindowChrome.zoneAt/resizeListener).
+    // Hover maps the zone through MwCursors.cursorForZone and
+    // restores the arrow when leaving the zones; suppressed
+    // entirely while an item drag is active (drop_ground wins).
+    // Drag proposals are applied by applyResize.
+    private void attachResizeAndHover() {
+        window.addListener(WindowChrome.resizeListener(window,
+                () -> window.getPrefWidth(), () -> window.getPrefHeight(),
+                this::stageW, this::stageH, this::applyResize));
+        window.addListener(new InputListener() {
+            @Override
+            public boolean mouseMoved(InputEvent event, float x, float y) {
+                boolean dragging = itemDragActive.getAsBoolean();
+                if (dragging) {
+                    hoverCursor = null;
+                    return false;
+                }
+                String name = hoverCursorAt(x, y, false);
+                if (name != null) {
+                    MwCursors.set(name);
+                    hoverCursor = name;
+                } else if (hoverCursor != null) {
+                    MwCursors.set("arrow");
+                    hoverCursor = null;
+                }
+                return false;
+            }
+
+            @Override
+            public void exit(InputEvent event, float x, float y, int pointer,
+                             com.badlogic.gdx.scenes.scene2d.Actor fromActor) {
+                if (pointer == -1 && hoverCursor != null && !itemDragActive.getAsBoolean()) {
+                    MwCursors.set("arrow");
+                    hoverCursor = null;
+                }
+            }
+        });
+    }
+
+    /**
+     * Pure hover decision for a window-local point: the resize
+     * pointer name for the border zone there, or null in the
+     * interior and while an item drag is active (drop_ground
+     * precedence). Uses the window's current size.
+     */
+    String hoverCursorAt(float localX, float localY, boolean dragActive) {
+        return MwCursors.cursorForZone(
+                WindowChrome.zoneAt(localX, localY, window.getWidth(), window.getHeight()),
+                dragActive);
+    }
+
+    // Applies one engine resize proposal. The packed design size
+    // is the floor (the fixed-width book spread cannot shrink
+    // with packFit sizing; growing stretches the frame around
+    // the top-left-anchored pages, as upstream's anchored layout
+    // does) and the stage is the ceiling. The accepted size is
+    // kept as the user size so onResize re-applies it after
+    // packFit. Ignored while an item drag is active.
+    void applyResize(WindowChrome.Edge zone, float x, float y, float w, float h) {
+        if (itemDragActive.getAsBoolean()) {
+            return;
+        }
+        float sw = stageW();
+        float sh = stageH();
+        if (sw <= 0f || sh <= 0f) {
+            return;
+        }
+        float cw = clampUserSize(w, window.getPrefWidth(), sw);
+        float ch = clampUserSize(h, window.getPrefHeight(), sh);
+        userW = cw;
+        userH = ch;
+        window.setSize(cw, ch);
+        window.setPosition(WindowChrome.clampX(x, cw, sw), WindowChrome.clampY(y, ch, sh));
+        window.validate();
+    }
+
+    private static float clampUserSize(float proposed, float pref, float stage) {
+        float floor = Math.min(Math.max(0f, pref), stage);
+        return Math.min(stage, Math.max(proposed, floor));
+    }
+
+    // Re-apply the user size after packFit (see onResize).
+    private void applyUserSize(float stageWidth, float stageHeight) {
+        if (userW <= 0f && userH <= 0f) {
+            return;
+        }
+        float cw = userW > 0f
+                ? clampUserSize(userW, window.getWidth(), stageWidth)
+                : window.getWidth();
+        float ch = userH > 0f
+                ? clampUserSize(userH, window.getHeight(), stageHeight)
+                : window.getHeight();
+        if (cw != window.getWidth() || ch != window.getHeight()) {
+            window.setSize(cw, ch);
+            window.validate();
+        }
     }
 
     private Group pageContainer(int width, int height) {
@@ -880,6 +1014,7 @@ public final class JournalWindowScreen extends UiScreen {
         lastStageW = stageWidth;
         lastStageH = stageHeight;
         UiWindow.packFit(window, stageWidth, stageHeight);
+        applyUserSize(stageWidth, stageHeight);
         window.setPosition(
             WindowChrome.clampX(stageWidth * 0.5f - window.getWidth() * 0.5f,
                 window.getWidth(), stageWidth),

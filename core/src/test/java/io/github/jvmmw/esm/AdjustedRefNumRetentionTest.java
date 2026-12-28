@@ -1,5 +1,7 @@
 package io.github.jvmmw.esm;
 
+import io.github.jvmmw.luasvc.LuaHandleRegistry;
+
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -24,7 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code EfMergeLoadTest}; the load-bearing cases are inherited
  * (parent-defined) refs keeping owner 0 inside a plugin-defined
  * winner cell, plugin-defined refs carrying the plugin index,
- * parent-slot overrides resolving to the parent file, and
+ * parent-slot overrides resolving to the parent file, out-of-range
+ * addition FRMRs keeping their top byte verbatim (upstream
+ * {@code adjustRefNum} addition branch, loadcell.cpp:32-36), and
  * replaced/erased instances dropping out of the snapshot.
  */
 class AdjustedRefNumRetentionTest {
@@ -199,6 +203,76 @@ class AdjustedRefNumRetentionTest {
         assertEquals("middle_ref", cell.refs.get(2).refId);
         assertEquals(new ItemRefNum(5, 1), file.adjustedRefNumOf(cell.refs.get(2)));
         assertEquals(3, file.adjustedRefNumsSnapshot().size());
+    }
+
+    @Test
+    void outOfRangeAdditionFrmrRetainsVerbatimAndResolvesThroughLuaRegistry() {
+        // File 1 has one parent (slot 1). Slot bytes 5, 6 and 200 all
+        // exceed the parent count, so upstream adjustRefNum treats
+        // each as a faulty addition by file 1 and leaves mIndex
+        // verbatim — top byte included (loadcell.cpp:32-36). The
+        // slot-1 ref in the same plugin is a genuine parent override:
+        // low 24 bits kept, owner is the master (loadcell.cpp:25-31).
+        int faulty5 = (5 << 24) | 9;
+        int faulty6 = (6 << 24) | 9;
+        int faulty200 = (200 << 24) | 9;
+        byte[] master = contentFile(cellRecord("Merge Cell", 1, 0, 0,
+            refBytes(1, "master_ref_a", 0f), refBytes(9, "master_ref_9", 1f)));
+        byte[] plugin = contentFile(cellRecord("Merge Cell", 1, 0, 0,
+            refBytes((1 << 24) | 1, "plugin_override_ref", 2f),
+            refBytes(faulty5, "faulty_ref_5", 3f),
+            refBytes(faulty6, "faulty_ref_6", 4f),
+            refBytes(faulty200, "faulty_ref_200", 5f)));
+        EsmFile file = EsmFile.loadAll(List.of(new EsmReader(master), new EsmReader(plugin)));
+        EsmFile.LoadedCell cell = file.loadInterior("Merge Cell");
+        // Masking the faulty indices to 24 bits would collapse all
+        // three onto the single key (9, owner 1) and leave 3 refs;
+        // verbatim retention keeps every faulty addition distinct.
+        assertEquals(5, cell.refs.size());
+        assertEquals("plugin_override_ref", cell.refs.get(0).refId);
+        assertEquals(new ItemRefNum(1, 0), file.adjustedRefNumOf(cell.refs.get(0)));
+        assertEquals("master_ref_9", cell.refs.get(1).refId);
+        assertEquals(new ItemRefNum(9, 0), file.adjustedRefNumOf(cell.refs.get(1)));
+        assertEquals("faulty_ref_5", cell.refs.get(2).refId);
+        assertEquals(new ItemRefNum(faulty5, 1), file.adjustedRefNumOf(cell.refs.get(2)));
+        assertEquals("faulty_ref_6", cell.refs.get(3).refId);
+        assertEquals(new ItemRefNum(faulty6, 1), file.adjustedRefNumOf(cell.refs.get(3)));
+        assertEquals("faulty_ref_200", cell.refs.get(4).refId);
+        assertEquals(new ItemRefNum(faulty200, 1), file.adjustedRefNumOf(cell.refs.get(4)));
+        assertEquals(5, file.adjustedRefNumsSnapshot().size());
+        for (CellRef ref : cell.refs) {
+            assertEquals(file.adjustedRefNumOf(ref), cell.adjustedRefNumOf(ref));
+        }
+        // End-to-end agreement with the Lua side: the retained value
+        // is exactly LuaHandleRegistry.refNumOf under each ref's
+        // defining reader context (plugin refs: file 1 over parent
+        // file 0; the inherited master ref: file 0, no parents).
+        for (int i : new int[] {0, 2, 3, 4}) {
+            CellRef ref = cell.refs.get(i);
+            assertEquals(LuaHandleRegistry.refNumOf(ref.frmr, 1, new int[] {0}),
+                file.adjustedRefNumOf(ref));
+        }
+        assertEquals(LuaHandleRegistry.refNumOf(9, 0, new int[0]),
+            file.adjustedRefNumOf(cell.refs.get(1)));
+        // Sweep the winners into the live index the way the app does
+        // (indexRefNum of the retained RefNum) and resolve back: the
+        // verbatim faulty row answers, the masked legacy row (9, 1)
+        // does not, and (9, 0) is still the master's own ref.
+        LuaHandleRegistry handles = new LuaHandleRegistry();
+        String cellKey = LuaHandleRegistry.cellKeyOf(cell);
+        for (CellRef ref : cell.refs) {
+            assertTrue(handles.indexRefNum(file.adjustedRefNumOf(ref),
+                LuaHandleRegistry.refKeyOf(ref, cellKey)));
+        }
+        assertEquals(LuaHandleRegistry.refKeyOf(cell.refs.get(2), cellKey),
+            handles.objectKeyForRefNum(new ItemRefNum(faulty5, 1)));
+        assertEquals(LuaHandleRegistry.refKeyOf(cell.refs.get(4), cellKey),
+            handles.objectKeyForRefNum(new ItemRefNum(faulty200, 1)));
+        assertEquals(LuaHandleRegistry.refKeyOf(cell.refs.get(0), cellKey),
+            handles.objectKeyForRefNum(1, 0));
+        assertEquals(LuaHandleRegistry.refKeyOf(cell.refs.get(1), cellKey),
+            handles.objectKeyForRefNum(9, 0));
+        assertNull(handles.objectKeyForRefNum(new ItemRefNum(9, 1)));
     }
 
     @Test

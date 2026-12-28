@@ -1,5 +1,7 @@
 package io.github.jvmmw.ui;
 
+import io.github.sosgames.engine.ui.WindowChrome;
+
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,6 +71,55 @@ class MwCursorsTest {
         assertNull(at(8f, 75f));
         assertNull(at(192f, 75f));
         assertNull(at(12f, 140f));
+    }
+
+    // Engine-zone mapping (WindowChrome.Edge from zoneAt, same
+    // 8px/14px geometry): LEFT/RIGHT hresize, TOP/BOTTOM vresize,
+    // TOP_LEFT/BOTTOM_RIGHT dresize, TOP_RIGHT/BOTTOM_LEFT
+    // dresize2; NONE and null keep the current pointer.
+    @Test
+    void cursorForZoneMapsEngineZones() {
+        assertEquals("hresize", MwCursors.cursorForZone(WindowChrome.Edge.LEFT));
+        assertEquals("hresize", MwCursors.cursorForZone(WindowChrome.Edge.RIGHT));
+        assertEquals("vresize", MwCursors.cursorForZone(WindowChrome.Edge.TOP));
+        assertEquals("vresize", MwCursors.cursorForZone(WindowChrome.Edge.BOTTOM));
+        assertEquals("dresize", MwCursors.cursorForZone(WindowChrome.Edge.TOP_LEFT));
+        assertEquals("dresize", MwCursors.cursorForZone(WindowChrome.Edge.BOTTOM_RIGHT));
+        assertEquals("dresize2", MwCursors.cursorForZone(WindowChrome.Edge.TOP_RIGHT));
+        assertEquals("dresize2", MwCursors.cursorForZone(WindowChrome.Edge.BOTTOM_LEFT));
+        assertNull(MwCursors.cursorForZone(WindowChrome.Edge.NONE));
+        assertNull(MwCursors.cursorForZone(null));
+    }
+
+    // Suppression: while an item drag is active every zone maps
+    // to null so the caller leaves the drop_ground pointer
+    // (DragAndDrop startDrag) untouched; inactive maps as above.
+    @Test
+    void cursorForZoneSuppressedWhileItemDragActive() {
+        for (WindowChrome.Edge zone : WindowChrome.Edge.values()) {
+            assertNull(MwCursors.cursorForZone(zone, true), zone.toString());
+        }
+        assertEquals("hresize", MwCursors.cursorForZone(WindowChrome.Edge.LEFT, false));
+        assertEquals("dresize", MwCursors.cursorForZone(WindowChrome.Edge.TOP_LEFT, false));
+        assertNull(MwCursors.cursorForZone(WindowChrome.Edge.NONE, false));
+    }
+
+    // The two routes agree: engine zoneAt -> cursorForZone gives
+    // the same name as resizeCursorAt at the same points
+    // (window 200x150, cases from the rows above).
+    @Test
+    void engineZonesAgreeWithResizeCursorAt() {
+        float[][] points = {
+            {4f, 75f}, {196f, 75f}, {100f, 4f}, {100f, 146f},
+            {4f, 146f}, {196f, 4f}, {196f, 146f}, {4f, 4f},
+            {12f, 146f}, {20f, 4f}, {4f, 20f},
+            {100f, 75f}, {8f, 75f}, {12f, 140f},
+        };
+        for (float[] p : points) {
+            assertEquals(at(p[0], p[1]),
+                    MwCursors.cursorForZone(WindowChrome.zoneAt(p[0], p[1], 200f, 150f)),
+                    "at (" + p[0] + "," + p[1] + ")");
+        }
     }
 
     // Outside the window and degenerate sizes map to null.

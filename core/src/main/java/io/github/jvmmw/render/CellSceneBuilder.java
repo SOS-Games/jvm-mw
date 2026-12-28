@@ -306,6 +306,115 @@ public final class CellSceneBuilder {
     }
 
     /**
+     * Slice A (Batch BP finding) cell-load actor respawn pass over
+     * this cell's live actors ({@link #runActorRespawnPassOver}).
+     * The ungated sibling of {@link #runContainerRespawnPass}:
+     * upstream runs the creature/NPC passes on every
+     * {@code CellStore::respawn} call, outside the
+     * {@code iMonthsToRespawn} gate that wraps only containers
+     * ({@code cellstore.cpp:1225-1254} @ f4bec41), so this seam
+     * takes <em>no</em> cell state and <em>no</em> months count --
+     * nothing here may read {@code CellRespawnState.isDue}.
+     *
+     * <p>Integrator seam (JvmMwApp supplies; this builder holds no
+     * clock/GMST inputs of its own): call once per cell load next
+     * to {@link #runContainerRespawnPass}, after placement.
+     * {@code nowHour}/{@code nowDay} are
+     * {@code calendar.getGameHour()} / {@code calendar.getDaysPassed()};
+     * {@code fCorpseRespawnDelay}/{@code fCorpseClearDelay} are
+     * {@code gmstFloatOr("fCorpseRespawnDelay", 72)} /
+     * {@code gmstFloatOr("fCorpseClearDelay", 72)} (vanilla 72h,
+     * {@code defaultgmsts.cpp:1666-1667} @ f4bec41);
+     * {@code timeOfDeathOf} maps a live actor's {@code CellRef}
+     * to its {@code CreatureStats.mTimeOfDeath} stamp -- Java
+     * tracks no such field yet, so until the integrator supplies
+     * one every actor lacks a stamp, decides
+     * {@code NONE}, and this pass is byte-identical to no pass.
+     * Java records carry no {@code FLAG_Persistent} either
+     * ({@code npc.cpp:431-435} @ f4bec41), so persistence reads
+     * false until records grow it.
+     */
+    public int runActorRespawnPass(float nowHour, int nowDay,
+                                   float fCorpseRespawnDelay, float fCorpseClearDelay,
+                                   java.util.function.Function<io.github.jvmmw.esm.CellRef,
+                                       io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf) {
+        return runActorRespawnPassOver(mannequin.actors(), nowHour, nowDay,
+            fCorpseRespawnDelay, fCorpseClearDelay, timeOfDeathOf);
+    }
+
+    /** Pure core of {@link #runActorRespawnPass}; see its doc for the seam. */
+    static int runActorRespawnPassOver(List<NpcMannequin.NpcActor> actors,
+                                       float nowHour, int nowDay,
+                                       float fCorpseRespawnDelay, float fCorpseClearDelay,
+                                       java.util.function.Function<io.github.jvmmw.esm.CellRef,
+                                           io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf) {
+        if (actors == null || timeOfDeathOf == null) {
+            return 0;
+        }
+        int changed = 0;
+        List<NpcMannequin.NpcActor> cleared = null;
+        for (NpcMannequin.NpcActor actor : actors) {
+            if (actor == null || actor.cellRef == null || actor.cellRef.deleted) {
+                continue;
+            }
+            io.github.jvmmw.save.CellRespawnState.Stamp death = timeOfDeathOf.apply(actor.cellRef);
+            if (death == null) {
+                continue;
+            }
+            boolean dead = actor.dead || (actor.vitals != null && actor.vitals.dead());
+            boolean flagged = actor.creature
+                ? io.github.jvmmw.save.ActorRespawnRules.isCreatureRespawnFlagged(actor.creaRecord)
+                : io.github.jvmmw.save.ActorRespawnRules.isNpcRespawnFlagged(actor.npcRecord);
+            // Java plays the death clip one-shot with no completion
+            // flag, so dead reads finished (the same equivalence as
+            // NpcMannequin.actorDeathAnimFinishedByRefId).
+            boolean animFinished = actor.dead;
+            io.github.jvmmw.save.ActorRespawnRules.Decision decision =
+                io.github.jvmmw.save.ActorRespawnRules.decide(flagged, false, true,
+                    actor.cellRef.count, dead, animFinished,
+                    death.hour(), death.day(), nowHour, nowDay,
+                    fCorpseRespawnDelay, fCorpseClearDelay);
+            switch (decision) {
+                case RESPAWN -> {
+                    // Upstream reset (creature.cpp:856-866 /
+                    // npc.cpp:1357-1367 @ f4bec41): count 0 -> 1,
+                    // custom data discarded. Java surface here is
+                    // the dead flag, the vitals pools, and the lazy
+                    // corpse holder; the actor store/stats/pose
+                    // reset and the move back to the origin pose
+                    // have no builder surface yet.
+                    if (actor.cellRef.count == 0) {
+                        actor.cellRef.count = 1;
+                    }
+                    actor.dead = false;
+                    if (actor.vitals != null) {
+                        actor.vitals.restore();
+                    }
+                    actor.corpse = null;
+                    changed++;
+                }
+                case CLEAR_CORPSE -> {
+                    // clearCorpse deletes the object
+                    // (cellstore.cpp:1155 @ f4bec41): the ref reads
+                    // deleted and the live actor leaves the list.
+                    actor.cellRef.deleted = true;
+                    if (cleared == null) {
+                        cleared = new ArrayList<>();
+                    }
+                    cleared.add(actor);
+                    changed++;
+                }
+                default -> {
+                }
+            }
+        }
+        if (cleared != null) {
+            actors.removeAll(cleared);
+        }
+        return changed;
+    }
+
+    /**
      * Batch BF W1: append this cell's synthesized spawned refs to
      * {@code target.refs} so the placement loop in {@link #step}
      * (stage 1: {@code cell.refs.get(refIndex)} dispatched to

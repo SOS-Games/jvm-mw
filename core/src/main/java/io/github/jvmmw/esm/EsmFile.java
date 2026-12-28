@@ -353,13 +353,20 @@ public final class EsmFile {
      * Adjusted refnum key (upstream {@code adjustRefNum},
      * loadcell.cpp:19-37 @ f4bec41): FRMR high byte is a 1-based slot
      * into earlier content files; 0/absent means the current file.
-     * Parents here are all earlier files in load order.
+     * Parents here are all earlier files in load order. The parent-slot
+     * branch masks the index to its low 24 bits (upstream deletes the
+     * old plugin id, loadcell.cpp:29); the addition branch — including
+     * a faulty addition whose slot byte exceeds the parent count —
+     * keeps the index verbatim, top byte included (upstream sets only
+     * the content file, loadcell.cpp:32-36), so two additions sharing
+     * a low 24 bits under different top bytes stay distinct refs.
      */
     private static String adjustedRefKey(int frmr, int fileIndex) {
         int local = (frmr >>> 24) & 0xFF;
-        int index = frmr & 0xFFFFFF;
-        int owner = local >= 1 && local <= fileIndex ? local - 1 : fileIndex;
-        return owner + ":" + index;
+        if (local >= 1 && local <= fileIndex) {
+            return (local - 1) + ":" + (frmr & 0xFFFFFF);
+        }
+        return fileIndex + ":" + frmr;
     }
 
     private boolean merging() {

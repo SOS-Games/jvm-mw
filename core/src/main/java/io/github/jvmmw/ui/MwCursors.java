@@ -1,6 +1,7 @@
 package io.github.jvmmw.ui;
 
 import io.github.jvmmw.resource.TestData;
+import io.github.sosgames.engine.ui.WindowChrome;
 import io.github.sosgames.engine.gl.DdsDecode;
 import io.github.sosgames.engine.gl.DdsImage;
 import io.github.sosgames.engine.gl.DdsParser;
@@ -31,14 +32,16 @@ import java.util.Map;
  * {@code Action} widgets carry {@code Pointer} properties (TB_L/TB_R
  * hresize, TB_T/TB_B vresize, corners and their expanded strips
  * dresize/dresize2), and MyGUI's Window widget resizes when they are
- * dragged. This port has no edge-resize drag yet (the engine
- * WindowChrome drag listener only moves windows, and UiWindow draws
- * the frame as one background with no border actors), so no hover is
- * wired: showing a resize pointer here would promise a resize that
- * cannot happen. {@link #resizeCursorAt} encodes the upstream
- * edge/corner mapping purely, ready for the hover wiring that must
- * land together with edge-resize dragging — and must not override
- * the drop_ground pointer while an item drag is active.
+ * dragged. {@link #resizeCursorAt} encodes that edge/corner
+ * mapping purely over window-local coords, and
+ * {@link #cursorForZone} maps the engine's
+ * {@link WindowChrome.Edge} zones (same 8px/14px geometry,
+ * {@code WindowChrome.zoneAt}) to the same pointer names for
+ * hover wiring. The engine resize listener
+ * ({@code WindowChrome.resizeListener}) makes the hover promise
+ * true where adopted (currently the journal window only); hover
+ * must never override the drop_ground pointer while an item
+ * drag is active — see {@link #cursorForZone(WindowChrome.Edge, boolean)}.
  */
 public final class MwCursors {
     private static final int SIZE = 32;
@@ -139,6 +142,37 @@ public final class MwCursors {
             return "vresize";
         }
         return null;
+    }
+
+    /**
+     * Engine border zone to resize-pointer name, per the same
+     * TB_* Pointer bindings as {@link #resizeCursorAt}: left/right
+     * hresize, top/bottom vresize, top-left/bottom-right dresize,
+     * top-right/bottom-left dresize2. Returns null for NONE (and
+     * for a null zone), meaning keep the current pointer. Pure.
+     */
+    public static String cursorForZone(WindowChrome.Edge zone) {
+        if (zone == null) {
+            return null;
+        }
+        return switch (zone) {
+            case LEFT, RIGHT -> "hresize";
+            case TOP, BOTTOM -> "vresize";
+            case TOP_LEFT, BOTTOM_RIGHT -> "dresize";
+            case TOP_RIGHT, BOTTOM_LEFT -> "dresize2";
+            case NONE -> null;
+        };
+    }
+
+    /**
+     * Hover mapping with item-drag suppression: while a
+     * {@link DragAndDrop} item drag is active the drop_ground
+     * pointer (set at drag start, {@code DragAndDrop.java:109})
+     * wins, so this returns null and the caller must not touch
+     * the cursor. Pure.
+     */
+    public static String cursorForZone(WindowChrome.Edge zone, boolean itemDragActive) {
+        return itemDragActive ? null : cursorForZone(zone);
     }
 
     private static void put(String name, Pixmap pixmap, int rotation, int hotspotX, int hotspotY) {

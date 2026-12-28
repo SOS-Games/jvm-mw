@@ -9,63 +9,67 @@ mwrender/globalmap.cpp (world base + explored overlay). Java:
 `ui/MapScreen.java`, `ui/LocalMapView.java`, `ui/GlobalMapView.java`,
 `esm/MapMath.java` (earlier slice), `esm/MapFog.java`,
 `esm/GlobalMapImage.java`, `esm/GlobalMapPalette.java`,
-`render/MapRaster.java`, `save/MapSection.java`, `ui/EditNoteScreen.java`
-(wired this slice), `JvmMwApp` feed/activation hooks,
-`debug/MapProbe.java` (`engine map.info`).
+`esm/CustomMarkers.java`, `render/MapRaster.java`, `save/MapSection.java`,
+`ui/EditNoteScreen.java` (wired this slice), `actor/DetectMarksRules.java`
+(detect-effect listing, fed by `JvmMwApp.detectedMarks` into
+`MapScreen.setDetectedMarks`/`LocalData.detected` and plotted by
+`LocalMapView`), `JvmMwApp` feed/activation hooks,
+`debug/MapProbe.java` (`engine map.info`). Recount (Dec 2026):
+line ranges below are the pin's `mapwindow.cpp` ranges.
 
 ## Functions
 
 | OpenMW function | lines | Java location | status |
 |---|---|---|---|
-| LocalMapBase::LocalMapBase | 183-282 | ui/LocalMapView.java (canvas, views) | PORTED |
-| LocalMapBase::initMap | 284-293 | MapScreen ctor (sizes from relayout) | PORTED |
-| LocalMapBase::renderGlobalMap | 295-312 | MapScreen.setWorldMode | PORTED |
-| LocalMapBase::toggleFogOfWar | 314-326 | LocalMapView.setFogOfWarEnabled | PORTED |
-| LocalMapBase::applyFogOfWar | 328-333 | LocalMapView fog overlays | PORTED |
-| LocalMapBase::getPosition | 335-341 | esm/MapMath.getPosition | PORTED |
-| LocalMapBase::getMarkerPosition | 343-376 | esm/MapMath.getMarkerPosition | PORTED |
+| LocalMapBase::LocalMapBase | 183-230 | ui/LocalMapView.java (canvas, views) | PORTED |
+| LocalMapBase::initMap | 215-230 (init) | MapScreen ctor (sizes from relayout) | PORTED |
+| LocalMapBase::renderGlobalMap | 1075-1079 | MapScreen.setWorldMode | PORTED |
+| LocalMapBase::toggleFogOfWar | 232-237 | LocalMapView.setFogOfWarEnabled | PORTED |
+| LocalMapBase::applyFogOfWar | 239-251 | LocalMapView fog overlays | PORTED |
+| LocalMapBase::getPosition | 253-259 | esm/MapMath.getPosition | PORTED |
+| LocalMapBase::getMarkerPosition | 261-285 | esm/MapMath.getMarkerPosition (exteriorMarkerPosition) | PORTED |
 | LocalMapBase::centerView | 314-320 (in setPlayerPos area) | LocalMapView.centerView | PORTED |
-| LocalMapBase::updateCustomMarkers | 621-635 | MapScreen.refreshLocal (exterior filter) | PORTED |
-| LocalMapBase::setActiveCell | 378-386 | JvmMwApp.feedExteriorMap grid | PORTED |
-| LocalMapBase::requestMapRender | 388-396 | JvmMwApp.exteriorRaster cache | PORTED |
-| LocalMapBase::redraw | 398-404 | LocalMapView.show | PORTED |
-| LocalMapBase::setPlayerPos | 406-446 | MapScreen.maybeCenterLocal + JvmMwApp feed | PORTED |
-| LocalMapBase::setPlayerDir | 448-460 | LocalMapView arrow rotation (LocalMapView.arrowRotationDeg) | PORTED |
-| LocalMapBase::updatePlayerPreProcess | 495-505 | JvmMwApp.updateMapFogPaint | PORTED |
-| LocalMapBase::addDetectionMarkers | 507-532 | — | MISSING: needs detect-effect reference listing (mwmechanics detect stores) |
-| LocalMapBase::onFrame | 534-551 | JvmMwApp per-frame feed; 0.25s magic refresh open | PORTED (magic-marker refresh MISSING with detection) |
-| LocalMapBase::updateRequiredMaps | 553-611 | JvmMwApp.feedMapData (visible grid) | PORTED |
+| LocalMapBase::updateCustomMarkers | 335-376 | MapScreen.refreshLocal (exterior filter) | PORTED |
+| LocalMapBase::setActiveCell | 378-497 | JvmMwApp.feedExteriorMap grid | PORTED |
+| LocalMapBase::requestMapRender | 499-502 | JvmMwApp.exteriorRaster cache | PORTED |
+| LocalMapBase::redraw | 504-508 | LocalMapView.show | PORTED |
+| LocalMapBase::setPlayerPos | 515-531 | MapScreen.maybeCenterLocal + JvmMwApp feed | PORTED |
+| LocalMapBase::setPlayerDir | 533-548 | LocalMapView arrow rotation (LocalMapView.arrowRotationDeg) | PORTED |
+| LocalMapBase::updatePlayerPreProcess | — (no such function in pin mapwindow.cpp) | JvmMwApp.updateMapFogPaint (fog paint itself: LocalMap::updatePlayer row below) | SKIPPED: no pin counterpart under this name; job covered by the updatePlayer row |
+| LocalMapBase::addDetectionMarkers | 550-585 | actor/DetectMarksRules.compute (+iconTexture/MARKER_SIZE) fed by JvmMwApp.detectedMarks; plotted via MapScreen.DetectedMark/setDetectedMarks + LocalMapView detect glyphs | PORTED: per-kind 8px glyphs are procedural silhouettes in LocalMapView.makeDetectTexture (no DDS loader in view), not the upstream detect_*_icon.dds textures named by DetectMarksRules.iconTexture |
+| LocalMapBase::onFrame | 587-604 | JvmMwApp per-frame feed (feedMapData/feedRetainedWindows); detect marks re-fed each feed | PORTED (marked-position magic refresh still open; see updateMagicMarkers) |
+| LocalMapBase::updateRequiredMaps | 613-662 | JvmMwApp.feedMapData (visible grid) | PORTED |
 | LocalMapBase::updateDoorMarkers | 664-724 | JvmMwApp.exteriorDoors/interiorDoors + MapScreen plot | PORTED |
-| LocalMapBase::updateMagicMarkers | 726-755 | — | MISSING: needs marked-position + detect state |
+| LocalMapBase::updateMagicMarkers | 726-755 | detection half: see addDetectionMarkers row; marked-position half: — | PARTIAL: detection marks landed; marked-position marker (getMarkedPosition + textures\menu_map_smark.dds, pin :737-752) still absent — no marked-position state or smark texture reference in Java |
 | LocalMapBase::updateLocalMap | 757-785 | LocalMapView.show/relayout | PORTED |
-| MapWindow::MapWindow | 788-878 | ui/MapScreen ctor | PORTED |
-| MapWindow::onOpen | 880-899 | MapScreen.show | PORTED |
+| MapWindow::MapWindow | 788-870 | ui/MapScreen ctor | PORTED |
+| MapWindow::onOpen | 1284-1289 | MapScreen.show | PORTED |
 | MapWindow::onMapDoubleClicked | 909-940 | JvmMwApp MapScreen.Listener.onMapDoubleClicked | PORTED |
 | MapWindow::onMapZoomed | 942-1005 | LocalMapView/GlobalMapView scrolled + MapScreen zoom-limit hand-offs | PORTED |
 | MapWindow::zoomOnCursor | 1007-1017 | MapMath.zoomedViewOffset in both views | PORTED |
-| MapWindow::updateGlobalMap | 1019-1056 | GlobalMapView.rebuildMarkers + JvmMwApp.feedGlobalMap | PORTED |
-| MapWindow::renderGlobalMap | 1058-1081 | GlobalMapView.show | PORTED |
-| MapWindow::getMarkerSize | 1083-1086 | esm/MapMath.getMarkerSize | PORTED |
-| MapWindow::resizeGlobalMap | 1088-1115 | GlobalMapView relayout (single render size, no cached pair) | DIFFERS: upstream caches two sizes and swaps at the threshold (mwrender/globalmap.cpp:36-40); ours renders at cell size directly |
-| MapWindow::getGlobalMapSize | 1117-1120 | GlobalMapImage.Bounds width/height | PORTED |
-| MapWindow::updateGlobalMapOverlayVisibility | 1122-1126 | GlobalMapView overlay Image | PORTED |
-| MapWindow::setCellName | 1128-1131 | MapScreen.setTitleText | PORTED |
+| MapWindow::updateGlobalMap | 1019-1038 | GlobalMapView.rebuildMarkers + JvmMwApp.feedGlobalMap | PORTED |
+| MapWindow::renderGlobalMap | 1075-1079 | GlobalMapView.show | PORTED |
+| MapWindow::getMarkerSize | 1196-1202 | esm/MapMath.getMarkerSize | PORTED |
+| MapWindow::resizeGlobalMap | 1204-1210 | GlobalMapView.relayoutImages/relayout (bounds size x zoom) | PORTED: pin sets canvas = render size x zoom (mwrender/globalmap.cpp:286-287 sizes the render target); the old two-size-cache note cited globalmap.cpp:36-40, which is createTexturedQuad in this pin |
+| MapWindow::getGlobalMapSize | — (mwrender/globalmap.hpp:41-42 getWidth/getHeight) | GlobalMapImage.Bounds width/height | PORTED |
+| MapWindow::updateGlobalMapOverlayVisibility | 825-826, 1346-1349 (overlay depth/texture in ctor/ensureGlobalMapLoaded) | GlobalMapView overlay Image (shown with base in show) | PORTED |
+| MapWindow::setCellName | 1083-1086 | MapScreen.setTitleText | PORTED |
 | MapWindow::cellExplored | 1162-1166 | MapFog.markExplored + JvmMwApp.stampGlobalCell | PORTED |
-| MapWindow::addVisitedLocation | 1140-1160 | MapFog.visitedLocations + GlobalMapView markers | PORTED |
-| MapWindow::onFrame | 1168-1176 | JvmMwApp feedRetainedWindows | PORTED |
+| MapWindow::addVisitedLocation | 1122-1160 | MapFog.visitedLocations + GlobalMapView markers | PORTED |
+| MapWindow::onFrame | 1168-1172 | JvmMwApp feedRetainedWindows | PORTED |
 | MapWindow::onWorldButtonClicked | 1253-1265 | MapScreen.setWorldMode | PORTED |
-| MapWindow::worldPosToGlobalMapImageSpace | 1267-1287 | esm/MapMath.worldPosToGlobalMapImageSpace | PORTED |
-| MapWindow::globalMapUpdatePlayer | 1289-1310 | JvmMwApp.feedGlobalMap (last-exterior when indoors) | PORTED |
-| MapWindow::setGlobalMapPlayerPosition | 1312-1324 | GlobalMapView.show arrow | PORTED |
-| MapWindow::globalMapToWorldPosition | 1326-1340 | (no GUI consumer ported; MapMath has the inverse pair) | PORTED (math in MapMath) |
-| MapWindow::createMarkerCoords | 1342-1354 | esm/MapMath.createMarkerCoords | PORTED |
-| MapWindow::onPinToggled | 1356-1362 | MapScreen PinState (earlier slice) | PORTED |
-| MapWindow::setMinimapVisibility | 1364-1371 | retained pinned feed (pinned pane is the minimap) | PORTED |
-| MapWindow::write / read | 1373-1388 | save/MapSection (v15 tail) | DIFFERS: upstream saves the overlay PNG + marker set in REC_GMAP (esm3/globalmap.hpp); ours saves fog grids + explored set + markers and rebuilds the overlay by re-stamping |
-| MapWindow::updateCustomMarkers (global) | 1390-1406 | JvmMwApp.feedGlobalMap counts | PORTED |
-| MapWindow::centerView (global) | 1308-1317 area | GlobalMapView.centerView | PORTED |
-| MarkerWidget (ctor/setCaption/setCustomMarker) | 1408-1425 | LocalMapView.PlottedMarker + labels | PORTED |
-| NoteEditDialog ctor/onOk/onDelete/onCancel | 1427-1470 | ui/EditNoteScreen.java (wired this slice) | PORTED |
+| MapWindow::worldPosToGlobalMapImageSpace | 1212-1217 | esm/MapMath.worldPosToGlobalMapImageSpace | PORTED |
+| MapWindow::globalMapUpdatePlayer | 1291-1299 | JvmMwApp.feedGlobalMap (last-exterior when indoors) | PORTED |
+| MapWindow::setGlobalMapPlayerPosition | 1319-1324 | GlobalMapView.show arrow | PORTED |
+| MapWindow::globalMapToWorldPosition | — (no such MapWindow function in pin; render-side forward only, mwrender/globalmap.cpp:306-311) | — (MapMath has the forward transform only, no inverse) | SKIPPED: no pin function and no GUI consumer to port |
+| MapWindow::createMarkerCoords | 1088-1098 | esm/MapMath.createMarkerCoords | PORTED |
+| MapWindow::onPinToggled | 1267-1272 | MapScreen PinState (earlier slice) | PORTED |
+| MapWindow::setMinimapVisibility | 1267-1272 (WindowManager call in onPinToggled) | retained pinned feed (pinned pane is the minimap) | PORTED |
+| MapWindow::write / read | 1369-1398 | save/MapSection (v15 tail) | DIFFERS: upstream saves the overlay PNG + marker set in REC_GMAP (esm3/globalmap.hpp); ours saves fog grids + explored set + markers and rebuilds the overlay by re-stamping |
+| MapWindow::updateCustomMarkers (global) | 1219-1226 | JvmMwApp.feedGlobalMap counts | PORTED |
+| MapWindow::centerView (global) | 1308-1317 | GlobalMapView.centerView | PORTED |
+| MarkerWidget (ctor/setCaption/setCustomMarker) | 64-85, 1408-1423 | LocalMapView.PlottedMarker + labels | PORTED |
+| NoteEditDialog ctor/onOk/onDelete/onCancel | 1499-1574 | ui/EditNoteScreen.java (wired this slice) | PORTED |
 | LocalMap::updatePlayer (fog paint) | localmap.cpp:478-565 | esm/MapFog.paintAround/updatePlayerExterior/Interior | PORTED |
 | LocalMap::isPositionExplored | localmap.cpp:454-471 | esm/MapFog.isPositionExplored | PORTED |
 | LocalMap::worldToInteriorMapPosition / interiorMapToWorldPosition | localmap.cpp:432-452 | esm/MapFog (same names) | PORTED |
@@ -76,8 +80,13 @@ mwrender/globalmap.cpp (world base + explored overlay). Java:
 | GlobalMapRender::exploreCell (overlay stamp) | globalmap.cpp:394-411 | esm/GlobalMapImage.stampCell + JvmMwApp.stampGlobalCell | PORTED |
 | GlobalMapRender::write/read | globalmap.cpp:413-452 | save/MapSection (regenerated overlay) | DIFFERS: see MapWindow::write |
 
-Counts: PORTED 51, DIFFERS 5, SKIPPED 0, MISSING 2
-(addDetectionMarkers, updateMagicMarkers).
+Counts (recount Dec 2026): PORTED 51, DIFFERS 4, PARTIAL 1,
+SKIPPED 2, MISSING 0. PARTIAL = updateMagicMarkers (detection half
+landed above; marked-position half absent). SKIPPED =
+updatePlayerPreProcess + globalMapToWorldPosition (no such pin
+functions; reasons in rows). DIFFERS = MapWindow::write/read,
+LocalMap::initFogOfWar/saveFogOfWar/loadFogOfWar,
+LocalMapRender::renderCell, GlobalMapRender::write/read.
 
 ## GMSTs, settings, and constants
 

@@ -462,6 +462,13 @@ public final class JvmMwApp extends ApplicationAdapter {
             calendar.getGameHour(), calendar.getDaysPassed(),
             (int) gmstFloatOr("iMonthsToRespawn", 4),
             id -> barterObject(id), playerMaxCharge());
+        // Batch BQ: ungated actor sibling. Death stamps do not
+        // exist yet (no CreatureStats.mTimeOfDeath in Java), so
+        // the stamp supplier is fail-open null until kill-time
+        // stamping lands; the pass itself is live and tested.
+        cellBuilder.runActorRespawnPass(calendar.getGameHour(), calendar.getDaysPassed(),
+            gmstFloatOr("fCorpseRespawnDelay", 72f), gmstFloatOr("fCorpseClearDelay", 72f),
+            ref -> null);
     }
 
     /** Batch BF: converted spawned/moved refs join an interior cell load. */
@@ -15991,6 +15998,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             menuTextures == null ? null : menuTextures.divider(),
             menuTextures == null ? null : menuTextures.titlePlate(),
             BookWindowScreen.SoundHook.NO_OP, true);
+        journal.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         journal.setListener(new JournalWindowScreen.Listener() {
             @Override
             public void onCloseRequest() {
