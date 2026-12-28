@@ -328,7 +328,7 @@ public final class CellSceneBuilder {
      * start pose);
      * {@code resolvable} is
      * {@code SpawnedRefBodies.presenceIn(cell.objects, cell.npcs,
-     * cell.creatures)}, so an unresolvable refId skips fail-open
+     * cell.creatures, cell.levc)}, so an unresolvable refId skips fail-open
      * exactly as upstream drops it. Returns how many refs appended.
      *
      * <p>Interior loads have no tiles: {@link #tileParentForRef}
@@ -413,6 +413,122 @@ public final class CellSceneBuilder {
             }
         }
         return false;
+    }
+
+    /**
+     * Slice C: append this cell's moved-in refs to {@code target.refs}
+     * so the placement loop places them exactly like ESM refs. The
+     * moved analogue of {@link #appendSpawnedRefs}: bodies come from
+     * {@code MovedRefBodies.forRefInCell} (retained source body, or
+     * the ESM source placement through {@code resolver}), each
+     * descriptor materialized by {@code Appearance.toRef}.
+     *
+     * <p>Skips, mirroring upstream's tag handling
+     * ({@code cellstore.cpp:1089-1131} @ f4bec41): self-move tags
+     * (:1123-1128, {@code appearsLive} false), deleted bodies
+     * ({@code bodyDeleted}), still-ESM-owed descriptors (resolver
+     * miss/throw, or a null resolver), and unresolvable refIds
+     * ({@code toRef} empty, :1102-1108). A descriptor whose
+     * synthesized takeKey already sits in the list never appends
+     * twice (re-load idempotence, as spawned). Exterior refs append
+     * only when a loaded tile covers their start grid -- the same
+     * {@code ownerTileForAppendedRef} gate as
+     * {@link #appendSpawnedRefsTo} -- so an uncovered moved ref
+     * stays absent instead of parenting to the building root; the
+     * integrator's previous direct-append loop had no such gate.
+     * Null target/remainders/resolvable appends nothing and mutates
+     * nothing; a null {@code resolver} leaves every descriptor
+     * ESM-owed and appends only retained-body ones.
+     *
+     * <p>Integrator seam (replaces the direct-append loop in
+     * {@code JvmMwApp.appendConvertedCellRefs}):
+     * {@code builder.appendMovedRefs(loadedCell, remainders, key,
+     * SpawnedRefBodies.presenceIn(loadedCell.objects,
+     * loadedCell.npcs, loadedCell.creatures, loadedCell.levc),
+     * resolver)} at the same cell-load seeding sites as
+     * {@link #appendSpawnedRefs}, before {@link #begin}. Returns how
+     * many refs appended.
+     */
+    public int appendMovedRefs(EsmFile.LoadedCell target,
+                               io.github.jvmmw.save.CellStateRemainders remainders, String cellKey,
+                               java.util.function.Predicate<String> resolvable,
+                               io.github.jvmmw.save.MovedRefBodies.EsmResolver resolver) {
+        return appendMovedRefsTo(target, remainders, cellKey, resolvable, resolver);
+    }
+
+    /** Pure core of {@link #appendMovedRefs}; see its doc for the seam. */
+    static int appendMovedRefsTo(EsmFile.LoadedCell target,
+                                 io.github.jvmmw.save.CellStateRemainders remainders, String cellKey,
+                                 java.util.function.Predicate<String> resolvable,
+                                 io.github.jvmmw.save.MovedRefBodies.EsmResolver resolver) {
+        if (target == null || remainders == null || resolvable == null) {
+            return 0;
+        }
+        int appended = 0;
+        for (io.github.jvmmw.save.MovedRefBodies.Appearance appearance :
+                io.github.jvmmw.save.MovedRefBodies.forRefInCell(cellKey, remainders, resolver)) {
+            if (!appearance.appearsLive() || appearance.needsEsmResolution()) {
+                continue;
+            }
+            java.util.Optional<CellRef> moved = appearance.toRef(resolvable);
+            if (moved.isEmpty()) {
+                continue;
+            }
+            CellRef ref = moved.get();
+            if (hasRefWithKey(target, ref.takeKey())) {
+                continue;
+            }
+            if (!target.interior && target.ownerTileForAppendedRef(ref) == null) {
+                continue;
+            }
+            target.refs.add(ref);
+            appended++;
+        }
+        return appended;
+    }
+
+    /**
+     * Slice C: apply this cell's CSTA deleted/moved suppression to
+     * {@code target.refs} at cell load: {@code CellStateRemainderSection
+     * .applySuppression} plus {@code applyMovedSuppression} for
+     * {@code cellKey}, returning how many refs flipped
+     * false-to-true. Upstream applies the source cell's deleted
+     * state and excludes moved-out refs whenever the store loads
+     * ({@code cellstore.cpp:768-774, 998-1001} @ f4bec41), not only
+     * for the cell loaded when a snapshot applies; the snapshot-apply
+     * seeding covers just that one cell, so a cell first entered
+     * later (door teleport, exterior walk-in) needs this pass before
+     * {@link #begin} or its deleted/moved-out ESM refs place live.
+     * Idempotent: already-deleted refs never recount, so calling it
+     * alongside the snapshot-apply seeding is safe. Null
+     * target/remainders flips nothing.
+     *
+     * <p>Integrator seam: call at every cell load next to
+     * {@code applySavedCellWater}/{@code appendConvertedCellRefs}
+     * ({@code JvmMwApp.loadCell}/{@code loadExterior}, before
+     * {@code begin}), with the cell's {@code "I:"+name} /
+     * {@code "E:"+gridX+","+gridY} key. Suppression sets {@code
+     * deleted} on the shared ESM {@link CellRef} objects (loaded
+     * cells copy the winner's list but share its refs), so the flags
+     * persist across loads of the same cell.
+     */
+    public int applyCstaSuppression(EsmFile.LoadedCell target,
+                                    io.github.jvmmw.save.CellStateRemainders remainders,
+                                    String cellKey) {
+        return applyCstaSuppressionTo(target, remainders, cellKey);
+    }
+
+    /** Pure core of {@link #applyCstaSuppression}; see its doc for the seam. */
+    static int applyCstaSuppressionTo(EsmFile.LoadedCell target,
+                                      io.github.jvmmw.save.CellStateRemainders remainders,
+                                      String cellKey) {
+        if (target == null || remainders == null) {
+            return 0;
+        }
+        return io.github.jvmmw.save.CellStateRemainderSection.applySuppression(
+                remainders, cellKey, target.refs)
+            + io.github.jvmmw.save.CellStateRemainderSection.applyMovedSuppression(
+                remainders, cellKey, target.refs);
     }
 
     /** The bed sleep decision from the last standard activation, or null. Clears on read. */

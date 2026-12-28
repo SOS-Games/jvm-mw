@@ -66,6 +66,27 @@ class SpawnedRefBodiesTest {
     }
 
     @Test
+    void presenceInFourMapResolvesLevcOnlyIds() {
+        // Slice C: a spawned CreatureLevList ref resolves only
+        // through the levc map (upstream typed store,
+        // cellstore.cpp:233-236; place() routes LEVC to placeLevc).
+        var levcOnly = new CellStateRemainders.SpawnedRef("I:crypt",
+            "910:ex_bittercoast_lev+0:1.0:2.0:3.0", 910, -1, "ex_bittercoast_lev+0",
+            1f, 2f, 3f, 1);
+        var threeMap = SpawnedRefBodies.presenceIn(Map.of(), Map.of(), Map.of());
+        assertTrue(SpawnedRefBodies.synthesize(levcOnly, threeMap).isEmpty());
+        var fourMap = SpawnedRefBodies.presenceIn(Map.of(), Map.of(), Map.of(),
+            Map.of("ex_bittercoast_lev+0", new Object()));
+        assertTrue(SpawnedRefBodies.synthesize(levcOnly, fourMap).isPresent());
+        // A null levc map reads exactly as the three-map form, and
+        // an id in no map still skips.
+        var nullLevc = SpawnedRefBodies.presenceIn(null, null, null, null);
+        assertTrue(SpawnedRefBodies.synthesize(rat(), nullLevc).isEmpty());
+        assertTrue(SpawnedRefBodies.synthesize(levcOnly,
+            SpawnedRefBodies.presenceIn(Map.of(), Map.of(), Map.of(), Map.of())).isEmpty());
+    }
+
+    @Test
     void unknownRefIdSkipsAndCounts() {
         var spawned = List.of(rat(),
             new CellStateRemainders.SpawnedRef("I:crypt",

@@ -473,29 +473,14 @@ public final class JvmMwApp extends ApplicationAdapter {
             : "E:" + loadedCell.gridX + "," + loadedCell.gridY;
         var remainders = currentCellRemainders();
         var presence = io.github.jvmmw.save.SpawnedRefBodies.presenceIn(
-            loadedCell.objects, loadedCell.npcs, loadedCell.creatures);
+            loadedCell.objects, loadedCell.npcs, loadedCell.creatures, loadedCell.levc);
         // Stateless delegate: safe on a throwaway builder before first begin().
         var builder = cellBuilder != null ? cellBuilder : new CellSceneBuilder();
         builder.appendSpawnedRefs(loadedCell, remainders, key, presence);
         io.github.jvmmw.save.MovedRefBodies.EsmResolver resolver =
             (sourceCellKey, refIndex, refContentFile) -> resolveMovedEsmPlacement(
                 sourceCellKey, refIndex);
-        for (var appearance : io.github.jvmmw.save.MovedRefBodies.forRefInCell(
-                key, remainders, resolver)) {
-            if (!appearance.appearsLive() || appearance.needsEsmResolution()) {
-                continue;
-            }
-            var movedRef = appearance.toRef(presence);
-            if (movedRef.isEmpty()) {
-                continue;
-            }
-            String takeKey = movedRef.get().takeKey();
-            boolean duplicate = loadedCell.refs.stream()
-                .anyMatch(r -> takeKey.equals(r.takeKey()));
-            if (!duplicate) {
-                loadedCell.refs.add(movedRef.get());
-            }
-        }
+        builder.appendMovedRefs(loadedCell, remainders, key, presence, resolver);
     }
 
     private java.util.Optional<io.github.jvmmw.save.MovedRefBodies.EsmPlacement>
@@ -2883,6 +2868,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.takenKeys = takenKeys;
             applyPlacedDisabledByCell(loadedCell);
             applyPlacedLocksByCell(loadedCell);
+            cellBuilder.applyCstaSuppression(loadedCell, currentCellRemainders(),
+                loadedCell.interior ? "I:" + loadedCell.name
+                    : "E:" + loadedCell.gridX + "," + loadedCell.gridY);
             cellBuilder.setMerchantRestorer(id -> {
                 ContainerStore fb = merchantFallbackStores.get(id);
                 return fb == null ? null
@@ -2933,6 +2921,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.takenKeys = takenKeys;
             applyPlacedDisabledByCell(loadedCell);
             applyPlacedLocksByCell(loadedCell);
+            cellBuilder.applyCstaSuppression(loadedCell, currentCellRemainders(),
+                "E:" + loadedCell.gridX + "," + loadedCell.gridY);
             cellBuilder.setMerchantRestorer(id -> {
                 ContainerStore fb = merchantFallbackStores.get(id);
                 return fb == null ? null
@@ -6027,6 +6017,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                     descKey, entry.takeKey(), entry.lockLevelForSave(), entry.locked(),
                     entry.key(), entry.trap(), entry.referenceBlocked()));
         }
+        // Batch BP: CSTA remainders and respawn stamps seed before
+        // the load so first-load water, spawned/moved refs, and a
+        // due container respawn see them (applySnapshot re-seeds
+        // idempotently for the loaded cell).
+        currentOmwCstaRemainders = snapshot.cellRemainders();
+        for (io.github.jvmmw.save.CellStateRemainders.CellScalars scalars
+                : snapshot.cellRemainders().cells()) {
+            cellRespawnState.seed(scalars.cellKey(), scalars);
+        }
         requestLoad(key, false);
     }
 
@@ -6235,6 +6234,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         // lazily against the restored state.
         mapFog.restore(io.github.jvmmw.save.MapSection.fogSnapshot(s.mapState()));
         // Batch AZ: decoded CSTA interior fog merges over native fog.
+        // Batch BP: exterior FTEX merges beside it (last texture wins).
         for (io.github.jvmmw.save.CellStateRemainders.CellScalars scalars
                 : s.cellRemainders().cells()) {
             io.github.jvmmw.esm.MapFog.InteriorState fog =
@@ -6247,6 +6247,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                 merged.add(fog);
                 mapFog.restore(new io.github.jvmmw.esm.MapFog.Snapshot(
                     snap.explored(), snap.exteriorFog(), merged));
+            }
+            io.github.jvmmw.render.FogTextureDecoder.ExteriorState ext =
+                io.github.jvmmw.render.FogTextureDecoder.decodeExterior(scalars);
+            if (ext != null) {
+                io.github.jvmmw.esm.MapFog.Snapshot snap = mapFog.snapshot();
+                java.util.Map<Long, byte[]> exterior =
+                    new java.util.HashMap<>(snap.exteriorFog());
+                exterior.put(io.github.jvmmw.esm.MapFog.packCell(ext.gridX(), ext.gridY()), ext.alpha());
+                mapFog.restore(new io.github.jvmmw.esm.MapFog.Snapshot(
+                    snap.explored(), exterior, snap.interiorFogs()));
             }
         }
         customMarkers.clear();
@@ -15994,12 +16004,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         // black center over the pages).
         book = new BookWindowScreen(skin,
             menuTextures != null && menuTextures.bookBackground() != null
-                ? menuTextures.bookBackground() : panel,
+                ? menuTextures.bookBackground() : panel, null,
             menuTextures == null ? null : menuTextures.divider(),
             // bookwindow.cpp:146, :206, :217 @ f4bec41: item-up on take,
             // page sounds on turns (WindowManager::playSound one-shots).
             soundId -> playUiSound(soundId),
-            new BookFormatter(fontMeasurer, fontMeasurer, fontMeasurer), new BookImageProvider(), 240, 320);
+            new BookFormatter(fontMeasurer, fontMeasurer, fontMeasurer), new BookImageProvider(), 240, 320,
+            menuTextures != null ? menuTextures.bookButtons() : null);
         book.setListener(new BookWindowScreen.Listener() {
             @Override
             public void onCloseRequest() {

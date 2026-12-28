@@ -37,8 +37,8 @@ listed under the next heading.
   the main-menu background loop (`Video/mw_menu.bik`) and the
   credits video. The boot path also plays the intro
   (`Video/mw_intro.bik`) over the main menu; any key or click skips
-  it. Still open: audio tracks (the container parses them; they
-  stay silent).
+  it. Audio tracks decode and play with the video since Batch BP
+  (real-device playback not yet auditioned here).
 - **Gamepad menu navigation: done.** The desktop launcher polls
   the first standard-mapping gamepad through GLFW (already linked
   by the LWJGL3 backend). D-pad or left stick moves menu focus

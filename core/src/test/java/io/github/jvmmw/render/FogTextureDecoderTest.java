@@ -189,6 +189,75 @@ class FogTextureDecoderTest {
                 scalars("I:X", true, Float.NaN, 0f, 10f, 10f, false, 0f, false, 0f, 0f, List.of(good))));
     }
 
+    private static CellStateRemainders.CellScalars exteriorScalars(String cellKey,
+            List<CellStateRemainders.FogTexture> textures) {
+        return scalars(cellKey, false, 0f, 0f, 0f, 0f, false, 0f, false, 0f, 0f, textures);
+    }
+
+    @Test
+    void decodeExteriorReadsParsedGridAndLastTexture() throws IOException {
+        byte[] first = png(32, 32, new int[][] {{0, 31, 11}});
+        byte[] last = fogPng();
+        FogTextureDecoder.ExteriorState state = FogTextureDecoder.decodeExterior(
+                exteriorScalars("E:-1,4", List.of(
+                        new CellStateRemainders.FogTexture(0, 0, first),
+                        new CellStateRemainders.FogTexture(9, 9, last))));
+        assertNotNull(state);
+        assertEquals(-1, state.gridX());
+        assertEquals(4, state.gridY());
+        // Upstream reads mFogTextures.back() (localmap.cpp:274-275):
+        // the last texture wins, its tile is unused.
+        assertArrayEquals(FogTextureDecoder.decodeAlpha(last), state.alpha());
+        assertEquals(10, alpha(state.alpha(), 0, 31));
+    }
+
+    @Test
+    void decodeExteriorAbsentOrMalformedIsNull() throws IOException {
+        byte[] image = fogPng();
+        var good = new CellStateRemainders.FogTexture(0, 0, image);
+        assertNull(FogTextureDecoder.decodeExterior(null));
+        // Interior keys carry interior state, never exterior.
+        assertNull(FogTextureDecoder.decodeExterior(interior(List.of(good))));
+        // HFOW stored 0 gates the decode even with a good texture.
+        var flagZero = new CellStateRemainders.CellScalars("E:-1,4",
+                false, 0f, true, 0, false, 0f, 0,
+                false, 0f, 0f, 0f, 0f, false, 0f, false, 0f, 0f, List.of(good));
+        assertNull(FogTextureDecoder.decodeExterior(flagZero));
+        // Unparseable grids fail open.
+        assertNull(FogTextureDecoder.decodeExterior(exteriorScalars("E:", List.of(good))));
+        assertNull(FogTextureDecoder.decodeExterior(exteriorScalars("E:1", List.of(good))));
+        assertNull(FogTextureDecoder.decodeExterior(exteriorScalars("E:x,y", List.of(good))));
+        assertNull(FogTextureDecoder.decodeExterior(exteriorScalars("E:1,2,3", List.of(good))));
+        // No textures at all.
+        assertNull(FogTextureDecoder.decodeExterior(exteriorScalars("E:-1,4", List.of())));
+    }
+
+    @Test
+    void decodeExteriorBadLastTextureStaysNull() throws IOException {
+        // An earlier decodable texture never substitutes for the
+        // last one upstream reads.
+        byte[] image = fogPng();
+        var state = FogTextureDecoder.decodeExterior(exteriorScalars("E:3,-2", List.of(
+                new CellStateRemainders.FogTexture(0, 0, image),
+                new CellStateRemainders.FogTexture(0, 0, new byte[] {9, 9}))));
+        assertNull(state);
+    }
+
+    @Test
+    void decodedExteriorRestoresThroughMapFogSnapshot() throws IOException {
+        byte[] image = fogPng();
+        FogTextureDecoder.ExteriorState state = FogTextureDecoder.decodeExterior(
+                exteriorScalars("E:-1,4",
+                        List.of(new CellStateRemainders.FogTexture(0, 0, image))));
+        assertNotNull(state);
+        MapFog fog = new MapFog();
+        java.util.Map<Long, byte[]> exterior = new java.util.HashMap<>();
+        exterior.put(MapFog.packCell(state.gridX(), state.gridY()), state.alpha());
+        fog.restore(new MapFog.Snapshot(List.of(), exterior, List.of()));
+        assertArrayEquals(FogTextureDecoder.decodeAlpha(image), fog.exteriorFog(-1, 4));
+        assertNull(fog.exteriorFog(0, 0));
+    }
+
     @Test
     void decodedStateRestoresThroughMapFogSnapshot() throws IOException {
         byte[] image = fogPng();

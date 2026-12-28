@@ -125,13 +125,14 @@ public final class EsmFile {
      * file; upstream {@code adjustRefNum}, loadcell.cpp:19-37 @ f4bec41).
      * Populated for plain refs in {@link #mergeCell} and moved refs in
      * {@code readMovedRef}; entries are dropped by {@link #forgetRef}
-     * when a ref is replaced or its cell is erased. Merged loads only
-     * ({@link #loadAll} / {@link #loadAllPaths}, and {@link #load} via
-     * {@code loadAll}): the static single-file scans
+     * when a ref is replaced or its cell is erased. On a merged load
+     * this map is the retention; the static single-file scans
      * ({@link #readAllExteriorCells}, {@link #loadInterior(EsmReader, String...)},
      * {@link #loadExterior(EsmReader, int, int)}) run on a throwaway
-     * instance and retain nothing. Read via {@link #adjustedRefNumOf} /
-     * {@link #adjustedRefNumsSnapshot}.
+     * instance, so their single-file owners (file 0) are snapshotted
+     * onto each returned {@link LoadedCell} instead (see
+     * {@link LoadedCell#adjustedRefNums}). Read the merged-load map
+     * via {@link #adjustedRefNumOf} / {@link #adjustedRefNumsSnapshot}.
      */
     private final IdentityHashMap<CellRef, ItemRefNum> adjustedRefNumsByRef = new IdentityHashMap<>();
     /**
@@ -339,6 +340,12 @@ public final class EsmFile {
         for (LoadedCell cell : exteriorCells.values()) {
             appendLeasedRefs(cell);
         }
+        for (LoadedCell cell : interiorCells.values()) {
+            attachAdjustedRefNums(cell);
+        }
+        for (LoadedCell cell : exteriorCells.values()) {
+            attachAdjustedRefNums(cell);
+        }
         finishDials();
     }
 
@@ -370,18 +377,54 @@ public final class EsmFile {
     /**
      * Adjusted RefNum retained for this exact ref instance during the
      * merged load (identity lookup), or null when the instance carries
-     * none: refs from the static single-file scans, refs superseded by
-     * a later file's replacement, and refs of erased cells. The
-     * integrator sweeps assembled winners with this value
-     * ({@code LuaHandleRegistry.indexRefNum(adjustedRefNumOf(ref), …)});
+     * none: refs superseded by a later file's replacement and refs of
+     * erased cells. The integrator sweeps assembled winners with this
+     * value ({@code LuaHandleRegistry.indexRefNum(adjustedRefNumOf(ref), …)});
      * a null means skip the live-index row — never re-derive the owner
      * from the winner cell's defining file, which mis-owns inherited
      * refs. Extraction copies ({@link #loadInterior(String...)},
      * {@link #loadExterior(int, int)}) share ref identities with the
-     * winners, so retained values apply to their refs unchanged.
+     * winners, so retained values apply to their refs unchanged, and
+     * every {@link LoadedCell} handed out also carries the same values
+     * in {@link LoadedCell#adjustedRefNums}; refs from the static
+     * single-file scans reach their owners only through that
+     * cell-local snapshot (their throwaway loader is gone).
      */
     public ItemRefNum adjustedRefNumOf(CellRef ref) {
         return ref == null ? null : adjustedRefNumsByRef.get(ref);
+    }
+
+    /**
+     * Retains the single-file adjusted RefNum (owner 0, the exact
+     * {@link #adjustedRefKey(int, int)} translation a one-file
+     * {@link #loadAll} computes) for every ref currently in
+     * {@code cell}. Static-scan helper: the scan's throwaway instance
+     * is discarded, so {@link #attachAdjustedRefNums} snapshots the
+     * result onto the cell before it is returned.
+     */
+    private void retainSingleFileAdjustedRefs(LoadedCell cell) {
+        for (CellRef ref : cell.refs) {
+            if (ref != null) {
+                retainAdjustedRefNum(ref, adjustedRefKey(ref.frmr, 0));
+            }
+        }
+    }
+
+    /**
+     * Snapshots this loader's retained adjusted RefNums for the refs
+     * currently in {@code cell} onto {@link LoadedCell#adjustedRefNums}
+     * (identity-keyed, unmodifiable, scoped to {@code cell.refs} at
+     * this moment). Refs appended later carry no row until re-attached.
+     */
+    private void attachAdjustedRefNums(LoadedCell cell) {
+        Map<CellRef, ItemRefNum> scoped = new IdentityHashMap<>();
+        for (CellRef ref : cell.refs) {
+            ItemRefNum retained = ref == null ? null : adjustedRefNumsByRef.get(ref);
+            if (retained != null) {
+                scoped.put(ref, retained);
+            }
+        }
+        cell.adjustedRefNums = Collections.unmodifiableMap(scoped);
     }
 
     /**
@@ -528,7 +571,9 @@ public final class EsmFile {
      * files carry one CELL per tile across the whole map
      * (groundcoverstore.cpp:44-50 @ f4bec41), so the viewer loaders'
      * radius window cannot be used. Leased (MVRF) refs never enter a
-     * returned cell's refs, exactly as in loadExterior.
+     * returned cell's refs, exactly as in loadExterior. Every returned
+     * cell carries its refs' single-file adjusted RefNums (owner 0) in
+     * {@link LoadedCell#adjustedRefNums}.
      */
     public static List<LoadedCell> readAllExteriorCells(EsmReader esm) {
         EsmFile file = new EsmFile();
@@ -545,6 +590,10 @@ public final class EsmFile {
             } else {
                 esm.skipRecord();
             }
+        }
+        for (LoadedCell cell : out) {
+            file.retainSingleFileAdjustedRefs(cell);
+            file.attachAdjustedRefNums(cell);
         }
         return out;
     }
@@ -661,6 +710,8 @@ public final class EsmFile {
         }
         file.attachTo(found);
         file.appendLeasedRefs(found);
+        file.retainSingleFileAdjustedRefs(found);
+        file.attachAdjustedRefNums(found);
         file.bindPathgrids();
         found.pathgrid = file.pathgridForInterior(found.name);
         file.applySpawn(found);
@@ -762,6 +813,8 @@ public final class EsmFile {
         Map<Long, LoadedCell> allCells = new HashMap<>(cells);
         allCells.putAll(farCells);
         file.buildExteriorGrid(center, gridX, gridY, radius, farRadius, allCells, lands);
+        file.retainSingleFileAdjustedRefs(center);
+        file.attachAdjustedRefNums(center);
         file.finishDials();
         return center;
     }
@@ -898,6 +951,7 @@ public final class EsmFile {
         }
         LoadedCell cell = copyCell(found);
         attachTo(cell);
+        attachAdjustedRefNums(cell);
         bindPathgrids();
         cell.pathgrid = pathgridForInterior(cell.name);
         applySpawn(cell);
@@ -925,6 +979,7 @@ public final class EsmFile {
         LoadedCell center = copyCell(winner);
         attachTo(center);
         buildExteriorGrid(center, gridX, gridY, radius, farRadius, exteriorCells, lands);
+        attachAdjustedRefNums(center);
         return center;
     }
 
@@ -3832,6 +3887,24 @@ public final class EsmFile {
         public final List<LandRecord> lands = new ArrayList<>();
         public final List<GridTile> tiles = new ArrayList<>();
         public final List<CellRef> refs = new ArrayList<>();
+        /**
+         * Adjusted RefNum per ref identity in {@link #refs} at hand-out
+         * time: the merged loader's retained owner+index (upstream
+         * {@code adjustRefNum}, loadcell.cpp:19-37 @ f4bec41), or the
+         * single-file owner 0 for cells from the static scans. This is
+         * how addressed resolution (<code>LuaHandleRegistry.indexRefNum</code>
+         * rows) reaches refs whose loader instance is gone or
+         * unmerged. Identity-keyed and unmodifiable; empty on bare or
+         * hand-built cells, and refs appended after hand-out have no
+         * row. Read via {@link #adjustedRefNumOf(CellRef)}.
+         */
+        public Map<CellRef, ItemRefNum> adjustedRefNums = Map.of();
+
+        /** Adjusted RefNum retained for this exact ref instance, or null when none was retained. */
+        public ItemRefNum adjustedRefNumOf(CellRef ref) {
+            return ref == null ? null : adjustedRefNums.get(ref);
+        }
+
         /** Own (non-leased) ref count when parsed by the merged loader; -1 otherwise. */
         int mergedOwnRefs = -1;
         /** True when parsed from a DELE CELL head; the merged loader erases instead of storing. */

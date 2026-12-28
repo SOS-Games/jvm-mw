@@ -79,10 +79,10 @@ import java.util.function.Predicate;
  * {@code applyPlacedDisabledByCell}, {@code JvmMwApp.java:5617-5637})
  * -- append each {@code Synthesized.ref()} to {@code loadedCell.refs}
  * before placement, resolving presence with {@link #presenceIn}
- * over the cell's {@code objects}/{@code npcs}/{@code creatures}
- * maps (shared file maps, {@code EsmFile.java:480-503}; lookups
- * lowercase the id, {@code CellSceneBuilder.java:4339,4350,4369,
- * 4397}). No {@code actorIds} bookkeeping is needed: that set is
+ * over the cell's {@code objects}/{@code npcs}/{@code creatures}/
+ * {@code levc} maps (shared file maps, {@code EsmFile.java:480-503};
+ * lookups lowercase the id, {@code CellSceneBuilder.java:4339,4350,
+ * 4369,4397}). No {@code actorIds} bookkeeping is needed: that set is
  * file-global over NPC/CREA records ({@code EsmFile.java:503,
  * 1637-1640,2418-2421}), so a spawned actor id is already present
  * when its record resolves. Exterior caveat for the integrator:
@@ -90,8 +90,13 @@ import java.util.function.Predicate;
  * ({@code EsmFile.java:3755-3770} {@code refActiveMask};
  * {@code CellSceneBuilder.java:709,757-765} tile parenting), so
  * exterior tile parenting/activation must be checked there.
- * {@code levc} ids are deliberately not resolved here (task scope:
- * objects/npcs/creatures); a spawned leveled-list ref skips.
+ * {@code levc} ids resolve through the four-map {@link #presenceIn}
+ * overload: upstream resolves a spawned {@code CreatureLevList} in
+ * its typed store ({@code cellstore.cpp:233-236} @ f4bec41) and the
+ * scene builder places {@code LEVC} refs ({@code placeLevc}), so a
+ * spawned leveled-creature ref is placeable. {@code levi} ids still
+ * do not resolve: {@code place()} has no item-levlist branch, so a
+ * spawned {@code LEVI} ref would only ever skip as unknown.
  */
 public final class SpawnedRefBodies {
 
@@ -119,14 +124,33 @@ public final class SpawnedRefBodies {
      * consults for placement. The predicate receives the
      * {@code Locale.ROOT}-lowercased refId, matching the map keys
      * and the {@code place()} lookups. Null maps read as absent.
+     * {@code levc} ids do not resolve here; see the four-map
+     * overload.
      */
     public static Predicate<String> presenceIn(Map<String, ?> objects,
                                                Map<String, ?> npcs,
                                                Map<String, ?> creatures) {
+        return presenceIn(objects, npcs, creatures, null);
+    }
+
+    /**
+     * {@link #presenceIn(Map, Map, Map)} plus the {@code levc} map:
+     * upstream resolves a spawned {@code CreatureLevList} in its
+     * typed store ({@code cellstore.cpp:233-236} @ f4bec41) and
+     * {@code place()} routes {@code LEVC} refs to {@code placeLevc},
+     * so a spawned leveled-creature ref whose id only lives in
+     * {@code levc} synthesizes instead of skipping. A null
+     * {@code levc} map reads exactly as the three-map form.
+     */
+    public static Predicate<String> presenceIn(Map<String, ?> objects,
+                                               Map<String, ?> npcs,
+                                               Map<String, ?> creatures,
+                                               Map<String, ?> levc) {
         return key -> key != null
             && ((objects != null && objects.containsKey(key))
                 || (npcs != null && npcs.containsKey(key))
-                || (creatures != null && creatures.containsKey(key)));
+                || (creatures != null && creatures.containsKey(key))
+                || (levc != null && levc.containsKey(key)));
     }
 
     /**

@@ -596,6 +596,28 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BP — shipped, with seams left
+
+Bink videos now have sound: an audio decoder ported from
+FFmpeg's binkaudio (both the RDFT and DCT variants) matches
+FFmpeg PCM to under a sample on the vanilla and HD intros, and
+the video widget streams it through the audio device loosely
+synced to the frame clock, dropping backlog instead of drifting.
+Book buttons took their upstream art: Take/Prev/Next/Close load
+the tx_menubook idle/over/pressed plates (with the next strip
+cropped the upstream way) and fall back to text buttons per
+button when art is missing. Converted-save scene bodies
+finished their remainders: exterior fog textures decode and
+merge at snapshot apply, spawned and moved refs resolve
+levelled creatures too, moved refs join through the same
+owner-gated append spawned refs use, and CSTA suppression plus
+remainders now seed before the snapshot cell loads so the
+first load already sees saved water, spawns, and respawns.
+Static single-file readers retain adjusted ref owners per cell
+the way a one-file load does. Left behind: audible-device
+confirmation, the book pitch A/B, actor respawn's missing pass
+site, the masked-vs-verbatim refnum nuance, and the pool below.
+
 ### Batch BO — shipped, with seams left
 
 The journal now fits the smallest stage: its book, index, and
@@ -986,13 +1008,15 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- CSTA remainders scene bodies: spawned-ref creation and moved
-  retargeting (tags carry no full ref data), water/respawn/fog
-  live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: addressed events resolve
-  decoded, fallback, and live-index rows (BL/BM/BN);
-  single-file static reader paths retain no adjusted
-  owners. S
+- CSTA remainders shipped BP (exterior fog, levc presence,
+  gated moved append, per-load suppression, pre-load seeding).
+  Left: GL routing check for appended moved refs under far
+  tiles, and actor respawn (cellstore.cpp:1236-1254, ungated
+  upstream) has no Java pass site yet. S VISUAL
+- Decoded-Lua static readers shipped BP (per-cell adjusted
+  owners on LoadedCell). Left: the shared adjustedRefKey
+  masks indices to 24 bits where upstream's addition branch
+  keeps them verbatim (BN machinery). S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
@@ -1007,17 +1031,13 @@ VISUAL need a GL run to confirm.
 
 ### User interface
 
-- Book button art: Take/Prev/Next/Close are still Skin
-  TextButtons; upstream uses tx_menubook_* idle/over/pressed
-  ImageButtons. The measurer pitch vs MyGUI EditText height
-  also still awaits its in-game A/B. S VISUAL
+- Book pitch A/B: the measurer pitch vs MyGUI EditText
+  internal height still awaits an in-game check (Batch BO put
+  rendering and pagination on the same pitch). S VISUAL
 - Resize hover: the border mapping is tested
   (MwCursors.resizeCursorAt, Batch BO) but nothing sets it;
   wire it when an edge-resize drag exists in the engine window
   chrome, suppressed during item drags. Cosmetic only. S VISUAL
-- Video audio: Bink audio tracks are parsed in the container but
-  never decoded or played, so the intro, menu background, and
-  credits videos are silent. M
 - Gamepad hardware check: the mapping logic is unit-tested but
   no real pad has driven the menus; confirm D-pad, stick, and
   buttons on hardware. S

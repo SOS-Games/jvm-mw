@@ -34,6 +34,25 @@ import java.util.Map;
  * the data is not there, so the caller keeps the procedural fallback.
  */
 public final class MenuTextures {
+    /**
+     * One book button's three state images (upstream MyGUI states:
+     * Normal/idle, Highlighted/over, Pushed/pressed,
+     * openmw_book.layout:11-32 @ f4bec41).
+     */
+    public record BookButtonArt(com.badlogic.gdx.scenes.scene2d.utils.Drawable idle,
+                                com.badlogic.gdx.scenes.scene2d.utils.Drawable over,
+                                com.badlogic.gdx.scenes.scene2d.utils.Drawable pressed) {
+    }
+
+    /**
+     * Book window button art per button; a button is null when any
+     * of its state textures is unavailable (the screen then keeps
+     * its text-button fallback for that button).
+     */
+    public record BookButtons(BookButtonArt take, BookButtonArt prev, BookButtonArt next,
+                              BookButtonArt close) {
+    }
+
     private final FrameDrawable panel;
     private final FrameDrawable thinPanel;
     private final FrameDrawable buttonUp;
@@ -46,6 +65,7 @@ public final class MenuTextures {
     private final com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground;
     private final FrameDrawable pinUp;
     private final FrameDrawable pinDown;
+    private final BookButtons bookButtons;
 
     private MenuTextures(FrameDrawable panel, FrameDrawable thinPanel, FrameDrawable buttonUp,
         FrameDrawable buttonDown, FrameDrawable buttonOver,
@@ -54,7 +74,7 @@ public final class MenuTextures {
         com.badlogic.gdx.scenes.scene2d.utils.Drawable scrollKnob,
         com.badlogic.gdx.scenes.scene2d.utils.Drawable titlePlate,
         com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground,
-        FrameDrawable pinUp, FrameDrawable pinDown) {
+        FrameDrawable pinUp, FrameDrawable pinDown, BookButtons bookButtons) {
         this.panel = panel;
         this.thinPanel = thinPanel;
         this.buttonUp = buttonUp;
@@ -67,6 +87,7 @@ public final class MenuTextures {
         this.bookBackground = bookBackground;
         this.pinUp = pinUp;
         this.pinDown = pinDown;
+        this.bookButtons = bookButtons;
     }
 
     /** Thin rule under window titles. */
@@ -103,6 +124,16 @@ public final class MenuTextures {
      */
     public com.badlogic.gdx.scenes.scene2d.utils.Drawable bookBackground() {
         return bookBackground;
+    }
+
+    /**
+     * Book window button art (textures\\tx_menubook_{take,prev,next,close}_{idle,over,pressed}.dds,
+     * openmw_book.layout:11-32 @ f4bec41), or null when no button
+     * art loaded. Individual buttons may still be null; see
+     * {@link BookButtons}.
+     */
+    public BookButtons bookButtons() {
+        return bookButtons;
     }
 
     public FrameDrawable buttonUp() {
@@ -220,8 +251,17 @@ public final class MenuTextures {
             } catch (Exception bookError) {
                 bookBackground = null;
             }
+            // Book buttons (openmw_book.layout:11-32 @ f4bec41): each
+            // button loads independently; a missing state texture
+            // drops only that button to the text fallback.
+            BookButtons bookButtons;
+            try {
+                bookButtons = loadBookButtons(cache);
+            } catch (Exception buttonsError) {
+                bookButtons = null;
+            }
             return new MenuTextures(panel, thinPanel, up, down, over, divider, track, knob, titlePlate,
-                bookBackground, pinUp, pinDown);
+                bookBackground, pinUp, pinDown, bookButtons);
         } catch (Exception e) {
             try {
                 Gdx.app.log("JVM-MW", "menu textures unavailable (" + e.getMessage() + "), using drawn panels");
@@ -230,6 +270,46 @@ public final class MenuTextures {
             }
             return null;
         }
+    }
+
+    private static BookButtons loadBookButtons(Map<String, TextureRegion> cache) {
+        return new BookButtons(
+            bookButtonArt(cache, "tx_menubook_take", false),
+            bookButtonArt(cache, "tx_menubook_prev", false),
+            bookButtonArt(cache, "tx_menubook_next", true),
+            bookButtonArt(cache, "tx_menubook_close", false));
+    }
+
+    private static BookButtonArt bookButtonArt(Map<String, TextureRegion> cache, String stem,
+        boolean cropRightStrip) {
+        try {
+            TextureRegion idle = piece(cache, stem + "_idle");
+            TextureRegion over = piece(cache, stem + "_over");
+            TextureRegion pressed = piece(cache, stem + "_pressed");
+            if (cropRightStrip) {
+                idle = cropNextStrip(idle);
+                over = cropNextStrip(over);
+                pressed = cropNextStrip(pressed);
+            }
+            return new BookButtonArt(
+                new com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable(idle),
+                new com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable(over),
+                new com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable(pressed));
+        } catch (Exception buttonError) {
+            return null;
+        }
+    }
+
+    /**
+     * English NextPageBTN textures carry a 7px garbage strip on the
+     * right edge at 64px wide; upstream crops the image to 57px
+     * (bookwindow.cpp:61-67 @ f4bec41). Other widths pass through.
+     */
+    static TextureRegion cropNextStrip(TextureRegion region) {
+        if (region.getRegionWidth() == 64) {
+            return new TextureRegion(region, 0, 0, 57, region.getRegionHeight());
+        }
+        return region;
     }
 
     /** Eight frame pieces plus a center (null for a flat fill), in 3x3 order. */

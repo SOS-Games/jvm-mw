@@ -117,6 +117,88 @@ public final class FogTextureDecoder {
     }
 
     /**
+     * One exterior cell's decoded fog: the grid parsed from the
+     * {@code "E:x,y"} cell key plus the live alpha grid
+     * ({@link MapFog#FOG_TEXELS} texels). The alpha array is copied
+     * on the way in and out so no caller can alias the decoder's
+     * grid.
+     */
+    public record ExteriorState(int gridX, int gridY, byte[] alpha) {
+
+        public ExteriorState {
+            alpha = alpha == null ? new byte[0] : alpha.clone();
+        }
+
+        @Override
+        public byte[] alpha() {
+            return alpha.clone();
+        }
+    }
+
+    /**
+     * Builds the saved exterior fog state for one cell's scalars,
+     * or null fail-open when there is nothing decodable to feed
+     * {@code MapFog}: gated off by {@link
+     * CellStateRemainderSection#fogPresent}, not an exterior
+     * {@code "E:<x>,<y>"} key (unparseable grids included), no
+     * textures, or the texture upstream reads does not decode.
+     * Exterior save writes exactly one {@code FTEX} whose tile is
+     * unused ({@code fogstate.cpp:100-107} @ f4bec41) and the
+     * exterior segment loads {@code mFogTextures.back()}
+     * ({@code localmap.cpp:274-275} @ f4bec41), so only the last
+     * texture is consulted here -- an earlier decodable texture
+     * never substitutes for a bad last one, mirroring upstream.
+     * BOUN/ANGL/CNTR are interior-only subs
+     * ({@code fogstate.cpp:91-99}) and play no part.
+     *
+     * <p>Integrator seam: at snapshot apply, when {@code
+     * fogPresent(scalars)} reads true, merge the state into the
+     * live snapshot's exterior map, e.g.
+     * <pre>{@code
+     * FogTextureDecoder.ExteriorState ext = FogTextureDecoder.decodeExterior(scalars);
+     * if (ext != null) {
+     *     MapFog.Snapshot snap = mapFog.snapshot();
+     *     Map<Long, byte[]> exterior = new HashMap<>(snap.exteriorFog());
+     *     exterior.put(MapFog.packCell(ext.gridX(), ext.gridY()), ext.alpha());
+     *     mapFog.restore(new MapFog.Snapshot(
+     *         snap.explored(), exterior, snap.interiorFogs()));
+     * }
+     * }</pre>
+     * Next to the interior merge loop at snapshot apply. When this
+     * returns null the live exterior fog is untouched.
+     */
+    public static ExteriorState decodeExterior(CellStateRemainders.CellScalars scalars) {
+        if (scalars == null || !CellStateRemainderSection.fogPresent(scalars)) {
+            return null;
+        }
+        String cellKey = scalars.cellKey();
+        if (cellKey == null || !cellKey.startsWith("E:") || cellKey.length() == 2) {
+            return null;
+        }
+        String[] parts = cellKey.substring(2).split(",", -1);
+        if (parts.length != 2) {
+            return null;
+        }
+        int gridX;
+        int gridY;
+        try {
+            gridX = Integer.parseInt(parts[0].trim());
+            gridY = Integer.parseInt(parts[1].trim());
+        } catch (NumberFormatException unparseable) {
+            return null;
+        }
+        List<CellStateRemainders.FogTexture> textures = scalars.fogTextures();
+        if (textures.isEmpty()) {
+            return null;
+        }
+        byte[] alpha = decodeAlpha(textures.get(textures.size() - 1));
+        if (alpha == null) {
+            return null;
+        }
+        return new ExteriorState(gridX, gridY, alpha);
+    }
+
+    /**
      * Builds the saved interior fog state for one cell's scalars,
      * or null fail-open when there is nothing decodable to feed
      * {@code MapFog}: gated off by
@@ -161,9 +243,9 @@ public final class FogTextureDecoder {
      * keeps the restored fog only when angle and bounds are
      * still compatible. When this returns null the live fog is
      * untouched, exactly as a native-only save behaves.
-     * Exterior fog is not interior state: the integrator decodes
-     * the cell's single texture with {@link #decodeAlpha} and
-     * stores it as that grid cell's exterior alpha.
+     * Exterior fog is not interior state: {@link #decodeExterior}
+     * decodes the cell's last texture as that grid cell's
+     * exterior alpha.
      */
     public static MapFog.InteriorState decodeInterior(CellStateRemainders.CellScalars scalars) {
         if (scalars == null || !CellStateRemainderSection.fogPresent(scalars)) {

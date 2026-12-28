@@ -16,7 +16,9 @@ import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
+import com.badlogic.gdx.scenes.scene2d.ui.Button;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
+import com.badlogic.gdx.scenes.scene2d.ui.ImageButton;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
@@ -49,6 +51,11 @@ import java.util.List;
  * the injected {@link SoundHook}; the Take action itself (adding
  * the book to the inventory, "Item Book Up" bookkeeping) stays
  * integrator-side behind {@link Listener#onTake()}.
+ *
+ * <p>Take/Prev/Next/Close are textured ImageButtons when book
+ * button art is supplied (openmw_book.layout:11-32 @ f4bec41:
+ * tx_menubook_* idle/over/pressed), else the skin TextButtons;
+ * handlers, visibility and table slots are the same either way.
  */
 public final class BookWindowScreen extends UiScreen {
     /** UI sounds ("book page", "book page2", "Item Book Up"). */
@@ -74,6 +81,12 @@ public final class BookWindowScreen extends UiScreen {
 
     private static final int DEFAULT_PAGE_WIDTH = 240;
     private static final int DEFAULT_PAGE_HEIGHT = 320;
+
+    // Upstream button widget sizes (openmw_book.layout @ f4bec41:
+    // TakeButton 64x32 at :11, Prev/Next/Close 48x32 at :17, :22, :28).
+    static final int TAKE_BUTTON_WIDTH = 64;
+    static final int NAV_BUTTON_WIDTH = 48;
+    static final int BUTTON_HEIGHT = 32;
 
     // Readable-area margins inside each page actor, from the
     // upstream page widgets (openmw_book.layout:47-48 @ f4bec41:
@@ -104,9 +117,10 @@ public final class BookWindowScreen extends UiScreen {
     private final Group rightContainer;
     private final Label leftPageNumber;
     private final Label rightPageNumber;
-    private final TextButton takeButton;
-    private final TextButton prevButton;
-    private final TextButton nextButton;
+    private final Button takeButton;
+    private final Button prevButton;
+    private final Button nextButton;
+    private final Button closeButton;
     private final SoundHook sound;
     private final BookFormatter formatter;
     private final ImageProvider images;
@@ -136,6 +150,16 @@ public final class BookWindowScreen extends UiScreen {
     /** Frame ctor: thinBorder is the inner ring (MenuTextures.thinPanel()). */
     public BookWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider, SoundHook sound,
             BookFormatter formatter, ImageProvider images, int pageWidth, int pageHeight) {
+        this(skin, background, thinBorder, divider, sound, formatter, images, pageWidth, pageHeight, null);
+    }
+
+    /**
+     * Frame ctor with book button art ({@link MenuTextures.BookButtons};
+     * null or per-button null art keeps the text-button fallback).
+     */
+    public BookWindowScreen(Skin skin, Drawable background, Drawable thinBorder, Drawable divider, SoundHook sound,
+            BookFormatter formatter, ImageProvider images, int pageWidth, int pageHeight,
+            MenuTextures.BookButtons buttonArt) {
         super("book", new Group());
         this.skin = skin;
         this.sound = sound != null ? sound : SoundHook.NO_OP;
@@ -157,24 +181,18 @@ public final class BookWindowScreen extends UiScreen {
         leftPageNumber = new Label("1", skin);
         rightPageNumber = new Label("2", skin);
 
-        prevButton = navButton("Prev", this::prevPage);
-        nextButton = navButton("Next", this::nextPage);
-        takeButton = new TextButton("Take", skin);
-        takeButton.addListener(new ChangeListener() {
-            @Override
-            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
-                onTakeButtonClicked();
-            }
-        });
-        TextButton close = new TextButton("Close", skin);
-        close.addListener(new ChangeListener() {
-            @Override
-            public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
+        prevButton = bookButton("Prev", "PrevPageBTN",
+            buttonArt != null ? buttonArt.prev() : null, this::prevPage);
+        nextButton = bookButton("Next", "NextPageBTN",
+            buttonArt != null ? buttonArt.next() : null, this::nextPage);
+        takeButton = bookButton("Take", "TakeButton",
+            buttonArt != null ? buttonArt.take() : null, this::onTakeButtonClicked);
+        closeButton = bookButton("Close", "CloseButton",
+            buttonArt != null ? buttonArt.close() : null, () -> {
                 if (listener != null) {
                     listener.onCloseRequest();
                 }
-            }
-        });
+            });
 
         Table pages = new Table(skin);
         pages.add(leftContainer).width(pageWidth).height(pageHeight).padRight(8f);
@@ -185,10 +203,10 @@ public final class BookWindowScreen extends UiScreen {
         numbers.add(rightPageNumber).width(pageWidth).align(Align.center).padLeft(8f);
 
         Table buttons = new Table(skin);
-        buttons.add(prevButton).padRight(6f);
-        buttons.add(takeButton).padRight(6f);
-        buttons.add(close).padRight(6f);
-        buttons.add(nextButton);
+        sizedButtonCell(buttons, prevButton, NAV_BUTTON_WIDTH, 6f);
+        sizedButtonCell(buttons, takeButton, TAKE_BUTTON_WIDTH, 6f);
+        sizedButtonCell(buttons, closeButton, NAV_BUTTON_WIDTH, 6f);
+        sizedButtonCell(buttons, nextButton, NAV_BUTTON_WIDTH, 0f);
 
         body.add(title).align(Align.center).padBottom(2f).row();
         if (divider != null) {
@@ -215,6 +233,26 @@ public final class BookWindowScreen extends UiScreen {
         return currentPage;
     }
 
+    /** Take button (ImageButton with art, else TextButton). */
+    public Button takeButton() {
+        return takeButton;
+    }
+
+    /** Prev-page button (ImageButton with art, else TextButton). */
+    public Button prevButton() {
+        return prevButton;
+    }
+
+    /** Next-page button (ImageButton with art, else TextButton). */
+    public Button nextButton() {
+        return nextButton;
+    }
+
+    /** Close button (ImageButton with art, else TextButton). */
+    public Button closeButton() {
+        return closeButton;
+    }
+
     private Group pageContainer() {
         // Split-block fragments overflow by design; the clipping
         // container keeps the paint inside the page.
@@ -223,8 +261,22 @@ public final class BookWindowScreen extends UiScreen {
         return container;
     }
 
-    private TextButton navButton(String text, Runnable action) {
-        TextButton button = new TextButton(text, skin);
+    // Upstream ImageButtons (openmw_book.layout:11-32 @ f4bec41):
+    // idle is Normal, over is Highlighted, pressed is Pushed.
+    // Incomplete art (any state missing) keeps the skin TextButton;
+    // the listener, name and table slot are identical either way.
+    private Button bookButton(String text, String name, MenuTextures.BookButtonArt art, Runnable action) {
+        Button button;
+        if (art != null && art.idle() != null && art.over() != null && art.pressed() != null) {
+            ImageButton.ImageButtonStyle style = new ImageButton.ImageButtonStyle();
+            style.imageUp = art.idle();
+            style.imageOver = art.over();
+            style.imageDown = art.pressed();
+            button = new ImageButton(style);
+        } else {
+            button = new TextButton(text, skin);
+        }
+        button.setName(name);
         button.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
@@ -232,6 +284,15 @@ public final class BookWindowScreen extends UiScreen {
             }
         });
         return button;
+    }
+
+    // Textured buttons take the upstream widget size; text
+    // fallbacks keep their skin-preferred size as before.
+    private static void sizedButtonCell(Table table, Button button, int width, float padRight) {
+        com.badlogic.gdx.scenes.scene2d.ui.Cell<?> cell = table.add(button).padRight(padRight);
+        if (button instanceof ImageButton) {
+            cell.width(width).height(BUTTON_HEIGHT);
+        }
     }
 
     // OpenMW bookwindow.cpp:51-59, :76-82, :125-131 @ f4bec41.
