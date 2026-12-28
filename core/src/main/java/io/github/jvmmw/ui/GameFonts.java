@@ -116,6 +116,14 @@ public final class GameFonts {
             Path fntPath = dir.resolve(base);
             Files.write(fntPath, fnt);
             BitmapFont font = new BitmapFont(new FileHandle(fntPath.toFile()));
+            // Nearest magnification (see MwFont.build).
+            for (com.badlogic.gdx.graphics.g2d.TextureRegion region : font.getRegions()) {
+                if (region.getTexture() != null) {
+                    region.getTexture().setFilter(
+                        com.badlogic.gdx.graphics.Texture.TextureFilter.Nearest,
+                        com.badlogic.gdx.graphics.Texture.TextureFilter.Linear);
+                }
+            }
             Gdx.app.log("JVM-MW", "ui font from data: " + vfsPath);
             return font;
         } catch (Exception e) {

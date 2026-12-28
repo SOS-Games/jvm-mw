@@ -5346,7 +5346,9 @@ public final class JvmMwApp extends ApplicationAdapter {
      * in the new design units. Before the stage exists (boot wiring)
      * only the stored factor is updated; stage creation reads it.
      * Fonts are not reloaded (OpenMW rescales font resolution by
-     * ceil(factor) fontloader.cpp:360 @ f4bec41; accepted blur here).
+     * ceil(factor) fontloader.cpp:360 @ f4bec41); the bitmap atlases
+     * instead sample with nearest magnification (MwFont/MenuTextures),
+     * which keeps glyphs crisp at any factor past 1:1.
      */
     private void applyGuiScale(float userFactor) {
         int windowW = Gdx.graphics == null ? 0 : Gdx.graphics.getWidth();
@@ -12877,9 +12879,36 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (messageQueue == null || text == null || text.isEmpty()) {
             return;
         }
-        String shown = text.startsWith("#{") && text.endsWith("}")
-            ? text.substring(2, text.length() - 1) : text;
+        // Raw #{key} texts resolve through the GMST table instead of
+        // showing the bare key name.
+        String shown = resolveMessageTags(text);
         messageQueue.createMessageBox(shown);
+    }
+
+    /** Replaces every {@code #{key}} token with its GMST string (key itself when absent). */
+    private String resolveMessageTags(String text) {
+        if (!text.contains("#{")) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            int open = text.indexOf("#{", i);
+            if (open < 0) {
+                out.append(text, i, text.length());
+                break;
+            }
+            int close = text.indexOf('}', open + 2);
+            if (close < 0) {
+                out.append(text, i, text.length());
+                break;
+            }
+            out.append(text, i, open);
+            String key = text.substring(open + 2, close);
+            out.append(gmstString(key, key));
+            i = close + 1;
+        }
+        return out.toString();
     }
 
     /** Combat one-shot resolved upstream-style; flat playback (no pitch or distance yet). */
@@ -17446,6 +17475,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         loot.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         character.setSettingsStore(settingsStore);
         inventory.setSettingsStore(settingsStore);
+        inventory.setItemTagResolver(key -> gmstString(key, key));
         dialogue.setSettingsStore(settingsStore);
         dialogue.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         barter.setSettingsStore(settingsStore);

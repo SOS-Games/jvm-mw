@@ -349,6 +349,7 @@ public final class InventoryWindow extends UiScreen {
         armorRating.setTouchable(Touchable.disabled);
         armorWidth = Math.max(0f, ENC_W - inL - inR);
         itemTooltip = new ItemTooltip(skin, background);
+        // Tag resolver forwarded below via setItemTagResolver.
         countDialog = new CountDialog(skin, background, divider);
         countDialog.setListener(new CountDialog.Listener() {
             @Override
@@ -1158,6 +1159,11 @@ public final class InventoryWindow extends UiScreen {
     private WindowRectStore rectStore;
 
     /** Load this window's rects once; never reloaded on resize. */
+    /** Forwards the GMST tag resolver to the item tooltip (#{key} tokens). */
+    public void setItemTagResolver(java.util.function.Function<String, String> resolver) {
+        itemTooltip.setTagResolver(resolver);
+    }
+
     public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
         winSettings = io.github.jvmmw.settings.WindowRectSettings.load(store, io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY);
         // Shift+double-click toggles maximize (windowbase.cpp:65-69 @ f4bec41); attached before the drag listener so tap 2 never starts a drag.

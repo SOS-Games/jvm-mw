@@ -348,6 +348,13 @@ public final class MenuTextures {
         // position; the put above leaves it at the end, so rewind first.
         pixels.rewind();
         Texture texture = new Texture(pixmap);
+        // Nearest magnification: menu art is pixel art drawn through
+        // the gui-scale viewport; linear mag blurs every element
+        // past 1:1 (upstream rescales fonts by ceil(scale) instead,
+        // fontloader.cpp:360 @ f4bec41; nearest is the atlas-side
+        // equivalent for fixed-texel art).
+        texture.setFilter(com.badlogic.gdx.graphics.Texture.TextureFilter.Nearest,
+            com.badlogic.gdx.graphics.Texture.TextureFilter.Linear);
         pixmap.dispose();
         return new TextureRegion(texture);
     }

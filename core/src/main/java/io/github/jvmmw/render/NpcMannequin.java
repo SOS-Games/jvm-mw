@@ -8836,6 +8836,10 @@ public final class NpcMannequin {
             float dy = actor.destY - actor.tesPos[1];
             float dist = (float) Math.sqrt(dx * dx + dy * dy);
             if (dist <= WANDER_ARRIVE) {
+                if (blockedBySlope(actor, actor.destX, actor.destY, dist)) {
+                    dropWalk(actor);
+                    break;
+                }
                 actor.tesPos[0] = actor.destX;
                 actor.tesPos[1] = actor.destY;
                 if (!actor.waypoints.isEmpty()) {
@@ -8897,6 +8901,16 @@ public final class NpcMannequin {
                     nx = rm.x();
                     ny = rm.y();
                 }
+            }
+            // Slope/step guard: stickLand would snap the actor up any
+            // face the floor ray finds (canton walls read as climbable
+            // ramps). Block steps whose rise beats both the step
+            // height and the max gradient, and cancel the walk so
+            // the package re-arms instead of pressing the wall.
+            float movedDist = (float) Math.hypot(nx - actor.tesPos[0], ny - actor.tesPos[1]);
+            if (blockedBySlope(actor, nx, ny, movedDist)) {
+                dropWalk(actor);
+                break;
             }
             actor.tesPos[0] = nx;
             actor.tesPos[1] = ny;
@@ -9558,6 +9572,29 @@ public final class NpcMannequin {
             return;
         }
         stickLand(actor);
+    }
+
+    /** Max ground rise a single movement step may climb over, in TES units (~0.5 m step-up). */
+    private static final float SLOPE_STEP_HEIGHT = 35f;
+    /** Max climbable gradient as rise/run (tan 55 degrees; canton walls and 80-degree faces exceed it). */
+    private static final float SLOPE_MAX_TAN = 1.43f;
+
+    /**
+     * True when the floor at (nx, ny) rises from the actor's current
+     * feet by more than a step height AND more than the max gradient
+     * over the step that would reach it. Fails open (false) when no
+     * floor is found, matching stickLand's NaN behavior.
+     */
+    private static boolean blockedBySlope(NpcActor actor, float nx, float ny, float stepDist) {
+        if (!BulletWorld.readyAt(nx, ny)) {
+            return false;
+        }
+        float floor = BulletWorld.hitY(nx, actor.tesPos[2] + STICK_LIFT, -ny);
+        if (Float.isNaN(floor)) {
+            return false;
+        }
+        float rise = floor - actor.tesPos[2];
+        return rise > SLOPE_STEP_HEIGHT && rise > stepDist * SLOPE_MAX_TAN;
     }
 
     private static void stickLand(NpcActor actor) {

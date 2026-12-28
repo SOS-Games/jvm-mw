@@ -61,6 +61,43 @@ public final class ItemTooltip extends Group {
     private int viewWidth;
     private int viewHeight;
     private EffectFormatter effectFormatter;
+    private java.util.function.Function<String, String> tagResolver;
+
+    /**
+     * Resolves {@code #{key}} message tags (GMST strings) embedded in
+     * tooltip text; wired by the app to its GMST lookup. Without one,
+     * tags render resolved to their bare key (never raw #{...}).
+     */
+    public void setTagResolver(java.util.function.Function<String, String> resolver) {
+        this.tagResolver = resolver;
+    }
+
+    /** Replaces every {@code #{key}} token with its resolved string. */
+    private String resolveTags(String text) {
+        if (text == null || !text.contains("#{")) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            int open = text.indexOf("#{", i);
+            if (open < 0) {
+                out.append(text, i, text.length());
+                break;
+            }
+            int close = text.indexOf('}', open + 2);
+            if (close < 0) {
+                out.append(text, i, text.length());
+                break;
+            }
+            out.append(text, i, open);
+            String key = text.substring(open + 2, close);
+            String resolved = tagResolver == null ? null : tagResolver.apply(key);
+            out.append(resolved == null || resolved.isEmpty() ? key : resolved);
+            i = close + 1;
+        }
+        return out.toString();
+    }
 
     // OpenMW tooltips.cpp:35-60 @ f4bec41 (ToolTips ctor: hidden, no mouse focus).
     public ItemTooltip(Skin skin, Drawable background) {
@@ -159,8 +196,8 @@ public final class ItemTooltip extends Group {
     private void render(ToolTipInfo info, boolean owned) {
         box.clear();
         box.setColor(owned ? 1f : 0.85f, owned ? 0.85f : 1f, owned ? 0.85f : 1f, 1f);
-        String text = stripFirstNewline(info.text);
-        String extra = stripFirstNewline(info.extra);
+        String text = resolveTags(stripFirstNewline(info.text));
+        String extra = resolveTags(stripFirstNewline(info.extra));
         if (!info.enchant.isEmpty()) {
             text += ItemTooltipText.enchantCastLine(enchantTypeOf(info));
         }
@@ -179,10 +216,10 @@ public final class ItemTooltip extends Group {
             box.add(body).width(300f).align(Align.center).row();
         }
         for (String note : info.notes) {
-            box.add(new Label(shorten(note), skin)).align(Align.left).row();
+            box.add(new Label(resolveTags(shorten(note)), skin)).align(Align.left).row();
         }
         for (String line : effectLines(info.effects)) {
-            box.add(new Label(line, skin)).align(Align.left).row();
+            box.add(new Label(resolveTags(line), skin)).align(Align.left).row();
         }
         boolean chargeBarType = info.enchantType == EsmEnchantment.WHEN_STRIKES
             || info.enchantType == EsmEnchantment.WHEN_USED;
@@ -191,13 +228,13 @@ public final class ItemTooltip extends Group {
                 ? info.maxEnchantCharge : info.remainingEnchantCharge;
             float fraction = Math.max(0f, Math.min(1f, (float) charge / info.maxEnchantCharge));
             Table chargeRow = new Table(skin);
-            chargeRow.add(new Label("#{sCharges}", skin)).padRight(5f);
+            chargeRow.add(new Label(resolveTags("#{sCharges}"), skin)).padRight(5f);
             Image bar = new Image(white());
             bar.setColor(Color.valueOf("558855"));
             chargeRow.add(bar).width(Math.max(1f, fraction * 199f)).height(12f).align(Align.left);
             box.add(chargeRow).align(Align.center).row();
         } else if (!info.enchant.isEmpty() && info.remainingEnchantCharge >= 0) {
-            box.add(new Label("#{sCharges}: " + info.remainingEnchantCharge, skin))
+            box.add(new Label(resolveTags("#{sCharges}") + ": " + info.remainingEnchantCharge, skin))
                 .align(Align.center).row();
         }
         if (!extra.isEmpty()) {

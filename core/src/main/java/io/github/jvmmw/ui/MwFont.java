@@ -154,7 +154,17 @@ public final class MwFont {
         }
         Path fntPath = dir.resolve("mwfont.fnt");
         Files.writeString(fntPath, fnt.toString(), StandardCharsets.UTF_8);
-        return new BitmapFont(new FileHandle(fntPath.toFile()));
+        BitmapFont font = new BitmapFont(new FileHandle(fntPath.toFile()));
+        // Nearest magnification so glyphs stay crisp when the gui
+        // viewport upscales past 1:1 (see MenuTextures.region).
+        for (com.badlogic.gdx.graphics.g2d.TextureRegion region : font.getRegions()) {
+            if (region.getTexture() != null) {
+                region.getTexture().setFilter(
+                    com.badlogic.gdx.graphics.Texture.TextureFilter.Nearest,
+                    com.badlogic.gdx.graphics.Texture.TextureFilter.Linear);
+            }
+        }
+        return font;
     }
 
     /**
