@@ -1227,6 +1227,10 @@ public final class JvmMwApp extends ApplicationAdapter {
     // "shots": one launch runs the all-screens tour twice, first in
     // geo mode, then in gray mode (same stage batch, pass-through).
     private boolean uiPreviewShots;
+    // "overlap": textured UI with geo borders stroked on top in the
+    // same frame, so geometry scaling drift shows against texture
+    // edges. Captures prefix overlap- and take the golden gate.
+    private boolean uiPreviewOverlap;
     // Golden-image gate for geo/gray captures (uitest/golden/): the
     // "goldens" arg updates the goldens instead of comparing.
     private boolean uiPreviewUpdateGoldens;
@@ -1355,6 +1359,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewAll = true;
                     uiPreviewShots = true;
                     uiPreviewGeo = true;
+                } else if ("overlap".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewAll = true;
+                    uiPreviewOverlap = true;
                 } else if ("geo".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewGeo = true;
                 } else if ("gray".equalsIgnoreCase(startupArgs[i])) {
@@ -14615,7 +14622,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         try {
             String base = shotPath.substring(shotPath.lastIndexOf('/') + 1)
                 .replace(".png", "")
-                .replaceFirst("^(geo|gray|ui)-", "");
+                .replaceFirst("^(geo|gray|over|ui)-", "");
             StringBuilder out = new StringBuilder();
             out.append("stage ").append(Math.round(stage.getWidth()))
                 .append('x').append(Math.round(stage.getHeight())).append('\n');
@@ -14901,7 +14908,8 @@ public final class JvmMwApp extends ApplicationAdapter {
      * pass through untouched.
      */
     private void checkGolden(String shotPath) {
-        if (!shotPath.startsWith("uitest/geo-") && !shotPath.startsWith("uitest/gray-")) {
+        if (!shotPath.startsWith("uitest/geo-") && !shotPath.startsWith("uitest/gray-")
+                && !shotPath.startsWith("uitest/overlap-")) {
             return;
         }
         String goldenPath = shotPath.replace("uitest/", "uitest/golden/");
@@ -14990,13 +14998,16 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (uiPreviewGray) {
             return path.replace("uitest/ui-", "uitest/gray-");
         }
+        if (uiPreviewOverlap) {
+            return path.replace("uitest/ui-", "uitest/overlap-");
+        }
         return path;
     }
 
     private void renderUiPreview() {
         if (uiPreviewBlack) {
             Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
-        } else if (uiPreviewGeo || uiPreviewGray) {
+        } else if (uiPreviewGeo || uiPreviewGray || uiPreviewOverlap) {
             Gdx.gl.glClearColor(0.5f, 0.5f, 0.5f, 1f);
         } else {
             Gdx.gl.glClearColor(0.08f, 0.09f, 0.12f, 1f);
@@ -15182,7 +15193,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 Gdx.graphics.getHeight(), guiScaleFactor);
         ScreenViewport guiViewport = new ScreenViewport();
         guiViewport.setUnitsPerPixel(guiUpp);
-        uiPreviewGeometryBatch = uiPreviewGeo ? new io.github.sosgames.engine.ui.GeometryBatch() : null;
+        uiPreviewGeometryBatch = (uiPreviewGeo || uiPreviewOverlap)
+            ? new io.github.sosgames.engine.ui.GeometryBatch() : null;
+        if (uiPreviewGeometryBatch != null && uiPreviewOverlap) {
+            // Overlap tour/single captures: textures draw normally
+            // and the recorded borders stroke on top in one frame.
+            uiPreviewGeometryBatch.setGeometryMode(false);
+            uiPreviewGeometryBatch.setOverlayMode(true);
+        }
         stage = new Stage(guiViewport,
             uiPreviewGeometryBatch != null ? uiPreviewGeometryBatch
                 : new com.badlogic.gdx.graphics.g2d.SpriteBatch());

@@ -200,6 +200,13 @@ Single screens capture the same way (`ui geo <screen>`,
 `ui gray <screen>`). Zoomed crops settle the small stuff:
 2px lines and flush borders are invisible at full-screen size.
 
+`ui overlap` runs the same tour once, drawing real textures
+with the geo borders stroked on top in the same frame:
+`uitest/overlap-<screen>.png`. Borders sitting off texture
+edges expose geometry/texture scaling drift directly — the
+one-frame version of diffing a geo capture against its gray
+twin. Single screens work too (`ui overlap <screen>`).
+
 ### 3. Tree dumps (text layout numbers)
 
 Every capture also writes `uitest/tree-<screen>.txt`: the
@@ -212,7 +219,7 @@ before anyone guesses.
 
 ### 4. Golden gate
 
-Geo/gray captures compare against `uitest/golden/` (small
+Geo/gray/overlap captures compare against `uitest/golden/` (small
 pixel tolerance); a missing or differing golden fails the
 run with a nonzero exit. After an intentional layout change,
 refresh with `--args="ui shots goldens"`, view the changed
