@@ -596,6 +596,24 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BH — shipped, with seams left
+
+Converted saves now place spawned and moved objects outdoors
+too: appended refs parent to the land tile covering their saved
+position and read active there (far-ring owners keep the
+visual-only far routing; refs outside the loaded grid skip).
+The app's interior-only guard is lifted. Static merging grew
+one ring inward behind `jvmmw.debug.mergeActiveStatics`
+(default off): plain static placements on the outermost active
+ring bake into per-tile chunks at full geometry, with collision
+and lights untouched via meshless carriers; activators and all
+interactive objects stay individual. Alternate-frame reflection
+landed behind `jvmmw.debug.reflectionAlternateFrame` (default
+off): the mirror renders on even frames and is reused on odd
+frames, with forced refreshes on resize or water re-entry.
+Left behind: lever 3, activator merging, the addressed-event
+resolver, and the pool below.
+
 ### Batch BG — shipped, with seams left
 
 The stride-8 far-land tier is engaged: tiles carry a tier
@@ -826,14 +844,11 @@ VISUAL need a GL run to confirm.
   live application (scalars exposed by `scalarsFor`). M
 - Decoded-Lua remainders: addressed-event destination
   resolver (global timers/events + generator owner shipped BG). M
-- Exterior spawned/moved placement: tile parenting by position
-  for appended refs (interior wired BF). M
-- Alternate-frame reflection (lever 2 second half; quarter
-  resolution gated BE). S
+- (Exterior placement shipped BH; GL routing check still owed.)
+- (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
-  (lever 5 reflection horizon culling gated BC; lever 2
-  quarter-res reflection gated BE; lever 4 stride-8 engaged BG;
-  levers 1, 3 and alternate-frame remain).
+  (levers 2, 4, 5 landed gated/engaged BC–BG; lever 1 outermost
+  active ring gated BH, activators deferred; lever 3 remains).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
@@ -846,8 +861,8 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA exterior scene-body placement (interior BB/BF; container
-  respawn pass wired BE);
+  CSTA scene-body placement complete BB–BH (GL routing check
+  owed); container respawn pass wired BE;
   decoded-Lua remainders above (faction AL, quest AN, dialogue
   AQ, globals AR, CSTA core
   AS, version gate 31..37 AU, CSTA parse+sinks AV/AW + water AY,
