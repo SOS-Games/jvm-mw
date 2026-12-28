@@ -596,6 +596,23 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BI — shipped, with seams left
+
+Addressed Lua events now find their targets after a converted
+save loads: a resolver over the decoded per-object script
+holder maps saved reference numbers to object keys (player
+included), wired at the restore site; refs without saved Lua
+state still skip, documented. Hitch smoothing (lever 3) landed
+as rules plus pre-unit admission in the cell builder behind
+`jvmmw.debug.hitchSmooth` (default off): a unit whose predicted
+cost would overrun the slice budget waits for the next slice,
+while the first unit always runs; the app's boot/play budgets
+now single-source from the same constants. Line meshes render:
+NiLines geometries upload as line primitives with merge and
+decimation guards (skinned lines keep prior dropped behaviour;
+GL draw owed). Left behind: lever-3 unbounded seams, activator
+merging, the flip controller, and the pool below.
+
 ### Batch BH — shipped, with seams left
 
 Converted saves now place spawned and moved objects outdoors
@@ -842,13 +859,14 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: addressed-event destination
-  resolver (global timers/events + generator owner shipped BG). M
+- Decoded-Lua remainders: addressed-event coverage for refs
+  without saved Lua state (resolver shipped BI). S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
   (levers 2, 4, 5 landed gated/engaged BC–BG; lever 1 outermost
-  active ring gated BH, activators deferred; lever 3 remains).
+  active ring gated BH, activators deferred; lever 3 admission
+  gated BI, unbounded seams remain).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
