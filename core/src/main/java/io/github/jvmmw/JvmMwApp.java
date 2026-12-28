@@ -436,6 +436,19 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final io.github.jvmmw.save.CellRespawnState cellRespawnState =
         new io.github.jvmmw.save.CellRespawnState();
 
+    /** Batch BE: container respawn pass for the just-loaded cell. */
+    private void runRespawnPassForLoadedCell() {
+        if (cellBuilder == null || loadedCell == null) {
+            return;
+        }
+        String key = loadedCell.interior ? "I:" + loadedCell.name
+            : "E:" + loadedCell.gridX + "," + loadedCell.gridY;
+        cellBuilder.runContainerRespawnPass(cellRespawnState, key,
+            calendar.getGameHour(), calendar.getDaysPassed(),
+            (int) gmstFloatOr("iMonthsToRespawn", 4),
+            id -> barterObject(id), playerMaxCharge());
+    }
+
     /** Batch AY: saved interior water level wins for water carriers. */
     private void applySavedCellWater(EsmFile.LoadedCell cell) {
         if (cell == null) {
@@ -2752,6 +2765,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             });
             cellBuilder.setRefActivator(cellBuilder::activateRef);
             cellBuilder.begin(loadedCell);
+            runRespawnPassForLoadedCell();
             currentVfs = loadedCell.name;
             cellStepping = true;
         } catch (Exception e) {
@@ -2800,6 +2814,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             });
             cellBuilder.setRefActivator(cellBuilder::activateRef);
             cellBuilder.begin(loadedCell);
+            runRespawnPassForLoadedCell();
             currentVfs = loadedCell.name + " (" + loadedCell.gridX + "," + loadedCell.gridY + ")";
             cellStepping = true;
         } catch (Exception e) {

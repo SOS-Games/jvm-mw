@@ -233,6 +233,14 @@ public final class DebugVars {
     public static boolean reflectionHorizon = b("reflectionHorizon", false);
 
     /**
+     * Quarter-resolution water reflection (docs/fps-improvement.md
+     * lever 2): the mirror target is window/4 instead of window/2
+     * (ReflectionSizeRules). Off by default, so the target is exactly
+     * the pre-lever half size until a GL shot check enables it.
+     */
+    public static boolean reflectionQuarter = b("reflectionQuarter", false);
+
+    /**
      * Debug weather force (batch next30): -1 = auto (Clear until the
      * weather system rolls its own), otherwise a weather index
      * (0 Clear, 3 Overcast) queued through the normal transition.
@@ -477,6 +485,7 @@ public final class DebugVars {
         shared.register("reflectionDetail", () -> Integer.toString(reflectionDetail),
                 DebugVars::writeReflectionDetail);
         shared.register("reflectionHorizon", () -> reflectionHorizon ? "1" : "0", DebugVars::writeReflectionHorizon);
+        shared.register("reflectionQuarter", () -> reflectionQuarter ? "1" : "0", DebugVars::writeReflectionQuarter);
         shared.register("weatherForce", () -> Integer.toString(weatherForce),
                 DebugVars::writeWeatherForce);
         shared.register("groundcover", () -> groundcover ? "1" : "0", DebugVars::writeGroundcover);
@@ -727,6 +736,11 @@ public final class DebugVars {
 
     private static void writeReflectionHorizon(String raw) {
         reflectionHorizon = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeReflectionQuarter(String raw) {
+        reflectionQuarter = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 
@@ -1026,6 +1040,7 @@ public final class DebugVars {
             .append(" exteriorViewDistance=").append(exteriorViewDistance)
             .append(" reflectionDistance=").append(reflectionDistance)
             .append(" reflectionHorizon=").append(reflectionHorizon ? 1 : 0)
+            .append(" reflectionQuarter=").append(reflectionQuarter ? 1 : 0)
             .append(" weatherForce=").append(weatherForce)
             .append(" groundcover=").append(groundcover ? 1 : 0)
             .append(" groundcoverDensity=").append(groundcoverDensity)

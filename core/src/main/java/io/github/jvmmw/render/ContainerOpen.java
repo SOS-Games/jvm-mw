@@ -57,6 +57,10 @@ public final class ContainerOpen {
         /** Per-unit store behind this placement (filled lazily via {@link #ensureFilled}). */
         public final ContainerStore store;
         private boolean filled;
+        /** CONT record flags captured at placement; the respawn pass gates on the Respawn bit. */
+        int containerFlags;
+        /** True for pickpocket panes over a shared actor store: a reset must never discard it. */
+        private final boolean sharedStore;
         /** Loot pane heading. Empty shows "Container"; corpses carry the actor name. */
         public String title = "";
         /** Corpse loot owner record id (the dead actor); empty for containers. */
@@ -78,6 +82,7 @@ public final class ContainerOpen {
             this.node = node;
             this.refId = refId;
             this.kf = kf;
+            this.sharedStore = sharedStore != null;
             if (sharedStore != null) {
                 this.store = sharedStore;
                 this.filled = true;
@@ -98,11 +103,56 @@ public final class ContainerOpen {
                 return;
             }
             filled = true;
-            for (io.github.jvmmw.esm.EsmObject.ContItem item : template) {
+            fillDirect(template, resolver, maxChargeOf);
+        }
+
+        /** The direct fill loop shared by {@link #ensureFilled} and {@link #resetStore}. */
+        private void fillDirect(java.util.List<io.github.jvmmw.esm.EsmObject.ContItem> items,
+                                java.util.function.Function<String, io.github.jvmmw.esm.EsmObject> resolver,
+                                ContainerStore.EnchantChargeOf maxChargeOf) {
+            for (io.github.jvmmw.esm.EsmObject.ContItem item : items) {
                 String id = item.item.toLowerCase(Locale.ROOT);
                 ItemUnit proto = new ItemUnit(id, resolver == null ? null : resolver.apply(id), item.count);
                 store.add(proto, item.count, maxChargeOf);
             }
+        }
+
+        /**
+         * Whether the store has been filled from the template. This is
+         * the Java "touched" signal for the respawn pass: filled flips
+         * on the first loot open (the production ensureFilled call),
+         * where upstream tracks custom-data presence
+         * (container.cpp:101 @ f4bec41). Java has no finer signal.
+         */
+        public boolean isFilled() {
+            return filled;
+        }
+
+        /**
+         * Batch BE W1: discard the live store and refill it from the
+         * template verbatim, as fresh copies
+         * ({@code ContainerRespawnRules.resetPlan}), through the same
+         * direct fill the first open used. The Java analogue of
+         * clearing custom data (container.cpp:105 @ f4bec41;
+         * upstream script removal at :104 has no Java surface yet).
+         * The store object keeps its identity: clear() zeroes the
+         * live counts (zero-count entries stay, as OpenMW retains
+         * them) and the refill appends fresh stacks, so liveEntries()
+         * reads exactly the template. Shared actor stores
+         * (pickpocket panes) refuse: returns false and changes
+         * nothing. An unfilled placement resets to its template
+         * contents; the pass gates on {@link #isFilled()} so it
+         * never does this itself.
+         */
+        public boolean resetStore(java.util.function.Function<String, io.github.jvmmw.esm.EsmObject> resolver,
+                                  ContainerStore.EnchantChargeOf maxChargeOf) {
+            if (sharedStore) {
+                return false;
+            }
+            store.clear();
+            filled = true;
+            fillDirect(io.github.jvmmw.save.ContainerRespawnRules.resetPlan(template), resolver, maxChargeOf);
+            return true;
         }
 
         /**
@@ -386,6 +436,51 @@ public final class ContainerOpen {
             taken.addAll(take(placed, entry, Integer.MAX_VALUE));
         }
         return taken;
+    }
+
+    /**
+     * Batch BE W1 cell-load container respawn pass, over the pure
+     * rules in {@code ContainerRespawnRules} (Batch BD) and the
+     * Batch BA live stamp. Upstream (@ f4bec41): when the cell is
+     * due (cellstore.cpp:1225), stamp once first (:1227), then
+     * respawn every container (:1228-1233); per container, only a
+     * respawn-flagged (container.cpp:98) and touched (:101) one
+     * resets (:104-105). Java shape: flagged means
+     * {@code Placed.containerFlags} carries the Respawn bit;
+     * touched means {@link Placed#isFilled()} (filled on first loot
+     * open; no finer signal exists — see {@link Placed#resetStore}).
+     * Script removal (:104) has no Java surface and is skipped.
+     * The stamp is recorded once, before the loop, even when no
+     * container qualifies.
+     *
+     * <p>Fail-open: a null list, state, or cell key, or a state
+     * that is not due (unseeded/absent RESP), resets nothing and
+     * stamps nothing — byte-identical to no pass. Returns the
+     * number of containers reset.
+     */
+    public static int runRespawnPass(List<Placed> placed,
+                                     io.github.jvmmw.save.CellRespawnState state, String cellKey,
+                                     float nowHour, int nowDay, int monthsToRespawn,
+                                     java.util.function.Function<String, io.github.jvmmw.esm.EsmObject> resolver,
+                                     ContainerStore.EnchantChargeOf maxChargeOf) {
+        if (placed == null || state == null || cellKey == null) {
+            return 0;
+        }
+        if (!io.github.jvmmw.save.ContainerRespawnRules.shouldRespawn(
+                state, cellKey, nowHour, nowDay, monthsToRespawn)) {
+            return 0;
+        }
+        io.github.jvmmw.save.ContainerRespawnRules.applyAfterReset(
+            state, cellKey, nowHour, nowDay);
+        int reset = 0;
+        for (Placed p : placed) {
+            if (p != null && !p.sharedStore
+                    && io.github.jvmmw.save.ContainerRespawnRules.isRespawnFlagged(p.containerFlags)
+                    && p.filled && p.resetStore(resolver, maxChargeOf)) {
+                reset++;
+            }
+        }
+        return reset;
     }
 
     public int withOpen() {

@@ -15,9 +15,13 @@ import io.github.jvmmw.nif.NiParticleSystemController;
 import io.github.jvmmw.nif.NiParticlesData;
 import io.github.jvmmw.nif.NiSourceTexture;
 import io.github.jvmmw.nif.NiTexturingProperty;
+import io.github.jvmmw.nif.NifFile;
 import io.github.jvmmw.nif.NifKeyMap;
 import io.github.jvmmw.nif.NifRecord;
+import io.github.jvmmw.nif.PixelDataImage;
+import io.github.sosgames.engine.gl.DdsImage;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -31,7 +35,9 @@ import java.util.Random;
  * {@link NifParticlePlayer} owns the pooled storage and the shared
  * SceneNode/MeshGpu draw path (the ParticleBursts pattern), this
  * class owns definitions and per-particle curves so headless tests
- * can drive both without a GL context. Randomness is injected by
+ * can drive both without a GL context (the one GL-touching entry
+ * point is the embedded-texture upload half,
+ * {@link #embeddedTextureId}). Randomness is injected by
  * the caller (seeded in tests, {@code new Random()} at runtime),
  * matching RainEmitter's constructor seam.
  *
@@ -182,6 +188,21 @@ public final class NifParticleRules {
         public float spawnDirChaos;
         /** Material hints resolved from the node properties at bind time. */
         public String texturePath = "";
+        /**
+         * Embedded NiPixelData decoded at bind time through
+         * {@link PixelDataImage} (batch BD decoder), or null when the
+         * source texture is external, dataless, or invalid (fail-open:
+         * resolution then keeps the prior external/white behavior).
+         * Upstream routes particles through the same source-texture
+         * handling as geometry (handleSourceTexture ->
+         * handleInternalTexture, nifloader.cpp:567-579,1919 @ f4bec41,
+         * for particles via drawable properties at :1438-1440).
+         */
+        public PixelDataImage.Image embeddedTexture;
+        /** Embedded NiPixelData record index behind {@link #embeddedTexture}, -1 = none. */
+        public int embeddedPixelData = -1;
+        /** GpuCache key for the embedded upload ("" = derive at upload). */
+        public String embeddedTextureKey = "";
         public boolean alphaBlend = true;
         /** Stored initial state for seeding (references, not copies): controller ParticleInfo list + data vertex/size arrays. */
         public List<NiParticleSystemController.ParticleInfo> storedParticles;
@@ -379,14 +400,108 @@ public final class NifParticleRules {
             if (prop instanceof NiTexturingProperty texturing && !texturing.textures.isEmpty()) {
                 int src = texturing.textures.get(0).source;
                 if (src >= 0 && src < records.size()
-                        && records.get(src) instanceof NiSourceTexture texture
-                        && texture.external) {
-                    def.texturePath = texture.file == null ? "" : texture.file;
+                        && records.get(src) instanceof NiSourceTexture texture) {
+                    if (texture.external) {
+                        def.texturePath = texture.file == null ? "" : texture.file;
+                    }
+                    // Embedded pixel data (upstream handleSourceTexture
+                    // internal branch, nifloader.cpp:574-575 @ f4bec41):
+                    // the parser only sets pixelData for internal
+                    // sources, so parsed files never carry both branches
+                    // (NifFile NiSourceTexture read); hand-built records
+                    // with both keep both, and the resolution sites
+                    // prefer external (NifSceneBuilder.resolveSource
+                    // order, batch BD). Fail-open: an invalid table
+                    // decodes to null and leaves prior hints untouched.
+                    if (texture.pixelData >= 0) {
+                        PixelDataImage.Image decoded = decodeEmbedded(records, texture);
+                        if (decoded != null) {
+                            def.embeddedTexture = decoded;
+                            def.embeddedPixelData = texture.pixelData;
+                            def.embeddedTextureKey = embeddedKey(records, texture);
+                        }
+                    }
                 }
             } else if (prop instanceof NiAlphaProperty alpha) {
                 def.alphaBlend = alpha.blending();
             }
         }
+    }
+
+    /**
+     * Decodes the embedded NiPixelData behind a source texture through
+     * {@link PixelDataImage} (same pixel/palette record lookup as
+     * NifSceneBuilder.embeddedTexture, batch BD); null when the link
+     * is dangling, the records are wrong-typed, or the table is
+     * invalid (fail-open).
+     */
+    public static PixelDataImage.Image decodeEmbedded(List<NifRecord> records, NiSourceTexture texture) {
+        if (records == null || texture == null || texture.pixelData < 0
+                || texture.pixelData >= records.size()) {
+            return null;
+        }
+        if (!(records.get(texture.pixelData) instanceof NifFile.PixelData pixel)) {
+            return null;
+        }
+        NifFile.PaletteData palette = pixel.palette >= 0 && pixel.palette < records.size()
+            && records.get(pixel.palette) instanceof NifFile.PaletteData p ? p : null;
+        return PixelDataImage.decode(pixel, palette);
+    }
+
+    private static String embeddedKey(List<NifRecord> records, NiSourceTexture texture) {
+        Object pixel = texture.pixelData >= 0 && texture.pixelData < records.size()
+            ? records.get(texture.pixelData) : texture;
+        return "nif-embedded:" + System.identityHashCode(pixel) + ":" + texture.pixelData;
+    }
+
+    /**
+     * GpuCache key for a definition's embedded upload: the bind-time
+     * key when present, else one derived from the hand-supplied
+     * decoded image. "" when the definition carries no embedded
+     * texture. Derived keys are per-image-object, so a hand-supplied
+     * definition reuses one upload while the same object serves it.
+     */
+    public static String embeddedCacheKey(Definition def) {
+        if (def == null || def.embeddedTexture == null) {
+            return "";
+        }
+        if (def.embeddedTextureKey != null && !def.embeddedTextureKey.isEmpty()) {
+            return def.embeddedTextureKey;
+        }
+        return "nif-embedded:particle:" + def.embeddedPixelData
+            + ":" + System.identityHashCode(def.embeddedTexture);
+    }
+
+    /**
+     * Uploads the definition's embedded texture through
+     * {@link GpuCache#textureImage} (batch BD cache entry; same
+     * DdsImage wrapping as NifSceneBuilder.embeddedTexture); 0 when
+     * the definition carries no embedded texture or the upload fails
+     * (fail-open: callers keep their prior external/white result).
+     * GL half: only call from a GL context (the mesh-building sites);
+     * with no embedded texture it returns 0 without touching GL, so
+     * absent/invalid embedded data stays byte-identical to before.
+     * Resolution order at the sites: external texture first, then
+     * this embedded upload, then the prior white/procedural fallback
+     * (NifSceneBuilder.resolveSource order, batch BD; upstream
+     * handleSourceTexture checks the external branch first,
+     * nifloader.cpp:567-575 @ f4bec41).
+     */
+    public static int embeddedTextureId(Definition def) {
+        if (def == null || def.embeddedTexture == null) {
+            return 0;
+        }
+        PixelDataImage.Image decoded = def.embeddedTexture;
+        List<ByteBuffer> levels = new ArrayList<>(decoded.levels.size());
+        for (byte[] level : decoded.levels) {
+            ByteBuffer buf = ByteBuffer.allocateDirect(level.length);
+            buf.put(level);
+            buf.flip();
+            levels.add(buf);
+        }
+        DdsImage image = new DdsImage(decoded.width, decoded.height, decoded.levels.size(),
+            decoded.compressed, decoded.format, decoded.bpp, 0, 0, 0, 0, levels);
+        return GpuCache.textureImage(embeddedCacheKey(def), image);
     }
 
     // ---- Pure shooter / affector math (pin-quoted) ----

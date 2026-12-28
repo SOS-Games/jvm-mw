@@ -270,6 +270,32 @@ public final class CellSceneBuilder {
         return opened;
     }
 
+    /**
+     * Batch BE W1 cell-load container respawn pass over this
+     * cell's placed containers ({@link ContainerOpen#runRespawnPass}).
+     *
+     * <p>Integrator seam (JvmMwApp supplies; this builder holds no
+     * calendar/GMST/state inputs of its own): call once per cell
+     * load after placement finishes. {@code state} is the app's
+     * Batch BA {@code CellRespawnState} (seeded at snapshot
+     * apply); {@code cellKey} is that cell's key as seeded;
+     * {@code nowHour}/{@code nowDay} are
+     * {@code calendar.getGameHour()} / {@code calendar.getDaysPassed()};
+     * {@code monthsToRespawn} is
+     * {@code (int) gmstFloatOr("iMonthsToRespawn", 4)};
+     * {@code resolver}/{@code maxChargeOf} are the loot-open fill
+     * pair ({@code id -> barterObject(id)}, {@code playerMaxCharge()}),
+     * so a reset refills exactly as the first open did. Null
+     * state/cellKey or a not-due cell resets and stamps nothing.
+     */
+    public int runContainerRespawnPass(io.github.jvmmw.save.CellRespawnState state, String cellKey,
+                                       float nowHour, int nowDay, int monthsToRespawn,
+                                       java.util.function.Function<String, EsmObject> resolver,
+                                       ContainerStore.EnchantChargeOf maxChargeOf) {
+        return ContainerOpen.runRespawnPass(containers.containers, state, cellKey,
+            nowHour, nowDay, monthsToRespawn, resolver, maxChargeOf);
+    }
+
     /** The bed sleep decision from the last standard activation, or null. Clears on read. */
     public BedActivation.Decision consumeBedSleep() {
         BedActivation.Decision bed = lastBedSleep;
@@ -4443,7 +4469,9 @@ public final class CellSceneBuilder {
             }
             if ("CONT".equals(obj.rec)) {
                 ContainerOpen.makeMorphDynamic(inst);
-                containers.add(inst, ref.refId, obj.model, obj.contents).cellRef = ref;
+                ContainerOpen.Placed cont = containers.add(inst, ref.refId, obj.model, obj.contents);
+                cont.cellRef = ref;
+                cont.containerFlags = obj.containerFlags;
             }
             if ("ACTI".equals(obj.rec)) {
                 activators.add(new ActiPlaced(inst, ref));

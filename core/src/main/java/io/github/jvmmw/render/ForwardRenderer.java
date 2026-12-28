@@ -935,7 +935,8 @@ public final class ForwardRenderer {
         nmPix.dispose();
         waterNm.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
         waterNm.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat);
-        // Reflection starts tiny and grows to half the window. Refraction grows
+        // Reflection starts tiny and grows to half the window (quarter with
+        // DebugVars.reflectionQuarter). Refraction grows
         // to the full window on the first copy, so the blit is one texel per pixel.
         reflectTarget = RenderTargetFactory.create(fboBackend, RenderTargetDesc.rgba("reflection", 1, 1));
         occProgram = compile(OCC_VERT, OCC_FRAG);
@@ -2118,12 +2119,15 @@ public final class ForwardRenderer {
     }
 
     /**
-     * Half the window, same aspect as the screen. The reflection camera uses the
-     * window projection, so a screen UV lands on the same place in this map.
+     * Half the window, same aspect as the screen (quarter with
+     * {@code DebugVars.reflectionQuarter}, fps-improvement lever 2;
+     * ReflectionSizeRules). The reflection camera uses the window
+     * projection, so a screen UV lands on the same place in this map.
      */
     private boolean ensureReflectSize() {
-        int w = Math.max(1, Gdx.graphics.getWidth() / 2);
-        int h = Math.max(1, Gdx.graphics.getHeight() / 2);
+        boolean quarter = DebugVars.reflectionQuarter;
+        int w = ReflectionSizeRules.dimension(Gdx.graphics.getWidth(), quarter);
+        int h = ReflectionSizeRules.dimension(Gdx.graphics.getHeight(), quarter);
         boolean changed = w != reflectTarget.width() || h != reflectTarget.height();
         try {
             reflectTarget.resize(w, h);

@@ -55,8 +55,9 @@ import java.util.Random;
  * ripplesimulation.cpp:113 @ f4bec41), size from the template
  * range at nifloader.cpp:1401-1402 @ f4bec41, textured via the
  * drawable properties at nifloader.cpp:1438-1440 @ f4bec41. So a
- * spawn whose definition resolved a texture at bind
- * ({@link NifParticleRules.Definition#texturePath}) draws a
+ * spawn whose definition resolved a texture at bind (external
+ * {@link NifParticleRules.Definition#texturePath}, else decoded
+ * embedded pixel data) draws a
  * unit quad with full UVs, tint in the vertex colour (the
  * emission shader multiplies texture by it), oriented per frame
  * to the camera basis from {@link #setCameraForward}; no
@@ -595,9 +596,19 @@ public final class ParticleBursts {
         SceneNode node = nodes[p];
         String texPath = def != null && def.texturePath != null ? def.texturePath : "";
         int tex = !texPath.isEmpty() ? GpuCache.texture(texPath) : 0;
+        String texKey = texPath;
+        if (tex == 0 && def != null) {
+            // Embedded fallback before the procedural mesh (external
+            // wins above, per NifSceneBuilder.resolveSource / upstream
+            // handleSourceTexture, nifloader.cpp:567-575 @ f4bec41).
+            tex = NifParticleRules.embeddedTextureId(def);
+            if (tex != 0) {
+                texKey = NifParticleRules.embeddedCacheKey(def);
+            }
+        }
         MeshGpu mesh;
         if (tex != 0) {
-            mesh = billboardMeshFor(texPath, tex, def.alphaBlend, r, g, b);
+            mesh = billboardMeshFor(texKey, tex, def.alphaBlend, r, g, b);
             billboard[p] = true;
         } else {
             mesh = meshFor(kind, r, g, b);
@@ -607,11 +618,11 @@ public final class ParticleBursts {
         node.meshes.add(new MeshInstance(mesh));
     }
 
-    private MeshGpu billboardMeshFor(String texPath, int tex, boolean alphaBlend,
+    private MeshGpu billboardMeshFor(String texKey, int tex, boolean alphaBlend,
                                      float r, float g, float b) {
         int tintKey = ((Math.round(r * 32f) & 63) << 12) | ((Math.round(g * 32f) & 63) << 6)
             | (Math.round(b * 32f) & 63);
-        String key = texPath + '\n' + tintKey + '\n' + (alphaBlend ? 1 : 0);
+        String key = texKey + '\n' + tintKey + '\n' + (alphaBlend ? 1 : 0);
         MeshGpu mesh = billboardMeshes.get(key);
         if (mesh == null) {
             mesh = billboardMesh(r, g, b, tex, alphaBlend);

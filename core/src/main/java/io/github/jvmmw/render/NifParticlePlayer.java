@@ -39,8 +39,10 @@ import java.util.Random;
  * <p>Provisional Java caps (no upstream field exists): pool size
  * falls back to 256 when the quota is unknown, and is clamped to
  * 8192 so a corrupt quota cannot allocate unbounded arrays.
- * Texture: when the definition resolved a texture path the mesh
- * samples it, but the octahedron carries no billboard UVs this
+ * Texture: when the definition resolved a texture path (or decoded
+ * embedded pixel data, external first as in
+ * NifSceneBuilder.resolveSource) the mesh samples it, but the
+ * octahedron carries no billboard UVs this
  * slice (upstream draws textured quads), so it reads as a tint —
  * named unresolved with the colour-key curve, bombs, rotation and
  * colliders in {@link NifParticleRules}.
@@ -551,10 +553,21 @@ public final class NifParticlePlayer {
         }
         MeshGpu mesh = new MeshGpu(v, idx);
         int tex = GpuCache.whiteId();
+        boolean resolved = false;
         if (!def.texturePath.isEmpty()) {
-            int resolved = GpuCache.texture(def.texturePath);
-            if (resolved != 0) {
-                tex = resolved;
+            int resolvedTex = GpuCache.texture(def.texturePath);
+            if (resolvedTex != 0) {
+                tex = resolvedTex;
+                resolved = true;
+            }
+        }
+        if (!resolved) {
+            // Embedded fallback before white (external wins above,
+            // per NifSceneBuilder.resolveSource / upstream
+            // handleSourceTexture, nifloader.cpp:567-575 @ f4bec41).
+            int embedded = NifParticleRules.embeddedTextureId(def);
+            if (embedded != 0) {
+                tex = embedded;
             }
         }
         mesh.baseTex = tex;
