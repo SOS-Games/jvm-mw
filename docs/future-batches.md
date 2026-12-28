@@ -596,6 +596,29 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BK — shipped, with seams left
+
+The far flush now chunks under the hitch gate: placements
+append one at a time inside the slice budget and the grouped
+meshes emit only once every placement is in, so a pre-empted
+flush resumes exactly where it stopped — same meshes, same
+order — while the gate-off path stays the legacy single shot.
+The active-ring flush stays single-shot for now: its chunked
+form needs retained group state and a strip-after-emit reorder
+the far flush did not need, so it waits for its own slice.
+Skinned line meshes render through both skinning paths (the
+line index pairs ride the existing per-vertex skinning, and
+the draw primitive follows the geometry), so rigged wireframe
+overlays move with their bones. Merged far and active chunks
+now keep their flip animation: the merge signature separates
+meshes whose flip settings differ and the copy carries the
+flip fields across, matching the upstream rule that only
+geometries sharing one animation may merge. Left behind: the
+chunked active flush, the walk-swap spread, and the pool below.
+Particle flip attach still has no seam (the particle builders
+synthesize their meshes without source controllers), and the
+skinned-line draw plus merged flip swap await a visual check.
+
 ### Batch BJ — shipped, with seams left
 
 Hitch smoothing phase two: the prep stage splits into
@@ -883,8 +906,8 @@ VISUAL need a GL run to confirm.
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
   (levers 2, 4, 5 landed gated/engaged BC–BG; lever 1 outermost
   active ring incl. benign activators gated BH/BJ; lever 3
-  admission + seams gated BI/BJ, chunked flushes and the walk
-  swap remain).
+  admission + seams gated BI/BJ, chunked far flushes BK;
+  chunked active flush and the walk swap remain).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
