@@ -596,6 +596,21 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BE — shipped, with seams left
+
+The container respawn pass is wired: at each cell load, flagged
+containers the player has opened are emptied back to their
+template contents once enough in-game months have passed
+(stamp-first, upstream order; the app supplies the calendar
+clock and the months game-setting). Particle systems now use
+embedded model-file pictures through the same decoder as static
+meshes (external file first, embedded second, blank fallback
+last — the upstream order). Quarter-resolution water reflection
+landed behind `jvmmw.debug.reflectionQuarter` (default off;
+half resolution unchanged when off, shot protocol owed before
+enabling). Left behind: alternate-frame reflection, container
+script removal (no Java surface), and the pool below.
+
 ### Batch BD — shipped, with seams left
 
 Container respawn rules landed (premise corrected: upstream
@@ -781,13 +796,12 @@ VISUAL need a GL run to confirm.
 - Spawned/moved placement wiring: append synthesized refs at
   cell load (exterior tile parenting check + GL pass owed;
   rules shipped BB). M
-- Container respawn pass wiring: `Placed` unfill/reset surface +
-  cell-load pass gated on `ContainerRespawnRules` (rules BD). M
-- Embedded textures on particle systems (decoder wired BD,
-  particles still external-only). S
+- Alternate-frame reflection (lever 2 second half; quarter
+  resolution gated BE). S
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
-  (lever 5 reflection horizon culling gated BC; lever 4
-  stride-8 codec BD, engagement unwired; levers 1–3 remain).
+  (lever 5 reflection horizon culling gated BC; lever 2
+  quarter-res reflection gated BE; lever 4 stride-8 codec BD,
+  engagement unwired; levers 1, 3 and alternate-frame remain).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
@@ -800,7 +814,8 @@ VISUAL need a GL run to confirm.
 ### Systems and correctness
 
 - OpenMW save import gaps beyond the read-only v1 conversion:
-  CSTA scene-body placement (rules BB), container respawn pass;
+  CSTA scene-body placement (rules BB; container respawn pass
+  wired BE);
   decoded-Lua remainders above (faction AL, quest AN, dialogue
   AQ, globals AR, CSTA core
   AS, version gate 31..37 AU, CSTA parse+sinks AV/AW + water AY,
