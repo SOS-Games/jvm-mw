@@ -430,6 +430,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     private io.github.jvmmw.save.CellRefScriptLocals pendingOmwRefScriptLocals;
     /** LUAM + raw input/window records from the same conversion (Batch AY). */
     private io.github.jvmmw.save.LuaInputWindowSaveState pendingOmwLuaInputWindow;
+    /** Decoded LUAM result for timer/event restore (Batch BG). */
+    private io.github.jvmmw.save.LuaInputWindowDecoder.Result pendingOmwLuaDecoded;
+    /** Runtime owner of the Lua RefNum generator (Batch BG). */
+    private final io.github.jvmmw.lua.LuaRefNumGeneratorHolder luaRefNums =
+        new io.github.jvmmw.lua.LuaRefNumGeneratorHolder();
     /** CSTA remainders of the last applied snapshot (Batch AW collect). */
     private io.github.jvmmw.save.CellStateRemainders currentOmwCstaRemainders;
     /** Live respawn stamps seeded at snapshot apply (Batch BA scaffold). */
@@ -1622,6 +1627,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     try {
                         var decodedLua = io.github.jvmmw.save.LuaInputWindowDecoder
                             .decode(pendingOmwLuaInputWindow);
+                        pendingOmwLuaDecoded = decodedLua;
                         java.util.Map<String, Object> mergedLua = new java.util.LinkedHashMap<>(
                             pendingOmwSnapshot.luaState());
                         java.util.Map<String, Object> glob = new java.util.LinkedHashMap<>();
@@ -3068,7 +3074,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                         EsmFile.GridTile incoming = incomingByKey.get(key);
                         // Transfer land only when the detail class is unchanged; a tile that
                         // changed stride class (or stitch edges) is rebuilt in the new build.
-                        if (incoming != null && incoming.coarse == tile.coarse
+                        if (incoming != null && incoming.effectiveTier() == tile.effectiveTier()
                                 && incoming.fineEdges == tile.fineEdges) {
                             landKept.add(key);
                         }
@@ -6169,6 +6175,29 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (luaHost != null) {
             luaHost.gameLoaded();
             luaHost.loadAll(s.luaState());
+            if (pendingOmwLuaDecoded != null) {
+                try {
+                    luaHost.restoreDecoded(pendingOmwLuaDecoded,
+                        (index, contentFile) -> null);
+                    var refDecode = io.github.jvmmw.save.RefLuaScriptsDecoder
+                        .decode(pendingOmwLuaInputWindow);
+                    for (var refEntry : refDecode.refs()) {
+                        java.util.List<io.github.jvmmw.save.LuaInputWindowDecoder.TimerGroup> groups =
+                            new java.util.ArrayList<>();
+                        for (var script : refEntry.scripts()) {
+                            if (!script.timers().isEmpty()) {
+                                groups.add(new io.github.jvmmw.save.LuaInputWindowDecoder.TimerGroup(
+                                    script.scriptPath(), script.timers()));
+                            }
+                        }
+                        if (!groups.isEmpty()) {
+                            luaHost.restoreTimers(refEntry.objectKey(), groups);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Fail-open: converted timers/events stay unrestored.
+                }
+            }
             if (!luaPlayerAddedFired) {
                 luaPlayerAddedFired = true;
                 luaHost.playerAdded();
@@ -8514,6 +8543,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             luaHost.setScriptSource(luaScriptSource);
             luaHost.setSimulationTimeSetter(luaCore::setSimulationTime);
             luaHost.setSimulationTimeSupplier(luaCore::simulationTime);
+            luaHost.setLastGeneratedRefGenerator(luaRefNums);
+            luaHost.setGameTimeSupplier(
+                () -> calendar.getDaysPassed() * 24.0 + calendar.getGameHour());
             luaHost.setSelfFactory((key, handle, isPlayer) ->
                 io.github.jvmmw.luasvc.LuaLiveAdapters.selfModule(luaServices, luaObjectCallbacks,
                     isPlayer ? luaPlayerSelfCallbacks() : null, key, handle, isPlayer));

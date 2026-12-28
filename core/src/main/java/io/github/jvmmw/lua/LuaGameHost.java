@@ -1,6 +1,7 @@
 package io.github.jvmmw.lua;
 
 import io.github.jvmmw.esm.ItemRefNum;
+import io.github.jvmmw.save.LuaInputWindowDecoder;
 import io.github.sosgames.engine.lua.LuaApiModule;
 import io.github.sosgames.engine.lua.LuaHost;
 import io.github.sosgames.engine.lua.LuaOutput;
@@ -10,9 +11,11 @@ import io.github.sosgames.engine.lua.ScriptLoadStats;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
@@ -41,6 +44,15 @@ import java.util.logging.Logger;
  * package sets are the union for every kind instead of per-kind sets
  * (luabindings.cpp:31-99 @ f4bec41). onFrame still reaches global
  * scripts (upstream: MENU/PLAYER only).</p>
+ *
+ * <p>Saved serializable timers and pending events from an omwsave
+ * import re-enter through {@link #restoreDecoded} (Batch BG): the
+ * engine exposes no timer API, so timers are held host-side as
+ * absolute-time specs and fired by callback name from {@link #update}
+ * (upstream {@code scriptscontainer.cpp:581-612,745-762 @ f4bec41}),
+ * and events are redelivered through the {@code send*Event} queues
+ * ({@code luaevents.cpp:89-98 @ f4bec41}). Live {@code openmw.async}
+ * timer creation stays unimplemented (see {@link AsyncBindings}).</p>
  */
 public final class LuaGameHost {
     private static final Logger LOG = Logger.getLogger(LuaGameHost.class.getName());
@@ -126,6 +138,21 @@ public final class LuaGameHost {
     private double heldSimulationTime;
     private boolean heldHasLastGeneratedRef;
     private ItemRefNum heldLastGeneratedRef;
+
+    // Batch BG saved-timer re-arm + event redelivery. The engine host
+    // exposes no timer API (LuaHost/LuaScript have no timer surface and
+    // Lua functions cannot cross into Java), so serializable timers are
+    // held host-side as absolute-time specs (upstream ESM::LuaTimer,
+    // luascripts.hpp:75-87 @ f4bec41) and fired by callback name from
+    // update(), mirroring ScriptsContainer queues
+    // (scriptscontainer.cpp:745-762 @ f4bec41). restoredQueuedEvents
+    // tracks, by identity, the still-queued events a restore enqueued
+    // so a second restore replaces rather than duplicates them
+    // (upstream LuaEvents::load clears its batches first,
+    // luaevents.cpp:75 @ f4bec41).
+    private DoubleSupplier gameTimeSupplier;
+    private final List<PendingTimer> pendingTimers = new ArrayList<>();
+    private final List<QueuedEvent> restoredQueuedEvents = new ArrayList<>();
 
     private LuaHost host;
     private final LuaStageStats stageStats = new LuaStageStats();
@@ -223,12 +250,26 @@ public final class LuaGameHost {
     }
 
     /**
+     * Live game-clock supplier for re-armed GAME_TIME timers (upstream
+     * {@code getGameTime()} at {@code luamanagerimp.cpp:254-257
+     * @ f4bec41}). Null (the default) leaves game timers held pending:
+     * with no known clock their remaining time is unknowable, so they
+     * never fire rather than firing early. Mirrors
+     * {@link #setSimulationTimeSupplier}; there is no held game-time
+     * slot (upstream saves none in LUAM).
+     */
+    public synchronized void setGameTimeSupplier(DoubleSupplier supplier) {
+        this.gameTimeSupplier = supplier;
+    }
+
+    /**
      * Last-generated-ref seed seam (integrator-owned): receives the
      * validated {@code _lastGeneratedRef} slot from {@link #loadAll}
      * (upstream {@code luamanagerimp.cpp:752-754 @ f4bec41}; a ref with
      * a content file is refused and never reaches this consumer). This
      * host owns no generator: the integrator seeds its own, e.g.
-     * {@code seed -> holder.set(new ItemRefNum.Generator(seed))}.
+     * {@link LuaRefNumGeneratorHolder} via
+     * {@link #setLastGeneratedRefGenerator(LuaRefNumGeneratorHolder)}.
      * Null (the default) only preserves the slot for {@link #saveAll}.
      */
     public synchronized void setLastGeneratedRefSeeder(Consumer<ItemRefNum> seeder) {
@@ -243,6 +284,33 @@ public final class LuaGameHost {
      */
     public synchronized void setLastGeneratedRefSupplier(Supplier<ItemRefNum> supplier) {
         this.lastGeneratedRefSupplier = supplier;
+    }
+
+    /**
+     * Register an app-owned {@link LuaRefNumGeneratorHolder} as
+     * both ref seams at once: {@code holder::seed} as the
+     * {@link #setLastGeneratedRefSeeder} consumer and
+     * {@code holder::lastAssigned} as the
+     * {@link #setLastGeneratedRefSupplier} supplier, mirroring
+     * upstream's single world-model counter
+     * ({@code PtrRegistry::mLastGenerated}, ptrregistry.hpp:73
+     * @ f4bec41; written at luamanagerimp.cpp:733, restored at
+     * :752-754 @ f4bec41). This method owns both slots: a later
+     * seeder/supplier setter replaces its half, and {@code null}
+     * clears both (the held slot still replays on {@link #saveAll},
+     * so unwiring stays fail-open and byte-identical to the
+     * pre-holder shape). The holder is confined to the main
+     * thread; mint through it (or {@code holder.generator()}) on
+     * that thread.
+     */
+    public synchronized void setLastGeneratedRefGenerator(LuaRefNumGeneratorHolder holder) {
+        if (holder == null) {
+            lastGeneratedRefSeeder = null;
+            lastGeneratedRefSupplier = null;
+        } else {
+            lastGeneratedRefSeeder = holder::seed;
+            lastGeneratedRefSupplier = holder::lastAssigned;
+        }
     }
 
     public synchronized void setOutput(LuaOutput output) {
@@ -584,6 +652,13 @@ public final class LuaGameHost {
         }
         drainEngineEvents();
         drainLuaEvents();
+        // Upstream processes timers only while unpaused
+        // (luamanagerimp.cpp:252-258 @ f4bec41), before onUpdate.
+        // DIFFERS: upstream fires timers before event handlers; this
+        // host keeps its existing drain order and fires after.
+        if (!paused) {
+            processTimers();
+        }
         float handlerDt = paused ? 0f : dt;
         for (LuaScript script : List.copyOf(globalScripts.values())) {
             callEngine(script, LuaRuntimeContext.Kind.GLOBAL, null, 0, "onUpdate", handlerDt);
@@ -659,6 +734,8 @@ public final class LuaGameHost {
         pendingPlayerEvents.clear();
         pendingMenuEvents.clear();
         pendingLocalStates.clear();
+        pendingTimers.clear();
+        restoredQueuedEvents.clear();
         heldHasSimulationTime = false;
         heldHasLastGeneratedRef = false;
         heldLastGeneratedRef = null;
@@ -674,6 +751,370 @@ public final class LuaGameHost {
         menuScripts.clear();
         playerScripts.clear();
         localScripts.clear();
+    }
+
+    // ---------------------------------------------------------------- saved timers + events (Batch BG)
+
+    /**
+     * One re-armed serializable timer: an absolute-time spec mirroring
+     * upstream {@code ESM::LuaTimer} ({@code luascripts.hpp:75-87
+     * @ f4bec41}: type 0 simulation / 1 game, absolute {@code mTime},
+     * callback name, serialized argument — here the decoder's native
+     * argument value, {@code null} for a nil argument). Any raw type
+     * other than 1 reads as simulation, mirroring the load
+     * else-branch ({@code scriptscontainer.cpp:598-601 @ f4bec41}).
+     * {@code objectKey} is {@code null} for the global container.
+     */
+    public record PendingTimer(String objectKey, String scriptPath, int type,
+                               double time, String callbackName, Object argument) {
+        public PendingTimer {
+            scriptPath = scriptPath == null ? "" : scriptPath;
+            callbackName = callbackName == null ? "" : callbackName;
+        }
+
+        /** True for GAME_TIME timers; every other raw type is simulation time. */
+        public boolean isGameTime() {
+            return type == 1;
+        }
+    }
+
+    /**
+     * Resolves a saved local event's destination RefNum to the object
+     * key {@link #sendLocalEvent} queues under (integrator-owned: the
+     * host has no RefNum-to-object map). Return {@code null} (or throw)
+     * to skip that event fail-open. The returned player key routes to
+     * the player queue instead of a local queue.
+     */
+    @FunctionalInterface
+    public interface DestResolver {
+        String resolve(int destRefIndex, int destRefContentFile);
+    }
+
+    /** Outcome of a restore call: counts of re-armed/queued vs skipped entries. */
+    public record RestoreResult(int timersRearmed, int timersSkipped,
+                                int eventsDelivered, int eventsSkipped) {
+    }
+
+    /** Remaining seconds until an absolute timer time; 0 when overdue, NaN when either input is non-finite. */
+    public static double remainingTime(double absoluteTime, double now) {
+        if (!Double.isFinite(absoluteTime) || !Double.isFinite(now)) {
+            return Double.NaN;
+        }
+        return Math.max(0.0, absoluteTime - now);
+    }
+
+    /** Upstream {@code FormId::isSet} ({@code formid.hpp:15 @ f4bec41}): the unset global marker is (0, -1). */
+    static boolean destIsSet(int index, int contentFile) {
+        return index != 0 || contentFile != -1;
+    }
+
+    /**
+     * Re-arm the decoded global timers and redeliver the decoded
+     * pending events from an omwsave import (the integrator seam in
+     * {@link LuaInputWindowDecoder.Result}). Call AFTER
+     * {@link #loadAll} so the {@code _simulationTime} slot has been
+     * consumed into the held clock. Timers are queued host-side by
+     * absolute time (never fired during restore) and fire by callback
+     * name from {@link #update} once their clock reaches the saved
+     * time — upstream re-queues the verbatim absolute {@code mTime}
+     * ({@code scriptscontainer.cpp:581-612 @ f4bec41}) and fires while
+     * {@code front.mTime <= time} ({@code :745-762}); overdue timers
+     * therefore fire on the next unpaused update. Events go through
+     * the same queues {@link #sendGlobalEvent} /
+     * {@link #sendLocalEvent} feed: a destination that
+     * {@link #destIsSet} reads as unset (or an absent FRMR) is global
+     * ({@code luaevents.cpp:89-98 @ f4bec41}), otherwise the resolver
+     * maps the RefNum to an object key. Fail-open per entry: a timer
+     * with a malformed argument ({@code decoded=false}), blank
+     * callback, or non-finite time is skipped (upstream drops timers
+     * whose argument fails to deserialize,
+     * {@code scriptscontainer.cpp:589-606 @ f4bec41}); an event with a
+     * malformed payload is skipped rather than delivered with a
+     * fabricated nil (DIFFERS: upstream re-queues the raw bytes,
+     * {@code luaevents.cpp:81-98 @ f4bec41}, but the native decode
+     * already failed so no honest payload remains). A second restore
+     * replaces the first restore's still-pending timers per script
+     * and still-queued events instead of duplicating them. Absent
+     * input (null result, uninitialized or disposed host) is a no-op
+     * with zero counts, mirroring {@link #loadAll}.
+     */
+    public synchronized RestoreResult restoreDecoded(LuaInputWindowDecoder.Result decoded,
+                                                     DestResolver destResolver) {
+        if (!initialized || disposed || decoded == null) {
+            return new RestoreResult(0, 0, 0, 0);
+        }
+        int rearmed = 0;
+        int timersSkipped = 0;
+        for (LuaInputWindowDecoder.TimerGroup group : decoded.timers()) {
+            int[] counts = rearmGroup(null, group);
+            rearmed += counts[0];
+            timersSkipped += counts[1];
+        }
+        int[] events = restoreEventsInternal(decoded.events(), destResolver);
+        return new RestoreResult(rearmed, timersSkipped, events[0], events[1]);
+    }
+
+    /**
+     * Re-arm decoded timers for one container: {@code null}/blank
+     * {@code objectKey} is the global container, any other key is a
+     * local/player object key (the integrator extracts these groups
+     * from the per-ref decoder, keyed by its object key). Replaces
+     * that script's still-pending timers; see {@link #restoreDecoded}
+     * for the per-timer fail-open rules.
+     */
+    public synchronized RestoreResult restoreTimers(String objectKey,
+            List<LuaInputWindowDecoder.TimerGroup> groups) {
+        if (!initialized || disposed || groups == null) {
+            return new RestoreResult(0, 0, 0, 0);
+        }
+        String key = objectKey == null || objectKey.isBlank() ? null : objectKey;
+        int rearmed = 0;
+        int skipped = 0;
+        for (LuaInputWindowDecoder.TimerGroup group : groups) {
+            int[] counts = rearmGroup(key, group);
+            rearmed += counts[0];
+            skipped += counts[1];
+        }
+        return new RestoreResult(rearmed, skipped, 0, 0);
+    }
+
+    /**
+     * Redeliver decoded pending events through the
+     * {@code send*Event} queues; see {@link #restoreDecoded} for the
+     * destination and fail-open rules. A destination resolving to the
+     * player key is queued as a player event (upstream delivers
+     * player-addressed locals through the player container).
+     */
+    public synchronized RestoreResult restoreEvents(
+            List<LuaInputWindowDecoder.DecodedEvent> events, DestResolver destResolver) {
+        if (!initialized || disposed) {
+            return new RestoreResult(0, 0, 0, 0);
+        }
+        int[] counts = restoreEventsInternal(events, destResolver);
+        return new RestoreResult(0, 0, counts[0], counts[1]);
+    }
+
+    /** Snapshot of the re-armed timers still awaiting their absolute time, in re-arm order. */
+    public synchronized List<PendingTimer> pendingTimers() {
+        return List.copyOf(pendingTimers);
+    }
+
+    // Replace-before-add per (container, script path) is what makes a
+    // second restore idempotent. Validation mirrors the load path:
+    // malformed argument drops the timer (scriptscontainer.cpp:589-606
+    // @ f4bec41); blank callback can never resolve (the lookup at
+    // :727-730 @ f4bec41); non-finite absolute times never compare
+    // sensibly against a clock.
+    private int[] rearmGroup(String objectKey, LuaInputWindowDecoder.TimerGroup group) {
+        String path = group == null ? "" : group.scriptPath();
+        List<LuaInputWindowDecoder.DecodedTimer> timers = group == null ? List.of() : group.timers();
+        pendingTimers.removeIf(pending -> Objects.equals(pending.objectKey(), objectKey)
+                && pending.scriptPath().equals(path));
+        int rearmed = 0;
+        int skipped = 0;
+        if (path.isBlank()) {
+            return new int[] {0, timers.size()};
+        }
+        for (LuaInputWindowDecoder.DecodedTimer timer : timers) {
+            if (timer == null || !timer.decoded()
+                    || timer.callbackName() == null || timer.callbackName().isBlank()
+                    || !Double.isFinite(timer.time())) {
+                skipped++;
+                continue;
+            }
+            pendingTimers.add(new PendingTimer(objectKey, path, timer.type(), timer.time(),
+                    timer.callbackName(), timer.argument()));
+            rearmed++;
+        }
+        return new int[] {rearmed, skipped};
+    }
+
+    private int[] restoreEventsInternal(List<LuaInputWindowDecoder.DecodedEvent> events,
+                                        DestResolver destResolver) {
+        purgeRestoredQueuedEvents();
+        int delivered = 0;
+        int skipped = 0;
+        if (events == null) {
+            return new int[] {0, 0};
+        }
+        for (LuaInputWindowDecoder.DecodedEvent event : events) {
+            if (event == null || !event.decoded()
+                    || event.name() == null || event.name().isBlank()) {
+                skipped++;
+                continue;
+            }
+            boolean local = event.hasDestRef()
+                    && destIsSet(event.destRefIndex(), event.destRefContentFile());
+            if (!local) {
+                QueuedEvent queued = new QueuedEvent(event.name(), event.data());
+                pendingGlobalEvents.add(queued);
+                restoredQueuedEvents.add(queued);
+                delivered++;
+                continue;
+            }
+            String key = null;
+            if (destResolver != null) {
+                try {
+                    key = destResolver.resolve(event.destRefIndex(), event.destRefContentFile());
+                } catch (RuntimeException ex) {
+                    LOG.log(Level.WARNING, "event destination resolver failed for "
+                            + event.name(), ex);
+                }
+            }
+            if (key == null || key.isBlank()) {
+                skipped++;
+                continue;
+            }
+            QueuedEvent queued = new QueuedEvent(event.name(), event.data());
+            if (key.equals(playerKeyOf())) {
+                pendingPlayerEvents.add(queued);
+            } else {
+                pendingLocalEvents.computeIfAbsent(key, k -> new ArrayList<>()).add(queued);
+            }
+            restoredQueuedEvents.add(queued);
+            delivered++;
+        }
+        return new int[] {delivered, skipped};
+    }
+
+    // A repeated restore replaces the previous restore's undrained
+    // events (the LuaEvents::load clear(), luaevents.cpp:75 @ f4bec41);
+    // events already drained by update() are gone and a re-restore
+    // redelivers them, exactly as a second upstream load would.
+    private void purgeRestoredQueuedEvents() {
+        for (QueuedEvent queued : restoredQueuedEvents) {
+            removeIdentity(pendingGlobalEvents, queued);
+            removeIdentity(pendingPlayerEvents, queued);
+            removeIdentity(pendingMenuEvents, queued);
+            for (List<QueuedEvent> bucket : pendingLocalEvents.values()) {
+                removeIdentity(bucket, queued);
+            }
+        }
+        restoredQueuedEvents.clear();
+    }
+
+    private static void removeIdentity(List<?> list, Object target) {
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (list.get(i) == target) {
+                list.remove(i);
+            }
+        }
+    }
+
+    // Live supplier wins; the held _simulationTime slot is the sim
+    // fallback (loadAll consumes it before restore). No clock source
+    // reads as unknown (null): its timers stay pending and never fire
+    // early. A throwing/non-finite supplier fails open to the fallback.
+    private Double simulationNow() {
+        if (simulationTimeSupplier != null) {
+            try {
+                double value = simulationTimeSupplier.getAsDouble();
+                if (Double.isFinite(value)) {
+                    return value;
+                }
+            } catch (RuntimeException ex) {
+                LOG.log(Level.WARNING, "simulation-time supplier failed; timers held", ex);
+            }
+        }
+        return heldHasSimulationTime ? heldSimulationTime : null;
+    }
+
+    private Double gameNow() {
+        if (gameTimeSupplier != null) {
+            try {
+                double value = gameTimeSupplier.getAsDouble();
+                if (Double.isFinite(value)) {
+                    return value;
+                }
+            } catch (RuntimeException ex) {
+                LOG.log(Level.WARNING, "game-time supplier failed; timers held", ex);
+            }
+        }
+        return null;
+    }
+
+    // Upstream fires every timer whose absolute time the clock has
+    // reached, earliest first (scriptscontainer.cpp:745-762 @ f4bec41).
+    // With no pending timers this reads no clock and changes nothing.
+    private void processTimers() {
+        if (pendingTimers.isEmpty()) {
+            return;
+        }
+        boolean needSimulation = false;
+        boolean needGame = false;
+        for (PendingTimer pending : pendingTimers) {
+            if (pending.isGameTime()) {
+                needGame = true;
+            } else {
+                needSimulation = true;
+            }
+        }
+        Double simNow = needSimulation ? simulationNow() : null;
+        Double gameNow = needGame ? gameNow() : null;
+        List<PendingTimer> due = new ArrayList<>();
+        for (PendingTimer pending : pendingTimers) {
+            Double now = pending.isGameTime() ? gameNow : simNow;
+            if (now != null && pending.time() <= now) {
+                due.add(pending);
+            }
+        }
+        if (due.isEmpty()) {
+            return;
+        }
+        due.sort(Comparator.comparingDouble(PendingTimer::time));
+        for (PendingTimer pending : due) {
+            removeIdentity(pendingTimers, pending);
+        }
+        for (PendingTimer pending : due) {
+            fireTimer(pending);
+        }
+    }
+
+    // Serializable timers resolve their callback by registered name
+    // (scriptscontainer.cpp:724-730 @ f4bec41); here the engine
+    // dispatch honours a same-named engine handler or global function.
+    // A missing script/callback is logged and dropped, never thrown
+    // into the frame (per-script isolation, as everywhere in this host).
+    private void fireTimer(PendingTimer pending) {
+        String key = pending.objectKey();
+        LuaScript script = null;
+        LuaRuntimeContext.Kind kind = LuaRuntimeContext.Kind.GLOBAL;
+        if (key == null) {
+            script = globalScripts.get(pending.scriptPath());
+        } else {
+            kind = key.equals(playerKeyOf()) ? LuaRuntimeContext.Kind.PLAYER
+                    : LuaRuntimeContext.Kind.LOCAL;
+            if (kind == LuaRuntimeContext.Kind.PLAYER) {
+                script = playerScripts.get(pending.scriptPath());
+            }
+            if (script == null) {
+                LinkedHashMap<String, LuaScript> byPath = localScripts.get(key);
+                if (byPath != null) {
+                    script = byPath.get(pending.scriptPath());
+                    if (kind == LuaRuntimeContext.Kind.PLAYER) {
+                        kind = LuaRuntimeContext.Kind.LOCAL;
+                    }
+                }
+            }
+        }
+        if (script == null) {
+            LOG.log(Level.WARNING, "saved timer dropped, script not loaded: "
+                    + pending.scriptPath() + " -> " + pending.callbackName());
+            return;
+        }
+        if (!script.has(pending.callbackName())) {
+            LOG.log(Level.WARNING, "saved timer callback not found: "
+                    + script.name() + " -> " + pending.callbackName());
+        }
+        context.set(kind, script.name(), key, selfHandleOf(script));
+        try {
+            script.call(pending.callbackName(), pending.argument());
+        } catch (LuaScriptException ex) {
+            errorCount++;
+            logScriptFailure(script.name() + " timer " + pending.callbackName(), ex);
+        } finally {
+            context.clear();
+        }
     }
 
     // ---------------------------------------------------------------- save / load
@@ -899,6 +1340,8 @@ public final class LuaGameHost {
         initialized = false;
         pendingNewGame = false;
         globalScriptsStarted = false;
+        pendingTimers.clear();
+        restoredQueuedEvents.clear();
         host = null;
     }
 

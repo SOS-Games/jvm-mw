@@ -6,6 +6,7 @@
 package io.github.jvmmw.esm;
 
 import io.github.jvmmw.debug.DebugVars;
+import io.github.jvmmw.render.LandMesh;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -747,35 +748,7 @@ public final class EsmFile {
                 }
             }
         }
-        // Coarse detail for far tiles beyond the first far ring; an edge facing a
-        // full-resolution neighbour is flagged so LandMesh can stitch it (phase 63).
-        Map<Long, GridTile> tileByKey = new HashMap<>();
-        for (GridTile tile : center.tiles) {
-            tileByKey.put(gridKey(tile.gridX, tile.gridY), tile);
-            int cheb = Math.max(Math.abs(tile.gridX - gridX), Math.abs(tile.gridY - gridY));
-            tile.coarse = cheb >= radius + 2;
-        }
-        for (GridTile tile : center.tiles) {
-            if (!tile.coarse) {
-                continue;
-            }
-            GridTile east = tileByKey.get(gridKey(tile.gridX + 1, tile.gridY));
-            if (east != null && !east.coarse) {
-                tile.fineEdges |= 1;
-            }
-            GridTile west = tileByKey.get(gridKey(tile.gridX - 1, tile.gridY));
-            if (west != null && !west.coarse) {
-                tile.fineEdges |= 2;
-            }
-            GridTile north = tileByKey.get(gridKey(tile.gridX, tile.gridY + 1));
-            if (north != null && !north.coarse) {
-                tile.fineEdges |= 4;
-            }
-            GridTile south = tileByKey.get(gridKey(tile.gridX, tile.gridY - 1));
-            if (south != null && !south.coarse) {
-                tile.fineEdges |= 8;
-            }
-        }
+        assignTiers(center.tiles, gridX, gridY, radius);
         center.refs.clear();
         center.refs.addAll(ordered);
         bindPathgrids();
@@ -784,6 +757,50 @@ public final class EsmFile {
         }
         center.pathgrid = pathgridForGrid(center.gridX, center.gridY);
         applyCensusExitSpawn(center);
+    }
+
+    /**
+     * Assigns land detail tiers by Chebyshev ring around the active centre
+     * ({@link LandMesh#tierForChebyshev}: fine, then coarse-4 from
+     * {@code radius + 2}, then coarse-8 from {@code radius + 6}), derives
+     * the legacy {@code coarse} flag ({@code tier != FINE}), and flags each
+     * coarse tile edge facing a strictly finer neighbour so LandMesh can
+     * stitch it (phase 63, widened to the coarse-8/coarse-4 border in
+     * batch BG W1). Ring adjacency differs by at most one tier step, so a
+     * coarse-8 tile never faces a fine tile here. At the default radius
+     * (2) and default view distance the far ring reaches only
+     * {@code radius + 1}, so every tile stays FINE exactly as before.
+     */
+    static void assignTiers(List<GridTile> tiles, int centerX, int centerY, int radius) {
+        Map<Long, GridTile> tileByKey = new HashMap<>();
+        for (GridTile tile : tiles) {
+            tileByKey.put(gridKey(tile.gridX, tile.gridY), tile);
+            int cheb = Math.max(Math.abs(tile.gridX - centerX), Math.abs(tile.gridY - centerY));
+            tile.tier = LandMesh.tierForChebyshev(cheb, radius);
+            tile.coarse = tile.tier != LandMesh.Tier.FINE;
+            tile.fineEdges = 0;
+        }
+        for (GridTile tile : tiles) {
+            if (tile.tier == LandMesh.Tier.FINE) {
+                continue;
+            }
+            GridTile east = tileByKey.get(gridKey(tile.gridX + 1, tile.gridY));
+            if (east != null && east.effectiveTier().ordinal() < tile.tier.ordinal()) {
+                tile.fineEdges |= 1;
+            }
+            GridTile west = tileByKey.get(gridKey(tile.gridX - 1, tile.gridY));
+            if (west != null && west.effectiveTier().ordinal() < tile.tier.ordinal()) {
+                tile.fineEdges |= 2;
+            }
+            GridTile north = tileByKey.get(gridKey(tile.gridX, tile.gridY + 1));
+            if (north != null && north.effectiveTier().ordinal() < tile.tier.ordinal()) {
+                tile.fineEdges |= 4;
+            }
+            GridTile south = tileByKey.get(gridKey(tile.gridX, tile.gridY - 1));
+            if (south != null && south.effectiveTier().ordinal() < tile.tier.ordinal()) {
+                tile.fineEdges |= 8;
+            }
+        }
     }
 
     /**
@@ -3815,10 +3832,29 @@ public final class EsmFile {
         public int gridY;
         /** Land-only ring tile outside the active grid. No refs, collision, or nav. */
         public boolean far;
-        /** Coarse stride-4 land (far tiles beyond the first far ring, phase 63). */
+        /**
+         * Coarse land (any tier past FINE). Derived from {@link #tier} at
+         * tile build and kept for legacy readers; new consumers use
+         * {@link #effectiveTier()}.
+         */
         public boolean coarse;
-        /** LAND-mesh edge bits (E=1, W=2, N=4, S=8) facing a full-resolution neighbour. */
+        /**
+         * Land detail tier by Chebyshev ring (batch BG W1 wiring of the
+         * batch BD tier API). Null on tiles built outside
+         * {@code buildExteriorGrid}; {@link #effectiveTier()} then falls
+         * back to {@link #coarse}.
+         */
+        public LandMesh.Tier tier;
+        /** LAND-mesh edge bits (E=1, W=2, N=4, S=8) facing a finer-tier neighbour. */
         public int fineEdges;
+
+        /** Tier consumers must use: the explicit tier when set, else COARSE4/FINE from the legacy coarse flag. */
+        public LandMesh.Tier effectiveTier() {
+            if (tier != null) {
+                return tier;
+            }
+            return coarse ? LandMesh.Tier.COARSE4 : LandMesh.Tier.FINE;
+        }
         public String name = "";
         public int refStart;
         public int refs;

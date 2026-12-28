@@ -845,9 +845,9 @@ public final class CellSceneBuilder {
                         continue;
                     }
                     EsmFile.GridTile landTile = tileByKey.get(gridKeyOf(land.gridX, land.gridY));
-                    boolean coarse = landTile != null && landTile.coarse;
+                    LandMesh.Tier tier = landTile != null ? landTile.effectiveTier() : LandMesh.Tier.FINE;
                     int fineEdges = landTile != null ? landTile.fineEdges : 0;
-                    if (!LandMesh.ready(land, coarse, fineEdges) && AssetPrep.pending()) {
+                    if (!LandMesh.ready(land, tier, fineEdges) && AssetPrep.pending()) {
                         return false;
                     }
                     PerfTrace.begin("load.land");
@@ -856,7 +856,7 @@ public final class CellSceneBuilder {
                     landMesh.attach(landParent, land,
                         landTile != null && !landTile.landTextures.isEmpty()
                             ? landTile.landTextures : cell.landTextures,
-                        neighbors, coarse, fineEdges);
+                        neighbors, tier, fineEdges);
                     PerfTrace.end();
                     landIndex++;
                     if (System.nanoTime() - start >= budgetNanos) {

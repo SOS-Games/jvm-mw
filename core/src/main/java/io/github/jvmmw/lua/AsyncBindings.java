@@ -14,6 +14,13 @@ import io.github.sosgames.engine.lua.LuaHost;
  * whole script load. MISSING functions: callback,
  * registerTimerCallback, newSimulationTimer, newGameTimer,
  * newUnsavableSimulationTimer, newUnsavableGameTimer.
+ *
+ * <p>Saved (serializable) timers from an omwsave import are a
+ * different path: {@link LuaGameHost#restoreDecoded} re-arms them
+ * host-side by callback name (Batch BG), which needs no Lua function
+ * crossing into Java. Live registration above still cannot be
+ * implemented on the engine host because Lua functions stay on the
+ * Lua side ({@code LuaArgs.value} domain).</p>
  */
 public final class AsyncBindings implements LuaBindingPackage {
 

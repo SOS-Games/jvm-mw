@@ -118,7 +118,7 @@ public final class AssetPrep {
             if (!cell.tiles.isEmpty()) {
                 for (EsmFile.GridTile tile : cell.tiles) {
                     if (tile.land != null) {
-                        tasks.add(() -> LandMesh.prepare(tile.land, tile.coarse, tile.fineEdges, byGrid));
+                        tasks.add(() -> LandMesh.prepare(tile.land, tile.effectiveTier(), tile.fineEdges, byGrid));
                     }
                 }
             } else if (cell.land != null) {
