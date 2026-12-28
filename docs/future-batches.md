@@ -984,6 +984,31 @@ VISUAL need a GL run to confirm.
   animation, sunglare flash, precip occlusion, GPU skinning,
   MSAA/SSAO look, first-person pass, grass instancing. VISUAL
 
+### User interface
+
+- Journal options pane at 640x480: the pane overflows the stage
+  at the smallest preview size; shrinkable layout or scrolling so
+  containment holds there too. S VISUAL
+- Book page art and formatter images: the parity ledger lists
+  page art absent and formatter images falling back to captions
+  with no production ImageProvider; land the art and provider and
+  confirm measure/render drift at 640x480 as well as 1280x720.
+  M VISUAL
+- Resize cursors: the hresize/vresize variants are created but
+  window edge-resize hover is not wired, so nothing ever sets
+  them; wire hover sources on resizable pane edges or drop the
+  variants. Cosmetic only. S VISUAL
+- Video audio: Bink audio tracks are parsed in the container but
+  never decoded or played, so the intro, menu background, and
+  credits videos are silent. M
+- Parity ledger recount: coverage_mwgui still counts the video
+  widget MISSING and many PARTIAL notes predate the credits,
+  death, video, and gamepad wiring; recount the rows and refresh
+  the notes file by file. S
+- Gamepad hardware check: the mapping logic is unit-tested but
+  no real pad has driven the menus; confirm D-pad, stick, and
+  buttons on hardware. S
+
 ### Sound
 
 
