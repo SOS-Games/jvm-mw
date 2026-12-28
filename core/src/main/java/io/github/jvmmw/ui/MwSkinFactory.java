@@ -93,6 +93,8 @@ public final class MwSkinFactory {
         tbs.up = menuTextures != null ? menuTextures.buttonUp() : borderedPanel(0.16f, 0.20f, 0.34f, 1f);
         tbs.down = menuTextures != null ? menuTextures.buttonDown() : borderedPanel(0.10f, 0.13f, 0.24f, 1f);
         tbs.over = menuTextures != null ? menuTextures.buttonOver() : borderedPanel(0.23f, 0.28f, 0.44f, 1f);
+        // Keyboard-focused buttons draw the hover art (KeyboardNavigation).
+        tbs.focused = tbs.over;
         skin.add("default", tbs);
         Window.WindowStyle ws = new Window.WindowStyle(font, new Color(0.85f, 0.70f, 0.40f, 1f), panel);
         skin.add("default", ws);

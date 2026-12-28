@@ -100,6 +100,11 @@ class UiPixelTest {
 
     private static void assertLessSaturated(String what, BufferedImage img,
         int x0, int y0, int x1, int y1) {
+        assertLessSaturated(what, img, x0, y0, x1, y1, 0);
+    }
+
+    private static void assertLessSaturated(String what, BufferedImage img,
+        int x0, int y0, int x1, int y1, int maxBad) {
         int bad = 0;
         for (int y = y0; y <= y1; y++) {
             for (int x = x0; x <= x1; x++) {
@@ -113,7 +118,7 @@ class UiPixelTest {
                 }
             }
         }
-        assertEquals(0, bad, what + ": " + bad + " oversaturated px (texture garbage?)");
+        assertTrue(bad <= maxBad, what + ": " + bad + " oversaturated px (texture garbage?)");
     }
 
     private static int brightCount(BufferedImage img, int x0, int x1, int y0, int y1) {
@@ -309,7 +314,11 @@ class UiPixelTest {
         assertAtLeast("inventory tabs", goldCount(img, 100, 385, 335, 368), 600);
         assertAtLeast("inventory items", brightCount(img, 110, 360, 375, 535), 3000);
         assertAtLeast("inventory bottom border", goldCount(img, 12, 370, 536, 552), 290);
-        assertLessSaturated("inventory top border", img, 12, 324, 370, 339);
+        // Bounded, not zero: since the three-strip top bar the
+        // band also covers saturated gold strip/caption art
+        // (about a fifth of its pixels); decode garbage would
+        // saturate most of the band.
+        assertLessSaturated("inventory top border", img, 12, 324, 370, 339, 1500);
     }
 
     /**

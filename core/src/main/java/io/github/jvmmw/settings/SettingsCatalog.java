@@ -165,6 +165,90 @@ public final class SettingsCatalog {
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CONTROLS, null));
         table.add(new Entry("Input", "invert y axis", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CONTROLS, null));
+        // CUSTOM (our DebugVars knobs with no upstream setting;
+        // defaults are the DebugVars defaults verbatim, so the
+        // boot write-through changes nothing until edited here).
+        // Render quality.
+        table.add(new Entry("Custom", "texture anisotropy", Kind.FLOAT, "4",
+                SanitizerKind.CLAMP, 1, 16, SettingsScreen.Tab.CUSTOM, "textureAnisotropy"));
+        table.add(new Entry("Custom", "msaa", Kind.INT, "4",
+                SanitizerKind.CLAMP, 0, 8, SettingsScreen.Tab.CUSTOM, "msaa"));
+        table.add(new Entry("Custom", "ssao", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "ssao"));
+        table.add(new Entry("Custom", "ssao radius", Kind.FLOAT, "120",
+                SanitizerKind.CLAMP, 10, 500, SettingsScreen.Tab.CUSTOM, "ssaoRadius"));
+        table.add(new Entry("Custom", "ssao strength", Kind.FLOAT, "1",
+                SanitizerKind.CLAMP, 0, 3, SettingsScreen.Tab.CUSTOM, "ssaoStrength"));
+        table.add(new Entry("Custom", "shadows", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "shadows"));
+        table.add(new Entry("Custom", "shadow box half", Kind.FLOAT, "2500",
+                SanitizerKind.CLAMP, 500, 10000, SettingsScreen.Tab.CUSTOM, "shadowBoxHalf"));
+        table.add(new Entry("Custom", "shadow bias", Kind.FLOAT, "0.0008",
+                SanitizerKind.CLAMP, 0, 0.01, SettingsScreen.Tab.CUSTOM, "shadowBias"));
+        table.add(new Entry("Custom", "shadow normal bias", Kind.FLOAT, "3",
+                SanitizerKind.CLAMP, 0.5, 10, SettingsScreen.Tab.CUSTOM, "shadowNormalBias"));
+        table.add(new Entry("Custom", "reflection distance", Kind.FLOAT, "49152",
+                SanitizerKind.CLAMP, 4096, 131072, SettingsScreen.Tab.CUSTOM, "reflectionDistance"));
+        table.add(new Entry("Custom", "reflection detail", Kind.INT, "2",
+                SanitizerKind.CLAMP, 0, 5, SettingsScreen.Tab.CUSTOM, "reflectionDetail"));
+        table.add(new Entry("Custom", "reflection horizon", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "reflectionHorizon"));
+        table.add(new Entry("Custom", "reflection quarter", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "reflectionQuarter"));
+        table.add(new Entry("Custom", "reflection alternate frame", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "reflectionAlternateFrame"));
+        table.add(new Entry("Custom", "particles", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "particles"));
+        table.add(new Entry("Custom", "gpu skinning", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "gpuSkinning"));
+        table.add(new Entry("Custom", "precip occlusion", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "precipOcclusion"));
+        table.add(new Entry("Custom", "sunglare", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "sunglare"));
+        table.add(new Entry("Custom", "first person pass", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "firstPersonPass"));
+        table.add(new Entry("Custom", "first person fov", Kind.FLOAT, "60",
+                SanitizerKind.CLAMP, 50, 110, SettingsScreen.Tab.CUSTOM, "firstPersonFov"));
+        table.add(new Entry("Custom", "groundcover", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "groundcover"));
+        table.add(new Entry("Custom", "groundcover density", Kind.FLOAT, "1",
+                SanitizerKind.CLAMP, 0, 2, SettingsScreen.Tab.CUSTOM, "groundcoverDensity"));
+        table.add(new Entry("Custom", "groundcover rendering distance", Kind.FLOAT, "6144",
+                SanitizerKind.CLAMP, 512, 16384, SettingsScreen.Tab.CUSTOM, "groundcoverRenderingDistance"));
+        table.add(new Entry("Custom", "groundcover stomp mode", Kind.INT, "0",
+                SanitizerKind.CLAMP, 0, 2, SettingsScreen.Tab.CUSTOM, "groundcoverStompMode"));
+        table.add(new Entry("Custom", "groundcover stomp intensity", Kind.INT, "0",
+                SanitizerKind.CLAMP, 0, 2, SettingsScreen.Tab.CUSTOM, "groundcoverStompIntensity"));
+        table.add(new Entry("Custom", "gpu timers", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "gpuTimers"));
+        table.add(new Entry("Custom", "kinematic", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "kinematic"));
+        // Gameplay.
+        table.add(new Entry("Custom", "balanced combat", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "balancedCombat"));
+        table.add(new Entry("Custom", "combat", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "combat"));
+        table.add(new Entry("Custom", "crime", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "crime"));
+        table.add(new Entry("Custom", "dialogue", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "dialogue"));
+        table.add(new Entry("Custom", "travel mode", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "travelMode"));
+        table.add(new Entry("Custom", "ranged speed mult", Kind.FLOAT, "1",
+                SanitizerKind.CLAMP, 0.1, 3, SettingsScreen.Tab.CUSTOM, "rangedSpeedMult"));
+        table.add(new Entry("Custom", "weather force", Kind.INT, "-1",
+                SanitizerKind.CLAMP, -1, 9, SettingsScreen.Tab.CUSTOM, "weatherForce"));
+        // Lua (default off, as wired; toggling here is the only
+        // intended enable path besides the debug flag).
+        table.add(new Entry("Custom", "lua", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "lua"));
+        table.add(new Entry("Custom", "lua profile", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "luaProfile"));
+        // Audio toggles beside the upstream volume sliders.
+        table.add(new Entry("Sound", "music", Kind.BOOL, "true",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.AUDIO, "music"));
+        table.add(new Entry("Sound", "ambient volume", Kind.FLOAT, "0.12",
+                SanitizerKind.CLAMP, 0, 1, SettingsScreen.Tab.AUDIO, "ambientVolume"));
         // No tab: internal / store-only round-trip entries.
         table.add(new Entry("Saves", "character", Kind.STRING, "",
                 SanitizerKind.NONE, 0, 0, null, null));

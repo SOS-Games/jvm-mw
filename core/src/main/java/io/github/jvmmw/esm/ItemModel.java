@@ -59,6 +59,8 @@ public final class ItemModel {
         public float enchantCharge = -1f;
         /** Enchantment max charge (MWMechanics::getEnchantmentCharge). */
         public float maxEnchantCharge;
+        /** Enchantment type (EsmEnchantment type); -1 unknown. */
+        public int enchantType = -1;
         public String soulId = "";
         public float remainingUsageTime;
         public boolean hasScript;
@@ -107,6 +109,7 @@ public final class ItemModel {
             hasEnchantment = other.hasEnchantment;
             enchantCharge = other.enchantCharge;
             maxEnchantCharge = other.maxEnchantCharge;
+            enchantType = other.enchantType;
             soulId = other.soulId;
             remainingUsageTime = other.remainingUsageTime;
             hasScript = other.hasScript;

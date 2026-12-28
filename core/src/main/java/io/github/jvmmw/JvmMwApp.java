@@ -90,6 +90,10 @@ import io.github.jvmmw.ui.CreateClassScreen;
 import io.github.jvmmw.ui.ClassQuestionScreen;
 import io.github.jvmmw.ui.BirthDialogScreen;
 import io.github.jvmmw.ui.ReviewScreen;
+import io.github.jvmmw.ui.CreditsScreen;
+import io.github.jvmmw.ui.VideoScreen;
+import io.github.jvmmw.ui.MwCursors;
+import io.github.jvmmw.ui.DeathScreen;
 import io.github.jvmmw.ui.MainMenuScreen;
 import io.github.jvmmw.ui.SaveGameScreen;
 import io.github.jvmmw.ui.SettingsScreen;
@@ -372,6 +376,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final PlayerIdentity previewIdentity = new PlayerIdentity();
     private ChargenController chargenController;
     private MainMenuScreen mainMenuScreen;
+    private CreditsScreen creditsScreen;
+    private VideoScreen videoScreen;
+    private GamepadPoller gamepadPoller;
+    private io.github.jvmmw.ui.GamepadNav gamepadNav;
+    private DeathScreen deathScreen;
     private SaveGameScreen saveGameScreen;
     private SettingsScreen settingsScreen;
     private LoadingScreen loadingScreen;
@@ -1036,6 +1045,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float playerSwingStrength = 1f;
     /** Seconds the "You died" line stays on the status label after a respawn. */
     private float playerDeathLeft;
+    /** Death screen already shown for the current death (re-armed once alive). */
+    private boolean playerDeadShown;
     private Skin skin;
     private Window hudWin;
     private ScrollPane hudScroll;
@@ -1218,6 +1229,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean uiPreviewCharacter;
     private boolean uiPreviewSpells;
     private boolean uiPreviewMap;
+    private boolean uiPreviewMainMenu;
+    private boolean uiPreviewSettings;
+    private boolean uiPreviewSaveGame;
+    private boolean uiPreviewCredits;
+    private boolean uiPreviewDeath;
+    private boolean uiPreviewVideo;
     private boolean uiPreviewAll;
     // Screenshot modes: "geo" draws 1px widget borders on gray (no
     // textures, no text); "gray" keeps real textures on a gray clear so
@@ -1265,7 +1282,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     private static final int UI_ALL_PIECES = 8;
     private static final int UI_ALL_SPELLS = 9;
     private static final int UI_ALL_MAP = 10;
-    private static final int UI_ALL_LAST = UI_ALL_MAP;
+    private static final int UI_ALL_MAINMENU = 11;
+    private static final int UI_ALL_SETTINGS = 12;
+    private static final int UI_ALL_SAVEGAME = 13;
+    private static final int UI_ALL_CREDITS = 14;
+    private static final int UI_ALL_DEATH = 15;
+    private static final int UI_ALL_VIDEO = 16;
+    private static final int UI_ALL_LAST = UI_ALL_VIDEO;
     private long uiPreviewDeadlineNanos;
     private boolean uiPreviewDone;
     private static final long SHOT_GIVE_UP_NANOS = 240_000_000_000L;
@@ -1353,6 +1376,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                     uiPreviewSpells = true;
                 } else if ("map".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewMap = true;
+                } else if ("mainmenu".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewMainMenu = true;
+                } else if ("settings".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewSettings = true;
+                } else if ("savegame".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewSaveGame = true;
+                } else if ("credits".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewCredits = true;
+                } else if ("death".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewDeath = true;
+                } else if ("video".equalsIgnoreCase(startupArgs[i])) {
+                    uiPreviewVideo = true;
                 } else if ("all".equalsIgnoreCase(startupArgs[i]) || "cycle".equalsIgnoreCase(startupArgs[i])) {
                     uiPreviewAll = true;
                 } else if ("shots".equalsIgnoreCase(startupArgs[i])) {
@@ -1728,24 +1763,28 @@ public final class JvmMwApp extends ApplicationAdapter {
             requestLoad(CELL_PREFIX + TestData.CENSUS_CELL, false);
             pushChargenScreen(loadingScreen);
             pushChargenScreen(mainMenuScreen);
+            // Intro cinematic over the menu (upstream plays it at
+            // boot; any key or click skips to the menu beneath).
+            tryPlayVideo("Video/mw_intro.bik");
         } else {
             requestLoad(startupLoadKey(), false);
         }
         InputAdapter look = new InputAdapter() {
             @Override
             public boolean keyDown(int keycode) {
+                if ((keycode == Input.Keys.TAB || keycode == Input.Keys.LEFT
+                        || keycode == Input.Keys.RIGHT || keycode == Input.Keys.UP
+                        || keycode == Input.Keys.DOWN || keycode == Input.Keys.ENTER
+                        || keycode == Input.Keys.NUMPAD_ENTER || keycode == Input.Keys.SPACE)
+                        && uiStack != null
+                        && uiStack.handleNavigationKey(keycode,
+                            Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
+                                || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT))) {
+                    return true;
+                }
                 if (keycode == Input.Keys.ESCAPE) {
-                    if (uiStack != null && uiStack.handleEscape()) {
+                    if (handleEscapeKey()) {
                         return true;
-                    }
-                    // J-6: a vetoing chargen screen (Review) gets the
-                    // main menu as overlay instead of popping.
-                    if (chargenActive && uiStack != null && mainMenuScreen != null) {
-                        UiScreen top = uiStack.topScreen();
-                        if (top != null && top != mainMenuScreen && !top.canExit()) {
-                            pushChargenScreen(mainMenuScreen);
-                            return true;
-                        }
                     }
                     if (isLoading()) {
                         Gdx.input.setCursorCatched(false);
@@ -4806,6 +4845,9 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (playerDeathLeft > 0f) {
             playerDeathLeft = Math.max(0f, playerDeathLeft - dt);
         }
+        if (!playerVitals.dead()) {
+            playerDeadShown = false;
+        }
     }
 
     /** Actor strike results after the cell update: damage, block fatigue, death respawn. */
@@ -4894,24 +4936,26 @@ public final class JvmMwApp extends ApplicationAdapter {
                 enemyBarLeft = ENEMY_BAR_TIME;
             }
         }
-        if (playerVitals.dead()) {
-            float deathTesX = eye.x;
-            float deathTesY = -eye.z;
-            float deathTesZ = eye.y - EYE_HEIGHT;
-            double deathYawRad = Math.toRadians(yaw);
-            float deathHeading = (float) Math.atan2(Math.sin(deathYawRad), -Math.cos(deathYawRad));
+        if (playerVitals.dead() && !playerDeadShown) {
+            // Death screen (Load or Main Menu); the dead game is not
+            // resumed in place. Exits force-pop the screen (see the
+            // DeathScreen listener and the save-load handler).
+            playerDeadShown = true;
             cellBuilder.clearPlayerEffects();
             playerVitals.bonusHealth = 0f;
             playerVitals.bonusMagicka = 0f;
             playerVitals.bonusFatigue = 0f;
             castKeyHeld = false;
-            playerVitals.restore();
             cancelDraw();
             playerAttackCooldownLeft = 0f;
             playerDeathLeft = 3f;
             cellBuilder.clearHostiles();
-            placeEye(new float[]{deathTesX, deathTesY, deathTesZ}, deathHeading);
-            Gdx.app.log("JVM-MW", "player died, revived where they fell");
+            if (deathScreen != null && uiStack != null) {
+                pushService(deathScreen);
+                deathScreen.open();
+                Gdx.input.setCursorCatched(false);
+            }
+            Gdx.app.log("JVM-MW", "player died");
         }
     }
 
@@ -5040,6 +5084,32 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     // ---- Spell services (dialogue services + inventory triggers) ----
 
+    /** Open the save/load dialog over the current stack (boot or in game). */
+    private void openSaveScreen() {
+        if (saveGameScreen == null) {
+            return;
+        }
+        if (chargenActive) {
+            pushChargenScreen(saveGameScreen);
+        } else {
+            pushService(saveGameScreen);
+        }
+        saveGameScreen.show();
+    }
+
+    /** Any persisted slot under any character (main-menu Load gate). */
+    private boolean hasAnySave() {
+        if (saveStore == null) {
+            return false;
+        }
+        for (SaveStore.Character character : saveStore.characters()) {
+            if (!character.slotsNewestFirst().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void popService(String name) {
         if (uiStack != null && name.equals(uiStack.currentName())) {
             uiStack.pop();
@@ -5054,7 +5124,9 @@ public final class JvmMwApp extends ApplicationAdapter {
      * Stage size arrives in design units (gui-scaled viewport).
      */
     private void dispatchScreenResize(UiScreen screen, float w, float h) {
-        if (screen instanceof SpellBuyingScreen s) {
+        if (screen instanceof VideoScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof SpellBuyingScreen s) {
             s.onResize(w, h);
         } else if (screen instanceof TravelScreen s) {
             s.onResize(w, h);
@@ -5102,6 +5174,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         } else if (screen instanceof ContainerWindow s) {
             s.onResize(w, h);
         } else if (screen instanceof MainMenuScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof CreditsScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof DeathScreen s) {
             s.onResize(w, h);
         } else if (screen instanceof LoadingScreen s) {
             s.onResize(w, h);
@@ -5158,14 +5234,17 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         String raw;
-        switch (key) {
-            case "exteriorViewDistance", "rainRippleDetail" -> raw = Integer.toString((int) value);
-            case "hud", "useDistantFog", "simpleWater", "bloom", "eyeAdaptation" -> raw = value > 0.5f ? "1" : "0";
-            case "guiScale" -> {
-                raw = Float.toString(value);
-                applyGuiScale(value);
-            }
-            default -> raw = Float.toString(value);
+        if ("guiScale".equals(key)) {
+            applyGuiScale(value);
+            raw = Float.toString(value);
+        } else {
+            // Kind-shaped raw text: bool/int DebugVars writers parse
+            // strictly ("1"/"0", integers), floats take the decimal.
+            raw = switch (entry.kind()) {
+                case BOOL -> value > 0.5f ? "1" : "0";
+                case INT -> Integer.toString((int) value);
+                case FLOAT, STRING -> Float.toString(value);
+            };
         }
         io.github.sosgames.engine.core.DebugVars.shared().set(key, raw);
     }
@@ -7229,13 +7308,97 @@ public final class JvmMwApp extends ApplicationAdapter {
         float h = stage.getHeight();
         if (screen instanceof MainMenuScreen s) {
             s.onResize(w, h);
+        } else if (screen instanceof CreditsScreen s) {
+            s.onResize(w, h);
+        } else if (screen instanceof DeathScreen s) {
+            s.onResize(w, h);
         } else if (screen instanceof LoadingScreen s) {
             s.onResize(w, h);
         } else if (screen instanceof SaveGameScreen s) {
             s.onResize(w, h);
         } else if (screen instanceof SettingsScreen s) {
             s.onResize(w, h);
+        } else if (screen instanceof VideoScreen s) {
+            s.onResize(w, h);
         }
+    }
+
+    /** Pushes the video screen playing a file; false falls back to text screens. */
+    private boolean tryPlayVideo(String vfsPath) {
+        if (videoScreen == null) {
+            return false;
+        }
+        try {
+            byte[] bytes = TestData.readBytes(vfsPath);
+            pushChargenScreen(videoScreen);
+            if (!videoScreen.play(bytes)) {
+                popService("video");
+                return false;
+            }
+            return true;
+        } catch (Exception e) {
+            popService("video");
+            return false;
+        }
+    }
+
+    /**
+     * Escape routing shared by the keyboard and the gamepad B
+     * button: pop the top modal, veto-to-main-menu at chargen,
+     * or open the in-game main menu. Cursor toggling stays with
+     * the keyboard caller. Returns true when handled.
+     */
+    private boolean handleEscapeKey() {
+        if (uiStack != null && uiStack.handleEscape()) {
+            return true;
+        }
+        // J-6: a vetoing chargen screen (Review) gets the
+        // main menu as overlay instead of popping.
+        if (chargenActive && uiStack != null && mainMenuScreen != null) {
+            UiScreen top = uiStack.topScreen();
+            if (top != null && top != mainMenuScreen && !top.canExit()) {
+                pushChargenScreen(mainMenuScreen);
+                return true;
+            }
+        }
+        // In game: Esc opens the main menu (upstream
+        // State_Running menu: Return/Save visible, Load
+        // only when saves exist, mainmenu.cpp:297-322
+        // @ f4bec41). A mode screen on top pops above.
+        if (!chargenActive && !uiPreview && !avatarPreview && !isLoading()
+                && loadedCell != null && uiStack != null && mainMenuScreen != null
+                && uiStack.topScreen() != mainMenuScreen
+                && (uiStack.topScreen() == null || uiStack.topScreen().canExit())) {
+            mainMenuScreen.setInGame(true);
+            mainMenuScreen.setLoadAvailable(hasAnySave());
+            pushService(mainMenuScreen);
+            Gdx.input.setCursorCatched(false);
+            return true;
+        }
+        return false;
+    }
+
+    /** Installs the platform gamepad poller (desktop launcher). */
+    public void setGamepadPoller(GamepadPoller poller) {
+        this.gamepadPoller = poller;
+    }
+
+    /**
+     * One gamepad sample (standard mapping; see GamepadNav).
+     * Directions and A act only while a menu is up; B routes
+     * through the same escape handling as the keyboard.
+     */
+    public void handleGamepadInput(float axisX, float axisY, boolean[] buttons, float delta) {
+        if (gamepadNav == null) {
+            gamepadNav = new io.github.jvmmw.ui.GamepadNav(keycode -> {
+                if (keycode == Input.Keys.ESCAPE) {
+                    handleEscapeKey();
+                } else if (uiStack != null) {
+                    uiStack.handleNavigationKey(keycode, false);
+                }
+            });
+        }
+        gamepadNav.update(axisX, axisY, buttons, delta);
     }
 
     /** J-3: apply one chargen rebuild (bases, spells, vitals, avatar). */
@@ -13044,9 +13207,16 @@ public final class JvmMwApp extends ApplicationAdapter {
                 unit.obj = obj;
             }
             boolean worn = EquipRules.isUnitWorn(wornUnits, unit);
-            stacks.add(ItemModel.fromUnit(unit, "player",
+            ItemModel.ItemStack stack = ItemModel.fromUnit(unit, "player",
                 worn ? ItemModel.ItemStack.Type.Equipped : ItemModel.ItemStack.Type.Normal,
-                maxCharge.maxChargeOf(unit)));
+                maxCharge.maxChargeOf(unit));
+            if (obj != null && obj.enchantId != null && !obj.enchantId.isEmpty() && loadedCell != null) {
+                EsmEnchantment ench = loadedCell.enchants.get(obj.enchantId.toLowerCase(java.util.Locale.ROOT));
+                if (ench != null) {
+                    stack.enchantType = ench.type;
+                }
+            }
+            stacks.add(stack);
             if (obj != null) {
                 carried += obj.weight * Math.abs(unit.getCount());
             }
@@ -14526,6 +14696,30 @@ public final class JvmMwApp extends ApplicationAdapter {
             setupUiMapPreview();
             return;
         }
+        if (uiPreviewMainMenu) {
+            setupUiMainMenuPreview();
+            return;
+        }
+        if (uiPreviewSettings) {
+            setupUiSettingsPreview();
+            return;
+        }
+        if (uiPreviewSaveGame) {
+            setupUiSavePreview();
+            return;
+        }
+        if (uiPreviewCredits) {
+            setupUiCreditsPreview();
+            return;
+        }
+        if (uiPreviewDeath) {
+            setupUiDeathPreview();
+            return;
+        }
+        if (uiPreviewVideo) {
+            setupUiVideoPreview();
+            return;
+        }
         setupUiNormalPreview();
     }
 
@@ -14567,9 +14761,115 @@ public final class JvmMwApp extends ApplicationAdapter {
             case UI_ALL_PIECES -> setupUiPieces();
             case UI_ALL_SPELLS -> setupUiSpellsPreview();
             case UI_ALL_MAP -> setupUiMapPreview();
+            case UI_ALL_MAINMENU -> setupUiMainMenuPreview();
+            case UI_ALL_SETTINGS -> setupUiSettingsPreview();
+            case UI_ALL_SAVEGAME -> setupUiSavePreview();
+            case UI_ALL_CREDITS -> setupUiCreditsPreview();
+            case UI_ALL_DEATH -> setupUiDeathPreview();
+            case UI_ALL_VIDEO -> setupUiVideoPreview();
             default -> setupUiNormalPreview();
         }
         Gdx.app.log("JVM-MW", "ui all step " + step + " ready");
+    }
+
+    /** Boot main menu (pre-game form; Load shown, deterministic). */
+    private void setupUiMainMenuPreview() {
+        if (mainMenuScreen == null) {
+            setupUiNormalPreview();
+            return;
+        }
+        mainMenuScreen.setInGame(false);
+        mainMenuScreen.setLoadAvailable(true);
+        mainMenuScreen.freezeBackgroundVideo();
+        mainMenuScreen.onResize(stage.getWidth(), stage.getHeight());
+        mainMenuScreen.root().setVisible(true);
+        stage.getRoot().addActor(mainMenuScreen.root());
+        Gdx.app.log("JVM-MW", "ui mainmenu preview ready");
+    }
+
+    /** Options window at its default (Video) tab. */
+    private void setupUiSettingsPreview() {
+        if (settingsScreen == null) {
+            setupUiNormalPreview();
+            return;
+        }
+        settingsScreen.show();
+        settingsScreen.onResize(stage.getWidth(), stage.getHeight());
+        stage.getRoot().addActor(settingsScreen.root());
+        Gdx.app.log("JVM-MW", "ui settings preview ready");
+    }
+
+    /** Save dialog over synthetic slots (never the real save store). */
+    private void setupUiSavePreview() {
+        if (saveGameScreen == null) {
+            setupUiNormalPreview();
+            return;
+        }
+        saveGameScreen.setProvider(new SaveGameScreen.Provider() {
+            @Override
+            public java.util.List<SaveGameScreen.Slot> slots() {
+                return java.util.List.of(
+                    new SaveGameScreen.Slot("preview-1", "Preview Hero", "Seyda Neen", 3, 12, 7,
+                        92, "12th of Heartfire", "2h 14m"),
+                    new SaveGameScreen.Slot("preview-2", "Preview Hero", "Balmora", 5, 3, 8,
+                        100, "3rd of Harvest", "5h 02m"));
+            }
+
+            @Override
+            public void save(String slotId, String saveName) {
+            }
+
+            @Override
+            public void delete(String slotId) {
+            }
+        });
+        saveGameScreen.show();
+        saveGameScreen.onResize(stage.getWidth(), stage.getHeight());
+        stage.getRoot().addActor(saveGameScreen.root());
+        Gdx.app.log("JVM-MW", "ui save preview ready");
+    }
+
+    /** Credits text screen (stands in for the credits video). */
+    private void setupUiCreditsPreview() {
+        if (creditsScreen == null) {
+            setupUiNormalPreview();
+            return;
+        }
+        creditsScreen.open();
+        creditsScreen.onResize(stage.getWidth(), stage.getHeight());
+        stage.getRoot().addActor(creditsScreen.root());
+        Gdx.app.log("JVM-MW", "ui credits preview ready");
+    }
+
+    /** Intro video full screen (first frame; deterministic). */
+    private void setupUiVideoPreview() {
+        if (videoScreen == null) {
+            setupUiNormalPreview();
+            return;
+        }
+        try {
+            byte[] bytes = TestData.readBytes("Video/mw_intro.bik");
+            videoScreen.onResize(stage.getWidth(), stage.getHeight());
+            stage.getRoot().addActor(videoScreen.root());
+            videoScreen.play(bytes);
+            videoScreen.setPaused(true); // freeze frame 0 for deterministic captures
+        } catch (Exception e) {
+            setupUiNormalPreview();
+            return;
+        }
+        Gdx.app.log("JVM-MW", "ui video preview ready");
+    }
+
+    /** Death screen over the frozen death spot. */
+    private void setupUiDeathPreview() {
+        if (deathScreen == null) {
+            setupUiNormalPreview();
+            return;
+        }
+        deathScreen.open();
+        deathScreen.onResize(stage.getWidth(), stage.getHeight());
+        stage.getRoot().addActor(deathScreen.root());
+        Gdx.app.log("JVM-MW", "ui death preview ready");
     }
 
     private static String uiPreviewAllPath(int step) {
@@ -14584,6 +14884,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             case UI_ALL_PIECES -> "uitest/ui-pieces.png";
             case UI_ALL_SPELLS -> "uitest/ui-spells.png";
             case UI_ALL_MAP -> "uitest/ui-map.png";
+            case UI_ALL_MAINMENU -> "uitest/ui-mainmenu.png";
+            case UI_ALL_SETTINGS -> "uitest/ui-settings.png";
+            case UI_ALL_SAVEGAME -> "uitest/ui-savegame.png";
+            case UI_ALL_CREDITS -> "uitest/ui-credits.png";
+            case UI_ALL_DEATH -> "uitest/ui-death.png";
+            case UI_ALL_VIDEO -> "uitest/ui-video.png";
             default -> "uitest/ui-preview.png";
         };
     }
@@ -15017,7 +15323,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         updateLoader();
         if (!uiPreviewAll && !uiPreviewPieces && !uiPreviewDialogue && !uiPreviewJournal && !uiPreviewBarter
             && !uiPreviewBook && !uiPreviewInventory && !uiPreviewCharacter
-            && !uiPreviewSpells && !uiPreviewMap) {
+            && !uiPreviewSpells && !uiPreviewMap && !uiPreviewMainMenu
+            && !uiPreviewSettings && !uiPreviewSaveGame && !uiPreviewCredits && !uiPreviewDeath && !uiPreviewVideo) {
             loot.onResize(stage.getWidth(), stage.getHeight());
         }
         stage.act(Gdx.graphics.getDeltaTime());
@@ -15051,7 +15358,13 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         if (!uiPreviewDone && System.nanoTime() >= uiPreviewDeadlineNanos) {
             uiPreviewDone = true;
-            String shotPath = uiPreviewSpells ? "uitest/ui-spells.png"
+            String shotPath = uiPreviewMainMenu ? "uitest/ui-mainmenu.png"
+                : uiPreviewSettings ? "uitest/ui-settings.png"
+                : uiPreviewSaveGame ? "uitest/ui-savegame.png"
+                : uiPreviewCredits ? "uitest/ui-credits.png"
+                : uiPreviewDeath ? "uitest/ui-death.png"
+                : uiPreviewVideo ? "uitest/ui-video.png"
+                : uiPreviewSpells ? "uitest/ui-spells.png"
                 : uiPreviewMap ? "uitest/ui-map.png"
                 : uiPreviewPieces ? "uitest/ui-pieces.png"
                 : uiPreviewCharacter ? "uitest/ui-character.png"
@@ -15178,6 +15491,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         fontMeasurer = assembly.measurer();
         skin = assembly.skin();
         MenuTextures menuTextures = assembly.menuTextures();
+        MwCursors.install();
         Drawable panel = assembly.panel();
         BitmapFont font = assembly.font();
         Drawable dim = assembly.dim();
@@ -16860,6 +17174,42 @@ public final class JvmMwApp extends ApplicationAdapter {
         // loading overlay, and the controller over the eight chargen
         // screens. Stores stay empty until the first load pumps (J-5).
         mainMenuScreen = new MainMenuScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        try {
+            mainMenuScreen.setBackgroundVideo(TestData.readBytes("Video/mw_menu.bik"));
+        } catch (Exception ignored) {
+            // No menu background video in this install; plain menu stands.
+        }
+        videoScreen = new VideoScreen();
+        videoScreen.setListener(() -> popService("video"));
+        creditsScreen = new CreditsScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        creditsScreen.setListener(new CreditsScreen.Listener() {
+            @Override
+            public void onCloseRequest() {
+                popService("credits");
+            }
+        });
+        deathScreen = new DeathScreen(skin, panel, menuTextures == null ? null : menuTextures.divider());
+        deathScreen.setListener(new DeathScreen.Listener() {
+            @Override
+            public void onLoad() {
+                openSaveScreen();
+            }
+
+            @Override
+            public void onMainMenu() {
+                if (uiStack != null && "deathscreen".equals(uiStack.currentName())) {
+                    uiStack.forcePop();
+                }
+                playerDeadShown = false;
+                chargenActive = true;
+                if (mainMenuScreen != null) {
+                    mainMenuScreen.setInGame(false);
+                    mainMenuScreen.setLoadAvailable(hasAnySave());
+                    pushChargenScreen(mainMenuScreen);
+                }
+            }
+        });
+        mainMenuScreen.setLoadAvailable(hasAnySave());
         mainMenuScreen.setDataFilesAction(() -> {
             if (loadOrder != null) {
                 loadOrder.open();
@@ -16924,6 +17274,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // Defer: parsed and applied at the next frame top (slice 1).
                 pendingLoadSlotId = slot == null ? null : slot.id();
                 popService("savegame");
+                // Loading out of the death screen: the dead game ends here.
+                if (uiStack != null && "deathscreen".equals(uiStack.currentName())) {
+                    uiStack.forcePop();
+                    playerDeadShown = false;
+                }
             }
 
             @Override
@@ -17123,8 +17478,20 @@ public final class JvmMwApp extends ApplicationAdapter {
 
                 @Override
                 public void onLoadGame() {
-                    pushChargenScreen(saveGameScreen);
-                    saveGameScreen.show();
+                    openSaveScreen();
+                }
+
+                @Override
+                public void onSaveGame() {
+                    openSaveScreen();
+                }
+
+                @Override
+                public void onReturnGame() {
+                    popService("mainmenu");
+                    if (!chargenActive && !isLoading()) {
+                        Gdx.input.setCursorCatched(true);
+                    }
                 }
 
                 @Override
@@ -17135,7 +17502,13 @@ public final class JvmMwApp extends ApplicationAdapter {
 
                 @Override
                 public void onCredits() {
-                    // Status text only (spec J-2); no credits screen yet.
+                    if (tryPlayVideo("Video/mw_credits.bik")) {
+                        return;
+                    }
+                    if (creditsScreen != null) {
+                        pushChargenScreen(creditsScreen);
+                        creditsScreen.open();
+                    }
                 }
 
                 @Override
@@ -17615,6 +17988,9 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void render() {
+        if (gamepadPoller != null) {
+            gamepadPoller.poll(Gdx.graphics.getDeltaTime());
+        }
         if (avatarPreview) {
             renderAvatarPreview();
             return;

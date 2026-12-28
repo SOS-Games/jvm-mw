@@ -29,17 +29,18 @@ class SettingsScreenProviderTest {
         throw new AssertionError("no entry " + id + " on tab " + tab);
     }
 
-    // Slice mapping (catalog): VIDEO 21 / AUDIO 5 / GAMEPLAY 8 /
-    // CONTROLS 3; toggles carry min==max==1 with value 0/1
-    // (HUD/crosshair and Saves/autosave default true -> 1).
+    // Slice mapping (catalog): VIDEO 21 / AUDIO 7 / GAMEPLAY 8 /
+    // CONTROLS 3 / CUSTOM 36; toggles carry min==max==1 with
+    // value 0/1 (HUD/crosshair and Saves/autosave default true -> 1).
     @Test
     void entriesPerTabAndToggleShape() {
         SettingsScreenProvider provider =
                 new SettingsScreenProvider(new SettingsStore(SettingsCatalog.slice1()));
         assertEquals(21, provider.entries(SettingsScreen.Tab.VIDEO).size());
-        assertEquals(5, provider.entries(SettingsScreen.Tab.AUDIO).size());
+        assertEquals(7, provider.entries(SettingsScreen.Tab.AUDIO).size());
         assertEquals(8, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, provider.entries(SettingsScreen.Tab.CONTROLS).size());
+        assertEquals(36, provider.entries(SettingsScreen.Tab.CUSTOM).size());
         assertEquals(List.of(), provider.entries(null));
 
         SettingsScreen.SettingEntry crosshair =
@@ -53,6 +54,56 @@ class SettingsScreenProviderTest {
                 find(provider, SettingsScreen.Tab.GAMEPLAY, "Game/best attack");
         assertTrue(bestAttack.toggle());
         assertEquals(0f, bestAttack.value(), 0.0f);
+    }
+
+    // Custom entries carry the DebugVars defaults verbatim (the
+    // boot write-through must change nothing until edited), and
+    // bound writes reach the writer with kind-shaped values.
+    @Test
+    void customDefaultsMatchDebugVarsAndWritesReachWriter() throws Exception {
+        SettingsScreenProvider provider =
+                new SettingsScreenProvider(new SettingsStore(SettingsCatalog.slice1()));
+        SettingsScreen.SettingEntry lua =
+                find(provider, SettingsScreen.Tab.CUSTOM, "Custom/lua");
+        assertTrue(lua.toggle());
+        assertEquals(0f, lua.value(), 0.0f);
+        assertEquals(120f, find(provider, SettingsScreen.Tab.CUSTOM,
+                "Custom/ssao radius").value(), 0.0f);
+        assertEquals(0.0008f, find(provider, SettingsScreen.Tab.CUSTOM,
+                "Custom/shadow bias").value(), 0.0f);
+        assertEquals(1f, find(provider, SettingsScreen.Tab.AUDIO,
+                "Sound/music").value(), 0.0f);
+        SettingsScreen.SettingEntry weather =
+                find(provider, SettingsScreen.Tab.CUSTOM, "Custom/weather force");
+        assertEquals(-1f, weather.min(), 0.0f);
+        assertEquals(9f, weather.max(), 0.0f);
+        assertEquals(-1f, weather.value(), 0.0f);
+        assertEquals(2f, find(provider, SettingsScreen.Tab.CUSTOM,
+                "Custom/reflection detail").value(), 0.0f);
+
+        List<String> written = new ArrayList<>();
+        SettingsScreenProvider bound = new SettingsScreenProvider(
+                new SettingsStore(SettingsCatalog.slice1()),
+                (entry, value) -> written.add(entry.debugVarsKey() + "=" + value));
+        bound.apply("Custom/lua", 1f);
+        bound.apply("Custom/msaa", 6.9f);
+        assertEquals(List.of("lua=1.0", "msaa=6.0"), written);
+
+        // Every bound key (slice + custom) must be writable in the
+        // shared registry, or the boot write-through throws.
+        Class.forName("io.github.jvmmw.debug.DebugVars");
+        io.github.sosgames.engine.core.DebugVars registry =
+                io.github.sosgames.engine.core.DebugVars.shared();
+        java.util.Set<String> writable = new java.util.HashSet<>();
+        for (int i = 0; i < registry.size(); i++) {
+            if (registry.writable(i)) {
+                writable.add(registry.nameAt(i));
+            }
+        }
+        for (SettingsCatalog.Entry entry : provider.debugVarsBoundEntries()) {
+            assertTrue(writable.contains(entry.debugVarsKey()),
+                    "bound key not writable: " + entry.debugVarsKey());
+        }
     }
 
     // Values read live from the store: catalog defaults 0.84 /
@@ -192,7 +243,7 @@ class SettingsScreenProviderTest {
         SettingsScreenProvider provider = new SettingsScreenProvider(store,
                 (entry, value) -> calls.add(entry.debugVarsKey() + "=" + value));
         List<SettingsCatalog.Entry> bound = provider.debugVarsBoundEntries();
-        assertEquals(19, bound.size());
+        assertEquals(57, bound.size());
         assertEquals("exteriorViewDistance", bound.get(0).debugVarsKey());
         assertEquals("useDistantFog", bound.get(1).debugVarsKey());
         assertEquals("distantLandFogStart", bound.get(2).debugVarsKey());
@@ -236,7 +287,7 @@ class SettingsScreenProviderTest {
                 snapshot.put(entry.id(), entry.value());
             }
         }
-        assertEquals(37, snapshot.size());
+        assertEquals(75, snapshot.size());
 
         provider.apply("GUI/menu transparency", 0.1f);
         provider.apply("GUI/font size", 13f);

@@ -144,27 +144,34 @@ public final class BarterScreen extends UiScreen {
 
         Table leftColumn = new Table(skin);
         leftColumn.add(new Label("Merchant", skin)).align(Align.left).expandX().padBottom(4f).row();
-        leftColumn.add(stockList).width(COLUMN_WIDTH).height(LIST_HEIGHT);
+        // Lists keep their design height but shrink (scroll) when
+        // the stage clamps the window, instead of pushing the
+        // Offer/Cancel row over the bottom border.
+        leftColumn.add(stockList).width(COLUMN_WIDTH).height(LIST_HEIGHT)
+            .expandY().minHeight(56f);
 
         Table rightColumn = new Table(skin);
         rightColumn.add(new Label("Yours", skin)).align(Align.left).expandX().padBottom(4f).row();
-        rightColumn.add(yourList).width(COLUMN_WIDTH).height(LIST_HEIGHT);
+        rightColumn.add(yourList).width(COLUMN_WIDTH).height(LIST_HEIGHT)
+            .expandY().minHeight(56f);
 
         Table columns = new Table(skin);
-        columns.add(leftColumn);
-        columns.add(rightColumn).padLeft(12f);
+        columns.add(leftColumn).expandY().fillY();
+        columns.add(rightColumn).padLeft(12f).expandY().fillY();
 
         Table buyColumn = new Table(skin);
         buyColumn.add(new Label("Buying:", skin)).align(Align.left).expandX().padBottom(4f).row();
-        buyColumn.add(buyPileList).width(COLUMN_WIDTH).height(PILE_HEIGHT);
+        buyColumn.add(buyPileList).width(COLUMN_WIDTH).height(PILE_HEIGHT)
+            .expandY().minHeight(28f);
 
         Table sellColumn = new Table(skin);
         sellColumn.add(new Label("Selling:", skin)).align(Align.left).expandX().padBottom(4f).row();
-        sellColumn.add(sellPileList).width(COLUMN_WIDTH).height(PILE_HEIGHT);
+        sellColumn.add(sellPileList).width(COLUMN_WIDTH).height(PILE_HEIGHT)
+            .expandY().minHeight(28f);
 
         Table piles = new Table(skin);
-        piles.add(buyColumn);
-        piles.add(sellColumn).padLeft(12f);
+        piles.add(buyColumn).expandY().fillY();
+        piles.add(sellColumn).padLeft(12f).expandY().fillY();
 
         Table gold = new Table(skin);
         gold.add(yourGold).align(Align.left).expandX();
@@ -228,8 +235,8 @@ public final class BarterScreen extends UiScreen {
         if (divider != null) {
             body.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
-        body.add(columns).padBottom(8f).row();
-        body.add(piles).padBottom(8f).row();
+        body.add(columns).expandY().fillY().padBottom(8f).row();
+        body.add(piles).expandY().fillY().padBottom(8f).row();
         body.add(gold).fillX().padBottom(2f).row();
         body.add(balance).align(Align.center).padBottom(2f).row();
         body.add(status).align(Align.center).padBottom(6f).row();

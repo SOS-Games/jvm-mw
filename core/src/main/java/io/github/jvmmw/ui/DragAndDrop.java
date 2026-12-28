@@ -106,6 +106,7 @@ public final class DragAndDrop {
         }
 
         onDragAndDrop = true;
+        MwCursors.set("drop_ground");
         if (sourceView != null) {
             sourceView.update();
         }
@@ -180,6 +181,7 @@ public final class DragAndDrop {
     // view refresh (:159) is the listener's job in Java.
     public void finish() {
         onDragAndDrop = false;
+        MwCursors.set("arrow");
         if (sourceSortModel != null) {
             sourceSortModel.clearDragItems();
         }

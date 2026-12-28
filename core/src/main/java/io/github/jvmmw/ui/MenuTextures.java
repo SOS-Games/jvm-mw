@@ -151,6 +151,9 @@ public final class MenuTextures {
             // Skin border size (same file:736-753 @ f4bec41): TB_T is 4px tall,
             // TB_L 4px wide, TB_TL corner 4x4, all in design px.
             panel.setBorderThickness(4f);
+            // Bottom bar: one strip, the same art as the top top
+            // strip (not the sheet's bottom row pieces).
+            panel.setBottomUsesTopStrip(true);
             // The caption bar is its own row inside the frame
             // (UiWindow.frame), so the panel top border stays
             // the same thickness as the sides (the outer border

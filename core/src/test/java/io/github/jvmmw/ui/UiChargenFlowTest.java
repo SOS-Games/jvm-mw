@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Chargen boot seating: New (start) resets stale identity and lands
@@ -95,6 +96,59 @@ class UiChargenFlowTest {
         assertEquals("Test Hero", named.get());
         assertEquals("Test Hero", identity.name);
         assertNotNull(stack.topScreen());
+    }
+
+    // mainmenu.cpp:297-322 @ f4bec41: Save/Return only while a
+    // game runs, Credits only pre-game, Load only with saves.
+    // Save/Return clicks route to the controller callback.
+    @Test
+    void mainMenuSaveReturnRoutingAndVisibility() {
+        Skin skin = UiTestSupport.testSkin();
+        UiStack stack = new UiStack(new Group(), new Group());
+        MainMenuScreen mainMenu = new MainMenuScreen(skin, null, null);
+        assertEquals(List.of("New", "Load", "Options", "Data Files", "Credits", "Exit"),
+            mainMenu.visibleCaptions());
+        mainMenu.setLoadAvailable(false);
+        assertEquals(List.of("New", "Options", "Data Files", "Credits", "Exit"),
+            mainMenu.visibleCaptions());
+        mainMenu.setInGame(true);
+        mainMenu.setLoadAvailable(true);
+        assertEquals(List.of("Return", "New", "Save", "Load", "Options", "Data Files", "Exit"),
+            mainMenu.visibleCaptions());
+        java.util.concurrent.atomic.AtomicBoolean saved = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicBoolean returned = new java.util.concurrent.atomic.AtomicBoolean();
+        ChargenController controller = new ChargenController(stack, new PlayerIdentity(),
+            new ChargenNameScreen(skin, null, null), new RaceDialogScreen(skin, null, null),
+            new ClassChoiceScreen(skin, null, null),
+            new PickClassScreen(skin, null, null),
+            new CreateClassScreen(skin, null, null),
+            new ClassQuestionScreen(skin, null, null),
+            new BirthDialogScreen(skin, null, null),
+            new ReviewScreen(skin, null, null),
+            mainMenu,
+            List.of(), List.of(), List.of(), List.of(),
+            java.util.Map.of(), List.of(), null,
+            List.of(),
+            new ChargenController.ApplyCallback() {
+                @Override public void onName(String name) { }
+                @Override public void onRace(String raceId, boolean female, String headId, String hairId) { }
+                @Override public void onClass(EsmClass clazz) { }
+                @Override public void onBirthsign(String birthsignId) { }
+                @Override public void onBuild(PlayerIdentity id,
+                    io.github.jvmmw.esm.PlayerBuildRules.BuildResult result) { }
+                @Override public void onFinished() { }
+                @Override public void onSaveGame() {
+                    saved.set(true);
+                }
+                @Override public void onReturnGame() {
+                    returned.set(true);
+                }
+            });
+        UiTestSupport.layout(mainMenu);
+        UiTestSupport.click(UiTestSupport.button(mainMenu.root(), "Save"));
+        assertTrue(saved.get(), "Save click routes to onSaveGame");
+        UiTestSupport.click(UiTestSupport.button(mainMenu.root(), "Return"));
+        assertTrue(returned.get(), "Return click routes to onReturnGame");
     }
 
     // charactercreation.cpp:707-722 @ f4bec41: with script

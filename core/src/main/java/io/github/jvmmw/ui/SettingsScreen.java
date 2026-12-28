@@ -34,7 +34,7 @@ import java.util.Map;
 // OpenMW mwgui/settingswindow.cpp @ f4bec41 (SettingsWindow widget half)
 public final class SettingsScreen extends UiScreen {
     /** Options tab. */
-    public enum Tab { VIDEO, AUDIO, GAMEPLAY, CONTROLS }
+    public enum Tab { VIDEO, AUDIO, GAMEPLAY, CONTROLS, CUSTOM }
 
     /** One dial: slider (min..max) or toggle (min==max==1). */
     public record SettingEntry(String id, String caption, float value, float min, float max, boolean toggle) {
@@ -218,6 +218,7 @@ public final class SettingsScreen extends UiScreen {
             case AUDIO -> "Audio";
             case GAMEPLAY -> "Gameplay";
             case CONTROLS -> "Controls";
+            case CUSTOM -> "Custom";
         };
     }
 

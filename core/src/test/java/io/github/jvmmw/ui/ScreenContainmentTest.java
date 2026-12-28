@@ -6,9 +6,17 @@ import io.github.sosgames.engine.ui.CountDialog;
 
 import io.github.sosgames.engine.ui.UiScreen;
 
+import com.badlogic.gdx.math.Vector2;
+import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Stage;
+import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
+
+import io.github.sosgames.engine.ui.ClippedGroup;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.jvmmw.esm.BookFormatter;
 import io.github.jvmmw.esm.BookTypeset;
@@ -19,12 +27,15 @@ import io.github.jvmmw.esm.JournalModel;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
 /**
- * No actor may leak outside its parent or its window frame, on
- * any screen, at normal and small stage sizes. Inventory and the
+ * No actor may leak outside its parent or its window frame, or
+ * intrude into a container border (parent/window background
+ * insets shrink the allowed rect), on any screen, at normal
+ * and small stage sizes. Inventory and the
  * character sheet have their own copies of this check in
  * InventoryInteractionTest; this covers the remaining tracked
  * windows (container, journal, dialogue, barter, book, count
@@ -36,6 +47,10 @@ import java.util.Set;
 class ScreenContainmentTest {
 
     private static final float[][] SIZES = {{1280f, 720f}, {800f, 600f}};
+    // 640x480 is the preview stage size (800x600 framebuffer at gui
+    // scale): barter/dialogue overflow their frames there while
+    // fitting larger sizes, so only those two screens run it.
+    private static final float[][] SIZES_SMALL = {{1280f, 720f}, {800f, 600f}, {640f, 480f}};
 
     private static ItemModel.ItemStack stack(String id, String rec, int count) {
         EsmObject obj = new EsmObject();
@@ -51,6 +66,39 @@ class ScreenContainmentTest {
         }
         stage.act(0f);
         UiTestSupport.assertContained(UiTestSupport.windowOf(screen), what);
+    }
+
+    @Test
+    void borderIntrusionIsFlagged() {
+        // Deliberate intrusion: a child sitting on the panel
+        // border (inside the mock panel insets) stays inside the
+        // parent rect but must still fail the inner-rect check;
+        // the same child moved inside the insets passes.
+        // testSkin first: loads natives and seats the stub GL.
+        UiTestSupport.testSkin();
+        Table window = new Table();
+        window.setBackground(UiTestSupport.mockPanel());
+        window.setSize(200f, 200f);
+        com.badlogic.gdx.scenes.scene2d.Group probeRoot = new com.badlogic.gdx.scenes.scene2d.Group();
+        probeRoot.addActor(window);
+        UiTestSupport.layoutAt(new UiScreen("border-probe", probeRoot), 200f, 200f);
+        Actor intruder = new Actor();
+        intruder.setSize(20f, 20f);
+        intruder.setPosition(0f, 0f);
+        window.addActor(intruder);
+        window.validate();
+        intruder.setPosition(0f, 0f);
+        List<String> violations = new ArrayList<>();
+        UiTestSupport.collectViolations(window, violations);
+        UiTestSupport.collectWindowViolations(window, window, violations);
+        assertFalse(violations.isEmpty(), "border intrusion must be flagged");
+        assertTrue(violations.stream().anyMatch(v -> v.contains("inner rect")),
+            "expected an inner-rect violation, got: " + violations);
+        intruder.setPosition(50f, 50f);
+        List<String> clean = new ArrayList<>();
+        UiTestSupport.collectViolations(window, clean);
+        UiTestSupport.collectWindowViolations(window, window, clean);
+        assertTrue(clean.isEmpty(), "child inside the insets must pass, got: " + clean);
     }
 
     @Test
@@ -97,7 +145,7 @@ class ScreenContainmentTest {
 
     @Test
     void dialogueContainedAtAnySize() {
-        for (float[] size : SIZES) {
+        for (float[] size : SIZES_SMALL) {
             Skin skin = UiTestSupport.testSkin();
             DialogueWindowScreen dialogue = new DialogueWindowScreen(skin, UiTestSupport.mockPanel(),
                 UiTestSupport.mockThinPanel(), null, null, null, null,
@@ -136,7 +184,7 @@ class ScreenContainmentTest {
 
     @Test
     void barterContainedAtAnySize() {
-        for (float[] size : SIZES) {
+        for (float[] size : SIZES_SMALL) {
             Skin skin = UiTestSupport.testSkin();
             BarterScreen barter = new BarterScreen(skin, UiTestSupport.mockPanel(),
                 UiTestSupport.mockThinPanel(), null, null);
@@ -155,6 +203,38 @@ class ScreenContainmentTest {
             Stage stage = UiTestSupport.layoutAt(barter, size[0], size[1]);
             check(barter, stage, "barter at " + size[0] + "x" + size[1]);
         }
+        // Short-stage probe (test font packs shorter than the game
+        // font, so the preview-size overflow needs forcing): a
+        // stage just below packed height must shrink the lists
+        // instead of pushing Offer/Cancel over the bottom border.
+        Skin skin = UiTestSupport.testSkin();
+        BarterScreen tall = barterShown(skin);
+        UiTestSupport.layoutAt(tall, 1280f, 720f);
+        for (Table t : UiTestSupport.findAll(tall.root(), Table.class)) {
+            t.validate();
+        }
+        float packedH = UiTestSupport.windowOf(tall).getHeight();
+        BarterScreen shortBarter = barterShown(skin);
+        Stage shortStage = UiTestSupport.layoutAt(shortBarter, 640f, packedH - 16f);
+        check(shortBarter, shortStage, "barter short stage");
+    }
+
+    private static BarterScreen barterShown(Skin skin) {
+        BarterScreen barter = new BarterScreen(skin, UiTestSupport.mockPanel(),
+            UiTestSupport.mockThinPanel(), null, null);
+        barter.setListener(new BarterScreen.Listener() {
+            @Override public void onBuyRow(int index) { }
+            @Override public void onSellRow(int index) { }
+            @Override public void onPileRow(boolean buying, int index) { }
+            @Override public void onOffer() { }
+            @Override public void onCancel() { }
+            @Override public void onPaneClosed() { }
+        });
+        barter.show("Sellus Gravius",
+            List.of("Iron Sword - 100"), List.of("Bread - 5"),
+            List.of(), List.of(),
+            "Gold: 10", "Gold: 50", "Balance: 0", "", skin);
+        return barter;
     }
 
     @Test
@@ -174,6 +254,71 @@ class ScreenContainmentTest {
             Stage stage = UiTestSupport.layoutAt(book, size[0], size[1]);
             check(book, stage, "book at " + size[0] + "x" + size[1]);
         }
+    }
+
+    @Test
+    void bookTextInsidePageMargins() {
+        // Visible page text must sit inside the readable area
+        // (page rect shrunk by BookWindowScreen text margins);
+        // split-block fragments are clipped to the page rect
+        // before comparing, horizontally and at the bottom.
+        Skin skin = UiTestSupport.testSkin();
+        BookFormatter formatter = new BookFormatter(UiScreensTest.FAKE, UiScreensTest.FAKE,
+            UiScreensTest.FAKE);
+        BookWindowScreen book = new BookWindowScreen(skin, UiTestSupport.mockPanel(), null, null,
+            BookWindowScreen.SoundHook.NO_OP, formatter, null, 240, 320);
+        book.setListener(new BookWindowScreen.Listener() {
+            @Override public void onCloseRequest() { }
+            @Override public void onTake() { }
+        });
+        book.showMarkup("Test Book", "It was a bright cold day in December. ".repeat(30),
+            true, false);
+        UiTestSupport.layoutAt(book, 800f, 600f);
+        for (Table t : UiTestSupport.findAll(book.root(), Table.class)) {
+            t.validate();
+        }
+        int checked = 0;
+        for (ClippedGroup page : UiTestSupport.findAll(book.root(), ClippedGroup.class)) {
+            if (!page.isVisible()) {
+                continue;
+            }
+            Vector2 p0 = page.localToStageCoordinates(new Vector2(0, 0));
+            Vector2 p1 = page.localToStageCoordinates(
+                new Vector2(page.getWidth(), page.getHeight()));
+            float pageMinX = Math.min(p0.x, p1.x), pageMaxX = Math.max(p0.x, p1.x);
+            float pageMinY = Math.min(p0.y, p1.y), pageMaxY = Math.max(p0.y, p1.y);
+            for (Label label : UiTestSupport.findAll(page, Label.class)) {
+                if (!label.isVisible()) {
+                    continue;
+                }
+                Vector2 a0 = label.localToStageCoordinates(new Vector2(0, 0));
+                Vector2 a1 = label.localToStageCoordinates(
+                    new Vector2(label.getWidth(), label.getHeight()));
+                float rawMinX = Math.min(a0.x, a1.x), rawMaxX = Math.max(a0.x, a1.x);
+                float rawMinY = Math.min(a0.y, a1.y);
+                float lx = Math.max(rawMinX, pageMinX);
+                float rx = Math.min(rawMaxX, pageMaxX);
+                float by = Math.max(rawMinY, pageMinY);
+                if (rx <= lx) {
+                    continue;
+                }
+                float eps = 1.5f;
+                assertTrue(lx >= pageMinX + BookWindowScreen.TEXT_MARGIN_X - eps
+                        && rx <= pageMaxX - BookWindowScreen.TEXT_MARGIN_X + eps,
+                    "book text outside readable side margins: [" + lx + "," + rx
+                        + "] page [" + pageMinX + "," + pageMaxX + "]");
+                // Split-paragraph fragments clip at the page bottom
+                // by design; the bottom margin binds labels that
+                // lie fully inside the page vertically.
+                if (rawMinY >= pageMinY - eps) {
+                    assertTrue(by >= pageMinY + BookWindowScreen.TEXT_MARGIN_BOTTOM - eps,
+                        "book text below readable bottom margin: " + by
+                            + " page bottom " + pageMinY);
+                }
+                checked++;
+            }
+        }
+        assertTrue(checked > 0, "book text labels must exist");
     }
 
     @Test

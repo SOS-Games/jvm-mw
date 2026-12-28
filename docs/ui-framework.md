@@ -166,7 +166,19 @@ screen looks wrong.
 - **Containment tests** (`ScreenContainmentTest`, plus the
   inventory and character copies in `InventoryInteractionTest`)
   fail when any actor leaks outside its parent or its window
-  frame at 1280x720 and 800x600. Scroll-pane content and
+  frame, or intrudes into a container border: parent and
+  window bounds shrink by their background insets, so an
+  element crossing a box border fails even inside the parent
+  rect (a deliberate-intrusion probe pins this). Checked at
+  1280x720 and 800x600, plus the 640x480 preview stage for
+  barter and dialogue (both overflowed there: barter lists
+  now shrink instead of pushing Offer/Cancel over the bottom
+  border, dialogue history shrinks instead of covering the
+  right border). A short-stage probe pins barter shrink
+  below packed height regardless of font metrics. Book text
+  has its own pin: visible page labels must sit inside the
+  readable area (page rect shrunk by the text margins from
+  the upstream book layout). Scroll-pane content and
   scissor-clipped page fragments are exempt by rule, not by
   omission: they overflow their viewport by design.
 - **Geometry regression tests** (`InventoryWindowGeometryTest`)
@@ -182,8 +194,10 @@ screen looks wrong.
   with synthetic input (clicks, drags, pin toggles).
 
 Containment checks bounds, not paint order. A scrollbar that
-paints over a border has perfectly contained bounds — that
-class of bug is caught by captures (below), not by these tests.
+paints over a border inside its parent's inner rect has
+perfectly contained bounds — that class of bug is caught by
+captures (below), not by these tests. Bounds against the
+border itself are checked (the inset shrink above).
 
 ### 2. Screenshot tours (one command)
 
@@ -199,6 +213,11 @@ screen twice in one launch:
 Single screens capture the same way (`ui geo <screen>`,
 `ui gray <screen>`). Zoomed crops settle the small stuff:
 2px lines and flush borders are invisible at full-screen size.
+
+The tour also covers the boot main menu, the options window
+(default Video tab), and the save dialog (over synthetic
+slots, never the real save store): `ui-mainmenu`,
+`ui-settings`, `ui-savegame` (likewise single-screen args).
 
 `ui overlap` runs the same tour once, drawing real textures
 with the geo borders stroked on top in the same frame:
@@ -228,6 +247,20 @@ deterministic on a given machine: same code, same pixels.
 
 ### In game
 
+- Boot menu first (chargen boot): New starts character
+  creation, Load opens the save dialog, Options opens the
+  settings window. In game, Esc opens the same main menu in
+  its running form: Return (close, re-catches the mouse),
+  New, Save, Load (only when saves exist), Options, Data
+  Files, Exit. Opening it pauses gameplay input like other
+  mode screens.
+- Options has five tabs: Video, Audio, Gameplay, Controls,
+  and Custom. Custom carries our own DebugVars settings
+  (render levers, groundcover, combat toggles, Lua off by
+  default, and friends); every bound key is persisted to the
+  user settings layer on OK/Cancel-close and re-applied at
+  boot, with catalog defaults equal to the DebugVars
+  defaults so an untouched profile boots unchanged.
 - `jvmmw.debug.ui=<name>` opens one screen by name, with
   synthetic snapshot data, for exercising a screen without
   playing to it.

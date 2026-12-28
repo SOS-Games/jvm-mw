@@ -35,6 +35,7 @@ public final class Lwjgl3Launcher {
         config.setOpenGLEmulation(Lwjgl3ApplicationConfiguration.GLEmulation.GL30, 3, 3);
         JvmMwApp app = new JvmMwApp();
         app.setStartupArgs(args);
+        app.setGamepadPoller(new GlfwGamepadPoller(app));
         config.setWindowListener(new Lwjgl3WindowAdapter() {
             @Override
             public void focusLost() {

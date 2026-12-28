@@ -936,8 +936,13 @@ public final class InventoryWindow extends UiScreen {
         com.badlogic.gdx.scenes.scene2d.Stage stage = root().getStage();
         int viewW = stage != null ? (int) stage.getWidth() : (int) root().getWidth();
         int viewH = stage != null ? (int) stage.getHeight() : (int) root().getHeight();
-        itemTooltip.show(ItemTooltipText.buildText(stack.obj, stack.count,
-            ItemTooltipText.BuildInputs.EMPTY), true, (int) stageX, (int) stageY, viewW, viewH);
+        ItemTooltipText.BuildInputs inputs = new ItemTooltipText.BuildInputs(
+            stack.obj.icon == null ? "" : stack.obj.icon, "", null,
+            stack.enchantCharge, false, null, "", false, false,
+            stack.hasItemHealth, stack.itemHealth, 0, "", null,
+            stack.maxEnchantCharge, stack.enchantType);
+        itemTooltip.show(ItemTooltipText.buildText(stack.obj, stack.count, inputs),
+            true, (int) stageX, (int) stageY, viewW, viewH);
     }
 
     private void startItemDrag(int index, float stageX, float stageY) {

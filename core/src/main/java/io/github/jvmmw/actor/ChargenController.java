@@ -86,6 +86,14 @@ public final class ChargenController {
         default void onLoadGame() {
         }
 
+        /** Main-menu Save pressed (in-game only); the integrator pushes its shell. */
+        default void onSaveGame() {
+        }
+
+        /** Main-menu Return pressed (in-game only); the integrator closes the menu. */
+        default void onReturnGame() {
+        }
+
         /** Main-menu Options pressed; the integrator pushes its shell. */
         default void onOptions() {
         }
@@ -825,6 +833,18 @@ public final class ChargenController {
         }
     }
 
+    private void handleSaveGame() {
+        if (callback != null) {
+            callback.onSaveGame();
+        }
+    }
+
+    private void handleReturnGame() {
+        if (callback != null) {
+            callback.onReturnGame();
+        }
+    }
+
     private void handleOptions() {
         if (callback != null) {
             callback.onOptions();
@@ -1140,6 +1160,16 @@ public final class ChargenController {
         @Override
         public void onLoad() {
             handleLoadGame();
+        }
+
+        @Override
+        public void onSave() {
+            handleSaveGame();
+        }
+
+        @Override
+        public void onReturn() {
+            handleReturnGame();
         }
 
         @Override

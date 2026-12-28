@@ -383,7 +383,11 @@ public final class DialogueWindowScreen extends UiScreen {
         Table content = new Table(skin);
         // History box insets (2px a side) come out of the wider
         // cell so the 400px typeset viewport is unchanged.
-        content.add(historyScroll).width(HISTORY_WIDTH + 4f).height(HISTORY_HEIGHT).padRight(8f);
+        // History absorbs width when the stage clamps the window
+        // (its pane scrolls), so the right column never pushes
+        // over the window's right border.
+        content.add(historyScroll).width(HISTORY_WIDTH + 4f).height(HISTORY_HEIGHT)
+            .fillX().expandX().minWidth(180f).padRight(8f);
         content.add(right);
         body.add(content);
         window.pack();

@@ -3,15 +3,22 @@ package io.github.jvmmw.ui;
 import io.github.sosgames.engine.ui.UiStack;
 
 import io.github.jvmmw.esm.EsmEffect;
+import io.github.jvmmw.esm.EsmEnchantment;
 import io.github.jvmmw.esm.ItemTooltipText;
 import io.github.jvmmw.esm.ItemTooltipText.ToolTipInfo;
 
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 
 import java.util.List;
@@ -28,8 +35,9 @@ import java.util.List;
  * <p>Effect lines compose through stage-1 {@code EffectLine} when the
  * integrator supplies effect metadata via {@link EffectFormatter};
  * without one, effects render as their raw ids. The enchanted charge
- * bar (:541-576) needs the enchantment's max charge, which ToolTipInfo
- * does not carry; the remaining charge prints as a text line instead.</p>
+ * bar (:541-576) renders when ToolTipInfo carries the enchantment type
+ * (WhenStrikes/WhenUsed) and max charge; otherwise the remaining charge
+ * prints as a text line.</p>
  */
 public final class ItemTooltip extends Group {
     /** Resolves one effect line; null metadata falls back to the effect id. */
@@ -147,7 +155,7 @@ public final class ItemTooltip extends Group {
     // OpenMW tooltips.cpp:397-642 @ f4bec41 (createToolTip), item path only:
     // leading-newline strip (:416-420), caption, text, notes (:479-498),
     // effects (:500-520), extra (:579-595). Owned skin (:401-408) tints
-    // the box; the enchant charge bar becomes a text line (class note).
+    // the box; the charge bar renders for strike/use enchants (class note).
     private void render(ToolTipInfo info, boolean owned) {
         box.clear();
         box.setColor(owned ? 1f : 0.85f, owned ? 0.85f : 1f, owned ? 0.85f : 1f, 1f);
@@ -176,7 +184,19 @@ public final class ItemTooltip extends Group {
         for (String line : effectLines(info.effects)) {
             box.add(new Label(line, skin)).align(Align.left).row();
         }
-        if (!info.enchant.isEmpty() && info.remainingEnchantCharge >= 0) {
+        boolean chargeBarType = info.enchantType == EsmEnchantment.WHEN_STRIKES
+            || info.enchantType == EsmEnchantment.WHEN_USED;
+        if (chargeBarType && info.maxEnchantCharge > 0) {
+            int charge = info.remainingEnchantCharge < 0
+                ? info.maxEnchantCharge : info.remainingEnchantCharge;
+            float fraction = Math.max(0f, Math.min(1f, (float) charge / info.maxEnchantCharge));
+            Table chargeRow = new Table(skin);
+            chargeRow.add(new Label("#{sCharges}", skin)).padRight(5f);
+            Image bar = new Image(white());
+            bar.setColor(Color.valueOf("558855"));
+            chargeRow.add(bar).width(Math.max(1f, fraction * 199f)).height(12f).align(Align.left);
+            box.add(chargeRow).align(Align.center).row();
+        } else if (!info.enchant.isEmpty() && info.remainingEnchantCharge >= 0) {
             box.add(new Label("#{sCharges}: " + info.remainingEnchantCharge, skin))
                 .align(Align.center).row();
         }
@@ -195,9 +215,20 @@ public final class ItemTooltip extends Group {
     }
 
     private int enchantTypeOf(ToolTipInfo info) {
-        // Cast-kind line only; the enchantment record lookup (:422-438)
-        // belongs to the integrator's BuildInputs, noted in unresolved.
-        return -1;
+        return info.enchantType;
+    }
+
+    private static TextureRegionDrawable whitePixel;
+
+    private static TextureRegionDrawable white() {
+        if (whitePixel == null) {
+            Pixmap pixmap = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
+            pixmap.setColor(1f, 1f, 1f, 1f);
+            pixmap.fill();
+            whitePixel = new TextureRegionDrawable(new TextureRegion(new Texture(pixmap)));
+            pixmap.dispose();
+        }
+        return whitePixel;
     }
 
     private List<String> effectLines(List<EsmEffect> effects) {

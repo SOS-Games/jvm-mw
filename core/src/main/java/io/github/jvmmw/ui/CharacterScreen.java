@@ -265,7 +265,9 @@ public final class CharacterScreen extends UiScreen {
         float contentW = Math.max(0f, w - inL - inR);
         float thinT = boxBackground == null ? 0f : boxBackground.getTopHeight();
         float thinB = boxBackground == null ? 0f : boxBackground.getBottomHeight();
-        float contentH = Math.max(0f, h - inT - UiWindow.CAPTION_H - inB - thinT - thinB);
+        // Panel top border (inT), caption row, and the top bar's
+        // bottom edge strip (inT again) all consume height.
+        float contentH = Math.max(0f, h - inT - UiWindow.CAPTION_H - inT - inB - thinT - thinB);
         // statswindow.cpp:104-139 @ f4bec41 (onWindowResize pane split).
         float[] panes = UiScale.statsPanes(w);
         float leftW = panes[0];
@@ -273,7 +275,7 @@ public final class CharacterScreen extends UiScreen {
         float boxW = Math.max(60f, leftW - BOX_GAP);
         float innerW = Math.max(40f, boxW - 2f * BOX_PAD);
         float barW = Math.max(36f, innerW - VITAL_LABEL_W - 8f);
-        float designContentH = Math.max(1f, WINDOW_H - inT - UiWindow.CAPTION_H - inB - thinT - thinB);
+        float designContentH = Math.max(1f, WINDOW_H - inT - UiWindow.CAPTION_H - inT - inB - thinT - thinB);
         float k = contentH / designContentH;
         float vitalsH = Math.max(54f, 62f * k);
         float levelH = Math.max(54f, 62f * k);

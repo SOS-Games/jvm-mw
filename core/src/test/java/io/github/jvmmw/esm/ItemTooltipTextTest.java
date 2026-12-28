@@ -27,7 +27,7 @@ class ItemTooltipTextTest {
     private static BuildInputs inputs(String icon, String soulId, String soulName,
                                       boolean gold, boolean key) {
         return new BuildInputs(icon, soulId, soulName, -1f, false, null, "",
-            gold, key, false, 0, 0, "", null);
+            gold, key, false, 0, 0, "", null, -1f, -1);
     }
 
     @Test
@@ -207,10 +207,12 @@ class ItemTooltipTextTest {
         helm.enchantId = "ench_helm";
         BuildInputs in = new BuildInputs("", "", null, 42.9f, true,
             new CellRefInfo("Marta", "", "", -1, "", List.of(), ""), "helm_script",
-            false, false, true, 150, 12, "#{sHeavy}", List.of());
+            false, false, true, 150, 12, "#{sHeavy}", List.of(), 100f, EsmEnchantment.WHEN_STRIKES);
         ToolTipInfo info = ItemTooltipText.buildText(helm, 1, in);
         assertEquals("ench_helm", info.enchant);
         assertEquals(42, info.remainingEnchantCharge); // (int) 42.9 truncates
+        assertEquals(100, info.maxEnchantCharge);
+        assertEquals(EsmEnchantment.WHEN_STRIKES, info.enchantType);
         assertEquals("\n#{sArmorRating}: 12"
             + "\n#{sCondition}: 150/200"
             + "\n#{sWeight}: 0 (#{sHeavy})", info.text);

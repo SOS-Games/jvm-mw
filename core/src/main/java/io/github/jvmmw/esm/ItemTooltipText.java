@@ -32,6 +32,8 @@ public final class ItemTooltipText {
         public int imageSize = 32;
         public String enchant = "";
         public int remainingEnchantCharge = -1;
+        public int maxEnchantCharge = -1;
+        public int enchantType = -1;
         public final List<EsmEffect> effects = new ArrayList<>();
         public final List<String> notes = new ArrayList<>();
         public boolean isPotion;
@@ -306,9 +308,10 @@ public final class ItemTooltipText {
                               float enchantCharge, boolean fullHelp, CellRefInfo cellRef,
                               String scriptId, boolean gold, boolean key,
                               boolean hasItemHealth, int itemHealth, int armorRating,
-                              String armorTypeText, List<EsmEffect> effectLines) {
+                              String armorTypeText, List<EsmEffect> effectLines,
+                              float maxEnchantCharge, int enchantType) {
         public static final BuildInputs EMPTY = new BuildInputs(
-            "", "", null, -1f, false, null, "", false, false, false, 0, 0, "", null);
+            "", "", null, -1f, false, null, "", false, false, false, 0, 0, "", null, -1f, -1);
     }
 
     /**
@@ -385,6 +388,8 @@ public final class ItemTooltipText {
             if (obj.enchantId != null && !obj.enchantId.isEmpty()) {
                 info.enchant = obj.enchantId;
                 info.remainingEnchantCharge = (int) in.enchantCharge();
+                info.maxEnchantCharge = (int) in.maxEnchantCharge();
+                info.enchantType = in.enchantType();
             }
         }
         if (in.fullHelp()) {

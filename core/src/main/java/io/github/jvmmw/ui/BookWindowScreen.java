@@ -75,6 +75,27 @@ public final class BookWindowScreen extends UiScreen {
     private static final int DEFAULT_PAGE_WIDTH = 240;
     private static final int DEFAULT_PAGE_HEIGHT = 320;
 
+    // Readable-area margins inside each page actor, from the
+    // upstream page widgets (openmw_book.layout:47-48 @ f4bec41:
+    // LeftPage inner+30 of 250 wide, RightPage ending 24 short,
+    // both 15 from the top of 328), scaled to 240x320 pages and
+    // widened to the measured dark edge gradient of the fitted
+    // spread texture (capture scan: dark columns reach ~13% of
+    // the frame width; 48 clears them at pref and stretched
+    // window sizes, symmetric so both pages share one value).
+    // Top 15*(320/328) ~ 14. Text wraps inside these margins.
+    static final int TEXT_MARGIN_X = 48;
+    static final int TEXT_MARGIN_TOP = 14;
+    static final int TEXT_MARGIN_BOTTOM = 10;
+
+    private int textWidth() {
+        return Math.max(1, pageWidth - 2 * TEXT_MARGIN_X);
+    }
+
+    private int textHeight() {
+        return Math.max(1, pageHeight - TEXT_MARGIN_TOP - TEXT_MARGIN_BOTTOM);
+    }
+
     private final Skin skin;
     private final Table window;
     private final Table body;
@@ -282,7 +303,7 @@ public final class BookWindowScreen extends UiScreen {
             throw new IllegalStateException("BookWindowScreen: no BookFormatter configured");
         }
         setTitle(bookTitle);
-        BookFormatter.Result result = formatter.markupToPages(markup, pageWidth, pageHeight, shrinkTextAtLastTag);
+        BookFormatter.Result result = formatter.markupToPages(markup, textWidth(), textHeight(), shrinkTextAtLastTag);
         pageGroups.clear();
         currentPage = 0;
         for (BookFormatter.Page page : result.pages) {
@@ -311,8 +332,10 @@ public final class BookWindowScreen extends UiScreen {
             Label label = runLabel(text, skin, run.style.fontName, run.style.normalColour);
             int lineHeight = Math.max(1, line.rect.height());
             label.setSize(Math.max(1, run.right - run.left), lineHeight);
-            label.setPosition(section.rect.left + line.rect.left + run.left,
-                height - (line.rect.top - page.first()) - lineHeight);
+            // Callers typeset at textWidth/textHeight; the same
+            // margins inset the runs inside the page actor.
+            label.setPosition(TEXT_MARGIN_X + section.rect.left + line.rect.left + run.left,
+                height - TEXT_MARGIN_TOP - (line.rect.top - page.first()) - lineHeight);
             group.addActor(label);
         });
         return group;
@@ -336,9 +359,10 @@ public final class BookWindowScreen extends UiScreen {
                 Label label = runLabel(textBlock.text, skin, textBlock.font, textBlock.colour);
                 label.setWrap(true);
                 label.setAlignment(alignOf(textBlock.align));
-                label.setWidth(pageWidth);
+                label.setWidth(textWidth());
                 label.setHeight(Math.max(1, label.getPrefHeight()));
-                label.setPosition(0, height - blockTop - label.getHeight());
+                label.setPosition(TEXT_MARGIN_X,
+                    height - TEXT_MARGIN_TOP - blockTop - label.getHeight());
                 group.addActor(label);
             } else if (block instanceof BookFormatter.ImageBlock imageBlock) {
                 if (blockTop + imageBlock.height <= 0 || blockTop >= height) {
@@ -348,12 +372,14 @@ public final class BookWindowScreen extends UiScreen {
                 if (drawable != null) {
                     Image image = new Image(drawable);
                     image.setSize(imageBlock.width, imageBlock.height);
-                    image.setPosition(imageBlock.left, height - blockTop - imageBlock.height);
+                    image.setPosition(TEXT_MARGIN_X + imageBlock.left,
+                        height - TEXT_MARGIN_TOP - blockTop - imageBlock.height);
                     group.addActor(image);
                 } else {
                     Label label = runLabel("[image: " + imageBlock.src + "]", skin, null, null);
                     label.setSize(Math.max(1, imageBlock.width), Math.max(1, imageBlock.height));
-                    label.setPosition(imageBlock.left, height - blockTop - imageBlock.height);
+                    label.setPosition(TEXT_MARGIN_X + imageBlock.left,
+                        height - TEXT_MARGIN_TOP - blockTop - imageBlock.height);
                     group.addActor(label);
                 }
             }

@@ -527,9 +527,9 @@ public final class DebugVars {
         shared.register("mercantile", () -> Float.toString(mercantile), DebugVars::writeMercantile);
         shared.register("merchantGold", () -> Float.toString(merchantGold), DebugVars::writeMerchantGold);
         shared.register("activateDist", () -> Float.toString(activateDist), DebugVars::writeActivateDist);
-        shared.register("shadowBoxHalf", () -> Float.toString(shadowBoxHalf), null);
-        shared.register("shadowBias", () -> Float.toString(shadowBias), null);
-        shared.register("shadowNormalBias", () -> Float.toString(shadowNormalBias), null);
+        shared.register("shadowBoxHalf", () -> Float.toString(shadowBoxHalf), DebugVars::writeShadowBoxHalf);
+        shared.register("shadowBias", () -> Float.toString(shadowBias), DebugVars::writeShadowBias);
+        shared.register("shadowNormalBias", () -> Float.toString(shadowNormalBias), DebugVars::writeShadowNormalBias);
         shared.register("music", () -> music ? "1" : "0", DebugVars::writeMusic);
         shared.register("musicVolume", () -> Float.toString(musicVolume), DebugVars::writeMusicVolume);
         shared.register("guiScale", () -> Float.toString(guiScale), DebugVars::writeGuiScale);
@@ -537,7 +537,10 @@ public final class DebugVars {
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
         shared.register("crime", () -> crime ? "1" : "0", DebugVars::writeCrime);
+        shared.register("lua", () -> lua ? "1" : "0", DebugVars::writeLua);
         shared.register("luaProfile", () -> luaProfile ? "1" : "0", DebugVars::writeLuaProfile);
+        shared.register("precipOcclusion", () -> precipOcclusion ? "1" : "0", DebugVars::writePrecipOcclusion);
+        shared.register("sunglare", () -> sunglare ? "1" : "0", DebugVars::writeSunglare);
         shared.register("particles", () -> particles ? "1" : "0", DebugVars::writeParticles);
         shared.register("gpuSkinning", () -> gpuSkinning ? "1" : "0", DebugVars::writeGpuSkinning);
         shared.register("balancedCombat", () -> balancedCombat ? "1" : "0", DebugVars::writeBalancedCombat);
@@ -610,6 +613,51 @@ public final class DebugVars {
 
     private static void writeBloom(String raw) {
         bloom = parseOn(raw);
+    }
+
+    private static void writeLua(String raw) {
+        lua = parseOn(raw);
+    }
+
+    private static void writePrecipOcclusion(String raw) {
+        precipOcclusion = parseOn(raw);
+    }
+
+    private static void writeSunglare(String raw) {
+        sunglare = parseOn(raw);
+    }
+
+    private static void writeShadowBoxHalf(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                shadowBoxHalf = Math.max(500f, Math.min(10000f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeShadowBias(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                shadowBias = Math.max(0f, Math.min(0.01f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeShadowNormalBias(String raw) {
+        try {
+            float value = Float.parseFloat(raw.trim());
+            if (Float.isFinite(value)) {
+                shadowNormalBias = Math.max(0.5f, Math.min(10f, value));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
     }
 
     private static void writeBloomThreshold(String raw) {
