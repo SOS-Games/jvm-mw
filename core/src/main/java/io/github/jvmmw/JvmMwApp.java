@@ -462,10 +462,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             calendar.getGameHour(), calendar.getDaysPassed(),
             (int) gmstFloatOr("iMonthsToRespawn", 4),
             id -> barterObject(id), playerMaxCharge());
-        // Batch BQ: ungated actor sibling. Death stamps do not
-        // exist yet (no CreatureStats.mTimeOfDeath in Java), so
-        // the stamp supplier is fail-open null until kill-time
-        // stamping lands; the pass itself is live and tested.
+        // Batch BQ: ungated actor sibling. Batch BR stamps kills
+        // from the game clock (actor stamps win over the ref
+        // supplier; null only for actors restored without one).
+        cellBuilder.setDeathStampSupplier(
+            () -> new io.github.jvmmw.save.CellRespawnState.Stamp(
+                calendar.getGameHour(), calendar.getDaysPassed()));
         cellBuilder.runActorRespawnPass(calendar.getGameHour(), calendar.getDaysPassed(),
             gmstFloatOr("fCorpseRespawnDelay", 72f), gmstFloatOr("fCorpseClearDelay", 72f),
             ref -> null);
@@ -754,6 +756,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (spellHasRange(spell, 0)) {
                 cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, false, false);
                 cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+                landPlayerMark(spell.effects);
             }
             // Touch lines land on the ACTIVATOR (actiontrap.cpp:28-33 +
             // spellcasting.cpp:439 @ f4bec41), never a looked-at bystander.
@@ -1141,6 +1144,9 @@ public final class JvmMwApp extends ApplicationAdapter {
     private volatile String walkParseError;
     private volatile int walkErrorGen;
     private CellSceneBuilder walkBuilder;
+    /** Batch BR: replaced builder whose leaving-collision removal
+     * and dispose spread across frames (hitchSmooth gate on). */
+    private CellSceneBuilder walkPendingOld;
     private EsmFile.LoadedCell walkIncoming;
     private boolean walkStepping;
     private final Set<String> takenKeys = new HashSet<>();
@@ -3157,6 +3163,17 @@ public final class JvmMwApp extends ApplicationAdapter {
                 return;
             }
         }
+        if (walkPendingOld != null) {
+            if (!cellBuilder.removeLeavingCollisionBudgeted(walkPendingOld,
+                    System.nanoTime(), LOAD_BUDGET_PLAY_NS)) {
+                return;
+            }
+            if (!cellBuilder.bulletLive()) {
+                cellBuilder.attachLiveCollision();
+            }
+            walkPendingOld.dispose();
+            walkPendingOld = null;
+        }
         if (!walkStepping || walkBuilder == null) {
             return;
         }
@@ -3168,8 +3185,14 @@ public final class JvmMwApp extends ApplicationAdapter {
                 return;
             }
             long swapStart = System.nanoTime();
+            // Batch BR walk-swap spread: kept-tile commit pumps
+            // across frames before the root installs (gate off =
+            // legacy one-shot inside the twin). Old root renders
+            // meanwhile; kept children move out progressively.
+            if (!walkBuilder.commitKeptTilesBudgeted(stepStart, LOAD_BUDGET_PLAY_NS)) {
+                return;
+            }
             SceneNode nextRoot = walkBuilder.end();
-            walkBuilder.commitKeptTiles();
             walkBuilder.takeWanderFrom(cellBuilder);
             profiler.addWalkGpuNs(System.nanoTime() - swapStart);
             CellSceneBuilder old = cellBuilder;
@@ -3188,16 +3211,18 @@ public final class JvmMwApp extends ApplicationAdapter {
             lastWalkGx = loadedCell.gridX;
             lastWalkGy = loadedCell.gridY;
             currentVfs = loadedCell.name + " (" + loadedCell.gridX + "," + loadedCell.gridY + ")";
-            cellBuilder.removeLeavingCollision(old);
-            if (!cellBuilder.bulletLive()) {
+            // Batch BR: leaving-collision removal spreads across
+            // frames from walkPendingOld (pumped above); attach
+            // and dispose follow completion there.
+            if (old != null) {
+                walkPendingOld = old;
+            } else if (!cellBuilder.bulletLive()) {
                 cellBuilder.attachLiveCollision();
             }
             keepWalkCamera();
             applyExteriorCycle(cellBuilder.lighting);
             Gdx.app.log("JVM-MW", cellBuilder.log.toString());
-            if (old != null) {
-                old.dispose();
-            }
+            // old disposes in the walkPendingOld pump above.
             profiler.setWalkSwapNs(System.nanoTime() - swapStart);
             walkHudHold = 0.45f;
             PerfTrace.finishLoad();
@@ -4027,6 +4052,30 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     /** Player as a spell caster for potion and ingredient delivery (no spell record, so the uncapped chance reads 0). */
+    /**
+     * Batch BR: a Mark line landing on the player stores the
+     * marked position (spelleffects.cpp:497-505 @ f4bec41).
+     * Teleporting is always enabled in this port today, so the
+     * disabled-teleport gate passes; the sTeleportDisabled
+     * message arrives with that setting if it ever exists.
+     */
+    private void landPlayerMark(java.util.List<io.github.jvmmw.esm.EsmEffect> lines) {
+        if (lines == null || loadedCell == null || playerStats == null) {
+            return;
+        }
+        for (io.github.jvmmw.esm.EsmEffect line : lines) {
+            if (line.effectId != MagicRules.EFFECT_MARK) {
+                continue;
+            }
+            boolean interior = loadedCell.interior;
+            var candidate = new io.github.jvmmw.actor.PlayerMarkedPosition.MarkedPosition(
+                (float) eye.x, (float) -eye.z, (float) eye.y, yaw,
+                interior ? loadedCell.name : "", "", interior);
+            playerStats.markedPosition().tryMark(line.effectId, true, true, candidate);
+            return;
+        }
+    }
+
     private MagicRules.Caster playerCaster() {
         double fatigueTerm = CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue);
         double sound = cellBuilder == null ? 0 : cellBuilder.playerEffectAggregate(MagicRules.EFFECT_SOUND);
@@ -4105,6 +4154,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (spellHasRange(spell, 0)) {
             cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, true, false);
             cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+            landPlayerMark(spell.effects);
         }
         if (spellHasRange(spell, 1)) {
             float reach = (float) CombatRules.meleeReach(false, 0.0);
@@ -4335,6 +4385,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (spellHasRange(spell, 0)) {
             cellBuilder.applyPlayerSpell(spell.effects, 0, mgefs, spell.id, caster, true, false);
             cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+            landPlayerMark(spell.effects);
         }
         if (spellHasRange(spell, 1)) {
             float reach = (float) CombatRules.meleeReach(false, 0.0);
@@ -13658,6 +13709,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 cellBuilder.applyPlayerSpell(obj.effects, -1, loadedCell.magicEffectsByIndex,
                     obj.id, playerCaster(), true, true);
                 cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+                landPlayerMark(obj.effects);
             }
         } else if (UseRules.isIngredient(obj)) {
             // OpenMW spellcasting.cpp:446-474 @ f4bec41 (cast ingredient)
@@ -13682,6 +13734,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 // OpenMW spellcasting.cpp:450 @ f4bec41: ingredients are Stackable.
                 cellBuilder.applyPlayerSpell(List.of(line), 0, mgefs, obj.id, playerCaster(), true, true);
                 cellBuilder.tickPlayerEffects(0f, playerVitals, playerStats.stats());
+                landPlayerMark(List.of(line));
                 // OpenMW actioneat.cpp:13-14 @ f4bec41: Alchemy trains only
                 // when the consume cast lands.
                 playerSkillUsed(PlayerStats.SKILL_ALCHEMY, SkillRules.USE_ALCHEMY_USE_INGREDIENT, 1f);
@@ -13951,6 +14004,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             feedInteriorMap(tesX, tesY, dirX, dirY);
         } else {
             feedExteriorMap(tesX, tesY, dirX, dirY);
+        }
+        if (playerStats != null) {
+            // Batch BR: marked-position marker feed (exterior
+            // worldspace is the mainland "" in Morrowind data).
+            mapScreen.setMarkedPosition(playerStats.markedPosition().getMarkedPosition(),
+                loadedCell.interior ? loadedCell.name : "", "", loadedCell.interior);
         }
         feedGlobalMap(tesX, tesY, dirX, dirY);
         String title = loadedCell.name != null && !loadedCell.name.isEmpty()

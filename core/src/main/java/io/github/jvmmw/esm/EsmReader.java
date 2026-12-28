@@ -28,6 +28,8 @@ public final class EsmReader {
     private boolean subCached;
     private String recName = "";
     private String subName = "";
+    /** Flags of the most recent record header (upstream {@code mRecordFlags}, esmreader.hpp:380 @ f4bec41). */
+    private int recordFlags;
     /** String decoding for this reader; WINDOWS_1252 until the app threads the data encoding. */
     private TextEncoding encoding = TextEncoding.WINDOWS_1252;
     /**
@@ -156,10 +158,16 @@ public final class EsmReader {
         int size = buf.getInt();
         buf.getInt(); // unused
         int flags = buf.getInt();
+        recordFlags = flags;
         leftRec = size;
         leftFile -= 12;
         leftFile -= leftRec;
         return flags;
+    }
+
+    /** Flags of the current record header ({@code getRecordFlags}, esmreader.hpp:362 @ f4bec41). */
+    public int getRecordFlags() {
+        return recordFlags;
     }
 
     public void skipRecord() {

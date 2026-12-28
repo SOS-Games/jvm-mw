@@ -62,6 +62,13 @@ public final class LocalMapView extends Group {
     }
 
     /**
+     * The Mark-spell plotted position (mapwindow.cpp:743-751 @ f4bec41,
+     * 8px, no mouse focus), in canvas pixels at the current widget size.
+     */
+    public record MarkedPlotted(int pixelX, int pixelY) {
+    }
+
+    /**
      * One cell segment picture plus its fog grid (null fog = no
      * fog state yet, drawn opaque black like upstream's missing
      * fog texture). {@code argb} is square, row 0 at the north
@@ -97,16 +104,20 @@ public final class LocalMapView extends Group {
     private final Label playerArrow;
     private final List<Label> markerLabels = new ArrayList<>();
     private final List<Image> doorImages = new ArrayList<>();
+    private final List<Image> markedImages = new ArrayList<>();
     private final Map<Long, Image> cellImages = new HashMap<>();
     private final Map<Long, Texture> cellTextures = new HashMap<>();
     private final Map<Long, int[]> cellTextureSource = new HashMap<>();
     private final Map<Long, Image> fogImages = new HashMap<>();
     private final Map<Long, Texture> fogTextures = new HashMap<>();
     private Texture doorTexture;
+    private Texture markedTexture;
+    private boolean markedTried;
     private final java.util.EnumMap<io.github.jvmmw.actor.DetectMarksRules.Kind, Texture> detectTextures =
         new java.util.EnumMap<>(io.github.jvmmw.actor.DetectMarksRules.Kind.class);
     private List<PlottedMarker> plotted = List.of();
     private List<DoorPlotted> doors = List.of();
+    private List<MarkedPlotted> marked = List.of();
     private MarkerListener markerListener;
     private ZoomLimitListener zoomLimitListener;
     private int tapCount;
@@ -336,6 +347,11 @@ public final class LocalMapView extends Group {
         return List.copyOf(plotted);
     }
 
+    /** Marked positions plotted by the last {@link #show} call, as a copy. */
+    public List<MarkedPlotted> markedPlotted() {
+        return List.copyOf(marked);
+    }
+
     /** Nearest plotted marker within {@code radius}px of (x,y), or -1. Pure helper for tests. */
     public static int nearestMarkerIndex(List<PlottedMarker> markers, float x, float y, float radius) {
         if (markers == null) {
@@ -370,9 +386,19 @@ public final class LocalMapView extends Group {
                      List<DoorPlotted> doorMarkers,
                      int playerCellX, int playerCellY, float playerNx, float playerNy,
                      float arrowRotationDeg) {
+        show(newGrid, cells, markers, doorMarkers, List.of(),
+            playerCellX, playerCellY, playerNx, playerNy, arrowRotationDeg);
+    }
+
+    /** {@link #show} plus the Mark-spell plotted positions (mapwindow.cpp:737-752 @ f4bec41). */
+    public void show(int[] newGrid, List<CellImage> cells, List<PlottedMarker> markers,
+                     List<DoorPlotted> doorMarkers, List<MarkedPlotted> markedPositions,
+                     int playerCellX, int playerCellY, float playerNx, float playerNy,
+                     float arrowRotationDeg) {
         this.grid = newGrid == null ? this.grid : newGrid.clone();
         this.plotted = markers == null ? List.of() : List.copyOf(markers);
         this.doors = doorMarkers == null ? List.of() : List.copyOf(doorMarkers);
+        this.marked = markedPositions == null ? List.of() : List.copyOf(markedPositions);
         this.lastPlayerCellX = playerCellX;
         this.lastPlayerCellY = playerCellY;
         this.lastPlayerNx = playerNx;
@@ -513,6 +539,10 @@ public final class LocalMapView extends Group {
             door.remove();
         }
         doorImages.clear();
+        for (Image markedImage : markedImages) {
+            markedImage.remove();
+        }
+        markedImages.clear();
         if (doorTexture == null) {
             doorTexture = makeDoorTexture();
         }
@@ -522,6 +552,14 @@ public final class LocalMapView extends Group {
             image.setTouchable(Touchable.disabled);
             canvas.addActor(image);
             doorImages.add(image);
+        }
+        // Marked position: 8px, non-interactive (mapwindow.cpp:745-749 @ f4bec41).
+        for (MarkedPlotted markedPosition : marked) {
+            Image image = new Image(markedTexture());
+            image.setBounds(markedPosition.pixelX() - 4, markedPosition.pixelY() - 4, 8, 8);
+            image.setTouchable(Touchable.disabled);
+            canvas.addActor(image);
+            markedImages.add(image);
         }
         for (PlottedMarker marker : plotted) {
             Label label = new Label(marker.caption(), skin);
@@ -580,6 +618,47 @@ public final class LocalMapView extends Group {
                         || (x >= 5 && x <= 6 && y >= 6);
                     case ENCHANTMENT -> Math.abs(x - 3) + Math.abs(y - 3) == 3 || (x == 3 && y == 3);
                 };
+                px.put((byte) 255);
+                px.put((byte) 255);
+                px.put((byte) 255);
+                px.put((byte) (on ? 255 : 0));
+            }
+        }
+        px.rewind();
+        Texture texture = new Texture(pixmap);
+        pixmap.dispose();
+        return texture;
+    }
+
+    /**
+     * Marked-position glyph (mapwindow.cpp:748 @ f4bec41): the upstream
+     * {@code textures\menu_map_smark.dds} through the shared menu DDS
+     * path ({@link MenuTextures#region}), loaded once; when the data is
+     * unavailable a procedural 8x8 X stands in, the same fallback
+     * precedent as the detect glyphs above.
+     */
+    private Texture markedTexture() {
+        if (!markedTried) {
+            markedTried = true;
+            try {
+                markedTexture = MenuTextures.region("textures/menu_map_smark.dds").getTexture();
+            } catch (Exception ignored) {
+                markedTexture = null;
+            }
+        }
+        if (markedTexture == null) {
+            markedTexture = makeMarkedTexture();
+        }
+        return markedTexture;
+    }
+
+    /** Procedural 8x8 fallback for the smark glyph; see {@link #markedTexture()}. */
+    static Texture makeMarkedTexture() {
+        Pixmap pixmap = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
+        ByteBuffer px = pixmap.getPixels();
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                boolean on = x >= 1 && x <= 6 && y >= 1 && y <= 6 && (x == y || x + y == 7);
                 px.put((byte) 255);
                 px.put((byte) 255);
                 px.put((byte) 255);
@@ -653,6 +732,11 @@ public final class LocalMapView extends Group {
         if (doorTexture != null) {
             doorTexture.dispose();
             doorTexture = null;
+        }
+        if (markedTexture != null) {
+            markedTexture.dispose();
+            markedTexture = null;
+            markedTried = false;
         }
     }
 

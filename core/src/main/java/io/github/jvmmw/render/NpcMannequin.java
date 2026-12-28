@@ -312,6 +312,43 @@ public final class NpcMannequin {
             processingRangeSupplier.get());
     }
 
+    /**
+     * Kill-time clock for {@code CreatureStats.mTimeOfDeath} stamps
+     * ({@code creaturestats.cpp:179-184} @ f4bec41): the app supplies
+     * the current {@code (hour, day)} as {@code calendar.getGameHour()}
+     * / {@code calendar.getDaysPassed()}. Null supplier (the default)
+     * stamps nothing, so deaths stay unstamped and the actor respawn
+     * pass never fires for them -- fail-open, byte-identical to no
+     * pass. A stamp with a non-finite hour or one outside
+     * {@code [0, 24)} (the {@code TimeStamp} invariant) is dropped.
+     */
+    private Supplier<io.github.jvmmw.save.CellRespawnState.Stamp> deathStampSupplier;
+
+    /** Wire the kill-time clock; null clears it (deaths go unstamped). */
+    public void setDeathStampSupplier(
+            Supplier<io.github.jvmmw.save.CellRespawnState.Stamp> supplier) {
+        deathStampSupplier = supplier;
+    }
+
+    /** Stamp one fresh death from the wired clock; no clock or a bad hour leaves no stamp. */
+    private void stampTimeOfDeath(NpcActor actor) {
+        if (deathStampSupplier == null) {
+            return;
+        }
+        io.github.jvmmw.save.CellRespawnState.Stamp stamp = deathStampSupplier.get();
+        if (stamp == null || !Float.isFinite(stamp.hour())
+                || stamp.hour() < 0.0f || stamp.hour() >= 24.0f) {
+            return;
+        }
+        actor.timeOfDeath = stamp;
+    }
+
+    /** Kill-time death stamp of the live actor for {@code ref}, or null when unstamped/dead-never. */
+    public io.github.jvmmw.save.CellRespawnState.Stamp timeOfDeathOf(io.github.jvmmw.esm.CellRef ref) {
+        NpcActor actor = actorForRef(ref);
+        return actor == null ? null : actor.timeOfDeath;
+    }
+
     /** Lua event listeners (luamanagerimp.cpp actorDied/onHit @ f4bec41). */
     public interface DeathListener { void onActorDied(CellRef ref); }
     public interface HitListener { void onActorHit(CellRef target, CellRef attacker); }
@@ -1021,6 +1058,7 @@ public final class NpcMannequin {
             dst.badIdles = src.badIdles;
             dst.idleChosen = src.idleChosen;
             dst.dead = src.dead;
+            dst.timeOfDeath = src.timeOfDeath;
             dst.hostile = src.hostile;
             dst.murdered = src.murdered;
             dst.attackCooldownLeft = src.attackCooldownLeft;
@@ -7755,7 +7793,15 @@ public final class NpcMannequin {
         }
     }
 
-    private void kill(NpcActor actor) {
+    // Package-private for the kill-stamp test; every death funnels here.
+    void kill(NpcActor actor) {
+        // First transition to dead only (creaturestats.cpp:179-184 @
+        // f4bec41: mTimeOfDeath stamps when !mDead): the per-frame
+        // vitals-dead path re-enters kill() on an already-dead actor
+        // and must not restamp.
+        if (!actor.dead) {
+            stampTimeOfDeath(actor);
+        }
         actor.dead = true;
         if (deathListener != null && actor.cellRef != null) {
             deathListener.onActorDied(actor.cellRef);
@@ -10816,6 +10862,8 @@ public final class NpcMannequin {
         float followAimY;
         /** Combat: dead actors freeze (NPC) or sweep out (creature). Hostile chases the player. */
         boolean dead;
+        /** CreatureStats.mTimeOfDeath: stamped by kill() on the first transition to dead (creaturestats.cpp:179-184 @ f4bec41); null while alive or unstamped. */
+        io.github.jvmmw.save.CellRespawnState.Stamp timeOfDeath;
         boolean hostile;
         /** Non-player combat target (HostileTargetRules choice); null fights the player. */
         NpcActor combatTarget;

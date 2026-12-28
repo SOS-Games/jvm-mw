@@ -16,6 +16,8 @@ import java.util.List;
  */
 public final class EsmNpc {
     public static final int FLAG_FEMALE = 0x01;
+    /** Record-header persistence bit (ESM::FLAG_Persistent, esmcommon.hpp:20 @ f4bec41). */
+    public static final int FLAG_PERSISTENT = 0x00000400;
 
     public String id = "";
     public String name = "";
@@ -28,6 +30,8 @@ public final class EsmNpc {
     public String head = "";
     public String hair = "";
     public int flags;
+    /** Record-header flags (upstream {@code mRecordFlags}, loadnpc.cpp:37 @ f4bec41). */
+    public int recordFlags;
     /** NPDT level, present in both NPDT forms. */
     public int level;
     /** NPDT disposition/reputation/rank bytes. -1 when the record carries none. */
@@ -79,5 +83,10 @@ public final class EsmNpc {
 
     public boolean female() {
         return (flags & FLAG_FEMALE) != 0;
+    }
+
+    /** Upstream {@code Npc::isPersistent} (npc.cpp:431-435 @ f4bec41). */
+    public boolean persistent() {
+        return (recordFlags & FLAG_PERSISTENT) != 0;
     }
 }

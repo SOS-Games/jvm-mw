@@ -36,6 +36,7 @@ import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
+import com.badlogic.gdx.scenes.scene2d.InputListener;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
@@ -54,6 +55,8 @@ import com.badlogic.gdx.utils.Align;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * Main inventory window, ported from OpenMW {@code InventoryWindow}
@@ -203,6 +206,22 @@ public final class InventoryWindow extends UiScreen {
     private Cell spacerCell;
     private final CountDialog countDialog;
     private final DragAndDrop dragAndDrop;
+    // Border-resize adoption (WindowChrome.resizeListener), mirroring
+    // JournalWindowScreen: hover maps zones via MwCursors.cursorForZone,
+    // drag proposals apply through applyResize. Suppressed while an
+    // item drag is active (drop_ground precedence, DragAndDrop.java:109):
+    // the default supplier reads the bound DragAndDrop, and the setter
+    // below is the integrator/test seam the journal exposes.
+    private BooleanSupplier itemDragActive;
+    // User-resized size (0 = tracked-rect size). onResize re-applies
+    // it through relayout, clamped [filter-row minimum, stage], so a
+    // grown frame keeps its grown panes.
+    private float userW;
+    private float userH;
+    private float lastStageW;
+    private float lastStageH;
+    // Last resize pointer name applied by hover, or null.
+    private String hoverCursor;
     // WindowPinnableBase pin (windowpinnablebase.cpp @ f4bec41), mirroring MapScreen.
     private final PinState pinState = new PinState();
     private final Image pinButton;
@@ -253,6 +272,7 @@ public final class InventoryWindow extends UiScreen {
         super("inventory", new Group());
         this.skin = skin;
         this.dragAndDrop = dragAndDrop;
+        this.itemDragActive = () -> dragAndDrop != null && dragAndDrop.isOnDragAndDrop();
         this.pinUpArt = pinUpArt;
         this.pinDownArt = pinDownArt;
         float inL = background == null ? 0f : background.getLeftWidth();
@@ -465,6 +485,7 @@ public final class InventoryWindow extends UiScreen {
         UiWindow.captionCells(frame.caption(), frame.captionCell(), titlePlate, pinButton);
         ((Group) root()).addActor(window);
         ((Group) root()).addActor(itemTooltip);
+        attachResizeAndHover();
     }
 
     /** Legacy ctor: no caption plate art; {@link TitlePlate} still shows text. */
@@ -1131,6 +1152,10 @@ public final class InventoryWindow extends UiScreen {
 
     // Tracked-window rects from [Windows] settings (windowmanagerimp.cpp:1924-1940 @ f4bec41); null = shipped defaults.
     private io.github.jvmmw.settings.WindowRectSettings.WindowSettings winSettings;
+    // Same store the move-drag listener persists through; resize
+    // proposals persist the grown rect through it too. Null until
+    // setSettingsStore (defaults-only: persisting no-ops).
+    private WindowRectStore rectStore;
 
     /** Load this window's rects once; never reloaded on resize. */
     public void setSettingsStore(io.github.jvmmw.settings.SettingsStore store) {
@@ -1168,8 +1193,9 @@ public final class InventoryWindow extends UiScreen {
                 }
             }));
         // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        rectStore = new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY);
         window.addListener(WindowChrome.dragListener(window,
-            new WindowRectStore(store, io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY), "inventory",
+            rectStore, "inventory",
             () -> window.getStage() == null ? 0f : window.getStage().getWidth(),
             () -> window.getStage() == null ? 0f : window.getStage().getHeight()));
         // Pin state from [Windows] (windowmanagerimp.cpp:2226-2240 @ f4bec41):
@@ -1194,6 +1220,189 @@ public final class InventoryWindow extends UiScreen {
                 io.github.jvmmw.settings.WindowRectSettings.load(null, io.github.jvmmw.settings.WindowRectSettings.Window.INVENTORY));
     }
 
+    /**
+     * Integrator seam for drop_ground precedence, mirroring
+     * JournalWindowScreen: while it reports an active item drag,
+     * border hover sets no resize cursor and border drags propose
+     * no resize. Unwired, the bound DragAndDrop decides.
+     */
+    public void setItemDragActiveSupplier(BooleanSupplier itemDragActive) {
+        this.itemDragActive = Objects.requireNonNull(itemDragActive, "itemDragActive");
+    }
+
+    private float stageW() {
+        var stage = window.getStage();
+        return stage != null ? stage.getWidth() : lastStageW;
+    }
+
+    private float stageH() {
+        var stage = window.getStage();
+        return stage != null ? stage.getHeight() : lastStageH;
+    }
+
+    // Filter-row minimum width (see onResize): the buttons at their
+    // widest plus a usable filter edit, beside the left pane at
+    // design height. This is the resize floor, not the window's
+    // packed pref: relayout sizes the cells to the last budget, so
+    // the packed pref follows the current (possibly grown) size and
+    // would floor a shrink at the grown size.
+    private float minWindowWidth() {
+        float leftW = Math.max(72f, UiScale.inventoryLeftWidth(WINDOW_H, ARMOR_H));
+        float prefSum = 0f;
+        for (TextButton button : filterButtons) {
+            prefSum += button.getPrefWidth();
+        }
+        float neededRightW = Math.max(292f, prefSum) + 64f
+            + FILTER_BUTTON_GAP * filterButtons.length;
+        return inL + inR + leftW + RIGHT_GAP + 27f + neededRightW;
+    }
+
+    // MW_Window border hover + drag (openmw_windows.skin.xml
+    // @ f4bec41; engine WindowChrome.zoneAt/resizeListener).
+    // Hover maps the zone through MwCursors.cursorForZone and
+    // restores the arrow when leaving the zones; suppressed
+    // entirely while an item drag is active (drop_ground wins).
+    // Drag proposals are applied by applyResize.
+    //
+    // Unlike the journal (no move listener on its window), this
+    // window carries a whole-window move drag (setSettingsStore),
+    // and one border press must not start both gestures: the
+    // resize listener and the guard are capture listeners, in that
+    // order, so a border press records the resize grab and then
+    // stops before the bubble phase — the move drag (and the hit
+    // child) never see it, and the stage routes the drag to the
+    // listeners that accepted the press. Interior presses pass
+    // through untouched; border double-clicks no longer reach the
+    // bubble-phase maximize/hidden gestures (8px strip only).
+    private void attachResizeAndHover() {
+        window.addCaptureListener(WindowChrome.resizeListener(window,
+                this::minWindowWidth, () -> WINDOW_H,
+                this::stageW, this::stageH, this::applyResize));
+        window.addCaptureListener(new InputListener() {
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                if (button != 0 || itemDragActive.getAsBoolean()) {
+                    return false;
+                }
+                if (WindowChrome.zoneAt(x, y, window.getWidth(), window.getHeight())
+                        == WindowChrome.Edge.NONE) {
+                    return false;
+                }
+                event.stop();
+                return true;
+            }
+        });
+        window.addListener(new InputListener() {
+            @Override
+            public boolean mouseMoved(InputEvent event, float x, float y) {
+                boolean dragging = itemDragActive.getAsBoolean();
+                if (dragging) {
+                    hoverCursor = null;
+                    return false;
+                }
+                String name = hoverCursorAt(x, y, false);
+                if (name != null) {
+                    MwCursors.set(name);
+                    hoverCursor = name;
+                } else if (hoverCursor != null) {
+                    MwCursors.set("arrow");
+                    hoverCursor = null;
+                }
+                return false;
+            }
+
+            @Override
+            public void exit(InputEvent event, float x, float y, int pointer,
+                             com.badlogic.gdx.scenes.scene2d.Actor fromActor) {
+                if (pointer == -1 && hoverCursor != null && !itemDragActive.getAsBoolean()) {
+                    MwCursors.set("arrow");
+                    hoverCursor = null;
+                }
+            }
+        });
+    }
+
+    /**
+     * Pure hover decision for a window-local point: the resize
+     * pointer name for the border zone there, or null in the
+     * interior and while an item drag is active (drop_ground
+     * precedence). Uses the window's current size.
+     */
+    String hoverCursorAt(float localX, float localY, boolean dragActive) {
+        return MwCursors.cursorForZone(
+                WindowChrome.zoneAt(localX, localY, window.getWidth(), window.getHeight()),
+                dragActive);
+    }
+
+    // Applies one engine resize proposal. The onResize minimum
+    // (filter row fits, design height) is the floor and the stage
+    // the ceiling. relayout runs first so the panes and the item
+    // grid grow into the frame (upstream setGuiMode: setSize then
+    // adjustPanes, inventorywindow.cpp:249-254 @ f4bec41;
+    // adjustPanes :161-168 sizes the right pane to the remainder).
+    // The accepted rect persists through the same WindowRectStore
+    // the move drag uses, and the cached winSettings follow it, so
+    // the next onResize loads the grown rect instead of snapping
+    // back. Ignored while an item drag is active.
+    void applyResize(WindowChrome.Edge zone, float x, float y, float w, float h) {
+        if (itemDragActive.getAsBoolean()) {
+            return;
+        }
+        float sw = stageW();
+        float sh = stageH();
+        if (sw <= 0f || sh <= 0f) {
+            return;
+        }
+        float cw = clampUserSize(w, minWindowWidth(), sw);
+        float ch = clampUserSize(h, WINDOW_H, sh);
+        userW = cw;
+        userH = ch;
+        relayout(cw, ch);
+        window.setSize(cw, ch);
+        window.setPosition(WindowChrome.clampX(x, cw, sw), WindowChrome.clampY(y, ch, sh));
+        window.validate();
+        persistResizeRect(sw, sh);
+    }
+
+    private void persistResizeRect(float sw, float sh) {
+        if (rectStore == null) {
+            return;
+        }
+        var fractions = WindowChrome.toFractions(
+                window.getX(), window.getY(), window.getWidth(), window.getHeight(), sw, sh);
+        rectStore.save("inventory", fractions);
+        if (winSettings != null) {
+            winSettings = new io.github.jvmmw.settings.WindowRectSettings.WindowSettings(
+                    new io.github.jvmmw.settings.WindowRectSettings.WindowRect(
+                            fractions.x(), fractions.y(), fractions.w(), fractions.h()),
+                    winSettings.maximized(), false);
+        }
+    }
+
+    private static float clampUserSize(float proposed, float floor, float stage) {
+        float f = Math.min(Math.max(0f, floor), stage);
+        return Math.min(stage, Math.max(proposed, f));
+    }
+
+    // Re-apply the user size after packFit (see onResize): packFit
+    // packs around the relayout cells, so this only corrects the
+    // frame when the packed size fell short of the budget.
+    private void applyUserSize(float stageWidth, float stageHeight, float minW) {
+        if (userW <= 0f && userH <= 0f) {
+            return;
+        }
+        float cw = userW > 0f
+                ? clampUserSize(userW, minW, stageWidth)
+                : window.getWidth();
+        float ch = userH > 0f
+                ? clampUserSize(userH, WINDOW_H, stageHeight)
+                : window.getHeight();
+        if (cw != window.getWidth() || ch != window.getHeight()) {
+            window.setSize(cw, ch);
+            window.validate();
+        }
+    }
+
 
     /**
      * Tracked-window placement (inventorywindow.cpp:243-252 setGuiMode
@@ -1211,22 +1420,15 @@ public final class InventoryWindow extends UiScreen {
      * units (gui-scaled viewport).
      */
     public void onResize(float stageWidth, float stageHeight) {
+        lastStageW = stageWidth;
+        lastStageH = stageHeight;
         var trackedRect = windowRect();
         float[] rect = UiScale.fractionRect(new io.github.sosgames.engine.core.WindowRect(trackedRect.x(), trackedRect.y(), trackedRect.w(), trackedRect.h()), stageWidth, stageHeight);
         // Minimum width so the filter row fits inside the frame at
-        // small stage sizes: the buttons at their widest (design
-        // width or text width, whichever is larger) plus a usable
-        // filter edit. OpenMW keeps the row inside the frame
-        // (buttons are AutoSizedButton with the edit at width 0,
-        // sized to what remains).
-        float leftW = Math.max(72f, UiScale.inventoryLeftWidth(WINDOW_H, ARMOR_H));
-        float prefSum = 0f;
-        for (TextButton button : filterButtons) {
-            prefSum += button.getPrefWidth();
-        }
-        float neededRightW = Math.max(292f, prefSum) + 64f
-            + FILTER_BUTTON_GAP * filterButtons.length;
-        float minW = inL + inR + leftW + RIGHT_GAP + 27f + neededRightW;
+        // small stage sizes (minWindowWidth). OpenMW keeps the row
+        // inside the frame (buttons are AutoSizedButton with the
+        // edit at width 0, sized to what remains).
+        float minW = minWindowWidth();
         // The grid scroll viewport cannot size itself from its
         // (unbounded) content, so the fraction rect budgets the
         // pane split; the outer window then packs around the
@@ -1234,8 +1436,26 @@ public final class InventoryWindow extends UiScreen {
         // taking the rect size directly.
         rect[3] = Math.min(stageHeight, Math.max(rect[3], WINDOW_H));
         rect[2] = Math.min(stageWidth, Math.max(rect[2], minW));
+        // Border-resize adoption: a user-grown size (applyResize)
+        // overrides the tracked-rect budget so relayout sizes the
+        // panes to it; a maximized tracked rect still wins
+        // (inventorywindow.cpp:243 @ f4bec41 picks the maximized
+        // rect). Without a settings store the tracked rect alone
+        // would pack the window back to its persisted size.
+        boolean maximized = winSettings != null && winSettings.isMaximized();
+        if (!maximized && (userW > 0f || userH > 0f)) {
+            if (userW > 0f) {
+                rect[2] = clampUserSize(userW, minW, stageWidth);
+            }
+            if (userH > 0f) {
+                rect[3] = clampUserSize(userH, WINDOW_H, stageHeight);
+            }
+        }
         relayout(rect[2], rect[3]);
         UiWindow.packFit(window, stageWidth, stageHeight, minW, WINDOW_H);
+        if (!maximized) {
+            applyUserSize(stageWidth, stageHeight, minW);
+        }
         float wx = Math.max(0f, Math.min(rect[0], stageWidth - window.getWidth()));
         float wy = Math.max(0f, Math.min(rect[1] + rect[3] - window.getHeight(),
             stageHeight - window.getHeight()));

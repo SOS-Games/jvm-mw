@@ -596,6 +596,28 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BR — shipped, with seams left
+
+The actor respawn pass went live: NPC and creature records
+carry their header flags, kills stamp the time of death from
+the game clock through a builder seam, and the pass prefers
+actor stamps and reads the real persistent flag, so respawn
+and corpse clearing fire in game. The Mark spell now marks:
+casting Mark stores the position on the player (player target
+only, teleporting always enabled here) and the local map plots
+the smark glyph when the marked worldspace matches the active
+cell, fed on every map refresh. The walk swap spread landed:
+kept-tile commit and leaving-collision removal pump across
+frames behind the hitch-smooth gate (the old root renders
+while kept children move; removal and dispose finish in a
+deferred pump), gate-off identical to legacy. The inventory
+adopted resize-by-edge drags and hover cursors (full grown
+layout, rect persisted), suppressed during item drags.
+Left behind: DTIM save capture and dead-state restore, the
+levlist/moved-here respawn branches, Mark save persistence and
+Recall, border hit coverage on touchable-children windows,
+and the pool below.
+
 ### Batch BQ — shipped, with seams left
 
 Actors gained their respawn pass: the ungated sibling of the
@@ -1031,23 +1053,23 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- CSTA remainders shipped BP; actor respawn pass shipped BQ
-  but inert: no death stamps (no CreatureStats time of death
-  in Java) and no FLAG_Persistent on EsmNpc/EsmCreature yet.
-  Left: kill-time stamp stamping, record flag plumbing, the
-  leveled-list and moved-here respawn branches, and the GL
-  routing check for appended moved refs under far tiles.
-  M VISUAL
-- Marked-position map marker: the Mark spell position has no
-  state and no menu_map_smark plotting on the local map
-  (detection half landed; mapwindow ledger PARTIAL). S VISUAL
+- CSTA remainders: stamps and the persistent flag shipped BR
+  (live pass). Left: DTIM capture from converted saves plus
+  dead-state restore at placement, the leveled-list and
+  moved-here respawn branches, custom-data/stats/script reset
+  on respawn, and the GL routing check for appended moved
+  refs under far tiles. M VISUAL
+- Marked position shipped BR (state, cast landing, map feed,
+  smark plotting). Left: save/load persistence of the mark
+  and the Recall teleport itself. S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
   (levers 2, 4, 5 landed gated/engaged BC–BG; lever 1 outermost
   active ring incl. benign activators gated BH/BJ; lever 3
   admission + seams gated BI/BJ, chunked far/active flushes
-  BK/BL; the walk swap remains).
+  BK/BL; walk-swap spread shipped BR behind the gate, GL
+  confirmation under hitchSmooth still owed).
 - GL confirmations owed (checks, not builds): rain-ripple shader
   boot compile, storm dome rotation direction, enemy throw
   animation, sunglare flash, precip occlusion, GPU skinning,
@@ -1058,10 +1080,11 @@ VISUAL need a GL run to confirm.
 - Book pitch A/B: the measurer pitch vs MyGUI EditText
   internal height still awaits an in-game check (Batch BO put
   rendering and pagination on the same pitch). S VISUAL
-- Resize adoption beyond the journal: engine resize drag and
-  cursor mapping shipped BQ with the journal as adopter
-  (grow-only, no rect persistence). Other windows adopt when
-  their layout can use grown space. Cosmetic only. S VISUAL
+- Resize adoption: journal (BQ) and inventory (BR) adopted.
+  Left: other windows when their layout can use grown space,
+  rect persistence for the journal, and border hit coverage
+  on touchable-children windows (outer ring unreachable today).
+  Cosmetic only. S VISUAL
 - Gamepad hardware check: the mapping logic is unit-tested but
   no real pad has driven the menus; confirm D-pad, stick, and
   buttons on hardware. S

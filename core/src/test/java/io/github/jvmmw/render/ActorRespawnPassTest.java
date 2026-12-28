@@ -190,6 +190,52 @@ class ActorRespawnPassTest {
     }
 
     @Test
+    void persistentUnflaggedCorpseIsNeverCleared() {
+        // FLAG_Persistent (recordFlags 0x400, esmcommon.hpp:20 @
+        // f4bec41) shields the corpse from clearCorpse forever
+        // (cellstore.cpp:1146-1157 @ f4bec41); a flagged persistent
+        // actor still respawns (no persistent gate on respawn).
+        NpcMannequin.NpcActor keeper = npcActor(0x01, 1);
+        keeper.npcRecord.recordFlags = EsmNpc.FLAG_PERSISTENT;
+        NpcMannequin.NpcActor respawning = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        respawning.npcRecord.recordFlags = EsmNpc.FLAG_PERSISTENT;
+        NpcMannequin.NpcActor plain = npcActor(0x01, 1);
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(
+            List.of(keeper, respawning, plain));
+
+        assertEquals(2, run(actors, DUE_HOUR, 2000));
+        assertFalse(keeper.cellRef.deleted);
+        assertTrue(keeper.dead);
+        assertFalse(respawning.dead);
+        assertFalse(respawning.cellRef.deleted);
+        assertTrue(plain.cellRef.deleted);
+        assertEquals(List.of(keeper, respawning), actors);
+    }
+
+    @Test
+    void actorStampsFirePassWithNullSupplier() {
+        // Kill-time stamps on the actors themselves (NpcActor.timeOfDeath)
+        // drive the pass with no ref supplier at all: flagged respawns
+        // (and the stamp clears), unflagged clears, unstamped is inert.
+        NpcMannequin.NpcActor flagged = npcActor(ActorRespawnRules.NPC_RESPAWN, 0);
+        flagged.timeOfDeath = DEATH;
+        NpcMannequin.NpcActor unflagged = npcActor(0x01, 1);
+        unflagged.timeOfDeath = DEATH;
+        NpcMannequin.NpcActor unstamped = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(
+            List.of(flagged, unflagged, unstamped));
+
+        assertEquals(2, CellSceneBuilder.runActorRespawnPassOver(
+            actors, DUE_HOUR, DUE_DAY, 72f, 72f, null));
+        assertFalse(flagged.dead);
+        assertNull(flagged.timeOfDeath);
+        assertTrue(unflagged.cellRef.deleted);
+        assertTrue(unstamped.dead);
+        assertFalse(unstamped.cellRef.deleted);
+        assertEquals(List.of(flagged, unstamped), actors);
+    }
+
+    @Test
     void nullVitalsAndRecordsStillDecide() {
         // No vitals object: dead flag alone drives the decision and
         // the respawn apply guards the restore.

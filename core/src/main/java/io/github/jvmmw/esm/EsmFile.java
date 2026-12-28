@@ -1645,6 +1645,7 @@ public final class EsmFile {
 
     private void readCreature(EsmReader esm) {
         EsmCreature crea = new EsmCreature();
+        crea.recordFlags = esm.getRecordFlags();
         boolean hasWander = false;
         boolean deleted = false;
         while (esm.hasMoreSubs()) {
@@ -2421,6 +2422,7 @@ public final class EsmFile {
 
     private void readNpc(EsmReader esm) {
         EsmNpc npc = new EsmNpc();
+        npc.recordFlags = esm.getRecordFlags();
         boolean hasWander = false;
         boolean deleted = false;
         while (esm.hasMoreSubs()) {

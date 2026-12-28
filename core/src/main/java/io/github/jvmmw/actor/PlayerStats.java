@@ -97,6 +97,8 @@ public final class PlayerStats {
     // transformation time, replayed by restoreStats on the way back.
     private final float[] savedAttributes = new float[8];
     private final float[] savedSkills = new float[27];
+    // Mark-spell recalled position (mwworld/player.cpp:240-251 @ f4bec41).
+    private final PlayerMarkedPosition markedPosition = new PlayerMarkedPosition();
 
     public PlayerStats() {
     }
@@ -135,6 +137,11 @@ public final class PlayerStats {
     public void restoreCrimeIds(int current, int paid) {
         this.currentCrimeId = current;
         this.paidCrimeId = paid;
+    }
+
+    /** Mark-spell recalled position state (mwworld/player.cpp:240-251 @ f4bec41). */
+    public PlayerMarkedPosition markedPosition() {
+        return markedPosition;
     }
 
     // Werewolf flag and kills ride the ActorStats pools

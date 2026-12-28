@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.jvmmw.actor.DetectMarksRules;
+import io.github.jvmmw.actor.PlayerMarkedPosition;
 import io.github.jvmmw.esm.CustomMarkers;
 import io.github.jvmmw.esm.GlobalMapImage;
 import io.github.jvmmw.esm.MapFog;
@@ -43,7 +44,7 @@ import io.github.jvmmw.settings.MapSettings;
 /**
  * World/local map window (MapWindow, mwgui/mapwindow.cpp @ f4bec41):
  * the local view shows per-cell pictures with fog, door markers,
- * custom markers, detect-effect marks, and the player arrow; the
+ * custom markers, detect-effect marks, the Mark-spell position, and the player arrow; the
  * world view shows the terrain-color island with explored stamps. The Local/World
  * toggle switches modes; zooming past a bound hands over to the
  * other mode (onMapZoomed). A double-click on a plotted custom
@@ -97,6 +98,25 @@ public final class MapScreen extends UiScreen {
                 case KEY -> "textures\\detect_key_icon.dds";
                 case ENCHANTMENT -> "textures\\detect_enchantment_icon.dds";
             };
+        }
+    }
+
+    /**
+     * The Mark-spell position to plot (LocalMapBase::updateMagicMarkers
+     * marked half, mwgui/mapwindow.cpp:737-752 @ f4bec41): world
+     * position only; the cell/worldspace gate stays with
+     * {@link PlayerMarkedPosition#shouldPlot} and the integrator's
+     * {@link #setMarkedPosition} descriptor.
+     */
+    public record MarkedMark(float worldX, float worldY) {
+        /** Convert a marked position (Player::getMarkedPosition @ f4bec41) for plotting. */
+        public static MarkedMark of(PlayerMarkedPosition.MarkedPosition marked) {
+            return marked == null ? null : new MarkedMark(marked.x(), marked.y());
+        }
+
+        /** Upstream marker texture path (mapwindow.cpp:748 @ f4bec41). */
+        public String iconTexture() {
+            return PlayerMarkedPosition.ICON_TEXTURE;
         }
     }
 
@@ -158,6 +178,13 @@ public final class MapScreen extends UiScreen {
     // Detected-marks override from setDetectedMarks; null = plot the
     // marks carried by the last LocalData feed.
     private List<DetectedMark> detectedOverride;
+    // Marked-position override from setMarkedPosition: the marked
+    // position plus the active-cell descriptor its worldspace gate
+    // compares against (mapwindow.cpp:740-741 @ f4bec41).
+    private PlayerMarkedPosition.MarkedPosition markedOverride;
+    private String markedActiveCellId;
+    private String markedActiveWorldSpaceId;
+    private boolean markedActiveInterior;
     private GlobalData lastGlobal;
     private MapFog mapFog;
     private final TitlePlate titlePlate;
@@ -385,6 +412,48 @@ public final class MapScreen extends UiScreen {
         return marks == null ? List.of() : List.copyOf(marks);
     }
 
+    /**
+     * Set the Mark-spell position to plot, with the active cell it is
+     * gated against (LocalMapBase::updateMagicMarkers marked half,
+     * mapwindow.cpp:737-752 @ f4bec41): the marker plots only when
+     * {@link PlayerMarkedPosition#shouldPlot} passes for the active
+     * cell's worldspace. A null {@code marked} clears the marker.
+     */
+    public void setMarkedPosition(PlayerMarkedPosition.MarkedPosition marked,
+                                  String activeCellId, String activeWorldSpaceId, boolean activeInterior) {
+        markedOverride = marked;
+        markedActiveCellId = activeCellId;
+        markedActiveWorldSpaceId = activeWorldSpaceId;
+        markedActiveInterior = activeInterior;
+        refreshLocal();
+    }
+
+    /** Clear the plotted marked position (no Mark cast yet, or the mark was dropped). */
+    public void clearMarkedPosition() {
+        markedOverride = null;
+        refreshLocal();
+    }
+
+    /** Marked position currently held for plotting, or null when none is set. */
+    public PlayerMarkedPosition.MarkedPosition markedPosition() {
+        return markedOverride;
+    }
+
+    /**
+     * The mark that would plot now: the held position when its
+     * worldspace gate passes for the active cell, else null. Pure
+     * plotting decision for tests; the on-map pixel additionally
+     * requires the position inside the fed grid.
+     */
+    public MarkedMark markedMark() {
+        if (markedOverride == null
+            || !PlayerMarkedPosition.shouldPlot(markedOverride, markedActiveCellId,
+                markedActiveWorldSpaceId, markedActiveInterior)) {
+            return null;
+        }
+        return MarkedMark.of(markedOverride);
+    }
+
     private List<DetectedMark> effectiveDetected() {
         if (detectedOverride != null) {
             return detectedOverride;
@@ -510,7 +579,18 @@ public final class MapScreen extends UiScreen {
                 }
             }
         }
-        localView.show(data.grid(), data.cells(), plotted, doors,
+        // Marked position (mapwindow.cpp:737-752 @ f4bec41): plots
+        // only when its cell's worldspace matches the active cell's,
+        // through the same grid gate as the other markers.
+        List<LocalMapView.MarkedPlotted> markedPlotted = new ArrayList<>();
+        MarkedMark markedMark = markedMark();
+        if (markedMark != null) {
+            int[] pixel = plotWorld(data, markedMark.worldX(), markedMark.worldY(), cellPixels);
+            if (pixel != null) {
+                markedPlotted.add(new LocalMapView.MarkedPlotted(pixel[0], pixel[1]));
+            }
+        }
+        localView.show(data.grid(), data.cells(), plotted, doors, markedPlotted,
             data.playerCellX(), data.playerCellY(), data.nx(), data.ny(), data.arrowRotationDeg());
     }
 

@@ -325,14 +325,17 @@ public final class CellSceneBuilder {
      * {@code gmstFloatOr("fCorpseRespawnDelay", 72)} /
      * {@code gmstFloatOr("fCorpseClearDelay", 72)} (vanilla 72h,
      * {@code defaultgmsts.cpp:1666-1667} @ f4bec41);
-     * {@code timeOfDeathOf} maps a live actor's {@code CellRef}
-     * to its {@code CreatureStats.mTimeOfDeath} stamp -- Java
-     * tracks no such field yet, so until the integrator supplies
-     * one every actor lacks a stamp, decides
-     * {@code NONE}, and this pass is byte-identical to no pass.
-     * Java records carry no {@code FLAG_Persistent} either
-     * ({@code npc.cpp:431-435} @ f4bec41), so persistence reads
-     * false until records grow it.
+     * Death stamps come first from the actor itself
+     * ({@code NpcActor.timeOfDeath}, stamped by
+     * {@code NpcMannequin.kill} from the clock wired through
+     * {@link #setDeathStampSupplier}); {@code timeOfDeathOf} is the
+     * fallback for refs whose actor carries no stamp (e.g.
+     * integrator-restored stamps) and may be null when every actor
+     * stamps itself. An actor with no stamp from either source
+     * decides {@code NONE}. Persistence reads the record-header
+     * {@code FLAG_Persistent} ({@code recordFlags},
+     * {@code npc.cpp:431-435} / {@code creature.cpp:615-619} @
+     * f4bec41) carried since the record-flag plumbing slice.
      */
     public int runActorRespawnPass(float nowHour, int nowDay,
                                    float fCorpseRespawnDelay, float fCorpseClearDelay,
@@ -348,7 +351,7 @@ public final class CellSceneBuilder {
                                        float fCorpseRespawnDelay, float fCorpseClearDelay,
                                        java.util.function.Function<io.github.jvmmw.esm.CellRef,
                                            io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf) {
-        if (actors == null || timeOfDeathOf == null) {
+        if (actors == null) {
             return 0;
         }
         int changed = 0;
@@ -357,7 +360,12 @@ public final class CellSceneBuilder {
             if (actor == null || actor.cellRef == null || actor.cellRef.deleted) {
                 continue;
             }
-            io.github.jvmmw.save.CellRespawnState.Stamp death = timeOfDeathOf.apply(actor.cellRef);
+            // Kill-time stamp on the actor wins; the ref supplier is
+            // only the fallback for unstamped actors (null supplier
+            // with stamped actors still respawns/clears).
+            io.github.jvmmw.save.CellRespawnState.Stamp death = actor.timeOfDeath != null
+                ? actor.timeOfDeath
+                : (timeOfDeathOf == null ? null : timeOfDeathOf.apply(actor.cellRef));
             if (death == null) {
                 continue;
             }
@@ -365,12 +373,15 @@ public final class CellSceneBuilder {
             boolean flagged = actor.creature
                 ? io.github.jvmmw.save.ActorRespawnRules.isCreatureRespawnFlagged(actor.creaRecord)
                 : io.github.jvmmw.save.ActorRespawnRules.isNpcRespawnFlagged(actor.npcRecord);
+            boolean persistent = actor.creature
+                ? io.github.jvmmw.save.ActorRespawnRules.isCreaturePersistent(actor.creaRecord)
+                : io.github.jvmmw.save.ActorRespawnRules.isNpcPersistent(actor.npcRecord);
             // Java plays the death clip one-shot with no completion
             // flag, so dead reads finished (the same equivalence as
             // NpcMannequin.actorDeathAnimFinishedByRefId).
             boolean animFinished = actor.dead;
             io.github.jvmmw.save.ActorRespawnRules.Decision decision =
-                io.github.jvmmw.save.ActorRespawnRules.decide(flagged, false, true,
+                io.github.jvmmw.save.ActorRespawnRules.decide(flagged, persistent, true,
                     actor.cellRef.count, dead, animFinished,
                     death.hour(), death.day(), nowHour, nowDay,
                     fCorpseRespawnDelay, fCorpseClearDelay);
@@ -387,6 +398,7 @@ public final class CellSceneBuilder {
                         actor.cellRef.count = 1;
                     }
                     actor.dead = false;
+                    actor.timeOfDeath = null;
                     if (actor.vitals != null) {
                         actor.vitals.restore();
                     }
@@ -784,6 +796,19 @@ public final class CellSceneBuilder {
     private final Map<Long, EsmFile.GridTile> tileByKey = new HashMap<>();
     private int placeTileIndex;
     private SceneNode placeParent;
+    // Walk-swap spread state (hitchSmooth gate on only; see
+    // commitKeptTilesBudgeted / removeLeavingCollisionBudgeted):
+    // retained cursors so the swap commit and the leaving-collision
+    // removal resume across slices exactly where they yielded.
+    // Gate off never touches these.
+    private int commitStage;
+    private int commitCursor;
+    private List<Long> commitTileOrder;
+    private List<Long> commitLandOrder;
+    private List<CellRef> commitRefOrder;
+    private int leaveStage;
+    private int leaveCursor;
+    private boolean leaveDone;
 
     public static long gridKeyOf(int gx, int gy) {
         return ((long) gx << 32) ^ (gy & 0xffffffffL);
@@ -803,6 +828,18 @@ public final class CellSceneBuilder {
         keptTileKeys = kept;
         leavingTileKeys = leaving;
         landKeptTileKeys = landKept;
+        resetWalkSwapSpread();
+    }
+
+    private void resetWalkSwapSpread() {
+        commitStage = 0;
+        commitCursor = 0;
+        commitTileOrder = null;
+        commitLandOrder = null;
+        commitRefOrder = null;
+        leaveStage = 0;
+        leaveCursor = 0;
+        leaveDone = false;
     }
 
     public SceneNode build(EsmFile.LoadedCell cell) {
@@ -872,6 +909,7 @@ public final class CellSceneBuilder {
         tileByKey.clear();
         placeTileIndex = 0;
         placeParent = buildingRoot;
+        resetWalkSwapSpread();
         if (!cell.interior) {
             for (EsmFile.GridTile tile : cell.tiles) {
                 SceneNode tileNode = new SceneNode();
@@ -1075,6 +1113,259 @@ public final class CellSceneBuilder {
                 rit.remove();
             }
         }
+    }
+
+    // Walk-swap spread substages for commitKeptTilesBudgeted, in the
+    // legacy commitKeptTiles order.
+    private static final int COMMIT_KEPT_TILES = 0;
+    private static final int COMMIT_LAND_TILES = 1;
+    private static final int COMMIT_DOORS = 2;
+    private static final int COMMIT_CONTAINERS = 3;
+    private static final int COMMIT_ITEMS = 4;
+    private static final int COMMIT_LIGHTS = 5;
+    private static final int COMMIT_PENDING_COL = 6;
+    private static final int COMMIT_TAKES = 7;
+    private static final int COMMIT_ACTORS = 8;
+    private static final int COMMIT_NODE_BY_REF = 9;
+    private static final int COMMIT_STASH = 10;
+    private static final int COMMIT_RECAST_REMOVED = 11;
+    private static final int COMMIT_DONE = 12;
+
+    /**
+     * Walk-swap spread behind {@code HITCH_SMOOTH}: resumable twin of
+     * {@link #commitKeptTiles}. Gate off delegates to the legacy
+     * single-shot commit unchanged. Gate on moves kept-tile subtrees,
+     * land-only tiles, registries, lights, pending collision, land and
+     * actor takes, and the live-toggle maps in the same substage order,
+     * yielding between units once {@code budgetNs} elapses from
+     * {@code sliceStartNs}; retained cursors resume exactly where the
+     * last slice stopped, so the final state matches the legacy commit
+     * (per-tile child order, registry order, and map contents). The
+     * caller pumps this until it returns true and must not run the
+     * legacy commit, {@code update()} on either builder, or old-builder
+     * disposal concurrently: mid-flight children sit in the new
+     * builder, so root-install timing is the caller's visual decision.
+     * Returns true when the commit is fully applied (idempotent after).
+     */
+    public boolean commitKeptTilesBudgeted(long sliceStartNs, long budgetNs) {
+        if (!HITCH_SMOOTH) {
+            commitKeptTiles();
+            return true;
+        }
+        if (commitStage == COMMIT_DONE) {
+            return true;
+        }
+        if (keepFrom == null || cell == null || cell.interior) {
+            commitStage = COMMIT_DONE;
+            return true;
+        }
+        if (commitTileOrder == null) {
+            commitTileOrder = new ArrayList<>(keptTileKeys);
+            commitLandOrder = new ArrayList<>(landKeptTileKeys);
+        }
+        if (commitStage == COMMIT_KEPT_TILES) {
+            while (commitCursor < commitTileOrder.size()) {
+                long key = commitTileOrder.get(commitCursor);
+                SceneNode oldTile = keepFrom.tileNodes.get(key);
+                SceneNode mine = tileNodes.get(key);
+                if (oldTile == null || mine == null) {
+                    commitCursor++;
+                    continue;
+                }
+                while (!oldTile.children.isEmpty()) {
+                    SceneNode child = oldTile.children.get(0);
+                    child.removeFromParent();
+                    mine.addChild(child);
+                    if (!oldTile.children.isEmpty()
+                            && System.nanoTime() - sliceStartNs >= budgetNs) {
+                        return false;
+                    }
+                }
+                mine.rebuildChunkBounds();
+                commitCursor++;
+                if (commitCursor < commitTileOrder.size()
+                        && System.nanoTime() - sliceStartNs >= budgetNs) {
+                    return false;
+                }
+            }
+            commitStage = COMMIT_LAND_TILES;
+            commitCursor = 0;
+        }
+        if (commitStage == COMMIT_LAND_TILES) {
+            while (commitCursor < commitLandOrder.size()) {
+                long key = commitLandOrder.get(commitCursor++);
+                if (keptTileKeys.contains(key)) {
+                    continue;
+                }
+                SceneNode oldTile = keepFrom.tileNodes.get(key);
+                SceneNode mine = tileNodes.get(key);
+                if (oldTile == null || mine == null) {
+                    continue;
+                }
+                for (SceneNode child : oldTile.children) {
+                    if (child.name != null && child.name.startsWith("land:")) {
+                        child.removeFromParent();
+                        mine.addChild(child);
+                        mine.rebuildChunkBounds();
+                        break;
+                    }
+                }
+                if (commitCursor < commitLandOrder.size()
+                        && System.nanoTime() - sliceStartNs >= budgetNs) {
+                    return false;
+                }
+            }
+            commitStage = COMMIT_DOORS;
+            commitCursor = 0;
+        }
+        if (commitStage == COMMIT_DOORS) {
+            if (!moveKeptBudgeted(keepFrom.doors.doors, doors.doors,
+                    placed -> placed.node, sliceStartNs, budgetNs)) {
+                return false;
+            }
+            commitStage = COMMIT_CONTAINERS;
+        }
+        if (commitStage == COMMIT_CONTAINERS) {
+            if (!moveKeptBudgeted(keepFrom.containers.containers, containers.containers,
+                    placed -> placed.node, sliceStartNs, budgetNs)) {
+                return false;
+            }
+            commitStage = COMMIT_ITEMS;
+        }
+        if (commitStage == COMMIT_ITEMS) {
+            if (!moveKeptBudgeted(keepFrom.items.items, items.items,
+                    placed -> placed.node, sliceStartNs, budgetNs)) {
+                return false;
+            }
+            commitStage = COMMIT_LIGHTS;
+            commitCursor = 0;
+        }
+        if (commitStage == COMMIT_LIGHTS) {
+            while (commitCursor < keepFrom.lighting.lights.size()) {
+                CellLight light = keepFrom.lighting.lights.get(commitCursor++);
+                long key = gridKeyOf(LandRecord.cellGrid(light.pos[0]), LandRecord.cellGrid(-light.pos[2]));
+                if (keptTileKeys.contains(key)) {
+                    lighting.lights.add(light);
+                }
+                if (commitCursor < keepFrom.lighting.lights.size()
+                        && System.nanoTime() - sliceStartNs >= budgetNs) {
+                    return false;
+                }
+            }
+            commitStage = COMMIT_PENDING_COL;
+            commitCursor = 0;
+        }
+        if (commitStage == COMMIT_PENDING_COL) {
+            while (commitCursor < keepFrom.pendingCol.size()) {
+                CollisionMesh.Pending pnd = keepFrom.pendingCol.get(commitCursor);
+                if (keptTileKeys.contains(gridKeyOf(pnd.gridX, pnd.gridY))) {
+                    pendingCol.add(pnd);
+                    keepFrom.pendingCol.remove(commitCursor);
+                } else {
+                    commitCursor++;
+                }
+                if (commitCursor < keepFrom.pendingCol.size()
+                        && System.nanoTime() - sliceStartNs >= budgetNs) {
+                    return false;
+                }
+            }
+            commitStage = COMMIT_TAKES;
+            commitCursor = 0;
+        }
+        if (commitStage == COMMIT_TAKES) {
+            landMesh.takeTilesFrom(keepFrom.landMesh, landKeptTileKeys);
+            commitStage = COMMIT_ACTORS;
+            if (System.nanoTime() - sliceStartNs >= budgetNs) {
+                return false;
+            }
+        }
+        if (commitStage == COMMIT_ACTORS) {
+            mannequin.takeActorsFrom(keepFrom.mannequin, keptTileKeys);
+            commitStage = COMMIT_NODE_BY_REF;
+            commitCursor = 0;
+            if (System.nanoTime() - sliceStartNs >= budgetNs) {
+                return false;
+            }
+        }
+        if (commitStage == COMMIT_NODE_BY_REF) {
+            if (commitRefOrder == null) {
+                commitRefOrder = new ArrayList<>(keepFrom.nodeByRef.keySet());
+            }
+            while (commitCursor < commitRefOrder.size()) {
+                CellRef ref = commitRefOrder.get(commitCursor++);
+                SceneNode node = keepFrom.nodeByRef.get(ref);
+                if (node != null && keptTileKeys.contains(node.tileKey())) {
+                    nodeByRef.put(ref, node);
+                    keepFrom.nodeByRef.remove(ref);
+                }
+                if (commitCursor < commitRefOrder.size()
+                        && System.nanoTime() - sliceStartNs >= budgetNs) {
+                    return false;
+                }
+            }
+            commitStage = COMMIT_STASH;
+            commitCursor = 0;
+            commitRefOrder = null;
+        }
+        if (commitStage == COMMIT_STASH) {
+            if (commitRefOrder == null) {
+                commitRefOrder = new ArrayList<>(keepFrom.disabledStash.keySet());
+            }
+            while (commitCursor < commitRefOrder.size()) {
+                CellRef ref = commitRefOrder.get(commitCursor++);
+                if (nodeByRef.containsKey(ref)) {
+                    disabledStash.put(ref, keepFrom.disabledStash.get(ref));
+                    keepFrom.disabledStash.remove(ref);
+                }
+                if (commitCursor < commitRefOrder.size()
+                        && System.nanoTime() - sliceStartNs >= budgetNs) {
+                    return false;
+                }
+            }
+            commitStage = COMMIT_RECAST_REMOVED;
+            commitCursor = 0;
+            commitRefOrder = null;
+        }
+        if (commitStage == COMMIT_RECAST_REMOVED) {
+            if (commitRefOrder == null) {
+                commitRefOrder = new ArrayList<>(keepFrom.recastRemoved);
+            }
+            while (commitCursor < commitRefOrder.size()) {
+                CellRef ref = commitRefOrder.get(commitCursor++);
+                if (nodeByRef.containsKey(ref)) {
+                    recastRemoved.add(ref);
+                    keepFrom.recastRemoved.remove(ref);
+                }
+                if (commitCursor < commitRefOrder.size()
+                        && System.nanoTime() - sliceStartNs >= budgetNs) {
+                    return false;
+                }
+            }
+            commitStage = COMMIT_DONE;
+        }
+        return commitStage == COMMIT_DONE;
+    }
+
+    /** Resumable {@link #moveKept}: index cursor, removal shifts the next entry in. */
+    private <T> boolean moveKeptBudgeted(List<T> from, List<T> to,
+            java.util.function.Function<T, SceneNode> nodeOf,
+            long sliceStartNs, long budgetNs) {
+        while (commitCursor < from.size()) {
+            T entry = from.get(commitCursor);
+            SceneNode node = nodeOf.apply(entry);
+            if (node != null && keptTileKeys.contains(node.tileKey())) {
+                to.add(entry);
+                from.remove(commitCursor);
+            } else {
+                commitCursor++;
+            }
+            if (commitCursor < from.size()
+                    && System.nanoTime() - sliceStartNs >= budgetNs) {
+                return false;
+            }
+        }
+        commitCursor = 0;
+        return true;
     }
 
     private <T> void moveKept(List<T> from, List<T> to, java.util.function.Function<T, SceneNode> nodeOf) {
@@ -1380,6 +1671,70 @@ public final class CellSceneBuilder {
                 }
             }
             BulletWorld.forgetTiles(leavingTileKeys);
+        } finally {
+            PerfTrace.end();
+        }
+    }
+
+    /**
+     * Walk-swap spread behind {@code HITCH_SMOOTH}: resumable twin of
+     * {@link #removeLeavingCollision}. Gate off delegates to the legacy
+     * single-shot removal unchanged. Gate on scans the old builder's
+     * pending collision, then its land tiles, then forgets the leaving
+     * keys, yielding between entries once {@code budgetNs} elapses from
+     * {@code sliceStartNs}; retained cursors resume exactly where the
+     * last slice stopped. The {@code load.drop} trace wraps each slice
+     * (the legacy path wraps the whole removal once). The caller pumps
+     * this until it returns true, after the kept-tile commit and before
+     * live-collision attach, matching the legacy call order. Returns
+     * true when the removal is fully applied (idempotent after).
+     */
+    public boolean removeLeavingCollisionBudgeted(CellSceneBuilder old, long sliceStartNs, long budgetNs) {
+        if (!HITCH_SMOOTH) {
+            removeLeavingCollision(old);
+            return true;
+        }
+        if (old == null || leavingTileKeys.isEmpty() || leaveDone) {
+            return true;
+        }
+        PerfTrace.begin("load.drop");
+        try {
+            if (leaveStage == 0) {
+                while (leaveCursor < old.pendingCol.size()) {
+                    CollisionMesh.Pending pnd = old.pendingCol.get(leaveCursor++);
+                    if (leavingTileKeys.contains(gridKeyOf(pnd.gridX, pnd.gridY))) {
+                        BulletWorld.remove(pnd.node);
+                    }
+                    if (leaveCursor < old.pendingCol.size()
+                            && System.nanoTime() - sliceStartNs >= budgetNs) {
+                        return false;
+                    }
+                }
+                leaveStage = 1;
+                leaveCursor = 0;
+            }
+            if (leaveStage == 1) {
+                if (old.cell != null && !old.cell.interior) {
+                    List<LandRecord> lands = old.cell.lands.isEmpty()
+                        ? (old.cell.land == null ? List.of() : List.of(old.cell.land)) : old.cell.lands;
+                    while (leaveCursor < lands.size()) {
+                        LandRecord land = lands.get(leaveCursor++);
+                        if (leavingTileKeys.contains(gridKeyOf(land.gridX, land.gridY))) {
+                            BulletWorld.removeLandTile(land.gridX, land.gridY);
+                        }
+                        if (leaveCursor < lands.size()
+                                && System.nanoTime() - sliceStartNs >= budgetNs) {
+                            return false;
+                        }
+                    }
+                }
+                leaveStage = 2;
+            }
+            if (leaveStage == 2) {
+                BulletWorld.forgetTiles(leavingTileKeys);
+                leaveDone = true;
+            }
+            return true;
         } finally {
             PerfTrace.end();
         }
@@ -2523,6 +2878,21 @@ public final class CellSceneBuilder {
     public void setProcessingRangeSupplier(java.util.function.Supplier<Float> supplier) {
         if (mannequin != null) {
             mannequin.setProcessingRangeSupplier(supplier);
+        }
+    }
+
+    /**
+     * Kill-time clock feed for the mannequin (see
+     * {@code NpcMannequin.setDeathStampSupplier}): the app wires
+     * {@code () -> new CellRespawnState.Stamp(calendar.getGameHour(),
+     * calendar.getDaysPassed())} so {@code kill()} stamps
+     * {@code mTimeOfDeath} and {@link #runActorRespawnPass} goes live.
+     * Null clears it (deaths go unstamped, pass stays inert).
+     */
+    public void setDeathStampSupplier(
+            java.util.function.Supplier<io.github.jvmmw.save.CellRespawnState.Stamp> supplier) {
+        if (mannequin != null) {
+            mannequin.setDeathStampSupplier(supplier);
         }
     }
 

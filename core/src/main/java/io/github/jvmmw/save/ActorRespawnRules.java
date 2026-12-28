@@ -31,10 +31,10 @@ import io.github.jvmmw.esm.EsmNpc;
  * <li>{@code clearCorpse} ({@code cellstore.cpp:1146-1157}): a
  * dead, death-animation-finished, non-persistent actor whose
  * {@code timeOfDeath + fCorpseClearDelay <= now} is deleted.
- * Persistence is the record flag {@code ESM::FLAG_Persistent}
- * ({@code npc.cpp:431-435}, {@code creature.cpp:615-619} @
- * f4bec41), which Java records do not carry yet -- callers pass
- * it in explicitly.</li>
+ * Persistence is the record-header flag {@code ESM::FLAG_Persistent}
+ * ({@code esmcommon.hpp:20} @ f4bec41; {@code npc.cpp:431-435},
+ * {@code creature.cpp:615-619} @ f4bec41), carried on Java records
+ * as {@code recordFlags} since this slice.</li>
  * <li>{@code Creature::respawn} ({@code creature.cpp:834-875} @
  * f4bec41) and {@code Npc::respawn} ({@code npc.cpp:1335-1376} @
  * f4bec41) are identical in shape: early-out when
@@ -77,11 +77,13 @@ import io.github.jvmmw.esm.EsmNpc;
  *
  * <p>Integrator seam: {@code CellSceneBuilder.runActorRespawnPass}
  * applies these decisions to the live actors of the just-loaded
- * cell; the app supplies the per-actor death stamps (Java tracks
- * no {@code mTimeOfDeath} yet, so an actor without a stamp is
- * never due -- byte-identical to no pass) and the two GMST
- * delays. Gate nothing on {@link CellRespawnState}: the cell
- * stamp gates containers only.
+ * cell; the app supplies the two GMST delays and (via
+ * {@code NpcMannequin.setDeathStampSupplier}, forwarded by
+ * {@code CellSceneBuilder.setDeathStampSupplier}) the clock the
+ * mannequin stamps {@code mTimeOfDeath} with at kill time. An
+ * actor without a stamp is never due -- byte-identical to no
+ * pass for that actor. Gate nothing on {@link CellRespawnState}:
+ * the cell stamp gates containers only.
  */
 public final class ActorRespawnRules {
 
@@ -122,6 +124,26 @@ public final class ActorRespawnRules {
     /** True when {@code creature}'s record is respawn-flagged; null reads false. */
     public static boolean isCreatureRespawnFlagged(EsmCreature creature) {
         return creature != null && isCreatureRespawnFlagged(creature.flags);
+    }
+
+    /** True when NPC record-header flags carry {@code FLAG_Persistent} (0x400). */
+    public static boolean isNpcPersistent(int recordFlags) {
+        return (recordFlags & EsmNpc.FLAG_PERSISTENT) != 0;
+    }
+
+    /** True when {@code npc} is persistent; null reads false ({@code npc.cpp:431-435}). */
+    public static boolean isNpcPersistent(EsmNpc npc) {
+        return npc != null && isNpcPersistent(npc.recordFlags);
+    }
+
+    /** True when creature record-header flags carry {@code FLAG_Persistent} (0x400). */
+    public static boolean isCreaturePersistent(int recordFlags) {
+        return (recordFlags & EsmCreature.FLAG_PERSISTENT) != 0;
+    }
+
+    /** True when {@code creature} is persistent; null reads false ({@code creature.cpp:615-619}). */
+    public static boolean isCreaturePersistent(EsmCreature creature) {
+        return creature != null && isCreaturePersistent(creature.recordFlags);
     }
 
     /**

@@ -19,11 +19,15 @@ public final class EsmCreature {
     public static final int SWIMS = 0x10;
     public static final int FLIES = 0x20;
     public static final int WALKS = 0x40;
+    /** Record-header persistence bit (ESM::FLAG_Persistent, esmcommon.hpp:20 @ f4bec41). */
+    public static final int FLAG_PERSISTENT = 0x00000400;
 
     public String id = "";
     public String name = "";
     public String model = "";
     public int flags;
+    /** Record-header flags (upstream {@code mRecordFlags}, loadcrea.cpp:21 @ f4bec41). */
+    public int recordFlags;
     public float scale = 1f;
     /** NPDT pools. Zero when the record carries none. */
     public int health;
@@ -82,6 +86,11 @@ public final class EsmCreature {
 
     public boolean bipedal() {
         return (flags & BIPEDAL) != 0;
+    }
+
+    /** Upstream {@code Creature::isPersistent} (creature.cpp:615-619 @ f4bec41). */
+    public boolean persistent() {
+        return (recordFlags & FLAG_PERSISTENT) != 0;
     }
 
     public boolean weapon() {

@@ -58,6 +58,36 @@ class ActorRespawnRulesTest {
     }
 
     @Test
+    void persistentReadsRecordHeaderFlagOnly() {
+        // ESM::FLAG_Persistent = 0x400 (esmcommon.hpp:20 @ f4bec41);
+        // npc.cpp:435 / creature.cpp:618 test mRecordFlags, never the
+        // FLAG subrecord byte.
+        assertEquals(0x400, EsmNpc.FLAG_PERSISTENT);
+        assertTrue(ActorRespawnRules.isNpcPersistent(0x400));
+        assertTrue(ActorRespawnRules.isNpcPersistent(0x401));
+        assertFalse(ActorRespawnRules.isNpcPersistent(0x01));
+        assertFalse(ActorRespawnRules.isNpcPersistent(0));
+        EsmNpc npc = new EsmNpc();
+        npc.flags = 0x1F;
+        assertFalse(ActorRespawnRules.isNpcPersistent(npc));
+        npc.recordFlags = EsmNpc.FLAG_PERSISTENT;
+        assertTrue(ActorRespawnRules.isNpcPersistent(npc));
+        assertTrue(npc.persistent());
+        assertFalse(ActorRespawnRules.isNpcPersistent((EsmNpc) null));
+
+        assertEquals(0x400, EsmCreature.FLAG_PERSISTENT);
+        assertTrue(ActorRespawnRules.isCreaturePersistent(0x400));
+        assertFalse(ActorRespawnRules.isCreaturePersistent(0xFF));
+        EsmCreature crea = new EsmCreature();
+        crea.flags = 0xFF;
+        assertFalse(ActorRespawnRules.isCreaturePersistent(crea));
+        crea.recordFlags = EsmCreature.FLAG_PERSISTENT;
+        assertTrue(ActorRespawnRules.isCreaturePersistent(crea));
+        assertTrue(crea.persistent());
+        assertFalse(ActorRespawnRules.isCreaturePersistent((EsmCreature) null));
+    }
+
+    @Test
     void respawnDelayChoosesClearAtZeroCountElseMin() {
         // creature.cpp:848-849 @ f4bec41.
         assertEquals(72f, ActorRespawnRules.respawnDelay(0, 24f, 72f), 0f);
