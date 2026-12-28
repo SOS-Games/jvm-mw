@@ -12,6 +12,8 @@ import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
@@ -27,6 +29,23 @@ import java.util.function.Predicate;
  * is that drop. The grid rides along so an exterior mark validates
  * and reloads by cell grid, as {@code CellDescriptor} does for the
  * player cell; pre-v20 saves read the no-mark defaults.
+ *
+ * <p>An exterior mark's worldspace is not stored upstream (the
+ * MARK composite is pos/rot only, components/esm/position.hpp:11-16
+ * @ f4bec41, written with the cell NAME RefId at
+ * components/esm3/player.cpp:91-95 and read back the same way at
+ * :18-20); load re-derives it from the content cell
+ * (mwworld/player.cpp:399-402 @ f4bec41 resolves the cell store),
+ * and consumers read it off the cell (Cell::getWorldSpace,
+ * mwworld/cell.hpp:51 @ f4bec41: the parent worldspace for an
+ * exterior, the cell id itself for an interior). The local map
+ * gates plotting on it (mwgui/mapwindow.cpp:741 @ f4bec41);
+ * Recall teleports by cell id alone
+ * (mwmechanics/spelleffects.cpp:518-520 @ f4bec41), so recall and
+ * {@link Tail#validated} are worldspace-independent.
+ * {@link Tail#withWorldSpaceDerivedFrom} is the load-time
+ * re-derivation for the empty worldspace a converted exterior
+ * mark rides with.
  */
 public final class MarkedPositionSection {
 
@@ -90,6 +109,44 @@ public final class MarkedPositionSection {
                 ? interiorCellExists != null && interiorCellExists.test(cellId)
                 : exteriorGridExists != null && exteriorGridExists.test(gridX, gridY);
             return valid ? this : defaults();
+        }
+
+        /**
+         * Re-derives the parent worldspace of an exterior mark
+         * whose stored worldspace is empty (the converted-save
+         * shape above): when this tail has a mark, is exterior,
+         * and carries no worldspace yet, the resolver is asked
+         * for the worldspace of the content cell at
+         * ({@code gridX}, {@code gridY}) and a non-blank hit
+         * fills {@code worldSpaceId}, preserving pose, cell id,
+         * and grid. Interior marks, already-filled tails, and
+         * the no-mark default pass through untouched (the
+         * resolver is not consulted), and every unresolvable
+         * case fails open to this tail unchanged: a null
+         * resolver, a resolver returning null or empty, a blank
+         * hit, or a resolver throwing. Call beside
+         * {@link #validated} at load; validation itself neither
+         * rejects nor fills on worldspace.
+         */
+        public Tail withWorldSpaceDerivedFrom(
+                BiFunction<Integer, Integer, Optional<String>> worldSpaceByGrid) {
+            if (!hasMark || interior || !worldSpaceId.isEmpty() || worldSpaceByGrid == null) {
+                return this;
+            }
+            Optional<String> resolved;
+            try {
+                resolved = worldSpaceByGrid.apply(gridX, gridY);
+            } catch (RuntimeException e) {
+                return this;
+            }
+            if (resolved == null || resolved.isEmpty()) {
+                return this;
+            }
+            String worldSpace = resolved.get();
+            if (worldSpace == null || worldSpace.isBlank()) {
+                return this;
+            }
+            return new Tail(hasMark, x, y, z, rotZ, cellId, worldSpace, interior, gridX, gridY);
         }
     }
 

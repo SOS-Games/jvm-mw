@@ -17447,9 +17447,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         character.setSettingsStore(settingsStore);
         inventory.setSettingsStore(settingsStore);
         dialogue.setSettingsStore(settingsStore);
+        dialogue.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         barter.setSettingsStore(settingsStore);
         spellList.setSettingsStore(settingsStore);
         mapScreen.setSettingsStore(settingsStore);
+        companionWindow.setSettingsStore(settingsStore);
+        companionWindow.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         mapSettings = io.github.jvmmw.settings.MapSettings.read(settingsStore);
         mapScreen.setMapSettings(mapSettings);
         mapScreen.setMapFog(mapFog);

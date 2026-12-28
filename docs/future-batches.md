@@ -596,6 +596,22 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BV — shipped, with seams left
+
+The dialogue window resizes like upstream: dragging the
+border re-typesets the conversation at the new width and the
+topic list takes the grown height (Goodbye now anchors at
+the column bottom at packed size too). Barter lists reflow
+into a grown frame with an explicit column budget; the
+single-grid ItemView upstream uses stays deferred because
+the app drives barter by priced rows. The companion window
+adopted border resize with persisted rects. Exterior marks
+gained a pure worldspace re-derivation helper; it activates
+when content exposes a cell parent worldspace. Left behind:
+barter ItemView migration, alchemy/settings/debug resize
+adoption, non-default worldspace end to end, and the pool
+below.
+
 ### Batch BU — shipped, with seams left
 
 Moved corpses come back dead: a ref that changed cells now
@@ -1118,8 +1134,10 @@ VISUAL need a GL run to confirm.
   and exact-skipped). Left: the GL routing check for
   appended moved refs. S VISUAL
 - Marked position shipped BR; persistence and Recall shipped
-  BS; converter PLAY MARK capture shipped BT. Left: exterior
-  Mark worldspace re-derivation at load. S
+  BS; converter PLAY MARK capture shipped BT; pure
+  worldspace re-derivation helper shipped BV. Left: content
+  cell parent/worldspace tracking so the helper can resolve
+  non-default worldspaces. S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
@@ -1140,11 +1158,11 @@ VISUAL need a GL run to confirm.
   an in-game A/B look is still owed. S VISUAL
 - Resize adoption: journal (BQ, rect persistence BU),
   inventory (BR), map (BS), stats and spells (BT, plain-lines
-  fallback refresh BU), and container (BU) adopted. Left:
-  dialogue (needs history re-typeset on resize), barter
-  (needs ItemView reflow), companion/alchemy/settings/debug
-  (deferred picks from the BU audit); book rejected as
-  fixed-layout. Cosmetic only. S VISUAL
+  fallback refresh BU), container (BU), dialogue with
+  history re-typeset (BV), barter column reflow (BV), and
+  companion (BV) adopted. Left: barter single-grid ItemView
+  migration, alchemy/settings/debug adoption; book rejected
+  as fixed-layout. Cosmetic only. S VISUAL
 - Gamepad hardware check: the mapping logic is unit-tested but
   no real pad has driven the menus; confirm D-pad, stick, and
   buttons on hardware. S

@@ -8,12 +8,22 @@ import io.github.sosgames.engine.ui.UiScreen;
 
 import io.github.sosgames.engine.ui.Divider;
 
+import io.github.sosgames.engine.ui.WindowChrome;
+
+import io.github.sosgames.engine.ui.UiWindow;
+
 import io.github.jvmmw.esm.ItemModel.ItemStack;
 import io.github.jvmmw.esm.ItemSortFilter;
+
+import io.github.jvmmw.settings.SettingsStore;
+import io.github.jvmmw.settings.WindowRectSettings;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.scenes.scene2d.Group;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
+import com.badlogic.gdx.scenes.scene2d.InputListener;
+import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
@@ -25,6 +35,8 @@ import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 import com.badlogic.gdx.utils.Align;
 
 import java.util.List;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * Companion contents window, ported from OpenMW {@code CompanionWindow}
@@ -59,9 +71,41 @@ public final class CompanionWindow extends UiScreen {
     }
 
     private final Table window;
+    private final float inL;
+    private final float inR;
+    private final float inT;
+    private final float inB;
+    private final float dividerH;
+    private final boolean hasDivider;
     private final Skin skin;
     private final Label title;
+    private final TextField filterEdit;
+    private final Table bars;
+    private final TextButton closeButton;
     private final ItemView itemView;
+    private Cell itemViewCell;
+    // Border-resize adoption (WindowChrome.resizeListener), mirroring
+    // ContainerWindow: hover maps zones via MwCursors.cursorForZone,
+    // drag proposals apply through applyResize. Suppressed while an
+    // item drag is active (drop_ground precedence,
+    // DragAndDrop.java:109): the default supplier reads the bound
+    // DragAndDrop, and the setter below is the integrator/test seam.
+    private BooleanSupplier itemDragActive;
+    // User-resized size (0 = design minimum). onResize re-applies
+    // it after packFit, clamped [design minimum, stage], unless
+    // the maximized rect wins.
+    private float userW;
+    private float userH;
+    private float lastStageW;
+    private float lastStageH;
+    // Last resize pointer name applied by hover, or null.
+    private String hoverCursor;
+    // Retained so border resizes persist through the same store the
+    // move drag uses (bound in setSettingsStore).
+    private WindowRectStore rectStore;
+    // Tracked-window rects from [Windows] settings
+    // (windowmanagerimp.cpp:1924-1940 @ f4bec41); null until bound.
+    private WindowRectSettings.WindowSettings winSettings;
     private final ItemSortFilter sortFilter = new ItemSortFilter();
     private final CountDialog countDialog;
     private final DragAndDrop dragAndDrop;
@@ -82,8 +126,20 @@ public final class CompanionWindow extends UiScreen {
         super("companion", new Group());
         this.skin = skin;
         this.dragAndDrop = dragAndDrop;
-        window = new Table(skin);
+        this.itemDragActive = () -> dragAndDrop != null && dragAndDrop.isOnDragAndDrop();
+        inL = background == null ? 0f : background.getLeftWidth();
+        inR = background == null ? 0f : background.getRightWidth();
+        inT = background == null ? 0f : background.getTopHeight();
+        inB = background == null ? 0f : background.getBottomHeight();
+        hasDivider = divider != null;
+        // Hand-built tracked frame (UiWindow.windowTable): the
+        // FrameTable border-hit policy lets stage hits land on
+        // border strips no row covers, as in ContainerWindow's
+        // UiWindow.frame. Top-left so a grown frame does not
+        // shift the content block (the libGDX default centers).
+        window = UiWindow.windowTable(skin);
         window.setBackground(background);
+        window.align(Align.topLeft);
         title = new Label("", skin, "title");
         itemView = new ItemView(skin);
         itemView.setListener(new ItemView.Listener() {
@@ -119,7 +175,7 @@ public final class CompanionWindow extends UiScreen {
             }
         });
 
-        TextField filterEdit = new TextField("", skin);
+        filterEdit = new TextField("", skin);
         // onNameFilterChanged (:117-121).
         filterEdit.addListener(new ChangeListener() {
             @Override
@@ -128,7 +184,7 @@ public final class CompanionWindow extends UiScreen {
                 refreshView();
             }
         });
-        TextButton closeButton = new TextButton("Close", skin);
+        closeButton = new TextButton("Close", skin);
         closeButton.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
@@ -137,18 +193,30 @@ public final class CompanionWindow extends UiScreen {
         });
 
         window.add(title).align(Align.center).padBottom(2f).row();
+        float dividerPrefH = 0f;
         if (divider != null) {
-            window.add(new Divider(divider)).fillX().padBottom(6f).row();
+            Divider dividerActor = new Divider(divider);
+            dividerPrefH = dividerActor.getPrefHeight();
+            window.add(dividerActor).fillX().padBottom(6f).row();
         }
-        window.add(itemView).width(436f).height(300f).padBottom(6f).row();
+        dividerH = dividerPrefH;
+        // The grid fills whatever size the packed window has
+        // (floored at the design size in onResize); expandX joins
+        // expandY so a border-grown frame widens the grid too
+        // (the ContainerWindow pattern; ItemView Stretch,
+        // openmw_companion_window.layout:15 @ f4bec41).
+        itemViewCell = window.add(itemView).width(436f).height(300f)
+            .fillX().fillY().expandX().expandY().padBottom(6f).align(Align.topLeft);
+        window.row();
         window.add(filterEdit).width(220f).align(Align.center).padBottom(6f).row();
-        Table bars = new Table();
+        bars = new Table();
         bars.add(encumbranceBar).align(Align.left).padRight(12f);
         bars.add(profitLabel).align(Align.left);
         window.add(bars).align(Align.center).padBottom(6f).row();
         window.add(closeButton).align(Align.center);
         window.pack();
         ((Group) root()).addActor(window);
+        attachResizeAndHover();
     }
 
     public void setListener(Listener listener) {
@@ -161,6 +229,192 @@ public final class CompanionWindow extends UiScreen {
 
     public void setProfitProvider(ProfitProvider provider) {
         this.profitProvider = provider;
+    }
+
+    /**
+     * Integrator seam for drop_ground precedence, mirroring
+     * ContainerWindow: wire to {@code dragAndDrop::isOnDragAndDrop}.
+     * While it reports an active item drag, border hover sets no
+     * resize cursor and border drags propose no resize. Unwired,
+     * the bound DragAndDrop decides.
+     */
+    public void setItemDragActiveSupplier(BooleanSupplier itemDragActive) {
+        this.itemDragActive = Objects.requireNonNull(itemDragActive, "itemDragActive");
+    }
+
+    private float stageW() {
+        var stage = window.getStage();
+        return stage != null ? stage.getWidth() : lastStageW;
+    }
+
+    private float stageH() {
+        var stage = window.getStage();
+        return stage != null ? stage.getHeight() : lastStageH;
+    }
+
+    // Design minimum width (see onResize): the panel insets
+    // plus the 436px design item view. This is the resize floor,
+    // not the packed pref: the packed pref follows the current
+    // (possibly grown) grid cell and would floor a shrink at
+    // the grown size.
+    private float minWindowWidth() {
+        return inL + inR + 436f;
+    }
+
+    // Design minimum height (see onResize): panel insets, the
+    // fixed rows (title, divider, filter, bars, close) and the
+    // 300px design item view.
+    private float minWindowHeight() {
+        float fixedH = title.getPrefHeight() + 2f
+            + (hasDivider ? dividerH + 6f : 0f)
+            + 6f + filterEdit.getPrefHeight() + 6f + bars.getPrefHeight() + 6f
+            + closeButton.getPrefHeight();
+        return inT + inB + fixedH + 300f;
+    }
+
+    // MW_Window border hover + drag (openmw_windows.skin.xml
+    // MW_Window outer/inner border Action widgets :466-535
+    // @ f4bec41; engine WindowChrome.zoneAt/resizeListener).
+    // Hover maps the zone through MwCursors.cursorForZone and
+    // restores the arrow when leaving the zones; suppressed
+    // entirely while an item drag is active (drop_ground wins).
+    // Drag proposals are applied by applyResize.
+    //
+    // This window gains a bubble-phase move drag in
+    // setSettingsStore, and one border press must not start two
+    // gestures: the resize listener and the guard are capture
+    // listeners, in that order, so a border press records the
+    // resize grab and then stops before the bubble phase.
+    // Interior presses pass through untouched.
+    private void attachResizeAndHover() {
+        window.addCaptureListener(WindowChrome.resizeListener(window,
+                this::minWindowWidth, this::minWindowHeight,
+                this::stageW, this::stageH, this::applyResize));
+        window.addCaptureListener(new InputListener() {
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                if (button != 0 || itemDragActive.getAsBoolean()) {
+                    return false;
+                }
+                if (WindowChrome.zoneAt(x, y, window.getWidth(), window.getHeight())
+                        == WindowChrome.Edge.NONE) {
+                    return false;
+                }
+                event.stop();
+                return true;
+            }
+        });
+        window.addListener(new InputListener() {
+            @Override
+            public boolean mouseMoved(InputEvent event, float x, float y) {
+                boolean dragging = itemDragActive.getAsBoolean();
+                if (dragging) {
+                    hoverCursor = null;
+                    return false;
+                }
+                String name = hoverCursorAt(x, y, false);
+                if (name != null) {
+                    MwCursors.set(name);
+                    hoverCursor = name;
+                } else if (hoverCursor != null) {
+                    MwCursors.set("arrow");
+                    hoverCursor = null;
+                }
+                return false;
+            }
+
+            @Override
+            public void exit(InputEvent event, float x, float y, int pointer,
+                             com.badlogic.gdx.scenes.scene2d.Actor fromActor) {
+                if (pointer == -1 && hoverCursor != null && !itemDragActive.getAsBoolean()) {
+                    MwCursors.set("arrow");
+                    hoverCursor = null;
+                }
+            }
+        });
+    }
+
+    /**
+     * Pure hover decision for a window-local point: the resize
+     * pointer name for the border zone there, or null in the
+     * interior and while an item drag is active (drop_ground
+     * precedence). Uses the window's current size.
+     */
+    String hoverCursorAt(float localX, float localY, boolean dragActive) {
+        return MwCursors.cursorForZone(
+                WindowChrome.zoneAt(localX, localY, window.getWidth(), window.getHeight()),
+                dragActive);
+    }
+
+    // Applies one engine resize proposal. The design minimum
+    // (436x300 item view plus the fixed rows, the onResize floor
+    // below) is the floor and the stage the ceiling. The item
+    // grid fills the frame (ItemView Left Top Stretch,
+    // openmw_companion_window.layout:15 @ f4bec41; the grid
+    // derives its rows and columns from its size, ItemView.java
+    // layoutWidgets), so it reflows into the grown frame. The
+    // accepted rect persists through the same WindowRectStore
+    // the move drag uses, and the cached winSettings follow it,
+    // so the next onResize loads the grown rect instead of
+    // snapping back. Ignored while an item drag is active.
+    void applyResize(WindowChrome.Edge zone, float x, float y, float w, float h) {
+        if (itemDragActive.getAsBoolean()) {
+            return;
+        }
+        float sw = stageW();
+        float sh = stageH();
+        if (sw <= 0f || sh <= 0f) {
+            return;
+        }
+        float cw = clampUserSize(w, minWindowWidth(), sw);
+        float ch = clampUserSize(h, minWindowHeight(), sh);
+        userW = cw;
+        userH = ch;
+        window.setSize(cw, ch);
+        window.setPosition(WindowChrome.clampX(x, cw, sw), WindowChrome.clampY(y, ch, sh));
+        relayoutItemView(cw, ch);
+        window.invalidateHierarchy();
+        window.validate();
+        persistResizeRect(sw, sh);
+    }
+
+    // Explicit grid budget for a grown frame (the ContainerWindow
+    // relayout pattern): the grid cell takes the frame size
+    // minus the fixed overhead the design minimum already
+    // accounts for (436x300 grid at the floor).
+    private void relayoutItemView(float cw, float ch) {
+        float gridW = Math.max(0f, cw - (minWindowWidth() - 436f));
+        float gridH = Math.max(0f, ch - (minWindowHeight() - 300f));
+        itemViewCell.width(gridW).height(gridH);
+    }
+
+    private void persistResizeRect(float sw, float sh) {
+        if (rectStore == null) {
+            return;
+        }
+        var fractions = WindowChrome.toFractions(
+                window.getX(), window.getY(), window.getWidth(), window.getHeight(), sw, sh);
+        rectStore.save("companion", fractions);
+        if (winSettings != null) {
+            winSettings = new WindowRectSettings.WindowSettings(
+                    new WindowRectSettings.WindowRect(
+                            fractions.x(), fractions.y(), fractions.w(), fractions.h()),
+                    winSettings.maximized(), false);
+        }
+    }
+
+    private static float clampUserSize(float proposed, float floor, float stage) {
+        float f = Math.min(Math.max(0f, floor), stage);
+        return Math.min(stage, Math.max(proposed, f));
+    }
+
+    /** Load this window's rects once; never reloaded on resize. */
+    public void setSettingsStore(SettingsStore store) {
+        winSettings = WindowRectSettings.load(store, WindowRectSettings.Window.COMPANION);
+        // Non-button areas drag the window; release persists the regular rect (windowmanagerimp.cpp:1962-1986 @ f4bec41).
+        rectStore = new WindowRectStore(store, WindowRectSettings.Window.COMPANION);
+        window.addListener(WindowChrome.dragListener(window,
+            rectStore, "companion", this::stageW, this::stageH));
     }
 
     /** Place the window's bottom-left corner (preview mode). */
@@ -358,7 +612,27 @@ public final class CompanionWindow extends UiScreen {
 
     /** Center the pane for this stage size. */
     public void onResize(float stageWidth, float stageHeight) {
-        window.pack();
+        lastStageW = stageWidth;
+        lastStageH = stageHeight;
+        // Pack to content, floored at the design size (436x300
+        // item view plus the fixed rows) and capped at the stage.
+        UiWindow.packFit(window, stageWidth, stageHeight, minWindowWidth(), minWindowHeight());
+        // Border-resize adoption: re-apply a user-grown size
+        // (applyResize) after packFit, which packs back to the
+        // design minimum; a maximized tracked rect still wins
+        // (mirrors ContainerWindow.onResize).
+        boolean maximized = winSettings != null && winSettings.isMaximized();
+        if (!maximized && (userW > 0f || userH > 0f)) {
+            float cw = userW > 0f
+                ? clampUserSize(userW, minWindowWidth(), stageWidth) : window.getWidth();
+            float ch = userH > 0f
+                ? clampUserSize(userH, minWindowHeight(), stageHeight) : window.getHeight();
+            if (cw != window.getWidth() || ch != window.getHeight()) {
+                window.setSize(cw, ch);
+                relayoutItemView(cw, ch);
+                window.validate();
+            }
+        }
         window.setPosition(stageWidth * 0.5f - window.getWidth() * 0.5f,
             stageHeight * 0.5f - window.getHeight() * 0.5f, Align.bottomLeft);
     }

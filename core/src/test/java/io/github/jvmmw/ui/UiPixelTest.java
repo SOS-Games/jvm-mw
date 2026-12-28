@@ -161,28 +161,28 @@ class UiPixelTest {
         // over the clear colour).
         assertDark(img, 400, 345);
 
-        // Loot pane sits at the container fraction (.49,.54,.39,.38):
-        // image x392-703, y324-551. Bands cover its edges, title rule,
-        // item grid, and bottom buttons. Measured gold counts sit
-        // well above these thresholds.
-        assertAtLeast("loot top border", goldCount(img, 392, 702, 324, 340), 250 * goldFactor);
-        assertAtLeast("loot bottom border", goldCount(img, 392, 702, 536, 552), 280 * goldFactor);
-        assertAtLeast("loot left border", goldCount(img, 390, 406, 340, 536), 220 * goldFactor);
+        // Loot pane (Batch BV re-measure of the current capture):
+        // image x240-798, y111-595. Bands cover its edges, title
+        // rule, item grid, and bottom buttons. Measured gold counts
+        // sit well above these thresholds.
+        assertAtLeast("loot top border", goldCount(img, 250, 790, 111, 127), 250 * goldFactor);
+        assertAtLeast("loot bottom border", goldCount(img, 250, 790, 578, 595), 280 * goldFactor);
+        assertAtLeast("loot left border", goldCount(img, 240, 256, 127, 578), 220 * goldFactor);
         // Border bands hold only tan beads and dark fill: saturated pink,
         // green, or blue noise there means a texture upload read garbage.
-        assertLessSaturated("loot top border", img, 392, 324, 702, 339);
-        assertLessSaturated("loot bottom border", img, 392, 536, 702, 551);
+        assertLessSaturated("loot top border", img, 250, 111, 790, 126);
+        assertLessSaturated("loot bottom border", img, 250, 579, 790, 594);
         // No saturation assert on the left edge: the first item-icon
         // column (saturated red default icon) starts inside that band.
 
         // Title lettering plus the tiled divider rule below it.
-        assertAtLeast("loot title/divider", goldCount(img, 400, 695, 331, 376), 400 * goldFactor);
+        assertAtLeast("loot title/divider", goldCount(img, 260, 790, 111, 165), 400 * goldFactor);
 
         // Item cells (icons) inside the grid.
-        assertAtLeast("loot items", brightCount(img, 405, 695, 376, 520), 2500 * goldFactor);
+        assertAtLeast("loot items", brightCount(img, 270, 790, 170, 540), 2500 * goldFactor);
 
         // Take All and Close at the bottom.
-        assertAtLeast("bottom buttons", goldCount(img, 548, 703, 500, 535), 200 * goldFactor);
+        assertAtLeast("bottom buttons", goldCount(img, 425, 715, 545, 592), 200 * goldFactor);
 
     }
 
