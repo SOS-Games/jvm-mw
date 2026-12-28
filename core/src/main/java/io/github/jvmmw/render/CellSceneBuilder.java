@@ -23,6 +23,7 @@ import io.github.jvmmw.resource.TestData;
 import io.github.jvmmw.resource.TexturePaths;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.PerspectiveCamera;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
@@ -877,6 +878,8 @@ public final class CellSceneBuilder {
         }
         pollNav();
         long start = System.nanoTime();
+        boolean progressMade = false;
+        long predictedNs = 0;
         if (gpu == 0) {
             if (!cell.interior) {
                 while (landIndex < landCount()) {
@@ -891,6 +894,11 @@ public final class CellSceneBuilder {
                     if (!LandMesh.ready(land, tier, fineEdges) && AssetPrep.pending()) {
                         return false;
                     }
+                    if (!HitchBudgetRules.admitUnit(HITCH_SMOOTH, progressMade,
+                            System.nanoTime() - start, budgetNanos, predictedNs)) {
+                        return false;
+                    }
+                    long unitStart = System.nanoTime();
                     PerfTrace.begin("load.land");
                     List<LandRecord> neighbors = cell.lands.isEmpty() ? List.of(land) : cell.lands;
                     SceneNode landParent = tileNodes.getOrDefault(gridKeyOf(land.gridX, land.gridY), buildingRoot);
@@ -899,6 +907,8 @@ public final class CellSceneBuilder {
                             ? landTile.landTextures : cell.landTextures,
                         neighbors, tier, fineEdges);
                     PerfTrace.end();
+                    predictedNs = System.nanoTime() - unitStart;
+                    progressMade = true;
                     landIndex++;
                     if (System.nanoTime() - start >= budgetNanos) {
                         return false;
@@ -925,10 +935,17 @@ public final class CellSceneBuilder {
                     continue;
                 }
                 CellRef ref = cell.refs.get(refIndex);
+                if (!HitchBudgetRules.admitUnit(HITCH_SMOOTH, progressMade,
+                        System.nanoTime() - start, budgetNanos, predictedNs)) {
+                    return false;
+                }
+                long unitStart = System.nanoTime();
                 PerfTrace.begin("load.place");
                 PerfTrace.detail(ref.refId);
                 boolean took = refTile != null && refTile.far ? placeFarStat(ref) : place(ref);
                 PerfTrace.end();
+                predictedNs = System.nanoTime() - unitStart;
+                progressMade = true;
                 if (!took) {
                     return false;
                 }
@@ -3921,6 +3938,10 @@ public final class CellSceneBuilder {
     private static final boolean MERGE_ACTIVE_STATICS = ActiveMergeRules.parseGate(
         System.getProperty("jvmmw.debug.mergeActiveStatics"));
 
+    /** Batch BI lever 3: pre-unit admission gate (default off). */
+    private static final boolean HITCH_SMOOTH = HitchBudgetRules.parseGate(
+        System.getProperty("jvmmw.debug.hitchSmooth"));
+
     private record ActivePending(String mesh, Matrix4 local, SceneNode inst,
                                  SceneNode tileNode, long tileKey) {
     }
@@ -4091,7 +4112,8 @@ public final class CellSceneBuilder {
         }
         int total = src.verts.length / MeshGpu.STRIDE_FLOATS;
         for (int from = 0; from < total; from += 65000) {
-            group.merger.appendRange(src.verts, src.indices, m, from, Math.min(total, from + 65000));
+            group.merger.appendRange(src.verts, src.indices, m, from, Math.min(total, from + 65000),
+                src.primitive == GL20.GL_LINES ? 2 : 3);
             emitActiveGroup(group, tileNode);
         }
     }
@@ -4370,21 +4392,30 @@ public final class CellSceneBuilder {
             return true;
         }
 
-        /** Append verts [from,to) compacted, plus only triangles fully inside that range. */
-        void appendRange(float[] srcVerts, short[] srcIndices, Matrix4 m, int from, int to) {
+        /**
+         * Append verts [from,to) compacted, plus only primitives fully
+         * inside that range. {@code step} is the index arity: 3 for
+         * triangles, 2 for NiLines pairs (GL_LINES).
+         */
+        void appendRange(float[] srcVerts, short[] srcIndices, Matrix4 m, int from, int to, int step) {
             int base = vertCount;
             appendVerts(srcVerts, from, to - from, m);
             ensureIndices(indexCount + srcIndices.length);
-            for (int i = 0; i + 2 < srcIndices.length; i += 3) {
-                int a = srcIndices[i] & 0xffff;
-                int b = srcIndices[i + 1] & 0xffff;
-                int c = srcIndices[i + 2] & 0xffff;
-                if (a < from || a >= to || b < from || b >= to || c < from || c >= to) {
+            for (int i = 0; i + step - 1 < srcIndices.length; i += step) {
+                boolean inside = true;
+                for (int k = 0; k < step; k++) {
+                    int a = srcIndices[i + k] & 0xffff;
+                    if (a < from || a >= to) {
+                        inside = false;
+                        break;
+                    }
+                }
+                if (!inside) {
                     continue;
                 }
-                indices[indexCount++] = (short) (base + a - from);
-                indices[indexCount++] = (short) (base + b - from);
-                indices[indexCount++] = (short) (base + c - from);
+                for (int k = 0; k < step; k++) {
+                    indices[indexCount++] = (short) (base + (srcIndices[i + k] & 0xffff) - from);
+                }
             }
         }
 
@@ -4510,7 +4541,8 @@ public final class CellSceneBuilder {
         // One template mesh bigger than the whole chunk: slice it by vertex range.
         int total = src.verts.length / MeshGpu.STRIDE_FLOATS;
         for (int from = 0; from < total; from += 65000) {
-            group.merger.appendRange(src.verts, src.indices, m, from, Math.min(total, from + 65000));
+            group.merger.appendRange(src.verts, src.indices, m, from, Math.min(total, from + 65000),
+                src.primitive == GL20.GL_LINES ? 2 : 3);
             emitFarGroup(group);
         }
     }
@@ -4550,9 +4582,10 @@ public final class CellSceneBuilder {
         }
         float[] verts = group.merger.trimVerts();
         short[] indices = group.merger.trimIndices();
-        // Grid decimation collapses alpha cards (batch next25).
+        // Grid decimation collapses alpha cards (batch next25). It steps
+        // indices by 3, so NiLines groups (GL_LINES) pass through intact.
         float grid = group.groundcover ? 0f : farObjectGrid();
-        if (grid > 0f) {
+        if (grid > 0f && group.src.primitive == GL20.GL_TRIANGLES) {
             FarDecimate.Result decimated = FarDecimate.decimate(verts, indices, MeshGpu.STRIDE_FLOATS, grid);
             verts = decimated.verts;
             indices = decimated.indices;

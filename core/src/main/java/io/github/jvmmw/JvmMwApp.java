@@ -1127,9 +1127,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     private volatile String cellParseError;
     private volatile int cellParseErrorGen;
     /** Main-thread upload budget while the loading screen is up. */
-    private static final long LOAD_BUDGET_BOOT_NS = 40_000_000L;
+    private static final long LOAD_BUDGET_BOOT_NS =
+        io.github.jvmmw.render.HitchBudgetRules.BOOT_BUDGET_NS;
     /** Main-thread upload budget while the player is already in the world. */
-    private static final long LOAD_BUDGET_PLAY_NS = 3_000_000L;
+    private static final long LOAD_BUDGET_PLAY_NS =
+        io.github.jvmmw.render.HitchBudgetRules.PLAY_BUDGET_NS;
     private volatile EsmFile.LoadedCell walkReady;
     private volatile int walkReadyGen;
     private volatile String walkParseError;
@@ -6178,10 +6180,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             luaHost.loadAll(s.luaState());
             if (pendingOmwLuaDecoded != null) {
                 try {
-                    luaHost.restoreDecoded(pendingOmwLuaDecoded,
-                        (index, contentFile) -> null);
                     var refDecode = io.github.jvmmw.save.RefLuaScriptsDecoder
                         .decode(pendingOmwLuaInputWindow);
+                    luaHost.restoreDecoded(pendingOmwLuaDecoded,
+                        io.github.jvmmw.lua.LuaDestResolver.fromDecodedRefs(refDecode.refs()));
                     for (var refEntry : refDecode.refs()) {
                         java.util.List<io.github.jvmmw.save.LuaInputWindowDecoder.TimerGroup> groups =
                             new java.util.ArrayList<>();

@@ -196,11 +196,18 @@ public final class NifSceneBuilder {
                 continue;
             }
             NifRecord dataRec = nif.get(geom.data);
-            if (!(dataRec instanceof NiTriShapeData data) || data.vertices.length == 0 || data.triangles.length < 3) {
+            if (!(dataRec instanceof NiTriShapeData data) || data.vertices.length == 0) {
+                continue;
+            }
+            short[] lines = linesIndices(geom, data);
+            if (lines == null && data.triangles.length < 3) {
                 continue;
             }
             List<NiAvObject> path = pathTo(geom);
             if (geom.skin >= 0) {
+                if (lines != null) {
+                    continue;
+                }
                 MeshInstance inst = uploadSkinned(geom, data, path, boneWorld, false);
                 SceneNode node = new SceneNode();
                 node.name = geom.name;
@@ -212,7 +219,7 @@ public final class NifSceneBuilder {
             if (host == null) {
                 host = dest;
             }
-            MeshGpu gpu = upload(data, path);
+            MeshGpu gpu = lines != null ? uploadLines((NifFile.LinesData) data, path) : upload(data, path);
             // Hang the piece under its bone with its own local transform, so
             // rigid bells and horns sit where the skeleton puts them instead
             // of at the actor origin (netch bell).
@@ -314,10 +321,14 @@ public final class NifSceneBuilder {
         if (av instanceof NiTriBasedGeom geom && !skipHere && !bonesOnly && geom.skin < 0
             && !skipMwDrawable(geom.name)) {
             NifRecord dataRec = nif.get(geom.data);
-            if (dataRec instanceof NiTriShapeData data && data.vertices.length > 0 && data.triangles.length >= 3) {
-                MeshGpu gpu = upload(data, path);
-                attachMorphData(geom, data, gpu);
-                node.meshes.add(new MeshInstance(gpu));
+            if (dataRec instanceof NiTriShapeData data && data.vertices.length > 0) {
+                if (linesIndices(geom, data) != null) {
+                    node.meshes.add(new MeshInstance(uploadLines((NifFile.LinesData) data, path)));
+                } else if (data.triangles.length >= 3) {
+                    MeshGpu gpu = upload(data, path);
+                    attachMorphData(geom, data, gpu);
+                    node.meshes.add(new MeshInstance(gpu));
+                }
             }
         }
         if (av instanceof NiNode group) {
@@ -374,6 +385,34 @@ public final class NifSceneBuilder {
         trackGpu(gpu);
         flattenOnto(gpu, path, data.colors.length == data.numVertices * 4);
         return gpu;
+    }
+
+    /**
+     * NiLines consumer (nifloader.cpp:1535-1543 @ f4bec41): one LINES
+     * primitive set over NiLinesData.mLines, same vertex/material
+     * flattening as triangles. ForwardRenderer draws mesh.primitive,
+     * so the GL_LINES flag is the whole draw-side change.
+     */
+    private MeshGpu uploadLines(NifFile.LinesData data, List<NiAvObject> path) {
+        float[] interleaved = pack(data, data.vertices, data.normals);
+        MeshGpu gpu = new MeshGpu(interleaved, data.lines);
+        gpu.primitive = GL20.GL_LINES;
+        trackGpu(gpu);
+        flattenOnto(gpu, path, data.colors.length == data.numVertices * 4);
+        return gpu;
+    }
+
+    /**
+     * Line indices when {@code geom} is NiLines over retained
+     * NiLinesData with at least one derived pair (data.cpp:204-231
+     * @ f4bec41); null keeps every triangle path byte-identical.
+     * Package-private as the test seam (NifSceneBuilderFilterTest).
+     */
+    static short[] linesIndices(NiTriBasedGeom geom, NiTriShapeData data) {
+        if (geom.lines && data instanceof NifFile.LinesData lines && lines.lines.length >= 2) {
+            return lines.lines;
+        }
+        return null;
     }
 
     /**

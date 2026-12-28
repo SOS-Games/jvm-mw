@@ -164,11 +164,11 @@ class LandMeshCoarseTest {
         CellSceneBuilder.FarMerger merger = new CellSceneBuilder.FarMerger();
         Matrix4 id = new Matrix4();
         org.junit.jupiter.api.Assertions.assertFalse(merger.tryAppend(verts, idx, id));
-        merger.appendRange(verts, idx, id, 0, 65000);
+        merger.appendRange(verts, idx, id, 0, 65000, 3);
         assertEquals(65000, merger.vertCount);
         assertEquals(3, merger.indexCount);
         merger.reset();
-        merger.appendRange(verts, idx, id, 65000, total);
+        merger.appendRange(verts, idx, id, 65000, total, 3);
         assertEquals(1000, merger.vertCount);
         assertEquals(3, merger.indexCount);
         assertEquals(0, merger.indices[0]);
