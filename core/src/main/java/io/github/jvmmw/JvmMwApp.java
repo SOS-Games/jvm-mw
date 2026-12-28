@@ -6182,8 +6182,22 @@ public final class JvmMwApp extends ApplicationAdapter {
                 try {
                     var refDecode = io.github.jvmmw.save.RefLuaScriptsDecoder
                         .decode(pendingOmwLuaInputWindow);
+                    // Batch BL: stateless refs (no saved Lua scripts)
+                    // still receive addressed events when runtime
+                    // scripts attach by delivery (upstream rule);
+                    // fallback rows come from converter identity.
+                    java.util.List<io.github.jvmmw.lua.LuaDestResolver.FallbackRef> fallbackRefs =
+                        new java.util.ArrayList<>();
+                    fallbackRefs.addAll(io.github.jvmmw.lua.LuaDestResolver
+                        .fallbackFromSpawnedRefs(s.cellRemainders().spawnedRefs()));
+                    fallbackRefs.addAll(io.github.jvmmw.lua.LuaDestResolver
+                        .fallbackFromMovedBodies(s.cellRemainders().movedBodies()));
+                    fallbackRefs.addAll(io.github.jvmmw.lua.LuaDestResolver
+                        .fallbackFromScriptLocals(pendingOmwRefScriptLocals == null ? null
+                            : pendingOmwRefScriptLocals.entries()));
                     luaHost.restoreDecoded(pendingOmwLuaDecoded,
-                        io.github.jvmmw.lua.LuaDestResolver.fromDecodedRefs(refDecode.refs()));
+                        io.github.jvmmw.lua.LuaDestResolver.fromDecodedRefsWithFallback(
+                            refDecode.refs(), fallbackRefs));
                     for (var refEntry : refDecode.refs()) {
                         java.util.List<io.github.jvmmw.save.LuaInputWindowDecoder.TimerGroup> groups =
                             new java.util.ArrayList<>();

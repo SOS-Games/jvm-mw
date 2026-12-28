@@ -609,6 +609,10 @@ public final class CellSceneBuilder {
         farFlushCursor = 0;
         groundcoverFlushTileKey = Long.MIN_VALUE;
         activePending.clear();
+        activeFlushByTile = null;
+        activeFlushTileNodes = null;
+        activeFlushDone = null;
+        activeFlushCursor = 0;
         farRetainedByTile.clear();
         farRetainedByRef.clear();
         pendingFarRebuild.clear();
@@ -951,9 +955,10 @@ public final class CellSceneBuilder {
                 // tile intact and the same ref re-evaluates next slice.
                 // Batch BK W1: the far flush is chunked/resumable between
                 // placements; a yielded flush also leaves the pending tile
-                // intact (groups+cursor retained) for the next slice. The
-                // active-merge flush stays inside its step unit (see
-                // flushActiveMerge deferral note).
+                // intact (groups+cursor retained) for the next slice. W1:
+                // the active-merge flush chunks the same way (retained
+                // byTile+done+cursor); a yield leaves activePending intact
+                // and this ref re-evaluates next slice.
                 if (!farPending.isEmpty() && (refTile == null || !refTile.far
                         || gridKeyOf(refTile.gridX, refTile.gridY) != farPendingTileKey)) {
                     if (!HitchBudgetRules.admitUnit(HITCH_SMOOTH, progressMade,
@@ -972,7 +977,9 @@ public final class CellSceneBuilder {
                             System.nanoTime() - start, budgetNanos, predictedNs)) {
                     return false;
                 }
-                flushActiveMergeIfTileChanged();
+                if (!flushActiveMergeIfTileChanged(start, budgetNanos)) {
+                    return false;
+                }
                 if (placeParent.tile && isKept(placeParent.tileGx, placeParent.tileGy)) {
                     refIndex++;
                     if (System.nanoTime() - start >= budgetNanos) {
@@ -1019,7 +1026,9 @@ public final class CellSceneBuilder {
                         System.nanoTime() - start, budgetNanos, predictedNs)) {
                 return false;
             }
-            flushActiveMerge();
+            if (!flushActiveMergeBudgeted(start, budgetNanos)) {
+                return false;
+            }
             if (!bakeGroundcover(start, budgetNanos)) {
                 return false;
             }
@@ -4106,8 +4115,10 @@ public final class CellSceneBuilder {
      * unchanged), so the internal flushes in
      * {@code placeFarStat}/{@code bakeGroundcoverTile}/{@code drainFarRebuild}
      * yield-and-retry instead of duplicating retention/bake side effects.
-     * The active-merge flush stays inside its step unit (see the
-     * deferral note on {@code flushActiveMerge}).
+     * W1 also makes the active-merge flush resumable between placements
+     * ({@code flushActiveMergeBudgeted}: retained byTile+done+cursor,
+     * carriers strip only after the final emits), so its step sites
+     * yield-and-retry the same way.
      */
     private static final boolean HITCH_SMOOTH = HitchBudgetRules.parseGate(
         System.getProperty("jvmmw.debug.hitchSmooth"));
@@ -4118,6 +4129,14 @@ public final class CellSceneBuilder {
 
     private final List<ActivePending> activePending = new ArrayList<>();
     private final List<MeshGpu> activeChunkMeshes = new ArrayList<>();
+    // W1 resumable active-flush state (hitchSmooth gate on only):
+    // non-null byTile means a budgeted flush is mid-flight between
+    // placements; step() yields instead of placing new refs until it
+    // completes (see flushActiveMergeBudgeted).
+    private Map<Long, Map<String, FarGroup>> activeFlushByTile;
+    private Map<Long, SceneNode> activeFlushTileNodes;
+    private List<ActivePending> activeFlushDone;
+    private int activeFlushCursor;
 
     /** Queue a just-placed STAT/ACTI for active-tile merge if every benign gate passes. */
     private void tryQueueActiveMerge(EsmObject obj, CellRef ref, SceneNode inst,
@@ -4205,27 +4224,36 @@ public final class CellSceneBuilder {
         }
     }
 
-    /** Flush only when the step loop has moved past the pending tile. */
-    private void flushActiveMergeIfTileChanged() {
+    /**
+     * Flush only when the step loop has moved past the pending tile.
+     * False means the budgeted flush yielded mid-flight; pending and
+     * retained state stay intact for the next slice's retry.
+     */
+    private boolean flushActiveMergeIfTileChanged(long sliceStartNs, long budgetNs) {
+        if (activeFlushByTile != null) {
+            return flushActiveMergeBudgeted(sliceStartNs, budgetNs);
+        }
         if (activePending.isEmpty() || placeParent == null || !placeParent.tile) {
-            flushActiveMerge();
-            return;
+            return flushActiveMergeBudgeted(sliceStartNs, budgetNs);
         }
         long cur = gridKeyOf(placeParent.tileGx, placeParent.tileGy);
         if (cur != activePending.get(0).tileKey()) {
-            flushActiveMerge();
+            return flushActiveMergeBudgeted(sliceStartNs, budgetNs);
         }
+        return true;
     }
 
     /**
      * Bake queued active placements per tile; strip a carrier only on per-placement success.
-     * Batch BK W1 deferral evidence: chunking this flush needs retained
-     * byTile+done+cursor state, and its emit/strip ordering is
-     * completion-deferred (overflow groups emit mid-append at
-     * {@code appendActiveMesh} while carriers stay unstripped until the
-     * done-strip below; the finally-clear drops failed placements), so
-     * a slice-boundary yield could double-draw or resurrect failures.
-     * The far flush chunked first; this stays single-shot under the gate.
+     * W1: behind {@code HITCH_SMOOTH} the budgeted twin
+     * {@link #flushActiveMergeBudgeted} retains the byTile+done+cursor
+     * state this body keeps in locals and chunks between placements:
+     * overflow groups still emit mid-append inside one placement (its
+     * cursor advances only after that placement completes) and carriers
+     * stay unstripped until the done-strip after the final emits, so a
+     * slice yield is exactly-once; a failed placement stays out of done,
+     * its carrier is never stripped, and the finally-clear drops it.
+     * Gate off always runs this single-shot body unchanged.
      */
     private void flushActiveMerge() {
         if (activePending.isEmpty()) {
@@ -4270,6 +4298,94 @@ public final class CellSceneBuilder {
         } finally {
             activePending.clear();
         }
+    }
+
+    /**
+     * Budgeted resumable twin of {@link #flushActiveMerge} behind
+     * {@code HITCH_SMOOTH}: yields between placements while the slice
+     * budget predicts no room, keeping byTile+tileNodes+done+cursor for
+     * the next slice; the first placement per call always runs. Gate
+     * off delegates to the legacy single shot unchanged. While a
+     * chunked flush is in flight callers must not append to
+     * {@code activePending} (every caller returns false/yields
+     * instead). Emit runs in the legacy per-tile insertion order after
+     * the last placement appends, then carriers strip; overflow emits
+     * inside one placement complete before its cursor advances, so
+     * emission and stripping stay exactly-once and chunk contents are
+     * identical to the legacy flush. Returns true when fully flushed
+     * and cleared.
+     */
+    private boolean flushActiveMergeBudgeted(long sliceStartNs, long budgetNs) {
+        if (!HITCH_SMOOTH) {
+            flushActiveMerge();
+            return true;
+        }
+        if (activeFlushByTile == null && activePending.isEmpty()) {
+            return true;
+        }
+        if (activeFlushByTile == null) {
+            activeFlushByTile = new java.util.LinkedHashMap<>();
+            activeFlushTileNodes = new java.util.LinkedHashMap<>();
+            activeFlushDone = new ArrayList<>();
+            activeFlushCursor = 0;
+        }
+        boolean progressThisCall = false;
+        long predictedNs = 0;
+        while (activeFlushCursor < activePending.size()) {
+            if (progressThisCall
+                    && !HitchBudgetRules.admitUnit(true, true,
+                        System.nanoTime() - sliceStartNs, budgetNs, predictedNs)) {
+                return false;
+            }
+            long unitStart = System.nanoTime();
+            ActivePending p = activePending.get(activeFlushCursor);
+            try {
+                SceneNode template = GpuCache.meshTemplate(
+                    TexturePaths.normalizeMeshPath(p.mesh));
+                Map<String, FarGroup> groups = activeFlushByTile.computeIfAbsent(
+                    p.tileKey(), k -> new java.util.LinkedHashMap<>());
+                activeFlushTileNodes.put(p.tileKey(), p.tileNode());
+                appendActiveTemplate(groups, template, p.local(), true, p.tileNode());
+                activeFlushDone.add(p);
+            } catch (Exception e) {
+                skippedNif++;
+                log.append("active merge fail ").append(p.mesh).append(' ')
+                    .append(e.getMessage()).append('\n');
+                Gdx.app.error("CellSceneBuilder", "active merge " + p.mesh, e);
+            }
+            activeFlushCursor++;
+            predictedNs = System.nanoTime() - unitStart;
+            progressThisCall = true;
+            if (activeFlushCursor < activePending.size()
+                    && System.nanoTime() - sliceStartNs >= budgetNs) {
+                return false;
+            }
+        }
+        try {
+            for (Map.Entry<Long, Map<String, FarGroup>> e : activeFlushByTile.entrySet()) {
+                for (FarGroup group : e.getValue().values()) {
+                    emitActiveGroup(group, activeFlushTileNodes.get(e.getKey()));
+                }
+                SceneNode tileNode = activeFlushTileNodes.get(e.getKey());
+                if (tileNode != null) {
+                    tileNode.rebuildChunkBounds();
+                }
+            }
+            for (ActivePending p : activeFlushDone) {
+                if (p.hideCarrier()) {
+                    p.inst().visible = false;
+                } else {
+                    stripMeshes(p.inst());
+                }
+            }
+        } finally {
+            activeFlushByTile = null;
+            activeFlushTileNodes = null;
+            activeFlushDone = null;
+            activeFlushCursor = 0;
+            activePending.clear();
+        }
+        return true;
     }
 
     private void appendActiveTemplate(Map<String, FarGroup> groups, SceneNode node,

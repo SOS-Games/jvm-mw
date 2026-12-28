@@ -148,6 +148,8 @@ public final class ParticleBursts {
     private MeshGpu[] elementMeshes;
     private final Map<Integer, MeshGpu> tintMeshes = new HashMap<>();
     private final Map<String, MeshGpu> billboardMeshes = new HashMap<>();
+    /** Octahedron fallback meshes carrying a flip swap, keyed by flipCacheKey + tint. */
+    private final Map<String, MeshGpu> flipOctaMeshes = new HashMap<>();
     private final boolean[] billboard = new boolean[TOTAL];
     private final Matrix4 tmpMat = new Matrix4();
     private final float[] billboardScratch = new float[16];
@@ -728,8 +730,14 @@ public final class ParticleBursts {
         }
         MeshGpu mesh;
         if (tex != 0) {
-            mesh = billboardMeshFor(texKey, tex, def.alphaBlend, r, g, b);
+            mesh = billboardMeshFor(texKey, tex, def.alphaBlend, r, g, b, def);
             billboard[p] = true;
+        } else if (def != null && def.flip != null) {
+            // Flip-only texturing (nifloader.cpp:2080 @ f4bec41): no
+            // base texture resolved, but the retained flip sources
+            // still swap the diffuse on this fallback mesh.
+            mesh = flipOctaMeshFor(def, r, g, b);
+            billboard[p] = false;
         } else {
             mesh = meshFor(kind, r, g, b);
             billboard[p] = false;
@@ -739,14 +747,34 @@ public final class ParticleBursts {
     }
 
     private MeshGpu billboardMeshFor(String texKey, int tex, boolean alphaBlend,
-                                     float r, float g, float b) {
+                                     float r, float g, float b,
+                                     NifParticleRules.Definition def) {
         int tintKey = ((Math.round(r * 32f) & 63) << 12) | ((Math.round(g * 32f) & 63) << 6)
             | (Math.round(b * 32f) & 63);
-        String key = texKey + '\n' + tintKey + '\n' + (alphaBlend ? 1 : 0);
+        // "" when the definition carries no flip: pre-flip keys and
+        // meshes are unchanged; flip-carrying defs never share a
+        // cached mesh with a differently-flipping one.
+        String key = texKey + '\n' + tintKey + '\n' + (alphaBlend ? 1 : 0)
+            + '\n' + NifParticleRules.flipCacheKey(def);
         MeshGpu mesh = billboardMeshes.get(key);
         if (mesh == null) {
             mesh = billboardMesh(r, g, b, tex, alphaBlend);
+            NifParticleRules.attachFlip(mesh, def);
             billboardMeshes.put(key, mesh);
+        }
+        return mesh;
+    }
+
+    /** Flip-carrying octahedron fallback (see assignMesh): shared per flip + tint, flip fields set once at build. */
+    private MeshGpu flipOctaMeshFor(NifParticleRules.Definition def, float r, float g, float b) {
+        int tintKey = ((Math.round(r * 32f) & 63) << 12) | ((Math.round(g * 32f) & 63) << 6)
+            | (Math.round(b * 32f) & 63);
+        String key = NifParticleRules.flipCacheKey(def) + '\n' + tintKey;
+        MeshGpu mesh = flipOctaMeshes.get(key);
+        if (mesh == null) {
+            mesh = octaMesh(r, g, b);
+            NifParticleRules.attachFlip(mesh, def);
+            flipOctaMeshes.put(key, mesh);
         }
         return mesh;
     }

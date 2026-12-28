@@ -662,6 +662,10 @@ public final class NifParticlePlayer {
         mesh.depthWrite = false;
         mesh.cull = false;
         mesh.noSorter = true;
+        // NiFlipController retained at bind (nifloader.cpp:1162-1164
+        // @ f4bec41, via applyNodeProperties :788): swap baseTex per
+        // frame from the retained sources; absent flip is a no-op.
+        NifParticleRules.attachFlip(mesh, def);
         return mesh;
     }
 

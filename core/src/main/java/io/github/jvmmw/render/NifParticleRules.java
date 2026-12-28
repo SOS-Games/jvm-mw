@@ -199,6 +199,24 @@ public final class NifParticleRules {
     }
 
     /**
+     * One retained flip-controller source texture, in source order
+     * (nifloader.cpp:1152-1161 @ f4bec41): external path and/or the
+     * decoded embedded image, resolved external-first at the mesh
+     * sites exactly like {@link Definition#texturePath} /
+     * {@link Definition#embeddedTexture}.
+     */
+    public static final class FlipSource {
+        /** External source file ("" when internal/absent), as retained. */
+        public String path = "";
+        /** Decoded embedded NiPixelData, or null (external/absent/invalid). */
+        public PixelDataImage.Image embedded;
+        /** Embedded NiPixelData record index behind {@link #embedded}, -1 = none. */
+        public int embeddedPixelData = -1;
+        /** GpuCache key for the embedded upload ("" = derive at upload). */
+        public String embeddedKey = "";
+    }
+
+    /**
      * Immutable-ish emitter definition: plain fields resolved once
      * at bind time from the retained records (or supplied directly
      * by a migrating caller such as the burst/weather worker via
@@ -277,6 +295,23 @@ public final class NifParticleRules {
         public int embeddedPixelData = -1;
         /** GpuCache key for the embedded upload ("" = derive at upload). */
         public String embeddedTextureKey = "";
+        /**
+         * Retained NiFlipController for the node texturing property
+         * (reference, as storedParticles), or null = no flip swap.
+         * Upstream applies texturing properties to every node before
+         * particle handling (applyNodeProperties, nifloader.cpp:788
+         * then :790-791 @ f4bec41; handleTextureProperty :2068;
+         * FlipController StateSet attach :1162-1164 @ f4bec41), so
+         * particle systems flip exactly like geometry; the gate
+         * (active, >= 2 source records, last qualifying wins) is
+         * {@link NifSceneBuilder#flipControllerFor}'s. Null keeps
+         * every synthesis site byte-identical to pre-flip behavior.
+         */
+        public NifFile.FlipControllerStub flip;
+        /** Retained float-interpolator keys, or null (always null at VER_MW: the link is absent below 10.1.0.104). */
+        public NifKeyMap flipInterp;
+        /** Flip source textures in controller order; empty iff {@link #flip} is null. */
+        public final List<FlipSource> flipSources = new ArrayList<>();
         public boolean alphaBlend = true;
         /** Stored initial state for seeding (references, not copies): controller ParticleInfo list + data vertex/size arrays. */
         public List<NiParticleSystemController.ParticleInfo> storedParticles;
@@ -502,10 +537,72 @@ public final class NifParticleRules {
                         }
                     }
                 }
+                applyFlipHint(records, texturing, def);
+            } else if (prop instanceof NiTexturingProperty texturing) {
+                // Flip-only texturing (upstream base-slot condition,
+                // nifloader.cpp:2080 @ f4bec41): no slot texture to
+                // hint, but the flip controller still retains below.
+                applyFlipHint(records, texturing, def);
             } else if (prop instanceof NiAlphaProperty alpha) {
                 def.alphaBlend = alpha.blending();
             }
         }
+    }
+
+    /**
+     * Retains the texturing property's NiFlipController (the
+     * {@link NifSceneBuilder#attachFlipTextures} seam,
+     * nifloader.cpp:1119-1169 @ f4bec41) onto the definition:
+     * controller by reference, source textures in order with
+     * external paths and decoded embedded images (external-first
+     * resolution at the mesh sites, as for the slot texture).
+     * Fail-open: no qualifying controller (inactive, fewer than
+     * two source records, dangling chain) leaves any prior flip
+     * hints untouched, exactly as the slot hints above; an invalid
+     * embedded source still counts (its entry resolves to the
+     * white fallback at synthesis, as in
+     * NifSceneBuilder.resolveSourceTexture).
+     */
+    private static void applyFlipHint(List<NifRecord> records, NiTexturingProperty texturing, Definition def) {
+        // flipControllerFor reads through a NifFile; bind carries the
+        // same record list without the file shell (one shallow copy).
+        NifFile shim = new NifFile();
+        shim.records.addAll(records);
+        NifFile.FlipControllerStub flip = NifSceneBuilder.flipControllerFor(shim, texturing);
+        if (flip == null) {
+            return;
+        }
+        List<FlipSource> sources = new ArrayList<>();
+        for (int idx : flip.sources) {
+            if (idx < 0 || idx >= records.size()
+                    || !(records.get(idx) instanceof NiSourceTexture texture)) {
+                continue;
+            }
+            FlipSource src = new FlipSource();
+            if (texture.external) {
+                src.path = texture.file == null ? "" : texture.file;
+            }
+            if (texture.pixelData >= 0) {
+                PixelDataImage.Image decoded = decodeEmbedded(records, texture);
+                if (decoded != null) {
+                    src.embedded = decoded;
+                    src.embeddedPixelData = texture.pixelData;
+                    src.embeddedKey = embeddedKey(records, texture);
+                }
+            }
+            sources.add(src);
+        }
+        if (sources.size() < 2) {
+            return;
+        }
+        def.flip = flip;
+        // No NiFloatInterpolator record type exists locally and the
+        // link is absent at VER_MW, so the delta==0 branch always
+        // sees upstream's empty interpolator (default 0) today
+        // (NifSceneBuilder.attachFlipTextures, same note).
+        def.flipInterp = null;
+        def.flipSources.clear();
+        def.flipSources.addAll(sources);
     }
 
     /**
@@ -571,7 +668,11 @@ public final class NifParticleRules {
         if (def == null || def.embeddedTexture == null) {
             return 0;
         }
-        PixelDataImage.Image decoded = def.embeddedTexture;
+        return uploadEmbedded(def.embeddedTexture, embeddedCacheKey(def));
+    }
+
+    /** Uploads one decoded embedded image under {@code key}; 0 on failure (fail-open). GL half, as above. */
+    private static int uploadEmbedded(PixelDataImage.Image decoded, String key) {
         List<ByteBuffer> levels = new ArrayList<>(decoded.levels.size());
         for (byte[] level : decoded.levels) {
             ByteBuffer buf = ByteBuffer.allocateDirect(level.length);
@@ -581,7 +682,115 @@ public final class NifParticleRules {
         }
         DdsImage image = new DdsImage(decoded.width, decoded.height, decoded.levels.size(),
             decoded.compressed, decoded.format, decoded.bpp, 0, 0, 0, 0, levels);
-        return GpuCache.textureImage(embeddedCacheKey(def), image);
+        return GpuCache.textureImage(key, image);
+    }
+
+    /**
+     * Resolves one retained flip source (GL half: only call from a
+     * GL context, the mesh-building sites): external path first,
+     * then the embedded upload, as at the slot-texture sites
+     * (NifSceneBuilder.resolveSource order). 0 when neither
+     * resolves; with no path and no embedded image it returns 0
+     * without touching GL.
+     */
+    public static int flipSourceTextureId(FlipSource src) {
+        if (src == null) {
+            return 0;
+        }
+        if (!src.path.isEmpty()) {
+            int tex = GpuCache.texture(src.path);
+            if (tex != 0) {
+                return tex;
+            }
+        }
+        if (src.embedded != null) {
+            String key = src.embeddedKey != null && !src.embeddedKey.isEmpty()
+                ? src.embeddedKey
+                : "nif-embedded:particle-flip:" + src.embeddedPixelData
+                    + ":" + System.identityHashCode(src.embedded);
+            return uploadEmbedded(src.embedded, key);
+        }
+        return 0;
+    }
+
+    /**
+     * Resolved flip texture ids in source order for
+     * {@link MeshGpu#flipTex}, or null when the definition carries
+     * no qualifying flip (null flip, or fewer than two sources —
+     * the attachFlipTextures gate, nifloader.cpp:1152-1161 @
+     * f4bec41). Unresolved entries fall back to the white texture
+     * (never 0: the renderer repoints baseTex to a non-negative
+     * swap result), matching resolveSourceTexture's white tail.
+     * GL half, as {@link #flipSourceTextureId}.
+     */
+    public static int[] flipTextureIds(Definition def) {
+        if (def == null || def.flip == null || def.flipSources.size() < 2) {
+            return null;
+        }
+        int[] ids = new int[def.flipSources.size()];
+        int white = 0;
+        boolean whiteResolved = false;
+        for (int i = 0; i < ids.length; i++) {
+            int tex = flipSourceTextureId(def.flipSources.get(i));
+            if (tex == 0) {
+                if (!whiteResolved) {
+                    white = GpuCache.whiteId();
+                    whiteResolved = true;
+                }
+                tex = white;
+            }
+            ids[i] = tex;
+        }
+        return ids;
+    }
+
+    /**
+     * Attaches a definition's retained flip data to a synthesized
+     * particle mesh, by reference exactly as
+     * {@code MeshGpu.dynamicCopy} shares flip fields: the renderer
+     * ({@code ForwardRenderer.tickFlipTexture}) then swaps the
+     * diffuse texture per frame via {@link FlipTextureRules}.
+     * No-op (mesh byte-identical to before) when the definition
+     * carries no qualifying flip. GL half via
+     * {@link #flipTextureIds}; call only from the mesh-building
+     * sites, once per mesh.
+     */
+    public static void attachFlip(MeshGpu mesh, Definition def) {
+        if (mesh == null || def == null || def.flip == null) {
+            return;
+        }
+        int[] ids = flipTextureIds(def);
+        if (ids == null) {
+            return;
+        }
+        mesh.flip = def.flip;
+        mesh.flipInterp = def.flipInterp;
+        mesh.flipTex = ids;
+    }
+
+    /**
+     * Cache discriminator for flip-carrying synthesized meshes:
+     * "" when the definition carries no flip (cache keys stay as
+     * before), else the controller identity plus each source's
+     * path/embedded key, so differently-flipping definitions
+     * never share one cached mesh. Identity is stable while a
+     * mesh caches the controller by reference.
+     */
+    public static String flipCacheKey(Definition def) {
+        if (def == null || def.flip == null || def.flipSources.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(System.identityHashCode(def.flip));
+        for (FlipSource src : def.flipSources) {
+            sb.append('\n').append(src.path).append('\n');
+            if (src.embeddedKey != null && !src.embeddedKey.isEmpty()) {
+                sb.append(src.embeddedKey);
+            } else {
+                sb.append(System.identityHashCode(src.embedded));
+            }
+        }
+        return sb.toString();
     }
 
     // ---- Pure shooter / affector math (pin-quoted) ----
