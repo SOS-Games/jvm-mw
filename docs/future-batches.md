@@ -596,6 +596,27 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BN — shipped, with seams left
+
+The loader now remembers each merged object's adjusted
+reference number — the exact owner file and index it was
+merged under — so the app can fill the live name index at
+save-load time with correct owners instead of guesses.
+Addressed Lua events after a converted save now resolve
+through all three tiers: saved state first, converter
+identity second, and the live index third, which covers
+plain untouched objects for the first time. Skinned draws
+use their partition connectivity when a mesh carries it:
+the stored indices are already global, strips become
+triangles the upstream way, and meshes without partitions
+draw exactly as before; skins over the bone limit and
+partition-only meshes with almost no plain triangles still
+wait. Particles inherit alpha settings from their parent
+nodes too, independently of texture inheritance, so the
+ancestor walk now covers texture, flipbook, and alpha.
+Left behind: the walk-swap spread, partitioned-draw
+remainders, and the pool below.
+
 ### Batch BM — shipped, with seams left
 
 Particles now inherit texture and flipbook settings from
@@ -947,10 +968,10 @@ VISUAL need a GL run to confirm.
 - CSTA remainders scene bodies: spawned-ref creation and moved
   retargeting (tags carry no full ref data), water/respawn/fog
   live application (scalars exposed by `scalarsFor`). M
-- Decoded-Lua remainders: live RefNum index built BM;
-  wiring needs the loader to retain each merged ref's
-  adjusted owner file (stateless refs with converter
-  identity shipped BL). S
+- Decoded-Lua remainders: addressed events resolve
+  decoded, fallback, and live-index rows (BL/BM/BN);
+  single-file static reader paths retain no adjusted
+  owners. S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
