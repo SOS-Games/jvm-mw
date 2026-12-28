@@ -110,4 +110,88 @@ class PlayerMarkedPositionTest {
         stats.markedPosition().clearMarkedPosition();
         assertNull(stats.markedPosition().getMarkedPosition());
     }
+
+    // Recall landing (spelleffects.cpp:506-530 @ f4bec41): player-only
+    // target, teleporting-enabled gate, marked cell required.
+    @Test
+    void recallDecisionMatrix() {
+        PlayerMarkedPosition state = new PlayerMarkedPosition();
+        PlayerMarkedPosition.MarkedPosition candidate = interior("Balmora, Crown Office");
+        state.markPosition(candidate);
+        // Not a Recall line: nothing happens.
+        var notRecall = state.decideRecall(MagicRules.EFFECT_MARK, true, true);
+        assertEquals(PlayerMarkedPosition.RecallOutcome.NOT_RECALL, notRecall.outcome());
+        assertFalse(notRecall.teleports());
+        assertNull(notRecall.target());
+        assertEquals(PlayerMarkedPosition.RecallOutcome.NOT_RECALL,
+            state.decideRecall(MagicRules.EFFECT_LIGHT, true, true).outcome());
+        // Non-player target is invalid upstream (:508-509), checked
+        // before the teleporting gate (:510).
+        var invalid = state.decideRecall(MagicRules.EFFECT_RECALL, false, true);
+        assertEquals(PlayerMarkedPosition.RecallOutcome.INVALID_TARGET, invalid.outcome());
+        assertNull(invalid.target());
+        assertEquals(PlayerMarkedPosition.RecallOutcome.INVALID_TARGET,
+            state.decideRecall(MagicRules.EFFECT_RECALL, false, false).outcome());
+        // Teleporting disabled: no teleport (:510, message :528-529).
+        var disabled = state.decideRecall(MagicRules.EFFECT_RECALL, true, false);
+        assertEquals(PlayerMarkedPosition.RecallOutcome.TELEPORT_DISABLED, disabled.outcome());
+        assertNull(disabled.target());
+        // Player + enabled + mark: teleport to the marked cell/position (:518-520).
+        var teleport = state.decideRecall(MagicRules.EFFECT_RECALL, true, true);
+        assertEquals(PlayerMarkedPosition.RecallOutcome.TELEPORT, teleport.outcome());
+        assertTrue(teleport.teleports());
+        assertEquals(candidate, teleport.target());
+        // Pure decision: the mark is not consumed.
+        assertEquals(candidate, state.getMarkedPosition());
+        // Player + enabled + no mark: silent no-op (:515-526).
+        PlayerMarkedPosition bare = new PlayerMarkedPosition();
+        var noMark = bare.decideRecall(MagicRules.EFFECT_RECALL, true, true);
+        assertEquals(PlayerMarkedPosition.RecallOutcome.NO_MARK, noMark.outcome());
+        assertNull(noMark.target());
+        // Static form agrees on an explicit null mark.
+        assertEquals(PlayerMarkedPosition.RecallOutcome.NO_MARK,
+            PlayerMarkedPosition.decideRecall(null, MagicRules.EFFECT_RECALL, true, true).outcome());
+    }
+
+    @Test
+    void exteriorGridDerivation() {
+        // floorDiv((int) v, 8192), as CreatureTravelRules.
+        assertEquals(0, PlayerMarkedPosition.exteriorGridX(0f));
+        assertEquals(0, PlayerMarkedPosition.exteriorGridX(8191f));
+        assertEquals(1, PlayerMarkedPosition.exteriorGridX(8192f));
+        assertEquals(-1, PlayerMarkedPosition.exteriorGridY(-100f));
+        assertEquals(-1, PlayerMarkedPosition.exteriorGridX(-1f));
+        assertEquals(-1, PlayerMarkedPosition.exteriorGridX(-8192f));
+        assertEquals(-2, PlayerMarkedPosition.exteriorGridX(-8193f));
+        // (int) truncates toward zero first: -0.5 reads grid 0.
+        assertEquals(0, PlayerMarkedPosition.exteriorGridX(-0.5f));
+    }
+
+    // Load drop (mwworld/player.cpp:393-397 @ f4bec41): a mark whose
+    // cell no longer exists drops silently.
+    @Test
+    void loadValidationDropsStaleCells() {
+        java.util.function.Predicate<String> interiors =
+            name -> "balmora, crown office".equalsIgnoreCase(name);
+        java.util.function.BiPredicate<Integer, Integer> exteriors =
+            (gx, gy) -> gx == 1 && gy == -1;
+        PlayerMarkedPosition.MarkedPosition interiorMark = interior("Balmora, Crown Office");
+        assertTrue(PlayerMarkedPosition.isValidForLoad(interiorMark, interiors, exteriors));
+        assertEquals(java.util.Optional.of(interiorMark),
+            PlayerMarkedPosition.validatedForLoad(interiorMark, interiors, exteriors));
+        PlayerMarkedPosition.MarkedPosition staleInterior = interior("Ghostgate, Tower");
+        assertFalse(PlayerMarkedPosition.isValidForLoad(staleInterior, interiors, exteriors));
+        assertEquals(java.util.Optional.empty(),
+            PlayerMarkedPosition.validatedForLoad(staleInterior, interiors, exteriors));
+        // Null lookup fail-closed drops the mark.
+        assertFalse(PlayerMarkedPosition.isValidForLoad(interiorMark, null, exteriors));
+        // Exterior validates by the grid derived from x/y: (9000, -100) is (1, -1).
+        PlayerMarkedPosition.MarkedPosition exteriorMark =
+            new PlayerMarkedPosition.MarkedPosition(9000f, -100f, 0f, 0f, "", "", false);
+        assertTrue(PlayerMarkedPosition.isValidForLoad(exteriorMark, interiors, exteriors));
+        assertFalse(PlayerMarkedPosition.isValidForLoad(
+            exteriorMark, interiors, (gx, gy) -> gx == 0 && gy == 0));
+        assertFalse(PlayerMarkedPosition.isValidForLoad(exteriorMark, interiors, null));
+        assertFalse(PlayerMarkedPosition.isValidForLoad(null, interiors, exteriors));
+    }
 }

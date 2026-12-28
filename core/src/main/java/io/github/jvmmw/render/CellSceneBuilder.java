@@ -351,11 +351,63 @@ public final class CellSceneBuilder {
                                        float fCorpseRespawnDelay, float fCorpseClearDelay,
                                        java.util.function.Function<io.github.jvmmw.esm.CellRef,
                                            io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf) {
+        return runActorRespawnPassOver(actors, nowHour, nowDay,
+            fCorpseRespawnDelay, fCorpseClearDelay, timeOfDeathOf, null, null);
+    }
+
+    /**
+     * Slice B: {@link #runActorRespawnPassOver} plus the two
+     * upstream branches its seam cannot feed yet.
+     *
+     * <p>Leveled spawns (no extra input): an actor whose ref
+     * names a leveled list while its record is the concrete
+     * creature ({@code ActorRespawnRules.isLevListSpawned}, the
+     * fused {@code placeLevc} shape) takes the marker decision
+     * instead of the actor decision -- upstream runs both, but
+     * the marker's fresh spawn replaces the creature outright
+     * ({@code creaturelevlist.cpp:119-121} @ f4bec41 deletes the
+     * previous spawn first), and its delay never fires after
+     * the actor branch's, so one fate suffices here. A due
+     * spawn leaves the live list with the ref <em>not</em>
+     * deleted (the marker persists upstream); the fresh pick
+     * itself is placement's -- the next {@code placeLevc} for
+     * the marker, still landing on the remembered pick until
+     * placement evicts it (no eviction surface exists).
+     *
+     * <p>Integrator seam (JvmMwApp supplies; nulls read exactly
+     * as the six-argument form): {@code movedHereFrmrs} is the
+     * set of {@code frmr} values whose {@code MVRF} tags target
+     * this cell ({@code MovedRefBodies.forRefInCell} appearances
+     * that {@code appearsLive()}, via {@code refIndex}; matching
+     * is {@code frmr} only, the {@code movedTargetForRef}
+     * convention, as {@code CellRef} carries no content file).
+     * Supplying it routes those actors to clear-only --
+     * upstream's target loop ({@code cellstore.cpp:1255-1277}
+     * @ f4bec41) assumes the origin loop already respawned them
+     * via {@code getCurrentPtr}; Java's single-cell pass has no
+     * origin loop over a moved-in actor, so leave it null until
+     * origin coverage exists (the full decision on a moved-in
+     * actor is that origin loop's net effect). {@code
+     * onRespawnReset} is the custom-data half with no builder
+     * surface -- container-script removal and the window hook
+     * ({@code creature.cpp:864-865} / {@code npc.cpp:1365-1366}
+     * @ f4bec41) plus inventory re-seed (the actor store has no
+     * lazy reseed; {@code seedActorStore} is build-owned): wire
+     * {@code MwScriptHost.forgetRef} and the re-seed app-side.
+     * A throwing hook is contained per actor.
+     */
+    static int runActorRespawnPassOver(List<NpcMannequin.NpcActor> actors,
+                                       float nowHour, int nowDay,
+                                       float fCorpseRespawnDelay, float fCorpseClearDelay,
+                                       java.util.function.Function<io.github.jvmmw.esm.CellRef,
+                                           io.github.jvmmw.save.CellRespawnState.Stamp> timeOfDeathOf,
+                                       Set<Integer> movedHereFrmrs,
+                                       java.util.function.Consumer<io.github.jvmmw.esm.CellRef> onRespawnReset) {
         if (actors == null) {
             return 0;
         }
         int changed = 0;
-        List<NpcMannequin.NpcActor> cleared = null;
+        List<NpcMannequin.NpcActor> leaving = null;
         for (NpcMannequin.NpcActor actor : actors) {
             if (actor == null || actor.cellRef == null || actor.cellRef.deleted) {
                 continue;
@@ -366,10 +418,30 @@ public final class CellSceneBuilder {
             io.github.jvmmw.save.CellRespawnState.Stamp death = actor.timeOfDeath != null
                 ? actor.timeOfDeath
                 : (timeOfDeathOf == null ? null : timeOfDeathOf.apply(actor.cellRef));
+            boolean dead = actor.dead || (actor.vitals != null && actor.vitals.dead());
+            // Leveled spawn: the marker branch replaces the
+            // actor branch (see overload doc). Its count-0 case
+            // decides on no clock, so an absent stamp still
+            // routes here; a NaN hour reads not-due below.
+            if (actor.creature && io.github.jvmmw.save.ActorRespawnRules.isLevListSpawned(
+                    actor.creaRecord, actor.cellRef.refId)) {
+                if (io.github.jvmmw.save.ActorRespawnRules.decideLevList(false, true,
+                        actor.cellRef.count, dead,
+                        death == null ? Float.NaN : death.hour(),
+                        death == null ? 0 : death.day(),
+                        nowHour, nowDay, fCorpseRespawnDelay, fCorpseClearDelay)
+                        == io.github.jvmmw.save.ActorRespawnRules.LevListDecision.SPAWN) {
+                    if (leaving == null) {
+                        leaving = new ArrayList<>();
+                    }
+                    leaving.add(actor);
+                    changed++;
+                }
+                continue;
+            }
             if (death == null) {
                 continue;
             }
-            boolean dead = actor.dead || (actor.vitals != null && actor.vitals.dead());
             boolean flagged = actor.creature
                 ? io.github.jvmmw.save.ActorRespawnRules.isCreatureRespawnFlagged(actor.creaRecord)
                 : io.github.jvmmw.save.ActorRespawnRules.isNpcRespawnFlagged(actor.npcRecord);
@@ -380,6 +452,20 @@ public final class CellSceneBuilder {
             // flag, so dead reads finished (the same equivalence as
             // NpcMannequin.actorDeathAnimFinishedByRefId).
             boolean animFinished = actor.dead;
+            if (movedHereFrmrs != null && movedHereFrmrs.contains(actor.cellRef.frmr)) {
+                if (io.github.jvmmw.save.ActorRespawnRules.decideMovedHere(persistent, dead,
+                        animFinished, death.hour(), death.day(), nowHour, nowDay,
+                        fCorpseClearDelay)
+                        == io.github.jvmmw.save.ActorRespawnRules.Decision.CLEAR_CORPSE) {
+                    actor.cellRef.deleted = true;
+                    if (leaving == null) {
+                        leaving = new ArrayList<>();
+                    }
+                    leaving.add(actor);
+                    changed++;
+                }
+                continue;
+            }
             io.github.jvmmw.save.ActorRespawnRules.Decision decision =
                 io.github.jvmmw.save.ActorRespawnRules.decide(flagged, persistent, true,
                     actor.cellRef.count, dead, animFinished,
@@ -387,13 +473,17 @@ public final class CellSceneBuilder {
                     fCorpseRespawnDelay, fCorpseClearDelay);
             switch (decision) {
                 case RESPAWN -> {
-                    // Upstream reset (creature.cpp:856-866 /
-                    // npc.cpp:1357-1367 @ f4bec41): count 0 -> 1,
-                    // custom data discarded. Java surface here is
-                    // the dead flag, the vitals pools, and the lazy
-                    // corpse holder; the actor store/stats/pose
-                    // reset and the move back to the origin pose
-                    // have no builder surface yet.
+                    // Upstream reset (creature.cpp:856-872 /
+                    // npc.cpp:1357-1373 @ f4bec41): count 0 -> 1,
+                    // custom data discarded, back to the origin
+                    // pose. Java surface here: the dead flag, the
+                    // vitals pools, the lazy corpse holder, the
+                    // stats pools re-based from the record, and
+                    // live effects lapsed (all three ride the
+                    // discarded custom data upstream). The actor
+                    // store re-seed, script eviction, and the pose
+                    // move have no builder surface -- see the
+                    // reset hook in the overload doc.
                     if (actor.cellRef.count == 0) {
                         actor.cellRef.count = 1;
                     }
@@ -401,6 +491,19 @@ public final class CellSceneBuilder {
                     actor.timeOfDeath = null;
                     if (actor.vitals != null) {
                         actor.vitals.restore();
+                    }
+                    resetActorStatsFromRecord(actor);
+                    if (actor.effects != null) {
+                        actor.effects.clear();
+                    }
+                    if (onRespawnReset != null) {
+                        try {
+                            onRespawnReset.accept(actor.cellRef);
+                        } catch (RuntimeException hookFailed) {
+                            // Contained per actor, as the
+                            // MovedRefBodies resolver seam: one bad
+                            // hook must not abort the pass.
+                        }
                     }
                     actor.corpse = null;
                     changed++;
@@ -410,20 +513,51 @@ public final class CellSceneBuilder {
                     // (cellstore.cpp:1155 @ f4bec41): the ref reads
                     // deleted and the live actor leaves the list.
                     actor.cellRef.deleted = true;
-                    if (cleared == null) {
-                        cleared = new ArrayList<>();
+                    if (leaving == null) {
+                        leaving = new ArrayList<>();
                     }
-                    cleared.add(actor);
+                    leaving.add(actor);
                     changed++;
                 }
                 default -> {
                 }
             }
         }
-        if (cleared != null) {
-            actors.removeAll(cleared);
+        if (leaving != null) {
+            actors.removeAll(leaving);
         }
         return changed;
+    }
+
+    /**
+     * The stats half of upstream's custom-data drop
+     * ({@code setCustomData(nullptr)}, {@code creature.cpp:866}
+     * / {@code npc.cpp:1367} @ f4bec41; fresh stats re-derive
+     * from the record on next access): every attribute/skill
+     * pool re-bases to its record value with damage and modifier
+     * cleared, skill progress zeroed. In place, so holders of
+     * the pools object keep their reference; a missing record
+     * or pools object leaves the actor untouched.
+     */
+    private static void resetActorStatsFromRecord(NpcMannequin.NpcActor actor) {
+        if (actor.stats == null) {
+            return;
+        }
+        io.github.jvmmw.actor.ActorStats fresh = actor.creature
+            ? (actor.creaRecord == null ? null
+                : io.github.jvmmw.actor.ActorStats.fromCreature(actor.creaRecord))
+            : (actor.npcRecord == null ? null
+                : io.github.jvmmw.actor.ActorStats.fromNpc(actor.npcRecord));
+        if (fresh == null) {
+            return;
+        }
+        for (int i = 0; i < actor.stats.attributes.length && i < fresh.attributes.length; i++) {
+            actor.stats.attributes[i].setBase(fresh.attributes[i].getBase(), true);
+        }
+        for (int i = 0; i < actor.stats.skills.length && i < fresh.skills.length; i++) {
+            actor.stats.skills[i].setBase(fresh.skills[i].getBase(), true);
+            actor.stats.skills[i].setProgress(0f);
+        }
     }
 
     /**
@@ -650,6 +784,74 @@ public final class CellSceneBuilder {
                 remainders, cellKey, target.refs)
             + io.github.jvmmw.save.CellStateRemainderSection.applyMovedSuppression(
                 remainders, cellKey, target.refs);
+    }
+
+    /**
+     * Restore saved dead state onto this cell's freshly placed
+     * actors: for each actor whose {@code cellKey}+takeKey carries
+     * a captured dead stamp (the {@code AFLG} Dead bit plus the
+     * {@code DTIM} {@code mTimeOfDeath} from its CSTA CreatureStats
+     * tail, {@code creaturestats.hpp:55} / {@code creaturestats.cpp:
+     * 60-61,101-104 @ f4bec41}), set {@code actor.dead} and stamp
+     * {@code actor.timeOfDeath}. A dead row without {@code DTIM}
+     * stamps 0/0, the upstream load default
+     * ({@code creaturestats.cpp:101-102}); upstream writes a
+     * {@code DTIM} sub only for a nonzero stamp
+     * ({@code creaturestats.cpp:251-252}), so that case is a death
+     * at day 0 hour 0, not a missing stamp. Actors with no row, a
+     * null/deleted ref, or a different cell are untouched, so a
+     * corpse in a cell the save left unloaded no longer re-places
+     * alive when the cell later loads. Returns how many actors a
+     * row matched.
+     *
+     * <p>Integrator seam (JvmMwApp supplies; this builder holds no
+     * save state of its own): call once per cell load after
+     * placement has created this cell's actors and before
+     * {@link #runActorRespawnPass}, at the same cell-load seeding
+     * sites as {@link #applyCstaSuppression} ({@code JvmMwApp
+     * .loadCell}/{@code loadExterior}), with the snapshot's
+     * {@code cellRemainders()} and that cell's {@code "I:"+name} /
+     * {@code "E:"+gridX+","+gridY} key. Only then can the actor
+     * respawn pass fire on save-loaded corpses: it reads the
+     * actor's own stamp first, so restored stamps need no ref
+     * supplier. Null remainders/actors restore nothing.
+     */
+    public int applySavedDeadStamps(io.github.jvmmw.save.CellStateRemainders remainders,
+                                     String cellKey) {
+        return applySavedDeadStampsOver(mannequin.actors(), remainders, cellKey);
+    }
+
+    /** Pure core of {@link #applySavedDeadStamps}; see its doc for the seam. */
+    static int applySavedDeadStampsOver(List<NpcMannequin.NpcActor> actors,
+                                        io.github.jvmmw.save.CellStateRemainders remainders,
+                                        String cellKey) {
+        if (actors == null || remainders == null || remainders.deadStamps().isEmpty()) {
+            return 0;
+        }
+        int restored = 0;
+        for (NpcMannequin.NpcActor actor : actors) {
+            if (actor == null || actor.cellRef == null || actor.cellRef.deleted) {
+                continue;
+            }
+            java.util.Optional<io.github.jvmmw.save.CellStateRemainders.DeadStamp> row =
+                io.github.jvmmw.save.CellStateRemainderSection.deadStampFor(
+                    remainders, cellKey, actor.cellRef.takeKey());
+            if (row.isEmpty()) {
+                continue;
+            }
+            io.github.jvmmw.save.CellStateRemainders.DeadStamp stamp = row.get();
+            if (stamp.dead()) {
+                actor.dead = true;
+            }
+            if (stamp.hasTimeOfDeath()) {
+                actor.timeOfDeath = new io.github.jvmmw.save.CellRespawnState.Stamp(
+                    stamp.timeOfDeathHour(), stamp.timeOfDeathDay());
+            } else if (stamp.dead()) {
+                actor.timeOfDeath = new io.github.jvmmw.save.CellRespawnState.Stamp(0f, 0);
+            }
+            restored++;
+        }
+        return restored;
     }
 
     /** The bed sleep decision from the last standard activation, or null. Clears on read. */

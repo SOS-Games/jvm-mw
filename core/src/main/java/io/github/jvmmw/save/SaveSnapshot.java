@@ -106,7 +106,8 @@ public record SaveSnapshot(
         List<String> knownTopics,
         Map<String, Map<String, Integer>> changedFactionReactions,
         List<MerchantSection.MerchantState> merchants,
-        CellStateRemainders cellRemainders) {
+        CellStateRemainders cellRemainders,
+        MarkedPositionSection.Tail markedPosition) {
 
     /** One attribute pool: base, modifier, damage (stat.cpp @ f4bec41). */
     public record AttributePool(float base, float modifier, float damage) {
@@ -200,6 +201,8 @@ public record SaveSnapshot(
             : copyReactions(changedFactionReactions);
         merchants = merchants == null ? List.of() : List.copyOf(merchants);
         cellRemainders = cellRemainders == null ? CellStateRemainders.empty() : cellRemainders;
+        markedPosition = markedPosition == null ? MarkedPositionSection.Tail.defaults()
+            : markedPosition;
     }
 
     /** Snapshot with only a header (empty body); test/collect default. */
@@ -220,7 +223,8 @@ public record SaveSnapshot(
                 bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts,
                 weather, usedBooks, luaState, werewolf, mapState, knownTopics,
                 changedFactionReactions, merchants,
-                remainders == null ? CellStateRemainders.empty() : remainders);
+                remainders == null ? CellStateRemainders.empty() : remainders,
+                markedPosition);
     }
 
     /** Copy carrying the given per-ref script locals (null reads empty). */
@@ -236,7 +240,7 @@ public record SaveSnapshot(
                 bounty, currentCrimeId, paidCrimeId, witnesses,
                 locals == null ? List.of() : locals, globalScripts,
                 weather, usedBooks, luaState, werewolf, mapState, knownTopics,
-                changedFactionReactions, merchants, cellRemainders);
+                changedFactionReactions, merchants, cellRemainders, markedPosition);
     }
 
     /** Copy carrying the given Lua state map (null reads empty). */
@@ -252,7 +256,23 @@ public record SaveSnapshot(
                 bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts,
                 weather, usedBooks,
                 state == null ? Map.of() : state, werewolf, mapState, knownTopics,
-                changedFactionReactions, merchants, cellRemainders);
+                changedFactionReactions, merchants, cellRemainders, markedPosition);
+    }
+
+    /** Copy carrying the given Mark-spell recalled position (null reads no mark). */
+    public SaveSnapshot withMarkedPosition(MarkedPositionSection.Tail marked) {
+        return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
+                skillIncreasesForSpecialization, attributes, skills, vitals, lootIds,
+                wornBySlot, spells, selectedSpell, usedPowers, journalEntries,
+                journalStages, scriptGlobals, actorDispositions, feetX, feetY, feetZ,
+                yaw, pitch, thirdPerson, cameraDistance, cell, quickKeys,
+                inventory, wornByInventoryIndex, placedLocks, actorReputations,
+                playerReputation, factionRanks, factionReputations,
+                expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
+                bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts,
+                weather, usedBooks, luaState, werewolf, mapState, knownTopics,
+                changedFactionReactions, merchants, cellRemainders,
+                marked == null ? MarkedPositionSection.Tail.defaults() : marked);
     }
 
     /** Fluent construction over a required header. */
@@ -313,6 +333,7 @@ public record SaveSnapshot(
         private Map<String, Map<String, Integer>> changedFactionReactions = Map.of();
         private List<MerchantSection.MerchantState> merchants = List.of();
         private CellStateRemainders cellRemainders = CellStateRemainders.empty();
+        private MarkedPositionSection.Tail markedPosition = MarkedPositionSection.Tail.defaults();
 
         private Builder(SaveFormat.Header header) {
             this.header = Objects.requireNonNull(header, "header");
@@ -418,6 +439,9 @@ public record SaveSnapshot(
         public Builder cellRemainders(CellStateRemainders value) {
             cellRemainders = value; return this;
         }
+        public Builder markedPosition(MarkedPositionSection.Tail value) {
+            markedPosition = value; return this;
+        }
 
         public SaveSnapshot build() {
             return new SaveSnapshot(header, levelProgress, skillIncreasesForAttribute,
@@ -428,7 +452,7 @@ public record SaveSnapshot(
                     inventory, wornByInventoryIndex, placedLocks, actorReputations,
                     playerReputation, factionRanks, factionReputations,
                     expelledFactions, placedEnabled, placedEnabledByCell, placedLocksByCell,
-                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf, mapState, knownTopics, changedFactionReactions, merchants, cellRemainders);
+                    bounty, currentCrimeId, paidCrimeId, witnesses, scriptLocals, globalScripts, weather, usedBooks, luaState, werewolf, mapState, knownTopics, changedFactionReactions, merchants, cellRemainders, markedPosition);
         }
     }
 

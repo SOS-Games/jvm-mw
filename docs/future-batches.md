@@ -596,6 +596,27 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BS — shipped, with seams left
+
+Converted saves now remember the dead: the converter captures
+per-ref AFLG/DTIM death stamps into the remainders (v20 tail,
+after the marked-position tail), placement restores dead
+actors with their stamps, and the actor pass respawns or
+clears them after a load. Leveled-list markers got their
+respawn branch (spawn flips on missing/zero counts without a
+clock, waits the shorter corpse delay when spawned-dead) and
+moved-here actors their clear-only branch, with stats/effects
+reset on respawn; the moved set stays unwired until origin
+coverage exists. The mark persists: player saves carry it
+(v20), loads drop marks whose cell is gone, and Recall
+teleports to the mark through the existing door machinery.
+Window borders finally receive hits on uncovered strips
+(engine frame hit routing), and the map window adopted
+resize drags with persisted rects. Left behind: converter
+PLAY MARK population, SPAW/RESP capture, moved-dead restore,
+script-reset wiring on respawn, resize adoption elsewhere,
+and the pool below.
+
 ### Batch BR — shipped, with seams left
 
 The actor respawn pass went live: NPC and creature records
@@ -1053,15 +1074,14 @@ VISUAL need a GL run to confirm.
 
 ### Rendering, world, and physics
 
-- CSTA remainders: stamps and the persistent flag shipped BR
-  (live pass). Left: DTIM capture from converted saves plus
-  dead-state restore at placement, the leveled-list and
-  moved-here respawn branches, custom-data/stats/script reset
-  on respawn, and the GL routing check for appended moved
-  refs under far tiles. M VISUAL
-- Marked position shipped BR (state, cast landing, map feed,
-  smark plotting). Left: save/load persistence of the mark
-  and the Recall teleport itself. S
+- CSTA remainders shipped BS (DTIM capture, dead restore,
+  levlist branch, moved-here clear-only, stats reset). Left:
+  converter PLAY MARK population, SPAW/RESP capture and
+  mSpawn persistence, moved-in dead stamps, script-forget
+  wiring on respawn, inventory reseeding, pose reset, and
+  the GL routing check for appended moved refs. M VISUAL
+- Marked position shipped BR; persistence and Recall shipped
+  BS. Left: converter PLAY MARK capture above. S
 - (Exterior placement shipped BH; GL routing check still owed.)
 - (Alternate-frame reflection gated BH.)
 - Parked frame-rate levers in [fps-improvement.md](fps-improvement.md)
@@ -1080,11 +1100,10 @@ VISUAL need a GL run to confirm.
 - Book pitch A/B: the measurer pitch vs MyGUI EditText
   internal height still awaits an in-game check (Batch BO put
   rendering and pagination on the same pitch). S VISUAL
-- Resize adoption: journal (BQ) and inventory (BR) adopted.
-  Left: other windows when their layout can use grown space,
-  rect persistence for the journal, and border hit coverage
-  on touchable-children windows (outer ring unreachable today).
-  Cosmetic only. S VISUAL
+- Resize adoption: journal (BQ), inventory (BR), and map (BS)
+  adopted after engine border-hit routing landed. Left: other
+  windows when their layout can use grown space, and rect
+  persistence for the journal. Cosmetic only. S VISUAL
 - Gamepad hardware check: the mapping logic is unit-tested but
   no real pad has driven the menus; confirm D-pad, stick, and
   buttons on hardware. S

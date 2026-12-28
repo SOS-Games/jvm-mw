@@ -130,6 +130,11 @@ public final class DoorSwing {
             this.destPos = destPos;
             this.destRot = destRot;
         }
+
+        /** Builds a teleport destination (Recall/mark jumps). */
+        public static InteriorTeleport to(String destCell, float[] destPos, float[] destRot) {
+            return new InteriorTeleport(destCell, destPos, destRot);
+        }
     }
 
     public static final class Hit {

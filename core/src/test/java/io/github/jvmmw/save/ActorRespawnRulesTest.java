@@ -190,4 +190,113 @@ class ActorRespawnRulesTest {
             ActorRespawnRules.decide(true, false, true, 0, true, true,
                 7.5f, 1234, 7.5f, 1235, 24f, 96f));
     }
+
+    private static ActorRespawnRules.LevListDecision decideLevList(boolean pending,
+                                                                   boolean exists, int count,
+                                                                   boolean dead,
+                                                                   float deathHour, int deathDay,
+                                                                   float nowHour, int nowDay) {
+        return ActorRespawnRules.decideLevList(pending, exists, count, dead,
+            deathHour, deathDay, nowHour, nowDay, 72f, 72f);
+    }
+
+    @Test
+    void levListSpawnedReadsFusedMarkerShape() {
+        // Direct CREA placement carries the creature id on both
+        // sides (case aside); placeLevc carries the list id on
+        // the ref and the concrete creature on the record.
+        EsmCreature crea = new EsmCreature();
+        crea.id = "slaughterfish";
+        assertFalse(ActorRespawnRules.isLevListSpawned(crea, "slaughterfish"));
+        assertFalse(ActorRespawnRules.isLevListSpawned(crea, "SlaughterFish"));
+        assertTrue(ActorRespawnRules.isLevListSpawned(crea, "ex_bittercoast_lev+0"));
+        // Null/empty on either side never reads as a spawn, so
+        // record-less actors stay on the actor branch.
+        assertFalse(ActorRespawnRules.isLevListSpawned(null, "ex_bittercoast_lev+0"));
+        assertFalse(ActorRespawnRules.isLevListSpawned(crea, null));
+        assertFalse(ActorRespawnRules.isLevListSpawned(crea, ""));
+        crea.id = "";
+        assertFalse(ActorRespawnRules.isLevListSpawned(crea, "ex_bittercoast_lev+0"));
+        crea.id = null;
+        assertFalse(ActorRespawnRules.isLevListSpawned(crea, "ex_bittercoast_lev+0"));
+    }
+
+    @Test
+    void levListSpawnsWhenSpawnedMissingOrCountZeroOnNoClock() {
+        // creaturelevlist.cpp:84-85 / :98-99 @ f4bec41: no live
+        // creature, or one at count 0, spawns at once -- alive or
+        // dead, stamped or not, even at the death instant.
+        assertEquals(ActorRespawnRules.LevListDecision.SPAWN,
+            decideLevList(false, false, 1, false, 7.5f, 1234, 7.5f, 1234));
+        assertEquals(ActorRespawnRules.LevListDecision.SPAWN,
+            decideLevList(false, true, 0, false, 7.5f, 1234, 7.5f, 1234));
+        assertEquals(ActorRespawnRules.LevListDecision.SPAWN,
+            decideLevList(false, true, 0, true, Float.NaN, 1234, Float.NaN, 1234));
+        assertEquals(ActorRespawnRules.LevListDecision.SPAWN,
+            decideLevList(false, false, 0, false, Float.NaN, 0, Float.NaN, 0));
+    }
+
+    @Test
+    void levListSpawnWaitsForMinDelayWhenSpawnedDead() {
+        // creaturelevlist.cpp:86-95 @ f4bec41: dead at count > 0
+        // spawns at min(fRespawn, fClear), boundary inclusive;
+        // the count==0 clear-delay rule never applies here.
+        assertEquals(ActorRespawnRules.LevListDecision.NONE,
+            decideLevList(false, true, 1, true, 7.5f, 1234, 6.5f, 1237));
+        assertEquals(ActorRespawnRules.LevListDecision.SPAWN,
+            decideLevList(false, true, 1, true, 7.5f, 1234, 7.5f, 1237));
+        // min picks the smaller delay in both directions.
+        assertEquals(ActorRespawnRules.LevListDecision.SPAWN,
+            ActorRespawnRules.decideLevList(false, true, 1, true,
+                7.5f, 1234, 7.5f, 1235, 24f, 96f));
+        assertEquals(ActorRespawnRules.LevListDecision.NONE,
+            ActorRespawnRules.decideLevList(false, true, 1, true,
+                7.5f, 1234, 7.5f, 1235, 96f, 24f + 48f));
+        assertEquals(ActorRespawnRules.LevListDecision.SPAWN,
+            ActorRespawnRules.decideLevList(false, true, 1, true,
+                7.5f, 1234, 7.5f, 1237, 96f, 72f));
+        // Alive at count > 0 never spawns however old the stamp;
+        // a poisoned stamp is never due (fail-open).
+        assertEquals(ActorRespawnRules.LevListDecision.NONE,
+            decideLevList(false, true, 1, false, 7.5f, 1234, 7.5f, 2000));
+        assertEquals(ActorRespawnRules.LevListDecision.NONE,
+            decideLevList(false, true, 1, true, Float.NaN, 1234, 7.5f, 2000));
+    }
+
+    @Test
+    void levListPendingSpawnDecidesNone() {
+        // creaturelevlist.cpp:77-78 @ f4bec41: mSpawn already
+        // true short-circuits every other branch.
+        assertEquals(ActorRespawnRules.LevListDecision.NONE,
+            decideLevList(true, false, 0, true, 7.5f, 1234, 7.5f, 2000));
+        assertEquals(ActorRespawnRules.LevListDecision.NONE,
+            decideLevList(true, true, 1, true, 7.5f, 1234, 7.5f, 2000));
+    }
+
+    @Test
+    void movedHereClearsOnlyNeverRespawns() {
+        // cellstore.cpp:1255-1277 @ f4bec41: clearCorpse only --
+        // the test is clearCorpse's own (:1146-1157), boundary
+        // inclusive at fClear, persistent corpses exempt.
+        assertEquals(ActorRespawnRules.Decision.CLEAR_CORPSE,
+            ActorRespawnRules.decideMovedHere(false, true, true,
+                7.5f, 1234, 7.5f, 1237, 72f));
+        assertEquals(ActorRespawnRules.Decision.NONE,
+            ActorRespawnRules.decideMovedHere(false, true, true,
+                7.5f, 1234, 6.5f, 1237, 72f));
+        assertEquals(ActorRespawnRules.Decision.NONE,
+            ActorRespawnRules.decideMovedHere(true, true, true,
+                7.5f, 1234, 7.5f, 2000, 72f));
+        // Alive, animating, or unstamped: nothing to clear, and
+        // RESPAWN is unreachable on this branch by construction.
+        assertEquals(ActorRespawnRules.Decision.NONE,
+            ActorRespawnRules.decideMovedHere(false, false, true,
+                7.5f, 1234, 7.5f, 2000, 72f));
+        assertEquals(ActorRespawnRules.Decision.NONE,
+            ActorRespawnRules.decideMovedHere(false, true, false,
+                7.5f, 1234, 7.5f, 2000, 72f));
+        assertEquals(ActorRespawnRules.Decision.NONE,
+            ActorRespawnRules.decideMovedHere(false, true, true,
+                Float.NaN, 1234, 7.5f, 2000, 72f));
+    }
 }

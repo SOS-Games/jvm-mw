@@ -1,5 +1,6 @@
 package io.github.jvmmw.render;
 
+import io.github.jvmmw.actor.EffectInstance;
 import io.github.jvmmw.esm.CellRef;
 import io.github.jvmmw.esm.EsmCreature;
 import io.github.jvmmw.esm.EsmNpc;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -254,5 +256,146 @@ class ActorRespawnPassTest {
         assertEquals(1, run(bareList, DUE_HOUR, DUE_DAY));
         assertTrue(bare.cellRef.deleted);
         assertTrue(bareList.isEmpty());
+    }
+
+    private static NpcMannequin.NpcActor levListActor(int creatureFlags, int count) {
+        // The fused placeLevc shape: marker ref, concrete record.
+        NpcMannequin.NpcActor actor = creatureActor(creatureFlags, count);
+        actor.cellRef.refId = "ex_bittercoast_lev+0";
+        actor.creaRecord.id = "slaughterfish";
+        return actor;
+    }
+
+    @Test
+    void levListSpawnLeavesListWhenDueWithoutDeletingMarker() {
+        // Unflagged concrete creature: the actor branch would
+        // clearCorpse-delete it; the marker branch instead
+        // removes it for a fresh spawn (creaturelevlist.cpp:
+        // 119-121 @ f4bec41 deletes the previous spawn first)
+        // and leaves the marker ref live.
+        NpcMannequin.NpcActor actor = levListActor(0, 1);
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(List.of(actor));
+
+        assertEquals(0, run(actors, 6.5f, DUE_DAY));
+        assertEquals(1, actors.size());
+        assertFalse(actor.cellRef.deleted);
+
+        assertEquals(1, run(actors, DUE_HOUR, DUE_DAY));
+        assertTrue(actors.isEmpty());
+        assertFalse(actor.cellRef.deleted);
+        assertTrue(actor.dead);
+    }
+
+    @Test
+    void levListCountZeroSpawnsImmediatelyWithoutStamp() {
+        // creaturelevlist.cpp:84-85 @ f4bec41: count 0 spawns on
+        // no clock -- here with no stamp from either source and
+        // the creature still alive.
+        NpcMannequin.NpcActor actor = levListActor(0, 0);
+        actor.dead = false;
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(List.of(actor));
+
+        assertEquals(1, CellSceneBuilder.runActorRespawnPassOver(
+            actors, DUE_HOUR, DUE_DAY, 72f, 72f, ref -> null));
+        assertTrue(actors.isEmpty());
+        assertFalse(actor.cellRef.deleted);
+    }
+
+    @Test
+    void levListAliveSpawnedActorIsUntouched() {
+        NpcMannequin.NpcActor actor = levListActor(ActorRespawnRules.CREATURE_RESPAWN, 1);
+        actor.dead = false;
+        actor.vitals.restore();
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(List.of(actor));
+
+        assertEquals(0, run(actors, DUE_HOUR, 2000));
+        assertFalse(actor.dead);
+        assertEquals(1, actors.size());
+    }
+
+    @Test
+    void movedHereActorClearsOnlyThroughOverload() {
+        // The six-argument seam passes no moved set: a flagged
+        // moved-in actor takes the full decision and respawns
+        // in place (the origin-loop equivalent). The overload
+        // with its frmr routes it to clear-only
+        // (cellstore.cpp:1255-1277 @ f4bec41) -- even flagged.
+        NpcMannequin.NpcActor own = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        own.cellRef.frmr = 7;
+        List<NpcMannequin.NpcActor> ownList = new ArrayList<>(List.of(own));
+        assertEquals(1, run(ownList, DUE_HOUR, DUE_DAY));
+        assertFalse(own.dead);
+        assertFalse(own.cellRef.deleted);
+
+        NpcMannequin.NpcActor moved = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        moved.cellRef.frmr = 7;
+        List<NpcMannequin.NpcActor> movedList = new ArrayList<>(List.of(moved));
+        assertEquals(1, CellSceneBuilder.runActorRespawnPassOver(
+            movedList, DUE_HOUR, DUE_DAY, 72f, 72f, ref -> DEATH, Set.of(7), null));
+        assertTrue(moved.dead);
+        assertTrue(moved.cellRef.deleted);
+        assertTrue(movedList.isEmpty());
+
+        // Undue moved corpses stay; a null set reads as the
+        // six-argument form (full decision, respawn in place).
+        NpcMannequin.NpcActor undue = npcActor(0, 1);
+        undue.cellRef.frmr = 7;
+        List<NpcMannequin.NpcActor> undueList = new ArrayList<>(List.of(undue));
+        assertEquals(0, CellSceneBuilder.runActorRespawnPassOver(
+            undueList, 6.5f, DUE_DAY, 72f, 72f, ref -> DEATH, Set.of(7), null));
+        assertEquals(1, undueList.size());
+        NpcMannequin.NpcActor nullSet = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        nullSet.cellRef.frmr = 7;
+        List<NpcMannequin.NpcActor> nullList = new ArrayList<>(List.of(nullSet));
+        assertEquals(1, CellSceneBuilder.runActorRespawnPassOver(
+            nullList, DUE_HOUR, DUE_DAY, 72f, 72f, ref -> DEATH, null, null));
+        assertFalse(nullSet.dead);
+    }
+
+    @Test
+    void respawnResetRebasesStatsLapsesEffectsAndFiresHook() {
+        // Upstream drops custom data on respawn
+        // (creature.cpp:864-866 / npc.cpp:1365-1367 @ f4bec41):
+        // Java stats pools re-base from the record, live
+        // effects lapse, and the reset hook fires once with the
+        // ref. Undue: nothing touched, hook silent.
+        NpcMannequin.NpcActor actor = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        actor.npcRecord.attributes[0] = 50;
+        actor.npcRecord.skills[3] = 40;
+        actor.stats.attributes[0].setBase(50);
+        actor.stats.attributes[0].damage(20f);
+        actor.stats.attributes[0].setModifier(5f);
+        actor.stats.skills[3].setBase(40);
+        actor.stats.skills[3].setProgress(0.5f);
+        actor.effects.add(new EffectInstance());
+        List<CellRef> hooked = new ArrayList<>();
+        List<NpcMannequin.NpcActor> actors = new ArrayList<>(List.of(actor));
+
+        assertEquals(0, CellSceneBuilder.runActorRespawnPassOver(
+            actors, 6.5f, DUE_DAY, 72f, 72f, ref -> DEATH, null, hooked::add));
+        assertEquals(35f, actor.stats.attributes[0].getModified(), 0f);
+        assertEquals(1, actor.effects.size());
+        assertTrue(hooked.isEmpty());
+
+        assertEquals(1, CellSceneBuilder.runActorRespawnPassOver(
+            actors, DUE_HOUR, DUE_DAY, 72f, 72f, ref -> DEATH, null, hooked::add));
+        assertFalse(actor.dead);
+        assertEquals(50f, actor.stats.attributes[0].getModified(), 0f);
+        assertEquals(0f, actor.stats.attributes[0].getDamage(), 0f);
+        assertEquals(0f, actor.stats.attributes[0].getModifier(), 0f);
+        assertEquals(40f, actor.stats.skills[3].getModified(), 0f);
+        assertEquals(0f, actor.stats.skills[3].getProgress(), 0f);
+        assertTrue(actor.effects.isEmpty());
+        assertEquals(List.of(actor.cellRef), hooked);
+
+        // A throwing hook is contained: the respawn still lands.
+        NpcMannequin.NpcActor throwing = npcActor(ActorRespawnRules.NPC_RESPAWN, 1);
+        List<NpcMannequin.NpcActor> throwingList = new ArrayList<>(List.of(throwing));
+        assertEquals(1, CellSceneBuilder.runActorRespawnPassOver(
+            throwingList, DUE_HOUR, DUE_DAY, 72f, 72f, ref -> DEATH, null,
+            ref -> {
+                throw new RuntimeException("hook boom");
+            }));
+        assertFalse(throwing.dead);
     }
 }

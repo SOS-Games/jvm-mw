@@ -61,12 +61,26 @@ import io.github.jvmmw.esm.EsmNpc;
  * {@code min(...)} delay at {@code creature.cpp:849} only makes
  * sense if respawn can fire first); an unflagged (or
  * content-file-less, or not-yet-respawn-due) actor still clears
- * when its clear delay passes. The leveled-list branch
+ * when its clear delay passes. Slice B adds the two remaining
+ * branches. The leveled-list branch
  * ({@code cellstore.cpp:1249-1254},
- * {@code creaturelevlist.cpp:72-100} @ f4bec41, keyed on the
- * spawned actor and {@code mSpawn}) and the moved-here branch
- * ({@code cellstore.cpp:1255-1277}) have no Java live state yet
- * and are out of scope here.
+ * {@code creaturelevlist.cpp:72-100} @ f4bec41) flips
+ * {@code mSpawn} on the marker's custom data when the spawned
+ * creature is gone, its count hit 0, or it died past
+ * {@code min(fCorpseRespawnDelay, fCorpseClearDelay)}; the moved-
+ * here branch ({@code cellstore.cpp:1255-1277}) runs
+ * {@code clearCorpse} only on moved-in actors (their respawn
+ * already ran from the origin store via {@code getCurrentPtr},
+ * {@code cellstore.cpp:470-476} @ f4bec41) and the leveled-list
+ * respawn on moved-in lists. Java has no marker custom-data
+ * store: {@code placeLevc} fuses marker and spawned creature
+ * into one live actor (marker {@code CellRef}, concrete-creature
+ * record), the converter captures no {@code SPAW}/{@code RESP}
+ * leveled state ({@code creaturelevliststate.cpp:9-23} @
+ * f4bec41), and respawn's fresh re-roll is placement-owned, so
+ * {@link #decideLevList} models the {@code mSpawn} flip over the
+ * fused actor's count/death state and the pass applies it as
+ * remove-for-fresh-spawn (see {@link #isLevListSpawned}).
  *
  * <p>Fail-open throughout: a missing/invalid death stamp, an
  * invalid now-hour, or a not-dead actor with {@code count > 0}
@@ -82,8 +96,16 @@ import io.github.jvmmw.esm.EsmNpc;
  * {@code CellSceneBuilder.setDeathStampSupplier}) the clock the
  * mannequin stamps {@code mTimeOfDeath} with at kill time. An
  * actor without a stamp is never due -- byte-identical to no
- * pass for that actor. Gate nothing on {@link CellRespawnState}:
- * the cell stamp gates containers only.
+ * pass for that actor (the leveled count-0/missing spawns above
+ * excepted: upstream decides those on no clock at all). Gate
+ * nothing on {@link CellRespawnState}: the cell stamp gates
+ * containers only. Slice B seam: the pass's moved-here overload
+ * additionally takes the moved-in {@code frmr} set (from
+ * {@code MovedRefBodies.forRefInCell} appearances) and a
+ * respawn-reset hook; the existing seam passes neither, so
+ * moved-in actors take the full decision -- the origin-loop
+ * equivalent in Java's single-cell pass, upstream
+ * {@code cellstore.cpp:1238-1248} via {@code getCurrentPtr}.
  */
 public final class ActorRespawnRules {
 
@@ -101,6 +123,14 @@ public final class ActorRespawnRules {
         RESPAWN,
         /** Delete the corpse (upstream {@code clearCorpse}). */
         CLEAR_CORPSE
+    }
+
+    /** One leveled-list marker's fate in a respawn pass. */
+    public enum LevListDecision {
+        /** Leave the spawned actor exactly as it is. */
+        NONE,
+        /** Spawn a fresh creature (upstream {@code mSpawn = true}). */
+        SPAWN
     }
 
     private ActorRespawnRules() {
@@ -211,6 +241,81 @@ public final class ActorRespawnRules {
                 && isDue(deathHour, deathDay, nowHour, nowDay,
                         respawnDelay(count, fCorpseRespawnDelay, fCorpseClearDelay))) {
             return Decision.RESPAWN;
+        }
+        if (dead && !persistent
+                && isDue(deathHour, deathDay, nowHour, nowDay, fCorpseClearDelay)) {
+            return Decision.CLEAR_CORPSE;
+        }
+        return Decision.NONE;
+    }
+
+    /**
+     * True when a live creature actor was spawned by the leveled
+     * list its ref names, not placed directly. Java's
+     * {@code placeLevc} fuses the two: the actor's
+     * {@code CellRef} carries the marker (list) id while its
+     * record is the concrete creature the pick landed on, where
+     * a direct CREA placement (and every other
+     * {@code buildCreature} caller) carries the creature's own
+     * id on both. Null/empty on either side reads false, so
+     * record-less test actors stay on the actor branch.
+     */
+    public static boolean isLevListSpawned(EsmCreature crea, String refId) {
+        return crea != null && crea.id != null && !crea.id.isEmpty()
+            && refId != null && !refId.isEmpty()
+            && !crea.id.equalsIgnoreCase(refId);
+    }
+
+    /**
+     * One leveled-list marker's fate ({@code
+     * creaturelevlist.cpp:72-100} @ f4bec41, run from
+     * {@code cellstore.cpp:1249-1254} and, for moved lists,
+     * {@code :1271-1272}): a marker already pending spawn
+     * ({@code mSpawn}, {@code :77-78}) decides {@code NONE}; a
+     * missing spawned creature ({@code :98-99}) or one at count
+     * 0 ({@code :84-85}, alive or dead, no clock consulted)
+     * decides {@code SPAWN}; a dead spawned creature past
+     * {@code min(fCorpseRespawnDelay, fCorpseClearDelay)}
+     * ({@code :86-95}) decides {@code SPAWN}. The concrete
+     * creature's own Respawn flag and death animation never
+     * gate this branch upstream. Java stores no {@code mSpawn}
+     * yet, so the pass always feeds {@code spawnPending = false}.
+     */
+    public static LevListDecision decideLevList(boolean spawnPending, boolean spawnedExists,
+                                                int spawnedCount, boolean spawnedDead,
+                                                float deathHour, int deathDay,
+                                                float nowHour, int nowDay,
+                                                float fCorpseRespawnDelay, float fCorpseClearDelay) {
+        if (spawnPending) {
+            return LevListDecision.NONE;
+        }
+        if (!spawnedExists || spawnedCount == 0) {
+            return LevListDecision.SPAWN;
+        }
+        if (spawnedDead && isDue(deathHour, deathDay, nowHour, nowDay,
+                Math.min(fCorpseRespawnDelay, fCorpseClearDelay))) {
+            return LevListDecision.SPAWN;
+        }
+        return LevListDecision.NONE;
+    }
+
+    /**
+     * One moved-here actor's fate: upstream's target-store loop
+     * ({@code cellstore.cpp:1255-1277} @ f4bec41) runs
+     * {@code clearCorpse} only on moved-in Creature/NPC refs --
+     * never {@code respawn}, which the origin store's loop
+     * already ran on the current pointer. The test is
+     * {@code clearCorpse}'s own ({@code cellstore.cpp:1146-1157}
+     * @ f4bec41): dead, death animation finished, non-persistent,
+     * past {@code fCorpseClearDelay}; deleted refs never reach
+     * here (the loop skips them, {@code :1263-1264}).
+     */
+    public static Decision decideMovedHere(boolean persistent, boolean dead,
+                                           boolean deathAnimFinished,
+                                           float deathHour, int deathDay,
+                                           float nowHour, int nowDay, float fCorpseClearDelay) {
+        if (!deathAnimFinished) {
+            return Decision.NONE;
         }
         if (dead && !persistent
                 && isDue(deathHour, deathDay, nowHour, nowDay, fCorpseClearDelay)) {

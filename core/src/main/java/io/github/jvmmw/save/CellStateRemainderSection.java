@@ -20,7 +20,8 @@ import java.util.OptionalDouble;
 
 /**
  * Save v18 tail (v19 appends spawned pose extras + retained moved
- * bodies after it, {@link #writeV19}): the {@code CSTA} remainders parsed by Batch AV
+ * bodies after it, {@link #writeV19}; the dead-stamp tail
+ * {@link #writeV20} appends after the v19 tail): the {@code CSTA} remainders parsed by Batch AV
  * ({@link CellStateRemainders}) carried on the native snapshot, plus
  * the pure apply rules the integrator consults at snapshot-apply
  * time. Upstream writes deleted refs as ordinary {@code OBJE}
@@ -360,7 +361,95 @@ public final class CellStateRemainderSection {
                     in.readInt()));
         }
         return new CellStateRemainders(base.deletedRefs(), spawned, base.movedRefs(),
-                base.cells(), bodies);
+                base.cells(), bodies, base.deadStamps());
+    }
+
+    // ---- wire (v20 tail: per-ref dead stamps) ----
+
+    /**
+     * Writes the dead-stamp tail after the v19 tail
+     * ({@link #writeV19}): per-ref dead stamps ({@code AFLG} Dead bit + {@code DTIM}
+     * {@code mTimeOfDeath}, {@code creaturestats.cpp:60-61,101-104}
+     * load / {@code :227-228,251-252} save @ f4bec41). Rows sort
+     * by cellKey+takeKey for deterministic bytes; an empty list
+     * writes one zero count, so pre-v20-shaped remainders keep
+     * the v18+v19 prefix byte-identical.
+     */
+    public static void writeV20(DataOutput out, CellStateRemainders remainders) throws IOException {
+        Objects.requireNonNull(out, "out");
+        Objects.requireNonNull(remainders, "remainders");
+        List<CellStateRemainders.DeadStamp> stamps = new ArrayList<>(remainders.deadStamps());
+        stamps.sort(Comparator.comparing(CellStateRemainders.DeadStamp::cellKey,
+                Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(CellStateRemainders.DeadStamp::takeKey,
+                Comparator.nullsFirst(Comparator.naturalOrder())));
+        out.writeInt(stamps.size());
+        for (CellStateRemainders.DeadStamp stamp : stamps) {
+            writeString(out, stamp.cellKey());
+            writeString(out, stamp.takeKey());
+            out.writeInt(stamp.refIndex());
+            out.writeInt(stamp.refContentFile());
+            writeString(out, stamp.refId());
+            out.writeBoolean(stamp.dead());
+            out.writeBoolean(stamp.hasTimeOfDeath());
+            out.writeFloat(stamp.timeOfDeathHour());
+            out.writeInt(stamp.timeOfDeathDay());
+        }
+    }
+
+    /**
+     * Reads the dead-stamp tail written by {@link #writeV20} over a
+     * v19-shaped {@code base}: dead stamps ride through as their
+     * own list; every other list is the base's, untouched.
+     */
+    public static CellStateRemainders readV20(DataInput in, CellStateRemainders base)
+            throws IOException {
+        Objects.requireNonNull(in, "in");
+        Objects.requireNonNull(base, "base");
+        int stampCount = readCount(in, "CSTA dead stamps");
+        List<CellStateRemainders.DeadStamp> stamps = new ArrayList<>(stampCount);
+        for (int i = 0; i < stampCount; i++) {
+            stamps.add(new CellStateRemainders.DeadStamp(readString(in), readString(in),
+                    in.readInt(), in.readInt(), readString(in),
+                    in.readBoolean(), in.readBoolean(), in.readFloat(), in.readInt()));
+        }
+        return new CellStateRemainders(base.deletedRefs(), base.spawnedRefs(),
+                base.movedRefs(), base.cells(), base.movedBodies(), stamps);
+    }
+
+    /**
+     * Dead stamp for one exact cell+takeKey; empty when none/null.
+     * First stored match wins, as in {@link #movedTargetForRef}.
+     */
+    public static Optional<CellStateRemainders.DeadStamp> deadStampFor(
+            CellStateRemainders remainders, String cellKey, String takeKey) {
+        if (remainders == null || takeKey == null) {
+            return Optional.empty();
+        }
+        String cell = cellKey == null ? "" : cellKey;
+        for (CellStateRemainders.DeadStamp stamp : remainders.deadStamps()) {
+            if (stamp != null && cell.equals(stamp.cellKey())
+                    && takeKey.equals(stamp.takeKey())) {
+                return Optional.of(stamp);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Dead stamps recorded for one cell, in stored order; empty when none/null. */
+    public static List<CellStateRemainders.DeadStamp> deadStampsFor(
+            CellStateRemainders remainders, String cellKey) {
+        if (remainders == null) {
+            return List.of();
+        }
+        String cell = cellKey == null ? "" : cellKey;
+        List<CellStateRemainders.DeadStamp> result = new ArrayList<>();
+        for (CellStateRemainders.DeadStamp stamp : remainders.deadStamps()) {
+            if (stamp != null && cell.equals(stamp.cellKey())) {
+                result.add(stamp);
+            }
+        }
+        return List.copyOf(result);
     }
 
     private static boolean matchesExtra(CellStateRemainders.SpawnedRef ref,

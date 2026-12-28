@@ -41,7 +41,7 @@ class LuaStateSaveTest {
                 .luaState(state)
                 .build();
         byte[] bytes = SaveFormat.serialize(snapshot);
-        assertEquals(19, bytes[7]);
+        assertEquals(20, bytes[7]);
         SaveSnapshot loaded = SaveFormat.deserialize(bytes);
         assertEquals(state, loaded.luaState());
         assertEquals(List.of("bookx"), loaded.usedBooks());

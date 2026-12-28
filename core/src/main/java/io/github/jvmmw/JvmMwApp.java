@@ -2884,6 +2884,9 @@ public final class JvmMwApp extends ApplicationAdapter {
             cellBuilder.applyCstaSuppression(loadedCell, currentCellRemainders(),
                 loadedCell.interior ? "I:" + loadedCell.name
                     : "E:" + loadedCell.gridX + "," + loadedCell.gridY);
+            cellBuilder.applySavedDeadStamps(currentCellRemainders(),
+                loadedCell.interior ? "I:" + loadedCell.name
+                    : "E:" + loadedCell.gridX + "," + loadedCell.gridY);
             cellBuilder.setMerchantRestorer(id -> {
                 ContainerStore fb = merchantFallbackStores.get(id);
                 return fb == null ? null
@@ -2935,6 +2938,8 @@ public final class JvmMwApp extends ApplicationAdapter {
             applyPlacedDisabledByCell(loadedCell);
             applyPlacedLocksByCell(loadedCell);
             cellBuilder.applyCstaSuppression(loadedCell, currentCellRemainders(),
+                "E:" + loadedCell.gridX + "," + loadedCell.gridY);
+            cellBuilder.applySavedDeadStamps(currentCellRemainders(),
                 "E:" + loadedCell.gridX + "," + loadedCell.gridY);
             cellBuilder.setMerchantRestorer(id -> {
                 ContainerStore fb = merchantFallbackStores.get(id);
@@ -4064,6 +4069,26 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         for (io.github.jvmmw.esm.EsmEffect line : lines) {
+            if (line.effectId == MagicRules.EFFECT_RECALL) {
+                // Batch BS: Recall teleports to the mark
+                // (spelleffects.cpp:506-530 @ f4bec41); no mark is a
+                // silent no-op; teleporting is always enabled here.
+                var decision = playerStats.markedPosition()
+                    .decideRecall(line.effectId, true, true);
+                if (decision.teleports()) {
+                    var target = decision.target();
+                    var dest = DoorSwing.InteriorTeleport.to(
+                        target.interior() ? target.cellId() : "",
+                        new float[] {target.x(), target.z(), -target.y()},
+                        new float[] {0f, 0f, target.rotZ()});
+                    if (target.interior()) {
+                        startInteriorTeleport(dest);
+                    } else {
+                        startExteriorTeleport(dest);
+                    }
+                }
+                return;
+            }
             if (line.effectId != MagicRules.EFFECT_MARK) {
                 continue;
             }
@@ -5753,6 +5778,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             .placedEnabled(placedEnabledRecords())
             .placedEnabledByCell(placedEnabledByCellRecords())
             .cellRemainders(currentCellRemainders())
+            .markedPosition(io.github.jvmmw.save.MarkedPositionSection.Tail.of(
+                playerStats.markedPosition().getMarkedPosition(),
+                interior ? cell.gridX() : LandRecord.cellGrid(eye.x),
+                interior ? cell.gridY() : LandRecord.cellGrid(-eye.z)))
             .placedLocksByCell(placedLocksByCellRecords())
             .bounty(playerStats.getBounty())
             .currentCrimeId(playerStats.getCurrentCrimeId())
@@ -6131,6 +6160,17 @@ public final class JvmMwApp extends ApplicationAdapter {
         // Stats: level + pools + counters.
         playerStats.setLevel(s.header().playerLevel());
         playerStats.setLevelProgress(s.levelProgress());
+        // Batch BS: restore the marked position, dropping marks
+        // whose cell no longer exists (player.cpp:393-397 @ f4bec41).
+        {
+            EsmFile merged = mergedContent();
+            var restored = s.markedPosition().validated(
+                name -> merged != null && merged.interiorNames.stream()
+                    .anyMatch(n -> n.equalsIgnoreCase(name)),
+                (gx, gy) -> merged != null && merged.exteriorCells.containsKey(
+                    ((long) gx << 32) ^ (gy & 0xffffffffL)));
+            playerStats.markedPosition().markPosition(restored.toMarkedPosition());
+        }
         playerStats.restoreSkillIncreases(s.skillIncreasesForAttribute(),
             s.skillIncreasesForSpecialization());
         java.util.List<SaveSnapshot.AttributePool> attrPools = s.attributes();
@@ -17027,6 +17067,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         });
         mapScreen = new MapScreen(skin, menuTextures);
+        mapScreen.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         debugToggles = new DebugTogglesScreen(skin, panel,
             menuTextures == null ? null : menuTextures.divider());
         debugToggles.setCloseAction(() -> {

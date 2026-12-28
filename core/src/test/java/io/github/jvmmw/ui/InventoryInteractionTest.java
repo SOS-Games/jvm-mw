@@ -228,10 +228,13 @@ class InventoryInteractionTest {
         UiScreen countDialog = (UiScreen) fieldOf(w, "countDialog");
         assertTrue(countDialog.root().isVisible(), "count dialog opened for multi-count stack");
 
-        // Empty window area: nothing consumes the press.
+        // Empty border corner: the resize capture consumes it
+        // (Batch BS border hits), but no item does.
         Actor window = (Actor) fieldOf(w, "window");
         Vector2 corner = window.localToStageCoordinates(new Vector2(6f, window.getHeight() - 6f));
-        assertFalse(touchDown(stage, corner), "empty area press not consumed by items");
+        int usedBefore = recorder.used.size();
+        assertTrue(touchDown(stage, corner), "border press consumed by window resize capture");
+        assertEquals(usedBefore, recorder.used.size(), "empty area press not consumed by items");
     }
 
     @Test

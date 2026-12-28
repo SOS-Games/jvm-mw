@@ -495,6 +495,8 @@ public final class OmwSaveConverter {
             new ArrayList<>();
         private final List<CellStateRemainders.MovedBody> movedBodies =
             new ArrayList<>();
+        private final List<CellStateRemainders.DeadStamp> deadStamps =
+            new ArrayList<>();
         // Per-CSTA source bodies awaiting their MVRF tag (tags
         // follow bodies in the same record, cellstore.cpp:1034-1043
         // @ f4bec41); cleared at each CSTA start.
@@ -1137,7 +1139,8 @@ public final class OmwSaveConverter {
             // (parsed verbatim into the holder's refScripts, see
             // readRefLuaScripts), ENAB,
             // POS_, FLAG, animation, HCUS, then a type-specific
-            // tail this converter ignores.
+            // tail this converter skips apart from the dead-state
+            // capture below (CreatureStats AFLG/DTIM).
             cursor.takeOpt("NAM0");
             Sub frmr = cursor.take("FRMR");
             if (frmr == null || frmr.size() < 8) {
@@ -1197,7 +1200,28 @@ public final class OmwSaveConverter {
                 cursor.takeOpt("COUN");
             }
             cursor.takeOpt("HCUS");
-            skipToRefBoundary(cursor);
+            // Per-ref CreatureStats tail dead-state capture: the
+            // AFLG Dead bit (0x0001, creaturestats.hpp:55 @ f4bec41)
+            // and the DTIM mTimeOfDeath TimeStamp (float hour +
+            // int32 day, timestamp.cpp:9; load defaults 0/0,
+            // creaturestats.cpp:101-104). Everything else in the
+            // tail keeps skipping to the next ref boundary;
+            // duplicate AFLG/DTIM subs read last-wins, like the
+            // CSTA scalars above.
+            boolean refDead = false;
+            boolean refHasDeathTime = false;
+            float refDeathHour = 0f;
+            int refDeathDay = 0;
+            while (cursor.hasMore() && !cursor.at("OBJE") && !cursor.at("MVRF")) {
+                Sub tailSub = cursor.next();
+                if (tailSub.name().equals("AFLG") && tailSub.size() >= 4) {
+                    refDead = (intSub(tailSub) & 0x0001) != 0;
+                } else if (tailSub.name().equals("DTIM") && tailSub.size() >= 8) {
+                    refHasDeathTime = true;
+                    refDeathHour = f32(tailSub.off());
+                    refDeathDay = i32(tailSub.off() + 4);
+                }
+            }
             String takeKey = refIndex + ":" + id.text() + ":"
                 + data.pos[0] + ":" + data.pos[1] + ":" + data.pos[2];
             if (hlocVars != null) {
@@ -1207,6 +1231,11 @@ public final class OmwSaveConverter {
             if (luaScripts != null) {
                 luaRefScripts.add(new LuaInputWindowSaveState.RefScripts(
                     cellKey, takeKey, refIndex, refContent, id.text(), luaScripts));
+            }
+            if (refDead || refHasDeathTime) {
+                deadStamps.add(new CellStateRemainders.DeadStamp(
+                    cellKey, takeKey, refIndex, refContent, id.text(),
+                    refDead, refHasDeathTime, refDeathHour, refDeathDay));
             }
             if (data.deleted || data.count == 0) {
                 cellDeleted++;
@@ -1276,7 +1305,10 @@ public final class OmwSaveConverter {
                 .thenComparingInt(CellStateRemainders.MovedBody::refIndex)
                 .thenComparingInt(CellStateRemainders.MovedBody::refContentFile)
                 .thenComparing(CellStateRemainders.MovedBody::refId));
-            return new CellStateRemainders(deleted, spawned, moved, scalars, bodies);
+            List<CellStateRemainders.DeadStamp> stamps = new ArrayList<>(deadStamps);
+            stamps.sort(Comparator.comparing(CellStateRemainders.DeadStamp::cellKey)
+                .thenComparing(CellStateRemainders.DeadStamp::takeKey));
+            return new CellStateRemainders(deleted, spawned, moved, scalars, bodies, stamps);
         }
 
         private CellRefScriptLocals buildRefLocals() {

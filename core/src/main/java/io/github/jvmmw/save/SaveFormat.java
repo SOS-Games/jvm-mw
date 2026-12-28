@@ -37,8 +37,8 @@ import java.util.function.Predicate;
 public final class SaveFormat {
     /** File magic {@code JVMS}. */
     public static final byte[] MAGIC = {'J', 'V', 'M', 'S'};
-    /** Java format written by this class (v19: v18 + CSTA spawned pose/moved-body tail; older bodies still read). */
-    public static final int CURRENT_FORMAT_VERSION = 19;
+    /** Java format written by this class (v20: v19 + marked-position and dead-stamp tails; older bodies still read). */
+    public static final int CURRENT_FORMAT_VERSION = 20;
     /** Oldest Java format read; v1 bodies read with empty placed-lock/reputation sections. */
     public static final int MIN_FORMAT_VERSION = 1;
     // OpenMW components/esm3/formatversion.hpp:34-36 @ f4bec41.
@@ -557,6 +557,16 @@ public final class SaveFormat {
         // prefixes. Default-shaped remainders write two zero
         // counts; pre-v19 reads keep rot 0 / scale 1 and no bodies.
         CellStateRemainderSection.writeV19(out, s.cellRemainders());
+        // v20 tail (player Mark recalled position; upstream PLAY
+        // MARK composite + marked cell, esm3/player.cpp:18-20,91-95
+        // @ f4bec41) after v19, so v1-v19 bodies stay byte-identical
+        // prefixes. No mark writes one false boolean; pre-v20 reads
+        // the no-mark default.
+        MarkedPositionSection.write(out, s.markedPosition());
+        // v20 dead-stamp tail (DTIM per-ref death stamps; upstream
+        // creaturestats.cpp:251-252 @ f4bec41) last, so the marked
+        // tail stays the prefix both workers pinned.
+        CellStateRemainderSection.writeV20(out, s.cellRemainders());
     }
 
     private static SaveSnapshot readBody(DataInput in, Header header, int version) throws IOException {
@@ -711,6 +721,11 @@ public final class SaveFormat {
         if (version >= 19) {
             cellRemainders = CellStateRemainderSection.readV19(in, cellRemainders);
         }
+        MarkedPositionSection.Tail markedTail = version >= 20
+                ? MarkedPositionSection.read(in) : MarkedPositionSection.Tail.defaults();
+        if (version >= 20) {
+            cellRemainders = CellStateRemainderSection.readV20(in, cellRemainders);
+        }
         return new SaveSnapshot(header, levelProgress, incAttr, incSpec,
                 attributes, skills, vitals, loot, worn, spells, selected, used,
                 journal, stages, globals, dispositions, feetX, feetY, feetZ,
@@ -724,7 +739,7 @@ public final class SaveFormat {
                 crimeTail.paidCrimeId(), crimeTail.witnesses(),
                 scriptTail.locals(), scriptTail.globals(), weatherTail, usedBooks, luaState, werewolfTail, mapTail,
                 dialogueTail.knownTopics(), dialogueTail.changedFactionReactions(), merchants,
-                cellRemainders);
+                cellRemainders, markedTail);
     }
 
     // OpenMW apps/openmw/mwstate/character.cpp:71-79 @ f4bec41:

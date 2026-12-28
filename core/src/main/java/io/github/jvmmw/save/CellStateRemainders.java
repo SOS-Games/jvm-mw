@@ -8,9 +8,11 @@ import java.util.List;
  * ({@code worldmodel.cpp:170-186 @ f4bec41}) that has no native
  * {@link SaveSnapshot} sink yet: deleted and spawned refs, moved-ref
  * tags plus their retained changed bodies (Batch BC; absent for
- * unchanged moves, which upstream rebuilds from ESM), and the
+ * unchanged moves, which upstream rebuilds from ESM), the
  * per-cell scalars (water level, fog-of-war flag and
- * textures, last respawn). Values are kept verbatim from the save;
+ * textures, last respawn), and per-ref dead stamps (the
+ * {@code AFLG} Dead bit plus {@code DTIM} time of death from the
+ * per-ref CreatureStats tail). Values are kept verbatim from the save;
  * malformed pieces are dropped by the converter and never appear
  * here. The integrator seam is
  * {@code OmwSaveConverter.Result.cellRemainders()}.
@@ -20,7 +22,8 @@ public record CellStateRemainders(
         List<SpawnedRef> spawnedRefs,
         List<MovedRef> movedRefs,
         List<CellScalars> cells,
-        List<MovedBody> movedBodies) {
+        List<MovedBody> movedBodies,
+        List<DeadStamp> deadStamps) {
 
     public CellStateRemainders {
         deletedRefs = deletedRefs == null ? List.of() : List.copyOf(deletedRefs);
@@ -28,6 +31,16 @@ public record CellStateRemainders(
         movedRefs = movedRefs == null ? List.of() : List.copyOf(movedRefs);
         cells = cells == null ? List.of() : List.copyOf(cells);
         movedBodies = movedBodies == null ? List.of() : List.copyOf(movedBodies);
+        deadStamps = deadStamps == null ? List.of() : List.copyOf(deadStamps);
+    }
+
+    /** Legacy five-list form (pre-v20): no captured dead stamps. */
+    public CellStateRemainders(List<DeletedRef> deletedRefs,
+                               List<SpawnedRef> spawnedRefs,
+                               List<MovedRef> movedRefs,
+                               List<CellScalars> cells,
+                               List<MovedBody> movedBodies) {
+        this(deletedRefs, spawnedRefs, movedRefs, cells, movedBodies, List.of());
     }
 
     /** Legacy four-list form (pre-v19): no retained moved bodies. */
@@ -35,7 +48,7 @@ public record CellStateRemainders(
                                List<SpawnedRef> spawnedRefs,
                                List<MovedRef> movedRefs,
                                List<CellScalars> cells) {
-        this(deletedRefs, spawnedRefs, movedRefs, cells, List.of());
+        this(deletedRefs, spawnedRefs, movedRefs, cells, List.of(), List.of());
     }
 
     /**
@@ -138,6 +151,30 @@ public record CellStateRemainders(
      */
     public record MovedRef(String sourceCellKey, String targetCellKey,
                            int refIndex, int refContentFile) {
+    }
+
+    /**
+     * Per-ref dead state captured from the {@code CSTA} ref's
+     * CreatureStats tail: the {@code AFLG} flags word's Dead bit
+     * ({@code Dead = 0x0001}, {@code creaturestats.hpp:55 @ f4bec41};
+     * load {@code creaturestats.cpp:60-61}, save only when flags
+     * are nonzero, {@code creaturestats.cpp:227-228}) and the
+     * optional {@code DTIM} {@code mTimeOfDeath}
+     * ({@code TimeStamp}: float hour + int32 day,
+     * {@code timestamp.hpp:14-15}, {@code timestamp.cpp:9 @ f4bec41};
+     * load defaults 0/0 then {@code peekNextSub("DTIM")}
+     * {@code creaturestats.cpp:101-104}, save only when hour/day
+     * are nonzero, {@code creaturestats.cpp:251-252}). A row is
+     * captured only when the Dead bit or a well-formed {@code DTIM}
+     * was present, so {@code hasTimeOfDeath} false on a dead row
+     * means the upstream 0/0 default, exactly as load leaves it.
+     * Keys match the other sinks: {@code cellKey} plus the
+     * {@code DATA}-pose {@code takeKey}.
+     */
+    public record DeadStamp(String cellKey, String takeKey, int refIndex,
+                            int refContentFile, String refId,
+                            boolean dead, boolean hasTimeOfDeath,
+                            float timeOfDeathHour, int timeOfDeathDay) {
     }
 
     /**
