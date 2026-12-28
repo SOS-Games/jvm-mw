@@ -5,6 +5,8 @@ import io.github.jvmmw.nif.NiGravity;
 import io.github.jvmmw.nif.NiKeyframeController;
 import io.github.jvmmw.nif.NiParticleBomb;
 import io.github.jvmmw.nif.NiParticleCollider;
+import io.github.jvmmw.nif.NiPlanarCollider;
+import io.github.jvmmw.nif.NiSphericalCollider;
 import io.github.jvmmw.nif.NiColorData;
 import io.github.jvmmw.nif.NiParticleColorModifier;
 import io.github.jvmmw.nif.NiParticleGrowFade;
@@ -48,8 +50,20 @@ import java.util.Random;
  * curves over particle age (constant initial colour as fallback),
  * and the stored initial particle state carried by the
  * controller/data records.
- * Retained but exposed only (see {@link Definition}):
- * colliders, the BSPArrayController at-vertex geometry
+ * Colliders play as bounce operators (upstream
+ * handleParticlePrograms, nifloader.cpp:1219-1235 @ f4bec41;
+ * PlanarCollider/SphericalCollider operate,
+ * particle.cpp:646-739 @ f4bec41): {@link #applyPlanarCollider}
+ * and {@link #applySphericalCollider} mirror the reflect-by-
+ * bounceFactor math as post-integration corrections (position
+ * pushed to the contact point/surface) — upstream operators
+ * only rewrite velocity, pre-integration. The
+ * spawnOnCollision/dieOnCollision fields stay retained-only:
+ * upstream parses them only at version >= 4.2.0.2
+ * (particle.cpp:73-77 @ f4bec41) and no reader outside
+ * components/nif ever plays them, so a bounce never spawns or
+ * kills here either. Retained but exposed only (see
+ * {@link Definition}): the BSPArrayController at-vertex geometry
  * emitter, and PSys emitter records (unreachable in VER_MW
  * files). Rotation modifiers are presence-only: the parser
  * retains NiParticleRotation (particle.hpp:111-118,
@@ -130,6 +144,61 @@ public final class NifParticleRules {
     }
 
     /**
+     * One retained NiPlanarCollider, copied by value
+     * (particle.hpp:92-101 @ f4bec41; bounce and the
+     * version-gated spawn/die flags from the
+     * NiParticleCollider base, particle.hpp:82-89,
+     * particle.cpp:68-78 @ f4bec41). Only the bounce plays
+     * (particle.cpp:646-671 @ f4bec41); spawn/die are carried
+     * for fidelity and never acted on, exactly as upstream.
+     */
+    public static final class PlanarColliderSpec {
+        public float bounceFactor;
+        public boolean spawnOnCollision;
+        public boolean dieOnCollision;
+        public final float[] extents = new float[2];
+        public final float[] position = new float[3];
+        public final float[] xVector = new float[3];
+        public final float[] yVector = new float[3];
+        public final float[] planeNormal = new float[3];
+        public float planeDistance;
+
+        PlanarColliderSpec(NiPlanarCollider src) {
+            bounceFactor = src.bounceFactor;
+            spawnOnCollision = src.spawnOnCollision;
+            dieOnCollision = src.dieOnCollision;
+            System.arraycopy(src.extents, 0, extents, 0, 2);
+            System.arraycopy(src.position, 0, position, 0, 3);
+            System.arraycopy(src.xVector, 0, xVector, 0, 3);
+            System.arraycopy(src.yVector, 0, yVector, 0, 3);
+            System.arraycopy(src.planeNormal, 0, planeNormal, 0, 3);
+            planeDistance = src.planeDistance;
+        }
+    }
+
+    /**
+     * One retained NiSphericalCollider, copied by value
+     * (particle.hpp:103-109 @ f4bec41; base bounce/spawn/die as
+     * {@link PlanarColliderSpec}). Bounce only, as upstream
+     * (particle.cpp:699-739 @ f4bec41).
+     */
+    public static final class SphericalColliderSpec {
+        public float bounceFactor;
+        public boolean spawnOnCollision;
+        public boolean dieOnCollision;
+        public float radius;
+        public final float[] center = new float[3];
+
+        SphericalColliderSpec(NiSphericalCollider src) {
+            bounceFactor = src.bounceFactor;
+            spawnOnCollision = src.spawnOnCollision;
+            dieOnCollision = src.dieOnCollision;
+            radius = src.radius;
+            System.arraycopy(src.center, 0, center, 0, 3);
+        }
+    }
+
+    /**
      * Immutable-ish emitter definition: plain fields resolved once
      * at bind time from the retained records (or supplied directly
      * by a migrating caller such as the burst/weather worker via
@@ -177,6 +246,11 @@ public final class NifParticleRules {
         public boolean hasBomb;
         /** Presence of a chained NiParticleRotation; axis/speed stay on the parsed record (upstream branch unused, nifloader.cpp:1212-1215 @ f4bec41). */
         public boolean hasRotation;
+        /** Played planar colliders, in chain order (particle.cpp:646-671 @ f4bec41). */
+        public final List<PlanarColliderSpec> planarColliders = new ArrayList<>();
+        /** Played spherical colliders, in chain order (particle.cpp:699-739 @ f4bec41). */
+        public final List<SphericalColliderSpec> sphericalColliders = new ArrayList<>();
+        /** Mirrors a chained collider record of any kind, including a bare NiParticleCollider with no playable geometry (fail-open: lists stay empty, trajectories unchanged). */
         public boolean hasCollider;
         public int emitterIndex = -1;
         public int emitterModifierIndex = -1;
@@ -358,6 +432,12 @@ public final class NifParticleRules {
                 // (nifloader.cpp:1212-1215 @ f4bec41); axis and
                 // speed stay on the retained record.
                 def.hasRotation = true;
+            } else if (rec instanceof NiPlanarCollider planar) {
+                def.hasCollider = true;
+                def.planarColliders.add(new PlanarColliderSpec(planar));
+            } else if (rec instanceof NiSphericalCollider spherical) {
+                def.hasCollider = true;
+                def.sphericalColliders.add(new SphericalColliderSpec(spherical));
             } else if (rec instanceof NiParticleCollider) {
                 def.hasCollider = true;
             } else if (rec instanceof NiParticleModifier) {
@@ -725,6 +805,206 @@ public final class NifParticleRules {
         out[0] = ex * scale;
         out[1] = ey * scale;
         out[2] = ez * scale;
+    }
+
+    /**
+     * Velocity reflected about a surface normal and scaled by
+     * the collider bounce factor (particle.cpp:668-669 planar,
+     * :733-734 spherical @ f4bec41): out = (v - 2(v.n)n) *
+     * bounce with n normalised here. Fail-open: a degenerate
+     * or non-finite normal or bounce copies the velocity
+     * through unchanged (upstream would propagate the garbage;
+     * retained records from corrupt files must not poison the
+     * integrator).
+     */
+    public static void reflectVelocity(float vx, float vy, float vz,
+                                       float nx, float ny, float nz,
+                                       float bounceFactor, float[] out) {
+        out[0] = vx;
+        out[1] = vy;
+        out[2] = vz;
+        if (!Float.isFinite(bounceFactor)) {
+            return;
+        }
+        float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (!(len > 1e-9f) || !Float.isFinite(len)) {
+            return;
+        }
+        float ux = nx / len;
+        float uy = ny / len;
+        float uz = nz / len;
+        float dot = vx * ux + vy * uy + vz * uz;
+        out[0] = (vx - 2f * dot * ux) * bounceFactor;
+        out[1] = (vy - 2f * dot * uy) * bounceFactor;
+        out[2] = (vz - 2f * dot * uz) * bounceFactor;
+    }
+
+    private static boolean finite(float... values) {
+        for (float value : values) {
+            if (!Float.isFinite(value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Planar collider response for one integrator step
+     * (PlanarCollider::operate, particle.cpp:646-671 @ f4bec41,
+     * adapted to post-integration correction): the particle
+     * moved from (prevX,prevY,prevZ) to pos[3] under vel[3];
+     * when that step crosses the plane (through centre
+     * (cx,cy,cz) with normal n, bounded by the x/y axes at
+     * half extents, exactly the upstream bounds test) moving
+     * against the normal, pos is pushed back to the crossing
+     * point on the plane and vel is reflected * bounceFactor.
+     * Upstream tests the pre-integration position against the
+     * (negated-normal) plane and only rewrites velocity; the
+     * crossing interpolation here is the same hit, found after
+     * the move. Returns true when a bounce fired. Fail-open:
+     * degenerate/non-finite geometry or state, a particle
+     * already behind the plane, moving away, or missing the
+     * rectangle leaves pos/vel untouched. All vectors must
+     * already be in the integrator's space (the player maps
+     * the local spec once at spawn, as upstream caches world
+     * geometry in beginOperate, particle.cpp:631-644).
+     */
+    public static boolean applyPlanarCollider(float bounceFactor,
+        float nx, float ny, float nz,
+        float cx, float cy, float cz,
+        float xx, float xy, float xz,
+        float yx, float yy, float yz,
+        float extentX, float extentY,
+        float prevX, float prevY, float prevZ,
+        float[] pos, float[] vel) {
+        if (pos == null || vel == null || pos.length < 3 || vel.length < 3
+                || extentX < 0f || extentY < 0f
+                || !finite(bounceFactor, nx, ny, nz, cx, cy, cz,
+                    xx, xy, xz, yx, yy, yz, extentX, extentY,
+                    prevX, prevY, prevZ,
+                    pos[0], pos[1], pos[2], vel[0], vel[1], vel[2])) {
+            return false;
+        }
+        float nLen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+        float xLen = (float) Math.sqrt(xx * xx + xy * xy + xz * xz);
+        float yLen = (float) Math.sqrt(yx * yx + yy * yy + yz * yz);
+        if (!(nLen > 1e-9f) || !(xLen > 1e-9f) || !(yLen > 1e-9f)) {
+            return false;
+        }
+        float ux = nx / nLen;
+        float uy = ny / nLen;
+        float uz = nz / nLen;
+        if (vel[0] * ux + vel[1] * uy + vel[2] * uz >= 0f) {
+            return false;
+        }
+        float sPrev = (prevX - cx) * ux + (prevY - cy) * uy + (prevZ - cz) * uz;
+        float sNew = (pos[0] - cx) * ux + (pos[1] - cy) * uy + (pos[2] - cz) * uz;
+        if (sPrev < 0f || sNew >= 0f) {
+            return false;
+        }
+        float t = sPrev / (sPrev - sNew);
+        float crossX = prevX + (pos[0] - prevX) * t;
+        float crossY = prevY + (pos[1] - prevY) * t;
+        float crossZ = prevZ + (pos[2] - prevZ) * t;
+        float relX = crossX - cx;
+        float relY = crossY - cy;
+        float relZ = crossZ - cz;
+        float ax = relX * (xx / xLen) + relY * (xy / xLen) + relZ * (xz / xLen);
+        float ay = relX * (yx / yLen) + relY * (yy / yLen) + relZ * (yz / yLen);
+        if (Math.abs(ax) > extentX * 0.5f || Math.abs(ay) > extentY * 0.5f) {
+            return false;
+        }
+        float vx = vel[0];
+        float vy = vel[1];
+        float vz = vel[2];
+        reflectVelocity(vx, vy, vz, ux, uy, uz, bounceFactor, vel);
+        pos[0] = crossX;
+        pos[1] = crossY;
+        pos[2] = crossZ;
+        return true;
+    }
+
+    /**
+     * Spherical collider response for one integrator step
+     * (SphericalCollider::operate, particle.cpp:699-739 @
+     * f4bec41, adapted like {@link #applyPlanarCollider}): the
+     * swept quadratic finds the entry contact along the
+     * step's motion; on a hit within dt the position is
+     * pushed to the contact point and the velocity reflected
+     * about the contact normal * bounceFactor. A particle
+     * starting the step inside the sphere is pushed out to
+     * the surface (and reflected when still moving inward;
+     * upstream reflects about the exit point unconditionally,
+     * which would flip an outward-moving particle back in).
+     * Returns true when a bounce/push-out fired. Fail-open on
+     * degenerate/non-finite geometry or state (radius and dt
+     * must be positive), leaving pos/vel untouched. Centre
+     * must already be in the integrator's space (beginOperate,
+     * particle.cpp:692-697 @ f4bec41).
+     */
+    public static boolean applySphericalCollider(float bounceFactor,
+        float cx, float cy, float cz, float radius,
+        float prevX, float prevY, float prevZ, float dt,
+        float[] pos, float[] vel) {
+        if (pos == null || vel == null || pos.length < 3 || vel.length < 3
+                || !(radius > 0f) || !(dt > 0f)
+                || !finite(bounceFactor, cx, cy, cz, radius,
+                    prevX, prevY, prevZ, dt,
+                    pos[0], pos[1], pos[2], vel[0], vel[1], vel[2])) {
+            return false;
+        }
+        float relX = prevX - cx;
+        float relY = prevY - cy;
+        float relZ = prevZ - cz;
+        float dist2 = relX * relX + relY * relY + relZ * relZ;
+        float radius2 = radius * radius;
+        if (dist2 <= radius2) {
+            if (!(dist2 > 1e-18f)) {
+                return false;
+            }
+            float len = (float) Math.sqrt(dist2);
+            float ux = relX / len;
+            float uy = relY / len;
+            float uz = relZ / len;
+            pos[0] = cx + ux * radius;
+            pos[1] = cy + uy * radius;
+            pos[2] = cz + uz * radius;
+            if (vel[0] * ux + vel[1] * uy + vel[2] * uz < 0f) {
+                reflectVelocity(vel[0], vel[1], vel[2], ux, uy, uz,
+                    bounceFactor, vel);
+            }
+            return true;
+        }
+        float a = vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2];
+        if (!(a > 0f)) {
+            return false;
+        }
+        float b = 2f * (relX * vel[0] + relY * vel[1] + relZ * vel[2]);
+        if (b >= 0f) {
+            return false;
+        }
+        float c = dist2 - radius2;
+        float disc = b * b - 4f * a * c;
+        if (disc < 0f) {
+            return false;
+        }
+        float k = (-b - (float) Math.sqrt(disc)) / (2f * a);
+        if (k < 0f || k > dt) {
+            return false;
+        }
+        float contactX = prevX + vel[0] * k;
+        float contactY = prevY + vel[1] * k;
+        float contactZ = prevZ + vel[2] * k;
+        float vx = vel[0];
+        float vy = vel[1];
+        float vz = vel[2];
+        reflectVelocity(vx, vy, vz,
+            contactX - cx, contactY - cy, contactZ - cz,
+            bounceFactor, vel);
+        pos[0] = contactX;
+        pos[1] = contactY;
+        pos[2] = contactZ;
+        return true;
     }
 
     /**

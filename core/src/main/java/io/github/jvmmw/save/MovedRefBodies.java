@@ -86,10 +86,14 @@ import java.util.function.Predicate;
  * {@code SpawnedRefBodies.presenceIn} resolver, Batch BB W1)
  * or place a resolved moved body via {@link Appearance#toRef}
  * (its refId/pose/count, Batch BC); for an unresolved one,
- * resolve the ESM source record by
+ * supply an {@link EsmResolver} at enumeration
+ * ({@link #forRefInCell(String, CellStateRemainders, EsmResolver)})
+ * or per descriptor ({@link Appearance#withEsmResolution}) --
+ * it resolves the ESM source record by
  * {@code sourceCellKey + refIndex + refContentFile} (the
- * {@code getPtr(refnum)} lookup, {@code cellstore.cpp:1102})
- * and place it at the ESM pose. If the target cell is not loaded/known, drop the
+ * {@code getPtr(refnum)} lookup, {@code cellstore.cpp:1102
+ * @ f4bec41}) and the descriptor then places at the ESM pose
+ * via {@code toRef} like any resolved body. If the target cell is not loaded/known, drop the
  * descriptor (upstream drops the tag likewise,
  * {@code cellstore.cpp:1110-1121}; note AW's source
  * suppression then diverges from upstream's
@@ -97,10 +101,73 @@ import java.util.function.Predicate;
  * and self-moves are suppressed the same way today).
  * All rules are pure and fail-open: null/empty remainders
  * yield no appearances, byte-identical to today.
+ *
+ * <p>Batch BF W2 (ESM resolution): no save-side source holds
+ * the ESM placement -- {@code SaveSnapshot} /
+ * {@code CellStateRemainders} carry tags and retained bodies
+ * only, and the ESM cell/record maps are app-side
+ * ({@code EsmFile}) -- so enrichment takes an {@link EsmResolver}
+ * (the {@code HlocLocalsSink.ScriptIdResolver} pattern): the
+ * integrator resolves {@code (sourceCellKey, refIndex,
+ * refContentFile)} against the ESM source cell and supplies an
+ * {@link EsmPlacement}. Only live unresolved descriptors
+ * consult it; deleted/spawned/moved-body precedence is
+ * unchanged, and a null/missing/throwing resolver leaves the
+ * descriptor ESM-owed, byte-identical to the un-enriched form.
+ * Exterior caveat unchanged: appended refs sit past tile-owned
+ * ranges, so {@code refActiveMask} consumers
+ * ({@code JvmMwApp.findTeleportDoor},
+ * {@code AppWorld.resolveExplicit}) read them inactive until
+ * the integrator handles tile parenting/activation there.
  */
 public final class MovedRefBodies {
 
     private MovedRefBodies() {
+    }
+
+    /**
+     * The ESM source placement one unresolved descriptor needs:
+     * the source record's refId and pose at its ESM (start) pose
+     * -- {@code pos} fresh-load equals {@code startPos}
+     * ({@code CellRef.java:24-28}), which is the identity a moved
+     * ref keeps ({@code CellRef.takeKey()}, {@code CellRef.java:
+     * 85-89}). {@code scale} clamps like the retained bodies
+     * ({@code cellref.cpp:86 @ f4bec41}); {@code count} passes
+     * through verbatim. The integrator builds this from the ESM
+     * source cell's {@link CellRef} ({@code frmr == refIndex}).
+     */
+    public record EsmPlacement(String refId,
+                               float posX, float posY, float posZ,
+                               float rotX, float rotY, float rotZ, float scale,
+                               int count) {
+
+        public EsmPlacement {
+            scale = CellStateRemainders.clampScale(scale);
+        }
+    }
+
+    /**
+     * Resolves one unresolved moved tag against the ESM source
+     * records -- the {@code getPtr(refnum)} global lookup
+     * ({@code cellstore.cpp:1102 @ f4bec41}) -- keyed by
+     * {@code (sourceCellKey, refIndex, refContentFile)}. Save
+     * side there is no ESM source (tags/bodies only), so the
+     * integrator supplies this over its {@code EsmFile} cells:
+     * load the source cell ({@code I:name} / {@code E:x,y}) and
+     * return the placement of the ref with {@code frmr ==
+     * refIndex} ({@link CellRef} carries no content file, so
+     * app-side matching is source+frmr, the
+     * {@code movedTargetForRef} convention; the content file
+     * rides along for completeness). Empty (or a thrown
+     * {@code RuntimeException}) when the ref no longer exists --
+     * upstream drops the tag then ({@code cellstore.cpp:
+     * 1102-1108 @ f4bec41}) -- and enrichment stays fail-open
+     * per entry, leaving the descriptor ESM-owed.
+     */
+    @FunctionalInterface
+    public interface EsmResolver {
+        Optional<EsmPlacement> resolve(String sourceCellKey, int refIndex,
+                                       int refContentFile);
     }
 
     /**
@@ -114,11 +181,14 @@ public final class MovedRefBodies {
      * {@code cellstore.cpp:1123-1128} -- so the integrator
      * skips them). {@code spawnedBody}/{@code deletedBody}/
      * {@code movedBody} carry the matched retained record
-     * (exactly one non-null iff {@code bodyResolved}) so a
+     * (exactly one non-null for a retained-body resolution) so a
      * resolved spawned body can go straight to
      * {@code SpawnedRefBodies.synthesize}; rot/scale mirror the
      * matched body (blank() defaults 0/1 when unresolved or
-     * legacy).
+     * legacy). An ESM-resolved descriptor ({@code esmResolved},
+     * Batch BF W2) has {@code bodyResolved} true with all three
+     * bodies null and its pose fields copied from the
+     * {@link EsmPlacement}.
      */
     public record Appearance(
             CellStateRemainders.MovedRef movedRef,
@@ -132,7 +202,8 @@ public final class MovedRefBodies {
             int count,
             CellStateRemainders.SpawnedRef spawnedBody,
             CellStateRemainders.DeletedRef deletedBody,
-            CellStateRemainders.MovedBody movedBody) {
+            CellStateRemainders.MovedBody movedBody,
+            boolean esmResolved) {
 
         public String sourceCellKey() {
             return movedRef == null ? null : movedRef.sourceCellKey();
@@ -162,14 +233,58 @@ public final class MovedRefBodies {
             return !selfMove && !bodyDeleted;
         }
 
-        /** True when no retained body exists and the ESM source record must supply refId/pose. */
+        /** True when no retained body and no ESM resolution exists yet and the ESM source record must supply refId/pose. */
         public boolean needsEsmResolution() {
             return !bodyResolved;
         }
 
         /**
+         * This descriptor enriched from the ESM source record
+         * via {@code resolver} (Batch BF W2): a live unresolved
+         * descriptor whose resolver hits becomes body-resolved
+         * ({@code esmResolved}, pose/count verbatim, takeKey the
+         * {@code CellRef.takeKey()} start-pose identity) and is
+         * then {@code toRef}-ready like any resolved body.
+         * Fail-open per entry: a null resolver, an already
+         * resolved or non-appearing (self-move/deleted)
+         * descriptor, a resolver miss/throw/null result, or a
+         * placement with a null/blank refId returns this
+         * descriptor unchanged -- byte-identical to the
+         * un-enriched form, still ESM-owed. Already-resolved
+         * descriptors never consult the resolver, so
+         * deleted/spawned/moved-body precedence is unchanged.
+         */
+        public Appearance withEsmResolution(EsmResolver resolver) {
+            if (resolver == null || movedRef == null || bodyResolved || !appearsLive()) {
+                return this;
+            }
+            Optional<EsmPlacement> found;
+            try {
+                found = resolver.resolve(sourceCellKey(), refIndex(), refContentFile());
+            } catch (RuntimeException unresolvable) {
+                return this;
+            }
+            if (found == null || found.isEmpty()) {
+                return this;
+            }
+            EsmPlacement placement = found.get();
+            if (placement == null || placement.refId() == null || placement.refId().isBlank()) {
+                return this;
+            }
+            String key = refIndex() + ":" + placement.refId() + ":"
+                + placement.posX() + ":" + placement.posY() + ":" + placement.posZ();
+            return new Appearance(movedRef, selfMove, true, false,
+                    placement.refId(), key,
+                    placement.posX(), placement.posY(), placement.posZ(),
+                    placement.rotX(), placement.rotY(), placement.rotZ(),
+                    placement.scale(), placement.count(),
+                    null, null, null, true);
+        }
+
+        /**
          * Builds the live {@link CellRef} for a resolved,
-         * appearing body (spawned or retained moved body) when
+         * appearing body (spawned, retained moved, or
+         * ESM-resolved) when
          * {@code resolvable} accepts the lowercased refId -- the
          * {@code SpawnedRefBodies.synthesize} shape (start pose ==
          * live pose, rot/scale/count verbatim). Empty for
@@ -233,6 +348,37 @@ public final class MovedRefBodies {
     }
 
     /**
+     * {@link #forRefInCell(String, CellStateRemainders)} with
+     * each still-unresolved live descriptor enriched via
+     * {@code resolver} ({@link Appearance#withEsmResolution},
+     * Batch BF W2), in stored order. A null resolver reads
+     * exactly as the two-arg form (byte-identical); a resolver
+     * missing/throwing on one entry leaves only that entry
+     * ESM-owed. Null/empty inputs yield an empty list and the
+     * resolver is never consulted.
+     */
+    public static List<Appearance> forRefInCell(String cellKey,
+                                                CellStateRemainders remainders,
+                                                EsmResolver resolver) {
+        List<Appearance> base = forRefInCell(cellKey, remainders);
+        if (resolver == null || base.isEmpty()) {
+            return base;
+        }
+        List<Appearance> result = new ArrayList<>(base.size());
+        for (Appearance appearance : base) {
+            result.add(appearance.withEsmResolution(resolver));
+        }
+        return List.copyOf(result);
+    }
+
+    /** {@link #forRefInCell(String, CellStateRemainders, EsmResolver)} in AW argument order. */
+    public static List<Appearance> forRefInCell(CellStateRemainders remainders,
+                                                String cellKey,
+                                                EsmResolver resolver) {
+        return forRefInCell(cellKey, remainders, resolver);
+    }
+
+    /**
      * The appearance descriptor for one moved tag: body-resolved
      * from a matching deleted/spawned/moved-body record in the
      * tag's source cell (deleted wins when several somehow match
@@ -252,7 +398,7 @@ public final class MovedRefBodies {
                     deleted.refId(), deleted.takeKey(),
                     deleted.posX(), deleted.posY(), deleted.posZ(),
                     0f, 0f, 0f, 1f,
-                    deleted.count(), null, deleted, null);
+                    deleted.count(), null, deleted, null, false);
         }
         CellStateRemainders.SpawnedRef spawned = spawnedBodyFor(tag, remainders);
         if (spawned != null) {
@@ -260,7 +406,7 @@ public final class MovedRefBodies {
                     spawned.refId(), spawned.takeKey(),
                     spawned.posX(), spawned.posY(), spawned.posZ(),
                     spawned.rotX(), spawned.rotY(), spawned.rotZ(), spawned.scale(),
-                    spawned.count(), spawned, null, null);
+                    spawned.count(), spawned, null, null, false);
         }
         CellStateRemainders.MovedBody moved = CellStateRemainderSection.movedBodyFor(
                 remainders, tag.sourceCellKey(), tag.refIndex(), tag.refContentFile())
@@ -270,10 +416,24 @@ public final class MovedRefBodies {
                     moved.refId(), moved.takeKey(),
                     moved.posX(), moved.posY(), moved.posZ(),
                     moved.rotX(), moved.rotY(), moved.rotZ(), moved.scale(),
-                    moved.count(), null, null, moved);
+                    moved.count(), null, null, moved, false);
         }
         return new Appearance(tag, isSelfMove(tag), false, false,
-                null, null, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0, null, null, null);
+                null, null, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0, null, null, null, false);
+    }
+
+    /**
+     * {@link #appearanceFor(CellStateRemainders.MovedRef,
+     * CellStateRemainders)} enriched via {@code resolver} when
+     * the retained-body form is still live-unresolved (Batch
+     * BF W2). Null tag reads null; a null resolver reads
+     * exactly as the two-arg form.
+     */
+    public static Appearance appearanceFor(CellStateRemainders.MovedRef tag,
+                                           CellStateRemainders remainders,
+                                           EsmResolver resolver) {
+        Appearance base = appearanceFor(tag, remainders);
+        return base == null ? null : base.withEsmResolution(resolver);
     }
 
     /**

@@ -31,7 +31,12 @@ import java.util.Random;
  * definition play as timed force windows in {@link #step}
  * (particle.cpp:384-425 @ f4bec41; window from
  * nifloader.cpp:1198-1200 @ f4bec41, epoch = burst spawn);
- * definitions without bombs step exactly as before. Burst
+ * definitions without bombs step exactly as before. Planar/
+ * spherical collider specs bounce the same way (mapped into
+ * pool space per slot at spawn; bounce-only, upstream
+ * nifloader.cpp:1219-1235 and particle.cpp:646-739 @ f4bec41;
+ * spawn/die-on-collision are never played upstream), and
+ * slots without colliders step byte-identically. Burst
  * life/size/speed kinds were provisional
  * because upstream values lived in uninspected VFX NIF assets;
  * they are never MGEF-derived. Rotation is omitted: upstream
@@ -127,6 +132,16 @@ public final class ParticleBursts {
     private NifParticleRules.Definition boundEmitter;
     private final Random rng = new Random(1234L);
     private final float[] scratchDv = new float[3];
+    private final float[] scratchPos = new float[3];
+    private final float[] scratchVel = new float[3];
+    // Per-slot collider geometry mapped into pool space at spawn
+    // (parallel to slotEmitters; a null row = no colliders on
+    // that slot, so step pays nothing for it).
+    private final float[][][] slotPlanarPos = new float[BURST_SLOTS][][];
+    private final float[][][] slotPlanarNormal = new float[BURST_SLOTS][][];
+    private final float[][][] slotPlanarX = new float[BURST_SLOTS][][];
+    private final float[][][] slotPlanarY = new float[BURST_SLOTS][][];
+    private final float[][][] slotSphericalCenter = new float[BURST_SLOTS][][];
 
     private SceneNode root;
     private SceneNode[] nodes;
@@ -359,6 +374,7 @@ public final class ParticleBursts {
         slotActive[slot] = true;
         slotAge[slot] = 0f;
         slotEmitters[slot] = def;
+        mapSlotColliders(slot, def, px0, py0, pz0, orientation);
         int base = slot * PARTS_PER_BURST;
         float[] dir = new float[3];
         Vector3 offset = new Vector3();
@@ -419,6 +435,62 @@ public final class ParticleBursts {
                                  int element, float tintR, float tintG, float tintB,
                                  float size) {
         spawnFromEmitter(definition, px0, py0, pz0, null, element, tintR, tintG, tintB, size);
+    }
+
+    private void mapSlotColliders(int slot, NifParticleRules.Definition def,
+                                  float ox, float oy, float oz, Quaternion orientation) {
+        Vector3 v = new Vector3();
+        int np = def.planarColliders.size();
+        if (np == 0) {
+            slotPlanarPos[slot] = null;
+            slotPlanarNormal[slot] = null;
+            slotPlanarX[slot] = null;
+            slotPlanarY[slot] = null;
+        } else {
+            slotPlanarPos[slot] = new float[np][3];
+            slotPlanarNormal[slot] = new float[np][3];
+            slotPlanarX[slot] = new float[np][3];
+            slotPlanarY[slot] = new float[np][3];
+            for (int i = 0; i < np; i++) {
+                NifParticleRules.PlanarColliderSpec spec = def.planarColliders.get(i);
+                rotateInto(spec.position, v, orientation);
+                slotPlanarPos[slot][i][0] = ox + v.x;
+                slotPlanarPos[slot][i][1] = oy + v.y;
+                slotPlanarPos[slot][i][2] = oz + v.z;
+                rotateInto(spec.planeNormal, v, orientation);
+                slotPlanarNormal[slot][i][0] = v.x;
+                slotPlanarNormal[slot][i][1] = v.y;
+                slotPlanarNormal[slot][i][2] = v.z;
+                rotateInto(spec.xVector, v, orientation);
+                slotPlanarX[slot][i][0] = v.x;
+                slotPlanarX[slot][i][1] = v.y;
+                slotPlanarX[slot][i][2] = v.z;
+                rotateInto(spec.yVector, v, orientation);
+                slotPlanarY[slot][i][0] = v.x;
+                slotPlanarY[slot][i][1] = v.y;
+                slotPlanarY[slot][i][2] = v.z;
+            }
+        }
+        int ns = def.sphericalColliders.size();
+        if (ns == 0) {
+            slotSphericalCenter[slot] = null;
+        } else {
+            slotSphericalCenter[slot] = new float[ns][3];
+            for (int i = 0; i < ns; i++) {
+                NifParticleRules.SphericalColliderSpec spec = def.sphericalColliders.get(i);
+                rotateInto(spec.center, v, orientation);
+                slotSphericalCenter[slot][i][0] = ox + v.x;
+                slotSphericalCenter[slot][i][1] = oy + v.y;
+                slotSphericalCenter[slot][i][2] = oz + v.z;
+            }
+        }
+    }
+
+    private static void rotateInto(float[] in, Vector3 out, Quaternion orientation) {
+        out.set(in[0], in[1], in[2]);
+        if (orientation != null) {
+            out.mul(orientation);
+        }
     }
 
     /** Advance all bursts one frame; dead particles park at zero scale. */
@@ -513,9 +585,52 @@ public final class ParticleBursts {
                             }
                         }
                     }
+                    float prevX = px[p];
+                    float prevY = py[p];
+                    float prevZ = pz[p];
                     px[p] += vx[p] * dt;
                     py[p] += vy[p] * dt;
                     pz[p] += vz[p] * dt;
+                    if (slotPlanarPos[slot] != null || slotSphericalCenter[slot] != null) {
+                        // Collider bounce (particle.cpp:646-739 @
+                        // f4bec41): reflect * bounceFactor, push
+                        // back to the contact point/surface.
+                        scratchPos[0] = px[p];
+                        scratchPos[1] = py[p];
+                        scratchPos[2] = pz[p];
+                        scratchVel[0] = vx[p];
+                        scratchVel[1] = vy[p];
+                        scratchVel[2] = vz[p];
+                        boolean hit = false;
+                        if (slotPlanarPos[slot] != null) {
+                            for (int c = 0; c < def.planarColliders.size(); c++) {
+                                NifParticleRules.PlanarColliderSpec spec = def.planarColliders.get(c);
+                                hit |= NifParticleRules.applyPlanarCollider(spec.bounceFactor,
+                                    slotPlanarNormal[slot][c][0], slotPlanarNormal[slot][c][1], slotPlanarNormal[slot][c][2],
+                                    slotPlanarPos[slot][c][0], slotPlanarPos[slot][c][1], slotPlanarPos[slot][c][2],
+                                    slotPlanarX[slot][c][0], slotPlanarX[slot][c][1], slotPlanarX[slot][c][2],
+                                    slotPlanarY[slot][c][0], slotPlanarY[slot][c][1], slotPlanarY[slot][c][2],
+                                    spec.extents[0], spec.extents[1],
+                                    prevX, prevY, prevZ, scratchPos, scratchVel);
+                            }
+                        }
+                        if (slotSphericalCenter[slot] != null) {
+                            for (int c = 0; c < def.sphericalColliders.size(); c++) {
+                                NifParticleRules.SphericalColliderSpec spec = def.sphericalColliders.get(c);
+                                hit |= NifParticleRules.applySphericalCollider(spec.bounceFactor,
+                                    slotSphericalCenter[slot][c][0], slotSphericalCenter[slot][c][1], slotSphericalCenter[slot][c][2],
+                                    spec.radius, prevX, prevY, prevZ, dt, scratchPos, scratchVel);
+                            }
+                        }
+                        if (hit) {
+                            px[p] = scratchPos[0];
+                            py[p] = scratchPos[1];
+                            pz[p] = scratchPos[2];
+                            vx[p] = scratchVel[0];
+                            vy[p] = scratchVel[1];
+                            vz[p] = scratchVel[2];
+                        }
+                    }
                 }
                 updateNode(p);
             }
@@ -555,6 +670,11 @@ public final class ParticleBursts {
             slotActive[s] = false;
             slotAge[s] = 0f;
             slotEmitters[s] = null;
+            slotPlanarPos[s] = null;
+            slotPlanarNormal[s] = null;
+            slotPlanarX[s] = null;
+            slotPlanarY[s] = null;
+            slotSphericalCenter[s] = null;
         }
         for (int p = 0; p < TOTAL; p++) {
             age[p] = 0f;

@@ -43,9 +43,7 @@ import java.util.Random;
  * embedded pixel data, external first as in
  * NifSceneBuilder.resolveSource) the mesh samples it, but the
  * octahedron carries no billboard UVs this
- * slice (upstream draws textured quads), so it reads as a tint —
- * named unresolved with the colour-key curve, bombs, rotation and
- * colliders in {@link NifParticleRules}.
+ * slice (upstream draws textured quads), so it reads as a tint.
  */
 public final class NifParticlePlayer {
 
@@ -81,6 +79,17 @@ public final class NifParticlePlayer {
     // Bomb specs mapped into caller space at spawn (parallel to def.bombs).
     private float[][] bombPos = new float[0][];
     private float[][] bombDir = new float[0][];
+    // Collider geometry mapped into caller space at spawn (parallel to
+    // def.planarColliders / def.sphericalColliders; bounce-only,
+    // particle.cpp:646-739 @ f4bec41). Empty when the definition
+    // carries no colliders, so the update loop stays byte-identical.
+    private float[][] planarPos = new float[0][];
+    private float[][] planarNormal = new float[0][];
+    private float[][] planarX = new float[0][];
+    private float[][] planarY = new float[0][];
+    private float[][] sphericalCenter = new float[0][];
+    private final float[] scratchPos = new float[3];
+    private final float[] scratchVel = new float[3];
     /** Seconds since spawn; gates bomb windows (spawn epoch, as in ParticleBursts). */
     private float elapsedSinceSpawn;
 
@@ -189,6 +198,7 @@ public final class NifParticlePlayer {
         killAll();
         mapGravities();
         mapBombs();
+        mapColliders();
         seedStored();
     }
 
@@ -210,8 +220,8 @@ public final class NifParticlePlayer {
      * (particle.cpp:470-471,563 @ f4bec41) while spawned particles
      * integrate in absolute (world) space (nifloader.cpp:1451-1459
      * @ f4bec41) with no emitter-velocity inheritance (the shooter
-     * sets dir*speed only, particle.cpp:211-212 @ f4bec41). Gravity
-     * and bomb specs are remapped with the anchor, mirroring the
+     * sets dir*speed only, particle.cpp:211-212 @ f4bec41). Gravity,
+     * bomb and collider specs are remapped with the anchor, mirroring the
      * per-operate world caches in beginOperate (particle.cpp:302-312,370-382
      * @ f4bec41). No-op before {@link #spawn} or when the anchor is
      * unchanged, so static placements pay nothing.
@@ -227,6 +237,7 @@ public final class NifParticlePlayer {
         setAnchor(ox, oy, oz, basis9);
         mapGravities();
         mapBombs();
+        mapColliders();
     }
 
     private boolean sameBasis(float[] basis9) {
@@ -276,6 +287,33 @@ public final class NifParticlePlayer {
             bombPos[i][1] += origin[1];
             bombPos[i][2] += origin[2];
             applyBasis(spec.direction, bombDir[i]);
+        }
+    }
+
+    private void mapColliders() {
+        int np = def.planarColliders.size();
+        planarPos = new float[np][3];
+        planarNormal = new float[np][3];
+        planarX = new float[np][3];
+        planarY = new float[np][3];
+        for (int i = 0; i < np; i++) {
+            NifParticleRules.PlanarColliderSpec spec = def.planarColliders.get(i);
+            applyBasis(spec.position, planarPos[i]);
+            planarPos[i][0] += origin[0];
+            planarPos[i][1] += origin[1];
+            planarPos[i][2] += origin[2];
+            applyBasis(spec.planeNormal, planarNormal[i]);
+            applyBasis(spec.xVector, planarX[i]);
+            applyBasis(spec.yVector, planarY[i]);
+        }
+        int ns = def.sphericalColliders.size();
+        sphericalCenter = new float[ns][3];
+        for (int i = 0; i < ns; i++) {
+            NifParticleRules.SphericalColliderSpec spec = def.sphericalColliders.get(i);
+            applyBasis(spec.center, sphericalCenter[i]);
+            sphericalCenter[i][0] += origin[0];
+            sphericalCenter[i][1] += origin[1];
+            sphericalCenter[i][2] += origin[2];
         }
     }
 
@@ -403,9 +441,49 @@ public final class NifParticlePlayer {
                     vz[slot] += scratchDv[2];
                 }
             }
+            float prevX = px[slot];
+            float prevY = py[slot];
+            float prevZ = pz[slot];
             px[slot] += vx[slot] * dt;
             py[slot] += vy[slot] * dt;
             pz[slot] += vz[slot] * dt;
+            if (!def.planarColliders.isEmpty() || !def.sphericalColliders.isEmpty()) {
+                // Collider bounce (particle.cpp:646-739 @ f4bec41):
+                // reflect * bounceFactor and push back to the
+                // contact point/surface. No colliders: skipped
+                // entirely, trajectories byte-identical.
+                scratchPos[0] = px[slot];
+                scratchPos[1] = py[slot];
+                scratchPos[2] = pz[slot];
+                scratchVel[0] = vx[slot];
+                scratchVel[1] = vy[slot];
+                scratchVel[2] = vz[slot];
+                boolean hit = false;
+                for (int c = 0; c < def.planarColliders.size(); c++) {
+                    NifParticleRules.PlanarColliderSpec spec = def.planarColliders.get(c);
+                    hit |= NifParticleRules.applyPlanarCollider(spec.bounceFactor,
+                        planarNormal[c][0], planarNormal[c][1], planarNormal[c][2],
+                        planarPos[c][0], planarPos[c][1], planarPos[c][2],
+                        planarX[c][0], planarX[c][1], planarX[c][2],
+                        planarY[c][0], planarY[c][1], planarY[c][2],
+                        spec.extents[0], spec.extents[1],
+                        prevX, prevY, prevZ, scratchPos, scratchVel);
+                }
+                for (int c = 0; c < def.sphericalColliders.size(); c++) {
+                    NifParticleRules.SphericalColliderSpec spec = def.sphericalColliders.get(c);
+                    hit |= NifParticleRules.applySphericalCollider(spec.bounceFactor,
+                        sphericalCenter[c][0], sphericalCenter[c][1], sphericalCenter[c][2],
+                        spec.radius, prevX, prevY, prevZ, dt, scratchPos, scratchVel);
+                }
+                if (hit) {
+                    px[slot] = scratchPos[0];
+                    py[slot] = scratchPos[1];
+                    pz[slot] = scratchPos[2];
+                    vx[slot] = scratchVel[0];
+                    vy[slot] = scratchVel[1];
+                    vz[slot] = scratchVel[2];
+                }
+            }
         }
         if (nodes != null && (def.colorKeys != null
                 || (def.colorKeyTimes != null && def.colorKeyTimes.length > 0))) {

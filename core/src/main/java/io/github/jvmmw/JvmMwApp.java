@@ -449,6 +449,74 @@ public final class JvmMwApp extends ApplicationAdapter {
             id -> barterObject(id), playerMaxCharge());
     }
 
+    /** Batch BF: converted spawned/moved refs join an interior cell load. */
+    private void appendConvertedCellRefs() {
+        if (loadedCell == null || !loadedCell.interior) {
+            return;
+        }
+        String key = "I:" + loadedCell.name;
+        var remainders = currentCellRemainders();
+        var presence = io.github.jvmmw.save.SpawnedRefBodies.presenceIn(
+            loadedCell.objects, loadedCell.npcs, loadedCell.creatures);
+        // Stateless delegate: safe on a throwaway builder before first begin().
+        var builder = cellBuilder != null ? cellBuilder : new CellSceneBuilder();
+        builder.appendSpawnedRefs(loadedCell, remainders, key, presence);
+        io.github.jvmmw.save.MovedRefBodies.EsmResolver resolver =
+            (sourceCellKey, refIndex, refContentFile) -> resolveMovedEsmPlacement(
+                sourceCellKey, refIndex);
+        for (var appearance : io.github.jvmmw.save.MovedRefBodies.forRefInCell(
+                key, remainders, resolver)) {
+            if (!appearance.appearsLive() || appearance.needsEsmResolution()) {
+                continue;
+            }
+            var movedRef = appearance.toRef(presence);
+            if (movedRef.isEmpty()) {
+                continue;
+            }
+            String takeKey = movedRef.get().takeKey();
+            boolean duplicate = loadedCell.refs.stream()
+                .anyMatch(r -> takeKey.equals(r.takeKey()));
+            if (!duplicate) {
+                loadedCell.refs.add(movedRef.get());
+            }
+        }
+    }
+
+    private java.util.Optional<io.github.jvmmw.save.MovedRefBodies.EsmPlacement>
+            resolveMovedEsmPlacement(String sourceCellKey, int refIndex) {
+        try {
+            if (luaEsm == null || sourceCellKey == null) {
+                return java.util.Optional.empty();
+            }
+            EsmFile.LoadedCell source = null;
+            if (sourceCellKey.startsWith("I:")) {
+                source = luaEsm.loadInterior(sourceCellKey.substring(2));
+            } else if (sourceCellKey.startsWith("E:")) {
+                String[] parts = sourceCellKey.substring(2).split(",");
+                if (parts.length == 2) {
+                    source = luaEsm.loadExterior(
+                        Integer.parseInt(parts[0].trim()),
+                        Integer.parseInt(parts[1].trim()));
+                }
+            }
+            if (source == null || source.refs == null) {
+                return java.util.Optional.empty();
+            }
+            for (io.github.jvmmw.esm.CellRef ref : source.refs) {
+                if (ref.frmr == refIndex) {
+                    return java.util.Optional.of(
+                        new io.github.jvmmw.save.MovedRefBodies.EsmPlacement(
+                            ref.refId, ref.startPos[0], ref.startPos[1], ref.startPos[2],
+                            ref.startRot[0], ref.startRot[1], ref.startRot[2],
+                            ref.scale, ref.count));
+                }
+            }
+            return java.util.Optional.empty();
+        } catch (Exception ignored) {
+            return java.util.Optional.empty();
+        }
+    }
+
     /** Batch AY: saved interior water level wins for water carriers. */
     private void applySavedCellWater(EsmFile.LoadedCell cell) {
         if (cell == null) {
@@ -2746,6 +2814,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         try {
             loadedCell = cell;
             applySavedCellWater(loadedCell);
+            appendConvertedCellRefs();
             onLuaCellLoaded(loadedCell);
             onMapCellActivated(loadedCell);
             cellBuilder = new CellSceneBuilder();
@@ -2793,6 +2862,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             disposeScene();
             loadedCell = cell;
             applySavedCellWater(loadedCell);
+            appendConvertedCellRefs();
             onLuaCellLoaded(loadedCell);
             onMapCellActivated(loadedCell);
             lastWalkGx = loadedCell.gridX;

@@ -296,6 +296,93 @@ public final class CellSceneBuilder {
             nowHour, nowDay, monthsToRespawn, resolver, maxChargeOf);
     }
 
+    /**
+     * Batch BF W1: append this cell's synthesized spawned refs to
+     * {@code target.refs} so the placement loop in {@link #step}
+     * (stage 1: {@code cell.refs.get(refIndex)} dispatched to
+     * {@link #place}) places them exactly like ESM refs. Bodies come
+     * from {@code SpawnedRefBodies} over the Batch AV/BB remainders;
+     * this method only joins them to the placed list.
+     *
+     * <p>Integrator seam (JvmMwApp supplies; this builder holds no
+     * save state of its own): call at the cell-load seeding sites,
+     * alongside {@code applyPlacedDisabledByCell} and the AW
+     * {@code cstaKey} suppression block -- after the LoadedCell is
+     * in hand but BEFORE {@link #begin}/{@link #build} (or, at the
+     * latest, before the first {@link #step} call reaches the
+     * appended indices; refs appended after the loop has passed
+     * them are never placed). {@code remainders} is the snapshot's
+     * {@code cellRemainders()}; {@code cellKey} is that cell's key
+     * as seeded there ({@code "I:"+name} interior);
+     * {@code resolvable} is
+     * {@code SpawnedRefBodies.presenceIn(cell.objects, cell.npcs,
+     * cell.creatures)}, so an unresolvable refId skips fail-open
+     * exactly as upstream drops it. Returns how many refs appended.
+     *
+     * <p>Interior only, by construction. Interior loads have no
+     * tiles: {@link #tileParentForRef} returns the building root,
+     * {@code LoadedCell.refActiveMask} reads every ref active, and
+     * the kept-tile/far dispatch in {@link #step} never engages, so
+     * an appended ref places identically to an ESM ref. Exterior
+     * appends are NOT provably safe in owned code: an index past
+     * every tile range parent to the last tile's node (kept tiles
+     * then silently skip it, far tiles route it to the visual-only
+     * {@link #placeFarStat}), and {@code refActiveMask} marks it
+     * inactive, hiding it from active-only resolution. Exterior
+     * spawned placement stays a documented divergence until the
+     * tile-range/mask support lands outside this slice. A deleted-
+     * referenced spawned duplicate never appends: the tag-level
+     * AW check below uses the DATA-pose takeKey both tags carry,
+     * so it holds in either suppression call order and under a
+     * {@code POS_} override (which moves the synthesized ref's
+     * start-pose key off the tag key). Null remainders/resolver,
+     * an exterior cell, or no tags for the cell appends nothing
+     * and mutates nothing -- placement stays byte-identical.
+     */
+    public int appendSpawnedRefs(EsmFile.LoadedCell target,
+                                 io.github.jvmmw.save.CellStateRemainders remainders, String cellKey,
+                                 java.util.function.Predicate<String> resolvable) {
+        return appendSpawnedRefsTo(target, remainders, cellKey, resolvable);
+    }
+
+    /** Pure core of {@link #appendSpawnedRefs}; see its doc for the seam. */
+    static int appendSpawnedRefsTo(EsmFile.LoadedCell target,
+                                   io.github.jvmmw.save.CellStateRemainders remainders, String cellKey,
+                                   java.util.function.Predicate<String> resolvable) {
+        if (target == null || remainders == null || resolvable == null || !target.interior) {
+            return 0;
+        }
+        List<io.github.jvmmw.save.CellStateRemainders.SpawnedRef> tags = new ArrayList<>();
+        for (io.github.jvmmw.save.CellStateRemainders.SpawnedRef tag :
+                io.github.jvmmw.save.CellStateRemainderSection.spawnedFor(remainders, cellKey)) {
+            if (!io.github.jvmmw.save.CellStateRemainderSection.shouldSuppress(
+                    remainders, cellKey, tag.takeKey())) {
+                tags.add(tag);
+            }
+        }
+        io.github.jvmmw.save.SpawnedRefBodies.Synthesis synthesis =
+            io.github.jvmmw.save.SpawnedRefBodies.synthesizeAll(tags, resolvable);
+        int appended = 0;
+        for (io.github.jvmmw.save.SpawnedRefBodies.Synthesized body : synthesis.refs()) {
+            CellRef ref = body.ref();
+            if (hasRefWithKey(target, ref.takeKey())) {
+                continue;
+            }
+            target.refs.add(ref);
+            appended++;
+        }
+        return appended;
+    }
+
+    private static boolean hasRefWithKey(EsmFile.LoadedCell target, String takeKey) {
+        for (CellRef existing : target.refs) {
+            if (existing != null && existing.takeKey().equals(takeKey)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The bed sleep decision from the last standard activation, or null. Clears on read. */
     public BedActivation.Decision consumeBedSleep() {
         BedActivation.Decision bed = lastBedSleep;
