@@ -48,6 +48,7 @@ import io.github.jvmmw.actor.ActorVitals;
 import io.github.jvmmw.actor.PlayerStats;
 import io.github.jvmmw.actor.Spells;
 import io.github.jvmmw.audio.AudioBox;
+import io.github.jvmmw.ui.BookImageProvider;
 import io.github.jvmmw.ui.GameFonts;
 import io.github.jvmmw.ui.MwSkinFactory;
 import io.github.jvmmw.ui.DebugWindowScreen;
@@ -15998,7 +15999,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             // bookwindow.cpp:146, :206, :217 @ f4bec41: item-up on take,
             // page sounds on turns (WindowManager::playSound one-shots).
             soundId -> playUiSound(soundId),
-            new BookFormatter(fontMeasurer, fontMeasurer, fontMeasurer), null, 240, 320);
+            new BookFormatter(fontMeasurer, fontMeasurer, fontMeasurer), new BookImageProvider(), 240, 320);
         book.setListener(new BookWindowScreen.Listener() {
             @Override
             public void onCloseRequest() {

@@ -596,6 +596,27 @@ wired). Left behind: non-uniform child scale fidelity, the
 remaining reader families for strict notes, CSTA sink remainders,
 and the pool below.
 
+### Batch BO — shipped, with seams left
+
+The journal now fits the smallest stage: its book, index, and
+topic/quest bodies shrink like barter's (floors under the design
+heights, expand propagation from a clamped window), mode
+switches recenter on the last stage size instead of the live one,
+and containment probes cover 640x480 plus a short-stage case.
+Books gained a production image provider: formatter images load
+through the menu texture path (VFS-corrected, cached, DDS
+fallback) and paint at markup size instead of caption boxes,
+and book pages render the measurer's own wrapped lines at the
+pitch pagination split on, so breaks match measurement by
+construction. The resize-cursor border mapping upstream skins
+use is now a tested pure function, with hover deliberately
+unwired because our windows only move, never resize. The mwgui
+parity ledger was recounted against current code (video widget
+PARTIAL with audio/aspect gaps named, keyboard navigation
+PORTED, no MISSING rows left). Left behind: book button art,
+the in-game pitch check, resize hover waiting on an edge-resize
+drag, video audio, and the pool below.
+
 ### Batch BN — shipped, with seams left
 
 The loader now remembers each merged object's adjusted
@@ -986,25 +1007,17 @@ VISUAL need a GL run to confirm.
 
 ### User interface
 
-- Journal options pane at 640x480: the pane overflows the stage
-  at the smallest preview size; shrinkable layout or scrolling so
-  containment holds there too. S VISUAL
-- Book page art and formatter images: the parity ledger lists
-  page art absent and formatter images falling back to captions
-  with no production ImageProvider; land the art and provider and
-  confirm measure/render drift at 640x480 as well as 1280x720.
-  M VISUAL
-- Resize cursors: the hresize/vresize variants are created but
-  window edge-resize hover is not wired, so nothing ever sets
-  them; wire hover sources on resizable pane edges or drop the
-  variants. Cosmetic only. S VISUAL
+- Book button art: Take/Prev/Next/Close are still Skin
+  TextButtons; upstream uses tx_menubook_* idle/over/pressed
+  ImageButtons. The measurer pitch vs MyGUI EditText height
+  also still awaits its in-game A/B. S VISUAL
+- Resize hover: the border mapping is tested
+  (MwCursors.resizeCursorAt, Batch BO) but nothing sets it;
+  wire it when an edge-resize drag exists in the engine window
+  chrome, suppressed during item drags. Cosmetic only. S VISUAL
 - Video audio: Bink audio tracks are parsed in the container but
   never decoded or played, so the intro, menu background, and
   credits videos are silent. M
-- Parity ledger recount: coverage_mwgui still counts the video
-  widget MISSING and many PARTIAL notes predate the credits,
-  death, video, and gamepad wiring; recount the rows and refresh
-  the notes file by file. S
 - Gamepad hardware check: the mapping logic is unit-tested but
   no real pad has driven the menus; confirm D-pad, stick, and
   buttons on hardware. S

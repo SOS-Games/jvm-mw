@@ -38,8 +38,8 @@ public final class CreditsScreen extends UiScreen {
         + "Reference engine: OpenMW, the open-source reimplementation this "
         + "project ports from screen by screen.\n\n"
         + "In the original game this button plays the credits video "
-        + "(mw_credits.bik). Video playback is not supported yet, so this "
-        + "text screen stands in.";
+        + "(mw_credits.bik). That video plays when your install has it; "
+        + "this text screen is the fallback when it does not.";
 
     private final Table window;
     private Listener listener;

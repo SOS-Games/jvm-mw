@@ -110,6 +110,17 @@ public final class BookFormatter {
         /** Per-line widths after wrapping; 0 for an empty line. */
         int[] lineWidths(String text, String font, int pageWidth);
 
+        /**
+         * Line texts after wrapping at pageWidth, for rendering the
+         * same breaks measurement paginated on (the EditBox held
+         * both upstream). Count and order must match
+         * {@link #lineWidths}; the default splits on '\n' only,
+         * for measurers whose wrap is newline-only.
+         */
+        default List<String> wrappedLines(String text, String font, int pageWidth) {
+            return List.of(text.split("\n", -1));
+        }
+
         /** Settings::gui().mFontSize stand-in (formatting.cpp:505). */
         int lineHeight();
     }
@@ -139,6 +150,12 @@ public final class BookFormatter {
         public BookTypeset.Colour colour;
         public HAlign align;
         public int height;
+        /** Wrapped line texts (measurer breaks) for rendering. */
+        public List<String> lines;
+        /** Per-line widths matching {@link #lines}; 0 for empty lines. */
+        public int[] lineWidths;
+        /** Measurer line pitch pagination split on; rendering reuses it. */
+        public int pitch;
     }
 
     /** An inline or bookart image block. */
@@ -246,6 +263,9 @@ public final class BookFormatter {
                     block.align = blockStyle.align;
                     block.top = pag.getCurrentTop();
                     block.height = measurer.textHeight(plainText, textStyle.font, pageWidth);
+                    block.lines = measurer.wrappedLines(plainText, textStyle.font, pageWidth);
+                    block.lineWidths = measurer.lineWidths(plainText, textStyle.font, pageWidth);
+                    block.pitch = measurer.lineHeight();
                     blocks.add(block);
                     String blockText = plainText;
                     String blockFont = textStyle.font;

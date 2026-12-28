@@ -16,10 +16,10 @@ import com.badlogic.gdx.utils.Align;
 
 /**
  * Main-menu button column (new/load/options/exit/credits)
- * over a static background. The BIK MenuVideo background is
- * SKIPPED (no decoder); the integrator mounts background art.
+ * over the looping mw_menu.bik background video when the
+ * install provides it (see setBackgroundVideo).
  */
-// OpenMW mwgui/mainmenu.cpp @ f4bec41 (MainMenu minus MenuVideo)
+// OpenMW mwgui/mainmenu.cpp @ f4bec41 (MenuVideo background via VideoWidget)
 public final class MainMenuScreen extends UiScreen {
     public interface Listener {
         void onNewGame();

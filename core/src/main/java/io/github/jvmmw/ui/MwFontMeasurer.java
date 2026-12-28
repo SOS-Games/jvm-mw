@@ -130,18 +130,41 @@ public final class MwFontMeasurer implements BookTypeset.Measurer, BookTypeset.F
     // separated by single spaces; a word wider than the page
     // stays whole on its own line, as in the typesetter
     // (bookpage.cpp:645-650). MyGUI EditText's own wrap
-    // comparison is unverified.
+    // comparison is unverified. Widths and line texts come from
+    // this one pass, so measurement and rendering share breaks.
     @Override
     public int[] lineWidths(String text, String font, int pageWidth) {
-        List<Integer> widths = new ArrayList<>();
+        List<WrappedLine> lines = wrap(text, font, pageWidth);
+        int[] result = new int[lines.size()];
+        for (int i = 0; i < lines.size(); i++) {
+            result[i] = lines.get(i).width();
+        }
+        return result;
+    }
+
+    @Override
+    public List<String> wrappedLines(String text, String font, int pageWidth) {
+        List<WrappedLine> lines = wrap(text, font, pageWidth);
+        List<String> result = new ArrayList<>(lines.size());
+        for (WrappedLine line : lines) {
+            result.add(line.text());
+        }
+        return result;
+    }
+
+    private record WrappedLine(String text, int width) {
+    }
+
+    private List<WrappedLine> wrap(String text, String font, int pageWidth) {
+        List<WrappedLine> lines = new ArrayList<>();
         int spaceAdvance = advance(font, ' ');
         for (String paragraph : text.split("\n", -1)) {
             if (paragraph.isEmpty()) {
-                widths.add(0);
+                lines.add(new WrappedLine("", 0));
                 continue;
             }
             int current = 0;
-            boolean onLine = false;
+            List<String> currentWords = new ArrayList<>();
             for (String word : paragraph.split(" ", -1)) {
                 int wordWidth = 0;
                 for (int i = 0; i < word.length();) {
@@ -149,23 +172,22 @@ public final class MwFontMeasurer implements BookTypeset.Measurer, BookTypeset.F
                     wordWidth += advance(font, codePoint);
                     i += Character.charCount(codePoint);
                 }
-                if (!onLine) {
+                if (currentWords.isEmpty()) {
                     current = wordWidth;
-                    onLine = true;
+                    currentWords.add(word);
                 } else if (current + spaceAdvance + wordWidth <= pageWidth) {
                     current += spaceAdvance + wordWidth;
+                    currentWords.add(word);
                 } else {
-                    widths.add(current);
+                    lines.add(new WrappedLine(String.join(" ", currentWords), current));
                     current = wordWidth;
+                    currentWords = new ArrayList<>();
+                    currentWords.add(word);
                 }
             }
-            widths.add(current);
+            lines.add(new WrappedLine(String.join(" ", currentWords), current));
         }
-        int[] result = new int[widths.size()];
-        for (int i = 0; i < widths.size(); i++) {
-            result[i] = widths.get(i);
-        }
-        return result;
+        return lines;
     }
 
     // OpenMW components/misc/resourcehelpers.cpp:162-178

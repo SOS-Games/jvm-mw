@@ -65,6 +65,33 @@ class UiScreensTest {
             return widths;
         }
 
+        // Greedy word wrap at 6px/char, so formatter blocks carry
+        // the breaks the book screen paints line by line.
+        @Override
+        public java.util.List<String> wrappedLines(String text, String font, int pageWidth) {
+            java.util.List<String> out = new java.util.ArrayList<>();
+            int maxChars = Math.max(1, pageWidth / 6);
+            for (String paragraph : text.split("\n", -1)) {
+                if (paragraph.isEmpty()) {
+                    out.add("");
+                    continue;
+                }
+                StringBuilder current = null;
+                for (String word : paragraph.split(" ", -1)) {
+                    if (current == null) {
+                        current = new StringBuilder(word);
+                    } else if (current.length() + 1 + word.length() <= maxChars) {
+                        current.append(' ').append(word);
+                    } else {
+                        out.add(current.toString());
+                        current = new StringBuilder(word);
+                    }
+                }
+                out.add(current.toString());
+            }
+            return out;
+        }
+
         @Override
         public int lineHeight() {
             return 14;

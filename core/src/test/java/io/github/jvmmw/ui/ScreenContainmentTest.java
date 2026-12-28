@@ -12,6 +12,7 @@ import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 
 import io.github.sosgames.engine.ui.ClippedGroup;
 
@@ -48,8 +49,8 @@ class ScreenContainmentTest {
 
     private static final float[][] SIZES = {{1280f, 720f}, {800f, 600f}};
     // 640x480 is the preview stage size (800x600 framebuffer at gui
-    // scale): barter/dialogue overflow their frames there while
-    // fitting larger sizes, so only those two screens run it.
+    // scale): barter/dialogue/journal overflow their frames there
+    // while fitting larger sizes, so only those screens run it.
     private static final float[][] SIZES_SMALL = {{1280f, 720f}, {800f, 600f}, {640f, 480f}};
 
     private static ItemModel.ItemStack stack(String id, String rec, int count) {
@@ -117,30 +118,104 @@ class ScreenContainmentTest {
         }
     }
 
+    private static JournalWindowScreen journalShown(Skin skin) {
+        JournalModel model = new JournalModel(
+            List.of(new JournalModel.StampedEntry("mwtest", "info1", 3, 5, 12, "Do the thing.")),
+            List.of(new JournalModel.QuestInfo("mwtest", "Test Quest", false, Set.of("info1"))),
+            List.of(), List.of(), name -> name, form -> form);
+        BookTypeset.Colour black = new BookTypeset.Colour(0f, 0f, 0f);
+        JournalBooks books = new JournalBooks(model, false, 16, UiScreensTest.FAKE, UiScreensTest.FAKE,
+            "DefaultFont",
+            new JournalBooks.LinkColours(black, black, black, black, black, black),
+            month -> "Month" + month, "Day");
+        JournalWindowScreen journal = new JournalWindowScreen(skin, UiTestSupport.mockPanel(),
+            UiTestSupport.mockThinPanel(), null, BookWindowScreen.SoundHook.NO_OP, true);
+        journal.setListener(() -> { });
+        journal.open(books, model, false);
+        return journal;
+    }
+
+    private static boolean chainVisible(Actor actor) {
+        for (Actor cursor = actor; cursor != null; cursor = cursor.getParent()) {
+            if (!cursor.isVisible()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The options-pane button with this label (the book pane's hidden namesake loses). */
+    private static TextButton visibleButton(Actor root, String text) {
+        for (TextButton candidate : UiTestSupport.findAll(root, TextButton.class)) {
+            if (text.equals(String.valueOf(candidate.getText())) && chainVisible(candidate)) {
+                return candidate;
+            }
+        }
+        throw new AssertionError("no visible button labelled '" + text + "'");
+    }
+
+    /** Visible index run labels (inside a page group in a clipping container). */
+    private static List<Label> indexLabels(Actor root) {
+        List<Label> labels = new ArrayList<>();
+        for (Label label : UiTestSupport.findAll(root, Label.class)) {
+            Actor page = label.getParent();
+            if (chainVisible(label) && page != null && page.getParent() instanceof ClippedGroup) {
+                labels.add(label);
+            }
+        }
+        return labels;
+    }
+
     @Test
     void journalContainedAtAnySize() {
-        for (float[] size : SIZES) {
+        for (float[] size : SIZES_SMALL) {
             Skin skin = UiTestSupport.testSkin();
-            JournalModel model = new JournalModel(
-                List.of(new JournalModel.StampedEntry("mwtest", "info1", 3, 5, 12, "Do the thing.")),
-                List.of(new JournalModel.QuestInfo("mwtest", "Test Quest", false, Set.of("info1"))),
-                List.of(), List.of(), name -> name, form -> form);
-            BookTypeset.Colour black = new BookTypeset.Colour(0f, 0f, 0f);
-            JournalBooks books = new JournalBooks(model, false, 16, UiScreensTest.FAKE, UiScreensTest.FAKE,
-                "DefaultFont",
-                new JournalBooks.LinkColours(black, black, black, black, black, black),
-                month -> "Month" + month, "Day");
-            JournalWindowScreen journal = new JournalWindowScreen(skin, UiTestSupport.mockPanel(),
-                UiTestSupport.mockThinPanel(), null, BookWindowScreen.SoundHook.NO_OP, true);
-            journal.setListener(() -> { });
-            journal.open(books, model, false);
+            JournalWindowScreen journal = journalShown(skin);
             Stage stage = UiTestSupport.layoutAt(journal, size[0], size[1]);
             check(journal, stage, "journal book pane at " + size[0] + "x" + size[1]);
 
             // Options pane (index/topics) rebuilds the window body.
             UiTestSupport.click(UiTestSupport.button(journal.root(), "Options"));
-            check(journal, stage, "journal options pane at " + size[0] + "x" + size[1]);
+            check(journal, stage, "journal options index at " + size[0] + "x" + size[1]);
+
+            UiTestSupport.click(visibleButton(journal.root(), "Quests"));
+            check(journal, stage, "journal options quests at " + size[0] + "x" + size[1]);
+
+            UiTestSupport.click(visibleButton(journal.root(), "Topics"));
+            check(journal, stage, "journal options index again at " + size[0] + "x" + size[1]);
+
+            // An index letter swaps the index for the per-letter topics list.
+            List<Label> letters = indexLabels(journal.root());
+            assertFalse(letters.isEmpty(), "journal index letters must exist");
+            Label tapped = null;
+            for (Label letter : letters) {
+                UiTestSupport.tap(letter);
+                if (!chainVisible(letter)) {
+                    tapped = letter;
+                    break;
+                }
+            }
+            assertTrue(tapped != null, "an index letter tap must open the topics list");
+            check(journal, stage, "journal options topics at " + size[0] + "x" + size[1]);
         }
+        // Short-stage probe (test font packs shorter than the game
+        // font, so the preview-size overflow needs forcing): a
+        // stage just below packed height must shrink the options
+        // lists instead of pushing them over the bottom border.
+        Skin skin = UiTestSupport.testSkin();
+        JournalWindowScreen tall = journalShown(skin);
+        UiTestSupport.click(UiTestSupport.button(tall.root(), "Options"));
+        UiTestSupport.click(visibleButton(tall.root(), "Quests"));
+        UiTestSupport.layoutAt(tall, 1280f, 720f);
+        for (Table t : UiTestSupport.findAll(tall.root(), Table.class)) {
+            t.validate();
+        }
+        float packedH = UiTestSupport.windowOf(tall).getHeight();
+        JournalWindowScreen shortJournal = journalShown(skin);
+        UiTestSupport.click(UiTestSupport.button(shortJournal.root(), "Options"));
+        UiTestSupport.click(visibleButton(shortJournal.root(), "Quests"));
+        Stage shortStage = UiTestSupport.layoutAt(shortJournal, 640f, packedH - 16f);
+        check(shortJournal, shortStage, "journal short stage");
     }
 
     @Test

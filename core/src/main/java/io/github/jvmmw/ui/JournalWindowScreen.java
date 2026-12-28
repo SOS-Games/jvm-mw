@@ -152,6 +152,8 @@ public final class JournalWindowScreen extends UiScreen {
     private boolean allQuests;
     private TopicResolver topicResolver;
     private Listener listener;
+    private float lastStageW;
+    private float lastStageH;
 
     /** Place the window's bottom-left corner (preview mode). */
     public void placeWindow(float x, float y) {
@@ -211,8 +213,13 @@ public final class JournalWindowScreen extends UiScreen {
         // RightBookPage 295 22, bottom row y=350). Presentation
         // only; handlers and visibility logic are byte-identical.
         Table pages = new Table(skin);
-        pages.add(leftContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT).padRight(25f);
-        pages.add(rightContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT);
+        // Pages keep their design height but shrink (clip) when
+        // the stage clamps the window, instead of pushing the
+        // button row over the bottom border (barter pattern).
+        pages.add(leftContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT)
+            .expandY().minHeight(120f).padRight(25f);
+        pages.add(rightContainer).width(BOOK_PAGE_WIDTH).height(BOOK_PAGE_HEIGHT)
+            .expandY().minHeight(120f);
         Table bookButtons = new Table(skin);
         bookButtons.add(optionsButton).padLeft(40f).padRight(6f);
         bookButtons.add(bookTopicsButton).padRight(6f);
@@ -224,7 +231,7 @@ public final class JournalWindowScreen extends UiScreen {
         bookButtons.add(journalButton);
 
         bookPane = new Table(skin);
-        bookPane.add(pages).padLeft(30f).padBottom(4f).row();
+        bookPane.add(pages).padLeft(30f).padBottom(4f).expandY().fillY().minHeight(120f).row();
         bookPane.add(bookButtons).padBottom(6f);
 
         showAllButton = navButton("Show All", this::notifyShowAll);
@@ -243,9 +250,12 @@ public final class JournalWindowScreen extends UiScreen {
         optionsButtons.add(cancelButton);
 
         indexPane = new Table(skin);
-        indexPane.add(leftIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT).padRight(8f);
-        indexPane.add(centerIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT).padRight(8f);
-        indexPane.add(rightIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT);
+        indexPane.add(leftIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT)
+            .expandY().minHeight(96f).padRight(8f);
+        indexPane.add(centerIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT)
+            .expandY().minHeight(96f).padRight(8f);
+        indexPane.add(rightIndex).width(INDEX_PAGE_WIDTH).height(INDEX_PAGE_HEIGHT)
+            .expandY().minHeight(96f);
 
         topicsRows = new Table(skin);
         questsRows = new Table(skin);
@@ -258,19 +268,24 @@ public final class JournalWindowScreen extends UiScreen {
         questsScroll.setScrollingDisabled(true, false);
         hoverScrollFocus(questsScroll);
         topicsListPane = new Table(skin);
-        topicsListPane.add(topicsScroll).width(BOOK_PAGE_WIDTH * 2 + 8).height(BOOK_PAGE_HEIGHT);
+        // Lists keep their design height but shrink (scroll) when
+        // the stage clamps the window, instead of pushing the
+        // options button row over the bottom border.
+        topicsListPane.add(topicsScroll).width(BOOK_PAGE_WIDTH * 2 + 8).height(BOOK_PAGE_HEIGHT)
+            .expandY().minHeight(64f);
         questsListPane = new Table(skin);
-        questsListPane.add(questsScroll).width(BOOK_PAGE_WIDTH * 2 + 8).height(BOOK_PAGE_HEIGHT);
+        questsListPane.add(questsScroll).width(BOOK_PAGE_WIDTH * 2 + 8).height(BOOK_PAGE_HEIGHT)
+            .expandY().minHeight(64f);
 
         optionsPane = new Table(skin);
         optionsPane.add(optionsButtons).align(Align.center).padBottom(6f).row();
-        optionsPane.add(indexPane).align(Align.center).row();
+        optionsPane.add(indexPane).align(Align.center).expandY().fillY().minHeight(96f).row();
         optionsPane.setVisible(false);
 
         if (divider != null) {
             body.add(new Divider(divider)).fillX().padBottom(6f).row();
         }
-        body.add(bookPane);
+        body.add(bookPane).expandY().fillY();
         window.pack();
         ((Group) root()).addActor(window);
         attachKeysAndWheel();
@@ -407,7 +422,7 @@ public final class JournalWindowScreen extends UiScreen {
         if (dividerDrawable != null) {
             body.add(new Divider(dividerDrawable)).fillX().padBottom(6f).row();
         }
-        body.add(options ? optionsPane : bookPane);
+        body.add(options ? optionsPane : bookPane).expandY().fillY();
         optionsPane.setVisible(options);
         bookPane.setVisible(!options);
         window.pack();
@@ -422,7 +437,11 @@ public final class JournalWindowScreen extends UiScreen {
         optionsPane.reset();
         optionsPane.add(optionsButtons).align(Align.center).padBottom(6f).row();
         Table body = kind == OPTIONS_TOPICS ? topicsListPane : kind == OPTIONS_QUESTS ? questsListPane : indexPane;
-        optionsPane.add(body).align(Align.center);
+        // The options body absorbs a clamped window height
+        // (lists scroll, index pages clip) so the button row
+        // on top never leaves the frame.
+        optionsPane.add(body).align(Align.center).expandY().fillY()
+            .minHeight(kind == OPTIONS_INDEX ? 96f : 64f);
     }
 
     // OpenMW journalwindow.cpp:331-339 @ f4bec41 (pushBook).
@@ -843,6 +862,13 @@ public final class JournalWindowScreen extends UiScreen {
     }
 
     private void recenter() {
+        // The last onResize size, not the stage's: mode switches
+        // re-pack at the size the window was laid out for
+        // (barter pattern; a stage may report another size).
+        if (lastStageW > 0f) {
+            onResize(lastStageW, lastStageH);
+            return;
+        }
         var stage = ((Group) root()).getStage();
         if (stage != null) {
             onResize(stage.getWidth(), stage.getHeight());
@@ -851,6 +877,8 @@ public final class JournalWindowScreen extends UiScreen {
 
     /** Center the pane for this stage size, clamped on-stage. */
     public void onResize(float stageWidth, float stageHeight) {
+        lastStageW = stageWidth;
+        lastStageH = stageHeight;
         UiWindow.packFit(window, stageWidth, stageHeight);
         window.setPosition(
             WindowChrome.clampX(stageWidth * 0.5f - window.getWidth() * 0.5f,

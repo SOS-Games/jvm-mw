@@ -53,10 +53,13 @@ listed under the next heading.
   on the world map is not a Morrowind feature (service travel goes
   through the travel menu, which works), so it is not chased here.
 - **Resize cursors on window edges.** Custom cursors are installed
-  (arrow at boot, drop-ground while dragging). The hresize/vresize
-  variants are created but have no hover source yet, because window
-  edge-resize hover is not wired. The parity ledger marks cursors
-  SKIPPED (framework glue), so this is cosmetic only.
+  (arrow at boot, drop-ground while dragging). Batch BO factored
+  the exact upstream MW_Window border mapping into
+  `MwCursors.resizeCursorAt` with tests, but no hover is wired:
+  upstream binds the cursors to border widgets, and this port has
+  move-only window dragging with single-drawable frames, so there
+  is no resize drag to hover over yet. Wiring waits on an
+  edge-resize drag in the engine window chrome; cosmetic only.
 
 ## Built but never opened
 

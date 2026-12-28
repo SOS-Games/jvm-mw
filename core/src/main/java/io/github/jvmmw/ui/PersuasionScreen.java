@@ -24,7 +24,9 @@ import com.badlogic.gdx.utils.Align;
  * <p>Port of PersuasionDialog from OpenMW dialogue.cpp @ f4bec41
  * (ctor :49-95, adjustAction :97-103, onCancel :105-108,
  * onPersuade :110-130, onOpen :132-170). The gamepad focus list
- * (:151-167, :177-200) is not ported: Java UI has no gamepad layer.
+ * (:151-167, :177-200) is not ported as a list; gamepad input
+ * reaches this screen through the shared keyboard-navigation
+ * path (GamepadNav -> UiStack).
  */
 public final class PersuasionScreen extends UiScreen {
     /** OpenMW MechanicsManager::PersuasionType (dialogue.cpp:110-124). */

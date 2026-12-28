@@ -196,6 +196,63 @@ class BookFormatterTest {
         assertEquals(List.of(new Page(0, 32), new Page(32, 64)), result.pages);
     }
 
+    // Rendered lines come from the measurer (the EditBox held the
+    // breaks upstream, formatting.cpp:480-493 @ f4bec41): the
+    // default wrappedLines splits on '\n', matching this fake's
+    // newline-only wrap, and widths stay per-line.
+    @Test
+    void textBlockRecordsMeasurerLines() {
+        Result result = formatter().markupToPages("aa\nbbb", 100, 1000, false);
+        TextBlock block = (TextBlock) result.blocks.get(0);
+        assertEquals(List.of("aa", "bbb"), block.lines);
+        assertEquals(2, block.lineWidths.length);
+        assertEquals(20, block.lineWidths[0]);
+        assertEquals(30, block.lineWidths[1]);
+        assertEquals(32, block.height);
+    }
+
+    // A wrapping measurer's breaks reach the block unchanged, so
+    // the screen paints the lines measurement paginated on.
+    @Test
+    void textBlockUsesMeasurerWrappedLines() {
+        BookFormatter.BlockMeasurer wrapping = new BookFormatter.BlockMeasurer() {
+            @Override
+            public int textHeight(String text, String font, int pageWidth) {
+                return wrappedLines(text, font, pageWidth).size() * 16;
+            }
+
+            @Override
+            public int[] lineWidths(String text, String font, int pageWidth) {
+                java.util.List<String> lines = wrappedLines(text, font, pageWidth);
+                int[] widths = new int[lines.size()];
+                for (int i = 0; i < lines.size(); i++) {
+                    widths[i] = lines.get(i).length() * 10;
+                }
+                return widths;
+            }
+
+            @Override
+            public java.util.List<String> wrappedLines(String text, String font, int pageWidth) {
+                java.util.List<String> lines = new java.util.ArrayList<>();
+                for (int i = 0; i < text.length(); i += 2) {
+                    lines.add(text.substring(i, Math.min(i + 2, text.length())));
+                }
+                return lines;
+            }
+
+            @Override
+            public int lineHeight() {
+                return 16;
+            }
+        };
+        BookFormatter wrappingFormatter = new BookFormatter(wrapping, IMAGES, face -> "facefont");
+        Result result = wrappingFormatter.markupToPages("aabbcc", 20, 1000, false);
+        TextBlock block = (TextBlock) result.blocks.get(0);
+        assertEquals(List.of("aa", "bb", "cc"), block.lines);
+        assertEquals(48, block.height);
+        assertEquals(20, block.lineWidths[2]);
+    }
+
     // formatting.cpp:534-540 @ f4bec41: image left offsets on a
     // 100px page for a 10px image: right = 100-10 = 90,
     // center = (100-10)/2 = 45.

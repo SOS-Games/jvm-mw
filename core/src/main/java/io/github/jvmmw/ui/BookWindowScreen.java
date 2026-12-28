@@ -356,14 +356,7 @@ public final class BookWindowScreen extends UiScreen {
                 if (blockTop + textBlock.height <= 0 || blockTop >= height) {
                     continue;
                 }
-                Label label = runLabel(textBlock.text, skin, textBlock.font, textBlock.colour);
-                label.setWrap(true);
-                label.setAlignment(alignOf(textBlock.align));
-                label.setWidth(textWidth());
-                label.setHeight(Math.max(1, label.getPrefHeight()));
-                label.setPosition(TEXT_MARGIN_X,
-                    height - TEXT_MARGIN_TOP - blockTop - label.getHeight());
-                group.addActor(label);
+                addTextBlock(group, textBlock, blockTop, height);
             } else if (block instanceof BookFormatter.ImageBlock imageBlock) {
                 if (blockTop + imageBlock.height <= 0 || blockTop >= height) {
                     continue;
@@ -387,17 +380,49 @@ public final class BookWindowScreen extends UiScreen {
         return group;
     }
 
-    private static int alignOf(BookFormatter.HAlign align) {
-        if (align == null) {
-            return Align.left;
+    // Paint the measurer's own lines at its pitch (block height
+    // over line count), so rendered breaks and tops are the ones
+    // pagination decided on; a wrapped Label would re-break with
+    // skin-font metrics and drift from the measured page stack.
+    // Empty lines stay pitch gaps with no actor.
+    private void addTextBlock(Group group, BookFormatter.TextBlock textBlock, int blockTop, int pageHeightPx) {
+        List<String> lines = textBlock.lines;
+        if (lines == null || lines.isEmpty()) {
+            Label label = runLabel(textBlock.text, skin, textBlock.font, textBlock.colour);
+            label.setWrap(true);
+            label.setWidth(textWidth());
+            label.setHeight(Math.max(1, textBlock.height));
+            label.setPosition(TEXT_MARGIN_X,
+                pageHeightPx - TEXT_MARGIN_TOP - blockTop - label.getHeight());
+            group.addActor(label);
+            return;
         }
-        switch (align) {
-            case CENTER:
-                return Align.center;
-            case RIGHT:
-                return Align.right;
-            default:
-                return Align.left;
+        int pitch = textBlock.pitch > 0 ? textBlock.pitch
+            : Math.max(1, textBlock.height / lines.size());
+        int available = textWidth();
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (line == null || line.isEmpty()) {
+                continue;
+            }
+            int lineTop = blockTop + i * pitch;
+            if (lineTop + pitch <= 0 || lineTop >= pageHeightPx) {
+                continue;
+            }
+            int measured = textBlock.lineWidths != null && i < textBlock.lineWidths.length
+                ? textBlock.lineWidths[i] : available;
+            int w = Math.max(1, Math.min(available, measured));
+            int xOff = 0;
+            if (textBlock.align == BookFormatter.HAlign.CENTER) {
+                xOff = (available - w) / 2;
+            } else if (textBlock.align == BookFormatter.HAlign.RIGHT) {
+                xOff = available - w;
+            }
+            Label label = runLabel(line, skin, textBlock.font, textBlock.colour);
+            label.setSize(w, pitch);
+            label.setPosition(TEXT_MARGIN_X + xOff,
+                pageHeightPx - TEXT_MARGIN_TOP - lineTop - pitch);
+            group.addActor(label);
         }
     }
 

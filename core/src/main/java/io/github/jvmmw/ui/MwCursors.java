@@ -23,9 +23,22 @@ import java.util.Map;
  * hotspots. This port creates the same set through libGDX and sets
  * the arrow at install. The drop_ground pointer shows for the whole
  * item drag (upstream switches per drop validity at hud.cpp:226-238;
- * no can-place query exists here yet). Resize pointers are created
- * like upstream but only wired if a hover source asks for them.
- * Missing data keeps the default system cursor.
+ * no can-place query exists here yet). Missing data keeps the
+ * default system cursor.
+ *
+ * <p>Resize pointers: upstream's hover source is the {@code MW_Window}
+ * skin family (openmw_windows.skin.xml @ f4bec41) — its border
+ * {@code Action} widgets carry {@code Pointer} properties (TB_L/TB_R
+ * hresize, TB_T/TB_B vresize, corners and their expanded strips
+ * dresize/dresize2), and MyGUI's Window widget resizes when they are
+ * dragged. This port has no edge-resize drag yet (the engine
+ * WindowChrome drag listener only moves windows, and UiWindow draws
+ * the frame as one background with no border actors), so no hover is
+ * wired: showing a resize pointer here would promise a resize that
+ * cannot happen. {@link #resizeCursorAt} encodes the upstream
+ * edge/corner mapping purely, ready for the hover wiring that must
+ * land together with edge-resize dragging — and must not override
+ * the drop_ground pointer while an item drag is active.
  */
 public final class MwCursors {
     private static final int SIZE = 32;
@@ -75,6 +88,57 @@ public final class MwCursors {
 
     public static synchronized boolean isInstalled() {
         return !CURSORS.isEmpty();
+    }
+
+    // MW_Window border geometry (openmw_windows.skin.xml @ f4bec41):
+    // outer border Action widgets are 4px, the inner ring sits at
+    // inset 4 with 4px width, so both rings span the outer 8px;
+    // corner widgets are 4x4 with expanded strips 10px further
+    // along each edge, so corner zones reach 14px along an edge.
+    private static final float EDGE = 8f;
+    private static final float CORNER = 14f;
+
+    /**
+     * Upstream resize-pointer hover mapping for an MW_Window border,
+     * in window-local scene2d coords (origin bottom-left, y up):
+     * left/right edges hresize, top/bottom vresize, corners
+     * dresize (top-left, bottom-right) or dresize2 (top-right,
+     * bottom-left) per the TB_* Pointer properties. Returns null
+     * outside the border zones (keep the current pointer) and for
+     * points outside the window. Pure; installs nothing.
+     */
+    public static String resizeCursorAt(float localX, float localY, float width, float height) {
+        if (width <= 0f || height <= 0f
+                || localX < 0f || localX > width || localY < 0f || localY > height) {
+            return null;
+        }
+        boolean nearLeft = localX < EDGE;
+        boolean nearRight = localX > width - EDGE;
+        boolean nearBottom = localY < EDGE;
+        boolean nearTop = localY > height - EDGE;
+        boolean cornerLeft = localX < CORNER;
+        boolean cornerRight = localX > width - CORNER;
+        boolean cornerBottom = localY < CORNER;
+        boolean cornerTop = localY > height - CORNER;
+        if ((nearTop && cornerLeft) || (nearLeft && cornerTop)) {
+            return "dresize";
+        }
+        if ((nearTop && cornerRight) || (nearRight && cornerTop)) {
+            return "dresize2";
+        }
+        if ((nearBottom && cornerLeft) || (nearLeft && cornerBottom)) {
+            return "dresize2";
+        }
+        if ((nearBottom && cornerRight) || (nearRight && cornerBottom)) {
+            return "dresize";
+        }
+        if (nearLeft || nearRight) {
+            return "hresize";
+        }
+        if (nearTop || nearBottom) {
+            return "vresize";
+        }
+        return null;
     }
 
     private static void put(String name, Pixmap pixmap, int rotation, int hotspotX, int hotspotY) {
