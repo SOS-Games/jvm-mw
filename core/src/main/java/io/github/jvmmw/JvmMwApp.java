@@ -19022,6 +19022,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             dz = pushed.dz();
         }
         boolean spaceDown = !modal && Gdx.input.isKeyPressed(Input.Keys.SPACE);
+        boolean jumpStarted = false;
         boolean verticalFree = DebugVars.travelMode || levitating;
         if (spaceDown && verticalFree) {
             dy += speed;
@@ -19036,6 +19037,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 CombatRules.fatigueTerm(playerVitals.fatigue, playerVitals.baseFatigue),
                 shift, paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead());
             if (jumpVertical > 0f) {
+                jumpStarted = true;
                 playerVitals.fatigue = Math.max(0f,
                     playerVitals.fatigue - MovementRules.jumpFatigueLoss(movementGmsts(), enc));
                 // OpenMW physicssystem.cpp:71 @ f4bec41: jumping trains Acrobatics.
@@ -19050,7 +19052,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                 jumpVertical = 0f;
             }
         }
-        if (BulletWorld.onGround) {
+        // Landing cancels leftover takeoff velocity, but never on
+        // the takeoff frame itself: onGround still reads true then,
+        // and zeroing here would cut the jump to a single frame.
+        if (!jumpStarted && BulletWorld.onGround) {
             jumpVertical = 0f;
         }
         if (!modal && verticalFree && (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)

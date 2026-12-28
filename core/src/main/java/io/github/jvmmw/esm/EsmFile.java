@@ -557,18 +557,31 @@ public final class EsmFile {
     /** Drops one superseded ref object from inbound-spawn/census state and retained adjusted RefNums. */
     private void forgetRef(CellRef ref) {
         adjustedRefNumsByRef.remove(ref);
-        for (List<CellRef> candidates : inboundCandidates.values()) {
-            candidates.remove(ref);
-        }
-        inboundCandidates.entrySet().removeIf(entry -> entry.getValue().isEmpty());
-        inboundSpawns.entrySet().removeIf(entry -> entry.getValue() == ref);
-        for (Map.Entry<String, List<CellRef>> entry : inboundCandidates.entrySet()) {
-            if (!entry.getValue().isEmpty()) {
-                inboundSpawns.putIfAbsent(entry.getKey(), entry.getValue().get(0));
-            }
-        }
         if (censusExit == ref) {
             censusExit = null;
+        }
+        // Only teleport refs with a destination ever entered the
+        // inbound maps (noteInbound), and only under their own
+        // destCell key: touching just that key keeps this O(1)-ish
+        // per forgotten ref instead of rescanning every candidate
+        // list (the merged groundcover load replaces ~10^5 refs
+        // and each full scan made the load quadratic).
+        if (!ref.teleport || ref.destCell.isEmpty()) {
+            return;
+        }
+        String key = ref.destCell.toLowerCase(Locale.ROOT);
+        List<CellRef> candidates = inboundCandidates.get(key);
+        if (candidates != null) {
+            candidates.remove(ref);
+            if (candidates.isEmpty()) {
+                inboundCandidates.remove(key);
+            }
+        }
+        if (inboundSpawns.get(key) == ref) {
+            inboundSpawns.remove(key);
+            if (candidates != null && !candidates.isEmpty()) {
+                inboundSpawns.putIfAbsent(key, candidates.get(0));
+            }
         }
     }
 
