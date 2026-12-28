@@ -9,8 +9,10 @@ import com.badlogic.gdx.math.Matrix4;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Per-vertex skin influences extracted from {@link NiSkinData} for GPU
@@ -41,7 +43,8 @@ import java.util.Map;
  *
  * <p>Vertices with more than four influences keep the four largest weights
  * (ties broken by ascending bone index, so extraction is deterministic) and
- * are renormalized over the kept four; {@link #trimmedVertices} counts them.
+ * are renormalized over the kept four; {@link #trimmedVertices} counts them
+ * (after any partition palette restriction below).
  * Vertices with four or fewer influences are renormalized over all of them,
  * so when the file weights already sum to 1 — the normal Morrowind case —
  * the result is identical to the CPU blend. A vertex with no usable
@@ -52,6 +55,21 @@ import java.util.Map;
  *
  * <p>Final per-bone matrices for a shader uniform array are
  * {@code skinT * (boneWorld * invBind)} — see {@link #finalBoneMatrix}.
+ *
+ * <p>NiSkinPartition is consulted as a bone palette only: when
+ * {@code NiSkinData.partition} resolves to a {@link NifFile.SkinPartitionData},
+ * an influence survives only if its bone is in the palette of some partition
+ * covering the vertex (partitions covering one global vertex union their
+ * palettes). Weights still come from {@code NiSkinData} — upstream builds rig
+ * influences from {@code data->mBones[i].mWeights} alone
+ * (components/nifosg/nifloader.cpp:1613-1625 @ f4bec41) and uses partitions
+ * for render connectivity only (:1482-1507), so partition {@code weights}
+ * values are never read here; {@code boneIndices}, when present, only
+ * resolves which palette bones a partition vertex uses. A vertex whose
+ * palette is disjoint from its influences keeps the full set (counted in
+ * {@link #partitionFallbackVertices}), matching upstream's
+ * partition-blind weights. Without a resolvable partition record, or for
+ * vertices no partition covers, extraction is unchanged.
  */
 public final class SkinWeights {
     /** Influences kept per vertex: the GPU blends at most this many bones. */
@@ -74,13 +92,21 @@ public final class SkinWeights {
     public final int trimmedVertices;
     /** Vertices given the bone-0 fallback (no usable influence). */
     public final int uninfluencedVertices;
+    /** Vertices covered by at least one partition palette; 0 without partitions. */
+    public final int partitionedVertices;
+    /** (Vertex, bone) influences dropped by partition palette restriction. */
+    public final int partitionExcludedWeights;
+    /** Vertices whose palette was disjoint from their influences (full set kept). */
+    public final int partitionFallbackVertices;
 
     private final Matrix4 skinT;
     private final Matrix4[] inverseBinds;
 
     private SkinWeights(int vertexCount, int boneCount, float[] boneIndices, float[] boneWeights,
             String[] boneNameKeys, int missingBoneRecords, int outOfRangeWeights,
-            int trimmedVertices, int uninfluencedVertices, Matrix4 skinT, Matrix4[] inverseBinds) {
+            int trimmedVertices, int uninfluencedVertices, int partitionedVertices,
+            int partitionExcludedWeights, int partitionFallbackVertices,
+            Matrix4 skinT, Matrix4[] inverseBinds) {
         this.vertexCount = vertexCount;
         this.boneCount = boneCount;
         this.boneIndices = boneIndices;
@@ -90,6 +116,9 @@ public final class SkinWeights {
         this.outOfRangeWeights = outOfRangeWeights;
         this.trimmedVertices = trimmedVertices;
         this.uninfluencedVertices = uninfluencedVertices;
+        this.partitionedVertices = partitionedVertices;
+        this.partitionExcludedWeights = partitionExcludedWeights;
+        this.partitionFallbackVertices = partitionFallbackVertices;
         this.skinT = skinT;
         this.inverseBinds = inverseBinds;
     }
@@ -199,6 +228,23 @@ public final class SkinWeights {
             }
         }
 
+        // Partition palettes restrict (never extend) the influences above.
+        // Null when no SkinPartitionData resolves through data.partition:
+        // every vertex then keeps the unpartitioned path below unchanged.
+        List<Set<Integer>> palettes = null;
+        int partitioned = 0;
+        if (data.partition >= 0
+                && nif.get(data.partition) instanceof NifFile.SkinPartitionData partitions) {
+            palettes = partitionPalettes(partitions, vertexCount, boneCount);
+            for (Set<Integer> pal : palettes) {
+                if (pal != null && !pal.isEmpty()) {
+                    partitioned++;
+                }
+            }
+        }
+        int partitionExcluded = 0;
+        int partitionFallback = 0;
+
         float[] indices = new float[vertexCount * MAX_INFLUENCES];
         float[] weights = new float[vertexCount * MAX_INFLUENCES];
         int trimmed = 0;
@@ -206,6 +252,23 @@ public final class SkinWeights {
         for (int v = 0; v < vertexCount; v++) {
             int base = v * MAX_INFLUENCES;
             HashMap<Integer, Float> byBone = perVertex.get(v);
+            if (palettes != null && byBone != null && !byBone.isEmpty()) {
+                Set<Integer> pal = palettes.get(v);
+                if (pal != null && !pal.isEmpty()) {
+                    HashMap<Integer, Float> kept = new HashMap<>();
+                    for (Map.Entry<Integer, Float> e : byBone.entrySet()) {
+                        if (pal.contains(e.getKey())) {
+                            kept.put(e.getKey(), e.getValue());
+                        }
+                    }
+                    if (kept.isEmpty()) {
+                        partitionFallback++;
+                    } else {
+                        partitionExcluded += byBone.size() - kept.size();
+                        byBone = kept;
+                    }
+                }
+            }
             if (byBone == null || byBone.isEmpty()) {
                 indices[base] = 0f;
                 weights[base] = 1f;
@@ -237,7 +300,64 @@ public final class SkinWeights {
             }
         }
         return new SkinWeights(vertexCount, boneCount, indices, weights, nameKeys,
-                missing, outOfRange, trimmed, uninfluenced, skinT, inverseBinds);
+                missing, outOfRange, trimmed, uninfluenced, partitioned,
+                partitionExcluded, partitionFallback, skinT, inverseBinds);
+    }
+
+    /**
+     * Per-global-vertex bone palettes from every partition: partition-local
+     * vertices resolve through {@code vertexMap}; a local vertex uses its
+     * {@code boneIndices} slots (indices into the partition's {@code bones})
+     * when the array covers them, else the partition's whole {@code bones}
+     * list. Entries naming bones outside {@code [0, boneCount)} or vertices
+     * outside {@code [0, vertexCount)} are ignored. Slots stay null for
+     * uncovered vertices.
+     */
+    private static List<Set<Integer>> partitionPalettes(NifFile.SkinPartitionData partitions,
+            int vertexCount, int boneCount) {
+        List<Set<Integer>> allowed = new ArrayList<>(vertexCount);
+        for (int i = 0; i < vertexCount; i++) {
+            allowed.add(null);
+        }
+        for (NifFile.SkinPartitionData.Partition part : partitions.partitions) {
+            if (part == null || part.vertexMap == null || part.bones == null) {
+                continue;
+            }
+            int bpv = Math.max(0, part.bonesPerVertex);
+            for (int pv = 0; pv < part.vertexMap.length; pv++) {
+                int g = part.vertexMap[pv] & 0xffff;
+                if (g >= vertexCount) {
+                    continue;
+                }
+                Set<Integer> pal = allowed.get(g);
+                if (pal == null) {
+                    pal = new HashSet<>();
+                    allowed.set(g, pal);
+                }
+                long base = (long) pv * bpv;
+                boolean indexed = bpv > 0 && part.boneIndices != null
+                        && base + bpv <= part.boneIndices.length;
+                if (indexed) {
+                    for (int s = 0; s < bpv; s++) {
+                        int idx = part.boneIndices[(int) base + s] & 0xff;
+                        if (idx < part.bones.length) {
+                            int bone = part.bones[idx] & 0xffff;
+                            if (bone < boneCount) {
+                                pal.add(bone);
+                            }
+                        }
+                    }
+                } else {
+                    for (short raw : part.bones) {
+                        int bone = raw & 0xffff;
+                        if (bone < boneCount) {
+                            pal.add(bone);
+                        }
+                    }
+                }
+            }
+        }
+        return allowed;
     }
 
     /** Bone index of one influence slot, in skin bone order. */

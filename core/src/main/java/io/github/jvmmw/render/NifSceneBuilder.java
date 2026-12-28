@@ -29,6 +29,8 @@ import com.badlogic.gdx.math.Matrix4;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -888,6 +890,53 @@ public final class NifSceneBuilder {
         }
         path.remove(path.size() - 1);
         return false;
+    }
+
+    /**
+     * Ancestor chain of {@code node} within {@code records}, nearest
+     * parent first, derived from NiNode children links. This is the
+     * same hierarchy {@link #walkPath} descends from the roots,
+     * recovered here from the bare record list because particle
+     * bind ({@code NifParticleRules.bind}) carries no NifFile shell
+     * or root set; upstream StateSet inheritance follows this chain
+     * (applyNodeProperties runs on every ancestor,
+     * nifloader.cpp:788 @ f4bec41). Fail-open: a node absent from
+     * the list yields an empty chain, dangling child links are
+     * skipped, and a link cycle stops the walk. Package-private as
+     * the test seam (ParticleAncestorTextureTest).
+     */
+    static List<NiAvObject> ancestorChain(List<NifRecord> records, NiAvObject node) {
+        List<NiAvObject> chain = new ArrayList<>();
+        if (records == null || node == null) {
+            return chain;
+        }
+        int start = records.indexOf(node);
+        if (start < 0) {
+            return chain;
+        }
+        // Child record index -> parent NiNode record index. Parsed
+        // files link each node once (upstream mParent); on a shared
+        // child the first link in record order wins, deterministically.
+        Map<Integer, Integer> parent = new HashMap<>();
+        for (int i = 0; i < records.size(); i++) {
+            if (records.get(i) instanceof NiNode group) {
+                for (int child : group.children) {
+                    parent.putIfAbsent(child, i);
+                }
+            }
+        }
+        java.util.Set<Integer> seen = new HashSet<>();
+        seen.add(start);
+        int idx = start;
+        Integer up;
+        while ((up = parent.get(idx)) != null && seen.add(up)) {
+            if (!(records.get(up) instanceof NiAvObject av)) {
+                break;
+            }
+            chain.add(av);
+            idx = up;
+        }
+        return chain;
     }
 
     private void ensureWhite() {

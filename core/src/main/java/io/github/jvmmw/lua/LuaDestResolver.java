@@ -69,10 +69,22 @@ import java.util.Map;
  * event and its drain drops it if no scripts are attached by
  * then ({@code LuaGameHost.java:1522-1529}), the same
  * delivery-time rule upstream applies. Unchanged ESM refs appear
- * in none of these holders (no honest live RefNum index exists —
- * see above), so they still resolve to null until the integrator
- * supplies rows from richer identity data. Fail-open is preserved
- * either way.</p>
+ * in none of these holders, so Slice W1 adds the live index
+ * fallback below. Fail-open is preserved either way.</p>
+ *
+ * <p><b>Live RefNum index (Slice W1).</b>
+ * {@link #fromDecodedRefsWithLiveIndex} merges a live
+ * {@code RefNum -> objectKey} index (built by
+ * {@code LuaHandleRegistry.indexLoadedCell} /
+ * {@code indexRefNum} / {@code refNumIndex()}, the analogue of
+ * upstream's {@code PtrRegistry} behind {@code getPtr}) under the
+ * decoded and fallback rows: decoded wins, then save-verbatim
+ * fallback rows, then live rows, first-wins within each tier.
+ * Live rows are keyed in current load order already, so the
+ * save-to-current map factory translates decoded and fallback
+ * rows only and carries live keys verbatim; with no map, every
+ * tier is verbatim and the caller owes matching orders exactly as
+ * the class doc above states.</p>
  *
  * <p><b>Content-file order.</b> Both sides must be in the same
  * order. As currently wired, {@code pendingOmwLuaDecoded} is never
@@ -292,6 +304,77 @@ public final class LuaDestResolver implements LuaGameHost.DestResolver {
             }
         }
         return rows;
+    }
+
+    /**
+     * Same as {@link #fromDecodedRefsWithFallback(Collection,
+     * Collection)} with a live RefNum index merged under decoded
+     * and fallback rows: decoded entries win, then fallback rows,
+     * then live rows; first row wins within each tier (live rows in
+     * map iteration order). Live rows with a null/unset RefNum or a
+     * null/blank object key are skipped. Null live input is the
+     * decoded-plus-fallback resolver. Feed this tier the
+     * integrator-built snapshot
+     * {@code LuaHandleRegistry.refNumIndex()} so untouched ESM refs
+     * resolve like upstream {@code getPtr} delivery
+     * ({@code luaevents.cpp:45 @ f4bec41}).
+     */
+    public static LuaDestResolver fromDecodedRefsWithLiveIndex(
+            Collection<RefLuaScriptsDecoder.DecodedRef> refs,
+            Collection<FallbackRef> fallbackRefs,
+            Map<ItemRefNum, String> liveRefNumIndex) {
+        return fromDecodedRefsWithLiveIndex(refs, null, fallbackRefs, liveRefNumIndex);
+    }
+
+    /**
+     * Same, with registry content files (decoded and fallback
+     * alike) translated through {@code saveToCurrentContentFile}
+     * at build time: incoming destinations must already be in
+     * current order (see class doc). Live index keys are built
+     * from the current load and are carried verbatim, never
+     * translated.
+     */
+    public static LuaDestResolver fromDecodedRefsWithLiveIndex(
+            Collection<RefLuaScriptsDecoder.DecodedRef> refs,
+            Map<Integer, Integer> saveToCurrentContentFile,
+            Collection<FallbackRef> fallbackRefs,
+            Map<ItemRefNum, String> liveRefNumIndex) {
+        Map<ItemRefNum, String> byDest = new LinkedHashMap<>();
+        if (refs != null) {
+            for (RefLuaScriptsDecoder.DecodedRef ref : refs) {
+                if (ref == null) {
+                    continue;
+                }
+                String objectKey = ref.objectKey();
+                if (objectKey == null || objectKey.isBlank()) {
+                    continue;
+                }
+                ItemRefNum dest = new ItemRefNum(ref.refIndex(),
+                        remapContentFile(ref.refContentFile(), saveToCurrentContentFile));
+                byDest.putIfAbsent(dest, objectKey);
+            }
+        }
+        if (fallbackRefs != null) {
+            for (FallbackRef ref : fallbackRefs) {
+                if (ref == null || ref.objectKey() == null || ref.objectKey().isBlank()) {
+                    continue;
+                }
+                ItemRefNum dest = new ItemRefNum(ref.refIndex(),
+                        remapContentFile(ref.refContentFile(), saveToCurrentContentFile));
+                byDest.putIfAbsent(dest, ref.objectKey());
+            }
+        }
+        if (liveRefNumIndex != null) {
+            for (Map.Entry<ItemRefNum, String> row : liveRefNumIndex.entrySet()) {
+                ItemRefNum dest = row.getKey();
+                String objectKey = row.getValue();
+                if (dest == null || !dest.isSet() || objectKey == null || objectKey.isBlank()) {
+                    continue;
+                }
+                byDest.putIfAbsent(dest, objectKey);
+            }
+        }
+        return new LuaDestResolver(Map.copyOf(byDest));
     }
 
     private static boolean isBlank(String value) {

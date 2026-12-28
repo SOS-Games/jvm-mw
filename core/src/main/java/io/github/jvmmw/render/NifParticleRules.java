@@ -1,6 +1,7 @@
 package io.github.jvmmw.render;
 
 import io.github.jvmmw.nif.NiAlphaProperty;
+import io.github.jvmmw.nif.NiAvObject;
 import io.github.jvmmw.nif.NiGravity;
 import io.github.jvmmw.nif.NiKeyframeController;
 import io.github.jvmmw.nif.NiParticleBomb;
@@ -278,7 +279,7 @@ public final class NifParticleRules {
         public int spawnMultiplier;
         public float spawnSpeedChaos;
         public float spawnDirChaos;
-        /** Material hints resolved from the node properties at bind time. */
+        /** Material hints resolved from the node properties at bind time (nearest ancestor texturing property when the node itself has none, see {@link #bind}). */
         public String texturePath = "";
         /**
          * Embedded NiPixelData decoded at bind time through
@@ -407,7 +408,12 @@ public final class NifParticleRules {
      * controller in its controller chain (nifloader.cpp:1372-1380
      * @ f4bec41), resolves the data record, walks the modifier and
      * collider chains, and pulls texture/alpha hints from the node
-     * properties. Returns null when the node carries no particle
+     * properties. Texturing hints (texturePath/embedded/flip) fall
+     * back to the nearest ancestor NiTexturingProperty when the
+     * node itself has none (ancestor StateSet inheritance,
+     * applyNodeProperties nifloader.cpp:788 then particle handling
+     * :790-791 @ f4bec41; own property wins, fail-open).
+     * Returns null when the node carries no particle
      * controller. Only NiKeyframeController links can be followed
      * past (the other retained controller kind); an unknown link
      * stops the walk, mirroring "no playable controller found".
@@ -507,46 +513,93 @@ public final class NifParticleRules {
     }
 
     private static void applyMaterialHints(List<NifRecord> records, NiParticleNode node, Definition def) {
+        boolean ownTexturing = false;
         for (int propIdx : node.properties) {
             if (propIdx < 0 || propIdx >= records.size()) {
                 continue;
             }
             NifRecord prop = records.get(propIdx);
-            if (prop instanceof NiTexturingProperty texturing && !texturing.textures.isEmpty()) {
-                int src = texturing.textures.get(0).source;
-                if (src >= 0 && src < records.size()
-                        && records.get(src) instanceof NiSourceTexture texture) {
-                    if (texture.external) {
-                        def.texturePath = texture.file == null ? "" : texture.file;
-                    }
-                    // Embedded pixel data (upstream handleSourceTexture
-                    // internal branch, nifloader.cpp:574-575 @ f4bec41):
-                    // the parser only sets pixelData for internal
-                    // sources, so parsed files never carry both branches
-                    // (NifFile NiSourceTexture read); hand-built records
-                    // with both keep both, and the resolution sites
-                    // prefer external (NifSceneBuilder.resolveSource
-                    // order, batch BD). Fail-open: an invalid table
-                    // decodes to null and leaves prior hints untouched.
-                    if (texture.pixelData >= 0) {
-                        PixelDataImage.Image decoded = decodeEmbedded(records, texture);
-                        if (decoded != null) {
-                            def.embeddedTexture = decoded;
-                            def.embeddedPixelData = texture.pixelData;
-                            def.embeddedTextureKey = embeddedKey(records, texture);
-                        }
-                    }
-                }
-                applyFlipHint(records, texturing, def);
-            } else if (prop instanceof NiTexturingProperty texturing) {
-                // Flip-only texturing (upstream base-slot condition,
-                // nifloader.cpp:2080 @ f4bec41): no slot texture to
-                // hint, but the flip controller still retains below.
-                applyFlipHint(records, texturing, def);
+            if (prop instanceof NiTexturingProperty texturing) {
+                ownTexturing = true;
+                applyTexturingHint(records, texturing, def);
             } else if (prop instanceof NiAlphaProperty alpha) {
                 def.alphaBlend = alpha.blending();
             }
         }
+        if (ownTexturing) {
+            // Own texturing property wins (even an empty/flip-only
+            // one): identical to the pre-inheritance loop above, and
+            // to geometry flattening where a nearer texturing
+            // property displaces the inherited binding
+            // (NifSceneBuilder.flattenOnto last-wins along the path;
+            // upstream clearBoundTextures, nifloader.cpp:2072-2073
+            // @ f4bec41).
+            return;
+        }
+        // No texturing property on the particle node itself: retain
+        // from the nearest ancestor that carries one (upstream
+        // applies texturing properties to every ancestor node onto
+        // its StateSet before particle handling: applyNodeProperties
+        // nifloader.cpp:788, then :790-791 @ f4bec41). Ancestor
+        // alpha is not inherited here: this slice covers the
+        // texturing retention (texturePath/embedded/flip) only.
+        // Fail-open: no ancestor texturing leaves today's hints.
+        for (NiAvObject ancestor : NifSceneBuilder.ancestorChain(records, node)) {
+            boolean inherited = false;
+            for (int propIdx : ancestor.properties) {
+                if (propIdx < 0 || propIdx >= records.size()) {
+                    continue;
+                }
+                if (records.get(propIdx) instanceof NiTexturingProperty texturing) {
+                    applyTexturingHint(records, texturing, def);
+                    inherited = true;
+                }
+            }
+            if (inherited) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Slot-texture and flip retention from one texturing property:
+     * slot 0 of a non-empty texture list hints the diffuse
+     * (external path and/or decoded embedded image), and the flip
+     * half retains regardless (flip-only texturing, upstream
+     * base-slot condition nifloader.cpp:2080 @ f4bec41). Extraction
+     * of the former inline own-node branches, applied in the same
+     * order, so own-property binds stay byte-identical. Fail-open
+     * per source: dangling/wrong-typed links and undecodable
+     * embedded data leave prior hints untouched.
+     */
+    private static void applyTexturingHint(List<NifRecord> records, NiTexturingProperty texturing, Definition def) {
+        if (!texturing.textures.isEmpty()) {
+            int src = texturing.textures.get(0).source;
+            if (src >= 0 && src < records.size()
+                    && records.get(src) instanceof NiSourceTexture texture) {
+                if (texture.external) {
+                    def.texturePath = texture.file == null ? "" : texture.file;
+                }
+                // Embedded pixel data (upstream handleSourceTexture
+                // internal branch, nifloader.cpp:574-575 @ f4bec41):
+                // the parser only sets pixelData for internal
+                // sources, so parsed files never carry both branches
+                // (NifFile NiSourceTexture read); hand-built records
+                // with both keep both, and the resolution sites
+                // prefer external (NifSceneBuilder.resolveSource
+                // order, batch BD). Fail-open: an invalid table
+                // decodes to null and leaves prior hints untouched.
+                if (texture.pixelData >= 0) {
+                    PixelDataImage.Image decoded = decodeEmbedded(records, texture);
+                    if (decoded != null) {
+                        def.embeddedTexture = decoded;
+                        def.embeddedPixelData = texture.pixelData;
+                        def.embeddedTextureKey = embeddedKey(records, texture);
+                    }
+                }
+            }
+        }
+        applyFlipHint(records, texturing, def);
     }
 
     /**
