@@ -12572,7 +12572,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         refreshLootPane();
         // Looting opens the inventory too, under the loot pane, so
         // items drag straight across (pickpocket stays loot-only).
-        if (!pickpocketPaneOpen() && inventory != null && !inventory.root().isVisible()
+        if (!pickpocketPaneOpen() && inventory != null && !uiStack.isShown(inventory)
                 && "-".equals(uiStack.currentName())) {
             openInventoryPane();
         }
@@ -12581,7 +12581,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             loot.onResize(stage.getWidth(), stage.getHeight());
         }
         // Loot beside the inventory so items drag straight across.
-        if (inventory != null && inventory.root().isVisible()) {
+        if (inventory != null && uiStack.isShown(inventory)) {
             float[] inv = inventory.windowStageRect();
             loot.placeBeside(inv[0], inv[1], inv[2], inv[3], stage.getWidth(), stage.getHeight());
         }

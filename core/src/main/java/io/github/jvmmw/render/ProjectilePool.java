@@ -432,9 +432,7 @@ public final class ProjectilePool {
                 if (skipShooter && placed == slot.shooterPlaced) {
                     continue;
                 }
-                box.inf();
-                placed.collectAabb(box);
-                if (!box.isValid()) {
+                if (!mannequin.fillActorBox(i, box)) {
                     continue;
                 }
                 float f = ProjectileMath.segmentAabbFraction(x0, y0, z0, x1, y1, z1,

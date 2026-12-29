@@ -2298,6 +2298,7 @@ public final class NpcMannequin {
         if (playerAvatar != null && playerAvatar.placed != null) {
             box.inf();
             playerAvatar.placed.collectAabb(box);
+            clampBoxToCapsule(box, playerAvatar);
             if (box.isValid()) {
                 return true;
             }
@@ -2309,6 +2310,21 @@ public final class NpcMannequin {
         box.max.set(playerX + BulletWorld.RADIUS, playerZ + BulletWorld.HEIGHT,
             -playerY + BulletWorld.RADIUS);
         return true;
+    }
+
+    /** Capsule-clamped hit box for the actor at index (projectile sweep). */
+    boolean fillActorBox(int index, BoundingBox box) {
+        if (index < 0 || index >= actors.size()) {
+            return false;
+        }
+        NpcActor actor = actors.get(index);
+        if (actor.placed == null) {
+            return false;
+        }
+        box.inf();
+        actor.placed.collectAabb(box);
+        clampBoxToCapsule(box, actor);
+        return box.isValid();
     }
 
     /** Every living actor goes passive and cooldowns clear. Player death respawn uses this. */
@@ -10081,23 +10097,27 @@ public final class NpcMannequin {
      * the crosshair reached the actor; upstream picks the Bullet
      * capsule. An emptied clamp falls back to the capsule alone.
      */
-    private void clampPickBoxToCapsule(NpcActor actor) {
+    private static void clampBoxToCapsule(BoundingBox box, NpcActor actor) {
         float capR = 48f * Math.max(actor.sx, actor.sy);
         float capLoY = actor.tesPos[2] - 8f * actor.sz;
         float capHiY = actor.tesPos[2] + 190f * actor.sz;
-        if (pickBox.isValid()) {
-            pickBox.min.x = Math.max(pickBox.min.x, actor.tesPos[0] - capR);
-            pickBox.max.x = Math.min(pickBox.max.x, actor.tesPos[0] + capR);
-            pickBox.min.y = Math.max(pickBox.min.y, capLoY);
-            pickBox.max.y = Math.min(pickBox.max.y, capHiY);
-            pickBox.min.z = Math.max(pickBox.min.z, -actor.tesPos[1] - capR);
-            pickBox.max.z = Math.min(pickBox.max.z, -actor.tesPos[1] + capR);
+        if (box.isValid()) {
+            box.min.x = Math.max(box.min.x, actor.tesPos[0] - capR);
+            box.max.x = Math.min(box.max.x, actor.tesPos[0] + capR);
+            box.min.y = Math.max(box.min.y, capLoY);
+            box.max.y = Math.min(box.max.y, capHiY);
+            box.min.z = Math.max(box.min.z, -actor.tesPos[1] - capR);
+            box.max.z = Math.min(box.max.z, -actor.tesPos[1] + capR);
         }
-        if (!pickBox.isValid()) {
-            pickBox.set(
+        if (!box.isValid()) {
+            box.set(
                 new Vector3(actor.tesPos[0] - capR, capLoY, -actor.tesPos[1] - capR),
                 new Vector3(actor.tesPos[0] + capR, capHiY, -actor.tesPos[1] + capR));
         }
+    }
+
+    private void clampPickBoxToCapsule(NpcActor actor) {
+        clampBoxToCapsule(pickBox, actor);
     }
 
     private NpcActor closestHit(Vector3 origin, Vector3 direction, float maxDist) {

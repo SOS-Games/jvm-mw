@@ -224,14 +224,15 @@ class InventoryResizeAdoptionTest {
 
     // Stage input, move drag attached (settings store bound): a
     // press in the top-right border zone drags the corner out
-    // without moving the window, while an interior press still
-    // moves the window without resizing it. The capture guard
-    // must keep the two gestures apart. Press points sit where
-    // a descendant is hittable (the window is childrenOnly, so
-    // border strips no child covers never reach the window —
-    // the same coverage limit as the journal adoption).
+    // without moving the window, while only a title-strip press
+    // moves the window (interior presses belong to children such
+    // as item drags). The capture guard must keep the gestures
+    // apart. Press points sit where a descendant is hittable
+    // (the window is childrenOnly, so border strips no child
+    // covers never reach the window — the same coverage limit
+    // as the journal adoption).
     @Test
-    void borderDragResizesWithoutMovingInteriorDragStillMoves() {
+    void borderDragResizesWithoutMovingTitleDragMoves() {
         InventoryWindow inventory = inventoryShown(UiTestSupport.testSkin());
         SettingsStore store = new SettingsStore(SettingsCatalog.slice1());
         inventory.setSettingsStore(store);
@@ -255,7 +256,7 @@ class InventoryResizeAdoptionTest {
         assertEquals(y, win.getY(), 1f);
 
         // Interior press (window centre, over the item grid),
-        // drag +30x: the window moves, size unchanged.
+        // drag +30x: the window does NOT move (item drags own it).
         float w2 = win.getWidth();
         float x2 = win.getX();
         float y2 = win.getY();
@@ -264,6 +265,17 @@ class InventoryResizeAdoptionTest {
         touchDown(stage, pressX, pressY);
         touchDragged(stage, pressX + 30f, pressY);
         touchUp(stage, pressX + 30f, pressY);
+        assertEquals(w2, win.getWidth(), 1f);
+        assertEquals(x2, win.getX(), 1f);
+
+        // Title-strip press (over the title plate), drag +30x: the
+        // window moves, size unchanged.
+        float pressTx = x2 + w2 - 16f;
+        float pressTy = y2 + win.getHeight() - 14f;
+        stage.act(0.016f);
+        touchDown(stage, pressTx, pressTy);
+        touchDragged(stage, pressTx + 30f, pressTy);
+        touchUp(stage, pressTx + 30f, pressTy);
         assertEquals(w2, win.getWidth(), 1f);
         assertEquals(x2 + 30f, win.getX(), 1f);
     }
