@@ -1215,6 +1215,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private final java.util.List<ShotStep> shotSteps = new java.util.ArrayList<>();
     private int shotStepIndex;
     private boolean shotWalk;
+    /** PrintScreen pressed: capture at the next render top (last presented frame). */
+    private boolean screenshotRequested;
     private float shotWalkTesX;
     private float shotWalkTesY;
     private boolean shotWalkArrived;
@@ -1809,6 +1811,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                 }
                 if (keycode == Input.Keys.F3) {
                     debugSnapshot();
+                    return true;
+                }
+                if (keycode == Input.Keys.PRINT_SCREEN) {
+                    screenshotRequested = true;
                     return true;
                 }
                 if (keycode == Input.Keys.F5) {
@@ -18335,6 +18341,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         handleCamera();
         tickCrime();
+        if (screenshotRequested) {
+            screenshotRequested = false;
+            saveScreenshotPng();
+        }
         tickShot();
         maybeRecenterGrid();
         camera.viewportWidth = Gdx.graphics.getWidth();
@@ -18922,6 +18932,36 @@ public final class JvmMwApp extends ApplicationAdapter {
             } catch (Exception e2) {
                 Gdx.app.error("JVM-MW", "snapshot clipboard failed", e2);
             }
+        }
+    }
+
+    /** PrintScreen: save the last presented frame as a PNG under screenshots/. */
+    private void saveScreenshotPng() {
+        try {
+            com.badlogic.gdx.graphics.Pixmap pm = com.badlogic.gdx.graphics.Pixmap.createFromFrameBuffer(
+                0, 0, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
+            int w = pm.getWidth();
+            int h = pm.getHeight();
+            byte[] src = new byte[w * h * 4];
+            pm.getPixels().duplicate().get(src);
+            byte[] flipped = new byte[src.length];
+            int rowBytes = w * 4;
+            for (int y = 0; y < h; y++) {
+                System.arraycopy(src, (h - 1 - y) * rowBytes, flipped, y * rowBytes, rowBytes);
+            }
+            com.badlogic.gdx.graphics.Pixmap upright =
+                new com.badlogic.gdx.graphics.Pixmap(w, h, com.badlogic.gdx.graphics.Pixmap.Format.RGBA8888);
+            upright.getPixels().put(flipped);
+            String stamp = java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+            com.badlogic.gdx.files.FileHandle out = Gdx.files.local("screenshots/screenshot-" + stamp + ".png");
+            out.parent().mkdirs();
+            com.badlogic.gdx.graphics.PixmapIO.writePNG(out, upright);
+            upright.dispose();
+            pm.dispose();
+            Gdx.app.log("JVM-MW", "screenshot -> " + out.path());
+        } catch (Exception e) {
+            Gdx.app.error("JVM-MW", "screenshot fail", e);
         }
     }
 
