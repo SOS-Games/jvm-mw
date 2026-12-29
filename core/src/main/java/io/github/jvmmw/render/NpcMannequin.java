@@ -8909,6 +8909,28 @@ public final class NpcMannequin {
             // the package re-arms instead of pressing the wall.
             float movedDist = (float) Math.hypot(nx - actor.tesPos[0], ny - actor.tesPos[1]);
             if (blockedBySlope(actor, nx, ny, movedDist)) {
+                // Slide along the contour: try the step's x-only and
+                // y-only parts so a ledge-spawned actor can edge along
+                // a steep face to a ramp or stair instead of giving up
+                // the walk at the first steep rise.
+                float sx = nx - actor.tesPos[0];
+                float sy = ny - actor.tesPos[1];
+                boolean slid = false;
+                if (sx != 0f && !blockedBySlope(actor, actor.tesPos[0] + sx, actor.tesPos[1], Math.abs(sx))) {
+                    actor.tesPos[0] += sx;
+                    remaining -= Math.abs(sx);
+                    actor.moved += Math.abs(sx);
+                    slid = true;
+                } else if (sy != 0f && !blockedBySlope(actor, actor.tesPos[0], actor.tesPos[1] + sy, Math.abs(sy))) {
+                    actor.tesPos[1] += sy;
+                    remaining -= Math.abs(sy);
+                    actor.moved += Math.abs(sy);
+                    slid = true;
+                }
+                if (slid) {
+                    actor.moving = true;
+                    continue;
+                }
                 dropWalk(actor);
                 break;
             }

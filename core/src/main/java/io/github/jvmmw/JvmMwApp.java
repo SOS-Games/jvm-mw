@@ -282,6 +282,14 @@ public final class JvmMwApp extends ApplicationAdapter {
     // width ratio, captured at build (windowmanagerimp.cpp:207-212).
     private float guiScaleFactor = 1f;
     private int guiDpiRatio = 1;
+    // UI supersampling: at fractional combined scale the stage renders
+    // into this target at an integer multiple of the window size and
+    // downscales linearly, so bitmap fonts/icons stay smooth-sharp
+    // instead of shimmering (nearest) or blurring (linear upscale).
+    private com.badlogic.gdx.graphics.glutils.FrameBuffer uiSsaaTarget;
+    private com.badlogic.gdx.graphics.g2d.SpriteBatch uiBlitBatch;
+    private com.badlogic.gdx.graphics.g2d.TextureRegion uiBlitRegion;
+    private final com.badlogic.gdx.math.Matrix4 uiBlitOrtho = new com.badlogic.gdx.math.Matrix4();
     private UiStack uiStack;
     // Batch-next19 slice 2: persisted-pin boot-restore latch (in-memory;
     // the pins themselves live in [Windows] settings) and the retained
@@ -1080,6 +1088,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float moveScale = 180f;
     /** Remaining jump takeoff velocity in units per second; 0 when grounded. */
     private float jumpVertical;
+    /** Feet level at jump takeoff (GL Y); NaN while no jump is in flight. */
+    private float jumpFloorY = Float.NaN;
     private boolean jumpKeyWasDown;
     private boolean playerSneaking;
     private boolean sneakKeyWasDown;
@@ -5348,7 +5358,8 @@ public final class JvmMwApp extends ApplicationAdapter {
      * Fonts are not reloaded (OpenMW rescales font resolution by
      * ceil(factor) fontloader.cpp:360 @ f4bec41); the bitmap atlases
      * instead sample with nearest magnification (MwFont/MenuTextures),
-     * which keeps glyphs crisp at any factor past 1:1.
+     * and the main stage draw supersamples at fractional factors
+     * (drawStageWithSsaa) so texels land evenly at any factor past 1:1.
      */
     private void applyGuiScale(float userFactor) {
         int windowW = Gdx.graphics == null ? 0 : Gdx.graphics.getWidth();
@@ -5360,6 +5371,61 @@ public final class JvmMwApp extends ApplicationAdapter {
         ((ScreenViewport) stage.getViewport()).setUnitsPerPixel(UiScale.unitsPerPixel(
             Gdx.graphics.getWidth(), Gdx.graphics.getHeight(), guiScaleFactor));
         resize(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
+    }
+
+    /** Stage draw with supersampling at fractional combined scale (see uiSsaaTarget). */
+    private void drawStageWithSsaa() {
+        int w = Gdx.graphics.getWidth();
+        int h = Gdx.graphics.getHeight();
+        int ss = 0;
+        if (guiScaleFactor > 1.05f && w > 0 && h > 0) {
+            ss = Math.min(4, Math.max(2, (int) Math.ceil(guiScaleFactor)));
+            while (ss > 1 && ((long) w * ss > 8192 || (long) h * ss > 8192)) {
+                ss--;
+            }
+        }
+        if (ss <= 1 || stage == null) {
+            stage.draw();
+            return;
+        }
+        if (uiSsaaTarget == null || uiSsaaTarget.getWidth() != w * ss || uiSsaaTarget.getHeight() != h * ss) {
+            if (uiSsaaTarget != null) {
+                uiSsaaTarget.dispose();
+            }
+            uiSsaaTarget = new com.badlogic.gdx.graphics.glutils.FrameBuffer(
+                com.badlogic.gdx.graphics.Pixmap.Format.RGBA8888, w * ss, h * ss, false);
+            uiSsaaTarget.getColorBufferTexture().setFilter(
+                com.badlogic.gdx.graphics.Texture.TextureFilter.Linear,
+                com.badlogic.gdx.graphics.Texture.TextureFilter.Linear);
+        }
+        ScreenViewport vp = (ScreenViewport) stage.getViewport();
+        float upp = vp.getUnitsPerPixel();
+        boolean depthWasOn = Gdx.gl.glIsEnabled(GL20.GL_DEPTH_TEST);
+        uiSsaaTarget.begin();
+        Gdx.gl.glClearColor(0f, 0f, 0f, 0f);
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+        Gdx.gl.glDisable(GL20.GL_DEPTH_TEST);
+        vp.setUnitsPerPixel(upp / ss);
+        vp.update(w * ss, h * ss);
+        stage.draw();
+        vp.setUnitsPerPixel(upp);
+        vp.update(w, h);
+        uiSsaaTarget.end();
+        Gdx.gl.glViewport(0, 0, w, h);
+        if (depthWasOn) {
+            Gdx.gl.glEnable(GL20.GL_DEPTH_TEST);
+        }
+        if (uiBlitBatch == null) {
+            uiBlitBatch = new com.badlogic.gdx.graphics.g2d.SpriteBatch();
+            uiBlitRegion = new com.badlogic.gdx.graphics.g2d.TextureRegion();
+        }
+        uiBlitRegion.setTexture(uiSsaaTarget.getColorBufferTexture());
+        uiBlitRegion.setRegion(0f, 0f, 1f, 1f);
+        uiBlitRegion.flip(false, true);
+        uiBlitBatch.setProjectionMatrix(uiBlitOrtho.setToOrtho2D(0f, 0f, w, h));
+        uiBlitBatch.begin();
+        uiBlitBatch.draw(uiBlitRegion, 0f, 0f, w, h);
+        uiBlitBatch.end();
     }
 
     /** Current store value of a bound entry as the screen float. */
@@ -12508,6 +12574,11 @@ public final class JvmMwApp extends ApplicationAdapter {
             uiStack.push(loot);
             loot.onResize(stage.getWidth(), stage.getHeight());
         }
+        // Loot beside the inventory so items drag straight across.
+        if (inventory != null && inventory.root().isVisible()) {
+            float[] inv = inventory.windowStageRect();
+            loot.placeBeside(inv[0], inv[1], inv[2], inv[3], stage.getWidth(), stage.getHeight());
+        }
     }
 
     /** Rebuild the pane's stacks from the open container's current contents. */
@@ -18529,7 +18600,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             messageBoxLayer.onFrame(frameDt);
         }
         stage.act(frameDt);
-        stage.draw();
+        drawStageWithSsaa();
         profiler.end(FrameProfiler.HUD);
         profiler.endFrame();
         if (isLoading()) {
@@ -19068,6 +19139,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 shift, paralyzedPlayer(), playerStats.stats().getKnockedDown(), playerVitals.dead());
             if (jumpVertical > 0f) {
                 jumpStarted = true;
+                jumpFloorY = eye.y - EYE_HEIGHT;
                 playerVitals.fatigue = Math.max(0f,
                     playerVitals.fatigue - MovementRules.jumpFatigueLoss(movementGmsts(), enc));
                 // OpenMW physicssystem.cpp:71 @ f4bec41: jumping trains Acrobatics.
@@ -19080,13 +19152,18 @@ public final class JvmMwApp extends ApplicationAdapter {
             jumpVertical -= MovementRules.GRAVITY * dt;
             if (jumpVertical <= 0f) {
                 jumpVertical = 0f;
+                jumpFloorY = Float.NaN;
             }
         }
-        // Landing cancels leftover takeoff velocity, but never on
-        // the takeoff frame itself: onGround still reads true then,
-        // and zeroing here would cut the jump to a single frame.
-        if (!jumpStarted && BulletWorld.onGround) {
+        // Landing cancels leftover takeoff velocity. The motor reports
+        // grounded while the feet are still within step-down tolerance
+        // above the floor, so onGround alone would zero the jump one
+        // frame after takeoff; require the feet back at the takeoff
+        // level instead (and never on the takeoff frame itself).
+        if (!jumpStarted && BulletWorld.onGround && !Float.isNaN(jumpFloorY)
+                && eye.y - EYE_HEIGHT <= jumpFloorY + 1f) {
             jumpVertical = 0f;
+            jumpFloorY = Float.NaN;
         }
         if (!modal && verticalFree && (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
             || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT))) {

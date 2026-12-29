@@ -458,6 +458,18 @@ public final class ContainerWindow extends UiScreen {
         window.setPosition(x, y);
     }
 
+    /** Place the window beside the inventory rect so items drag between them. */
+    public void placeBeside(float invX, float invY, float invW, float invH, float stageW, float stageH) {
+        float gap = 8f;
+        float x = invX + invW + gap;
+        if (x + window.getWidth() > stageW) {
+            x = invX - window.getWidth() - gap;
+        }
+        x = Math.max(0f, Math.min(x, Math.max(0f, stageW - window.getWidth())));
+        float y = Math.max(0f, Math.min(invY, Math.max(0f, stageH - window.getHeight())));
+        window.setPosition(x, y, Align.bottomLeft);
+    }
+
     /** The owned count dialog; the integrator pushes/pops it (:97). */
     public CountDialog countDialog() {
         return countDialog;

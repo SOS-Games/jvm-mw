@@ -170,6 +170,11 @@ public final class InventoryWindow extends UiScreen {
 
     private final Skin skin;
     private final Table window;
+
+    /** Current window rect as {x, y, width, height} in stage units. */
+    public float[] windowStageRect() {
+        return new float[] {window.getX(), window.getY(), window.getWidth(), window.getHeight()};
+    }
     private final TitlePlate titlePlate;
     private final ItemView itemView;
     private final ItemSortFilter sortFilter = new ItemSortFilter();
