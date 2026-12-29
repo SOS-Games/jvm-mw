@@ -196,11 +196,12 @@ public final class ItemTooltip extends Group {
     private void render(ToolTipInfo info, boolean owned) {
         box.clear();
         box.setColor(owned ? 1f : 0.85f, owned ? 0.85f : 1f, owned ? 0.85f : 1f, 1f);
-        String text = resolveTags(stripFirstNewline(info.text));
-        String extra = resolveTags(stripFirstNewline(info.extra));
+        String text = stripFirstNewline(info.text);
         if (!info.enchant.isEmpty()) {
             text += ItemTooltipText.enchantCastLine(enchantTypeOf(info));
         }
+        text = resolveTags(text);
+        String extra = resolveTags(stripFirstNewline(info.extra));
         Table head = new Table(skin);
         if (!info.icon.isEmpty()) {
             ItemWidget icon = new ItemWidget(skin);

@@ -9755,6 +9755,18 @@ public final class NpcMannequin {
     }
 
     private void syncWalkAnim(NpcActor actor) {
+        boolean swimming = actorSwimmingForAnim(actor);
+        if (actor.moving && actor.playingWalk && !actor.specialIdle
+                && actor.idle != null && swimming != isSwimClip(actor.idle.group)) {
+            // Swim state flipped mid-walk (entered or left water):
+            // restart the walk clip from the matching swim-aware set
+            // instead of running the stale land/swim clip until stop.
+            for (String group : swimAwareGroups(swimming, true, false)) {
+                if (playGroup(actor, group)) {
+                    break;
+                }
+            }
+        }
         if (actor.moving && !actor.playingWalk && !actor.specialIdle) {
             if (actor.noWalk) {
                 return;
@@ -9801,6 +9813,10 @@ public final class NpcMannequin {
      * (character.cpp:2296-2329,2374-2388 @ f4bec41; batch next24
      * slice 2). Running is plumbed false at both call sites today.
      */
+    private static boolean isSwimClip(String group) {
+        return group != null && group.startsWith("swim");
+    }
+
     static String[] swimAwareGroups(boolean swimming, boolean moving, boolean running) {
         if (swimming && moving && running) {
             return new String[] {"swimrunforward", "runforward", "walkforward", "idle"};

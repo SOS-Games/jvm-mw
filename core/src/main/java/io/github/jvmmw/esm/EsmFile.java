@@ -92,6 +92,11 @@ public final class EsmFile {
     public final Map<String, LoadedCell> interiorCells = new LinkedHashMap<>();
     /** Merged CELL winners by packed exterior grid ({@link #gridKey}); see {@link #interiorCells}. */
     public final Map<Long, LoadedCell> exteriorCells = new LinkedHashMap<>();
+
+    /** Merged exterior cell at a grid, or null (void/interior). */
+    public LoadedCell exteriorCellAt(int gridX, int gridY) {
+        return exteriorCells.get(gridKey(gridX, gridY));
+    }
     /** Merged LAND winners by packed grid; last plugin wins (Store&lt;Land&gt;::load, store.cpp:455-474 @ f4bec41). */
     public final Map<Long, LandRecord> lands = new LinkedHashMap<>();
     public final Map<String, CellRef> inboundSpawns = new LinkedHashMap<>();

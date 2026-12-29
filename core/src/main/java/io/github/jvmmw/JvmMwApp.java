@@ -4045,8 +4045,26 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (loadedCell == null) {
             return false;
         }
+        float waterLevel = loadedCell.waterLevel;
+        boolean hasWater = loadedCell.hasWater;
+        if (!loadedCell.interior && luaEsm != null) {
+            // Cell at the player's position, not the loaded gameplay
+            // cell: the loaded cell swaps only after the async recenter
+            // load finishes, which left swim state (gravity, speed,
+            // animation) on the previous cell's water for seconds.
+            int gx = (int) Math.floor(eye.x / io.github.jvmmw.esm.LandRecord.CELL_SIZE);
+            int gy = (int) Math.floor(-eye.z / io.github.jvmmw.esm.LandRecord.CELL_SIZE);
+            EsmFile.LoadedCell at = luaEsm.exteriorCellAt(gx, gy);
+            if (at != null) {
+                waterLevel = at.waterLevel;
+                hasWater = at.hasWater;
+            } else {
+                waterLevel = -1f;
+                hasWater = false;
+            }
+        }
         return SwimRules.isSwimmingFeet(eye.y - EYE_HEIGHT, BulletWorld.HEIGHT * 0.5f,
-            loadedCell.waterLevel, loadedCell.hasWater);
+            waterLevel, hasWater);
     }
 
     private float playerMoveSpeed(boolean running) {
