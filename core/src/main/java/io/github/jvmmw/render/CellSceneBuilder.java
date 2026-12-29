@@ -1448,6 +1448,7 @@ public final class CellSceneBuilder {
         if (keepFrom == null || cell == null || cell.interior) {
             return;
         }
+        java.util.List<SceneNode> movedChildren = new java.util.ArrayList<>();
         for (Long key : keptTileKeys) {
             SceneNode oldTile = keepFrom.tileNodes.get(key);
             SceneNode mine = tileNodes.get(key);
@@ -1458,10 +1459,12 @@ public final class CellSceneBuilder {
                 SceneNode child = oldTile.children.get(0);
                 child.removeFromParent();
                 mine.addChild(child);
+                movedChildren.add(child);
             }
             // Prep built bounds for the empty shell; rebuild over the moved children.
             mine.rebuildChunkBounds();
         }
+        transferKeptChunkOwnership(movedChildren);
         // Land-only transfers: far-to-far and active/far transitions keep just
         // the land node. Everything else in the old tile dies with the old root.
         for (Long key : landKeptTileKeys) {
@@ -1591,6 +1594,7 @@ public final class CellSceneBuilder {
             // world tile by tile (only water left on screen) while
             // the commit crawls at the play budget. The move itself
             // is pointer work; one bounds rebuild per tile follows.
+            java.util.List<SceneNode> movedChildren = new java.util.ArrayList<>();
             for (long key : commitTileOrder) {
                 SceneNode oldTile = keepFrom.tileNodes.get(key);
                 SceneNode mine = tileNodes.get(key);
@@ -1602,8 +1606,10 @@ public final class CellSceneBuilder {
                 for (SceneNode child : moving) {
                     mine.addChild(child);
                 }
+                movedChildren.addAll(moving);
                 mine.rebuildChunkBounds();
             }
+            transferKeptChunkOwnership(movedChildren);
             commitStage = COMMIT_LAND_TILES;
             commitCursor = 0;
         }
@@ -2160,6 +2166,37 @@ public final class CellSceneBuilder {
     }
 
     /** Overlapping NPCs/creatures keep the live TES pose; new ring cells spawn as placed. */
+    /**
+     * Kept-tile children keep drawing after the swap, so their chunk meshes
+     * must leave the old builder's dispose lists: membership (not identity)
+     * transfers, so shared template meshes stay unowned here. Without this
+     * the old builder disposed buffers the new scene still draws.
+     */
+    private void transferKeptChunkOwnership(java.util.List<SceneNode> movedChildren) {
+        if (keepFrom == null || movedChildren.isEmpty()) {
+            return;
+        }
+        java.util.Set<MeshGpu> owned = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (SceneNode child : movedChildren) {
+            NpcMannequin.collectSubtreeMeshes(child, owned);
+        }
+        transferMeshOwnership(keepFrom.farChunkMeshes, farChunkMeshes, owned);
+        transferMeshOwnership(keepFrom.activeChunkMeshes, activeChunkMeshes, owned);
+    }
+
+    /** Move list membership for every mesh in {@code owned} from {@code from} to {@code to}. */
+    static void transferMeshOwnership(java.util.List<MeshGpu> from, java.util.List<MeshGpu> to,
+                                      java.util.Set<MeshGpu> owned) {
+        java.util.Iterator<MeshGpu> it = from.iterator();
+        while (it.hasNext()) {
+            MeshGpu mesh = it.next();
+            if (owned.contains(mesh)) {
+                to.add(mesh);
+                it.remove();
+            }
+        }
+    }
+
     public void takeWanderFrom(CellSceneBuilder live) {
         if (live == null || live == this) {
             return;

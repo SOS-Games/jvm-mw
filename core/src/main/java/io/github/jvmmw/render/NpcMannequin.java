@@ -793,9 +793,11 @@ public final class NpcMannequin {
             if (actor.placed != null && keptTileKeys.contains(actor.placed.tileKey())) {
                 actors.add(actor);
                 it.remove();
-                for (MeshInstance skin : actor.skins) {
-                    keptGpus.add(skin.mesh);
-                }
+                // Ownership follows the WHOLE placed subtree, not just skins:
+                // rigid meshes (netch jelly/bell) live outside actor.skins, and
+                // leaving them in the old list let the old builder dispose
+                // buffers the new scene still draws (stretch/explosion).
+                collectSubtreeMeshes(actor.placed, keptGpus);
             }
         }
         Iterator<MeshGpu> git = live.ownedGpus.iterator();
@@ -804,6 +806,26 @@ public final class NpcMannequin {
             if (keptGpus.contains(gpu)) {
                 ownedGpus.add(gpu);
                 git.remove();
+            }
+        }
+    }
+
+    /** Every mesh under {@code root} (inclusive), for ownership transfer. */
+    static void collectSubtreeMeshes(SceneNode root, java.util.Set<MeshGpu> out) {
+        if (root == null) {
+            return;
+        }
+        java.util.ArrayDeque<SceneNode> stack = new java.util.ArrayDeque<>();
+        stack.push(root);
+        while (!stack.isEmpty()) {
+            SceneNode node = stack.pop();
+            for (MeshInstance mi : node.meshes) {
+                if (mi.mesh != null) {
+                    out.add(mi.mesh);
+                }
+            }
+            for (SceneNode child : node.children) {
+                stack.push(child);
             }
         }
     }
