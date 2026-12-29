@@ -12570,6 +12570,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         lootPlaced.ensureFilled(id -> barterObject(id), playerMaxCharge());
         refreshLootPane();
+        // Looting opens the inventory too, under the loot pane, so
+        // items drag straight across (pickpocket stays loot-only).
+        if (!pickpocketPaneOpen() && inventory != null && !inventory.root().isVisible()
+                && "-".equals(uiStack.currentName())) {
+            openInventoryPane();
+        }
         if (!"container".equals(uiStack.currentName())) {
             uiStack.push(loot);
             loot.onResize(stage.getWidth(), stage.getHeight());

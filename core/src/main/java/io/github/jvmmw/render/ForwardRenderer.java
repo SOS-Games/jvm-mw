@@ -2439,6 +2439,16 @@ public final class ForwardRenderer {
             && bones != null && bones.length == MeshGpu.MAX_SKIN_BONES * 16;
     }
 
+    /** True when the node sits inside an actor subtree (worn/body mesh). */
+    private static boolean inActorSubtree(SceneNode node) {
+        for (SceneNode n = node; n != null; n = n.parent) {
+            if (n.actor) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void submitMesh(PerspectiveCamera cam, SceneNode node, MeshInstance inst, int pass,
         CellLighting lighting, boolean reflection) {
         MeshGpu mesh = inst.mesh;
@@ -2937,6 +2947,13 @@ public final class ForwardRenderer {
      */
     private boolean frustumCulled(PerspectiveCamera cam, SceneNode node, MeshGpu mesh, boolean reflection) {
         if (DebugVars.noCull) {
+            return false;
+        }
+        // Actor worn/body meshes: bind-space bounds times the attach
+        // node's world does not bracket the posed mesh, so the tests
+        // below can cull garments center-frame at close range.
+        // Actors are few; collect them whole like the FP subtree.
+        if (inActorSubtree(node)) {
             return false;
         }
         if (mesh.localMin[0] > mesh.localMax[0]) {
