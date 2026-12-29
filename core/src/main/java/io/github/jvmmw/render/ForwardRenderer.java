@@ -1148,6 +1148,20 @@ public final class ForwardRenderer {
             shaderUnder = WaterMesh.eyeBelow(cam.position.y);
             boolean underwater = water && shaderUnder;
             fogUnder = underwater;
+            // Underwater the sun's hard shadow shapes read wrong on the seabed
+            // (long dark smudges from casters above the surface). Drop shadow
+            // receiving for this frame; fog + diffuse carry the depth cue.
+            if (underwater && frameShadows) {
+                frameShadows = false;
+                progSolid = solid;
+                progCutout = cutout;
+                progLand = land;
+                progSolidSkin = solidSkin;
+                progCutoutSkin = cutoutSkin;
+                progCutoutInstanced = cutoutInstanced;
+                shadowsActive = false;
+                ShadowProbe.recordFrame(false, 0, 0);
+            }
             // Rain streaks ride the normal alpha pool (batch next30
             // slice 2): exterior main view only, never reflection
             // (node.actor), never underwater/interior.
