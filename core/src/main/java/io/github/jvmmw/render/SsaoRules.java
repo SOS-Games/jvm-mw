@@ -74,17 +74,37 @@ public final class SsaoRules {
 
     /** Radius clamped to [{@link #MIN_RADIUS}, {@link #MAX_RADIUS}]; non-finite takes the default. */
     public static float clampRadius(float radius) {
+        return clampRadius(radius, MAX_RADIUS);
+    }
+
+    /**
+     * Radius clamped to [{@link #MIN_RADIUS}, {@code cap}] (the menu's
+     * ssao radius max); non-finite radius takes the default, non-finite
+     * or sub-minimum cap falls back to {@link #MAX_RADIUS}.
+     */
+    public static float clampRadius(float radius, float cap) {
         if (!Float.isFinite(radius)) {
             return DEFAULT_RADIUS;
         }
-        return Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, radius));
+        float hi = Float.isFinite(cap) && cap >= MIN_RADIUS ? cap : MAX_RADIUS;
+        return Math.max(MIN_RADIUS, Math.min(hi, radius));
     }
 
     /** Strength clamped to [{@link #MIN_STRENGTH}, {@link #MAX_STRENGTH}]; non-finite takes the default. */
     public static float clampStrength(float strength) {
+        return clampStrength(strength, MAX_STRENGTH);
+    }
+
+    /**
+     * Strength clamped to [{@link #MIN_STRENGTH}, {@code cap}] (the
+     * menu's ssao strength max); non-finite strength takes the default,
+     * non-finite or negative cap falls back to {@link #MAX_STRENGTH}.
+     */
+    public static float clampStrength(float strength, float cap) {
         if (!Float.isFinite(strength)) {
             return DEFAULT_STRENGTH;
         }
-        return Math.max(MIN_STRENGTH, Math.min(MAX_STRENGTH, strength));
+        float hi = Float.isFinite(cap) && cap >= MIN_STRENGTH ? cap : MAX_STRENGTH;
+        return Math.max(MIN_STRENGTH, Math.min(hi, strength));
     }
 }

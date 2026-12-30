@@ -5581,8 +5581,8 @@ public final class ForwardRenderer {
             float tanHalf = (float) Math.tan(Math.toRadians(cam.fieldOfView) * 0.5);
             float aspect = h > 0 ? (float) w / h : 1f;
             Gdx.gl.glUniform2f(uSsaoTanAspect, tanHalf * aspect, tanHalf);
-            Gdx.gl.glUniform1f(uSsaoRadius, SsaoRules.clampRadius(DebugVars.ssaoRadius));
-            Gdx.gl.glUniform1f(uSsaoStrength, SsaoRules.clampStrength(DebugVars.ssaoStrength));
+            Gdx.gl.glUniform1f(uSsaoRadius, SsaoRules.clampRadius(DebugVars.ssaoRadius, DebugVars.ssaoRadiusMax));
+            Gdx.gl.glUniform1f(uSsaoStrength, SsaoRules.clampStrength(DebugVars.ssaoStrength, DebugVars.ssaoStrengthMax));
             Gdx.gl.glUniform1f(uSsaoBias, SsaoRules.BIAS);
             Gdx.gl30.glBindVertexArray(fsVao);
             Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
@@ -5629,7 +5629,7 @@ public final class ForwardRenderer {
         Gdx.gl.glUniform2f(uBlurDir, dirX, dirY);
         Gdx.gl.glUniform2f(uBlurTexel, w > 0 ? 1f / w : 0f, h > 0 ? 1f / h : 0f);
         Gdx.gl.glUniform2f(uBlurNearFar, cam.near, cam.far);
-        Gdx.gl.glUniform1f(uBlurRadius, SsaoRules.clampRadius(DebugVars.ssaoRadius));
+        Gdx.gl.glUniform1f(uBlurRadius, SsaoRules.clampRadius(DebugVars.ssaoRadius, DebugVars.ssaoRadiusMax));
         Gdx.gl30.glBindVertexArray(fsVao);
         Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
         Gdx.gl30.glBindVertexArray(0);

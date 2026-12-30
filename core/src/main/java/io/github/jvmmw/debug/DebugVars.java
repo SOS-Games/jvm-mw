@@ -103,6 +103,12 @@ public final class DebugVars {
     /** SSAO strength, 0..2 (SsaoRules.DEFAULT_STRENGTH). Live. */
     public static float ssaoStrength = f("ssaoStrength", io.github.jvmmw.render.SsaoRules.DEFAULT_STRENGTH);
 
+    /** SSAO radius ceiling in TES units (menu "ssao radius max"). Live. */
+    public static float ssaoRadiusMax = f("ssaoRadiusMax", io.github.jvmmw.render.SsaoRules.MAX_RADIUS);
+
+    /** SSAO strength ceiling (menu "ssao strength max"). Live. */
+    public static float ssaoStrengthMax = f("ssaoStrengthMax", io.github.jvmmw.render.SsaoRules.MAX_STRENGTH);
+
     /** White-background test mode: flat white world + fog off, isolating AO darkening. Live. */
     public static boolean whiteBackground = b("whiteBackground", false);
 
@@ -485,6 +491,8 @@ public final class DebugVars {
         shared.register("ssao", () -> ssao ? "1" : "0", DebugVars::writeSsao);
         shared.register("ssaoRadius", () -> Float.toString(ssaoRadius), DebugVars::writeSsaoRadius);
         shared.register("ssaoStrength", () -> Float.toString(ssaoStrength), DebugVars::writeSsaoStrength);
+        shared.register("ssaoRadiusMax", () -> Float.toString(ssaoRadiusMax), DebugVars::writeSsaoRadiusMax);
+        shared.register("ssaoStrengthMax", () -> Float.toString(ssaoStrengthMax), DebugVars::writeSsaoStrengthMax);
         shared.register("whiteBackground", () -> whiteBackground ? "1" : "0", DebugVars::writeWhiteBackground);
         shared.register("bloom", () -> bloom ? "1" : "0", DebugVars::writeBloom);
         shared.register("bloomThreshold", () -> Float.toString(bloomThreshold), DebugVars::writeBloomThreshold);
@@ -605,7 +613,29 @@ public final class DebugVars {
 
     private static void writeSsaoRadius(String raw) {
         try {
-            ssaoRadius = io.github.jvmmw.render.SsaoRules.clampRadius(Float.parseFloat(raw.trim()));
+            ssaoRadius = io.github.jvmmw.render.SsaoRules.clampRadius(Float.parseFloat(raw.trim()), ssaoRadiusMax);
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeSsaoRadiusMax(String raw) {
+        try {
+            float v = Float.parseFloat(raw.trim());
+            if (Float.isFinite(v)) {
+                ssaoRadiusMax = Math.max(10f, Math.min(1000f, v));
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeSsaoStrengthMax(String raw) {
+        try {
+            float v = Float.parseFloat(raw.trim());
+            if (Float.isFinite(v)) {
+                ssaoStrengthMax = Math.max(0f, Math.min(2f, v));
+            }
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
@@ -613,7 +643,7 @@ public final class DebugVars {
 
     private static void writeSsaoStrength(String raw) {
         try {
-            ssaoStrength = io.github.jvmmw.render.SsaoRules.clampStrength(Float.parseFloat(raw.trim()));
+            ssaoStrength = io.github.jvmmw.render.SsaoRules.clampStrength(Float.parseFloat(raw.trim()), ssaoStrengthMax);
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
@@ -1128,6 +1158,8 @@ public final class DebugVars {
             .append(" ssao=").append(ssao ? 1 : 0)
             .append(" ssaoRadius=").append(ssaoRadius)
             .append(" ssaoStrength=").append(ssaoStrength)
+            .append(" ssaoRadiusMax=").append(ssaoRadiusMax)
+            .append(" ssaoStrengthMax=").append(ssaoStrengthMax)
             .append(" bloom=").append(bloom ? 1 : 0)
             .append(" bloomThreshold=").append(bloomThreshold)
             .append(" bloomStrength=").append(bloomStrength)

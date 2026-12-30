@@ -52,6 +52,23 @@ class SsaoRulesTest {
     }
 
     @Test
+    void radiusClampsToMenuCap() {
+        assertEquals(120f, SsaoRules.clampRadius(120f, 480f));
+        assertEquals(480f, SsaoRules.clampRadius(900f, 480f));
+        assertEquals(SsaoRules.MIN_RADIUS, SsaoRules.clampRadius(-5f, 480f));
+        assertEquals(SsaoRules.DEFAULT_RADIUS, SsaoRules.clampRadius(Float.NaN, 480f));
+        assertEquals(30f, SsaoRules.clampRadius(120f, 30f));
+    }
+
+    @Test
+    void strengthClampsToMenuCap() {
+        assertEquals(0.9f, SsaoRules.clampStrength(0.9f, 1.5f));
+        assertEquals(1.5f, SsaoRules.clampStrength(9f, 1.5f));
+        assertEquals(SsaoRules.MIN_STRENGTH, SsaoRules.clampStrength(-1f, 1.5f));
+        assertEquals(SsaoRules.DEFAULT_STRENGTH, SsaoRules.clampStrength(Float.NaN, 1.5f));
+    }
+
+    @Test
     void strengthClampsToRange() {
         assertEquals(SsaoRules.DEFAULT_STRENGTH, SsaoRules.clampStrength(SsaoRules.DEFAULT_STRENGTH));
         assertEquals(SsaoRules.MIN_STRENGTH, SsaoRules.clampStrength(-1f));

@@ -163,6 +163,14 @@ public final class SettingsScreenProvider implements SettingsScreen.Provider {
         if (key.equals(new SettingsStore.SettingKey("Saves", "max quicksaves"))) {
             return new float[] {1f, 16f};
         }
+        // SSAO radius/strength sliders end at the live menu ceilings,
+        // so raising "ssao radius max" extends the radius slider.
+        if (key.equals(new SettingsStore.SettingKey("SSAO", "ssao radius"))) {
+            return new float[] {10f, Math.max(10f, io.github.jvmmw.debug.DebugVars.ssaoRadiusMax)};
+        }
+        if (key.equals(new SettingsStore.SettingKey("SSAO", "ssao strength"))) {
+            return new float[] {0f, Math.max(0.01f, io.github.jvmmw.debug.DebugVars.ssaoStrengthMax)};
+        }
         float min = (float) entry.sanitizerMin();
         float max = entry.sanitizerKind() == SettingsCatalog.SanitizerKind.CLAMP
                 ? (float) entry.sanitizerMax() : min + 1f;
