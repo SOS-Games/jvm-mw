@@ -18822,9 +18822,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                     ss.rotationFromHorizon, ss.moonAlpha, ss.shadowBlend));
             }
             snapshotBuf.append(String.format(java.util.Locale.US,
-                "eyeY=%.3f waterY=%.3f fogUnder=%d shaderUnder=%d%n",
+                "eyeY=%.3f waterY=%.3f fogUnder=%d shaderUnder=%d camDist=%.1f%n",
                 renderer.surfaceEyeY, WaterMesh.HEIGHT,
-                renderer.fogUnder ? 1 : 0, renderer.shaderUnder ? 1 : 0));
+                renderer.fogUnder ? 1 : 0, renderer.shaderUnder ? 1 : 0, camDist));
             if (loadedCell != null && loadedCell.hasSpawn) {
                 snapshotBuf.append("spawn inbound tes=(").append(loadedCell.spawnPos[0]).append(',')
                     .append(loadedCell.spawnPos[1]).append(',').append(loadedCell.spawnPos[2]).append(")\n");

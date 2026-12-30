@@ -5462,7 +5462,11 @@ public final class ForwardRenderer {
         for (int i = 0; i < pooled; i++) {
             Visible vis = pool.get(i);
             MeshGpu mesh = vis.inst.mesh;
-            if (mesh.alphaBlend) {
+            // True blends write no depth and stay out. Alpha-tested meshes
+            // (blend plus test, common in NIF materials) are depth-opaque:
+            // the cutout branch below draws them with discard, so excluding
+            // them would leave AO=1 holes sliced at material boundaries.
+            if (mesh.alphaBlend && !mesh.alphaTest) {
                 continue;
             }
             // Land isolation filters, mirroring submitMesh.
