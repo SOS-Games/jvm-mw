@@ -15,19 +15,20 @@ import java.util.Random;
  * no screenshot lottery.
  *
  * <p>Radius is in TES units. View space here is world units (centimetres
- * at Morrowind scale, so the 120-unit default reaches about 1.2 m).
+ * at Morrowind scale, so the 45-unit default reaches about 0.45 m and the
+ * 60-unit cap keeps contact fans hugging their geometry).
  */
 public final class SsaoRules {
     /** Hemisphere taps per pixel in the SSAO pass. */
     public static final int KERNEL_TAPS = 16;
     /** Default sample radius in TES units. */
-    public static final float DEFAULT_RADIUS = 120f;
+    public static final float DEFAULT_RADIUS = 45f;
     /** Default occlusion strength: 1 takes the full tap average off. */
     public static final float DEFAULT_STRENGTH = 1f;
     /** Smallest accepted radius in TES units. */
     public static final float MIN_RADIUS = 1f;
     /** Largest accepted radius in TES units. */
-    public static final float MAX_RADIUS = 1000f;
+    public static final float MAX_RADIUS = 60f;
     /** Smallest accepted strength (0 = no darkening). */
     public static final float MIN_STRENGTH = 0f;
     /** Largest accepted strength; the shader clamps the result to 0..1. */
