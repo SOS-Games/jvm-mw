@@ -37,7 +37,7 @@ public final class SettingsScreen extends UiScreen {
     public enum Tab { VIDEO, AUDIO, GAMEPLAY, CONTROLS, CUSTOM }
 
     /** One dial: slider (min..max) or toggle (min==max==1). */
-    public record SettingEntry(String id, String caption, float value, float min, float max, boolean toggle) {
+    public record SettingEntry(String id, String caption, float value, float min, float max, float step, boolean toggle) {
     }
 
     /** Settings store the integrator supplies. */
@@ -190,7 +190,8 @@ public final class SettingsScreen extends UiScreen {
                 });
                 dialRows.add(toggle).padLeft(6f).padBottom(3f).row();
             } else {
-                Slider slider = new Slider(entry.min(), entry.max(), 0.01f, false, skin);
+                Slider slider = new Slider(entry.min(), entry.max(),
+                    entry.step() > 0f ? entry.step() : 0.01f, false, skin);
                 slider.setValue(entry.value());
                 Label valueLabel = new Label(formatSettingValue(entry.value()), skin);
                 slider.addListener(new ChangeListener() {

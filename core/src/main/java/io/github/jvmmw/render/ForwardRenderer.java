@@ -475,6 +475,7 @@ public final class ForwardRenderer {
     private int uSsaoStrength;
     private int uSsaoBias;
     private int uSsaoFade;
+    private int uSsaoBiasK;
     private int compositeProgram;
     private int uCompositeScene;
     private int uCompositeAo;
@@ -2740,6 +2741,8 @@ public final class ForwardRenderer {
 
     /** Step-debug only: skip per-mesh point lights (02c step). */
     private boolean suppressPointLights;
+
+
 
     /** Step-debug only: flat ambient, no sun (02d albedo step). */
     private boolean flatAlbedo;
@@ -5329,6 +5332,7 @@ public final class ForwardRenderer {
             uSsaoStrength = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_strength");
             uSsaoBias = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_bias");
             uSsaoFade = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_fade");
+            uSsaoBiasK = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_biasK");
             uBlurAo = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_ao");
             uBlurDepth = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_depth");
             uBlurDir = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_dir");
@@ -5587,6 +5591,7 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform1f(uSsaoStrength, SsaoRules.clampStrength(DebugVars.ssaoStrength, DebugVars.ssaoStrengthMax));
             Gdx.gl.glUniform1f(uSsaoBias, SsaoRules.BIAS);
             Gdx.gl.glUniform1f(uSsaoFade, SsaoRules.clampFade(DebugVars.ssaoFade));
+            Gdx.gl.glUniform1f(uSsaoBiasK, DebugVars.ssaoBiasK);
             Gdx.gl30.glBindVertexArray(fsVao);
             Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
             Gdx.gl30.glBindVertexArray(0);
@@ -6370,6 +6375,7 @@ public final class ForwardRenderer {
         uniform float u_strength;
         uniform float u_bias;
         uniform float u_fade;
+        uniform float u_biasK;
         out vec4 frag;
         float linearDepth(float d) {
             float n = max(u_nearFar.x, 1e-4);
@@ -6379,8 +6385,13 @@ public final class ForwardRenderer {
         void main() {
             float centerDepth = texture(u_gDepth, v_uv).x;
             float ao = 1.0;
-            if (centerDepth > 0.001) {
-                float centerDist = linearDepth(centerDepth);
+            // Background gate in world units, not raw depth: with the
+            // 32768 far plane, raw depth 0.001 sits at ~970 units, so a
+            // depth-space threshold skipped every pixel beyond a
+            // view-perpendicular plane there (the bridge slice).
+            // Cleared background linearizes to exactly the far plane.
+            float centerDist = linearDepth(centerDepth);
+            if (centerDist < u_nearFar.y) {
                 vec2 ndc = v_uv * 2.0 - 1.0;
                 vec3 centerPos = vec3(ndc.x * u_tanAspect.x * centerDist,
                     ndc.y * u_tanAspect.y * centerDist, -centerDist);
@@ -6397,16 +6408,27 @@ public final class ForwardRenderer {
                 float occluded = 0.0;
                 float wsum = 0.0;
                 for (int i = 0; i < 16; i++) {
-                    // Length-weighted taps: far taps count less, so occlusion
-                    // fades across the radius instead of cutting off at it
-                    // (the visible ring edge around every occluder).
+                    // Reach-weighted taps: taps extend radius*fade into
+                    // the scene. Credit is full within one radius of the
+                    // point (the solidly covered band) and eases to zero
+                    // at the reach (the semi-covered band beyond it), so
+                    // radius sets how far occlusion reaches at full
+                    // strength and fade stretches the falloff past it —
+                    // more planks covered at large settings, only the
+                    // nearest at small ones, with no hard contour. Tap
+                    // lengths remap quadratically (tapLen^2 * reach) so
+                    // stretching the reach keeps several taps inside the
+                    // solid band instead of thinning all sixteen out.
                     float tapLen = length(u_kernel[i]);
-                    float tapW = 1.0 - 0.85 * tapLen;
+                    float reach = u_radius * max(u_fade, 1.0);
+                    float worldDist = tapLen * tapLen * reach;
+                    float tapW = 1.0 - smoothstep(u_radius,
+                        max(reach, u_radius * 1.05), worldDist);
                     wsum += tapW;
                     vec2 kx = vec2(u_kernel[i].x * ca - u_kernel[i].y * sa,
                         u_kernel[i].x * sa + u_kernel[i].y * ca);
                     vec3 offset = (tangent * kx.x + bitangent * kx.y
-                        + normal * u_kernel[i].z) * u_radius;
+                        + normal * u_kernel[i].z) * reach * tapLen;
                     vec3 samplePos = centerPos + offset;
                     if (samplePos.z >= -1e-4) {
                         continue;
@@ -6427,7 +6449,7 @@ public final class ForwardRenderer {
                     // filtering error at long range otherwise exceeds the
                     // flat bias, every tap fails, and AO cuts to 1.0 along
                     // a straight distance contour (the bridge slice).
-                    float bias = u_bias + centerDist * 0.002;
+                    float bias = u_bias + centerDist * u_biasK;
                     if (sampleDist < -samplePos.z - bias) {
                         occluded += rangeCheck * tapW;
                     }

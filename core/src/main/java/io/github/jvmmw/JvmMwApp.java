@@ -1871,6 +1871,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     toggleDebugWindow();
                     return true;
                 }
+                if (keycode == Input.Keys.F10) {
+                    toggleSettingsOverlay();
+                    return true;
+                }
                 if (keycode == Input.Keys.F1) {
                     openQuickKeys();
                     return true;
@@ -2184,7 +2188,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                     return false;
                 }
                 if (thirdPerson) {
-                    camDist = Math.max(96f, Math.min(640f, camDist + amountY * 64f));
+                    camDist = Math.max(96f, Math.min(2048f, camDist + amountY * 64f));
                     return true;
                 }
                 boolean shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
@@ -2932,6 +2936,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             onMapCellActivated(loadedCell);
             cellBuilder = new CellSceneBuilder();
             wireLockGate(cellBuilder);
+            cellBuilder.setFirstPersonActive(!thirdPerson);
             cellBuilder.setPlayerBodyIdentity(playerIdentity);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.setProcessingRangeSupplier(() -> (float) (settingsStore == null ? 7168 : settingsStore.getInt("actors processing range", "Game")));
@@ -2994,6 +2999,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             lastWalkGy = loadedCell.gridY;
             cellBuilder = new CellSceneBuilder();
             wireLockGate(cellBuilder);
+            cellBuilder.setFirstPersonActive(!thirdPerson);
             cellBuilder.setPlayerBodyIdentity(playerIdentity);
             cellBuilder.setDifficultySupplier(this::difficultySetting);
             cellBuilder.setProcessingRangeSupplier(() -> (float) (settingsStore == null ? 7168 : settingsStore.getInt("actors processing range", "Game")));
@@ -3173,6 +3179,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             try {
                 long gpuStart = System.nanoTime();
                 walkBuilder = new CellSceneBuilder();
+                walkBuilder.setFirstPersonActive(!thirdPerson);
                 walkBuilder.setDifficultySupplier(this::difficultySetting);
                 walkBuilder.setProcessingRangeSupplier(() -> (float) (settingsStore == null ? 7168 : settingsStore.getInt("actors processing range", "Game")));
                 walkBuilder.setDerivedDispositionFn(this::derivedDisposition);
@@ -5270,6 +5277,29 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
         }
         return false;
+    }
+
+    /**
+     * F10 in-game Options overlay: the settings window over the live
+     * scene, without the fullscreen main menu behind it, so slider
+     * and toggle changes (which apply live through the bound
+     * writers) are visible as they are made. Second press closes
+     * and persists, like OK. Only from the bare HUD (no other
+     * screen up) to avoid stacking over dialogue or menus.
+     */
+    private void toggleSettingsOverlay() {
+        if (settingsScreen == null || uiStack == null || chargenActive || isLoading()
+                || loadedCell == null) {
+            return;
+        }
+        if (uiStack.topScreen() == settingsScreen) {
+            saveSettingsUser();
+            popService("settings");
+        } else if (uiStack.topScreen() == null) {
+            settingsScreen.show();
+            pushService(settingsScreen);
+            Gdx.input.setCursorCatched(false);
+        }
     }
 
     private void popService(String name) {
@@ -18408,7 +18438,19 @@ public final class JvmMwApp extends ApplicationAdapter {
             // f4bec41: FP camera sits on the tracked Camera (else
             // Head) bone plus the yaw-rotated first-person offset.
             // Vanilla offset is zero, so the anchor alone applies.
-            if (cellBuilder != null && cellBuilder.firstPersonCameraAnchor(fpAnchor)) {
+            // Anchor sanity: a never-driven FP avatar reports its build
+            // position near the origin; the real camera bone sits within
+            // a couple of units of the eye. Farther than 10 m means the
+            // anchor is stale — fall back to the eye instead of parking
+            // the camera at the origin.
+            boolean anchorFilled = cellBuilder != null
+                && cellBuilder.firstPersonCameraAnchor(fpAnchor);
+            float anchorDx = fpAnchor[0] - eye.x;
+            float anchorDy = fpAnchor[1] - eye.y;
+            float anchorDz = fpAnchor[2] - eye.z;
+            boolean anchorOk = anchorFilled
+                && anchorDx * anchorDx + anchorDy * anchorDy + anchorDz * anchorDz < 1000f * 1000f;
+            if (anchorOk) {
                 double cos = Math.cos(yaw);
                 double sin = Math.sin(yaw);
                 float ox = (float) (FP_OFFSET[0] * cos - FP_OFFSET[1] * sin);

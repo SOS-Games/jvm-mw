@@ -109,7 +109,10 @@ public final class DebugVars {
     /** SSAO strength ceiling (menu "ssao strength max"). Live. */
     public static float ssaoStrengthMax = f("ssaoStrengthMax", io.github.jvmmw.render.SsaoRules.MAX_STRENGTH);
 
-    /** SSAO range fade in radii: occlusion credit reaches zero at ssaoRadius x ssaoFade of depth difference (menu "ssao fade"). Live. */
+    /** SSAO depth-comparison bias growth per unit of distance: tap bias = 2 + centerDist x ssaoBiasK. Higher values make distant taps register more (and flat-ground self-shadowing likelier). Live. */
+    public static float ssaoBiasK = f("ssaoBiasK", 0.002f);
+
+    /** SSAO reach multiplier (menu "ssao fade"): taps extend ssaoRadius x ssaoFade into the scene, full credit within one radius, easing to zero at the reach. Live. */
     public static float ssaoFade = f("ssaoFade", io.github.jvmmw.render.SsaoRules.DEFAULT_FADE);
 
     /** White-background test mode: flat white world + fog off, isolating AO darkening. Live. */

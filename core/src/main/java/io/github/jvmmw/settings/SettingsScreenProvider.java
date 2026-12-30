@@ -115,23 +115,39 @@ public final class SettingsScreenProvider implements SettingsScreen.Provider {
         return entry;
     }
 
+    /**
+     * Slider detent: ssao tap radius steps in units of 5 (whole
+     * centimetres a user can reason about), other integers by 1.
+     */
+    private static float sliderStep(SettingsCatalog.Entry entry) {
+        if (entry.category().equals("SSAO") && entry.name().equals("ssao tap radius")) {
+            return 5f;
+        }
+        return 1f;
+    }
+
     private SettingsScreen.SettingEntry toScreenEntry(SettingsCatalog.Entry entry) {
         String id = entry.category() + "/" + entry.name();
         return switch (entry.kind()) {
             case BOOL -> new SettingsScreen.SettingEntry(id, entry.name(),
                     store.getBool(entry.name(), entry.category()) ? 1f : 0f,
-                    1f, 1f, true);
+                    1f, 1f, 0f, true);
             case INT -> {
                 float[] range = displayRange(entry);
+                float value = (float) store.getInt(entry.name(), entry.category());
+                if (id.equals("SSAO/ssao tap radius")) {
+                    // Detents of 5: snap a stored off-step value (older
+                    // float-slider era) to the nearest notch on open.
+                    value = Math.round(value / 5f) * 5f;
+                }
                 yield new SettingsScreen.SettingEntry(id, entry.name(),
-                        (float) store.getInt(entry.name(), entry.category()),
-                        range[0], range[1], false);
+                        value, range[0], range[1], sliderStep(entry), false);
             }
             case FLOAT -> {
                 float[] range = displayRange(entry);
                 yield new SettingsScreen.SettingEntry(id, entry.name(),
                         store.getFloat(entry.name(), entry.category()),
-                        range[0], range[1], false);
+                        range[0], range[1], 0.01f, false);
             }
             case STRING -> throw new IllegalStateException(
                     "String settings have no screen dial: " + id);
@@ -165,7 +181,7 @@ public final class SettingsScreenProvider implements SettingsScreen.Provider {
         }
         // SSAO radius/strength sliders end at the live menu ceilings,
         // so raising "ssao radius max" extends the radius slider.
-        if (key.equals(new SettingsStore.SettingKey("SSAO", "ssao radius"))) {
+        if (key.equals(new SettingsStore.SettingKey("SSAO", "ssao tap radius"))) {
             return new float[] {10f, Math.max(10f, io.github.jvmmw.debug.DebugVars.ssaoRadiusMax)};
         }
         if (key.equals(new SettingsStore.SettingKey("SSAO", "ssao strength"))) {
