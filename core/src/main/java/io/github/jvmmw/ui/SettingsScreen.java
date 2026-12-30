@@ -71,6 +71,7 @@ public final class SettingsScreen extends UiScreen {
         this.skin = skin;
         window = new Table(skin);
         window.setBackground(background);
+        window.pad(6f);
         tabRows = new Table(skin);
         dialRows = new Table(skin);
 
@@ -174,7 +175,7 @@ public final class SettingsScreen extends UiScreen {
         dialRows.clear();
         List<SettingEntry> entries = provider == null ? List.of() : provider.entries(tab);
         for (SettingEntry entry : entries) {
-            dialRows.add(new Label(entry.caption(), skin)).align(Align.left).width(215f);
+            dialRows.add(new Label(entry.caption(), skin)).align(Align.left).width(215f).padBottom(3f);
             if (entry.toggle()) {
                 TextButton toggle = new TextButton(entry.value() > 0.5f ? "On" : "Off", skin);
                 toggle.addListener(new ChangeListener() {
@@ -183,7 +184,7 @@ public final class SettingsScreen extends UiScreen {
                         apply(entry.id(), entry.value() > 0.5f ? 0f : 1f);
                     }
                 });
-                dialRows.add(toggle).row();
+                dialRows.add(toggle).padLeft(6f).padBottom(3f).row();
             } else {
                 Slider slider = new Slider(entry.min(), entry.max(), 0.01f, false, skin);
                 slider.setValue(entry.value());
@@ -196,7 +197,7 @@ public final class SettingsScreen extends UiScreen {
                         }
                     }
                 });
-                dialRows.add(slider).width(130f).row();
+                dialRows.add(slider).width(130f).padLeft(6f).padBottom(3f).row();
             }
         }
         if (entries.isEmpty()) {

@@ -411,6 +411,164 @@ class ScreenContainmentTest {
         }
     }
 
+    // Breathing-room minima for the options menu: no two elements in
+    // a row may touch, successive dial rows need a visible seam, and
+    // content must clear the window border on every side. Measured on
+    // laid-out actor bounds (stage coordinates via local bounds), so a
+    // lost pad in the screen code fails here even when nothing
+    // overflows. Thresholds are the layout contract, not snapshots of
+    // current pads.
+    private static final float MIN_EDGE_PAD = 6f;
+    private static final float MIN_GAP_X = 6f;
+    private static final float MIN_GAP_Y = 3f;
+    private static final float SPACING_EPS = 1.5f;
+
+    private static float[] stageBounds(Actor actor) {
+        Vector2 a = actor.localToStageCoordinates(new Vector2(0f, 0f));
+        Vector2 b = actor.localToStageCoordinates(
+            new Vector2(actor.getWidth(), actor.getHeight()));
+        return new float[] {Math.min(a.x, b.x), Math.min(a.y, b.y),
+            Math.max(a.x, b.x), Math.max(a.y, b.y)};
+    }
+
+    /**
+     * Row bands over stage bounds: member lists, top band first.
+     * Actors in one table row share (nearly) one top edge — vertical
+     * centering shifts shorter actors down by a few px — so cluster
+     * by top proximity (8px: centering puts a short slider's top up
+     * to ~6px below its label's, well under half the row pitch)
+     * rather than y-overlap, which chains tightly stacked rows.
+     */
+    private static List<List<float[]>> yBands(List<float[]> bounds) {
+        List<float[]> sorted = new ArrayList<>(bounds);
+        sorted.sort((p, q) -> Float.compare(q[3], p[3]));
+        List<List<float[]>> bands = new ArrayList<>();
+        float bandTop = 0f;
+        for (float[] b : sorted) {
+            if (bands.isEmpty() || bandTop - b[3] > 8f) {
+                List<float[]> band = new ArrayList<>();
+                band.add(b);
+                bands.add(band);
+                bandTop = b[3];
+            } else {
+                bands.get(bands.size() - 1).add(b);
+            }
+        }
+        return bands;
+    }
+
+    private static String describeBand(List<float[]> band) {
+        StringBuilder sb = new StringBuilder("[");
+        for (float[] b : band) {
+            sb.append("(").append((int) b[0]).append(",").append((int) b[1])
+                .append(")-(").append((int) b[2]).append(",").append((int) b[3]).append(") ");
+        }
+        return sb.append("]").toString();
+    }
+
+    private static float bandMinY(List<float[]> band) {
+        float min = Float.MAX_VALUE;
+        for (float[] b : band) {
+            min = Math.min(min, b[1]);
+        }
+        return min;
+    }
+
+    private static float bandMaxY(List<float[]> band) {
+        float max = -Float.MAX_VALUE;
+        for (float[] b : band) {
+            max = Math.max(max, b[3]);
+        }
+        return max;
+    }
+
+    /** Side-by-side actors in each band keep the minimum x gap. */
+    private static void assertHorizontalGaps(List<List<float[]>> bands, String what) {
+        for (List<float[]> band : bands) {
+            List<float[]> members = new ArrayList<>(band);
+            members.sort((p, q) -> Float.compare(p[0], q[0]));
+            for (int i = 1; i < members.size(); i++) {
+                float gap = members.get(i)[0] - members.get(i - 1)[2];
+                assertTrue(gap >= MIN_GAP_X - SPACING_EPS,
+                    what + ": side-by-side gap " + gap + " below " + MIN_GAP_X
+                        + " at x=" + members.get(i)[0]);
+            }
+        }
+    }
+
+    private static void assertSpacing(UiScreen screen, String what) {
+        Actor window = UiTestSupport.windowOf(screen);
+        float[] wb = stageBounds(window);
+        // Direct children clear the window border on every side.
+        for (Actor child : ((com.badlogic.gdx.scenes.scene2d.Group) window).getChildren()) {
+            if (!child.isVisible()) {
+                continue;
+            }
+            float[] cb = stageBounds(child);
+            assertTrue(cb[0] >= wb[0] + MIN_EDGE_PAD - SPACING_EPS
+                    && cb[1] >= wb[1] + MIN_EDGE_PAD - SPACING_EPS
+                    && cb[2] <= wb[2] - MIN_EDGE_PAD + SPACING_EPS
+                    && cb[3] <= wb[3] - MIN_EDGE_PAD + SPACING_EPS,
+                what + ": element " + child.getClass().getSimpleName()
+                    + " within " + MIN_EDGE_PAD + "px of the window edge: ["
+                    + cb[0] + "," + cb[1] + "x" + cb[2] + "," + cb[3]
+                    + "] window [" + wb[0] + "," + wb[1] + "x" + wb[2] + "," + wb[3] + "]");
+        }
+        // Buttons sharing a row keep a horizontal gap.
+        List<float[]> buttons = new ArrayList<>();
+        for (TextButton button : UiTestSupport.findAll(screen.root(), TextButton.class)) {
+            if (chainVisible(button)) {
+                buttons.add(stageBounds(button));
+            }
+        }
+        assertHorizontalGaps(yBands(buttons), what + " buttons");
+        // Dial rows: side-by-side gap within a row, seam between rows.
+        for (com.badlogic.gdx.scenes.scene2d.ui.ScrollPane pane : UiTestSupport.findAll(
+                screen.root(), com.badlogic.gdx.scenes.scene2d.ui.ScrollPane.class)) {
+            Table rows = (Table) pane.getWidget();
+            List<float[]> cells = new ArrayList<>();
+            for (Actor cell : rows.getChildren()) {
+                if (cell.isVisible()) {
+                    cells.add(stageBounds(cell));
+                }
+            }
+            assertFalse(cells.isEmpty(), what + ": dial rows must exist");
+            List<List<float[]>> bands = yBands(cells);
+            assertHorizontalGaps(bands, what + " dial row");
+            for (int i = 1; i < bands.size(); i++) {
+                float gap = bandMinY(bands.get(i - 1)) - bandMaxY(bands.get(i));
+                assertTrue(gap >= MIN_GAP_Y - SPACING_EPS,
+                    what + ": dial rows " + (i - 1) + "/" + i + " gap " + gap
+                        + " below " + MIN_GAP_Y + " bandA=" + describeBand(bands.get(i - 1))
+                        + " bandB=" + describeBand(bands.get(i)));
+            }
+        }
+    }
+
+    @Test
+    void settingsElementsKeepMinimumSpacing() {
+        for (float[] size : SIZES) {
+            Skin skin = UiTestSupport.testSkin();
+            SettingsScreen screen = new SettingsScreen(skin, UiTestSupport.mockPanel(), null);
+            screen.setProvider(new io.github.jvmmw.settings.SettingsScreenProvider(
+                new io.github.jvmmw.settings.SettingsStore(
+                    io.github.jvmmw.settings.SettingsCatalog.slice1())));
+            screen.show();
+            Stage stage = UiTestSupport.layoutAt(screen, size[0], size[1]);
+            for (SettingsScreen.Tab tab : SettingsScreen.Tab.values()) {
+                if (tab != SettingsScreen.Tab.VIDEO) {
+                    UiTestSupport.click(UiTestSupport.button(screen.root(),
+                        SettingsScreen.tabCaption(tab)));
+                }
+                for (Table t : UiTestSupport.findAll(screen.root(), Table.class)) {
+                    t.validate();
+                }
+                stage.act(0f);
+                assertSpacing(screen, "settings " + tab + " at " + size[0] + "x" + size[1]);
+            }
+        }
+    }
+
     /**
      * Settings rows inside the scroll pane are exempt from the generic
      * containment walk, so pin the pane fit directly: the rows table
