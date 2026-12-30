@@ -444,6 +444,8 @@ public final class ForwardRenderer {
     private RenderTarget prepassTarget;
     /** SSAO output: per-pixel occlusion, broadcast to all channels. */
     private RenderTarget aoTarget;
+    /** SSAO blur ping-pong scratch (separable bilateral, depth-edged). */
+    private RenderTarget blurTarget;
     /** Single-sample scene color for the SSAO composite when the scene target is multisample. */
     private RenderTarget resolveTarget;
     /** Latched once SSAO setup fails; the blit present runs from then on. */
@@ -456,6 +458,13 @@ public final class ForwardRenderer {
     private NormalProg nSolidSkin;
     private NormalProg nCutoutSkin;
     private int ssaoProgram;
+    private int ssaoBlurProgram;
+    private int uBlurAo;
+    private int uBlurDepth;
+    private int uBlurDir;
+    private int uBlurTexel;
+    private int uBlurNearFar;
+    private int uBlurRadius;
     private int uSsaoGNormal;
     private int uSsaoGDepth;
     private int uSsaoKernel;
@@ -4156,6 +4165,9 @@ public final class ForwardRenderer {
         if (ssaoProgram != 0) {
             Gdx.gl.glDeleteProgram(ssaoProgram);
         }
+        if (ssaoBlurProgram != 0) {
+            Gdx.gl.glDeleteProgram(ssaoBlurProgram);
+        }
         if (compositeProgram != 0) {
             Gdx.gl.glDeleteProgram(compositeProgram);
         }
@@ -4222,6 +4234,9 @@ public final class ForwardRenderer {
         }
         if (aoTarget != null) {
             aoTarget.dispose();
+        }
+        if (blurTarget != null) {
+            blurTarget.dispose();
         }
         if (resolveTarget != null) {
             resolveTarget.dispose();
@@ -5262,6 +5277,7 @@ public final class ForwardRenderer {
         NormalProg solidSkinN = null;
         NormalProg cutSkinN = null;
         int ssaoP = 0;
+        int blurP = 0;
         int compP = 0;
         int vao = 0;
         int vbo = 0;
@@ -5271,6 +5287,7 @@ public final class ForwardRenderer {
             solidSkinN = new NormalProg(false, true);
             cutSkinN = new NormalProg(true, true);
             ssaoP = compile(FS_VERT, SSAO_FRAG);
+            blurP = compile(FS_VERT, SSAO_BLUR_FRAG);
             compP = compile(FS_VERT, COMPOSITE_FRAG);
             IntBuffer ids = BufferUtils.newIntBuffer(1);
             Gdx.gl30.glGenVertexArrays(1, ids);
@@ -5292,6 +5309,7 @@ public final class ForwardRenderer {
             nSolidSkin = solidSkinN;
             nCutoutSkin = cutSkinN;
             ssaoProgram = ssaoP;
+            ssaoBlurProgram = blurP;
             compositeProgram = compP;
             fsVao = vao;
             fsVbo = vbo;
@@ -5303,6 +5321,12 @@ public final class ForwardRenderer {
             uSsaoRadius = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_radius");
             uSsaoStrength = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_strength");
             uSsaoBias = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_bias");
+            uBlurAo = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_ao");
+            uBlurDepth = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_depth");
+            uBlurDir = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_dir");
+            uBlurTexel = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_texel");
+            uBlurNearFar = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_nearFar");
+            uBlurRadius = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_radius");
             uCompositeScene = Gdx.gl.glGetUniformLocation(compositeProgram, "u_scene");
             uCompositeAo = Gdx.gl.glGetUniformLocation(compositeProgram, "u_ao");
             uCompositeBloom = Gdx.gl.glGetUniformLocation(compositeProgram, "u_bloom");
@@ -5329,6 +5353,9 @@ public final class ForwardRenderer {
             }
             if (ssaoP != 0) {
                 Gdx.gl.glDeleteProgram(ssaoP);
+            }
+            if (blurP != 0) {
+                Gdx.gl.glDeleteProgram(blurP);
             }
             if (compP != 0) {
                 Gdx.gl.glDeleteProgram(compP);
@@ -5370,6 +5397,12 @@ public final class ForwardRenderer {
                     RenderTargetDesc.rgba("ssao-ao", w, h));
             } else {
                 aoTarget.resize(w, h);
+            }
+            if (blurTarget == null) {
+                blurTarget = RenderTargetFactory.create(fboBackend,
+                    RenderTargetDesc.rgba("ssao-blur", w, h));
+            } else {
+                blurTarget.resize(w, h);
             }
             if (sceneTarget != null && sceneTarget.desc().samples() > 1) {
                 if (resolveTarget == null) {
@@ -5544,6 +5577,12 @@ public final class ForwardRenderer {
             Gdx.gl30.glBindVertexArray(fsVao);
             Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
             Gdx.gl30.glBindVertexArray(0);
+            // Separable bilateral blur (H then V, depth-edged) so the 16-tap
+            // kernel fans round off instead of reading as spiky shadows.
+            if (blurTarget != null && ssaoBlurProgram != 0) {
+                runSsaoBlur(aoTarget, blurTarget, 1f, 0f, cam);
+                runSsaoBlur(blurTarget, aoTarget, 0f, 1f, cam);
+            }
             if (sceneTarget != null && sceneTarget.desc().samples() > 1 && resolveTarget != null) {
                 Gdx.gl30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboBackend.fbo(sceneTarget.handle()));
                 Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
@@ -5559,6 +5598,31 @@ public final class ForwardRenderer {
             Gdx.app.log("ForwardRenderer", "ssao pass: " + e.getMessage());
             Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
         }
+    }
+
+    /** One separable bilateral blur sweep of the AO target into {@code dst}. */
+    private void runSsaoBlur(RenderTarget src, RenderTarget dst, float dirX, float dirY, PerspectiveCamera cam) {
+        int w = dst.width();
+        int h = dst.height();
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(dst.handle()));
+        Gdx.gl.glViewport(0, 0, w, h);
+        if (glCache.bindProgram(ssaoBlurProgram)) {
+            Gdx.gl.glUseProgram(ssaoBlurProgram);
+        }
+        dirtyTextureUnits();
+        bindUnit(GL20.GL_TEXTURE0, fboBackend.color(src.handle()),
+            GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+        bindUnit(GL20.GL_TEXTURE1, fboBackend.depth(prepassTarget.handle()),
+            GL20.GL_CLAMP_TO_EDGE, GL20.GL_CLAMP_TO_EDGE);
+        Gdx.gl.glUniform1i(uBlurAo, 0);
+        Gdx.gl.glUniform1i(uBlurDepth, 1);
+        Gdx.gl.glUniform2f(uBlurDir, dirX, dirY);
+        Gdx.gl.glUniform2f(uBlurTexel, w > 0 ? 1f / w : 0f, h > 0 ? 1f / h : 0f);
+        Gdx.gl.glUniform2f(uBlurNearFar, cam.near, cam.far);
+        Gdx.gl.glUniform1f(uBlurRadius, SsaoRules.clampRadius(DebugVars.ssaoRadius));
+        Gdx.gl30.glBindVertexArray(fsVao);
+        Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
+        Gdx.gl30.glBindVertexArray(0);
     }
 
     /** Near is window depth 1, far is 0. The camera matrix itself is left alone for culling. */
@@ -6328,6 +6392,46 @@ public final class ForwardRenderer {
                 ao = clamp(1.0 - u_strength * (occluded / 16.0), 0.0, 1.0);
             }
             frag = vec4(ao);
+        }
+        """;
+
+    /**
+     * Separable bilateral blur for the AO target: 9-tap gaussian along
+     * {@code u_dir}, edge-stopped by linear-depth difference so contact
+     * occlusion does not bleed across silhouettes. Two sweeps (H, V)
+     * round off the 16-tap kernel fans.
+     */
+    private static final String SSAO_BLUR_FRAG = """
+        #version 330
+        in vec2 v_uv;
+        uniform sampler2D u_ao;
+        uniform sampler2D u_depth;
+        uniform vec2 u_dir;
+        uniform vec2 u_texel;
+        uniform vec2 u_nearFar;
+        uniform float u_radius;
+        out vec4 frag;
+        float linearDepth(float d) {
+            float n = max(u_nearFar.x, 1e-4);
+            float f = max(u_nearFar.y, n + 1e-4);
+            return (n * f) / max(d * (f - n) + n, 1e-6);
+        }
+        void main() {
+            float centerDist = linearDepth(texture(u_depth, v_uv).x);
+            float range = max(u_radius * 0.25, 1e-4);
+            float sum = texture(u_ao, v_uv).x * 0.227027;
+            float wsum = 0.227027;
+            const float gw[4] = float[4](0.194594, 0.121622, 0.054054, 0.016216);
+            for (int i = 1; i <= 4; i++) {
+                vec2 off = u_dir * u_texel * float(i);
+                vec2 uvA = v_uv + off;
+                vec2 uvB = v_uv - off;
+                float wA = gw[i - 1] * clamp(1.0 - abs(centerDist - linearDepth(texture(u_depth, uvA).x)) / range, 0.0, 1.0);
+                float wB = gw[i - 1] * clamp(1.0 - abs(centerDist - linearDepth(texture(u_depth, uvB).x)) / range, 0.0, 1.0);
+                sum += (texture(u_ao, uvA).x * wA + texture(u_ao, uvB).x * wB);
+                wsum += wA + wB;
+            }
+            frag = vec4(sum / wsum);
         }
         """;
 
