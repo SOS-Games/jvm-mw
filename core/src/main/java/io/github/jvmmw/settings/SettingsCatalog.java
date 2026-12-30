@@ -177,8 +177,8 @@ public final class SettingsCatalog {
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "ssao"));
         table.add(new Entry("Custom", "ssao radius", Kind.FLOAT, "45",
                 SanitizerKind.CLAMP, 10, 60, SettingsScreen.Tab.CUSTOM, "ssaoRadius"));
-        table.add(new Entry("Custom", "ssao strength", Kind.FLOAT, "1",
-                SanitizerKind.CLAMP, 0, 3, SettingsScreen.Tab.CUSTOM, "ssaoStrength"));
+        table.add(new Entry("Custom", "ssao strength", Kind.FLOAT, "0.6",
+                SanitizerKind.CLAMP, 0, 0.8, SettingsScreen.Tab.CUSTOM, "ssaoStrength"));
         table.add(new Entry("Custom", "white background test", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "whiteBackground"));
         table.add(new Entry("Custom", "shadows", Kind.BOOL, "true",

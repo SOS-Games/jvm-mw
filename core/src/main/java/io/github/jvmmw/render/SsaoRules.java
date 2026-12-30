@@ -24,7 +24,7 @@ public final class SsaoRules {
     /** Default sample radius in TES units. */
     public static final float DEFAULT_RADIUS = 45f;
     /** Default occlusion strength: 1 takes the full tap average off. */
-    public static final float DEFAULT_STRENGTH = 1f;
+    public static final float DEFAULT_STRENGTH = 0.6f;
     /** Smallest accepted radius in TES units. */
     public static final float MIN_RADIUS = 1f;
     /** Largest accepted radius in TES units. */
@@ -32,7 +32,7 @@ public final class SsaoRules {
     /** Smallest accepted strength (0 = no darkening). */
     public static final float MIN_STRENGTH = 0f;
     /** Largest accepted strength; the shader clamps the result to 0..1. */
-    public static final float MAX_STRENGTH = 2f;
+    public static final float MAX_STRENGTH = 0.8f;
     /**
      * Surface offset in TES units: a tap counts as occluded only when the
      * real surface sits at least this far in front of the tap point, so a
