@@ -118,6 +118,35 @@ class EngineConsoleTest {
         assertEquals(before, DebugVars.exteriorViewDistance);
     }
 
+    // The menu sliders reach the renderer through this registry:
+    // a radius/fade write must land on the DebugVars fields the
+    // SSAO uniforms upload, clamped to the internal ceilings.
+    @Test
+    void ssaoRadiusAndFadeWritesLandClamped() {
+        io.github.sosgames.engine.core.DebugVars shared = io.github.sosgames.engine.core.DebugVars.shared();
+        float beforeRadius = DebugVars.ssaoRadius;
+        float beforeFade = DebugVars.ssaoFade;
+        try {
+            shared.set("ssaoRadius", "240");
+            assertEquals(240f, DebugVars.ssaoRadius);
+            shared.set("ssaoRadius", "99999");
+            assertEquals(DebugVars.ssaoRadiusMax, DebugVars.ssaoRadius);
+            shared.set("ssaoRadius", "10");
+            assertEquals(10f, DebugVars.ssaoRadius);
+            shared.set("ssaoFade", "6");
+            assertEquals(6f, DebugVars.ssaoFade);
+            shared.set("ssaoFade", "99");
+            assertEquals(io.github.jvmmw.render.SsaoRules.MAX_FADE, DebugVars.ssaoFade);
+            shared.set("ssaoFade", "0.25");
+            assertEquals(io.github.jvmmw.render.SsaoRules.MIN_FADE, DebugVars.ssaoFade);
+        } finally {
+            shared.set("ssaoRadius", Float.toString(beforeRadius));
+            shared.set("ssaoFade", Float.toString(beforeFade));
+        }
+        assertEquals(beforeRadius, DebugVars.ssaoRadius);
+        assertEquals(beforeFade, DebugVars.ssaoFade);
+    }
+
     @Test
     void timersUnboundUntilAPassTimerExists() {
         withGpuTimersOn(() -> {
