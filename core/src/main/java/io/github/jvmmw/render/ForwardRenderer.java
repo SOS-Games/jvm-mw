@@ -6412,8 +6412,12 @@ public final class ForwardRenderer {
                         continue;
                     }
                     float sampleDist = linearDepth(texture(u_gDepth, sampleUv).x);
-                    float rangeCheck = smoothstep(0.0, 1.0,
-                        u_radius / max(abs(centerDist - sampleDist), 1e-5));
+                    // Range credit: full while the tap depth is within one
+                    // radius of the center, fading smoothly to zero at three
+                    // radii, so occlusion eases out over metres instead of
+                    // cutting at a contour (the bridge slice).
+                    float rangeCheck = 1.0 - smoothstep(1.0, 3.0,
+                        abs(centerDist - sampleDist) / max(u_radius, 1e-5));
                     // Bias grows with distance: depth reconstruction and
                     // filtering error at long range otherwise exceeds the
                     // flat bias, every tap fails, and AO cuts to 1.0 along

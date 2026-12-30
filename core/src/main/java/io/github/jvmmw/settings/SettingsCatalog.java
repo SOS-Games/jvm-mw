@@ -175,8 +175,8 @@ public final class SettingsCatalog {
                 SanitizerKind.CLAMP, 0, 8, SettingsScreen.Tab.CUSTOM, "msaa"));
         table.add(new Entry("Custom", "ssao", Kind.BOOL, "true",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "ssao"));
-        table.add(new Entry("Custom", "ssao radius", Kind.FLOAT, "45",
-                SanitizerKind.CLAMP, 10, 60, SettingsScreen.Tab.CUSTOM, "ssaoRadius"));
+        table.add(new Entry("Custom", "ssao radius", Kind.FLOAT, "90",
+                SanitizerKind.CLAMP, 10, 240, SettingsScreen.Tab.CUSTOM, "ssaoRadius"));
         table.add(new Entry("Custom", "ssao strength", Kind.FLOAT, "0.6",
                 SanitizerKind.CLAMP, 0, 0.8, SettingsScreen.Tab.CUSTOM, "ssaoStrength"));
         table.add(new Entry("Custom", "white background test", Kind.BOOL, "false",
