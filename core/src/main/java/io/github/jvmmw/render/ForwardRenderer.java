@@ -6380,9 +6380,17 @@ public final class ForwardRenderer {
                 vec3 tangent = normalize(abs(normal.z) > 0.99
                     ? vec3(1.0, 0.0, 0.0) : cross(vec3(0.0, 0.0, 1.0), normal));
                 vec3 bitangent = cross(normal, tangent);
+                // Per-pixel kernel rotation (screen-space hash) so the fixed
+                // 16 taps do not stamp coherent streak fans everywhere.
+                float hash = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+                float ang = hash * 6.2831853;
+                float ca = cos(ang);
+                float sa = sin(ang);
                 float occluded = 0.0;
                 for (int i = 0; i < 16; i++) {
-                    vec3 offset = (tangent * u_kernel[i].x + bitangent * u_kernel[i].y
+                    vec2 kx = vec2(u_kernel[i].x * ca - u_kernel[i].y * sa,
+                        u_kernel[i].x * sa + u_kernel[i].y * ca);
+                    vec3 offset = (tangent * kx.x + bitangent * kx.y
                         + normal * u_kernel[i].z) * u_radius;
                     vec3 samplePos = centerPos + offset;
                     if (samplePos.z >= -1e-4) {

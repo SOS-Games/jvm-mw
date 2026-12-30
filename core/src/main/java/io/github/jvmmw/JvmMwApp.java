@@ -1519,6 +1519,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             ShotStep first = shotSteps.get(0);
             shotMode = true;
             shotSeq = true;
+            thirdPerson = true;
             shotTesX = first.x;
             shotTesY = first.y;
             shotTesZ = first.z;
@@ -18981,8 +18982,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         boolean due = shotDeadlineNanos >= 0 && now >= shotDeadlineNanos;
         boolean arrived = shotSeq && shotWalk && shotWalkArrived;
         boolean giveUp = shotStartNanos != 0 && now - shotStartNanos >= SHOT_GIVE_UP_NANOS;
-        if (due || arrived || giveUp) {
-            if (shotSeq && !giveUp) {
+        // Hard exit 10s after the cell first became ready, so a wedged step
+        // sequence can never hold the probe (or the user) hostage.
+        boolean hardDue = shotDeadlineNanos >= 0
+            && now - (shotDeadlineNanos - shotWaitNanos) >= 10_000_000_000L;
+        if (due || arrived || giveUp || hardDue) {
+            if (shotSeq && !giveUp && !hardDue) {
                 debugSnapshotTo("shotseq-" + shotStepIndex + ".txt");
                 advanceShotStep(now);
                 return;
