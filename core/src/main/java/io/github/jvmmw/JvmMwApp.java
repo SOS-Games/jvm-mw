@@ -1210,6 +1210,11 @@ public final class JvmMwApp extends ApplicationAdapter {
     //   walk <tesX> <tesY> <seconds> [yaw] [pitch]    walk there through the normal
     //                                                 Bullet movement (walls block),
     //                                                 dump on arrival or timeout
+    //   zoom <dist>                                   set third-person distance (the
+    //                                                 save load otherwise overwrites it)
+    //   cam  <glX> <glY> <glZ> <yaw> <pitch>          absolute GL camera override (the
+    //                                                 F3 dump camPos/camDir values), so a
+    //                                                 reported framing reproduces exactly
     // Blank lines and lines starting with # are skipped. First step must be tp.
     private boolean shotSeq;
     private final java.util.List<ShotStep> shotSteps = new java.util.ArrayList<>();
@@ -1220,6 +1225,12 @@ public final class JvmMwApp extends ApplicationAdapter {
     private float shotWalkTesX;
     private float shotWalkTesY;
     private boolean shotWalkArrived;
+    private boolean shotCamActive;
+    private float shotCamX;
+    private float shotCamY;
+    private float shotCamZ;
+    private float shotCamYaw;
+    private float shotCamPitch;
 
     private static final class ShotStep {
         int kind; // 0 tp, 1 look, 2 walk
@@ -1497,6 +1508,20 @@ public final class JvmMwApp extends ApplicationAdapter {
                         s.pitch = Float.parseFloat(p[2]);
                         s.seconds = waitSec;
                     }
+                    case "zoom" -> {
+                        s.kind = 3;
+                        s.x = Float.parseFloat(p[1]);
+                        s.seconds = waitSec;
+                    }
+                    case "cam" -> {
+                        s.kind = 4;
+                        s.x = Float.parseFloat(p[1]);
+                        s.y = Float.parseFloat(p[2]);
+                        s.z = Float.parseFloat(p[3]);
+                        s.yaw = Float.parseFloat(p[4]);
+                        s.pitch = Float.parseFloat(p[5]);
+                        s.seconds = waitSec;
+                    }
                     case "walk" -> {
                         s.kind = 2;
                         s.x = Float.parseFloat(p[1]);
@@ -1556,6 +1581,18 @@ public final class JvmMwApp extends ApplicationAdapter {
                 shotTesZ = s.z;
                 shotYaw = s.yaw;
                 shotPitch = s.pitch;
+                shotCamActive = false;
+            }
+            case 3 -> {
+                camDist = s.x;
+            }
+            case 4 -> {
+                shotCamX = s.x;
+                shotCamY = s.y;
+                shotCamZ = s.z;
+                shotCamYaw = s.yaw;
+                shotCamPitch = s.pitch;
+                shotCamActive = true;
             }
             case 1 -> {
                 shotYaw = s.yaw;
@@ -18385,6 +18422,20 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         camera.up.set(0, 1, 0);
         camera.update();
+        if (shotSeq && shotCamActive) {
+            // Absolute camera override (shotseq "cam" step): reproduce a
+            // reported framing exactly, independent of player position,
+            // zoom, or collision pull-in. Direction uses the updateLookDir
+            // convention (degrees, pitch negative looks down).
+            float radYaw = (float) Math.toRadians(shotCamYaw);
+            float radPitch = (float) Math.toRadians(shotCamPitch);
+            float cp = (float) Math.cos(radPitch);
+            camera.position.set(shotCamX, shotCamY, shotCamZ);
+            camera.direction.set(cp * (float) Math.sin(radYaw),
+                (float) Math.sin(radPitch), cp * (float) Math.cos(radYaw));
+            camera.up.set(0, 1, 0);
+            camera.update();
+        }
 
         Gdx.gl.glViewport(0, 0, Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         io.github.jvmmw.world.CalendarGlobals.tick(calendar, renderer.cycle, scriptGlobals, Gdx.graphics.getDeltaTime());
@@ -18825,6 +18876,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                 "eyeY=%.3f waterY=%.3f fogUnder=%d shaderUnder=%d camDist=%.1f%n",
                 renderer.surfaceEyeY, WaterMesh.HEIGHT,
                 renderer.fogUnder ? 1 : 0, renderer.shaderUnder ? 1 : 0, camDist));
+            snapshotBuf.append(String.format(java.util.Locale.US,
+                "camPos=%.1f,%.1f,%.1f camDir=%.4f,%.4f,%.4f win=%dx%d%n",
+                camera == null ? 0f : camera.position.x,
+                camera == null ? 0f : camera.position.y,
+                camera == null ? 0f : camera.position.z,
+                camera == null ? 0f : camera.direction.x,
+                camera == null ? 0f : camera.direction.y,
+                camera == null ? 0f : camera.direction.z,
+                Gdx.graphics.getWidth(), Gdx.graphics.getHeight()));
             if (loadedCell != null && loadedCell.hasSpawn) {
                 snapshotBuf.append("spawn inbound tes=(").append(loadedCell.spawnPos[0]).append(',')
                     .append(loadedCell.spawnPos[1]).append(',').append(loadedCell.spawnPos[2]).append(")\n");
