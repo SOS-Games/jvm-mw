@@ -410,4 +410,47 @@ class ScreenContainmentTest {
             check(dialog, stage, "count dialog at " + size[0] + "x" + size[1]);
         }
     }
+
+    /**
+     * Settings rows inside the scroll pane are exempt from the generic
+     * containment walk, so pin the pane fit directly: the rows table
+     * must not be wider than the pane viewport (overflow centers the
+     * content and clips label starts), and no label may be narrower
+     * than its text or start left of the pane.
+     */
+    @Test
+    void settingsRowsFitPaneWithoutTextOverflow() {
+        for (float[] size : SIZES) {
+            Skin skin = UiTestSupport.testSkin();
+            SettingsScreen screen = new SettingsScreen(skin, UiTestSupport.mockPanel(), null);
+            screen.setProvider(new io.github.jvmmw.settings.SettingsScreenProvider(
+                new io.github.jvmmw.settings.SettingsStore(
+                    io.github.jvmmw.settings.SettingsCatalog.slice1())));
+            screen.show();
+            Stage stage = UiTestSupport.layoutAt(screen, size[0], size[1]);
+            check(screen, stage, "settings at " + size[0] + "x" + size[1]);
+
+            List<com.badlogic.gdx.scenes.scene2d.ui.ScrollPane> panes =
+                UiTestSupport.findAll(screen.root(), com.badlogic.gdx.scenes.scene2d.ui.ScrollPane.class);
+            assertFalse(panes.isEmpty(), "settings list pane must exist");
+            com.badlogic.gdx.scenes.scene2d.ui.ScrollPane pane = panes.get(0);
+            pane.setScrollX(0f);
+            pane.setScrollY(0f);
+            stage.act(0f);
+            Table rows = (Table) pane.getWidget();
+            assertTrue(rows.getPrefWidth() <= pane.getWidth() - 18f,
+                "settings rows prefWidth " + rows.getPrefWidth() + " exceeds pane width "
+                    + pane.getWidth() + " at " + size[0] + "x" + size[1]);
+            Vector2 paneOrigin = pane.localToStageCoordinates(new Vector2(0f, 0f));
+            for (Label label : UiTestSupport.findAll(rows, Label.class)) {
+                assertTrue(label.getPrefWidth() <= label.getWidth() + 1f,
+                    "label '" + label.getText() + "' prefWidth " + label.getPrefWidth()
+                        + " exceeds its width " + label.getWidth());
+                Vector2 origin = label.localToStageCoordinates(new Vector2(0f, 0f));
+                assertTrue(origin.x >= paneOrigin.x - 1f,
+                    "label '" + label.getText() + "' starts left of the pane: label x="
+                        + origin.x + " pane x=" + paneOrigin.x);
+            }
+        }
+    }
 }

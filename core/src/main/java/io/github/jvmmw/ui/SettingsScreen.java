@@ -174,7 +174,7 @@ public final class SettingsScreen extends UiScreen {
         dialRows.clear();
         List<SettingEntry> entries = provider == null ? List.of() : provider.entries(tab);
         for (SettingEntry entry : entries) {
-            dialRows.add(new Label(entry.caption(), skin)).align(Align.left).width(210f);
+            dialRows.add(new Label(entry.caption(), skin)).align(Align.left).width(215f);
             if (entry.toggle()) {
                 TextButton toggle = new TextButton(entry.value() > 0.5f ? "On" : "Off", skin);
                 toggle.addListener(new ChangeListener() {
@@ -196,7 +196,7 @@ public final class SettingsScreen extends UiScreen {
                         }
                     }
                 });
-                dialRows.add(slider).width(160f).row();
+                dialRows.add(slider).width(130f).row();
             }
         }
         if (entries.isEmpty()) {
