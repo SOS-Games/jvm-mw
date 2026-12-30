@@ -272,6 +272,7 @@ public final class ForwardRenderer {
     private int uModel;
     private int uView;
     private int uLightDir;
+    private int uWhiteOut;
     private int uAmbientLight;
     private int uSunDiffuse;
     private int uFogEnabled;
@@ -726,6 +727,7 @@ public final class ForwardRenderer {
         final int uModel;
         final int uView;
         final int uLightDir;
+        final int uWhiteOut;
         final int uAmbientLight;
         final int uSunDiffuse;
         final int uFogEnabled;
@@ -799,6 +801,7 @@ public final class ForwardRenderer {
             uModel = Gdx.gl.glGetUniformLocation(program, "u_model");
             uView = Gdx.gl.glGetUniformLocation(program, "u_view");
             uLightDir = Gdx.gl.glGetUniformLocation(program, "u_lightDir");
+            uWhiteOut = Gdx.gl.glGetUniformLocation(program, "u_whiteOut");
             uAmbientLight = Gdx.gl.glGetUniformLocation(program, "u_ambientLight");
             uSunDiffuse = Gdx.gl.glGetUniformLocation(program, "u_sunDiffuse");
             uFogEnabled = Gdx.gl.glGetUniformLocation(program, "u_fogEnabled");
@@ -1926,6 +1929,7 @@ public final class ForwardRenderer {
         uModel = prog.uModel;
         uView = prog.uView;
         uLightDir = prog.uLightDir;
+        uWhiteOut = prog.uWhiteOut;
         uAmbientLight = prog.uAmbientLight;
         uSunDiffuse = prog.uSunDiffuse;
         uFogEnabled = prog.uFogEnabled;
@@ -1989,7 +1993,9 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform3f(uAmbientLight, lighting.ambient[0], lighting.ambient[1], lighting.ambient[2]);
             Gdx.gl.glUniform3f(uSunDiffuse, lighting.sunDiffuse[0], lighting.sunDiffuse[1], lighting.sunDiffuse[2]);
         }
-        bindFog(uFogEnabled, uFogStart, uFogScale, uFogColor, lighting, fogOff, underwater);
+        bindFog(uFogEnabled, uFogStart, uFogScale, uFogColor, lighting,
+            fogOff || DebugVars.whiteBackground, underwater);
+        Gdx.gl.glUniform1f(uWhiteOut, DebugVars.whiteBackground ? 1f : 0f);
     }
 
     /**
@@ -6065,6 +6071,7 @@ public final class ForwardRenderer {
         uniform int u_useDetail;
         uniform int u_useGlow;
         uniform vec3 u_lightDir;
+        uniform float u_whiteOut;
         uniform vec3 u_ambientLight;
         uniform vec3 u_sunDiffuse;
         uniform int u_pointCount;
@@ -6223,6 +6230,9 @@ public final class ForwardRenderer {
                 } else {
                     tex.rgb = mix(tex.rgb, u_fogColor, fogValue);
                 }
+            }
+            if (u_whiteOut != 0.0) {
+                tex.rgb = vec3(1.0);
             }
             frag = tex;
         }

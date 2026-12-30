@@ -17,7 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * programs (docs/shadows.md). Hashes were taken from the world fragment
  * variants before the SHADOWS splice existed; rebaselined when the
  * additive-terrain fog fade (u_fogAdditive), the 16-light cap, and
- * the grass fade uniforms (u_grassFade*, Batch AL) landed.
+ * the grass fade uniforms (u_grassFade*, Batch AL) landed, and again
+ * for the whiteBackground test uniform (u_whiteOut) landing.
  */
 class ShadowVariantTest {
     private static String sha256(String text) {
@@ -51,9 +52,9 @@ class ShadowVariantTest {
             Files.writeString(Path.of(rebaseline), String.join("\n", hashes) + "\n");
             return;
         }
-        assertEquals("54f7ec496a48f25ad1f55db4c7f78713a847de5be44e76bfc37ef92db54b0a43", hashes[0]);
-        assertEquals("90b7d32b05e28b9ec964fd9e244028b53cc6a1fab0246bb0d1520facfd7001ff", hashes[1]);
-        assertEquals("0ca6d482b4e126bb86cb673f6585942cd0bf8df09cf2e1b0dccdcab063588124", hashes[2]);
+        assertEquals("b7271fd348c18292051704baa014b48f6219165346a19978cbed8d80473fd906", hashes[0]);
+        assertEquals("fb2119e87387690ac52fbb5b97a5f7b914521e9f332b6f5e3e445627988d7479", hashes[1]);
+        assertEquals("266a2211a74d369cc1d9f36437935d0d097c2b6b4f61c57ffd3d0ff2acad8b82", hashes[2]);
     }
 
     @Test

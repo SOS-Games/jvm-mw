@@ -103,6 +103,9 @@ public final class DebugVars {
     /** SSAO strength, 0..2 (SsaoRules.DEFAULT_STRENGTH). Live. */
     public static float ssaoStrength = f("ssaoStrength", io.github.jvmmw.render.SsaoRules.DEFAULT_STRENGTH);
 
+    /** White-background test mode: flat white world + fog off, isolating AO darkening. Live. */
+    public static boolean whiteBackground = b("whiteBackground", false);
+
     /**
      * Bloom post pass on/off. On by default like ssao/msaa: a half-res
      * bright-pass plus separable blur adds glow at present (upstream's
@@ -482,6 +485,7 @@ public final class DebugVars {
         shared.register("ssao", () -> ssao ? "1" : "0", DebugVars::writeSsao);
         shared.register("ssaoRadius", () -> Float.toString(ssaoRadius), DebugVars::writeSsaoRadius);
         shared.register("ssaoStrength", () -> Float.toString(ssaoStrength), DebugVars::writeSsaoStrength);
+        shared.register("whiteBackground", () -> whiteBackground ? "1" : "0", DebugVars::writeWhiteBackground);
         shared.register("bloom", () -> bloom ? "1" : "0", DebugVars::writeBloom);
         shared.register("bloomThreshold", () -> Float.toString(bloomThreshold), DebugVars::writeBloomThreshold);
         shared.register("bloomStrength", () -> Float.toString(bloomStrength), DebugVars::writeBloomStrength);
@@ -593,6 +597,10 @@ public final class DebugVars {
 
     private static void writeSsao(String raw) {
         ssao = parseOn(raw);
+    }
+
+    private static void writeWhiteBackground(String raw) {
+        whiteBackground = parseOn(raw);
     }
 
     private static void writeSsaoRadius(String raw) {
