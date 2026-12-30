@@ -474,6 +474,7 @@ public final class ForwardRenderer {
     private int uSsaoRadius;
     private int uSsaoStrength;
     private int uSsaoBias;
+    private int uSsaoFade;
     private int compositeProgram;
     private int uCompositeScene;
     private int uCompositeAo;
@@ -5327,6 +5328,7 @@ public final class ForwardRenderer {
             uSsaoRadius = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_radius");
             uSsaoStrength = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_strength");
             uSsaoBias = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_bias");
+            uSsaoFade = Gdx.gl.glGetUniformLocation(ssaoProgram, "u_fade");
             uBlurAo = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_ao");
             uBlurDepth = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_depth");
             uBlurDir = Gdx.gl.glGetUniformLocation(ssaoBlurProgram, "u_dir");
@@ -5584,6 +5586,7 @@ public final class ForwardRenderer {
             Gdx.gl.glUniform1f(uSsaoRadius, SsaoRules.clampRadius(DebugVars.ssaoRadius, DebugVars.ssaoRadiusMax));
             Gdx.gl.glUniform1f(uSsaoStrength, SsaoRules.clampStrength(DebugVars.ssaoStrength, DebugVars.ssaoStrengthMax));
             Gdx.gl.glUniform1f(uSsaoBias, SsaoRules.BIAS);
+            Gdx.gl.glUniform1f(uSsaoFade, SsaoRules.clampFade(DebugVars.ssaoFade));
             Gdx.gl30.glBindVertexArray(fsVao);
             Gdx.gl.glDrawArrays(GL20.GL_TRIANGLES, 0, 3);
             Gdx.gl30.glBindVertexArray(0);
@@ -6366,6 +6369,7 @@ public final class ForwardRenderer {
         uniform float u_radius;
         uniform float u_strength;
         uniform float u_bias;
+        uniform float u_fade;
         out vec4 frag;
         float linearDepth(float d) {
             float n = max(u_nearFar.x, 1e-4);
@@ -6413,10 +6417,11 @@ public final class ForwardRenderer {
                     }
                     float sampleDist = linearDepth(texture(u_gDepth, sampleUv).x);
                     // Range credit: full while the tap depth is within one
-                    // radius of the center, fading smoothly to zero at three
-                    // radii, so occlusion eases out over metres instead of
-                    // cutting at a contour (the bridge slice).
-                    float rangeCheck = 1.0 - smoothstep(1.0, 3.0,
+                    // radius of the center, fading smoothly to zero at
+                    // u_fade radii (menu "ssao fade"), so occlusion eases
+                    // out over metres instead of cutting at a contour
+                    // (the bridge slice).
+                    float rangeCheck = 1.0 - smoothstep(1.0, max(u_fade, 1.05),
                         abs(centerDist - sampleDist) / max(u_radius, 1e-5));
                     // Bias grows with distance: depth reconstruction and
                     // filtering error at long range otherwise exceeds the

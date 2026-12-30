@@ -65,12 +65,12 @@ class SettingsStoreTest {
         assertEquals(0.0, rainDetail.sanitizerMin());
         assertEquals(2.0, rainDetail.sanitizerMax());
         assertEquals("rainRippleDetail", rainDetail.debugVarsKey());
-        assertEquals(88, catalog.entries().size());
+        assertEquals(87, catalog.entries().size());
         assertEquals(21, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.VIDEO).size());
         assertEquals(7, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.AUDIO).size());
         assertEquals(8, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.CONTROLS).size());
-        assertEquals(39, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.CUSTOM).size());
+        assertEquals(38, catalog.entriesForTab(io.github.jvmmw.ui.SettingsScreen.Tab.CUSTOM).size());
     }
 
     // Defaults -> user override (settings.cpp:201-214): fresh read

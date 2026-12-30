@@ -109,6 +109,9 @@ public final class DebugVars {
     /** SSAO strength ceiling (menu "ssao strength max"). Live. */
     public static float ssaoStrengthMax = f("ssaoStrengthMax", io.github.jvmmw.render.SsaoRules.MAX_STRENGTH);
 
+    /** SSAO range fade in radii: occlusion credit reaches zero at ssaoRadius x ssaoFade of depth difference (menu "ssao fade"). Live. */
+    public static float ssaoFade = f("ssaoFade", io.github.jvmmw.render.SsaoRules.DEFAULT_FADE);
+
     /** White-background test mode: flat white world + fog off, isolating AO darkening. Live. */
     public static boolean whiteBackground = b("whiteBackground", false);
 
@@ -493,6 +496,7 @@ public final class DebugVars {
         shared.register("ssaoStrength", () -> Float.toString(ssaoStrength), DebugVars::writeSsaoStrength);
         shared.register("ssaoRadiusMax", () -> Float.toString(ssaoRadiusMax), DebugVars::writeSsaoRadiusMax);
         shared.register("ssaoStrengthMax", () -> Float.toString(ssaoStrengthMax), DebugVars::writeSsaoStrengthMax);
+        shared.register("ssaoFade", () -> Float.toString(ssaoFade), DebugVars::writeSsaoFade);
         shared.register("whiteBackground", () -> whiteBackground ? "1" : "0", DebugVars::writeWhiteBackground);
         shared.register("bloom", () -> bloom ? "1" : "0", DebugVars::writeBloom);
         shared.register("bloomThreshold", () -> Float.toString(bloomThreshold), DebugVars::writeBloomThreshold);
@@ -636,6 +640,14 @@ public final class DebugVars {
             if (Float.isFinite(v)) {
                 ssaoStrengthMax = Math.max(0f, Math.min(2f, v));
             }
+        } catch (RuntimeException ignored) {
+            // Keep the current value.
+        }
+    }
+
+    private static void writeSsaoFade(String raw) {
+        try {
+            ssaoFade = io.github.jvmmw.render.SsaoRules.clampFade(Float.parseFloat(raw.trim()));
         } catch (RuntimeException ignored) {
             // Keep the current value.
         }
@@ -1160,6 +1172,7 @@ public final class DebugVars {
             .append(" ssaoStrength=").append(ssaoStrength)
             .append(" ssaoRadiusMax=").append(ssaoRadiusMax)
             .append(" ssaoStrengthMax=").append(ssaoStrengthMax)
+            .append(" ssaoFade=").append(ssaoFade)
             .append(" bloom=").append(bloom ? 1 : 0)
             .append(" bloomThreshold=").append(bloomThreshold)
             .append(" bloomStrength=").append(bloomStrength)

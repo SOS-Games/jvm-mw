@@ -69,6 +69,14 @@ class SsaoRulesTest {
     }
 
     @Test
+    void fadeClampsToRange() {
+        assertEquals(SsaoRules.DEFAULT_FADE, SsaoRules.clampFade(SsaoRules.DEFAULT_FADE));
+        assertEquals(SsaoRules.MIN_FADE, SsaoRules.clampFade(0f));
+        assertEquals(SsaoRules.MAX_FADE, SsaoRules.clampFade(99f));
+        assertEquals(SsaoRules.DEFAULT_FADE, SsaoRules.clampFade(Float.NaN));
+    }
+
+    @Test
     void strengthClampsToRange() {
         assertEquals(SsaoRules.DEFAULT_STRENGTH, SsaoRules.clampStrength(SsaoRules.DEFAULT_STRENGTH));
         assertEquals(SsaoRules.MIN_STRENGTH, SsaoRules.clampStrength(-1f));

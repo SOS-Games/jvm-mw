@@ -34,6 +34,12 @@ public final class SsaoRules {
     public static final float MIN_STRENGTH = 0f;
     /** Largest accepted strength; the shader clamps the result to 0..1. */
     public static final float MAX_STRENGTH = 0.8f;
+    /** Default range fade: credit reaches zero at this many radii of depth difference. */
+    public static final float DEFAULT_FADE = 3f;
+    /** Smallest accepted fade (in radii). */
+    public static final float MIN_FADE = 1f;
+    /** Largest accepted fade (in radii). */
+    public static final float MAX_FADE = 6f;
     /**
      * Surface offset in TES units: a tap counts as occluded only when the
      * real surface sits at least this far in front of the tap point, so a
@@ -100,6 +106,14 @@ public final class SsaoRules {
      * menu's ssao strength max); non-finite strength takes the default,
      * non-finite or negative cap falls back to {@link #MAX_STRENGTH}.
      */
+    /** Fade clamped to [{@link #MIN_FADE}, {@link #MAX_FADE}]; non-finite takes the default. */
+    public static float clampFade(float fade) {
+        if (!Float.isFinite(fade)) {
+            return DEFAULT_FADE;
+        }
+        return Math.max(MIN_FADE, Math.min(MAX_FADE, fade));
+    }
+
     public static float clampStrength(float strength, float cap) {
         if (!Float.isFinite(strength)) {
             return DEFAULT_STRENGTH;

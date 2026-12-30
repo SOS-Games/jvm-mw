@@ -78,6 +78,10 @@ public final class SettingsScreen extends UiScreen {
         ScrollPane list = new ScrollPane(dialRows, skin);
         list.setFadeScrollBars(false);
         list.setScrollingDisabled(true, false);
+        // No drag-to-scroll: a mouse-down drag on a slider must adjust
+        // the slider, never drag the list out from under the pointer.
+        // Wheel (hoverScrollFocus) and the scrollbar still scroll.
+        list.setFlickScroll(false);
         hoverScrollFocus(list);
 
         TextButton okButton = new TextButton("OK", skin);
@@ -188,16 +192,19 @@ public final class SettingsScreen extends UiScreen {
             } else {
                 Slider slider = new Slider(entry.min(), entry.max(), 0.01f, false, skin);
                 slider.setValue(entry.value());
+                Label valueLabel = new Label(formatSettingValue(entry.value()), skin);
                 slider.addListener(new ChangeListener() {
                     @Override
                     public void changed(ChangeEvent event, com.badlogic.gdx.scenes.scene2d.Actor actor) {
                         // No rebuild here: recreating the row mid-drag would drop the slider.
+                        valueLabel.setText(formatSettingValue(slider.getValue()));
                         if (provider != null) {
                             provider.apply(entry.id(), slider.getValue());
                         }
                     }
                 });
-                dialRows.add(slider).width(130f).padLeft(6f).padBottom(3f).row();
+                dialRows.add(slider).width(80f).padLeft(6f).padBottom(3f);
+                dialRows.add(valueLabel).width(52f).padLeft(6f).padBottom(3f).row();
             }
         }
         if (entries.isEmpty()) {
@@ -210,6 +217,32 @@ public final class SettingsScreen extends UiScreen {
             provider.apply(settingId, value);
         }
         rebuild();
+    }
+
+    /**
+     * Slider value readout text: integers plain, fractions trimmed
+     * to the precision their magnitude can show ("0.85", "2500.5",
+     * "0.0008"). Pure helper for headless tests.
+     */
+    static String formatSettingValue(float v) {
+        if (!Float.isFinite(v)) {
+            return "0";
+        }
+        double rounded = Math.rint(v);
+        if (Math.abs(v - rounded) < 1e-4) {
+            return Long.toString((long) rounded);
+        }
+        double a = Math.abs(v);
+        int decimals = a >= 100 ? 1 : a >= 10 ? 2 : a >= 1 ? 3 : 4;
+        String s = String.format(java.util.Locale.US, "%." + decimals + "f", v);
+        int end = s.length();
+        while (end > 0 && s.charAt(end - 1) == '0') {
+            end--;
+        }
+        if (end > 0 && s.charAt(end - 1) == '.') {
+            end--;
+        }
+        return s.substring(0, end);
     }
 
     /** Tab caption; pure helper for headless tests. */

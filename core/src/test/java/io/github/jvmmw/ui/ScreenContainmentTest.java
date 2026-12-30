@@ -546,6 +546,26 @@ class ScreenContainmentTest {
     }
 
     @Test
+    void sliderValueReadoutsFormatPlainly() {
+        org.junit.jupiter.api.Assertions.assertEquals("90",
+            SettingsScreen.formatSettingValue(90f));
+        org.junit.jupiter.api.Assertions.assertEquals("7168",
+            SettingsScreen.formatSettingValue(7168f));
+        org.junit.jupiter.api.Assertions.assertEquals("2500.5",
+            SettingsScreen.formatSettingValue(2500.5f));
+        org.junit.jupiter.api.Assertions.assertEquals("0.85",
+            SettingsScreen.formatSettingValue(0.85f));
+        org.junit.jupiter.api.Assertions.assertEquals("0.6",
+            SettingsScreen.formatSettingValue(0.6f));
+        org.junit.jupiter.api.Assertions.assertEquals("0.0008",
+            SettingsScreen.formatSettingValue(0.0008f));
+        org.junit.jupiter.api.Assertions.assertEquals("-1",
+            SettingsScreen.formatSettingValue(-1f));
+        org.junit.jupiter.api.Assertions.assertEquals("0",
+            SettingsScreen.formatSettingValue(Float.NaN));
+    }
+
+    @Test
     void settingsElementsKeepMinimumSpacing() {
         for (float[] size : SIZES) {
             Skin skin = UiTestSupport.testSkin();

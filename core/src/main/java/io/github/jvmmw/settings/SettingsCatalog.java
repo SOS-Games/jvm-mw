@@ -173,21 +173,21 @@ public final class SettingsCatalog {
                 SanitizerKind.CLAMP, 1, 16, SettingsScreen.Tab.CUSTOM, "textureAnisotropy"));
         table.add(new Entry("Custom", "msaa", Kind.INT, "4",
                 SanitizerKind.CLAMP, 0, 8, SettingsScreen.Tab.CUSTOM, "msaa"));
-        // SSAO group (Custom tab): toggle, radius, radius ceiling,
-        // strength, strength ceiling — one contiguous block so the
-        // whole effect reads together and the clamps are menu-editable
-        // instead of compile-time. The radius/strength sliders track
-        // the live ceilings (SettingsScreenProvider.displayRange).
+        // SSAO group (Custom tab): toggle, radius, strength, fade —
+        // one contiguous block. Fade is in radii: occlusion credit
+        // reaches zero at radius x fade of depth difference, which is
+        // the contour the bridge slice showed. The radius/strength
+        // ceilings stay internal (DebugVars.ssaoRadiusMax /
+        // ssaoStrengthMax, sysprop-settable) so the menu sliders end
+        // at sensible fixed ranges.
         table.add(new Entry("SSAO", "ssao", Kind.BOOL, "true",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "ssao"));
         table.add(new Entry("SSAO", "ssao radius", Kind.FLOAT, "90",
-                SanitizerKind.CLAMP, 10, 1000, SettingsScreen.Tab.CUSTOM, "ssaoRadius"));
-        table.add(new Entry("SSAO", "ssao radius max", Kind.FLOAT, "240",
-                SanitizerKind.CLAMP, 10, 1000, SettingsScreen.Tab.CUSTOM, "ssaoRadiusMax"));
+                SanitizerKind.CLAMP, 10, 240, SettingsScreen.Tab.CUSTOM, "ssaoRadius"));
         table.add(new Entry("SSAO", "ssao strength", Kind.FLOAT, "0.6",
-                SanitizerKind.CLAMP, 0, 2, SettingsScreen.Tab.CUSTOM, "ssaoStrength"));
-        table.add(new Entry("SSAO", "ssao strength max", Kind.FLOAT, "0.8",
-                SanitizerKind.CLAMP, 0, 2, SettingsScreen.Tab.CUSTOM, "ssaoStrengthMax"));
+                SanitizerKind.CLAMP, 0, 0.8, SettingsScreen.Tab.CUSTOM, "ssaoStrength"));
+        table.add(new Entry("SSAO", "ssao fade", Kind.FLOAT, "3",
+                SanitizerKind.CLAMP, 1, 6, SettingsScreen.Tab.CUSTOM, "ssaoFade"));
         table.add(new Entry("Custom", "white background test", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "whiteBackground"));
         table.add(new Entry("Custom", "shadows", Kind.BOOL, "true",
