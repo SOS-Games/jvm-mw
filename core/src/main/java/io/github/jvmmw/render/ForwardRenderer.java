@@ -6414,7 +6414,12 @@ public final class ForwardRenderer {
                     float sampleDist = linearDepth(texture(u_gDepth, sampleUv).x);
                     float rangeCheck = smoothstep(0.0, 1.0,
                         u_radius / max(abs(centerDist - sampleDist), 1e-5));
-                    if (sampleDist < -samplePos.z - u_bias) {
+                    // Bias grows with distance: depth reconstruction and
+                    // filtering error at long range otherwise exceeds the
+                    // flat bias, every tap fails, and AO cuts to 1.0 along
+                    // a straight distance contour (the bridge slice).
+                    float bias = u_bias + centerDist * 0.002;
+                    if (sampleDist < -samplePos.z - bias) {
                         occluded += rangeCheck * tapW;
                     }
                 }
