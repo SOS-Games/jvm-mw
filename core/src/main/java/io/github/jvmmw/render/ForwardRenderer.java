@@ -6387,7 +6387,14 @@ public final class ForwardRenderer {
                 float ca = cos(ang);
                 float sa = sin(ang);
                 float occluded = 0.0;
+                float wsum = 0.0;
                 for (int i = 0; i < 16; i++) {
+                    // Length-weighted taps: far taps count less, so occlusion
+                    // fades across the radius instead of cutting off at it
+                    // (the visible ring edge around every occluder).
+                    float tapLen = length(u_kernel[i]);
+                    float tapW = 1.0 - 0.85 * tapLen;
+                    wsum += tapW;
                     vec2 kx = vec2(u_kernel[i].x * ca - u_kernel[i].y * sa,
                         u_kernel[i].x * sa + u_kernel[i].y * ca);
                     vec3 offset = (tangent * kx.x + bitangent * kx.y
@@ -6404,10 +6411,10 @@ public final class ForwardRenderer {
                     float rangeCheck = smoothstep(0.0, 1.0,
                         u_radius / max(abs(centerDist - sampleDist), 1e-5));
                     if (sampleDist < -samplePos.z - u_bias) {
-                        occluded += rangeCheck;
+                        occluded += rangeCheck * tapW;
                     }
                 }
-                ao = clamp(1.0 - u_strength * (occluded / 16.0), 0.0, 1.0);
+                ao = clamp(1.0 - u_strength * (occluded / max(wsum, 1e-5)), 0.0, 1.0);
             }
             frag = vec4(ao);
         }
