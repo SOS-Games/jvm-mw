@@ -1459,6 +1459,8 @@ public final class ForwardRenderer {
             if (ssaoPrimed) {
                 runSsaoPass(cam);
             }
+            dumpStep("06-ssao-ao");
+            dumpStep("06b-ssao-prepass");
             Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
             Gdx.gl.glFrontFace(GL20.GL_CCW);
             if (glCache.bindProgram(0)) {
@@ -2711,10 +2713,12 @@ public final class ForwardRenderer {
         registry.register("03-opaque", "scene", "color");
         registry.register("04-water", "scene", "color");
         registry.register("05-alpha", "scene", "color");
+        registry.register("06-ssao-ao", "ssao-ao", "color");
+        registry.register("06b-ssao-prepass", "ssao-prepass", "color");
         registry.register("06-reflect-sky", "reflect", "color");
         registry.register("07-reflect-terrain", "reflect", "color");
         registry.register("08-reflect-opaque", "reflect", "color");
-        registry.setLatchStep("05-alpha");
+        registry.setLatchStep("06b-ssao-prepass");
         return registry;
     }
 
@@ -2756,6 +2760,15 @@ public final class ForwardRenderer {
     }
 
     /** Listener capture for one fired step. The PNG writer stays in this renderer. */
+    /** Restore the scene FBO + viewport after a step dump read another target. */
+    private void rebindSceneAfterStepDump() {
+        int w = Gdx.graphics.getWidth();
+        int h = Gdx.graphics.getHeight();
+        Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,
+            floatDepth && sceneTarget != null ? fboBackend.fbo(sceneTarget.handle()) : 0);
+        Gdx.gl.glViewport(0, 0, Math.max(w, 1), Math.max(h, 1));
+    }
+
     private void captureStep(io.github.sosgames.engine.threed.StepRegistry.Step step) {
         String name = step.name();
         if ("00-shadow-depth".equals(name)) {
@@ -2771,6 +2784,22 @@ public final class ForwardRenderer {
             dumpColorTarget(reflectTarget, "build/step-" + name + ".png");
             Gdx.gl30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboBackend.fbo(reflectTarget.handle()));
             Gdx.gl.glViewport(0, 0, reflectTarget.width(), reflectTarget.height());
+            return;
+        }
+        if ("ssao-ao".equals(step.target())) {
+            if (aoTarget == null) {
+                return;
+            }
+            dumpColorTarget(aoTarget, "build/step-" + name + ".png");
+            rebindSceneAfterStepDump();
+            return;
+        }
+        if ("ssao-prepass".equals(step.target())) {
+            if (prepassTarget == null) {
+                return;
+            }
+            dumpColorTarget(prepassTarget, "build/step-" + name + ".png");
+            rebindSceneAfterStepDump();
             return;
         }
         dumpColorTarget(sceneTarget, "build/step-" + name + ".png");
@@ -5191,7 +5220,10 @@ public final class ForwardRenderer {
      * main-view list; the reflection walk already finished earlier.
      */
     private boolean prepareSsaoFrame(PerspectiveCamera cam) {
-        if (!DebugVars.ssao || ssaoBroken || !floatDepth || sceneTarget == null) {
+        // Underwater the 120u hemisphere fans read as spreading shadows under
+        // floating actors and around posts (step-06-ssao-ao), so SSAO rests
+        // below the surface like shadow receiving does.
+        if (!DebugVars.ssao || fogUnder || ssaoBroken || !floatDepth || sceneTarget == null) {
             return false;
         }
         int w = Gdx.graphics.getWidth();
