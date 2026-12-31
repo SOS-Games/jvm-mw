@@ -40,6 +40,35 @@ public final class MeshInstance {
      */
     public float[] skinBones16;
 
+    /**
+     * Upstream skin-to-skeleton matrix (RigGeometry::updateSkinToSkelMatrix):
+     * inverse of the live skeleton chain world from the skeleton root down
+     * to (excluding) this skin's root bone, applied left of skinT in every
+     * final bone matrix. Null when the chain is trivial (skin root is the
+     * top bone), which is the usual character case upstream.
+     */
+    public Matrix4 skinToSkel;
+
+    /**
+     * FP only: per-bone file inverse binds used as
+     * {@code boneWorld * fpInvBind[b]} with no skinT. The plain skinT
+     * formula conjugates the embedded-vs-live skeleton delta into a
+     * large FP displacement; bone-local placement is exact at bind.
+     * Null = standard formula (all TP skins).
+     */
+    public Matrix4[] fpInvBind;
+
+    /**
+     * TP only: per-bone repaired inverse binds used in the standard
+     * formula ({@code skinT * boneWorld * invBindRepair[b]}). Repairs
+     * correct file inverse binds authored against an embedded skeleton
+     * that differs from the live TP skeleton (racial forearm skins were
+     * displaced up to ~120u from their bones). Null = file inverse binds.
+     */
+    public Matrix4[] invBindRepair;
+
+
+
     /** True after a CPU {@link #reskin} uploaded posed verts into the VBO. */
     private boolean vboPosed;
 
@@ -60,8 +89,14 @@ public final class MeshInstance {
         if (bindNorms.length > 0) {
             System.arraycopy(bindNorms, 0, workNorms, 0, bindNorms.length);
         }
-        int skinResult = Skinning.apply(skinNif, skinGeom, workVerts,
-            workNorms.length == 0 ? null : workNorms, boneWorld);
+        int skinResult = fpInvBind != null
+            ? Skinning.apply(skinNif, skinGeom, workVerts,
+                workNorms.length == 0 ? null : workNorms, boneWorld, fpInvBind)
+            : invBindRepair != null
+                ? Skinning.apply(skinNif, skinGeom, workVerts,
+                    workNorms.length == 0 ? null : workNorms, boneWorld, invBindRepair, true)
+                : Skinning.apply(skinNif, skinGeom, workVerts,
+                    workNorms.length == 0 ? null : workNorms, boneWorld, skinToSkel);
         int n = workVerts.length / 3;
         for (int i = 0; i < n; i++) {
             int o = i * MeshGpu.STRIDE_FLOATS;
@@ -96,7 +131,7 @@ public final class MeshInstance {
         if (skinBones16 == null || skinBones16.length < SkinBoneRules.MAX_FLOATS) {
             skinBones16 = new float[SkinBoneRules.MAX_FLOATS];
         }
-        SkinBoneRules.bake(weights, boneWorld, skinBones16);
+        SkinBoneRules.bake(weights, boneWorld, skinBones16, skinToSkel, fpInvBind, invBindRepair);
         if (vboPosed) {
             restoreRawVbo();
         }

@@ -1237,6 +1237,7 @@ public final class NpcMannequin {
         NpcActor actor = new NpcActor(placed, skeleton, boneNodes);
         actor.armorSlotNodes.putAll(slotNodes);
         actor.bindBoneWorld = bindBoneWorld;
+
         actor.skinPartsShown.addAll(skinShown);
         actor.vitals = io.github.jvmmw.actor.ActorVitals.fromNpc(npc);
         actor.stats = ActorStats.fromNpc(npc);
@@ -1275,6 +1276,77 @@ public final class NpcMannequin {
         actor.heldRangedShown = actor.weaponObj == null;
         applyHeldStance(actor);
         collectSkins(placed, actor.skins);
+        // Upstream skin-to-skeleton term (RigGeometry::updateSkinToSkelMatrix):
+        // inverse of the live chain world from the skeleton root down to
+        // (excluding) each skin's root bone. Null when trivial.
+        for (MeshInstance skinInst : actor.skins) {
+            skinInst.skinToSkel = computeSkinToSkel(skinInst, skeleton);
+        }
+        if (firstPerson) {
+            // FP placement: file inverse binds are authored against the
+            // embedded skeleton; the plain skinT formula conjugates the
+            // embedded-vs-live delta into a large displacement on the FP
+            // skeleton. boneWorld * invBind (no skinT) places verts from
+            // bone-local coords directly, exact at bind and rigid per bone.
+            for (MeshInstance skinInst : actor.skins) {
+                io.github.jvmmw.nif.SkinWeights w = skinInst.mesh == null ? null : skinInst.mesh.skinWeights;
+                if (w == null) {
+                    continue;
+                }
+                Matrix4[] ov = new Matrix4[w.boneCount];
+                for (int b = 0; b < w.boneCount; b++) {
+                    ov[b] = new Matrix4(w.inverseBind(b));
+                }
+                skinInst.fpInvBind = ov;
+            }
+        } else {
+            // TP repair: same embedded-vs-live mismatch displaces racial
+            // skins in TP (hidden under armor). Correct each inverse bind
+            // so bind placement is bone-local: repaired =
+            // inv(TPbind) * inv(skinT) * TPbind * invBind. Identity skinT
+            // skins are unchanged by construction; skip them outright.
+            try {
+                SceneNode tpSkel = cloneTree(skeleton(defaultSkel));
+                tpSkel.updateWorld(id);
+                Map<String, Matrix4> tpBind = new HashMap<>();
+                collectBones(tpSkel, tpBind, new HashMap<>());
+                for (MeshInstance skinInst : actor.skins) {
+                    io.github.jvmmw.nif.SkinWeights w = skinInst.mesh == null ? null : skinInst.mesh.skinWeights;
+                    if (w == null) {
+                        continue;
+                    }
+                    Matrix4 sT = w.skinMatrix();
+                    boolean skinTIdentity = true;
+                    for (int i = 0; i < 16; i++) {
+                        float want = i == 0 || i == 5 || i == 10 || i == 15 ? 1f : 0f;
+                        if (Math.abs(sT.val[i] - want) > 1e-4f) {
+                            skinTIdentity = false;
+                            break;
+                        }
+                    }
+                    if (skinTIdentity) {
+                        continue;
+                    }
+                    Matrix4 invSkinT = new Matrix4(sT).inv();
+                    Matrix4[] rep = new Matrix4[w.boneCount];
+                    boolean ok = true;
+                    for (int b = 0; b < w.boneCount; b++) {
+                        String key = w.boneNameKey(b);
+                        Matrix4 tb = key == null ? null : tpBind.get(key);
+                        if (tb == null) {
+                            ok = false;
+                            break;
+                        }
+                        rep[b] = new Matrix4(tb).inv().mul(invSkinT).mul(tb).mul(w.inverseBind(b));
+                    }
+                    if (ok) {
+                        skinInst.invBindRepair = rep;
+                    }
+                }
+            } catch (Exception e) {
+                // TP skeleton unavailable: skins keep file inverse binds.
+            }
+        }
         if (firstPerson) {
             // FP base anim is xbase_anim.1st (npcanimation.cpp:499-502
             // @ f4bec41); its kf is meshes/xbase_anim.1st.kf.
@@ -10373,20 +10445,28 @@ public final class NpcMannequin {
         if (mesh == null || mesh.isEmpty() || !TestData.vfsExists(mesh)) {
             return null;
         }
-        String filter = type == PRT_HAIR ? "hair" : bone;
+        // Upstream weapon attach (npcanimation.cpp:780-790 @ f4bec41): the
+        // weapon-type bone (bow: Weapon Bone Left) replaces the Weapon
+        // Bone fallback only when the live skeleton has that node. The FP
+        // skeleton has no Weapon Bone Left, so bows fall back to Weapon Bone.
+        String effBone = bone;
+        if (type == PRT_WEAPON && !boneNodes.containsKey(bone.toLowerCase(Locale.ROOT))) {
+            effBone = PART_BONE[type];
+        }
+        String filter = type == PRT_HAIR ? "hair" : effBone;
         PartNif part = partNif(mesh);
         if (part.builder.isSkeleton()) {
             part.builder.copyMatchingSkinned(filter, boneWorld, actor, ownedGpus);
             return null;
         }
-        SceneNode attach = boneNodes.get(bone.toLowerCase(Locale.ROOT));
+        SceneNode attach = boneNodes.get(effBone.toLowerCase(Locale.ROOT));
         if (attach == null) {
             return null;
         }
         SceneNode clone = cloneTree(part.rigid);
         Vector3 offset = findBoneOffset(clone);
         stripBoneOffset(clone);
-        boolean left = bone.contains("Left");
+        boolean left = effBone.contains("Left");
         SceneNode wrap = new SceneNode();
         wrap.name = "attach:" + filter;
         wrap.local.idt();
@@ -10760,6 +10840,53 @@ public final class NpcMannequin {
      */
     static boolean gpuSkinningEnabled() {
         return DebugVars.gpuSkinning;
+    }
+
+    /**
+     * Skin-to-skeleton matrix for one skin (upstream RigGeometry): inverse
+     * of the bind chain world from the live skeleton root down to excluding
+     * the skin's root bone (NiSkinInstance root). Null when the chain is
+     * trivial (root bone at the top) or the inverse is near identity.
+     */
+    private Matrix4 computeSkinToSkel(MeshInstance skin, SceneNode liveSkeleton) {
+        try {
+            io.github.jvmmw.nif.NifRecord skinRec = skin.skinNif.get(skin.skinGeom.skin);
+            if (!(skinRec instanceof io.github.jvmmw.nif.NiSkinInstance skinInst)) {
+                return null;
+            }
+            Object rootRec = skin.skinNif.get(skinInst.root);
+            if (!(rootRec instanceof io.github.jvmmw.nif.NifRecord rootRecord)) {
+                return null;
+            }
+            Matrix4 chain = chainWorldAbove(liveSkeleton, rootRecord.nameKey(), new Matrix4());
+            if (chain == null) {
+                return null;
+            }
+            Matrix4 c = new Matrix4(chain).inv();
+            Vector3 t = c.getTranslation(new Vector3());
+            if (t.len() < 0.01f && Math.abs(c.val[0] - 1f) < 0.001f
+                    && Math.abs(c.val[5] - 1f) < 0.001f && Math.abs(c.val[10] - 1f) < 0.001f) {
+                return null;
+            }
+            return c;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /** Parent-chain world above the named node (excluding it), or null when absent. */
+    private Matrix4 chainWorldAbove(SceneNode node, String key, Matrix4 parentWorld) {
+        if (!node.name.isEmpty() && node.nameKey().equals(key)) {
+            return parentWorld;
+        }
+        Matrix4 world = new Matrix4(parentWorld).mul(node.local);
+        for (SceneNode child : node.children) {
+            Matrix4 found = chainWorldAbove(child, key, world);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     private void pose(NpcActor actor, float dt) {
@@ -11180,6 +11307,7 @@ public final class NpcMannequin {
         final Map<Integer, List<SceneNode>> armorSlotNodes = new HashMap<>();
         /** Bind-pose bone worlds from build, for skin re-attach after a break. */
         Map<String, Matrix4> bindBoneWorld;
+
         /** PRT_* parts already showing the racial skin fallback (build or break refresh). */
         final Set<Integer> skinPartsShown = new HashSet<>();
         double armorRating;

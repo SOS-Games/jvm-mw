@@ -1202,6 +1202,8 @@ public final class JvmMwApp extends ApplicationAdapter {
     private long shotStartNanos;
     private long shotDeadlineNanos = -1;
     private boolean shotDone;
+    /** Probe harness: forceDrawn played the ranged draw pose once. */
+    private boolean forceDrawnDone;
 
     // Shot sequence (launcher arg "shotseq <file> [waitSec]"): steps run in one
     // launch, each dumping build/shotseq-<n>.txt when it finishes. Step kinds:
@@ -1522,6 +1524,12 @@ public final class JvmMwApp extends ApplicationAdapter {
                         s.pitch = Float.parseFloat(p[5]);
                         s.seconds = waitSec;
                     }
+                    case "white" -> {
+                        s.kind = 5;
+                        s.x = Float.parseFloat(p[1]);
+                        s.y = Float.parseFloat(p[2]);
+                        s.seconds = waitSec;
+                    }
                     case "walk" -> {
                         s.kind = 2;
                         s.x = Float.parseFloat(p[1]);
@@ -1552,6 +1560,18 @@ public final class JvmMwApp extends ApplicationAdapter {
             shotPitch = first.pitch;
             shotWaitNanos = (long) (waitSec * 1_000_000_000d);
             shotStartNanos = System.nanoTime();
+            // Watchdog: shotseq probes must always exit on their own
+            // (about a 30 s cap), even if ready never latches.
+            Thread watchdog = new Thread(() -> {
+                try {
+                    Thread.sleep(25_000);
+                } catch (InterruptedException ignored) {
+                }
+                System.out.println("SHOTSEQ WATCHDOG exit");
+                Runtime.getRuntime().exit(0);
+            });
+            watchdog.setDaemon(true);
+            watchdog.start();
         } catch (Exception e) {
             System.err.println("bad shotseq args, ignoring shotseq: " + e.getMessage());
             shotSteps.clear();
@@ -1585,6 +1605,10 @@ public final class JvmMwApp extends ApplicationAdapter {
             }
             case 3 -> {
                 camDist = s.x;
+            }
+            case 5 -> {
+                io.github.jvmmw.debug.DebugVars.whiteBackground = s.x != 0f;
+                io.github.jvmmw.debug.DebugVars.whiteShadows = s.y != 0f;
             }
             case 4 -> {
                 shotCamX = s.x;
@@ -19072,6 +19096,34 @@ public final class JvmMwApp extends ApplicationAdapter {
     private void tickShot() {
         if (!shotMode || shotDone) {
             return;
+        }
+        // Probe harness: -Djvmmw.debug.forceDrawn plays the worn ranged
+        // weapon's draw pose once, so FP arms pose into frame.
+        if (System.getProperty("jvmmw.debug.forceDrawn") != null && !forceDrawnDone
+                && cellBuilder != null && loadedCell != null && !isLoading()) {
+            forceDrawnDone = true;
+            for (EsmObject worn : wornObjects().values()) {
+                if (worn != null && "WEAP".equals(worn.rec)) {
+                    cellBuilder.playerRangedAnim(worn, false);
+                    break;
+                }
+            }
+        }
+        // Probe harness: -Djvmmw.debug.forceFp forces first person in
+        // shot/shotseq even when the loaded save is third person.
+        if (System.getProperty("jvmmw.debug.forceFp") != null) {
+            if (thirdPerson) {
+                thirdPerson = false;
+                if (cellBuilder != null) {
+                    cellBuilder.setFirstPersonActive(true);
+                }
+            }
+        } else if (shotSeq && !thirdPerson) {
+            // Shotseq framing assumes third person; a save load may flip FP.
+            thirdPerson = true;
+            if (cellBuilder != null) {
+                cellBuilder.setFirstPersonActive(false);
+            }
         }
         long now = System.nanoTime();
         if (shotDeadlineNanos < 0 && cellBuilder != null && loadedCell != null && !isLoading()) {

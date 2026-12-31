@@ -252,6 +252,21 @@ public final class ForwardRenderer {
     private int depthCutoutSkinProg;
     private int dSolidSkinBones;
     private int dCutSkinBones;
+    // Uniform locations are per-program: the skin depth programs need
+    // their own u_mvp/u_model/u_view (and cutout params), or skinned
+    // casters (the torso) upload to the wrong program and draw nowhere.
+    private int dSolidSkinMvp;
+    private int dSolidSkinModel;
+    private int dSolidSkinView;
+    private int dCutSkinMvp;
+    private int dCutSkinModel;
+    private int dCutSkinView;
+    private int dCutSkinBase;
+    private int dCutSkinUvScale;
+    private int dCutSkinMatAlpha;
+    private int dCutSkinAlphaFunc;
+    private int dCutSkinAlphaRef;
+    private int dCutSkinColorMode;
     private int dSolidMvp;
     private int dSolidModel;
     private int dSolidView;
@@ -273,6 +288,7 @@ public final class ForwardRenderer {
     private int uView;
     private int uLightDir;
     private int uWhiteOut;
+    private int uWhiteShadow;
     private int uAmbientLight;
     private int uSunDiffuse;
     private int uFogEnabled;
@@ -730,6 +746,7 @@ public final class ForwardRenderer {
         final int uView;
         final int uLightDir;
         final int uWhiteOut;
+        final int uWhiteShadow;
         final int uAmbientLight;
         final int uSunDiffuse;
         final int uFogEnabled;
@@ -804,6 +821,7 @@ public final class ForwardRenderer {
             uView = Gdx.gl.glGetUniformLocation(program, "u_view");
             uLightDir = Gdx.gl.glGetUniformLocation(program, "u_lightDir");
             uWhiteOut = Gdx.gl.glGetUniformLocation(program, "u_whiteOut");
+            uWhiteShadow = Gdx.gl.glGetUniformLocation(program, "u_whiteShadow");
             uAmbientLight = Gdx.gl.glGetUniformLocation(program, "u_ambientLight");
             uSunDiffuse = Gdx.gl.glGetUniformLocation(program, "u_sunDiffuse");
             uFogEnabled = Gdx.gl.glGetUniformLocation(program, "u_fogEnabled");
@@ -1607,6 +1625,18 @@ public final class ForwardRenderer {
             depthCutoutSkinProg = depthCutSkin;
             dSolidSkinBones = Gdx.gl.glGetUniformLocation(depthSolidSkinProg, "u_bones[0]");
             dCutSkinBones = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_bones[0]");
+            dSolidSkinMvp = Gdx.gl.glGetUniformLocation(depthSolidSkinProg, "u_mvp");
+            dSolidSkinModel = Gdx.gl.glGetUniformLocation(depthSolidSkinProg, "u_model");
+            dSolidSkinView = Gdx.gl.glGetUniformLocation(depthSolidSkinProg, "u_view");
+            dCutSkinMvp = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_mvp");
+            dCutSkinModel = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_model");
+            dCutSkinView = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_view");
+            dCutSkinBase = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_base");
+            dCutSkinUvScale = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_uvScale");
+            dCutSkinMatAlpha = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_matAlpha");
+            dCutSkinAlphaFunc = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_alphaFunc");
+            dCutSkinAlphaRef = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_alphaRef");
+            dCutSkinColorMode = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_colorMode");
             dSolidMvp = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_mvp");
             dSolidModel = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_model");
             dSolidView = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_view");
@@ -1742,7 +1772,12 @@ public final class ForwardRenderer {
                 if (mesh.waterShader || mesh.skyShader || mesh.groundcover) {
                     continue;
                 }
-                if (mesh.alphaBlend && !mesh.terrainPass) {
+                // True blends cast no depth. Alpha-tested meshes
+                // (blend plus test, common on apparel NIFs) are
+                // depth-opaque and must cast via the cutout branch
+                // in drawDepthMesh, or the torso shadow vanishes
+                // while limbs (test-only) still cast.
+                if (mesh.alphaBlend && !mesh.alphaTest && !mesh.terrainPass) {
                     continue;
                 }
                 if (mesh.terrainPass && castTerrainVerts == mesh.verts
@@ -1773,6 +1808,10 @@ public final class ForwardRenderer {
 
     private void drawDepthMesh(SceneNode node, MeshInstance inst) {
         MeshGpu mesh = inst.mesh;
+        // Discard only where the main pass discards: test-only meshes
+        // draw with the cutout program. Blend-plus-test meshes draw
+        // solid in the main pass, so they must cast solid here too —
+        // cutout depth would punch a texture-alpha hole in the shadow.
         boolean cut = mesh.alphaTest && !mesh.alphaBlend && !mesh.terrainPass;
         // Skinning casters use the VERT_SKIN depth variants so the shadow
         // matches the posed GPU body, not the bind pose in the VBO.
@@ -1784,25 +1823,30 @@ public final class ForwardRenderer {
             Gdx.gl.glUseProgram(prog);
         }
         mvp.set(shadowCombined).mul(node.world);
+        // Locations belong to one program each; pick the set matching
+        // the program bound above (skin or not, cutout or not).
+        int locMvp = skin ? (cut ? dCutSkinMvp : dSolidSkinMvp) : (cut ? dCutMvp : dSolidMvp);
+        int locModel = skin ? (cut ? dCutSkinModel : dSolidSkinModel) : (cut ? dCutModel : dSolidModel);
+        int locView = skin ? (cut ? dCutSkinView : dSolidSkinView) : (cut ? dCutView : dSolidView);
         if (cut) {
-            upload(dCutMvp, mvp);
-            upload(dCutModel, node.world);
-            upload(dCutView, shadowView);
-            Gdx.gl.glUniform1i(dCutBase, 0);
-            Gdx.gl.glUniform1f(dCutUvScale, mesh.uvScale);
-            Gdx.gl.glUniform1f(dCutMatAlpha, mesh.matAlpha);
-            Gdx.gl.glUniform1i(dCutAlphaFunc, mesh.alphaFunc);
-            Gdx.gl.glUniform1f(dCutAlphaRef, mesh.alphaRef);
-            Gdx.gl.glUniform1i(dCutColorMode, mesh.colorMode);
+            upload(locMvp, mvp);
+            upload(locModel, node.world);
+            upload(locView, shadowView);
+            Gdx.gl.glUniform1i(skin ? dCutSkinBase : dCutBase, 0);
+            Gdx.gl.glUniform1f(skin ? dCutSkinUvScale : dCutUvScale, mesh.uvScale);
+            Gdx.gl.glUniform1f(skin ? dCutSkinMatAlpha : dCutMatAlpha, mesh.matAlpha);
+            Gdx.gl.glUniform1i(skin ? dCutSkinAlphaFunc : dCutAlphaFunc, mesh.alphaFunc);
+            Gdx.gl.glUniform1f(skin ? dCutSkinAlphaRef : dCutAlphaRef, mesh.alphaRef);
+            Gdx.gl.glUniform1i(skin ? dCutSkinColorMode : dCutColorMode, mesh.colorMode);
             if (skin) {
                 uploadSkinBones(dCutSkinBones, inst.skinBones16);
             }
             tickFlipTexture(mesh);
             bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
         } else {
-            upload(dSolidMvp, mvp);
-            upload(dSolidModel, node.world);
-            upload(dSolidView, shadowView);
+            upload(locMvp, mvp);
+            upload(locModel, node.world);
+            upload(locView, shadowView);
             if (skin) {
                 uploadSkinBones(dSolidSkinBones, inst.skinBones16);
             }
@@ -1813,7 +1857,10 @@ public final class ForwardRenderer {
         } else {
             Gdx.gl.glDisable(GL20.GL_CULL_FACE);
         }
-        Gdx.gl.glFrontFace(GL20.GL_CCW);
+        // Match the main pass: flipped-winding instances (some torso
+        // bones) need CW front faces or every triangle is culled as a
+        // back face from the sun and the part casts no shadow.
+        Gdx.gl.glFrontFace(inst.frontClockwise ? GL20.GL_CW : GL20.GL_CCW);
         Gdx.gl30.glBindVertexArray(mesh.vao);
         Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
         shadowDraws++;
@@ -1932,6 +1979,7 @@ public final class ForwardRenderer {
         uView = prog.uView;
         uLightDir = prog.uLightDir;
         uWhiteOut = prog.uWhiteOut;
+        uWhiteShadow = prog.uWhiteShadow;
         uAmbientLight = prog.uAmbientLight;
         uSunDiffuse = prog.uSunDiffuse;
         uFogEnabled = prog.uFogEnabled;
@@ -1998,6 +2046,7 @@ public final class ForwardRenderer {
         bindFog(uFogEnabled, uFogStart, uFogScale, uFogColor, lighting,
             fogOff || DebugVars.whiteBackground, underwater);
         Gdx.gl.glUniform1f(uWhiteOut, DebugVars.whiteBackground ? 1f : 0f);
+        Gdx.gl.glUniform1f(uWhiteShadow, DebugVars.whiteShadows ? 1f : 0f);
     }
 
     /**
@@ -2730,6 +2779,7 @@ public final class ForwardRenderer {
         registry.register("03-opaque", "scene", "color");
         registry.register("04-water", "scene", "color");
         registry.register("05-alpha", "scene", "color");
+        registry.register("05b-firstperson", "scene", "color");
         registry.register("06-ssao-ao", "ssao-ao", "color");
         registry.register("06b-ssao-prepass", "ssao-prepass", "color");
         registry.register("06-reflect-sky", "reflect", "color");
@@ -2741,7 +2791,6 @@ public final class ForwardRenderer {
 
     /** Step-debug only: skip per-mesh point lights (02c step). */
     private boolean suppressPointLights;
-
 
 
     /** Step-debug only: flat ambient, no sun (02d albedo step). */
@@ -5469,8 +5518,8 @@ public final class ForwardRenderer {
             Visible vis = pool.get(i);
             MeshGpu mesh = vis.inst.mesh;
             // True blends write no depth and stay out. Alpha-tested meshes
-            // (blend plus test, common in NIF materials) are depth-opaque:
-            // the cutout branch below draws them with discard, so excluding
+            // (blend plus test, common in NIF materials) are depth-opaque
+            // in the main pass, so they belong here drawn solid; excluding
             // them would leave AO=1 holes sliced at material boundaries.
             if (mesh.alphaBlend && !mesh.alphaTest) {
                 continue;
@@ -5498,7 +5547,10 @@ public final class ForwardRenderer {
                 }
             }
             boolean land = mesh.landBlend;
-            boolean cut = mesh.alphaTest && !land;
+            // Discard only where the main pass discards (test-only);
+            // blend-plus-test meshes enter the prepass solid, matching
+            // their undiscarded main-pass draw.
+            boolean cut = mesh.alphaTest && !mesh.alphaBlend && !land;
             boolean skin = !land && gpuSkinActive(vis.inst);
             NormalProg prog = land ? nSolid
                 : cut ? (skin ? nCutoutSkin : nCutout)
@@ -5937,7 +5989,7 @@ public final class ForwardRenderer {
         src = src.substring(0, mainIdx) + SHADOW_GLSL + src.substring(mainIdx);
         String litOld = "vec3 lighting = amb * u_ambientLight + diff * ndl * u_sunDiffuse + emi;";
         String litNew = "vec3 lighting = amb * u_ambientLight + diff * ndl * u_sunDiffuse"
-            + " * shadowFactor(n, v_worldPos) + emi;";
+            + " * (shadowF = shadowFactor(n, v_worldPos)) + emi;";
         int litIdx = src.indexOf(litOld);
         if (litIdx < 0) {
             throw new IllegalStateException("world frag: no lighting line");
@@ -6084,6 +6136,7 @@ public final class ForwardRenderer {
         uniform int u_useGlow;
         uniform vec3 u_lightDir;
         uniform float u_whiteOut;
+        uniform float u_whiteShadow;
         uniform vec3 u_ambientLight;
         uniform vec3 u_sunDiffuse;
         uniform int u_pointCount;
@@ -6214,6 +6267,7 @@ public final class ForwardRenderer {
             vec3 n = normalize(v_normal);
             vec3 sunDir = normalize(u_lightDir);
             float ndl = max(dot(n, sunDir), 0.0);
+            float shadowF = 1.0;
             vec3 lighting = amb * u_ambientLight + diff * ndl * u_sunDiffuse + emi;
             for (int i = 0; i < u_pointCount; ++i) {
                 vec3 lightPos = u_pointPos[i] - v_worldPos;
@@ -6244,7 +6298,10 @@ public final class ForwardRenderer {
                 }
             }
             if (u_whiteOut != 0.0) {
-                tex.rgb = vec3(1.0);
+                // White test mode: flat white, or shadow-only shading
+                // (white lit, grey where the shadow factor blocks the
+                // sun) when u_whiteShadow is set.
+                tex.rgb = u_whiteShadow != 0.0 ? vec3(shadowF) : vec3(1.0);
             }
             frag = tex;
         }

@@ -40,7 +40,7 @@ class SettingsScreenProviderTest {
         assertEquals(7, provider.entries(SettingsScreen.Tab.AUDIO).size());
         assertEquals(8, provider.entries(SettingsScreen.Tab.GAMEPLAY).size());
         assertEquals(3, provider.entries(SettingsScreen.Tab.CONTROLS).size());
-        assertEquals(37, provider.entries(SettingsScreen.Tab.CUSTOM).size());
+        assertEquals(38, provider.entries(SettingsScreen.Tab.CUSTOM).size());
         assertEquals(List.of(), provider.entries(null));
 
         SettingsScreen.SettingEntry crosshair =
@@ -246,7 +246,7 @@ class SettingsScreenProviderTest {
         SettingsScreenProvider provider = new SettingsScreenProvider(store,
                 (entry, value) -> calls.add(entry.debugVarsKey() + "=" + value));
         List<SettingsCatalog.Entry> bound = provider.debugVarsBoundEntries();
-        assertEquals(58, bound.size());
+        assertEquals(59, bound.size());
         assertEquals("exteriorViewDistance", bound.get(0).debugVarsKey());
         assertEquals("useDistantFog", bound.get(1).debugVarsKey());
         assertEquals("distantLandFogStart", bound.get(2).debugVarsKey());
@@ -290,7 +290,7 @@ class SettingsScreenProviderTest {
                 snapshot.put(entry.id(), entry.value());
             }
         }
-        assertEquals(76, snapshot.size());
+        assertEquals(77, snapshot.size());
 
         provider.apply("GUI/menu transparency", 0.1f);
         provider.apply("GUI/font size", 13f);

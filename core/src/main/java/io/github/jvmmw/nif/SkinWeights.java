@@ -205,6 +205,7 @@ public final class SkinWeights {
             skinT.idt();
         }
 
+
         List<HashMap<Integer, Float>> perVertex = new ArrayList<>(vertexCount);
         for (int i = 0; i < vertexCount; i++) {
             perVertex.add(null);
@@ -403,12 +404,61 @@ public final class SkinWeights {
      * the bind pose, {@code skinT * invBind}.
      */
     public Matrix4 finalBoneMatrix(int bone, Matrix4 boneWorld, Matrix4 out) {
+        return finalBoneMatrix(bone, boneWorld, out, null);
+    }
+
+    /**
+     * Final bone matrix with per-bone inverse-bind overrides (FP rebase):
+     * {@code boneWorld * invBindOverride[bone]}, no skinT/pre. A null
+     * override array (or entry) falls back to the standard formula.
+     */
+    public Matrix4 finalBoneMatrix(int bone, Matrix4 boneWorld, Matrix4 out, Matrix4 pre,
+            Matrix4[] invBindOverride) {
+        return finalBoneMatrix(bone, boneWorld, out, pre, invBindOverride, null);
+    }
+
+    /**
+     * With per-bone inverse-bind repairs: {@code skinT * boneWorld * repaired[bone]}
+     * (standard formula with the inverse bind replaced). Repairs correct the
+     * file inverse binds against the live TP bind; the FP skip-skinT
+     * override above takes precedence when both are set.
+     */
+    public Matrix4 finalBoneMatrix(int bone, Matrix4 boneWorld, Matrix4 out, Matrix4 pre,
+            Matrix4[] invBindOverride, Matrix4[] invBindRepair) {
         checkBone(bone);
-        if (boneWorld == null) {
-            out.set(skinT).mul(inverseBinds[bone]);
-        } else {
-            out.set(skinT).mul(boneWorld).mul(inverseBinds[bone]);
+        Matrix4 ov = invBindOverride != null && bone < invBindOverride.length ? invBindOverride[bone] : null;
+        if (ov != null) {
+            if (boneWorld != null) {
+                out.set(boneWorld).mul(ov);
+            } else {
+                out.set(ov);
+            }
+            return out;
         }
+        Matrix4 rep = invBindRepair != null && bone < invBindRepair.length ? invBindRepair[bone] : null;
+        if (rep != null) {
+            out.set(skinT);
+            if (boneWorld != null) {
+                out.mul(boneWorld);
+            }
+            out.mul(rep);
+            return out;
+        }
+        return finalBoneMatrix(bone, boneWorld, out, pre);
+    }
+
+    /** Final bone matrix with an optional skin-to-skeleton pre-matrix (upstream RigGeometry transform). */
+    public Matrix4 finalBoneMatrix(int bone, Matrix4 boneWorld, Matrix4 out, Matrix4 pre) {
+        checkBone(bone);
+        if (pre != null) {
+            out.set(pre).mul(skinT);
+        } else {
+            out.set(skinT);
+        }
+        if (boneWorld != null) {
+            out.mul(boneWorld);
+        }
+        out.mul(inverseBinds[bone]);
         return out;
     }
 

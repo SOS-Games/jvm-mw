@@ -42,6 +42,37 @@ public final class Skinning {
 
     public static int apply(NifFile nif, NiTriBasedGeom geom, float[] verts, float[] norms,
         Map<String, Matrix4> boneWorld) {
+        return apply(nif, geom, verts, norms, boneWorld, (Matrix4) null);
+    }
+
+    /**
+     * Apply with per-bone inverse-bind overrides (FP rebase): per bone
+     * {@code world * override[b]}, no skinT/pre applied afterwards.
+     */
+    public static int apply(NifFile nif, NiTriBasedGeom geom, float[] verts, float[] norms,
+        Map<String, Matrix4> boneWorld, Matrix4[] invBindOverride) {
+        return applyImpl(nif, geom, verts, norms, boneWorld, null, invBindOverride, null);
+    }
+
+    /**
+     * Apply with per-bone repaired inverse binds (TP repair): standard
+     * formula with the file inverse bind replaced per bone.
+     */
+    public static int apply(NifFile nif, NiTriBasedGeom geom, float[] verts, float[] norms,
+        Map<String, Matrix4> boneWorld, Matrix4[] invBindRepair, boolean repairMode) {
+        return applyImpl(nif, geom, verts, norms, boneWorld, null, null,
+            repairMode ? invBindRepair : null);
+    }
+
+    /** Apply with an optional skin-to-skeleton pre-matrix applied left of skinT. */
+    public static int apply(NifFile nif, NiTriBasedGeom geom, float[] verts, float[] norms,
+        Map<String, Matrix4> boneWorld, Matrix4 pre) {
+        return applyImpl(nif, geom, verts, norms, boneWorld, pre, null, null);
+    }
+
+    private static int applyImpl(NifFile nif, NiTriBasedGeom geom, float[] verts, float[] norms,
+        Map<String, Matrix4> boneWorld, Matrix4 pre, Matrix4[] invBindOverride,
+        Matrix4[] invBindRepair) {
         NifRecord skinRec = nif.get(geom.skin);
         if (!(skinRec instanceof NiSkinInstance skin)) {
             return -1;
@@ -84,8 +115,16 @@ public final class Skinning {
                 continue;
             }
             found++;
-            data.bones.get(b).transform.toMatrix(invBind);
-            boneMat.set(world).mul(invBind);
+            Matrix4 ov = invBindOverride != null && b < invBindOverride.length ? invBindOverride[b] : null;
+            Matrix4 rep = invBindRepair != null && b < invBindRepair.length ? invBindRepair[b] : null;
+            if (ov != null) {
+                boneMat.set(world).mul(ov);
+            } else if (rep != null) {
+                boneMat.set(world).mul(rep);
+            } else {
+                data.bones.get(b).transform.toMatrix(invBind);
+                boneMat.set(world).mul(invBind);
+            }
             float[] bm = boneMat.val;
             for (NiSkinData.Weight w : data.bones.get(b).weights) {
                 if (w.vertex < 0 || w.vertex >= n) {
@@ -102,7 +141,13 @@ public final class Skinning {
         for (int i = 0; i < n; i++) {
             int o = i * 16;
             System.arraycopy(acc, o, accM.val, 0, 16);
-            out.set(skinT).mul(accM);
+            if (invBindOverride != null) {
+                out.set(accM);
+            } else if (pre != null) {
+                out.set(pre).mul(skinT).mul(accM);
+            } else {
+                out.set(skinT).mul(accM);
+            }
             int i3 = i * 3;
             vert.set(verts[i3], verts[i3 + 1], verts[i3 + 2]).mul(out);
             verts[i3] = vert.x;

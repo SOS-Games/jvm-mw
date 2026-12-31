@@ -52,9 +52,9 @@ class ShadowVariantTest {
             Files.writeString(Path.of(rebaseline), String.join("\n", hashes) + "\n");
             return;
         }
-        assertEquals("b7271fd348c18292051704baa014b48f6219165346a19978cbed8d80473fd906", hashes[0]);
-        assertEquals("fb2119e87387690ac52fbb5b97a5f7b914521e9f332b6f5e3e445627988d7479", hashes[1]);
-        assertEquals("266a2211a74d369cc1d9f36437935d0d097c2b6b4f61c57ffd3d0ff2acad8b82", hashes[2]);
+        assertEquals("262523cbe85fec0945c2068d29f9bfc17b7f69a7b6495b2276be5d8944639b2f", hashes[0]);
+        assertEquals("87899e921b896caba827a46928fdd5678c3f547e565f155aee3b984a5e50c980", hashes[1]);
+        assertEquals("bdfc54495c42e02cfad561cca2ae4796e2f5ca3178f25a681e4ef318b7879beb", hashes[2]);
     }
 
     @Test
@@ -69,7 +69,8 @@ class ShadowVariantTest {
         String solid = ForwardRenderer.worldFrag(false, false, true);
         assertTrue(solid.contains("#define SHADOWS 1"), solid);
         assertTrue(solid.contains("uniform sampler2D u_shadowMap;"), solid);
-        assertTrue(solid.contains("* shadowFactor(n, v_worldPos)"), solid);
+        assertTrue(solid.contains("shadowFactor(n, v_worldPos)"), solid);
+        assertTrue(solid.contains("vec3(shadowF)"), solid);
         assertTrue(ForwardRenderer.worldFrag(true, false, true).contains("#define ALPHA_TEST 1"));
         assertTrue(ForwardRenderer.worldFrag(false, true, true).contains("#define LAND_BLEND 1"));
     }

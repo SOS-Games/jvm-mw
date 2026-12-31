@@ -14,6 +14,7 @@ Unofficial GPLv3 Java port of OpenMW **0.51.0** (`f4bec41444214a7903bebd178389ca
 - **Do not** commit Bethesda assets (`testdata/`, ESM/BSA) or OpenMW `navmesh.db`.
 - **Do not** commit mid-implementation.
 - **Do not** revert `debug.DebugVars` defaults the user has changed.
+- **Buffers handed to native GL must be direct.** LWJGL calls (`glReadPixels`, `glGetBufferSubData`, vertex/index uploads, `Gdx.gl` reflective-style reads) crash the whole JVM process (`0xC0000005`) on heap `ByteBuffer`s and on null function pointers — this has bitten repeatedly (shadow-map readback probes). Always `ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())` for anything crossing into native code. If a native call segfaults, suspect the buffer being heap-backed first.
 - Once the user says a phase is **working**, **commit and push that phase before writing the next spec.** Do not start the next spec while the previous working phase is uncommitted. After a working phase, `proceed` means commit first, then spec the next slice.
 - In **goal mode**, build the main phase together with its adjacent phases as one chunk, and use sub-agents for separate pieces where they help. Tell the user when the whole chunk is complete. The user delays manual testing until then, so do not ask for a test after each phase inside a goal chunk.
 - Write detailed summaries in plain, human-readable language. Use less-technical wording where possible and avoid jargon. Keep exact names (files, commands, numbers) only where they help the reader act.

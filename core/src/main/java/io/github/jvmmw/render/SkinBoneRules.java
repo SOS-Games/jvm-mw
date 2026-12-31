@@ -85,6 +85,18 @@ public final class SkinBoneRules {
      * output array, or a skin over {@link #MAX_BONES} bones.
      */
     public static int bake(SkinWeights weights, Map<String, Matrix4> boneWorld, float[] out16) {
+        return bake(weights, boneWorld, out16, null);
+    }
+
+    /** Bake with per-bone inverse-bind overrides (FP rebase); null array = standard. */
+    public static int bake(SkinWeights weights, Map<String, Matrix4> boneWorld, float[] out16,
+            Matrix4 pre, Matrix4[] invBindOverride) {
+        return bake(weights, boneWorld, out16, pre, invBindOverride, null);
+    }
+
+    /** Bake with FP overrides and/or TP inverse-bind repairs; null arrays = standard. */
+    public static int bake(SkinWeights weights, Map<String, Matrix4> boneWorld, float[] out16,
+            Matrix4 pre, Matrix4[] invBindOverride, Matrix4[] invBindRepair) {
         if (weights == null || out16 == null || out16.length < MAX_FLOATS) {
             throw new IllegalArgumentException("weights and out16[" + MAX_FLOATS + "] required");
         }
@@ -95,7 +107,32 @@ public final class SkinBoneRules {
         for (int b = 0; b < weights.boneCount; b++) {
             String key = weights.boneNameKey(b);
             Matrix4 world = key != null && boneWorld != null ? boneWorld.get(key) : null;
-            weights.finalBoneMatrix(b, world, SCRATCH);
+            weights.finalBoneMatrix(b, world, SCRATCH, pre, invBindOverride, invBindRepair);
+            System.arraycopy(SCRATCH.val, 0, out16, b * FLOATS_PER_BONE, FLOATS_PER_BONE);
+        }
+        for (int b = weights.boneCount; b < MAX_BONES; b++) {
+            int o = b * FLOATS_PER_BONE;
+            for (int i = 0; i < FLOATS_PER_BONE; i++) {
+                out16[o + i] = i == 0 || i == 5 || i == 10 || i == 15 ? 1f : 0f;
+            }
+        }
+        return weights.boneCount;
+    }
+
+    /** Bake with an optional skin-to-skeleton pre-matrix applied left of skinT. */
+    public static int bake(SkinWeights weights, Map<String, Matrix4> boneWorld, float[] out16,
+            Matrix4 pre) {
+        if (weights == null || out16 == null || out16.length < MAX_FLOATS) {
+            throw new IllegalArgumentException("weights and out16[" + MAX_FLOATS + "] required");
+        }
+        if (weights.boneCount > MAX_BONES) {
+            throw new IllegalArgumentException(
+                "boneCount " + weights.boneCount + " over cap " + MAX_BONES);
+        }
+        for (int b = 0; b < weights.boneCount; b++) {
+            String key = weights.boneNameKey(b);
+            Matrix4 world = key != null && boneWorld != null ? boneWorld.get(key) : null;
+            weights.finalBoneMatrix(b, world, SCRATCH, pre);
             System.arraycopy(SCRATCH.val, 0, out16, b * FLOATS_PER_BONE, FLOATS_PER_BONE);
         }
         for (int b = weights.boneCount; b < MAX_BONES; b++) {
