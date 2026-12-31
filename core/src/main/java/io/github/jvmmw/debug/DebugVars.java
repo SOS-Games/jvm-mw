@@ -344,6 +344,9 @@ public final class DebugVars {
     /** In-game HUD (bars and crosshair) on/off. */
     public static boolean hud = b("hud", true);
 
+    /** Debug windows (top-left JVM-MW panel, top-right perf stats) shown. The FPS readout stays visible either way. */
+    public static boolean debugWindows = b("debugWindows", false);
+
     /** E on a person opens dialogue. Off logs AI packages again (old behavior). */
     public static boolean dialogue = b("dialogue", true);
 
@@ -558,6 +561,7 @@ public final class DebugVars {
         shared.register("guiScale", () -> Float.toString(guiScale), DebugVars::writeGuiScale);
         shared.register("ambientVolume", () -> Float.toString(ambientVolume), DebugVars::writeAmbientVolume);
         shared.register("hud", () -> hud ? "1" : "0", DebugVars::writeHud);
+        shared.register("debugWindows", () -> debugWindows ? "1" : "0", DebugVars::writeDebugWindows);
         shared.register("dialogue", () -> dialogue ? "1" : "0", DebugVars::writeDialogue);
         shared.register("crime", () -> crime ? "1" : "0", DebugVars::writeCrime);
         shared.register("lua", () -> lua ? "1" : "0", DebugVars::writeLua);
@@ -1108,6 +1112,11 @@ public final class DebugVars {
 
     private static void writeHud(String raw) {
         hud = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
+            || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
+    }
+
+    private static void writeDebugWindows(String raw) {
+        debugWindows = raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true")
             || raw.equalsIgnoreCase("yes") || raw.equalsIgnoreCase("on"));
     }
 

@@ -19,12 +19,14 @@ import java.util.stream.Stream;
  * source still wins in the VFS.
  */
 public final class FileSystemArchive {
-    private final Map<String, Path> files = new HashMap<>();
+    private final Map<String, Path> files = new java.util.concurrent.ConcurrentHashMap<>();
 
     public FileSystemArchive(Path root) throws IOException {
         Path abs = root.toAbsolutePath().normalize();
         try (Stream<Path> walk = Files.walk(abs, FileVisitOption.FOLLOW_LINKS)) {
-            walk.filter(Files::isRegularFile).forEach(file -> {
+            // Parallel walk: one huge data root otherwise dominates the
+            // sequential VFS build at startup.
+            walk.parallel().filter(Files::isRegularFile).forEach(file -> {
                 String rel = abs.relativize(file).toString().replace('\\', '/').toLowerCase(Locale.ROOT);
                 if (rel.startsWith("../") || rel.equals("..")) {
                     return;

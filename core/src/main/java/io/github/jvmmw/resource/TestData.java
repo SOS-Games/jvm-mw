@@ -158,7 +158,7 @@ public final class TestData {
         return nifOut;
     }
 
-    private static VfsManager vfs() throws IOException {
+    private static synchronized VfsManager vfs() throws IOException {
         if (cachedVfs != null) {
             return cachedVfs;
         }
@@ -168,12 +168,14 @@ public final class TestData {
         if (archive != null) {
             vfs.addBsa(archive);
         }
-        if (Files.isDirectory(data)) {
-            vfs.addDir(data);
-        }
+        // Collect dirs in registration order (data root, cfg data=, extras;
+        // later wins), then walk them in parallel: a full mod load has
+        // ~200 roots and the sequential walk dominated startup.
+        List<Path> dirs = new ArrayList<>();
         Set<Path> seen = new LinkedHashSet<>();
         if (Files.isDirectory(data)) {
             seen.add(data.toAbsolutePath().normalize());
+            dirs.add(data);
         }
         // openmw.cfg data= dirs layer over the data root in cfg order
         // (later dirs win via put-overwrite); jvmmw.data.extra prevails.
@@ -188,7 +190,7 @@ public final class TestData {
                 continue;
             }
             System.out.println("vfs cfg data=" + abs);
-            vfs.addDir(abs);
+            dirs.add(abs);
         }
         for (Path extra : extraDirs()) {
             Path abs = extra.toAbsolutePath().normalize();
@@ -200,7 +202,29 @@ public final class TestData {
                 continue;
             }
             System.out.println("vfs extra=" + abs);
-            vfs.addDir(abs);
+            dirs.add(abs);
+        }
+        int threads = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors()));
+        java.util.concurrent.ExecutorService pool =
+            java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            List<java.util.concurrent.Future<io.github.jvmmw.vfs.FileSystemArchive>> futures =
+                new ArrayList<>(dirs.size());
+            for (Path dir : dirs) {
+                futures.add(pool.submit(() -> new io.github.jvmmw.vfs.FileSystemArchive(dir)));
+            }
+            for (java.util.concurrent.Future<io.github.jvmmw.vfs.FileSystemArchive> f : futures) {
+                try {
+                    vfs.addDirArchive(f.get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("VFS build interrupted", e);
+                } catch (java.util.concurrent.ExecutionException e) {
+                    throw new IOException("VFS dir walk failed: " + e.getCause(), e.getCause());
+                }
+            }
+        } finally {
+            pool.shutdown();
         }
         vfs.buildIndex();
         cachedVfs = vfs;

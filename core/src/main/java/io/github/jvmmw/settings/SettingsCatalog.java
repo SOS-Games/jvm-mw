@@ -190,6 +190,8 @@ public final class SettingsCatalog {
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "whiteBackground"));
         table.add(new Entry("Custom", "white background shadows", Kind.BOOL, "false",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "whiteShadows"));
+        table.add(new Entry("Custom", "debug windows", Kind.BOOL, "false",
+                SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "debugWindows"));
         table.add(new Entry("Custom", "shadows", Kind.BOOL, "true",
                 SanitizerKind.NONE, 0, 0, SettingsScreen.Tab.CUSTOM, "shadows"));
         table.add(new Entry("Custom", "shadow box half", Kind.FLOAT, "2500",

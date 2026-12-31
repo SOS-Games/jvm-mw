@@ -335,36 +335,36 @@ public final class ForwardRenderer {
     private int uShadowEnabled;
     private int uBones;
     /** Harbor shader: waves, the 512 mirror, and a copy of the main frame. */
-    private final int waterProgram;
-    private final int uWaterMvp;
-    private final int uWaterModel;
-    private final int uWaterView;
-    private final int uWaterNormal;
-    private final int uWaterReflection;
-    private final int uWaterTime;
-    private final int uWaterCamTes;
-    private final int uWaterHeight;
-    private final int uWaterSunDir;
-    private final int uWaterSunDiffuse;
-    private final int uWaterSunVis;
-    private final int uWaterAmbient;
-    private final int uWaterNear;
-    private final int uWaterFar;
-    private final int uWaterScreen;
-    private final int uWaterRefraction;
-    private final int uWaterRefractionDepth;
-    private final int uWaterFogEnabled;
-    private final int uWaterFogStart;
-    private final int uWaterFogScale;
-    private final int uWaterFogColor;
-    private final int uWaterRainIntensity;
-    private final int uWaterRainRippleDetail;
+    private int waterProgram;
+    private int uWaterMvp;
+    private int uWaterModel;
+    private int uWaterView;
+    private int uWaterNormal;
+    private int uWaterReflection;
+    private int uWaterTime;
+    private int uWaterCamTes;
+    private int uWaterHeight;
+    private int uWaterSunDir;
+    private int uWaterSunDiffuse;
+    private int uWaterSunVis;
+    private int uWaterAmbient;
+    private int uWaterNear;
+    private int uWaterFar;
+    private int uWaterScreen;
+    private int uWaterRefraction;
+    private int uWaterRefractionDepth;
+    private int uWaterFogEnabled;
+    private int uWaterFogStart;
+    private int uWaterFogScale;
+    private int uWaterFogColor;
+    private int uWaterRainIntensity;
+    private int uWaterRainRippleDetail;
     // Rain ripple detail gate for u_rainRippleDetail: read live from
     // DebugVars.rainRippleDetail at upload (clamped 0..2 via
     // WaterRipples.clampRainRippleDetail); default 1 keeps the
     // detail-1 rendering unchanged.
-    private final int uWaterActorRipples;
-    private final int uWaterActorRippleCount;
+    private int uWaterActorRipples;
+    private int uWaterActorRippleCount;
     // Simple-water fallback program (lazy, sunglare pattern): flat unlit
     // transparent pass over the same water meshes, used only when
     // DebugVars.simpleWater is on ([Water] shader = false upstream,
@@ -383,20 +383,20 @@ public final class ForwardRenderer {
     private boolean simpleWaterBroken;
     private final float[] simpleWaterRgb = new float[3];
     /** Atmosphere, clouds, sun disc, stars. Follows the camera, never the cell origin. */
-    private final int skyProgram;
-    private final int uSkyMvp;
-    private final int uSkyModel;
-    private final int uSkyView;
-    private final int uSkyFar;
-    private final int uSkyEmission;
-    private final int uSkyPass;
-    private final int uSkyDiffuse;
-    private final int uSkyOpacity;
-    private final int uSkyFog;
-    private final int uSkyScroll;
-    private final int uSkyMask;
-    private final int uSkyMoonBlend;
-    private final int uSkyAtmoFade;
+    private int skyProgram;
+    private int uSkyMvp;
+    private int uSkyModel;
+    private int uSkyView;
+    private int uSkyFar;
+    private int uSkyEmission;
+    private int uSkyPass;
+    private int uSkyDiffuse;
+    private int uSkyOpacity;
+    private int uSkyFog;
+    private int uSkyScroll;
+    private int uSkyMask;
+    private int uSkyMoonBlend;
+    private int uSkyAtmoFade;
     private SkyAtmosphere sky;
     private SkySun sun;
     private SkyClouds clouds;
@@ -667,7 +667,7 @@ public final class ForwardRenderer {
     private final Matrix4 sunDiscWorld = new Matrix4();
     // Frame targets live in sceneTarget / reflectTarget / refractTarget above,
     // made through fboBackend. Ids come from the backend accessors, not fields.
-    private final Texture waterNm;
+    private Texture waterNm;
     private float waterTime;
     /** Injected elapsed clock for FlipTextureRules; accumulated from frameDt in render(), never a wall-clock read here. */
     private float flipTime;
@@ -740,70 +740,74 @@ public final class ForwardRenderer {
 
     /** Solid and cutout share uniform names. Locations are copied in when bound. */
     private final class WorldProg {
-        final int program;
-        final int uMvp;
-        final int uModel;
-        final int uView;
-        final int uLightDir;
-        final int uWhiteOut;
-        final int uWhiteShadow;
-        final int uAmbientLight;
-        final int uSunDiffuse;
-        final int uFogEnabled;
-        final int uFogStart;
-        final int uFogScale;
-        final int uFogColor;
-        final int uFogAdditive;
-        final int uLandWeightDebug;
-        final int uLandTileDebug;
-        final int uLandTileColor;
-        final int uLandLayerDebug;
-        final int uLandLayerColors;
-        final int uPointCount;
-        final int uPointPos;
-        final int uPointDiffuse;
-        final int uPointAtten;
-        final int uBase;
-        final int uDark;
-        final int uDetail;
-        final int uGlow;
-        final int uUseDark;
-        final int uUseDetail;
-        final int uUseGlow;
-        final int uAmbient;
-        final int uDiffuse;
-        final int uEmissive;
-        final int uMatAlpha;
-        final int uColorMode;
-        final int uAlphaTest;
-        final int uAlphaFunc;
-        final int uAlphaRef;
-        final int uBlendMap;
-        final int uUseBlendMap;
+        int program;
+        int uMvp;
+        int uModel;
+        int uView;
+        int uLightDir;
+        int uWhiteOut;
+        int uWhiteShadow;
+        int uAmbientLight;
+        int uSunDiffuse;
+        int uFogEnabled;
+        int uFogStart;
+        int uFogScale;
+        int uFogColor;
+        int uFogAdditive;
+        int uLandWeightDebug;
+        int uLandTileDebug;
+        int uLandTileColor;
+        int uLandLayerDebug;
+        int uLandLayerColors;
+        int uPointCount;
+        int uPointPos;
+        int uPointDiffuse;
+        int uPointAtten;
+        int uBase;
+        int uDark;
+        int uDetail;
+        int uGlow;
+        int uUseDark;
+        int uUseDetail;
+        int uUseGlow;
+        int uAmbient;
+        int uDiffuse;
+        int uEmissive;
+        int uMatAlpha;
+        int uColorMode;
+        int uAlphaTest;
+        int uAlphaFunc;
+        int uAlphaRef;
+        int uBlendMap;
+        int uUseBlendMap;
         final boolean landBlend;
         final int[] uLandLayers = new int[8];
-        final int uLandWeights0;
-        final int uLandWeights1;
-        final int uLandCount;
-        final int uUvScale;
-        final int uAdjustCoverage;
-        final int uClipPlane;
-        final int uShadowMap;
-        final int uShadowMatrix;
-        final int uShadowBias;
-        final int uShadowEnabled;
+        int uLandWeights0;
+        int uLandWeights1;
+        int uLandCount;
+        int uUvScale;
+        int uAdjustCoverage;
+        int uClipPlane;
+        int uShadowMap;
+        int uShadowMatrix;
+        int uShadowBias;
+        int uShadowEnabled;
         /** u_bones[64] base location; -1 unless this is a skinning variant. */
-        final int uBones;
+        int uBones;
         /** Grass wind/stomp/fade locations; -1 unless instanced variant. */
-        final int uGrassTime;
-        final int uGrassWindSpeed;
-        final int uGrassPlayerPos;
-        final int uGrassStompRange;
-        final int uGrassStompDistance;
-        final int uGrassStompHeight;
-        final int uGrassFadeEnd;
-        final int uGrassFadeStart;
+        int uGrassTime;
+        int uGrassWindSpeed;
+        int uGrassPlayerPos;
+        int uGrassStompRange;
+        int uGrassStompDistance;
+        int uGrassStompHeight;
+        int uGrassFadeEnd;
+        int uGrassFadeStart;
         final boolean skinning;
+        final boolean alphaTest;
+        final boolean shadows;
+        final boolean instanced;
+        boolean ready;
 
         WorldProg(boolean alphaTest, boolean landBlend, boolean shadows, boolean skinning) {
             this(alphaTest, landBlend, shadows, skinning, false);
@@ -813,6 +817,17 @@ public final class ForwardRenderer {
                 boolean instanced) {
             this.landBlend = landBlend;
             this.skinning = skinning;
+            this.alphaTest = alphaTest;
+            this.shadows = shadows;
+            this.instanced = instanced;
+        }
+
+        /** Lazy compile on first use (startup black-screen reduction). */
+        void ensure() {
+            if (ready) {
+                return;
+            }
+            ready = true;
             program = compile(skinning ? VERT_SKIN
                 : instanced ? GrassInstancedMesh.VERT_INSTANCED : VERT,
                 worldFrag(alphaTest, landBlend, shadows));
@@ -948,37 +963,7 @@ public final class ForwardRenderer {
         shadowClearOne.clear();
         shadowClearOne.put(1f);
         shadowClearOne.flip();
-        waterProgram = compile(WATER_VERT, WATER_FRAG);
-        uWaterMvp = Gdx.gl.glGetUniformLocation(waterProgram, "u_mvp");
-        uWaterModel = Gdx.gl.glGetUniformLocation(waterProgram, "u_model");
-        uWaterView = Gdx.gl.glGetUniformLocation(waterProgram, "u_view");
-        uWaterNormal = Gdx.gl.glGetUniformLocation(waterProgram, "u_normalMap");
-        uWaterReflection = Gdx.gl.glGetUniformLocation(waterProgram, "u_reflectionMap");
-        uWaterTime = Gdx.gl.glGetUniformLocation(waterProgram, "u_time");
-        uWaterCamTes = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraTes");
-        uWaterHeight = Gdx.gl.glGetUniformLocation(waterProgram, "u_waterHeight");
-        uWaterSunDir = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunDirTes");
-        uWaterSunDiffuse = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunDiffuse");
-        uWaterSunVis = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunVis");
-        uWaterAmbient = Gdx.gl.glGetUniformLocation(waterProgram, "u_ambientLight");
-        uWaterNear = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraNear");
-        uWaterFar = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraFar");
-        uWaterScreen = Gdx.gl.glGetUniformLocation(waterProgram, "u_screenRes");
-        uWaterRefraction = Gdx.gl.glGetUniformLocation(waterProgram, "u_refractionMap");
-        uWaterRefractionDepth = Gdx.gl.glGetUniformLocation(waterProgram, "u_refractionDepthMap");
-        uWaterFogEnabled = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogEnabled");
-        uWaterFogStart = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogStart");
-        uWaterFogScale = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogScale");
-        uWaterFogColor = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogColor");
-        uWaterRainIntensity = Gdx.gl.glGetUniformLocation(waterProgram, "u_rainIntensity");
-        uWaterRainRippleDetail = Gdx.gl.glGetUniformLocation(waterProgram, "u_rainRippleDetail");
-        uWaterActorRipples = Gdx.gl.glGetUniformLocation(waterProgram, "u_actorRipples[0]");
-        uWaterActorRippleCount = Gdx.gl.glGetUniformLocation(waterProgram, "u_actorRippleCount");
-        Pixmap nmPix = new Pixmap(Gdx.files.internal("textures/omw/water_nm.png"));
-        waterNm = new Texture(nmPix);
-        nmPix.dispose();
-        waterNm.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
-        waterNm.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat);
+        // Water program compiles lazily in ensureWater() (first drawWater).
         // Reflection starts tiny and grows to half the window (quarter with
         // DebugVars.reflectionQuarter). Refraction grows
         // to the full window on the first copy, so the blit is one texel per pixel.
@@ -993,80 +978,6 @@ public final class ForwardRenderer {
         reflectMat.idt();
         reflectMat.val[5] = -1f;
         reflectMat.val[13] = 2f * WaterMesh.HEIGHT;
-        skyProgram = compile(SKY_VERT, SKY_FRAG);
-        uSkyMvp = Gdx.gl.glGetUniformLocation(skyProgram, "u_mvp");
-        uSkyModel = Gdx.gl.glGetUniformLocation(skyProgram, "u_model");
-        uSkyView = Gdx.gl.glGetUniformLocation(skyProgram, "u_view");
-        uSkyFar = Gdx.gl.glGetUniformLocation(skyProgram, "u_farClip");
-        uSkyEmission = Gdx.gl.glGetUniformLocation(skyProgram, "u_emission");
-        uSkyPass = Gdx.gl.glGetUniformLocation(skyProgram, "u_pass");
-        uSkyDiffuse = Gdx.gl.glGetUniformLocation(skyProgram, "u_diffuse");
-        uSkyOpacity = Gdx.gl.glGetUniformLocation(skyProgram, "u_opacity");
-        uSkyFog = Gdx.gl.glGetUniformLocation(skyProgram, "u_fogColor");
-        uSkyScroll = Gdx.gl.glGetUniformLocation(skyProgram, "u_scroll");
-        uSkyMask = Gdx.gl.glGetUniformLocation(skyProgram, "u_mask");
-        uSkyMoonBlend = Gdx.gl.glGetUniformLocation(skyProgram, "u_moonBlend");
-        uSkyAtmoFade = Gdx.gl.glGetUniformLocation(skyProgram, "u_atmoFade");
-        try {
-            sky = new SkyAtmosphere();
-            sky.load();
-        } catch (Exception e) {
-            Gdx.app.error("ForwardRenderer", "sky atmosphere", e);
-            if (sky != null) {
-                sky.dispose();
-                sky = null;
-            }
-        }
-        try {
-            clouds = new SkyClouds();
-            clouds.load();
-        } catch (Exception e) {
-            Gdx.app.error("ForwardRenderer", "sky clouds", e);
-            if (clouds != null) {
-                clouds.dispose();
-                clouds = null;
-            }
-        }
-        try {
-            sun = new SkySun();
-            sun.load();
-        } catch (Exception e) {
-            Gdx.app.error("ForwardRenderer", "sky sun", e);
-            if (sun != null) {
-                sun.dispose();
-                sun = null;
-            }
-        }
-        try {
-            stars = new SkyStars();
-            stars.load();
-        } catch (Exception e) {
-            Gdx.app.error("ForwardRenderer", "sky stars", e);
-            if (stars != null) {
-                stars.dispose();
-                stars = null;
-            }
-        }
-        try {
-            masser = new SkyMoon(true);
-            masser.load(MoonModel.Phase.Full);
-        } catch (Exception e) {
-            Gdx.app.error("ForwardRenderer", "sky masser", e);
-            if (masser != null) {
-                masser.dispose();
-                masser = null;
-            }
-        }
-        try {
-            secunda = new SkyMoon(false);
-            secunda.load(MoonModel.Phase.Full);
-        } catch (Exception e) {
-            Gdx.app.error("ForwardRenderer", "sky secunda", e);
-            if (secunda != null) {
-                secunda.dispose();
-                secunda = null;
-            }
-        }
         initClipControl();
         setClearDepthZero();
     }
@@ -1596,16 +1507,22 @@ public final class ForwardRenderer {
                 ensureScene(w, h);
             }
             WorldProg sSh = new WorldProg(false, false, true, false);
+            sSh.ensure();
             solidProg = sSh.program;
             WorldProg cSh = new WorldProg(true, false, true, false);
+            cSh.ensure();
             cutoutProg = cSh.program;
             WorldProg lSh = new WorldProg(false, true, true, false);
+            lSh.ensure();
             landProg = lSh.program;
             WorldProg ssSh = new WorldProg(false, false, true, true);
+            ssSh.ensure();
             solidSkinProg = ssSh.program;
             WorldProg csSh = new WorldProg(true, false, true, true);
+            csSh.ensure();
             cutoutSkinProg = csSh.program;
             WorldProg ciSh = new WorldProg(true, false, true, false, true);
+            ciSh.ensure();
             depthSolid = compile(VERT, DEPTH_FRAG);
             depthCut = compile(VERT, DEPTH_FRAG_CUTOUT);
             depthSolidSkin = compile(VERT_SKIN, DEPTH_FRAG);
@@ -2306,6 +2223,16 @@ public final class ForwardRenderer {
         boolean skipFp = passOn && (reflection || previewCollect);
         collectNode(cam, root, reflection, false, splitFp, skipFp);
         fillFlatList();
+        // Lazy world-program compile: frames with nothing to draw (menu
+        // over a still-loading cell) skip the shader compiles entirely.
+        if (pooled > 0 || fpPooled > 0) {
+            solid.ensure();
+            cutout.ensure();
+            land.ensure();
+            solidSkin.ensure();
+            cutoutSkin.ensure();
+            cutoutInstanced.ensure();
+        }
     }
 
     /**
@@ -3270,6 +3197,47 @@ public final class ForwardRenderer {
      * Draw the water plane using the two maps filled earlier. Screen UVs sample those
      * maps; the normal map wobbles the UVs so the reflection looks wavy.
      */
+    private boolean waterReady;
+
+    /** Lazy water program + normal-map load on first full-shader draw. */
+    private void ensureWater() {
+        if (waterReady) {
+            return;
+        }
+        waterReady = true;
+        waterProgram = compile(WATER_VERT, WATER_FRAG);
+        uWaterMvp = Gdx.gl.glGetUniformLocation(waterProgram, "u_mvp");
+        uWaterModel = Gdx.gl.glGetUniformLocation(waterProgram, "u_model");
+        uWaterView = Gdx.gl.glGetUniformLocation(waterProgram, "u_view");
+        uWaterNormal = Gdx.gl.glGetUniformLocation(waterProgram, "u_normalMap");
+        uWaterReflection = Gdx.gl.glGetUniformLocation(waterProgram, "u_reflectionMap");
+        uWaterTime = Gdx.gl.glGetUniformLocation(waterProgram, "u_time");
+        uWaterCamTes = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraTes");
+        uWaterHeight = Gdx.gl.glGetUniformLocation(waterProgram, "u_waterHeight");
+        uWaterSunDir = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunDirTes");
+        uWaterSunDiffuse = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunDiffuse");
+        uWaterSunVis = Gdx.gl.glGetUniformLocation(waterProgram, "u_sunVis");
+        uWaterAmbient = Gdx.gl.glGetUniformLocation(waterProgram, "u_ambientLight");
+        uWaterNear = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraNear");
+        uWaterFar = Gdx.gl.glGetUniformLocation(waterProgram, "u_cameraFar");
+        uWaterScreen = Gdx.gl.glGetUniformLocation(waterProgram, "u_screenRes");
+        uWaterRefraction = Gdx.gl.glGetUniformLocation(waterProgram, "u_refractionMap");
+        uWaterRefractionDepth = Gdx.gl.glGetUniformLocation(waterProgram, "u_refractionDepthMap");
+        uWaterFogEnabled = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogEnabled");
+        uWaterFogStart = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogStart");
+        uWaterFogScale = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogScale");
+        uWaterFogColor = Gdx.gl.glGetUniformLocation(waterProgram, "u_fogColor");
+        uWaterRainIntensity = Gdx.gl.glGetUniformLocation(waterProgram, "u_rainIntensity");
+        uWaterRainRippleDetail = Gdx.gl.glGetUniformLocation(waterProgram, "u_rainRippleDetail");
+        uWaterActorRipples = Gdx.gl.glGetUniformLocation(waterProgram, "u_actorRipples[0]");
+        uWaterActorRippleCount = Gdx.gl.glGetUniformLocation(waterProgram, "u_actorRippleCount");
+        Pixmap nmPix = new Pixmap(Gdx.files.internal("textures/omw/water_nm.png"));
+        waterNm = new Texture(nmPix);
+        nmPix.dispose();
+        waterNm.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+        waterNm.setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat);
+    }
+
     private void drawWater(PerspectiveCamera cam, SceneNode root, CellLighting lighting, boolean underwater) {
         waterDraws = 0;
         // Simple-water fallback ([Water] shader = false upstream,
@@ -3283,6 +3251,7 @@ public final class ForwardRenderer {
             drawSimpleWater(cam, root, lighting, underwater);
             return;
         }
+        ensureWater();
         if (glCache.bindProgram(waterProgram)) {
             Gdx.gl.glUseProgram(waterProgram);
         }
@@ -3712,7 +3681,94 @@ public final class ForwardRenderer {
      * the dome is the fog color and the sun and clouds stay off, on the main view
      * and in the mirror, so the sea floor does not open onto a clear day.
      */
+    private boolean skyReady;
+
+    /** Lazy sky program + atmosphere/cloud/sun/star/moon assets. */
+    private void ensureSky() {
+        if (skyReady) {
+            return;
+        }
+        skyReady = true;
+        skyProgram = compile(SKY_VERT, SKY_FRAG);
+        uSkyMvp = Gdx.gl.glGetUniformLocation(skyProgram, "u_mvp");
+        uSkyModel = Gdx.gl.glGetUniformLocation(skyProgram, "u_model");
+        uSkyView = Gdx.gl.glGetUniformLocation(skyProgram, "u_view");
+        uSkyFar = Gdx.gl.glGetUniformLocation(skyProgram, "u_farClip");
+        uSkyEmission = Gdx.gl.glGetUniformLocation(skyProgram, "u_emission");
+        uSkyPass = Gdx.gl.glGetUniformLocation(skyProgram, "u_pass");
+        uSkyDiffuse = Gdx.gl.glGetUniformLocation(skyProgram, "u_diffuse");
+        uSkyOpacity = Gdx.gl.glGetUniformLocation(skyProgram, "u_opacity");
+        uSkyFog = Gdx.gl.glGetUniformLocation(skyProgram, "u_fogColor");
+        uSkyScroll = Gdx.gl.glGetUniformLocation(skyProgram, "u_scroll");
+        uSkyMask = Gdx.gl.glGetUniformLocation(skyProgram, "u_mask");
+        uSkyMoonBlend = Gdx.gl.glGetUniformLocation(skyProgram, "u_moonBlend");
+        uSkyAtmoFade = Gdx.gl.glGetUniformLocation(skyProgram, "u_atmoFade");
+        try {
+            sky = new SkyAtmosphere();
+            sky.load();
+        } catch (Exception e) {
+            Gdx.app.error("ForwardRenderer", "sky atmosphere", e);
+            if (sky != null) {
+                sky.dispose();
+                sky = null;
+            }
+        }
+        try {
+            clouds = new SkyClouds();
+            clouds.load();
+        } catch (Exception e) {
+            Gdx.app.error("ForwardRenderer", "sky clouds", e);
+            if (clouds != null) {
+                clouds.dispose();
+                clouds = null;
+            }
+        }
+        try {
+            sun = new SkySun();
+            sun.load();
+        } catch (Exception e) {
+            Gdx.app.error("ForwardRenderer", "sky sun", e);
+            if (sun != null) {
+                sun.dispose();
+                sun = null;
+            }
+        }
+        try {
+            stars = new SkyStars();
+            stars.load();
+        } catch (Exception e) {
+            Gdx.app.error("ForwardRenderer", "sky stars", e);
+            if (stars != null) {
+                stars.dispose();
+                stars = null;
+            }
+        }
+        try {
+            masser = new SkyMoon(true);
+            masser.load(MoonModel.Phase.Full);
+        } catch (Exception e) {
+            Gdx.app.error("ForwardRenderer", "sky masser", e);
+            if (masser != null) {
+                masser.dispose();
+                masser = null;
+            }
+        }
+        try {
+            secunda = new SkyMoon(false);
+            secunda.load(MoonModel.Phase.Full);
+        } catch (Exception e) {
+            Gdx.app.error("ForwardRenderer", "sky secunda", e);
+            if (secunda != null) {
+                secunda.dispose();
+                secunda = null;
+            }
+        }
+    }
+
     private void drawSky(PerspectiveCamera cam, boolean reflection, CellLighting underwater) {
+        if (!skyReady && underwater == null) {
+            ensureSky();
+        }
         boolean haveSky = sky != null && sky.root != null;
         boolean haveClouds = underwater == null && clouds != null && clouds.root != null;
         boolean haveSun = underwater == null && !reflection && sun != null && sun.root != null

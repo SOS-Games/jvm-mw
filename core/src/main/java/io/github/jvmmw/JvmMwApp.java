@@ -1064,13 +1064,17 @@ public final class JvmMwApp extends ApplicationAdapter {
     private Image loaderImage;
     private com.badlogic.gdx.scenes.scene2d.ui.Cell<Image> loaderBarCell;
     private boolean chargenLoadingShown;
+    private boolean contentSpinnerRaised;
     private Texture loaderTexture;
+    private com.badlogic.gdx.scenes.scene2d.Group hudOverlay;
     private String loaderCaption = "LoadingÃ¢â‚¬Â¦";
     private Table walkTiles;
     private Label walkTileCaption;
     private ProgressBar[][] walkBars;
     private float walkHudHold;
     private Label perfLabel;
+    private Label fpsLabel;
+    private Table fpsHud;
     private Table perfHud;
     private Label aimName;
     private Label aimShadow;
@@ -1690,17 +1694,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!avatarPreview) {
             buildUi();
         }
-        if (!uiPreview && !avatarPreview) {
-            ensureContentEsm();
-        }
-        if (!uiPreview && !avatarPreview && DebugVars.lua) {
-            initLuaHost();
-        } else if (!DebugVars.lua) {
-            Gdx.app.log("JVM-MW", "Lua disabled by jvmmw.debug.lua=0");
-        }
-        if (!uiPreview && !avatarPreview && mwHost == null) {
-            initMwScriptHost();
-        }
+        // Content parse is lazy via mergedContent() on the cell-parse
+        // worker; Lua/MWScript init finishes from render() once it lands
+        // (finishContentInit), so create() returns and frames draw while
+        // the parse runs instead of a black window until it completes.
         if (DebugVars.loadOmwSave != null && !DebugVars.loadOmwSave.isBlank()) {
             // Read-only .omwsave import: convert in memory and boot
             // straight into the character (no save file is written).
@@ -2356,7 +2353,9 @@ public final class JvmMwApp extends ApplicationAdapter {
      * esmloader.cpp:50-55 @ f4bec41), then loadAllPaths later-wins.
      * Lazy so UI-preview boots never pay it. Null only after abort.
      */
-    private EsmFile mergedContent() {
+    // Synchronized: the cell-parse worker and the render thread can both
+    // reach the lazy load now that create() no longer preloads it.
+    private synchronized EsmFile mergedContent() {
         EsmFile merged = mergedContent;
         if (merged != null) {
             return merged;
@@ -2428,15 +2427,41 @@ public final class JvmMwApp extends ApplicationAdapter {
         }
         orderedContentNames = java.util.List.copyOf(orderedNames);
         merged = EsmFile.loadAllPaths(ordered);
-        if (!merged.unknownSubrecords.isEmpty()) {
-            Gdx.app.log("JVM-MW", "Strict: unknown subrecords in " + merged.unknownSubrecords.size()
-                + " record(s): " + merged.unknownSubrecords);
-        }
+        logUnknownSubrecords(merged);
         mergedContent = merged;
         io.github.jvmmw.debug.ProbeContent.bind(merged);
         io.github.jvmmw.render.GpuCache.bindContent(merged);
         Gdx.app.log("JVM-MW", "Loaded " + ordered.size() + " content files in load order: " + orderedNames);
         return merged;
+    }
+
+    /**
+     * Summarize strict unknown-subrecord tags by count (descending). The
+     * raw list can hold one entry per offending record (five figures on
+     * a full mod load), which floods the console as one huge line.
+     */
+    private static void logUnknownSubrecords(EsmFile merged) {
+        if (merged.unknownSubrecords.isEmpty()) {
+            return;
+        }
+        java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+        for (String tag : merged.unknownSubrecords) {
+            counts.merge(tag, 1, Integer::sum);
+        }
+        java.util.List<java.util.Map.Entry<String, Integer>> sorted = new java.util.ArrayList<>(counts.entrySet());
+        sorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sorted.size() && i < 8; i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(sorted.get(i).getKey()).append(" x").append(sorted.get(i).getValue());
+        }
+        if (sorted.size() > 8) {
+            sb.append(", ...");
+        }
+        Gdx.app.log("JVM-MW", "Strict: unknown subrecords in " + merged.unknownSubrecords.size()
+            + " record(s): " + sb);
     }
 
     private static boolean isLoadableContentKind(String name) {
@@ -2573,11 +2598,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 EsmFile rebuilt;
                 try {
                     rebuilt = EsmFile.loadAllPaths(ordered);
-                    if (!rebuilt.unknownSubrecords.isEmpty()) {
-                        Gdx.app.log("JVM-MW", "Strict: unknown subrecords in "
-                            + rebuilt.unknownSubrecords.size() + " record(s): "
-                            + rebuilt.unknownSubrecords);
-                    }
+                    logUnknownSubrecords(rebuilt);
                 } catch (Throwable e) {
                     Gdx.app.error("JVM-MW", "Content rebuild failed, keeping current load order", e);
                     return;
@@ -2596,18 +2617,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                 orderedContentNames = java.util.List.copyOf(plan.orderedNames());
                 luaEsm = rebuilt;
                 if (plan.reapplyGmsts()) {
-                    java.util.List<java.nio.file.Path> gmstDirs = new java.util.ArrayList<>(
-                        io.github.jvmmw.esm.PluginGmsts.dataDirs(io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
-                    java.nio.file.Path extraRoot = TestData.dataRoot();
-                    if (extraRoot != null && !gmstDirs.contains(extraRoot)) {
-                        gmstDirs.add(extraRoot);
-                    }
-                    io.github.jvmmw.esm.PluginGmsts.Result result =
-                        io.github.jvmmw.esm.PluginGmsts.applyOverrides(rebuilt.gmsts,
-                            orderedContentNames, gmstDirs, null);
-                    Gdx.app.log("JVM-MW", "GMST overrides re-applied: " + result.files()
-                        + " files, " + result.settings() + " settings, " + result.deleted()
-                        + " deleted, " + result.partialFiles() + " partial");
+                    // Rebuilt merge already carries GMST puts/DELE erases
+                    // in the new order; see ensureContentEsm.
+                    Gdx.app.log("JVM-MW", "GMSTs from rebuilt content: " + rebuilt.gmsts.size()
+                        + " settings from " + orderedContentNames.size() + " content files");
                 }
                 Gdx.app.log("JVM-MW", "Content rebuilt for new load order: " + orderedContentNames);
                 if (plan.reloadCell() && !isLoading()) {
@@ -2839,6 +2852,8 @@ public final class JvmMwApp extends ApplicationAdapter {
         String phase;
         if (luaAttachPending()) {
             phase = "lua scripts " + luaAttachDone + "/" + luaAttachTotal;
+        } else if (mergedContent == null) {
+            phase = "content files " + EsmFile.contentParseDone + "/" + EsmFile.contentParseTotal;
         } else if (cellStepping && cellBuilder != null) {
             phase = cellBuilder.gpuPhase();
         } else {
@@ -7784,6 +7799,10 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (cellStepping && cellBuilder != null) {
             return 0.25f + 0.75f * cellBuilder.loadFraction();
         }
+        if (mergedContent == null && EsmFile.contentParseTotal > 0) {
+            // Background content parse owns the first quarter of the bar.
+            return 0.25f * EsmFile.contentParseDone / EsmFile.contentParseTotal;
+        }
         return 0.25f;
     }
 
@@ -7793,11 +7812,28 @@ public final class JvmMwApp extends ApplicationAdapter {
             return;
         }
         if (isLoading()) {
+            // During the background content parse the loading overlay
+            // sits above the menu (its spinner is the only progress
+            // signal); once parsed, the menu returns on top as before.
+            if (mergedContent == null && !contentSpinnerRaised) {
+                if (loadingScreen.root() != null) {
+                    loadingScreen.root().toFront();
+                }
+                contentSpinnerRaised = true;
+            } else if (mergedContent != null && contentSpinnerRaised) {
+                if (mainMenuScreen != null && mainMenuScreen.root() != null) {
+                    mainMenuScreen.root().toFront();
+                }
+                contentSpinnerRaised = false;
+            }
+            String caption = mergedContent == null
+                ? "Loading content " + EsmFile.contentParseDone + "/" + EsmFile.contentParseTotal + "..."
+                : "Loading...";
             if (!chargenLoadingShown) {
-                loadingScreen.show("Loading...");
+                loadingScreen.show(caption);
                 chargenLoadingShown = true;
             } else {
-                loadingScreen.setProgress(loadingFraction(), "Loading...");
+                loadingScreen.setProgress(loadingFraction(), caption);
             }
         } else {
             chargenLoadingShown = false;
@@ -8419,6 +8455,23 @@ public final class JvmMwApp extends ApplicationAdapter {
      */
     private boolean contentEsmTried;
 
+    /** Lua/MWScript init deferred until the background content parse lands. */
+    private boolean contentInitDone;
+
+    /** Render-thread finish for the deferred content init (see create()). */
+    private void finishContentInit() {
+        contentInitDone = true;
+        ensureContentEsm();
+        if (DebugVars.lua) {
+            initLuaHost();
+        } else {
+            Gdx.app.log("JVM-MW", "Lua disabled by jvmmw.debug.lua=0");
+        }
+        if (mwHost == null) {
+            initMwScriptHost();
+        }
+    }
+
     /** Content ESM load shared by Lua init and MWScript init (Batch AO
      *  decouple): MWScript runs with Lua off (scriptmanagerimp.cpp:87-127
      *  @ f4bec41 never touches Lua states). Runs at most once. */
@@ -8433,22 +8486,12 @@ public final class JvmMwApp extends ApplicationAdapter {
             if (luaEsm == null) {
                 throw new IllegalStateException("content load failed: " + contentLoadError);
             }
-            // GMSTs layer in the same saved order the records merged in
-            // (merged luaEsm.gmsts already carries them; the re-walk in
-            // names order is value-identical).
-            java.util.List<java.nio.file.Path> gmstDirs = new java.util.ArrayList<>(
-                io.github.jvmmw.esm.PluginGmsts.dataDirs(io.github.jvmmw.esm.PluginGmsts.defaultCfg()));
-            java.nio.file.Path extraRoot = TestData.dataRoot();
-            if (extraRoot != null && !gmstDirs.contains(extraRoot)) {
-                gmstDirs.add(extraRoot);
-            }
-            io.github.jvmmw.esm.PluginGmsts.Result gmstOverrides =
-                io.github.jvmmw.esm.PluginGmsts.applyOverrides(luaEsm.gmsts,
-                    orderedContentNames, gmstDirs, null);
-            Gdx.app.log("JVM-MW", "GMST overrides: " + gmstOverrides.settings() + " settings from "
-                + gmstOverrides.files() + " content files (" + gmstOverrides.millis()
-                + " ms), " + gmstOverrides.deleted() + " deleted, "
-                + gmstOverrides.partialFiles() + " partial");
+            // Merged parse already applied GMST puts/DELE erases in load
+            // order (EsmFile.readGmst); the historical re-walk re-read
+            // every plugin file for identical values (~1.7s freeze on a
+            // full mod load), so it is skipped at boot and rebuild alike.
+            Gdx.app.log("JVM-MW", "GMSTs from merged content: " + luaEsm.gmsts.size()
+                + " settings from " + orderedContentNames.size() + " content files");
             // Gameplay GMST lookup must not depend on Lua init finishing below.
             gmstLookup = new io.github.jvmmw.luasvc.GmstLookup(() -> luaEsm);
         } catch (Throwable esmFailure) {
@@ -15874,6 +15917,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             uiPreviewGeometryBatch != null ? uiPreviewGeometryBatch
                 : new com.badlogic.gdx.graphics.g2d.SpriteBatch());
         Group overlay = new Group();
+        hudOverlay = overlay;
         Window win = new Window("JVM-MW", skin);
         Table body = new Table();
         body.defaults().pad(6);
@@ -15936,6 +15980,15 @@ public final class JvmMwApp extends ApplicationAdapter {
         perfHud.setTouchable(Touchable.disabled);
         perfHud.add(perfLabel).right();
         overlay.addActor(perfHud);
+
+        // Always-on FPS readout, top-left, same skin font as the perf HUD.
+        fpsLabel = new Label("", skin);
+        fpsHud = new Table();
+        fpsHud.setFillParent(true);
+        fpsHud.top().left().pad(12);
+        fpsHud.setTouchable(Touchable.disabled);
+        fpsHud.add(fpsLabel).left();
+        overlay.addActor(fpsHud);
 
         LabelStyle aimStyle = new LabelStyle(font, Color.WHITE);
         aimShadow = new Label("", new LabelStyle(font, Color.BLACK));
@@ -17923,6 +17976,13 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void layoutHud() {
+        if (hudOverlay != null && stage != null) {
+            // Fill-parent actors (loader, walk tiles, perf HUD) size
+            // against this group; at 0x0 their centered contents clip
+            // off the bottom-left corner of the screen.
+            hudOverlay.setSize(stage.getWidth(), stage.getHeight());
+            hudOverlay.setPosition(0, 0);
+        }
         if (hudWin == null || hudScroll == null) {
             return;
         }
@@ -18365,6 +18425,18 @@ public final class JvmMwApp extends ApplicationAdapter {
             renderUiPreview();
             return;
         }
+        if (!contentInitDone && (mergedContent != null || cellParseError != null)) {
+            finishContentInit();
+        } else if (!contentInitDone) {
+            // Background content parse in flight: draw the menu/loading
+            // screens but throttle so the render thread does not starve
+            // the parse worker of CPU.
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
         profiler.beginFrame();
         if (luaHost != null) {
             try {
@@ -18718,11 +18790,27 @@ public final class JvmMwApp extends ApplicationAdapter {
         updateLoader();
         updateWalkTiles();
         fillSceneCounts();
-        if (perfLabel != null && perfHudOn && (perfHudFrame++ % 6 == 0 || perfHudText.isEmpty())) {
+        // Debug windows (top-left JVM-MW panel, top-right perf stats)
+        // show only behind the debug option; the FPS readout always shows.
+        if (hudWin != null) {
+            hudWin.setVisible(DebugVars.debugWindows && !uiPreview);
+        }
+        if (perfHud != null) {
+            perfHud.setVisible(perfHudOn && DebugVars.debugWindows && !uiPreview);
+        }
+        if (fpsHud != null) {
+            fpsHud.setVisible(!uiPreview);
+        }
+        if ((perfLabel != null || fpsLabel != null) && (perfHudFrame++ % 6 == 0 || perfHudText.isEmpty())) {
             String hud = profiler.hudText();
             String debug = DebugVars.hudLine();
             perfHudText = debug.isEmpty() ? hud : hud + "\n" + debug;
-            perfLabel.setText(perfHudText);
+            if (perfLabel != null) {
+                perfLabel.setText(perfHudText);
+            }
+            if (fpsLabel != null) {
+                fpsLabel.setText(String.format(java.util.Locale.US, "%.0f fps", profiler.fps));
+            }
         }
         syncAimName();
         syncEnemyBar();

@@ -240,19 +240,72 @@ public final class EsmFile {
     /** First unknown subrecord tag per record from strict tracking (Batch AS). */
     public final java.util.List<String> unknownSubrecords = new java.util.ArrayList<>();
 
+    /** Content-parse progress for the boot loading indicator (worker-written). */
+    public static volatile int contentParseDone;
+    public static volatile int contentParseTotal;
+
     public static EsmFile loadAllPaths(List<Path> paths) {
         EsmFile file = new EsmFile();
-        for (int i = 0; i < paths.size(); i++) {
-            Path path = paths.get(i);
-            EsmReader reader;
-            try {
-                reader = EsmReader.open(path);
-            } catch (Exception e) {
-                throw new IllegalStateException("Cannot open content file " + path + ": " + e.getMessage(), e);
+        contentParseTotal = paths.size();
+        contentParseDone = 0;
+        // Prefetch file bytes ahead of the sequential parse: reading the
+        // next plugins (hundreds of MB on a full mod load) overlaps the
+        // current file's record walk instead of serializing behind it.
+        final int window = 3;
+        java.util.concurrent.ExecutorService prefetchPool = paths.size() > 1
+            ? java.util.concurrent.Executors.newFixedThreadPool(Math.min(4, paths.size())) : null;
+        java.util.Map<Integer, java.util.concurrent.Future<byte[]>> pending = new java.util.HashMap<>();
+        try {
+            for (int k = 0; k < Math.min(window, paths.size()); k++) {
+                Path pk = paths.get(k);
+                if (prefetchPool == null) {
+                    break;
+                }
+                pending.put(k, prefetchPool.submit(() -> java.nio.file.Files.readAllBytes(pk)));
             }
-            reader.setStrictSubrecords(true);
-            file.readMergedFile(reader, "content file " + path, i);
-            file.unknownSubrecords.addAll(reader.getUnknownSubrecords());
+            for (int i = 0; i < paths.size(); i++) {
+                Path path = paths.get(i);
+                EsmReader reader;
+                try {
+                    byte[] data;
+                    java.util.concurrent.Future<byte[]> fut = pending.remove(i);
+                    if (fut != null) {
+                        try {
+                            data = fut.get();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException("Cannot open content file " + path + ": interrupted", e);
+                        } catch (java.util.concurrent.ExecutionException e) {
+                            throw new IllegalStateException("Cannot open content file " + path + ": "
+                                + e.getCause().getMessage(), e.getCause());
+                        }
+                    } else {
+                        data = java.nio.file.Files.readAllBytes(path);
+                    }
+                    reader = new EsmReader(data);
+                    if (!"TES3".equals(reader.getRecName())) {
+                        throw new IllegalStateException("Not a Morrowind ESM: " + path);
+                    }
+                    reader.getRecHeader();
+                    reader.skipRecord();
+                } catch (IllegalStateException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new IllegalStateException("Cannot open content file " + path + ": " + e.getMessage(), e);
+                }
+                if (prefetchPool != null && i + window < paths.size()) {
+                    Path pk = paths.get(i + window);
+                    pending.put(i + window, prefetchPool.submit(() -> java.nio.file.Files.readAllBytes(pk)));
+                }
+                reader.setStrictSubrecords(true);
+                file.readMergedFile(reader, "content file " + path, i);
+                contentParseDone = i + 1;
+                file.unknownSubrecords.addAll(reader.getUnknownSubrecords());
+            }
+        } finally {
+            if (prefetchPool != null) {
+                prefetchPool.shutdownNow();
+            }
         }
         file.finishMergedLoad();
         return file;

@@ -66,7 +66,11 @@ public final class VfsManager {
     }
 
     public void addDir(Path dir) throws IOException {
-        FileSystemArchive fs = new FileSystemArchive(dir);
+        addDirArchive(new FileSystemArchive(dir));
+    }
+
+    /** Register an already-walked dir archive (parallel VFS build). */
+    public void addDirArchive(FileSystemArchive fs) {
         archives.add(out -> {
             Map<String, Path> files = new HashMap<>();
             fs.listResources(files);
