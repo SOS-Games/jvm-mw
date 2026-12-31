@@ -3520,6 +3520,14 @@ public final class CellSceneBuilder {
         return mannequin == null ? null : mannequin.storeForNpc(npcIdLower);
     }
 
+    /** Corpse-loot worn-visual sync after a pane take (see NpcMannequin). */
+    public void onCorpseLootTaken(SceneNode placedNode, io.github.jvmmw.esm.EsmObject obj,
+            String recordId, int count) {
+        if (mannequin != null) {
+            mannequin.onCorpseLootTaken(placedNode, obj, recordId, count);
+        }
+    }
+
     /** Saved merchant state source for respawned actors (batch 10). */
     public void setMerchantRestorer(
             java.util.function.Function<String, io.github.jvmmw.save.MerchantSection.MerchantState> restorer) {

@@ -196,6 +196,23 @@ public final class ContainerWindow extends UiScreen {
             public void onBackgroundClicked() {
                 onBackgroundSelected();
             }
+
+            @Override
+            public void onItemDragStart(int index, float stageX, float stageY) {
+                startItemDrag(index, stageX, stageY);
+            }
+
+            @Override
+            public void onItemDragMoved(float stageX, float stageY) {
+                if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop()) {
+                    dragAndDrop.moveGhost(stageX, stageY);
+                }
+            }
+
+            @Override
+            public void onItemDragEnd(int index, float stageX, float stageY) {
+                endItemDrag(stageX, stageY);
+            }
         });
         countDialog = new CountDialog(skin, background, divider);
         countDialog.setListener(new CountDialog.Listener() {
@@ -667,6 +684,44 @@ public final class ContainerWindow extends UiScreen {
             transferItem(count);
         } else {
             dragItem(count);
+        }
+    }
+
+    // Press-drag start (ItemView drag callbacks): mirrors the click
+    // dragItem path but positions the ghost at the pointer instead of
+    // leaving it at the layer origin until the next click.
+    private void startItemDrag(int index, float stageX, float stageY) {
+        if (index < 0 || index >= displayed.size()) {
+            return;
+        }
+        selected = displayed.get(index);
+        if (selected.isBound()) {
+            message("#{sContentsMessage1}");
+            selected = null;
+            return;
+        }
+        int count = controlPressed() ? 1 : selected.count;
+        if (dragAndDrop != null) {
+            dragAndDrop.startDrag(selected, count, this, itemView, sortFilter,
+                (Group) root(), skin);
+            dragAndDrop.moveGhost(stageX, stageY);
+        } else if (listener != null) {
+            listener.onDragItem(selected, count);
+        }
+    }
+
+    // Release after a press-drag: over this pane cancels back to the
+    // source; elsewhere the drag stays active for a click-drop.
+    private void endItemDrag(float stageX, float stageY) {
+        if (dragAndDrop == null || !dragAndDrop.isOnDragAndDrop()) {
+            return;
+        }
+        com.badlogic.gdx.math.Vector2 local = root().stageToLocalCoordinates(
+            new com.badlogic.gdx.math.Vector2(stageX, stageY));
+        boolean over = local.x >= 0 && local.y >= 0
+            && local.x < root().getWidth() && local.y < root().getHeight();
+        if (over) {
+            dropItem();
         }
     }
 

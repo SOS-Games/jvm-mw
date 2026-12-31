@@ -66,6 +66,33 @@ class NpcMannequinBreakRefreshTest {
     }
 
     @Test
+    void lootSyncAppliesToDeadAndKnockedOutActors() {
+        // Knocked-out NPCs stay living but lootable; their worn pieces
+        // must still hide when taken from the corpse pane.
+        assertTrue(NpcMannequin.lootSyncEligible(true, false));
+        assertTrue(NpcMannequin.lootSyncEligible(false, true));
+        assertTrue(NpcMannequin.lootSyncEligible(true, true));
+        assertFalse(NpcMannequin.lootSyncEligible(false, false));
+    }
+
+    @Test
+    void handFingerBoneKeysIdentifyBareHandSkins() {
+        assertTrue(NpcMannequin.isHandFingerBoneKey("bip01 l hand"));
+        assertTrue(NpcMannequin.isHandFingerBoneKey("bip01 r finger0"));
+        assertTrue(NpcMannequin.isHandFingerBoneKey("bip01 l finger12"));
+        assertFalse(NpcMannequin.isHandFingerBoneKey("bip01 l forearm"));
+        assertFalse(NpcMannequin.isHandFingerBoneKey("bip01 spine"));
+        assertFalse(NpcMannequin.isHandFingerBoneKey(null));
+        // Bare palm skins blend the forearm bone at the wrist, so the
+        // forearm counts as an arm-end bone; pure forearm skins stay
+        // out through the at-least-one-hand/finger rule.
+        assertTrue(NpcMannequin.isArmEndBoneKey("bip01 l forearm"));
+        assertTrue(NpcMannequin.isArmEndBoneKey("bip01 r hand"));
+        assertFalse(NpcMannequin.isArmEndBoneKey("bip01 spine"));
+        assertFalse(NpcMannequin.isArmEndBoneKey(null));
+    }
+
+    @Test
     void knockoutPoseLoopsOnlyWhileFatigueIsZero() {
         // character.cpp:392,425-426 @ f4bec41, clamped-pool translation.
         assertTrue(NpcMannequin.shouldRestartKnockoutPose(true, 0f, 150f));

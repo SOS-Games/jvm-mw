@@ -1305,6 +1305,11 @@ public final class NpcMannequin {
             // so bind placement is bone-local: repaired =
             // inv(TPbind) * inv(skinT) * TPbind * invBind. Identity skinT
             // skins are unchanged by construction; skip them outright.
+            // Multi-bone skins are also skipped: per-bone conjugation
+            // errors no longer cancel at blended joints, and far from
+            // bind (death/knockdown poses) gauntlet verts stretch
+            // between bones. Single-bone skins transform rigidly, so
+            // the repair cannot stretch them.
             try {
                 SceneNode tpSkel = cloneTree(skeleton(defaultSkel));
                 tpSkel.updateWorld(id);
@@ -1313,6 +1318,14 @@ public final class NpcMannequin {
                 for (MeshInstance skinInst : actor.skins) {
                     io.github.jvmmw.nif.SkinWeights w = skinInst.mesh == null ? null : skinInst.mesh.skinWeights;
                     if (w == null) {
+                        continue;
+                    }
+                    if (isHandEndSkin(w)) {
+                        Matrix4[] ov = new Matrix4[w.boneCount];
+                        for (int b = 0; b < w.boneCount; b++) {
+                            ov[b] = new Matrix4(w.inverseBind(b));
+                        }
+                        skinInst.fpInvBind = ov;
                         continue;
                     }
                     Matrix4 sT = w.skinMatrix();
@@ -1324,7 +1337,7 @@ public final class NpcMannequin {
                             break;
                         }
                     }
-                    if (skinTIdentity) {
+                    if (skinTIdentity || w.boneCount != 1) {
                         continue;
                     }
                     Matrix4 invSkinT = new Matrix4(sT).inv();
@@ -2930,6 +2943,117 @@ public final class NpcMannequin {
                 }
             }
         }
+    }
+
+    /**
+     * Corpse-loot sync: the pane holds a copy store, so a take never
+     * touches the dead actor's worn state. Match the taken record
+     * against the actor's worn slots/weapons, drop the dressing (same
+     * hide a wear-break applies), and step the actor store down so
+     * saves and reloads agree with the pane.
+     */
+    public void onCorpseLootTaken(SceneNode placedNode, EsmObject obj, String recordId, int count) {
+        if (placedNode == null || obj == null) {
+            return;
+        }
+        NpcActor actor = byPlaced(placedNode);
+        boolean knockedDown = actor != null && actor.stats != null && actor.stats.getKnockedDown();
+        if (actor == null || !lootSyncEligible(actor.dead, knockedDown)) {
+            return;
+        }
+        Integer slot = null;
+        if (actor.armorBySlot != null) {
+            for (Map.Entry<Integer, ItemUnit> e : actor.armorBySlot.entrySet()) {
+                if (sameRecord(e.getValue(), obj, recordId)) {
+                    slot = e.getKey();
+                    break;
+                }
+            }
+        }
+        if (slot != null) {
+            unequipActorArmorSlot(actor, slot);
+        }
+        if (sameRecordObj(actor.weaponObj, obj)) {
+            actor.weaponObj = null;
+            actor.weaponUnit = null;
+            if (actor.heldMeleeWrap != null) {
+                actor.heldMeleeWrap.visible = false;
+                actor.heldMeleeWrap.moved = true;
+                actor.heldMeleeWrap = null;
+            }
+        }
+        if (sameRecordObj(actor.rangedWeaponObj, obj)) {
+            actor.rangedWeaponObj = null;
+            actor.rangedWeaponUnit = null;
+            if (actor.heldRangedWrap != null) {
+                actor.heldRangedWrap.visible = false;
+                actor.heldRangedWrap.moved = true;
+                actor.heldRangedWrap = null;
+            }
+        }
+        applyHeldStance(actor);
+        if (actor.store != null && recordId != null && count > 0) {
+            actor.store.remove(recordId, count);
+        }
+    }
+
+    /** Loot sync applies to corpses and to knocked-out (still living) actors. */
+    static boolean lootSyncEligible(boolean dead, boolean knockedDown) {
+        return dead || knockedDown;
+    }
+
+    /**
+     * Hand-end skins: every bone is hand, finger, or forearm, with at
+     * least one hand/finger bone. Bare palm skins blend the forearm
+     * bone at the wrist, so a hand/finger-only rule misses them; their
+     * file inverse binds place verts displaced from the live wrist at
+     * death poses, hidden under gauntlets while worn. Bone-local
+     * placement (the FP path) keeps them on the hand at every pose.
+     * Gauntlet armor shares this bone set and takes the same
+     * placement, as it already does in FP. Pure forearm skins (wrist
+     * and forearm pieces) keep the standard formula and repair.
+     */
+    static boolean isHandEndSkin(io.github.jvmmw.nif.SkinWeights w) {
+        if (w == null || w.boneCount == 0) {
+            return false;
+        }
+        boolean hasHandFinger = false;
+        for (int b = 0; b < w.boneCount; b++) {
+            String k = w.boneNameKey(b);
+            if (isHandFingerBoneKey(k)) {
+                hasHandFinger = true;
+            } else if (!isArmEndBoneKey(k)) {
+                return false;
+            }
+        }
+        return hasHandFinger;
+    }
+
+    static boolean isHandFingerBoneKey(String k) {
+        return k != null && (k.endsWith(" hand") || k.contains(" finger"));
+    }
+
+    static boolean isArmEndBoneKey(String k) {
+        return k != null && (k.endsWith(" forearm") || isHandFingerBoneKey(k));
+    }
+
+    private static boolean sameRecordObj(EsmObject worn, EsmObject taken) {
+        return worn != null && taken != null && worn.id != null && taken.id != null
+            && worn.id.equalsIgnoreCase(taken.id);
+    }
+
+    private static boolean sameRecord(ItemUnit worn, EsmObject taken, String recordId) {
+        if (worn == null || taken == null) {
+            return false;
+        }
+        if (worn.obj == taken) {
+            return true;
+        }
+        if (recordId != null && worn.recordId != null
+                && worn.recordId.equalsIgnoreCase(recordId)) {
+            return true;
+        }
+        return sameRecordObj(worn.obj, taken);
     }
 
     /**

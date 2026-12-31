@@ -2268,7 +2268,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         windowFocused = focused;
         if (!focused && Gdx.input != null) {
             Gdx.input.setCursorCatched(false);
+        } else if (focused) {
+            recatchCursorIfWorldLook();
         }
+    }
+
+    /** Alt-tab and minimize release the pointer lock; regain it on return
+     * when world mouse-look owns the cursor (no modal, not loading). */
+    private void recatchCursorIfWorldLook() {
+        if (Gdx.input == null || stage == null || uiPreview || avatarPreview) {
+            return;
+        }
+        if ((uiStack != null && uiStack.modalOpen()) || isLoading()) {
+            return;
+        }
+        Gdx.input.setCursorCatched(true);
     }
 
     private boolean isCellKey(String key) {
@@ -13432,6 +13446,15 @@ public final class JvmMwApp extends ApplicationAdapter {
                     crimeRecordGroundTake(unit);
                 }
                 playerStore.add(unit, n, playerMaxCharge());
+                // Corpse panes hold a copy store: sync the dead actor's
+                // worn visuals (armor slot/weapon dressing) with the take.
+                if (!pickpocketTake && lootPlaced != null && lootPlaced.kf == null
+                        && lootPlaced.title != null && !lootPlaced.title.isEmpty()
+                        && cellBuilder != null) {
+                    io.github.jvmmw.esm.EsmObject takenObj = unit.obj != null
+                        ? unit.obj : barterObject(unit.recordId);
+                    cellBuilder.onCorpseLootTaken(lootPlaced.node, takenObj, unit.recordId, n);
+                }
             }
         }
         refreshLootPane();
@@ -18788,6 +18811,14 @@ public final class JvmMwApp extends ApplicationAdapter {
         ForwardRenderer.resetForScene2d();
         profiler.begin(FrameProfiler.HUD);
         updateLoader();
+        // Click-started drags (loot/companion panes) have no press-drag
+        // callbacks to move the ghost, so follow the mouse every frame
+        // while a drag is active (upstream ControllerFollowMouse).
+        if (dragAndDrop != null && dragAndDrop.isOnDragAndDrop() && stage != null) {
+            com.badlogic.gdx.math.Vector2 sp = stage.screenToStageCoordinates(
+                new com.badlogic.gdx.math.Vector2(Gdx.input.getX(), Gdx.input.getY()));
+            dragAndDrop.moveGhost(sp.x, sp.y);
+        }
         updateWalkTiles();
         fillSceneCounts();
         // Debug windows (top-left JVM-MW panel, top-right perf stats)
@@ -19656,6 +19687,11 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (Gdx.input != null) {
             Gdx.input.setCursorCatched(false);
         }
+    }
+
+    @Override
+    public void resume() {
+        recatchCursorIfWorldLook();
     }
 
     @Override
