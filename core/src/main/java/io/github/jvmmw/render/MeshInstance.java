@@ -50,6 +50,14 @@ public final class MeshInstance {
     public Matrix4 skinToSkel;
 
     /**
+     * Placed-static instancing tag: non-null when this (rigid) instance
+     * is drawn by a tile batch in the main opaque pass. The instance
+     * stays in the tree for shadow and reflection passes, which draw
+     * it per-mesh. Null = normal per-mesh draw everywhere.
+     */
+    public GrassInstancedMesh placedBatch;
+
+    /**
      * FP only: per-bone file inverse binds used as
      * {@code boneWorld * fpInvBind[b]} with no skinT. The plain skinT
      * formula conjugates the embedded-vs-live skeleton delta into a

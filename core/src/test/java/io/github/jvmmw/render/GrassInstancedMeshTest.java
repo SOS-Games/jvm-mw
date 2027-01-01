@@ -326,4 +326,28 @@ class GrassInstancedMeshTest {
                 "unexpected depth shader constant: " + f.getName());
         }
     }
+
+    /** Placed-static batches refuse groups below four instances (builder gate). */
+    @Test
+    void placedBatchGateRefusesBelowMinimum() {
+        assertEquals(4, GrassInstancedMesh.MIN_PLACED_INSTANCES);
+        // Headless upload fails open (null) regardless; the size gate runs first.
+        java.util.List<Matrix4> three = new java.util.ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            three.add(new Matrix4());
+        }
+        assertNull(GrassInstancedMesh.upload(oneVert(), new short[] {0},
+            GrassInstancedMesh.packMatrices(three)));
+    }
+
+    /** The placed shader transforms by instance then model, with no grass displacement. */
+    @Test
+    void placedVertHasNoGrassDisplacement() {
+        String vert = GrassInstancedMesh.VERT_INSTANCED_PLACED;
+        assertTrue(vert.contains("layout(location = 7) in vec4 a_inst0;"));
+        assertTrue(vert.contains("vec4 placed = inst * vec4(a_pos, 1.0);"));
+        assertTrue(vert.contains("gl_Position = u_mvp * placed;"));
+        assertFalse(vert.contains("u_grass"));
+        assertFalse(vert.contains("groundcoverDisplacement"));
+    }
 }

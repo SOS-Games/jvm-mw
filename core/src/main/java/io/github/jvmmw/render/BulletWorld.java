@@ -689,6 +689,12 @@ public final class BulletWorld {
         return live != null && live.obj != null && physics.object(motor.groundId()) == live.obj;
     }
 
+    /** True when the placed root carries an animated-compound follower set (doors, platforms). */
+    public static boolean hasAnimatedChildren(SceneNode node) {
+        Live live = node == null ? null : byNode.get(node);
+        return live != null && live.animatedChildren != null;
+    }
+
     public static boolean hitsPlayer(SceneNode node, float eyeX, float eyeY, float eyeZ) {
         Live live = node == null ? null : byNode.get(node);
         if (live == null || physics == null) {

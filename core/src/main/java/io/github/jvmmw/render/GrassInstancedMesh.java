@@ -76,6 +76,8 @@ public final class GrassInstancedMesh {
     public static final int INSTANCE_STRIDE_BYTES = INSTANCE_FLOATS * 4;
     /** Placements below this keep the merged draw (batching cannot win). */
     public static final int MIN_INSTANCES = 2;
+    /** Placed-static batches refuse counts below this (builder gate). */
+    public static final int MIN_PLACED_INSTANCES = 4;
 
     public final int vao;
     public final int vbo;
@@ -407,6 +409,49 @@ public final class GrassInstancedMesh {
                 if (length(originView) > u_grassFadeEnd)
                     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
             }
+            gl_ClipDistance[0] = length(u_clipPlane.xyz) < 1e-6 ? 1.0 : dot(vec4(world.xyz, 1.0), u_clipPlane);
+        }
+        """;
+
+    /**
+     * Placed-static instancing variant: same instanced transform
+     * (locs 7-10, divisor 1, then u_model) with no wind, stomp, or
+     * fade displacement. World-space instance matrices come from
+     * {@link io.github.jvmmw.render.CellSceneBuilder} batching.
+     */
+    public static final String VERT_INSTANCED_PLACED = """
+        #version 330
+        // World-mesh vertex, instanced (placed statics): per-instance
+        // matrix at locations 7-10 (divisor 1), then the node transform.
+        layout(location = 0) in vec3 a_pos;
+        layout(location = 1) in vec3 a_normal;
+        layout(location = 2) in vec2 a_uv;
+        layout(location = 3) in vec4 a_color;
+        layout(location = 7) in vec4 a_inst0;
+        layout(location = 8) in vec4 a_inst1;
+        layout(location = 9) in vec4 a_inst2;
+        layout(location = 10) in vec4 a_inst3;
+        uniform mat4 u_mvp;
+        uniform mat4 u_model;
+        uniform mat4 u_view;
+        uniform vec4 u_clipPlane;
+        out vec3 v_normal;
+        out vec3 v_worldPos;
+        out float v_viewZ;
+        out float v_euclideanDepth;
+        out vec2 v_uv;
+        out vec4 v_color;
+        void main() {
+            v_uv = a_uv;
+            v_color = a_color;
+            mat4 inst = mat4(a_inst0, a_inst1, a_inst2, a_inst3);
+            vec4 placed = inst * vec4(a_pos, 1.0);
+            vec4 world = u_model * placed;
+            v_worldPos = world.xyz;
+            v_viewZ = (u_view * world).z;
+            v_euclideanDepth = length((u_view * world).xyz);
+            v_normal = mat3(u_model) * (mat3(inst) * a_normal);
+            gl_Position = u_mvp * placed;
             gl_ClipDistance[0] = length(u_clipPlane.xyz) < 1e-6 ? 1.0 : dot(vec4(world.xyz, 1.0), u_clipPlane);
         }
         """;

@@ -43,6 +43,8 @@ public final class SceneNode {
     public boolean chunk;
     /** Exterior tile node: direct child of the cell root owning one TES cell grid square. */
     public boolean tile;
+    /** Placed-static instanced batch node: carries one dummy instance whose placedBatch draws the tile batch. */
+    public boolean placedBatchNode;
     public int tileGx;
     public int tileGy;
     /** Local pose changed. The cell update refreshes world from the parent. */
@@ -119,6 +121,10 @@ public final class SceneNode {
     }
 
     private void absorb(SceneNode node) {
+        // Batch dummies carry a template at identity; covered instances already count via their real nodes.
+        if (node.placedBatchNode) {
+            return;
+        }
         if (!node.skipMeshes) {
             for (int i = 0; i < node.meshes.size(); i++) {
                 SCRATCH_BOX.inf();

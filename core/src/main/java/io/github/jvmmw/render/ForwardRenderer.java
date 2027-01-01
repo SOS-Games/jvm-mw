@@ -132,6 +132,8 @@ public final class ForwardRenderer {
     private final WorldProg cutoutSkin;
     /** Instanced cutout variant for grass carriers (Batch AH); plain frag. */
     private final WorldProg cutoutInstanced;
+    /** Instanced solid variant for placed-static batches (plain frag). */
+    private final WorldProg solidInstanced;
     /** SHADOWS variants of the three above, compiled on first use. Null until then. */
     private WorldProg solidSh;
     private WorldProg cutoutSh;
@@ -140,6 +142,7 @@ public final class ForwardRenderer {
     private WorldProg solidSkinSh;
     private WorldProg cutoutSkinSh;
     private WorldProg cutoutInstancedSh;
+    private WorldProg solidInstancedSh;
     /** Program set for this frame: the shadow variants while shadows run, else the plain ones. */
     private WorldProg progSolid;
     private WorldProg progCutout;
@@ -148,6 +151,7 @@ public final class ForwardRenderer {
     private WorldProg progSolidSkin;
     private WorldProg progCutoutSkin;
     private WorldProg progCutoutInstanced;
+    private WorldProg progSolidInstanced;
     private WorldProg world;
     /**
      * Shadow switches. {@link #shadowsWanted} starts from the
@@ -250,6 +254,11 @@ public final class ForwardRenderer {
     /** Skinning depth programs (VERT_SKIN + depth frags), compiled with the shadow set. */
     private int depthSolidSkinProg;
     private int depthCutoutSkinProg;
+    /** Placed-batch depth program (instanced vert + solid depth frag). */
+    private int depthSolidInstancedProg;
+    private int dSolidInstMvp;
+    private int dSolidInstModel;
+    private int dSolidInstView;
     private int dSolidSkinBones;
     private int dCutSkinBones;
     // Uniform locations are per-program: the skin depth programs need
@@ -734,6 +743,8 @@ public final class ForwardRenderer {
     private static final class Visible {
         SceneNode node;
         MeshInstance inst;
+        /** Placed-static batch entry (inst is the batch dummy); null for per-mesh entries. */
+        GrassInstancedMesh batch;
         /** Closest-point distance squared from the eye. Smaller draws first. */
         float sortKey;
     }
@@ -807,6 +818,7 @@ public final class ForwardRenderer {
         final boolean alphaTest;
         final boolean shadows;
         final boolean instanced;
+        final boolean placedInstanced;
         boolean ready;
 
         WorldProg(boolean alphaTest, boolean landBlend, boolean shadows, boolean skinning) {
@@ -815,11 +827,17 @@ public final class ForwardRenderer {
 
         WorldProg(boolean alphaTest, boolean landBlend, boolean shadows, boolean skinning,
                 boolean instanced) {
+            this(alphaTest, landBlend, shadows, skinning, instanced, false);
+        }
+
+        WorldProg(boolean alphaTest, boolean landBlend, boolean shadows, boolean skinning,
+                boolean instanced, boolean placedInstanced) {
             this.landBlend = landBlend;
             this.skinning = skinning;
             this.alphaTest = alphaTest;
             this.shadows = shadows;
             this.instanced = instanced;
+            this.placedInstanced = placedInstanced;
         }
 
         /** Lazy compile on first use (startup black-screen reduction). */
@@ -829,6 +847,7 @@ public final class ForwardRenderer {
             }
             ready = true;
             program = compile(skinning ? VERT_SKIN
+                : placedInstanced ? GrassInstancedMesh.VERT_INSTANCED_PLACED
                 : instanced ? GrassInstancedMesh.VERT_INSTANCED : VERT,
                 worldFrag(alphaTest, landBlend, shadows));
             uMvp = Gdx.gl.glGetUniformLocation(program, "u_mvp");
@@ -954,12 +973,14 @@ public final class ForwardRenderer {
         solidSkin = new WorldProg(false, false, false, true);
         cutoutSkin = new WorldProg(true, false, false, true);
         cutoutInstanced = new WorldProg(true, false, false, false, true);
+        solidInstanced = new WorldProg(false, false, false, false, true, true);
         progSolid = solid;
         progCutout = cutout;
         progLand = land;
         progSolidSkin = solidSkin;
         progCutoutSkin = cutoutSkin;
         progCutoutInstanced = cutoutInstanced;
+        progSolidInstanced = solidInstanced;
         shadowClearOne.clear();
         shadowClearOne.put(1f);
         shadowClearOne.flip();
@@ -1066,6 +1087,7 @@ public final class ForwardRenderer {
         progSolidSkin = frameShadows ? solidSkinSh : solidSkin;
         progCutoutSkin = frameShadows ? cutoutSkinSh : cutoutSkin;
         progCutoutInstanced = frameShadows ? cutoutInstancedSh : cutoutInstanced;
+        progSolidInstanced = frameShadows ? solidInstancedSh : solidInstanced;
         shadowsActive = frameShadows;
         if (!frameShadows) {
             ShadowProbe.recordFrame(false, 0, 0);
@@ -1102,6 +1124,7 @@ public final class ForwardRenderer {
                 progSolidSkin = solidSkin;
                 progCutoutSkin = cutoutSkin;
                 progCutoutInstanced = cutoutInstanced;
+                progSolidInstanced = solidInstanced;
                 shadowsActive = false;
                 ShadowProbe.recordFrame(false, 0, 0);
             }
@@ -1523,7 +1546,10 @@ public final class ForwardRenderer {
             cutoutSkinProg = csSh.program;
             WorldProg ciSh = new WorldProg(true, false, true, false, true);
             ciSh.ensure();
+            WorldProg siSh = new WorldProg(false, false, true, false, true, true);
+            siSh.ensure();
             depthSolid = compile(VERT, DEPTH_FRAG);
+            depthSolidInstancedProg = compile(GrassInstancedMesh.VERT_INSTANCED_PLACED, DEPTH_FRAG);
             depthCut = compile(VERT, DEPTH_FRAG_CUTOUT);
             depthSolidSkin = compile(VERT_SKIN, DEPTH_FRAG);
             depthCutSkin = compile(VERT_SKIN, DEPTH_FRAG_CUTOUT);
@@ -1536,6 +1562,7 @@ public final class ForwardRenderer {
             solidSkinSh = ssSh;
             cutoutSkinSh = csSh;
             cutoutInstancedSh = ciSh;
+            solidInstancedSh = siSh;
             depthSolidProg = depthSolid;
             depthCutoutProg = depthCut;
             depthSolidSkinProg = depthSolidSkin;
@@ -1554,6 +1581,9 @@ public final class ForwardRenderer {
             dCutSkinAlphaFunc = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_alphaFunc");
             dCutSkinAlphaRef = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_alphaRef");
             dCutSkinColorMode = Gdx.gl.glGetUniformLocation(depthCutoutSkinProg, "u_colorMode");
+            dSolidInstMvp = Gdx.gl.glGetUniformLocation(depthSolidInstancedProg, "u_mvp");
+            dSolidInstModel = Gdx.gl.glGetUniformLocation(depthSolidInstancedProg, "u_model");
+            dSolidInstView = Gdx.gl.glGetUniformLocation(depthSolidInstancedProg, "u_view");
             dSolidMvp = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_mvp");
             dSolidModel = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_model");
             dSolidView = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_view");
@@ -1677,6 +1707,15 @@ public final class ForwardRenderer {
                 return;
             }
         }
+        if (node.placedBatchNode) {
+            if (!node.meshes.isEmpty()) {
+                MeshInstance bi = node.meshes.get(0);
+                if (bi.placedBatch != null) {
+                    drawDepthBatch(node, bi);
+                }
+            }
+            return;
+        }
         if (!node.skipMeshes) {
             float[] castTerrainVerts = null;
             short[] castTerrainIndices = null;
@@ -1687,6 +1726,10 @@ public final class ForwardRenderer {
                 MeshGpu mesh = inst.mesh;
                 // Groundcover casts no shadow in v1 (batch next25).
                 if (mesh.waterShader || mesh.skyShader || mesh.groundcover) {
+                    continue;
+                }
+                // Covered instances cast via their tile batch node instead.
+                if (inst.placedBatch != null) {
                     continue;
                 }
                 // True blends cast no depth. Alpha-tested meshes
@@ -1790,6 +1833,35 @@ public final class ForwardRenderer {
         }
     }
 
+    /** Instanced depth draw for a placed batch node; covered instances skip per-mesh casting. */
+    private void drawDepthBatch(SceneNode node, MeshInstance inst) {
+        if (depthSolidInstancedProg == 0) {
+            return;
+        }
+        MeshGpu mesh = inst.mesh;
+        if (glCache.bindProgram(depthSolidInstancedProg)) {
+            Gdx.gl.glUseProgram(depthSolidInstancedProg);
+        }
+        mvp.set(shadowCombined).mul(node.world);
+        upload(dSolidInstMvp, mvp);
+        upload(dSolidInstModel, node.world);
+        upload(dSolidInstView, shadowView);
+        if (mesh.cull) {
+            Gdx.gl.glEnable(GL20.GL_CULL_FACE);
+            Gdx.gl.glCullFace(GL20.GL_BACK);
+        } else {
+            Gdx.gl.glDisable(GL20.GL_CULL_FACE);
+        }
+        Gdx.gl.glFrontFace(inst.frontClockwise ? GL20.GL_CW : GL20.GL_CCW);
+        inst.placedBatch.drawInstanced(mesh.primitive);
+        shadowDraws++;
+        shadowTris += mesh.indexCount / 3 * inst.placedBatch.instanceCount;
+        if (RenderInspectProbe.isTraced(node)) {
+            RenderInspectProbe.recordDrawTraced(FramePasses.SHADOW, mesh.indexCount, node.name,
+                "prog=depth-solid-instanced tris=" + (mesh.indexCount / 3 * inst.placedBatch.instanceCount));
+        }
+    }
+
     private void beginTimed(int section) {
         if (profiler != null) {
             profiler.begin(section);
@@ -1819,6 +1891,7 @@ public final class ForwardRenderer {
         prepareOne(progSolidSkin, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
         prepareOne(progCutoutSkin, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
         prepareOne(progCutoutInstanced, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
+        prepareOne(progSolidInstanced, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
     }
 
     private void prepareOne(WorldProg prog, PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
@@ -2307,10 +2380,35 @@ public final class ForwardRenderer {
             }
             return;
         }
+        if (node.placedBatchNode) {
+            // One instanced draw for the tile batch (main pass only);
+            // reflection never pools the dummy (covered instances draw per-mesh).
+            if (!reflection && !node.meshes.isEmpty()) {
+                MeshInstance bi = node.meshes.get(0);
+                if (bi.placedBatch != null) {
+                    aabbMin.set(node.bMinX, node.bMinY, node.bMinZ);
+                    aabbMax.set(node.bMaxX, node.bMaxY, node.bMaxZ);
+                    cullBox.set(aabbMin, aabbMax);
+                    Visible vis = takeVisible();
+                    vis.node = node;
+                    vis.inst = bi;
+                    vis.batch = bi.placedBatch;
+                    vis.sortKey = sortKeyFor(bi.mesh);
+                }
+            }
+            return;
+        }
         if (!node.skipMeshes) {
             for (MeshInstance inst : node.meshes) {
                 MeshGpu mesh = inst.mesh;
                 if (mesh.waterShader || mesh.skyShader) {
+                    continue;
+                }
+                // Batched instances draw once via their tile batch in the main pass.
+                if (!reflection && inst.placedBatch != null) {
+                    if (profiler != null) {
+                        profiler.addCoveredSkip();
+                    }
                     continue;
                 }
                 int meshPass = mesh.terrainPass ? 1 : mesh.alphaBlend ? 2 : 0;
@@ -2356,6 +2454,7 @@ public final class ForwardRenderer {
             pool.add(vis);
         }
         pooled++;
+        vis.batch = null;
         return vis;
     }
 
@@ -2490,15 +2589,22 @@ public final class ForwardRenderer {
             && GrassInstancedMesh.useInstancing(
                 mesh.grass.verts.length / MeshGpu.STRIDE_FLOATS, mesh.grass.indexCount,
                 mesh.grass.instanceCount, GrassInstancedMesh.instancingAvailable());
+        boolean placedBatch = node.placedBatchNode && inst.placedBatch != null;
         useWorld(mesh.landBlend ? progLand
             : instancedGrass ? progCutoutInstanced
+            : placedBatch ? progSolidInstanced
             : skin ? (mesh.alphaTest ? progCutoutSkin : progSolidSkin)
             : mesh.alphaTest ? progCutout : progSolid);
         if (skin) {
             uploadSkinBones(uBones, inst.skinBones16);
         }
         if (lighting != null && !suppressPointLights) {
-            bindClosestLights(node, mesh, lighting.lights);
+            if (placedBatch) {
+                bindLightsForBox(node.bMinX, node.bMinY, node.bMinZ,
+                    node.bMaxX, node.bMaxY, node.bMaxZ, mesh);
+            } else {
+                bindClosestLights(node, mesh, lighting.lights);
+            }
         }
         if (node != lastModelNode) {
             mvp.set(drawCombined).mul(node.world);
@@ -2597,6 +2703,8 @@ public final class ForwardRenderer {
         }
         if (instancedGrass) {
             mesh.grass.drawInstanced(mesh.primitive);
+        } else if (placedBatch) {
+            inst.placedBatch.drawInstanced(mesh.primitive);
         } else {
             Gdx.gl30.glBindVertexArray(mesh.vao);
             Gdx.gl.glDrawElements(mesh.primitive, mesh.indexCount, GL20.GL_UNSIGNED_SHORT, 0);
@@ -2605,7 +2713,12 @@ public final class ForwardRenderer {
             mesh.drawStamp = MeshGpu.drawClock;
         }
         if (profiler != null) {
-            profiler.addDraw(pass, mesh.indexCount, mesh.farChunk);
+            profiler.addDraw(pass,
+                placedBatch ? mesh.indexCount * inst.placedBatch.instanceCount : mesh.indexCount,
+                mesh.farChunk);
+            if (placedBatch) {
+                profiler.addBatchDraw();
+            }
             if (mesh.groundcover) {
                 profiler.addGroundcoverDraw(mesh.indexCount);
             }
@@ -4046,6 +4159,32 @@ public final class ForwardRenderer {
         if (!changed) {
             return;
         }
+        finishLightBind(mesh);
+    }
+
+    /** Box variant for placed batches: the batch node world is identity, so the caller passes the union bounds. */
+    private void bindLightsForBox(float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
+            MeshGpu mesh) {
+        boolean changed;
+        if (engineLightsCount > 0 && lightMaxReach > 0 && boxSeparationSq(
+                minX, minY, minZ, maxX, maxY, maxZ,
+                lightBoundsMin[0], lightBoundsMin[1], lightBoundsMin[2],
+                lightBoundsMax[0], lightBoundsMax[1], lightBoundsMax[2])
+            > lightMaxReach * lightMaxReach) {
+            changed = lightSelector.select(engineLights, 0, true,
+                0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
+        } else {
+            changed = lightSelector.select(engineLights, engineLightsCount, true,
+                minX, minY, minZ, maxX, maxY, maxZ, 0f, 0f, 0f);
+        }
+        if (!changed) {
+            return;
+        }
+        finishLightBind(mesh);
+    }
+
+    /** Shared tail of the point-light binds: fill the pick arrays and upload them. */
+    private void finishLightBind(MeshGpu mesh) {
         int count = lightSelector.fillArrays(engineLights, pointPosArr, pointDiffArr, pointAttenArr);
         if (steps.anyArmed(DebugVars.dumpSteps) && mesh.terrainPass) {
             StringBuilder sb = new StringBuilder("lightPick tile=")

@@ -63,6 +63,8 @@ public final class FrameProfiler {
     private int trisRtt;
     private int drawsGroundcover;
     private int trisGroundcover;
+    private int drawsBatches;
+    private int coveredSkipped;
     private int culledFrustum;
     private int culledFeature;
     private int culledHorizon;
@@ -83,6 +85,8 @@ public final class FrameProfiler {
     public int lastTrisRtt;
     public int lastGroundcoverDraws;
     public int lastGroundcoverTris;
+    public int lastBatchDraws;
+    public int lastCoveredSkipped;
     public int lastCulledFrustum;
     public int lastCulledFeature;
     public int lastCulledHorizon;
@@ -129,6 +133,8 @@ public final class FrameProfiler {
         trisRtt = 0;
         drawsGroundcover = 0;
         trisGroundcover = 0;
+        drawsBatches = 0;
+        coveredSkipped = 0;
         culledFrustum = 0;
         culledFeature = 0;
         culledHorizon = 0;
@@ -154,6 +160,8 @@ public final class FrameProfiler {
         lastTrisRtt = trisRtt;
         lastGroundcoverDraws = drawsGroundcover;
         lastGroundcoverTris = trisGroundcover;
+        lastBatchDraws = drawsBatches;
+        lastCoveredSkipped = coveredSkipped;
         lastCulledFrustum = culledFrustum;
         lastCulledFeature = culledFeature;
         lastCulledHorizon = culledHorizon;
@@ -226,6 +234,20 @@ public final class FrameProfiler {
         if (!rtt) {
             drawsGroundcover++;
             trisGroundcover += indexCount / 3;
+        }
+    }
+
+    /** One placed-static instanced batch draw (main pass only). */
+    public void addBatchDraw() {
+        if (!rtt) {
+            drawsBatches++;
+        }
+    }
+
+    /** One covered instance skipped in main collect (drawn by its batch instead). */
+    public void addCoveredSkip() {
+        if (!rtt) {
+            coveredSkipped++;
         }
     }
 
@@ -401,6 +423,8 @@ public final class FrameProfiler {
             .append(" draws.alpha=").append(lastDrawsAlpha)
             .append(" draws.rtt=").append(lastDrawsRtt)
             .append(" drawsCulled=").append(lastDrawsCulled)
+            .append(" instanced=").append(lastBatchDraws)
+            .append(" covered=").append(lastCoveredSkipped)
             .append('\n');
         sb.append("tris.terrain=").append(lastTrisTerrain)
             .append(" tris.opaque=").append(lastTrisOpaque)

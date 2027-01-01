@@ -1192,6 +1192,15 @@ public final class CellSceneBuilder {
     private final List<CollisionMesh.Pending> pendingCol = new ArrayList<>();
     /** Live toggle stage 1 (worldimp.cpp:718-738/758-785 @ f4bec41): placed node by ref identity. */
     private final IdentityHashMap<CellRef, SceneNode> nodeByRef = new IdentityHashMap<>();
+    /** Placed-static instancing master switch (jvmmw.debug.placedInstancing, default on). */
+    private static final boolean PLACED_INSTANCING =
+        !"0".equals(System.getProperty("jvmmw.debug.placedInstancing", "1"));
+    /** Placed-static instanced batches per tile/chunk root; disposed on prune and cell dispose. */
+    private final IdentityHashMap<SceneNode, java.util.List<GrassInstancedMesh>> placedBatchesByTile =
+        new IdentityHashMap<>();
+    /** Tile/chunk roots whose batches were already built (weak keys: streamed-out roots GC away). */
+    private final java.util.Set<SceneNode> placedBatchBuilt =
+        java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     /** Removed placements by ref identity; stash presence is the disable source of truth. */
     private final IdentityHashMap<CellRef, Object> disabledStash = new IdentityHashMap<>();
     /**
@@ -2208,6 +2217,10 @@ public final class CellSceneBuilder {
         pollNav();
         drainLivePlace();
         drainFarRebuild();
+        if (finished) {
+            buildPlacedBatches();
+            prunePlacedBatches();
+        }
         if (deferBullet && finished && !bulletLive) {
             attachLiveCollision();
         }
@@ -6562,7 +6575,212 @@ public final class CellSceneBuilder {
         BulletWorld.syncOne(node);
     }
 
+    /**
+     * Build placed-static instanced batches for tile/chunk roots that
+     * have not been batched yet: rigid solid meshes shared by at least
+     * {@link GrassInstancedMesh#MIN_PLACED_INSTANCES} placements in the
+     * same tile become one instanced draw in the main opaque pass.
+     * Scripted, animated-compound, actor, and skinned/morph/alpha
+     * placements stay per-mesh everywhere. Shadow and reflection
+     * passes keep drawing covered instances per-mesh (v1).
+     */
+    private void buildPlacedBatches() {
+        if (!PLACED_INSTANCING || buildingRoot == null) {
+            return;
+        }
+        boolean anyNew = false;
+        for (SceneNode child : buildingRoot.children) {
+            if ((child.tile || child.chunk) && !placedBatchBuilt.contains(child)) {
+                anyNew = true;
+                break;
+            }
+        }
+        if (!anyNew) {
+            return;
+        }
+        IdentityHashMap<SceneNode, CellRef> refForNode = new IdentityHashMap<>();
+        for (java.util.Map.Entry<CellRef, SceneNode> e : nodeByRef.entrySet()) {
+            refForNode.put(e.getValue(), e.getKey());
+        }
+        for (SceneNode tile : buildingRoot.children) {
+            if (!(tile.tile || tile.chunk) || placedBatchBuilt.contains(tile)) {
+                continue;
+            }
+            placedBatchBuilt.add(tile);
+            IdentityHashMap<MeshGpu, java.util.List<SceneNode>> nodesByMesh = new IdentityHashMap<>();
+            IdentityHashMap<MeshGpu, java.util.List<MeshInstance>> instsByMesh = new IdentityHashMap<>();
+            java.util.ArrayDeque<SceneNode> stack = new java.util.ArrayDeque<>();
+            for (SceneNode root : tile.children) {
+                if (root.placedBatchNode || root.actor || root.firstPerson || root.debugDraw) {
+                    continue;
+                }
+                CellRef ref = refForNode.get(root);
+                if (ref != null && ref.scriptId != null && !ref.scriptId.isEmpty()) {
+                    continue;
+                }
+                if (root.moved || BulletWorld.hasAnimatedChildren(root)) {
+                    continue;
+                }
+                stack.push(root);
+                while (!stack.isEmpty()) {
+                    SceneNode n = stack.pop();
+                    if (!n.visible || n.placedBatchNode || n.actor || n.firstPerson || n.debugDraw) {
+                        continue;
+                    }
+                    if (!n.skipMeshes) {
+                        for (MeshInstance inst : n.meshes) {
+                            MeshGpu m = inst.mesh;
+                            if (m == null || inst.placedBatch != null || m.terrainPass || m.landBlend
+                                    || m.waterShader || m.skyShader || m.alphaBlend || m.alphaTest
+                                    || m.farChunk || m.groundcover || m.grass != null
+                                    || m.skinWeights != null || m.verts == null || m.indices == null
+                                    || (m.morphTargets != null && !m.morphTargets.isEmpty())) {
+                                continue;
+                            }
+                            nodesByMesh.computeIfAbsent(m, k -> new java.util.ArrayList<>()).add(n);
+                            instsByMesh.computeIfAbsent(m, k -> new java.util.ArrayList<>()).add(inst);
+                        }
+                    }
+                    for (SceneNode child : n.children) {
+                        stack.push(child);
+                    }
+                }
+            }
+            com.badlogic.gdx.math.collision.BoundingBox tmpBox =
+                new com.badlogic.gdx.math.collision.BoundingBox();
+            for (java.util.Map.Entry<MeshGpu, java.util.List<SceneNode>> e : nodesByMesh.entrySet()) {
+                java.util.List<SceneNode> nodes = e.getValue();
+                if (nodes.size() < GrassInstancedMesh.MIN_PLACED_INSTANCES) {
+                    continue;
+                }
+                MeshGpu mesh = e.getKey();
+                java.util.List<MeshInstance> insts = instsByMesh.get(mesh);
+                float minX = Float.POSITIVE_INFINITY;
+                float minY = Float.POSITIVE_INFINITY;
+                float minZ = Float.POSITIVE_INFINITY;
+                float maxX = Float.NEGATIVE_INFINITY;
+                float maxY = Float.NEGATIVE_INFINITY;
+                float maxZ = Float.NEGATIVE_INFINITY;
+                java.util.List<com.badlogic.gdx.math.Matrix4> matrices = new java.util.ArrayList<>(nodes.size());
+                java.util.List<MeshInstance> tagged = new java.util.ArrayList<>(nodes.size());
+                for (int i = 0; i < nodes.size(); i++) {
+                    SceneNode n = nodes.get(i);
+                    BulletWorld.refreshWorld(n);
+                    insts.get(i).expandWorldAabb(n.world, tmpBox);
+                    if (tmpBox.min.x > tmpBox.max.x) {
+                        continue;
+                    }
+                    tagged.add(insts.get(i));
+                    minX = Math.min(minX, tmpBox.min.x);
+                    minY = Math.min(minY, tmpBox.min.y);
+                    minZ = Math.min(minZ, tmpBox.min.z);
+                    maxX = Math.max(maxX, tmpBox.max.x);
+                    maxY = Math.max(maxY, tmpBox.max.y);
+                    maxZ = Math.max(maxZ, tmpBox.max.z);
+                    matrices.add(new com.badlogic.gdx.math.Matrix4(n.world));
+                }
+                if (matrices.size() < GrassInstancedMesh.MIN_PLACED_INSTANCES
+                        || !lightsFitBatch(minX, minY, minZ, maxX, maxY, maxZ)) {
+                    continue;
+                }
+                GrassInstancedMesh batch;
+                try {
+                    batch = GrassInstancedMesh.upload(mesh.verts, mesh.indices,
+                        GrassInstancedMesh.packMatrices(matrices));
+                } catch (RuntimeException ex) {
+                    continue;
+                }
+                if (batch == null) {
+                    continue;
+                }
+                SceneNode batchNode = new SceneNode();
+                batchNode.placedBatchNode = true;
+                batchNode.chunk = true;
+                batchNode.bMinX = minX;
+                batchNode.bMinY = minY;
+                batchNode.bMinZ = minZ;
+                batchNode.bMaxX = maxX;
+                batchNode.bMaxY = maxY;
+                batchNode.bMaxZ = maxZ;
+                batchNode.boundReady = true;
+                MeshInstance dummy = new MeshInstance(mesh);
+                dummy.frontClockwise = tagged.get(0).frontClockwise;
+                dummy.placedBatch = batch;
+                batchNode.meshes.add(dummy);
+                tile.addChild(batchNode);
+                for (MeshInstance inst : tagged) {
+                    inst.placedBatch = batch;
+                }
+                placedBatchesByTile.computeIfAbsent(tile, k -> new java.util.ArrayList<>()).add(batch);
+            }
+        }
+    }
+
+    /** True when at most {@link ForwardRenderer#MAX_LIGHTS} cell lights reach the batch box. */
+    private boolean lightsFitBatch(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        if (lighting == null || lighting.lights == null) {
+            return true;
+        }
+        int count = 0;
+        for (CellLight light : lighting.lights) {
+            if (!light.enabled || light.radius <= 0) {
+                continue;
+            }
+            float dx = 0f;
+            if (light.pos[0] < minX) {
+                dx = minX - light.pos[0];
+            } else if (light.pos[0] > maxX) {
+                dx = light.pos[0] - maxX;
+            }
+            float dy = 0f;
+            if (light.pos[1] < minY) {
+                dy = minY - light.pos[1];
+            } else if (light.pos[1] > maxY) {
+                dy = light.pos[1] - maxY;
+            }
+            float dz = 0f;
+            if (light.pos[2] < minZ) {
+                dz = minZ - light.pos[2];
+            } else if (light.pos[2] > maxZ) {
+                dz = light.pos[2] - maxZ;
+            }
+            if (dx * dx + dy * dy + dz * dz < light.radius * light.radius) {
+                count++;
+                if (count > ForwardRenderer.MAX_LIGHTS) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Dispose batches whose tile left the root (stream-out) and forget the tile for a rebuild. */
+    private void prunePlacedBatches() {
+        if (placedBatchesByTile.isEmpty() || buildingRoot == null) {
+            return;
+        }
+        java.util.Iterator<java.util.Map.Entry<SceneNode, java.util.List<GrassInstancedMesh>>> it =
+            placedBatchesByTile.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<SceneNode, java.util.List<GrassInstancedMesh>> e = it.next();
+            if (!buildingRoot.children.contains(e.getKey())) {
+                for (GrassInstancedMesh batch : e.getValue()) {
+                    batch.dispose();
+                }
+                it.remove();
+                placedBatchBuilt.remove(e.getKey());
+            }
+        }
+    }
+
     public void dispose() {
+        for (java.util.List<GrassInstancedMesh> batches : placedBatchesByTile.values()) {
+            for (GrassInstancedMesh batch : batches) {
+                batch.dispose();
+            }
+        }
+        placedBatchesByTile.clear();
+        placedBatchBuilt.clear();
         pendingLivePlace.clear();
         farRetainedByTile.clear();
         farRetainedByRef.clear();
