@@ -19275,7 +19275,7 @@ public final class JvmMwApp extends ApplicationAdapter {
             // setting it on the key frame races the OS screen-capture
             // clipboard entry, which left the paste holding the image
             // (and a full path) instead of just the name.
-            pendingScreenshotClipboard = fileName;
+            pendingScreenshotClipboard = "screenshot-" + stamp;
         } catch (Exception e) {
             Gdx.app.error("JVM-MW", "screenshot fail", e);
         }

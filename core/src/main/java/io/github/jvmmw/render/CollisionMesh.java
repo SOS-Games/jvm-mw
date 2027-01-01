@@ -385,8 +385,9 @@ public final class CollisionMesh {
         // the avoid channel instead of the normal one (:311-325).
         boolean avoidHere = inAvoid || NifCollisionRouting.isAvoidNode(av);
         Matrix4 world = new Matrix4(parent);
-        av.transform.toMatrix(TMP_M);
-        world.mul(TMP_M);
+        Matrix4 tmpM = TMP_M.get();
+        av.transform.toMatrix(tmpM);
+        world.mul(tmpM);
         boolean rcn = NifCollisionRouting.isRootCollisionNode(av);
         boolean colHere = inCol || (rcn && !autogen);
         // bulletnifloader.cpp:216-230 @ f4bec41: a RootCollisionNode
@@ -591,14 +592,16 @@ public final class CollisionMesh {
         if (o + 2 >= v.length) {
             return;
         }
-        TMP_V.set(v[o], v[o + 1], v[o + 2]).mul(world);
-        out.add(TMP_V.x);
-        out.add(TMP_V.y);
-        out.add(TMP_V.z);
+        Vector3 tmpV = TMP_V.get();
+        tmpV.set(v[o], v[o + 1], v[o + 2]).mul(world);
+        out.add(tmpV.x);
+        out.add(tmpV.y);
+        out.add(tmpV.z);
     }
 
-    private static final Matrix4 TMP_M = new Matrix4();
-    private static final Vector3 TMP_V = new Vector3();
+    // Thread-local: offer() runs on prefetch worker threads concurrently.
+    private static final ThreadLocal<Matrix4> TMP_M = ThreadLocal.withInitial(Matrix4::new);
+    private static final ThreadLocal<Vector3> TMP_V = ThreadLocal.withInitial(Vector3::new);
 
     /**
      * One emitted geometry's slice of {@link #tris} (or

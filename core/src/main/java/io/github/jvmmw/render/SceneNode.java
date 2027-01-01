@@ -21,7 +21,7 @@ import java.util.Locale;
  * moved means the local pose changed and this chunk needs updateWorld.
  */
 public final class SceneNode {
-    private static final BoundingBox SCRATCH_BOX = new BoundingBox();
+    // No shared scratch box: absorb takes a caller-local box so parallel chunk-bounds rebuilds stay thread-safe.
 
     public String name = "";
     /** NIF record index stamped at build/clone (Batch AS); -1 unstamped. */
@@ -115,45 +115,45 @@ public final class SceneNode {
         bMaxX = Float.NEGATIVE_INFINITY;
         bMaxY = Float.NEGATIVE_INFINITY;
         bMaxZ = Float.NEGATIVE_INFINITY;
-        absorb(this);
+        absorb(this, new BoundingBox());
         boundReady = bMinX <= bMaxX;
         chunk = true;
     }
 
-    private void absorb(SceneNode node) {
+    private void absorb(SceneNode node, BoundingBox scratch) {
         // Batch dummies carry a template at identity; covered instances already count via their real nodes.
         if (node.placedBatchNode) {
             return;
         }
         if (!node.skipMeshes) {
             for (int i = 0; i < node.meshes.size(); i++) {
-                SCRATCH_BOX.inf();
-                node.meshes.get(i).expandWorldAabb(node.world, SCRATCH_BOX);
-                if (SCRATCH_BOX.min.x > SCRATCH_BOX.max.x) {
+                scratch.inf();
+                node.meshes.get(i).expandWorldAabb(node.world, scratch);
+                if (scratch.min.x > scratch.max.x) {
                     continue;
                 }
-                if (SCRATCH_BOX.min.x < bMinX) {
-                    bMinX = SCRATCH_BOX.min.x;
+                if (scratch.min.x < bMinX) {
+                    bMinX = scratch.min.x;
                 }
-                if (SCRATCH_BOX.min.y < bMinY) {
-                    bMinY = SCRATCH_BOX.min.y;
+                if (scratch.min.y < bMinY) {
+                    bMinY = scratch.min.y;
                 }
-                if (SCRATCH_BOX.min.z < bMinZ) {
-                    bMinZ = SCRATCH_BOX.min.z;
+                if (scratch.min.z < bMinZ) {
+                    bMinZ = scratch.min.z;
                 }
-                if (SCRATCH_BOX.max.x > bMaxX) {
-                    bMaxX = SCRATCH_BOX.max.x;
+                if (scratch.max.x > bMaxX) {
+                    bMaxX = scratch.max.x;
                 }
-                if (SCRATCH_BOX.max.y > bMaxY) {
-                    bMaxY = SCRATCH_BOX.max.y;
+                if (scratch.max.y > bMaxY) {
+                    bMaxY = scratch.max.y;
                 }
-                if (SCRATCH_BOX.max.z > bMaxZ) {
-                    bMaxZ = SCRATCH_BOX.max.z;
+                if (scratch.max.z > bMaxZ) {
+                    bMaxZ = scratch.max.z;
                 }
             }
         }
         for (int i = 0; i < node.children.size(); i++) {
-            absorb(node.children.get(i));
+            absorb(node.children.get(i), scratch);
         }
     }
 

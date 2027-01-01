@@ -2266,10 +2266,38 @@ public final class CellSceneBuilder {
         }
     }
 
-    /** World pose of chunks whose local pose changed. Static children stay as loaded. */
+    /**
+     * World pose of chunks whose local pose changed. Static children stay as loaded.
+     * Root subtrees are independent (the root world is static here), so with
+     * enough roots the compose runs on the common pool; bounds rebuilds are
+     * per-root and idempotent, so a worker failure just replays serially.
+     */
     private void refreshMoved() {
-        for (int i = 0; i < buildingRoot.children.size(); i++) {
-            SceneNode child = buildingRoot.children.get(i);
+        java.util.List<SceneNode> kids = buildingRoot.children;
+        if (kids.size() >= 8) {
+            java.util.List<java.util.concurrent.Callable<SceneNode>> tasks =
+                new java.util.ArrayList<>(kids.size());
+            for (int i = 0; i < kids.size(); i++) {
+                SceneNode child = kids.get(i);
+                tasks.add(() -> {
+                    if (refreshNode(child, buildingRoot.world) && !child.actor) {
+                        child.rebuildChunkBounds();
+                    }
+                    return child;
+                });
+            }
+            try {
+                for (java.util.concurrent.Future<SceneNode> f
+                        : java.util.concurrent.ForkJoinPool.commonPool().invokeAll(tasks)) {
+                    f.get();
+                }
+                return;
+            } catch (Exception e) {
+                com.badlogic.gdx.Gdx.app.log("JVM-MW", "parallel refreshMoved failed, serial retry", e);
+            }
+        }
+        for (int i = 0; i < kids.size(); i++) {
+            SceneNode child = kids.get(i);
             if (refreshNode(child, buildingRoot.world) && !child.actor) {
                 child.rebuildChunkBounds();
             }
@@ -6577,12 +6605,12 @@ public final class CellSceneBuilder {
 
     /**
      * Build placed-static instanced batches for tile/chunk roots that
-     * have not been batched yet: rigid solid meshes shared by at least
+     * have not been batched yet: rigid solid or alpha-tested meshes shared by at least
      * {@link GrassInstancedMesh#MIN_PLACED_INSTANCES} placements in the
      * same tile become one instanced draw in the main opaque pass.
-     * Scripted, animated-compound, actor, and skinned/morph/alpha
-     * placements stay per-mesh everywhere. Shadow and reflection
-     * passes keep drawing covered instances per-mesh (v1).
+     * Scripted, animated-compound, actor, and skinned/morph/blended
+     * placements stay per-mesh everywhere. The shadow pass casts batches
+     * via instanced depth programs; reflection stays per-mesh.
      */
     private void buildPlacedBatches() {
         if (!PLACED_INSTANCING || buildingRoot == null) {
@@ -6631,7 +6659,7 @@ public final class CellSceneBuilder {
                         for (MeshInstance inst : n.meshes) {
                             MeshGpu m = inst.mesh;
                             if (m == null || inst.placedBatch != null || m.terrainPass || m.landBlend
-                                    || m.waterShader || m.skyShader || m.alphaBlend || m.alphaTest
+                                    || m.waterShader || m.skyShader || m.alphaBlend
                                     || m.farChunk || m.groundcover || m.grass != null
                                     || m.skinWeights != null || m.verts == null || m.indices == null
                                     || (m.morphTargets != null && !m.morphTargets.isEmpty())) {

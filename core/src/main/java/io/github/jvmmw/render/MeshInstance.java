@@ -83,7 +83,8 @@ public final class MeshInstance {
     /** World-box padding while GPU-fed (workVerts stay at the bind pose). */
     private static final float GPU_SKIN_PAD = 256f;
 
-    private static final Vector3 POSE_TMP = new Vector3();
+    // Thread-local: parallel collect workers expand posed boxes concurrently.
+    private static final ThreadLocal<Vector3> POSE_TMP = ThreadLocal.withInitial(Vector3::new);
 
     public MeshInstance(MeshGpu mesh) {
         this.mesh = mesh;
@@ -184,9 +185,10 @@ public final class MeshInstance {
     public void expandWorldAabb(Matrix4 world, BoundingBox box) {
         float[] posed = workVerts;
         if (posed != null && posed.length >= 3) {
+            Vector3 tmp = POSE_TMP.get();
             for (int i = 0; i + 2 < posed.length; i += 3) {
-                POSE_TMP.set(posed[i], posed[i + 1], posed[i + 2]).mul(world);
-                box.ext(POSE_TMP);
+                tmp.set(posed[i], posed[i + 1], posed[i + 2]).mul(world);
+                box.ext(tmp);
             }
             if (skinBones16 != null) {
                 // GPU-fed: workVerts are the bind pose; pad so swung

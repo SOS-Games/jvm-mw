@@ -134,6 +134,8 @@ public final class ForwardRenderer {
     private final WorldProg cutoutInstanced;
     /** Instanced solid variant for placed-static batches (plain frag). */
     private final WorldProg solidInstanced;
+    /** Instanced cutout variant for placed-static batches (alpha-tested frag). */
+    private final WorldProg cutoutPlacedInstanced;
     /** SHADOWS variants of the three above, compiled on first use. Null until then. */
     private WorldProg solidSh;
     private WorldProg cutoutSh;
@@ -143,6 +145,7 @@ public final class ForwardRenderer {
     private WorldProg cutoutSkinSh;
     private WorldProg cutoutInstancedSh;
     private WorldProg solidInstancedSh;
+    private WorldProg cutoutPlacedInstancedSh;
     /** Program set for this frame: the shadow variants while shadows run, else the plain ones. */
     private WorldProg progSolid;
     private WorldProg progCutout;
@@ -152,6 +155,7 @@ public final class ForwardRenderer {
     private WorldProg progCutoutSkin;
     private WorldProg progCutoutInstanced;
     private WorldProg progSolidInstanced;
+    private WorldProg progCutoutPlacedInstanced;
     private WorldProg world;
     /**
      * Shadow switches. {@link #shadowsWanted} starts from the
@@ -259,6 +263,17 @@ public final class ForwardRenderer {
     private int dSolidInstMvp;
     private int dSolidInstModel;
     private int dSolidInstView;
+    /** Placed-batch cutout depth program (instanced vert + cutout depth frag). */
+    private int depthCutoutInstancedProg;
+    private int dCutInstMvp;
+    private int dCutInstModel;
+    private int dCutInstView;
+    private int dCutInstBase;
+    private int dCutInstUvScale;
+    private int dCutInstMatAlpha;
+    private int dCutInstAlphaFunc;
+    private int dCutInstAlphaRef;
+    private int dCutInstColorMode;
     private int dSolidSkinBones;
     private int dCutSkinBones;
     // Uniform locations are per-program: the skin depth programs need
@@ -740,6 +755,56 @@ public final class ForwardRenderer {
     private final int uOccMvp;
 
     /** A mesh the walk decided to draw. Reused across frames. */
+    /**
+     * Per-worker collect state: scratch boxes (were renderer fields, so a
+     * serial/late path keeps its own copies too), output visibles reused
+     * across frames, and cull counters merged on the frame thread.
+     */
+    private static final class CollectCtx {
+        final BoundingBox cullBox = new BoundingBox();
+        final com.badlogic.gdx.math.Vector3 aabbMin = new com.badlogic.gdx.math.Vector3();
+        final com.badlogic.gdx.math.Vector3 aabbMax = new com.badlogic.gdx.math.Vector3();
+        final com.badlogic.gdx.math.Vector3 meshCenter = new com.badlogic.gdx.math.Vector3();
+        final java.util.List<Visible> main = new java.util.ArrayList<>();
+        final java.util.List<Visible> fp = new java.util.ArrayList<>();
+        int mainCount;
+        int fpCount;
+        int culled;
+        int culledChunks;
+        int culledFrustum;
+        int culledHorizon;
+        int culledFeature;
+        int covered;
+
+        void reset() {
+            mainCount = 0;
+            fpCount = 0;
+            culled = 0;
+            culledChunks = 0;
+            culledFrustum = 0;
+            culledHorizon = 0;
+            culledFeature = 0;
+            covered = 0;
+        }
+
+        Visible take(boolean fpList) {
+            java.util.List<Visible> list = fpList ? fp : main;
+            int n = fpList ? fpCount++ : mainCount++;
+            Visible vis;
+            if (n < list.size()) {
+                vis = list.get(n);
+            } else {
+                vis = new Visible();
+                list.add(vis);
+            }
+            vis.batch = null;
+            return vis;
+        }
+    }
+
+    private final CollectCtx serialCollectCtx = new CollectCtx();
+    private final java.util.List<CollectCtx> collectWorkers = new java.util.ArrayList<>();
+
     private static final class Visible {
         SceneNode node;
         MeshInstance inst;
@@ -974,6 +1039,7 @@ public final class ForwardRenderer {
         cutoutSkin = new WorldProg(true, false, false, true);
         cutoutInstanced = new WorldProg(true, false, false, false, true);
         solidInstanced = new WorldProg(false, false, false, false, true, true);
+        cutoutPlacedInstanced = new WorldProg(true, false, false, false, true, true);
         progSolid = solid;
         progCutout = cutout;
         progLand = land;
@@ -981,6 +1047,7 @@ public final class ForwardRenderer {
         progCutoutSkin = cutoutSkin;
         progCutoutInstanced = cutoutInstanced;
         progSolidInstanced = solidInstanced;
+        progCutoutPlacedInstanced = cutoutPlacedInstanced;
         shadowClearOne.clear();
         shadowClearOne.put(1f);
         shadowClearOne.flip();
@@ -1088,6 +1155,7 @@ public final class ForwardRenderer {
         progCutoutSkin = frameShadows ? cutoutSkinSh : cutoutSkin;
         progCutoutInstanced = frameShadows ? cutoutInstancedSh : cutoutInstanced;
         progSolidInstanced = frameShadows ? solidInstancedSh : solidInstanced;
+        progCutoutPlacedInstanced = frameShadows ? cutoutPlacedInstancedSh : cutoutPlacedInstanced;
         shadowsActive = frameShadows;
         if (!frameShadows) {
             ShadowProbe.recordFrame(false, 0, 0);
@@ -1125,6 +1193,7 @@ public final class ForwardRenderer {
                 progCutoutSkin = cutoutSkin;
                 progCutoutInstanced = cutoutInstanced;
                 progSolidInstanced = solidInstanced;
+                progCutoutPlacedInstanced = cutoutPlacedInstanced;
                 shadowsActive = false;
                 ShadowProbe.recordFrame(false, 0, 0);
             }
@@ -1548,8 +1617,11 @@ public final class ForwardRenderer {
             ciSh.ensure();
             WorldProg siSh = new WorldProg(false, false, true, false, true, true);
             siSh.ensure();
+            WorldProg cpSh = new WorldProg(true, false, true, false, true, true);
+            cpSh.ensure();
             depthSolid = compile(VERT, DEPTH_FRAG);
             depthSolidInstancedProg = compile(GrassInstancedMesh.VERT_INSTANCED_PLACED, DEPTH_FRAG);
+            depthCutoutInstancedProg = compile(GrassInstancedMesh.VERT_INSTANCED_PLACED, DEPTH_FRAG_CUTOUT);
             depthCut = compile(VERT, DEPTH_FRAG_CUTOUT);
             depthSolidSkin = compile(VERT_SKIN, DEPTH_FRAG);
             depthCutSkin = compile(VERT_SKIN, DEPTH_FRAG_CUTOUT);
@@ -1563,6 +1635,7 @@ public final class ForwardRenderer {
             cutoutSkinSh = csSh;
             cutoutInstancedSh = ciSh;
             solidInstancedSh = siSh;
+            cutoutPlacedInstancedSh = cpSh;
             depthSolidProg = depthSolid;
             depthCutoutProg = depthCut;
             depthSolidSkinProg = depthSolidSkin;
@@ -1584,6 +1657,15 @@ public final class ForwardRenderer {
             dSolidInstMvp = Gdx.gl.glGetUniformLocation(depthSolidInstancedProg, "u_mvp");
             dSolidInstModel = Gdx.gl.glGetUniformLocation(depthSolidInstancedProg, "u_model");
             dSolidInstView = Gdx.gl.glGetUniformLocation(depthSolidInstancedProg, "u_view");
+            dCutInstMvp = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_mvp");
+            dCutInstModel = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_model");
+            dCutInstView = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_view");
+            dCutInstBase = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_base");
+            dCutInstUvScale = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_uvScale");
+            dCutInstMatAlpha = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_matAlpha");
+            dCutInstAlphaFunc = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_alphaFunc");
+            dCutInstAlphaRef = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_alphaRef");
+            dCutInstColorMode = Gdx.gl.glGetUniformLocation(depthCutoutInstancedProg, "u_colorMode");
             dSolidMvp = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_mvp");
             dSolidModel = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_model");
             dSolidView = Gdx.gl.glGetUniformLocation(depthSolidProg, "u_view");
@@ -1835,17 +1917,34 @@ public final class ForwardRenderer {
 
     /** Instanced depth draw for a placed batch node; covered instances skip per-mesh casting. */
     private void drawDepthBatch(SceneNode node, MeshInstance inst) {
-        if (depthSolidInstancedProg == 0) {
+        MeshGpu mesh = inst.mesh;
+        // Batches are never alpha-blended, so alphaTest means cutout depth.
+        boolean cut = mesh.alphaTest && depthCutoutInstancedProg != 0;
+        int prog = cut ? depthCutoutInstancedProg : depthSolidInstancedProg;
+        if (prog == 0) {
             return;
         }
-        MeshGpu mesh = inst.mesh;
-        if (glCache.bindProgram(depthSolidInstancedProg)) {
-            Gdx.gl.glUseProgram(depthSolidInstancedProg);
+        if (glCache.bindProgram(prog)) {
+            Gdx.gl.glUseProgram(prog);
         }
         mvp.set(shadowCombined).mul(node.world);
-        upload(dSolidInstMvp, mvp);
-        upload(dSolidInstModel, node.world);
-        upload(dSolidInstView, shadowView);
+        if (cut) {
+            upload(dCutInstMvp, mvp);
+            upload(dCutInstModel, node.world);
+            upload(dCutInstView, shadowView);
+            Gdx.gl.glUniform1i(dCutInstBase, 0);
+            Gdx.gl.glUniform1f(dCutInstUvScale, mesh.uvScale);
+            Gdx.gl.glUniform1f(dCutInstMatAlpha, mesh.matAlpha);
+            Gdx.gl.glUniform1i(dCutInstAlphaFunc, mesh.alphaFunc);
+            Gdx.gl.glUniform1f(dCutInstAlphaRef, mesh.alphaRef);
+            Gdx.gl.glUniform1i(dCutInstColorMode, mesh.colorMode);
+            tickFlipTexture(mesh);
+            bindUnit(GL20.GL_TEXTURE0, mesh.baseTex, mesh.baseWrapS, mesh.baseWrapT);
+        } else {
+            upload(dSolidInstMvp, mvp);
+            upload(dSolidInstModel, node.world);
+            upload(dSolidInstView, shadowView);
+        }
         if (mesh.cull) {
             Gdx.gl.glEnable(GL20.GL_CULL_FACE);
             Gdx.gl.glCullFace(GL20.GL_BACK);
@@ -1858,7 +1957,8 @@ public final class ForwardRenderer {
         shadowTris += mesh.indexCount / 3 * inst.placedBatch.instanceCount;
         if (RenderInspectProbe.isTraced(node)) {
             RenderInspectProbe.recordDrawTraced(FramePasses.SHADOW, mesh.indexCount, node.name,
-                "prog=depth-solid-instanced tris=" + (mesh.indexCount / 3 * inst.placedBatch.instanceCount));
+                "prog=" + (cut ? "depth-cutout-instanced" : "depth-solid-instanced")
+                    + " tris=" + (mesh.indexCount / 3 * inst.placedBatch.instanceCount));
         }
     }
 
@@ -1892,6 +1992,7 @@ public final class ForwardRenderer {
         prepareOne(progCutoutSkin, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
         prepareOne(progCutoutInstanced, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
         prepareOne(progSolidInstanced, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
+        prepareOne(progCutoutPlacedInstanced, cam, lighting, fogOff, underwater, cx, cy, cz, cw, shadows);
     }
 
     private void prepareOne(WorldProg prog, PerspectiveCamera cam, CellLighting lighting, boolean fogOff,
@@ -2294,7 +2395,7 @@ public final class ForwardRenderer {
         boolean passOn = DebugVars.firstPersonPass && !firstPersonBroken;
         boolean splitFp = FirstPersonRules.shouldSeparate(passOn, reflection) && !previewCollect;
         boolean skipFp = passOn && (reflection || previewCollect);
-        collectNode(cam, root, reflection, false, splitFp, skipFp);
+        collectRoots(cam, root, reflection, splitFp, skipFp);
         fillFlatList();
         // Lazy world-program compile: frames with nothing to draw (menu
         // over a still-loading cell) skip the shader compiles entirely.
@@ -2305,6 +2406,94 @@ public final class ForwardRenderer {
             solidSkin.ensure();
             cutoutSkin.ensure();
             cutoutInstanced.ensure();
+        }
+    }
+
+    /**
+     * Collect every root child. Subtrees are independent and collect is
+     * pure CPU (no GL), so with enough roots each runs on the common pool
+     * with its own scratch, then merges in root order (pool order stays
+     * walk order). Any worker failure replays the whole collect serially;
+     * collect writes nothing to the scene, so replay is safe.
+     */
+    private void collectRoots(PerspectiveCamera cam, SceneNode root, boolean reflection,
+            boolean splitFp, boolean skipFp) {
+        java.util.List<SceneNode> kids = root.children;
+        if (kids.size() >= 8) {
+            while (collectWorkers.size() < kids.size()) {
+                collectWorkers.add(new CollectCtx());
+            }
+            java.util.List<java.util.concurrent.Callable<Void>> tasks =
+                new java.util.ArrayList<>(kids.size());
+            for (int i = 0; i < kids.size(); i++) {
+                CollectCtx ctx = collectWorkers.get(i);
+                SceneNode kid = kids.get(i);
+                ctx.reset();
+                tasks.add(() -> {
+                    collectNode(cam, kid, reflection, false, splitFp, skipFp, ctx);
+                    return null;
+                });
+            }
+            try {
+                for (java.util.concurrent.Future<Void> f
+                        : java.util.concurrent.ForkJoinPool.commonPool().invokeAll(tasks)) {
+                    f.get();
+                }
+                mergeCollected(collectWorkers.subList(0, kids.size()));
+                return;
+            } catch (Exception e) {
+                Gdx.app.log("JVM-MW", "parallel collect failed, serial retry", e);
+            }
+        }
+        CollectCtx ctx = serialCollectCtx;
+        ctx.reset();
+        collectNode(cam, root, reflection, false, splitFp, skipFp, ctx);
+        mergeCollected(java.util.List.of(ctx));
+    }
+
+    /** Copy worker outputs into the draw pools in order; add merged cull counts. */
+    private void mergeCollected(java.util.List<CollectCtx> ctxs) {
+        pooled = 0;
+        fpPooled = 0;
+        for (CollectCtx ctx : ctxs) {
+            for (int i = 0; i < ctx.mainCount; i++) {
+                Visible src = ctx.main.get(i);
+                Visible dst;
+                if (pooled < pool.size) {
+                    dst = pool.get(pooled);
+                } else {
+                    dst = new Visible();
+                    pool.add(dst);
+                }
+                pooled++;
+                dst.node = src.node;
+                dst.inst = src.inst;
+                dst.batch = src.batch;
+                dst.sortKey = src.sortKey;
+            }
+            for (int i = 0; i < ctx.fpCount; i++) {
+                Visible src = ctx.fp.get(i);
+                Visible dst;
+                if (fpPooled < fpPool.size) {
+                    dst = fpPool.get(fpPooled);
+                } else {
+                    dst = new Visible();
+                    fpPool.add(dst);
+                }
+                fpPooled++;
+                dst.node = src.node;
+                dst.inst = src.inst;
+                dst.batch = null;
+                dst.sortKey = src.sortKey;
+            }
+            if (profiler != null) {
+                profiler.addCulledCount(ctx.culled);
+                profiler.addCulledChunkCount(ctx.culledChunks);
+                profiler.addCulledFrustumCount(ctx.culledFrustum);
+                profiler.addCulledHorizonCount(ctx.culledHorizon);
+                profiler.addCulledFeatureCount(ctx.culledFeature);
+                profiler.addCoveredSkipCount(ctx.covered);
+            }
         }
     }
 
@@ -2330,7 +2519,7 @@ public final class ForwardRenderer {
     }
 
     private void collectNode(PerspectiveCamera cam, SceneNode node, boolean reflection,
-                             boolean inFp, boolean splitFp, boolean skipFp) {
+                             boolean inFp, boolean splitFp, boolean skipFp, CollectCtx ctx) {
         if (!node.visible) {
             return;
         }
@@ -2363,21 +2552,19 @@ public final class ForwardRenderer {
                     if (mesh.waterShader || mesh.skyShader) {
                         continue;
                     }
-                    Visible vis = takeFpVisible();
+                    Visible vis = ctx.take(true);
                     vis.node = node;
                     vis.inst = inst;
                     vis.sortKey = 0f;
                 }
             }
             for (SceneNode child : node.children) {
-                collectNode(cam, child, reflection, true, splitFp, skipFp);
+                collectNode(cam, child, reflection, true, splitFp, skipFp, ctx);
             }
             return;
         }
-        if (chunkCulled(cam, node, reflection)) {
-            if (profiler != null) {
-                profiler.addCulledChunk();
-            }
+        if (chunkCulled(cam, node, reflection, ctx)) {
+            ctx.culledChunks++;
             return;
         }
         if (node.placedBatchNode) {
@@ -2386,14 +2573,14 @@ public final class ForwardRenderer {
             if (!reflection && !node.meshes.isEmpty()) {
                 MeshInstance bi = node.meshes.get(0);
                 if (bi.placedBatch != null) {
-                    aabbMin.set(node.bMinX, node.bMinY, node.bMinZ);
-                    aabbMax.set(node.bMaxX, node.bMaxY, node.bMaxZ);
-                    cullBox.set(aabbMin, aabbMax);
-                    Visible vis = takeVisible();
+                    ctx.aabbMin.set(node.bMinX, node.bMinY, node.bMinZ);
+                    ctx.aabbMax.set(node.bMaxX, node.bMaxY, node.bMaxZ);
+                    ctx.cullBox.set(ctx.aabbMin, ctx.aabbMax);
+                    Visible vis = ctx.take(false);
                     vis.node = node;
                     vis.inst = bi;
                     vis.batch = bi.placedBatch;
-                    vis.sortKey = sortKeyFor(bi.mesh);
+                    vis.sortKey = sortKeyFor(bi.mesh, ctx);
                 }
             }
             return;
@@ -2406,9 +2593,7 @@ public final class ForwardRenderer {
                 }
                 // Batched instances draw once via their tile batch in the main pass.
                 if (!reflection && inst.placedBatch != null) {
-                    if (profiler != null) {
-                        profiler.addCoveredSkip();
-                    }
+                    ctx.covered++;
                     continue;
                 }
                 int meshPass = mesh.terrainPass ? 1 : mesh.alphaBlend ? 2 : 0;
@@ -2416,46 +2601,19 @@ public final class ForwardRenderer {
                         mesh.farChunk, mesh.groundcover, meshPass, DebugVars.reflectionDetail)) {
                     continue;
                 }
-                if (frustumCulled(cam, node, mesh, reflection)) {
-                    if (profiler != null) {
-                        profiler.addCulled();
-                    }
+                if (frustumCulled(cam, node, mesh, reflection, ctx)) {
+                    ctx.culled++;
                     continue;
                 }
-                Visible vis = takeVisible();
+                Visible vis = ctx.take(false);
                 vis.node = node;
                 vis.inst = inst;
-                vis.sortKey = sortKeyFor(mesh);
+                vis.sortKey = sortKeyFor(mesh, ctx);
             }
         }
         for (SceneNode child : node.children) {
-            collectNode(cam, child, reflection, false, splitFp, skipFp);
+            collectNode(cam, child, reflection, false, splitFp, skipFp, ctx);
         }
-    }
-
-    private Visible takeFpVisible() {
-        Visible vis;
-        if (fpPooled < fpPool.size) {
-            vis = fpPool.get(fpPooled);
-        } else {
-            vis = new Visible();
-            fpPool.add(vis);
-        }
-        fpPooled++;
-        return vis;
-    }
-
-    private Visible takeVisible() {
-        Visible vis;
-        if (pooled < pool.size) {
-            vis = pool.get(pooled);
-        } else {
-            vis = new Visible();
-            pool.add(vis);
-        }
-        pooled++;
-        vis.batch = null;
-        return vis;
     }
 
     /** Draw one bucket, in the order the pipeline pass selects from the flat list. */
@@ -2592,7 +2750,7 @@ public final class ForwardRenderer {
         boolean placedBatch = node.placedBatchNode && inst.placedBatch != null;
         useWorld(mesh.landBlend ? progLand
             : instancedGrass ? progCutoutInstanced
-            : placedBatch ? progSolidInstanced
+            : placedBatch ? (mesh.alphaTest ? progCutoutPlacedInstanced : progSolidInstanced)
             : skin ? (mesh.alphaTest ? progCutoutSkin : progSolidSkin)
             : mesh.alphaTest ? progCutout : progSolid);
         if (skin) {
@@ -2698,6 +2856,12 @@ public final class ForwardRenderer {
             // Reversed-Z: a negative offset pushes land toward 0 (farther) so
             // buildings sitting on it win the greater-or-equal test.
             Gdx.gl.glPolygonOffset(-1f, -1f);
+        } else if (node.debugDraw) {
+            // Debug overlays (colliders, pathgrid) copy surface geometry, so
+            // their depths tie with the world and shimmer. Reversed-Z: a
+            // positive offset pulls overlay depth toward the camera.
+            Gdx.gl.glEnable(GL20.GL_POLYGON_OFFSET_FILL);
+            Gdx.gl.glPolygonOffset(2f, 2f);
         } else {
             Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
         }
@@ -3035,7 +3199,7 @@ public final class ForwardRenderer {
      * mirrors it over the water and also drops a chunk that is fully below
      * the surface. Meshes inside a rejected chunk are not counted in drawsCulled.
      */
-    private boolean chunkCulled(PerspectiveCamera cam, SceneNode node, boolean reflection) {
+    private boolean chunkCulled(PerspectiveCamera cam, SceneNode node, boolean reflection, CollectCtx ctx) {
         if (!node.chunk || !node.boundReady) {
             return false;
         }
@@ -3061,26 +3225,26 @@ public final class ForwardRenderer {
             float hi = 2f * WaterMesh.HEIGHT - minY;
             minY = lo;
             maxY = hi;
-            aabbMin.set(minX, minY, minZ);
-            aabbMax.set(maxX, maxY, maxZ);
-            cullBox.set(aabbMin, aabbMax);
-            return !cullFrustum.intersectsAabb(cullBox.min.x, cullBox.min.y, cullBox.min.z,
-                cullBox.max.x, cullBox.max.y, cullBox.max.z);
+            ctx.aabbMin.set(minX, minY, minZ);
+            ctx.aabbMax.set(maxX, maxY, maxZ);
+            ctx.cullBox.set(ctx.aabbMin, ctx.aabbMax);
+            return !cullFrustum.intersectsAabb(ctx.cullBox.min.x, ctx.cullBox.min.y, ctx.cullBox.min.z,
+                ctx.cullBox.max.x, ctx.cullBox.max.y, ctx.cullBox.max.z);
         }
-        aabbMin.set(minX, minY, minZ);
-        aabbMax.set(maxX, maxY, maxZ);
-        cullBox.set(aabbMin, aabbMax);
-        if (!cullFrustum.intersectsAabb(cullBox.min.x, cullBox.min.y, cullBox.min.z,
-            cullBox.max.x, cullBox.max.y, cullBox.max.z)) {
+        ctx.aabbMin.set(minX, minY, minZ);
+        ctx.aabbMax.set(maxX, maxY, maxZ);
+        ctx.cullBox.set(ctx.aabbMin, ctx.aabbMax);
+        if (!cullFrustum.intersectsAabb(ctx.cullBox.min.x, ctx.cullBox.min.y, ctx.cullBox.min.z,
+            ctx.cullBox.max.x, ctx.cullBox.max.y, ctx.cullBox.max.z)) {
             return true;
         }
         if (node.debugDraw || terrainChunk(node)) {
             return false;
         }
-        if (!landmarkMesh() && beyondViewDistance(cam)) {
+        if (!landmarkMesh(ctx) && beyondViewDistance(cam, ctx)) {
             return true;
         }
-        return featureCulled(cam, Gdx.graphics.getHeight(), CAMERA_FEATURE_PIXELS);
+        return featureCulled(cam, Gdx.graphics.getHeight(), CAMERA_FEATURE_PIXELS, ctx);
     }
 
     private static boolean terrainChunk(SceneNode node) {
@@ -3096,7 +3260,8 @@ public final class ForwardRenderer {
      * True means skip this draw. Invalid AABB always draws. Order: tiny-on-screen,
      * then far clutter, then frustum (with the box mirrored for the reflection pass).
      */
-    private boolean frustumCulled(PerspectiveCamera cam, SceneNode node, MeshGpu mesh, boolean reflection) {
+    private boolean frustumCulled(PerspectiveCamera cam, SceneNode node, MeshGpu mesh, boolean reflection,
+            CollectCtx ctx) {
         if (DebugVars.noCull) {
             return false;
         }
@@ -3110,46 +3275,42 @@ public final class ForwardRenderer {
         if (mesh.localMin[0] > mesh.localMax[0]) {
             return false;
         }
-        cullBox.inf();
-        mesh.expandWorldAabb(node.world, cullBox);
+        ctx.cullBox.inf();
+        mesh.expandWorldAabb(node.world, ctx.cullBox);
         if (node.debugDraw) {
-            return !cullFrustum.intersectsAabb(cullBox.min.x, cullBox.min.y, cullBox.min.z,
-                cullBox.max.x, cullBox.max.y, cullBox.max.z);
+            return !cullFrustum.intersectsAabb(ctx.cullBox.min.x, ctx.cullBox.min.y, ctx.cullBox.min.z,
+                ctx.cullBox.max.x, ctx.cullBox.max.y, ctx.cullBox.max.z);
         }
-        if (reflection && waterPlaneClipped()) {
+        if (reflection && waterPlaneClipped(ctx)) {
             return true;
         }
         boolean tiny;
         if (waterRtt) {
-            tiny = !mesh.terrainPass && featureCulled(cam, reflectTarget.height(), WaterMesh.RTT_FEATURE_PIXELS);
+            tiny = !mesh.terrainPass && featureCulled(cam, reflectTarget.height(), WaterMesh.RTT_FEATURE_PIXELS, ctx);
         } else {
-            tiny = featureCulled(cam, Gdx.graphics.getHeight(), CAMERA_FEATURE_PIXELS);
+            tiny = featureCulled(cam, Gdx.graphics.getHeight(), CAMERA_FEATURE_PIXELS, ctx);
         }
-        boolean tooFar = !mesh.terrainPass && !landmarkMesh() && beyondViewDistance(cam);
+        boolean tooFar = !mesh.terrainPass && !landmarkMesh(ctx) && beyondViewDistance(cam, ctx);
         // Groundcover rendering-distance cap (batch next25; upstream
         // default 6144, settings-default.cfg:1165 @ f4bec41): no landmark
         // exemption, and never in the mirrored reflection pass.
-        boolean grassFar = mesh.groundcover && !reflection && beyondGroundcoverDistance(cam);
+        boolean grassFar = mesh.groundcover && !reflection && beyondGroundcoverDistance(cam, ctx);
         // Reflection range cap (long-view speed): far land in the mirror is
         // half-res and wobble-distorted, so tiles past reflectionDistance
         // from the eye skip the mirror pass only. Main view unaffected.
         boolean reflFar = reflection && mesh.terrainPass
-            && beyondDistance(cam, DebugVars.reflectionDistance);
+            && beyondDistance(cam, DebugVars.reflectionDistance, ctx);
         if (reflection) {
-            reflectCullBoxOverWater();
+            reflectCullBoxOverWater(ctx);
         }
-        if (!cullFrustum.intersectsAabb(cullBox.min.x, cullBox.min.y, cullBox.min.z,
-            cullBox.max.x, cullBox.max.y, cullBox.max.z)) {
-            if (profiler != null) {
-                profiler.addCulledFrustum();
-            }
+        if (!cullFrustum.intersectsAabb(ctx.cullBox.min.x, ctx.cullBox.min.y, ctx.cullBox.min.z,
+            ctx.cullBox.max.x, ctx.cullBox.max.y, ctx.cullBox.max.z)) {
+            ctx.culledFrustum++;
             return true;
         }
         if (!reflection && horizonWanted && frameLighting != null && frameLighting.horizonHeights != null
-            && horizonBlockedMesh(cam.position, mesh)) {
-            if (profiler != null) {
-                profiler.addCulledHorizon();
-            }
+            && horizonBlockedMesh(cam.position, mesh, ctx)) {
+            ctx.culledHorizon++;
             return true;
         }
         // Horizon culling inside the mirror (fps-improvement lever 5,
@@ -3160,15 +3321,13 @@ public final class ForwardRenderer {
         if (reflection && DebugVars.reflectionHorizon && horizonWanted && frameLighting != null
             && frameLighting.horizonHeights != null
             && ReflectionHorizonRules.mirroredBoxBlocked(frameLighting, cam.position.x, cam.position.y,
-                cam.position.z, cullBox.min.x, cullBox.min.y, cullBox.min.z, cullBox.max.x, cullBox.max.y,
-                cullBox.max.z, WaterMesh.HEIGHT, ReflectionHorizonRules.BLOCK_MARGIN)) {
-            if (profiler != null) {
-                profiler.addCulledHorizon();
-            }
+                cam.position.z, ctx.cullBox.min.x, ctx.cullBox.min.y, ctx.cullBox.min.z, ctx.cullBox.max.x,
+                ctx.cullBox.max.y, ctx.cullBox.max.z, WaterMesh.HEIGHT, ReflectionHorizonRules.BLOCK_MARGIN)) {
+            ctx.culledHorizon++;
             return true;
         }
-        if ((tiny || tooFar || grassFar || reflFar) && profiler != null) {
-            profiler.addCulledFeature();
+        if (tiny || tooFar || grassFar || reflFar) {
+            ctx.culledFeature++;
         }
         boolean skip = tiny || tooFar || grassFar || reflFar;
         return skip;
@@ -3181,37 +3340,41 @@ public final class ForwardRenderer {
      * newly blocked mesh draws for 12 more frames before it actually culls.
      * Release is immediate once the line clears by the release margin.
      */
-    private boolean horizonBlockedMesh(Vector3 eye, MeshGpu mesh) {
+    private boolean horizonBlockedMesh(Vector3 eye, MeshGpu mesh, CollectCtx ctx) {
         // Test the nearest top point first, then the other top corners and the
         // center: a tile-sized box culls only when every point is blocked. One
         // point let a ridge hide whole tiles that were visible from above.
         float margin = mesh.horizonBlocked ? -384f : 384f;
-        float topY = cullBox.max.y;
-        float tx = Math.max(cullBox.min.x, Math.min(eye.x, cullBox.max.x));
-        float tz = Math.max(cullBox.min.z, Math.min(eye.z, cullBox.max.z));
+        float topY = ctx.cullBox.max.y;
+        float tx = Math.max(ctx.cullBox.min.x, Math.min(eye.x, ctx.cullBox.max.x));
+        float tz = Math.max(ctx.cullBox.min.z, Math.min(eye.z, ctx.cullBox.max.z));
         boolean blockedNow = frameLighting.horizonBlocked(eye.x, eye.y, eye.z, tx, topY, tz, margin);
         if (blockedNow) {
-            float cx = (cullBox.min.x + cullBox.max.x) * 0.5f;
-            float cz = (cullBox.min.z + cullBox.max.z) * 0.5f;
-            blockedNow = frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cullBox.min.x, topY, cullBox.min.z, margin)
-                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cullBox.min.x, topY, cullBox.max.z, margin)
-                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cullBox.max.x, topY, cullBox.min.z, margin)
-                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cullBox.max.x, topY, cullBox.max.z, margin)
+            float cx = (ctx.cullBox.min.x + ctx.cullBox.max.x) * 0.5f;
+            float cz = (ctx.cullBox.min.z + ctx.cullBox.max.z) * 0.5f;
+            blockedNow = frameLighting.horizonBlocked(eye.x, eye.y, eye.z, ctx.cullBox.min.x, topY, ctx.cullBox.min.z, margin)
+                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, ctx.cullBox.min.x, topY, ctx.cullBox.max.z, margin)
+                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, ctx.cullBox.max.x, topY, ctx.cullBox.min.z, margin)
+                && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, ctx.cullBox.max.x, topY, ctx.cullBox.max.z, margin)
                 && frameLighting.horizonBlocked(eye.x, eye.y, eye.z, cx, topY, cz, margin);
         }
-        if (!blockedNow) {
-            mesh.horizonBlocked = false;
-            mesh.horizonBlockedFrames = 0;
+        // Debounce state lives on the shared template; workers may test the
+        // same mesh concurrently, so only the state update is serialized.
+        synchronized (mesh) {
+            if (!blockedNow) {
+                mesh.horizonBlocked = false;
+                mesh.horizonBlockedFrames = 0;
+                return false;
+            }
+            if (mesh.horizonBlocked) {
+                return true;
+            }
+            if (++mesh.horizonBlockedFrames >= 12) {
+                mesh.horizonBlocked = true;
+                return true;
+            }
             return false;
         }
-        if (mesh.horizonBlocked) {
-            return true;
-        }
-        if (++mesh.horizonBlockedFrames >= 12) {
-            mesh.horizonBlocked = true;
-            return true;
-        }
-        return false;
     }
 
     /**
@@ -3220,36 +3383,36 @@ public final class ForwardRenderer {
      * the eye is underwater drops the docks and leaves the clear sky, which the
      * fresnel ring then paints around the dark window.
      */
-    private boolean waterPlaneClipped() {
-        return cullBox.max.y < WaterMesh.HEIGHT;
+    private boolean waterPlaneClipped(CollectCtx ctx) {
+        return ctx.cullBox.max.y < WaterMesh.HEIGHT;
     }
 
     /** Mirror the world AABB over the water plane so it can be tested against the player frustum. */
-    private void reflectCullBoxOverWater() {
-        aabbMin.set(cullBox.min);
-        aabbMax.set(cullBox.max);
-        float minY = 2f * WaterMesh.HEIGHT - aabbMax.y;
-        float maxY = 2f * WaterMesh.HEIGHT - aabbMin.y;
-        aabbMin.y = minY;
-        aabbMax.y = maxY;
-        cullBox.set(aabbMin, aabbMax);
+    private void reflectCullBoxOverWater(CollectCtx ctx) {
+        ctx.aabbMin.set(ctx.cullBox.min);
+        ctx.aabbMax.set(ctx.cullBox.max);
+        float minY = 2f * WaterMesh.HEIGHT - ctx.aabbMax.y;
+        float maxY = 2f * WaterMesh.HEIGHT - ctx.aabbMin.y;
+        ctx.aabbMin.y = minY;
+        ctx.aabbMax.y = maxY;
+        ctx.cullBox.set(ctx.aabbMin, ctx.aabbMax);
     }
 
     /**
      * How many pixels the mesh's bounding sphere covers. OpenMW uses viewport height.
      * The reflection map passes its own height and 20 px; the main view passes window height and 2 px.
      */
-    private boolean featureCulled(PerspectiveCamera cam, float viewportPx, float pixelSize) {
+    private boolean featureCulled(PerspectiveCamera cam, float viewportPx, float pixelSize, CollectCtx ctx) {
         if (viewportPx < 1f) {
             return false;
         }
-        cullBox.getCenter(meshCenter);
-        float dx = cullBox.max.x - cullBox.min.x;
-        float dy = cullBox.max.y - cullBox.min.y;
-        float dz = cullBox.max.z - cullBox.min.z;
+        ctx.cullBox.getCenter(ctx.meshCenter);
+        float dx = ctx.cullBox.max.x - ctx.cullBox.min.x;
+        float dy = ctx.cullBox.max.y - ctx.cullBox.min.y;
+        float dz = ctx.cullBox.max.z - ctx.cullBox.min.z;
         float radius = 0.5f * (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-        meshCenter.mul(cam.view);
-        float dist = Math.abs(meshCenter.z);
+        ctx.meshCenter.mul(cam.view);
+        float dist = Math.abs(ctx.meshCenter.z);
         if (dist <= radius) {
             return false;
         }
@@ -3258,16 +3421,16 @@ public final class ForwardRenderer {
     }
 
     /** Trees/shacks: longest world-axis ≥ 128, so distant hills are not empty. */
-    private boolean landmarkMesh() {
-        float dx = cullBox.max.x - cullBox.min.x;
-        float dy = cullBox.max.y - cullBox.min.y;
-        float dz = cullBox.max.z - cullBox.min.z;
+    private boolean landmarkMesh(CollectCtx ctx) {
+        float dx = ctx.cullBox.max.x - ctx.cullBox.min.x;
+        float dy = ctx.cullBox.max.y - ctx.cullBox.min.y;
+        float dz = ctx.cullBox.max.z - ctx.cullBox.min.z;
         return Math.max(dx, Math.max(dy, dz)) >= LANDMARK_EXTENT;
     }
 
     /** Small clutter past OpenMW viewing distance. Landmarks still draw. */
-    private boolean beyondViewDistance(PerspectiveCamera cam) {
-        return beyondDistance(cam, DebugVars.exteriorViewDistance);
+    private boolean beyondViewDistance(PerspectiveCamera cam, CollectCtx ctx) {
+        return beyondDistance(cam, DebugVars.exteriorViewDistance, ctx);
     }
 
     /**
@@ -3275,32 +3438,32 @@ public final class ForwardRenderer {
      * rendering distance) with no landmark exemption; a zero cap hides
      * grass everywhere.
      */
-    private boolean beyondGroundcoverDistance(PerspectiveCamera cam) {
+    private boolean beyondGroundcoverDistance(PerspectiveCamera cam, CollectCtx ctx) {
         float limit = Math.min(DebugVars.exteriorViewDistance, DebugVars.groundcoverRenderingDistance);
-        return limit <= 0f || beyondDistance(cam, limit);
+        return limit <= 0f || beyondDistance(cam, limit, ctx);
     }
 
-    private boolean beyondDistance(PerspectiveCamera cam, float limit) {
+    private boolean beyondDistance(PerspectiveCamera cam, float limit, CollectCtx ctx) {
         float d2 = 0f;
-        if (cam.position.x < cullBox.min.x) {
-            float d = cullBox.min.x - cam.position.x;
+        if (cam.position.x < ctx.cullBox.min.x) {
+            float d = ctx.cullBox.min.x - cam.position.x;
             d2 += d * d;
-        } else if (cam.position.x > cullBox.max.x) {
-            float d = cam.position.x - cullBox.max.x;
-            d2 += d * d;
-        }
-        if (cam.position.y < cullBox.min.y) {
-            float d = cullBox.min.y - cam.position.y;
-            d2 += d * d;
-        } else if (cam.position.y > cullBox.max.y) {
-            float d = cam.position.y - cullBox.max.y;
+        } else if (cam.position.x > ctx.cullBox.max.x) {
+            float d = cam.position.x - ctx.cullBox.max.x;
             d2 += d * d;
         }
-        if (cam.position.z < cullBox.min.z) {
-            float d = cullBox.min.z - cam.position.z;
+        if (cam.position.y < ctx.cullBox.min.y) {
+            float d = ctx.cullBox.min.y - cam.position.y;
             d2 += d * d;
-        } else if (cam.position.z > cullBox.max.z) {
-            float d = cam.position.z - cullBox.max.z;
+        } else if (cam.position.y > ctx.cullBox.max.y) {
+            float d = cam.position.y - ctx.cullBox.max.y;
+            d2 += d * d;
+        }
+        if (cam.position.z < ctx.cullBox.min.z) {
+            float d = ctx.cullBox.min.z - cam.position.z;
+            d2 += d * d;
+        } else if (cam.position.z > ctx.cullBox.max.z) {
+            float d = cam.position.z - ctx.cullBox.max.z;
             d2 += d * d;
         }
         return d2 > limit * limit;
@@ -5897,11 +6060,11 @@ public final class ForwardRenderer {
         drawCombined.set(drawProj).mul(cam.view);
     }
 
-    private float sortKeyFor(MeshGpu mesh) {
+    private float sortKeyFor(MeshGpu mesh, CollectCtx ctx) {
         if (mesh.localMin[0] > mesh.localMax[0]) {
             return 0f;
         }
-        return boxDistSq(sortEye.x, sortEye.y, sortEye.z, cullBox);
+        return boxDistSq(sortEye.x, sortEye.y, sortEye.z, ctx.cullBox);
     }
 
     private static float boxDistSq(float x, float y, float z, BoundingBox box) {

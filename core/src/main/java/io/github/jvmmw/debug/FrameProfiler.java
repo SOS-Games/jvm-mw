@@ -255,6 +255,33 @@ public final class FrameProfiler {
         drawsCulled++;
     }
 
+    /** Bulk adders for parallel collect workers (merged on the frame thread). */
+    public void addCulledCount(int n) {
+        drawsCulled += n;
+    }
+
+    public void addCulledFrustumCount(int n) {
+        culledFrustum += n;
+    }
+
+    public void addCulledFeatureCount(int n) {
+        culledFeature += n;
+    }
+
+    public void addCulledHorizonCount(int n) {
+        culledHorizon += n;
+    }
+
+    public void addCulledChunkCount(int n) {
+        culledChunks += n;
+    }
+
+    public void addCoveredSkipCount(int n) {
+        if (!rtt) {
+            coveredSkipped += n;
+        }
+    }
+
     /** Mesh culled by the camera frustum. */
     public void addCulledFrustum() {
         culledFrustum++;

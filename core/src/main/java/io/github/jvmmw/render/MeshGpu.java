@@ -173,7 +173,8 @@ public final class MeshGpu {
 
     public final float[] localMin = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
     public final float[] localMax = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
-    private static final Vector3 corner = new Vector3();
+    // Thread-local: parallel collect/refresh workers expand boxes for shared templates concurrently.
+    private static final ThreadLocal<Vector3> corner = ThreadLocal.withInitial(Vector3::new);
     static final VertexLayout LAYOUT = VertexLayout.POSITION_NORMAL_UV_COLOR;
     static final int STRIDE_FLOATS = LAYOUT.strideFloats();
     static final int COLOR_OFFSET = LAYOUT.offsetOf("color");
@@ -489,15 +490,16 @@ public final class MeshGpu {
         if (localMin[0] > localMax[0]) {
             return;
         }
+        Vector3 c = corner.get();
         for (int x = 0; x < 2; x++) {
             for (int y = 0; y < 2; y++) {
                 for (int z = 0; z < 2; z++) {
-                    corner.set(
+                    c.set(
                         x == 0 ? localMin[0] : localMax[0],
                         y == 0 ? localMin[1] : localMax[1],
                         z == 0 ? localMin[2] : localMax[2]);
-                    corner.mul(world);
-                    box.ext(corner);
+                    c.mul(world);
+                    box.ext(c);
                 }
             }
         }
