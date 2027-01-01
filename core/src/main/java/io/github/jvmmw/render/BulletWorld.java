@@ -468,28 +468,73 @@ public final class BulletWorld {
             return;
         }
         for (Map.Entry<SceneNode, Live> e : byNode.entrySet()) {
-            Live live = e.getValue();
-            KinematicBodyRules.Motion effective = live.motion != null
-                ? live.motion : motionForFollow(live.follow);
-            if (effective == KinematicBodyRules.Motion.BAKED_STATIC && !live.follow) {
-                continue;
-            }
-            SceneNode node = e.getKey();
-            packPose(poseScratch, node.world);
-            boolean reposed = shouldRepose(live.motion, live.follow, node.moved,
-                live.prevPose, poseScratch);
-            if (reposed) {
-                followPose(node, live);
-                if (live.prevPose == null || live.prevPose.length != KinematicBodyRules.POSE_COMPONENTS) {
-                    live.prevPose = poseScratch.clone();
-                } else {
-                    System.arraycopy(poseScratch, 0, live.prevPose, 0, KinematicBodyRules.POSE_COMPONENTS);
+            syncEntry(e.getKey(), e.getValue());
+        }
+    }
+
+    /**
+     * Sync only this node's follower. Scripted moves call this per
+     * move (upstream teleports in the same call); the full
+     * {@link #syncFollowers()} scan per move made frames with many
+     * moving scripted refs (119 SignRotate signs) cost a full
+     * 2,500-body pass each.
+     */
+    public static void syncOne(SceneNode node) {
+        if (world == null || node == null) {
+            return;
+        }
+        Live live = byNode.get(node);
+        if (live != null) {
+            syncEntry(node, live);
+        }
+    }
+
+    private static void syncEntry(SceneNode node, Live live) {
+        KinematicBodyRules.Motion effective = live.motion != null
+            ? live.motion : motionForFollow(live.follow);
+        if (effective == KinematicBodyRules.Motion.BAKED_STATIC && !live.follow) {
+            return;
+        }
+        // Unchanged-world shortcut: identical matrix values decompose
+        // to the identical pose, so needsRepose would answer false.
+        // Skipping the decompose for ~2.5k static followers per frame
+        // saves the bulk of the sync scan. (BAKED_STATIC+follow
+        // reposes unconditionally in shouldRepose, so it stays out.)
+        if (effective != KinematicBodyRules.Motion.BAKED_STATIC && !node.moved
+                && live.prevWorld != null) {
+            boolean same = true;
+            float[] wv = node.world.val;
+            for (int i = 0; i < 16; i++) {
+                if (live.prevWorld[i] != wv[i]) {
+                    same = false;
+                    break;
                 }
             }
-            boolean childrenMoved = reposeAnimatedChildren(node, live);
-            if (reposed || childrenMoved) {
-                world.updateSingleAabb(live.obj);
+            if (same) {
+                if (reposeAnimatedChildren(node, live)) {
+                    world.updateSingleAabb(live.obj);
+                }
+                return;
             }
+        }
+        if (live.prevWorld == null) {
+            live.prevWorld = new float[16];
+        }
+        System.arraycopy(node.world.val, 0, live.prevWorld, 0, 16);
+        packPose(poseScratch, node.world);
+        boolean reposed = shouldRepose(live.motion, live.follow, node.moved,
+            live.prevPose, poseScratch);
+        if (reposed) {
+            followPose(node, live);
+            if (live.prevPose == null || live.prevPose.length != KinematicBodyRules.POSE_COMPONENTS) {
+                live.prevPose = poseScratch.clone();
+            } else {
+                System.arraycopy(poseScratch, 0, live.prevPose, 0, KinematicBodyRules.POSE_COMPONENTS);
+            }
+        }
+        boolean childrenMoved = reposeAnimatedChildren(node, live);
+        if (reposed || childrenMoved) {
+            world.updateSingleAabb(live.obj);
         }
     }
 
@@ -835,6 +880,9 @@ public final class BulletWorld {
          * the next re-pose. Owned by this Live (cloned at adopt).
          */
         float[] prevPose;
+
+        /** Last world-matrix values seen by syncEntry (16 floats); null until first sync. */
+        float[] prevWorld;
 
         Live(btCollisionObject obj, btCollisionShape shape, btTriangleIndexVertexArray mesh, boolean follow,
             boolean ownsShape, KinematicBodyRules.Motion motion, float[] prevPose,

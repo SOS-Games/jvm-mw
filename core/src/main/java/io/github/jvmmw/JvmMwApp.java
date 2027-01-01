@@ -19358,7 +19358,11 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     private void fillSceneCounts() {
         if (sceneCountsFrame++ % 6 == 0) {
-        profiler.meshes = countMeshes(root);
+        // Full mesh walk only every 60th count: it traverses the whole
+        // scene graph, and the value is debug-display data.
+        if (sceneCountsFrame % 60 == 0) {
+            profiler.meshes = countMeshes(root);
+        }
         if (cellBuilder != null) {
             profiler.placed = cellBuilder.placed;
             profiler.npc = cellBuilder.placedNpc;

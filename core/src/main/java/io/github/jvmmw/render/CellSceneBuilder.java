@@ -6553,10 +6553,13 @@ public final class CellSceneBuilder {
         EsmTransforms.setLocal(node.local, ref.pos, ref.rot, ref.scale);
         node.moved = true;
         if (node.parent != null) {
-            node.parent.rebuildChunkBounds();
+            // No chunk-bounds rebuild here: the frame-end refreshMoved
+            // pass rebuilds bounds for moved roots once per frame.
+            // Per-call rebuilds made 119 rotating signs cost a full
+            // chunk walk each per frame.
             node.updateWorld(node.parent.world);
         }
-        BulletWorld.syncFollowers();
+        BulletWorld.syncOne(node);
     }
 
     public void dispose() {

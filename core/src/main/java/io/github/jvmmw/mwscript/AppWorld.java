@@ -119,6 +119,32 @@ public final class AppWorld implements InterpreterContextImpl.World {
         return displayName != null && !displayName.isEmpty() ? displayName : id;
     }
 
+    /** Incremental refId index per loaded cell (refs only append). */
+    private static final class RefIndex {
+        final java.util.Map<String, java.util.List<CellRef>> byId = new java.util.HashMap<>();
+        int indexed;
+    }
+
+    private final java.util.Map<EsmFile.LoadedCell, RefIndex> refIndexes =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private RefIndex refIndex(EsmFile.LoadedCell cell) {
+        synchronized (refIndexes) {
+            RefIndex index = refIndexes.get(cell);
+            if (index == null) {
+                index = new RefIndex();
+                refIndexes.put(cell, index);
+            }
+            while (index.indexed < cell.refs.size()) {
+                CellRef ref = cell.refs.get(index.indexed++);
+                if (ref != null && ref.refId != null) {
+                    index.byId.computeIfAbsent(lower(ref.refId), k -> new java.util.ArrayList<>()).add(ref);
+                }
+            }
+            return index;
+        }
+    }
+
     // OpenMW apps/openmw/mwscript/interpretercontext.cpp:29-34 @ f4bec41 (World::getPtr over the live cell)
     @Override
     public Object resolveExplicit(String id, boolean activeOnly) {
@@ -126,16 +152,32 @@ public final class AppWorld implements InterpreterContextImpl.World {
         if (cell == null || id == null) {
             return null;
         }
-        boolean[] mask = activeOnly ? cell.refActiveMask() : null;
-        for (int i = 0; i < cell.refs.size(); i++) {
-            CellRef ref = cell.refs.get(i);
-            if (ref == null || ref.deleted || ref.refId == null || !ref.refId.equalsIgnoreCase(id)) {
-                continue;
+        if (activeOnly) {
+            boolean[] mask = cell.refActiveMask();
+            for (int i = 0; i < cell.refs.size(); i++) {
+                CellRef ref = cell.refs.get(i);
+                if (ref == null || ref.deleted || ref.refId == null || !ref.refId.equalsIgnoreCase(id)) {
+                    continue;
+                }
+                if (i >= mask.length || !mask[i]) {
+                    continue;
+                }
+                return ref;
             }
-            if (mask != null && (i >= mask.length || !mask[i])) {
-                continue;
+            return null;
+        }
+        // Hot path (scripted transforms resolve their own ref every
+        // tick): indexed lookup preserving first-match scan order.
+        // The scan over ~14k refs per call cost ~50us per SignRotate
+        // instance per frame in dense cells.
+        java.util.List<CellRef> candidates = refIndex(cell).byId.get(lower(id));
+        if (candidates == null) {
+            return null;
+        }
+        for (CellRef ref : candidates) {
+            if (!ref.deleted) {
+                return ref;
             }
-            return ref;
         }
         return null;
     }
