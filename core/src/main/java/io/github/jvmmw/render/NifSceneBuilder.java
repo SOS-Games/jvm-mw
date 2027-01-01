@@ -167,8 +167,14 @@ public final class NifSceneBuilder {
         // The file is that part, so copy what it has. Many-geometry meshes
         // (robes spanning several part types) keep the filter rule.
         boolean copyAll = !anyMatch && candidates.size() <= 2;
+        // Bone-name fallback: mod meshes name geoms by file or by
+        // abbreviated bone ("Tri Bip01 R UpperArm"), so the name
+        // filter matches nothing and whole parts vanish. When no geom
+        // name matches, take geoms whose skin bones match the part.
+        boolean boneFallback = !anyMatch && !copyAll;
         for (int i = 0; i < candidates.size(); i++) {
-            if (!copyAll && !filterMatches(candidates.get(i).name, filter)) {
+            if (!copyAll && !filterMatches(candidates.get(i).name, filter)
+                    && !(boneFallback && skinBonesMatch(candidates.get(i), filter))) {
                 continue;
             }
             MeshInstance inst = uploadSkinned(candidates.get(i), datas.get(i), paths.get(i), boneWorld,
@@ -265,6 +271,56 @@ public final class NifSceneBuilder {
             }
         }
         return null;
+    }
+
+    /** True when any skin bone of {@code geom} matches the part filter. */
+    private boolean skinBonesMatch(NiTriBasedGeom geom, String filter) {
+        if (!(nif.get(geom.skin) instanceof NiSkinInstance skin)) {
+            return false;
+        }
+        for (int boneIdx : skin.bones) {
+            if (nif.get(boneIdx) instanceof NiAvObject bone
+                    && boneNameMatchesFilter(bone.name, filter)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Abbreviated bone-name match for the part filter: compacts both
+     * sides (case, spaces, punctuation) and expands Right/Left side
+     * words to the R/L bone infix. Upper Leg wears the Thigh bone.
+     */
+    public static boolean boneNameMatchesFilter(String boneName, String filter) {
+        if (boneName == null || filter == null) {
+            return false;
+        }
+        String bone = compactName(boneName);
+        String want = compactName(filter
+            .replaceAll("(?i)\\bright\\b", "r")
+            .replaceAll("(?i)\\bleft\\b", "l"));
+        if (want.isEmpty()) {
+            return false;
+        }
+        if (bone.contains(want)) {
+            return true;
+        }
+        String thigh = want.replace("upperleg", "thigh");
+        return !thigh.equals(want) && bone.contains(thigh);
+    }
+
+    private static String compactName(String s) {
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+                out.append(c);
+            } else if (c >= 'A' && c <= 'Z') {
+                out.append((char) (c + 32));
+            }
+        }
+        return out.toString();
     }
 
     public static boolean filterMatches(String name, String filter) {

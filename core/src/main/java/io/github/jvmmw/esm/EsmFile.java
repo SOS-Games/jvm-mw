@@ -801,9 +801,17 @@ public final class EsmFile {
         return loadExterior(esm, gridX, gridY, CELL_GRID_RADIUS);
     }
 
+    /** Far ring cap: distant tiles reach at most this many cells out. */
+    static final int FAR_RADIUS_CAP = 5;
+
+    static int farRadiusFor(int radius, double viewDistance) {
+        int computed = Math.min(radius + 12, Math.max(radius + 1,
+            (int) Math.ceil(viewDistance / (double) LandRecord.CELL_SIZE)));
+        return Math.min(computed, Math.max(FAR_RADIUS_CAP, radius + 1));
+    }
+
     public static LoadedCell loadExterior(EsmReader esm, int gridX, int gridY, int radius) {
-        int farRadius = Math.min(radius + 12, Math.max(radius + 1,
-            (int) Math.ceil(DebugVars.exteriorViewDistance / (double) LandRecord.CELL_SIZE)));
+        int farRadius = farRadiusFor(radius, DebugVars.exteriorViewDistance);
         EsmFile file = new EsmFile();
         Map<Long, LoadedCell> cells = new HashMap<>();
         Map<Long, LoadedCell> farCells = new HashMap<>();
@@ -1052,8 +1060,7 @@ public final class EsmFile {
         if (winner == null) {
             throw new IllegalStateException("No exterior CELL at (" + gridX + ", " + gridY + ")");
         }
-        int farRadius = Math.min(radius + 12, Math.max(radius + 1,
-            (int) Math.ceil(DebugVars.exteriorViewDistance / (double) LandRecord.CELL_SIZE)));
+        int farRadius = farRadiusFor(radius, DebugVars.exteriorViewDistance);
         LoadedCell center = copyCell(winner);
         attachTo(center);
         buildExteriorGrid(center, gridX, gridY, radius, farRadius, exteriorCells, lands);

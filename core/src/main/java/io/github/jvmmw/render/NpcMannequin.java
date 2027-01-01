@@ -498,6 +498,8 @@ public final class NpcMannequin {
     private final Ray pickRay = new Ray();
     private final BoundingBox pickBox = new BoundingBox();
     private final Vector3 pickHit = new Vector3();
+    private final Vector3 pickCenter = new Vector3();
+    private final Vector3 pickClosest = new Vector3();
     private final Vector3 aimPoint = new Vector3();
     private final Map<Long, PathgridGraph> graphs = new HashMap<>();
     private final Random wanderRng = new Random();
@@ -1301,60 +1303,23 @@ public final class NpcMannequin {
             }
         } else {
             // TP repair: same embedded-vs-live mismatch displaces racial
-            // skins in TP (hidden under armor). Correct each inverse bind
-            // so bind placement is bone-local: repaired =
-            // inv(TPbind) * inv(skinT) * TPbind * invBind. Identity skinT
-            // skins are unchanged by construction; skip them outright.
-            // Multi-bone skins are also skipped: per-bone conjugation
-            // errors no longer cancel at blended joints, and far from
-            // bind (death/knockdown poses) gauntlet verts stretch
-            // between bones. Single-bone skins transform rigidly, so
-            // the repair cannot stretch them.
+            // skins in TP (hidden under armor). Details live in
+            // applyTpSkinRepairs (shared with refresh attaches):
+            // hand-end skins bone-local, others anchored delta
+            // overrides over the embedded authored placement. The
+            // file inverse binds bake the EMBEDDED skeleton's delta
+            // into every vertex; far from bind (death poses) that
+            // error, times vertex height, rotates with the pose and
+            // buries thin parts (restored torso under the dock).
+            // Anchoring bounds the error to joint bend differences
+            // between blended bones.
             try {
                 SceneNode tpSkel = cloneTree(skeleton(defaultSkel));
                 tpSkel.updateWorld(id);
                 Map<String, Matrix4> tpBind = new HashMap<>();
                 collectBones(tpSkel, tpBind, new HashMap<>());
                 for (MeshInstance skinInst : actor.skins) {
-                    io.github.jvmmw.nif.SkinWeights w = skinInst.mesh == null ? null : skinInst.mesh.skinWeights;
-                    if (w == null) {
-                        continue;
-                    }
-                    if (isHandEndSkin(w)) {
-                        Matrix4[] ov = new Matrix4[w.boneCount];
-                        for (int b = 0; b < w.boneCount; b++) {
-                            ov[b] = new Matrix4(w.inverseBind(b));
-                        }
-                        skinInst.fpInvBind = ov;
-                        continue;
-                    }
-                    Matrix4 sT = w.skinMatrix();
-                    boolean skinTIdentity = true;
-                    for (int i = 0; i < 16; i++) {
-                        float want = i == 0 || i == 5 || i == 10 || i == 15 ? 1f : 0f;
-                        if (Math.abs(sT.val[i] - want) > 1e-4f) {
-                            skinTIdentity = false;
-                            break;
-                        }
-                    }
-                    if (skinTIdentity || w.boneCount != 1) {
-                        continue;
-                    }
-                    Matrix4 invSkinT = new Matrix4(sT).inv();
-                    Matrix4[] rep = new Matrix4[w.boneCount];
-                    boolean ok = true;
-                    for (int b = 0; b < w.boneCount; b++) {
-                        String key = w.boneNameKey(b);
-                        Matrix4 tb = key == null ? null : tpBind.get(key);
-                        if (tb == null) {
-                            ok = false;
-                            break;
-                        }
-                        rep[b] = new Matrix4(tb).inv().mul(invSkinT).mul(tb).mul(w.inverseBind(b));
-                    }
-                    if (ok) {
-                        skinInst.invBindRepair = rep;
-                    }
+                    applyTpSkinRepairs(skinInst, tpBind, actor.bindBoneWorld);
                 }
             } catch (Exception e) {
                 // TP skeleton unavailable: skins keep file inverse binds.
@@ -2921,11 +2886,13 @@ public final class NpcMannequin {
                 }
             }
         }
+        Map<String, Matrix4> refreshTpBind = null;
         for (int part : skinPartsToRestore(broken, covered, actor.skinPartsShown)) {
             EsmBodyPart skin = racialSkin(actor.npcRecord, currentCell, false)[part];
             if (skin == null || skin.model.isEmpty()) {
                 continue;
             }
+            int skinsBeforeRestore = actor.skins.size();
             try {
                 attachPart(part, TexturePaths.normalizeMeshPath(skin.model), actor.placed,
                     actor.bindBoneWorld, actor.boneNodes);
@@ -2939,7 +2906,34 @@ public final class NpcMannequin {
             collectSkins(actor.placed, all);
             for (MeshInstance inst : all) {
                 if (!actor.skins.contains(inst)) {
+                    // Build computes skinToSkel for every skin; a
+                    // refresh-attached skin without it poses displaced
+                    // (the restored torso vanished from the body).
+                    inst.skinToSkel = computeSkinToSkel(inst, actor.skeleton);
+                    // Build applies TP skin repairs to every skin;
+                    // refresh attaches must too, or restored pieces
+                    // pose with raw file inverse binds (displaced at
+                    // death/knockdown poses).
+                    if (refreshTpBind == null) {
+                        try {
+                            SceneNode tpSkel = cloneTree(skeleton(defaultSkeletonPath(actor.npcRecord, currentCell)));
+                            tpSkel.updateWorld(id);
+                            refreshTpBind = new HashMap<>();
+                            collectBones(tpSkel, refreshTpBind, new HashMap<>());
+                        } catch (Exception e) {
+                            refreshTpBind = Map.of();
+                        }
+                    }
+                    applyTpSkinRepairs(inst, refreshTpBind, actor.bindBoneWorld);
                     actor.skins.add(inst);
+                    // Pose once now: a corpse whose death pose finished
+                    // (idle cleared) never re-poses, so the fresh skin
+                    // would sit at bind/raw verts forever.
+                    boolean gpuFed = inst.feedGpuSkinBones(actor.boneWorld);
+                    if (!gpuFed) {
+                        inst.skinBones16 = null;
+                        inst.reskin(actor.boneWorld);
+                    }
                 }
             }
         }
@@ -3031,6 +3025,206 @@ public final class NpcMannequin {
 
     static boolean isHandFingerBoneKey(String k) {
         return k != null && (k.endsWith(" hand") || k.contains(" finger"));
+    }
+
+    /**
+     * TP skin repairs (see the build branch comment): hand-end skins
+     * take bone-local placement, other skins take the anchored delta
+     * override over the embedded authored placement, and
+     * single-bone non-identity skins without complete embedded/bind
+     * worlds take the conjugation repair. Shared by build and by
+     * refresh attaches, which previously skipped repairs entirely
+     * (restored torso posed displaced at death poses).
+     *
+     * @param bindWorld the actor's own skeleton bind worlds (delta
+     *     anchoring and bind placement)
+     */
+    private static void applyTpSkinRepairs(MeshInstance skinInst, Map<String, Matrix4> tpBind,
+            Map<String, Matrix4> bindWorld) {
+        io.github.jvmmw.nif.SkinWeights w = skinInst.mesh == null ? null : skinInst.mesh.skinWeights;
+        if (w == null || tpBind == null) {
+            return;
+        }
+        if (isHandEndSkin(w)) {
+            Matrix4[] ov = new Matrix4[w.boneCount];
+            for (int b = 0; b < w.boneCount; b++) {
+                ov[b] = new Matrix4(w.inverseBind(b));
+            }
+            skinInst.fpInvBind = ov;
+            return;
+        }
+        Matrix4 sT = w.skinMatrix();
+        // Anchored delta override (fpInvBind slot, final = W * ov)
+        // over RAW shape verts: ov = inv(bind) * Align * E * invBind,
+        // so final = (W * inv(bind)) * (Align * E * invBind * v).
+        // E * invBind is one constant across bones in a consistent
+        // file (it absorbs skinT: E*invBind ~= inv(skinT) in the
+        // embedded frame), so Align * E * invBind * v is ONE authored
+        // placement in live-bind space — correct width/depth/height
+        // (measured z 79..118 for the racial torso). Including
+        // skinT again (earlier variant) permutes it a second time
+        // and flaps the torso; the standard formula's live-bind
+        // placement likewise mixes the embedded axis convention
+        // (width/depth swapped, shifted by skinT). At bind the
+        // anchored form reproduces the authored placement exactly;
+        // far from bind each bone's delta rotates that single
+        // point, bounding error by joint-bend differences.
+        // Align frame-aligns the embedded skeleton (often
+        // pelvis-origin, permuted axes) to live at the skin root.
+        // Skipped when embedded or bind worlds are incomplete.
+        Map<String, Matrix4> emb = embeddedBinds(skinInst.skinNif);
+        if (emb != null && bindWorld != null) {
+            Matrix4 align = null;
+            try {
+                io.github.jvmmw.nif.NifRecord skinRec = skinInst.skinNif.get(skinInst.skinGeom.skin);
+                if (skinRec instanceof io.github.jvmmw.nif.NiSkinInstance skinNi) {
+                    Object rootRec = skinInst.skinNif.get(skinNi.root);
+                    if (rootRec instanceof io.github.jvmmw.nif.NifRecord rootRecord) {
+                        String rootKey = rootRecord.nameKey();
+                        Matrix4 eRoot = emb.get(rootKey);
+                        Matrix4 bRoot = rootKey == null ? null : bindWorld.get(rootKey);
+                        if (eRoot != null && bRoot != null) {
+                            // Frame-difference gate: anchor only when
+                            // the embedded root frame actually differs
+                            // from live (racial mod skins: pelvis-origin
+                            // and/or permuted axes). Files authored
+                            // against the live frame (most clothing,
+                            // head parts) already skin correctly with
+                            // the standard formula; anchoring them
+                            // against a walk-hit skeleton copy warps
+                            // sleeves and floats heads.
+                            Vector3 et = eRoot.getTranslation(new Vector3());
+                            Vector3 bt = bRoot.getTranslation(new Vector3());
+                            float rotDiff = 0f;
+                            for (int i : new int[] {0, 1, 2, 4, 5, 6, 8, 9, 10}) {
+                                rotDiff = Math.max(rotDiff, Math.abs(eRoot.val[i] - bRoot.val[i]));
+                            }
+                            if (et.dst(bt) > 10f || rotDiff > 0.1f) {
+                                align = new Matrix4(bRoot).mul(new Matrix4(eRoot).inv());
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                align = null;
+            }
+            if (align != null) {
+                // Consistency gate: E*invBind must be ONE constant
+                // matrix across bones (true for the racial skin files;
+                // clothing/armor files often embed a different or
+                // partial skeleton, and anchoring those warps them).
+                // Inconsistent files keep the standard formula.
+                Matrix4[] anchored = new Matrix4[w.boneCount];
+                boolean anchoredOk = true;
+                Matrix4 c0 = null;
+                for (int b = 0; b < w.boneCount; b++) {
+                    String key = w.boneNameKey(b);
+                    Matrix4 bw = key == null ? null : bindWorld.get(key);
+                    Matrix4 eb = key == null ? null : emb.get(key);
+                    if (bw == null || eb == null) {
+                        anchoredOk = false;
+                        break;
+                    }
+                    Matrix4 cb = new Matrix4(eb).mul(w.inverseBind(b));
+                    if (c0 == null) {
+                        c0 = cb;
+                    } else {
+                        for (int i = 0; i < 16; i++) {
+                            float tol = i == 12 || i == 13 || i == 14 ? 1.0f : 0.05f;
+                            if (Math.abs(cb.val[i] - c0.val[i]) > tol) {
+                                anchoredOk = false;
+                                break;
+                            }
+                        }
+                        if (!anchoredOk) {
+                            break;
+                        }
+                    }
+                    anchored[b] = new Matrix4(bw).inv().mul(align).mul(cb);
+                }
+                if (anchoredOk) {
+                    skinInst.fpInvBind = anchored;
+                    return;
+                }
+            }
+        }
+        if (w.boneCount != 1) {
+            return;
+        }
+        Matrix4 invSkinT = new Matrix4(sT).inv();
+        Matrix4[] rep = new Matrix4[w.boneCount];
+        boolean ok = true;
+        for (int b = 0; b < w.boneCount; b++) {
+            String key = w.boneNameKey(b);
+            Matrix4 tb = key == null ? null : tpBind.get(key);
+            if (tb == null) {
+                ok = false;
+                break;
+            }
+            rep[b] = new Matrix4(tb).inv().mul(invSkinT).mul(tb).mul(w.inverseBind(b));
+        }
+        if (ok) {
+            skinInst.invBindRepair = rep;
+        }
+    }
+
+    /**
+     * Embedded skeleton bind worlds per skin file, composed straight
+     * from the NIF records (raw locals — the same space the file
+     * inverse binds and skinT live in). Identity-keyed cache.
+     */
+    private static final Map<io.github.jvmmw.nif.NifFile, Map<String, Matrix4>> EMBEDDED_BINDS =
+        new java.util.IdentityHashMap<>();
+
+    private static Map<String, Matrix4> embeddedBinds(io.github.jvmmw.nif.NifFile nif) {
+        if (nif == null) {
+            return null;
+        }
+        Map<String, Matrix4> hit = EMBEDDED_BINDS.get(nif);
+        if (hit != null) {
+            return hit;
+        }
+        try {
+            Map<String, Matrix4> out = new HashMap<>();
+            for (int idx : nif.roots) {
+                io.github.jvmmw.nif.NifRecord rec = nif.get(idx);
+                if (rec instanceof io.github.jvmmw.nif.NiAvObject av) {
+                    walkEmbedded(nif, av, new Matrix4(), out);
+                }
+            }
+            EMBEDDED_BINDS.put(nif, out);
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void walkEmbedded(io.github.jvmmw.nif.NifFile nif, io.github.jvmmw.nif.NiAvObject av,
+            Matrix4 parent, Map<String, Matrix4> out) {
+        Matrix4 local = new Matrix4();
+        av.transform.toMatrix(local);
+        Matrix4 world = new Matrix4(parent).mul(local);
+        if (av.name != null && !av.name.isEmpty()) {
+            out.putIfAbsent(av.nameKey(), world);
+        }
+        if (av instanceof io.github.jvmmw.nif.NiNode node) {
+            if (av instanceof io.github.jvmmw.nif.NiSwitchNode sw) {
+                if (!node.children.isEmpty()) {
+                    int pick = Math.max(0, Math.min(sw.initialIndex, node.children.size() - 1));
+                    io.github.jvmmw.nif.NifRecord rec = nif.get(node.children.get(pick));
+                    if (rec instanceof io.github.jvmmw.nif.NiAvObject child) {
+                        walkEmbedded(nif, child, world, out);
+                    }
+                }
+            } else {
+                for (int ci : node.children) {
+                    io.github.jvmmw.nif.NifRecord rec = nif.get(ci);
+                    if (rec instanceof io.github.jvmmw.nif.NiAvObject child) {
+                        walkEmbedded(nif, child, world, out);
+                    }
+                }
+            }
+        }
     }
 
     static boolean isArmEndBoneKey(String k) {
@@ -8121,31 +8315,72 @@ public final class NpcMannequin {
         return best == null ? null : best.placed;
     }
 
+
+    /** Pick aim center for one actor: standing chest point, or the
+     *  lying body's midpoint when downed (mirrors the pick clamp). */
+    private static Vector3 pickCenterVec(NpcActor actor, Vector3 out) {
+        boolean downed = actor.dead
+            || (actor.stats != null && actor.stats.getKnockedDown());
+        if (downed) {
+            float cx = actor.tesPos[0] + (float) Math.sin(actor.yaw) * 45f * actor.sz;
+            float cz = -actor.tesPos[1] - (float) Math.cos(actor.yaw) * 45f * actor.sz;
+            return out.set(cx, actor.tesPos[2] + 24f * actor.sz, cz);
+        }
+        return out.set(actor.tesPos[0], actor.tesPos[2] + 90f * actor.sz, -actor.tesPos[1]);
+    }
+
     /** Corpse pick for E: nearest dead NPC in door range, loot holder built once. */
     public CorpsePick nearestCorpse(Vector3 origin, Vector3 direction, EsmFile.LoadedCell cell, float maxDist) {
         pickRay.set(origin, direction);
         NpcActor best = null;
         float bestDist = maxDist;
+        float bestScore = Float.POSITIVE_INFINITY;
         for (NpcActor actor : actors) {
             // Batch-next21 slice 1 (B): dead creatures are lootable
             // too (mwclass/creature.cpp:475-483 @ f4bec41); the old
             // creature skip is dropped. Their contents come from the
-            // NPCO projection in corpseContents.
-            if (!actor.dead) {
+            // NPCO projection in corpseContents. Knocked-out actors
+            // loot too (mwclass/npc.cpp:883-884 @ f4bec41 ActionOpen
+            // when knocked down and not in combat with the player).
+            boolean knockedDown = actor.stats != null && actor.stats.getKnockedDown();
+            if (!lootSyncEligible(actor.dead, knockedDown)) {
                 continue;
             }
             pickBox.inf();
             actor.placed.collectAabb(pickBox);
             clampPickBoxToCapsule(actor);
-            if (!Intersector.intersectRayBounds(pickRay, pickBox, pickHit)) {
-                continue;
+            boolean boxHit = Intersector.intersectRayBounds(pickRay, pickBox, pickHit);
+            if (!boxHit) {
+                // Lying bodies can miss the clamped box entirely (mesh
+                // union sprawl disjoint from the fall-line clamp):
+                // fall back to a sphere at the lying center.
+                pickCenterVec(actor, pickCenter);
+                if (!Intersector.intersectRaySphere(pickRay, pickCenter,
+                    115f * Math.max(actor.sx, actor.sy), pickHit)) {
+                    continue;
+                }
             }
             float dist = origin.dst(pickHit);
-            if (dist > bestDist) {
+            if (dist > maxDist) {
+                continue;
+            }
+            // Adjacent corpses overlap boxes: the aimed-at body wins by
+            // ray-to-center distance, not by box entry point (a lying
+            // neighbor's box front can sit nearer the eye than the
+            // aimed body's center).
+            pickCenterVec(actor, pickCenter);
+            float t = pickCenter.dot(direction) - origin.dot(direction);
+            if (t < 0f) {
+                t = 0f;
+            }
+            pickClosest.set(direction).scl(t).add(origin);
+            float score = pickClosest.dst(pickCenter);
+            if (score >= bestScore) {
                 continue;
             }
             best = actor;
             bestDist = dist;
+            bestScore = score;
         }
         if (best == null) {
             return null;
@@ -8655,6 +8890,16 @@ public final class NpcMannequin {
         actor.storeSeeded = true;
     }
 
+    /**
+     * Worn-slot cache takes armor and clothing: corpse-loot sync (and
+     * the store worn set) must see CLOT pieces, whose dressing hides
+     * on take exactly like armor. Clothing adds no armor rating
+     * (zero record rating) and wear skips non-ARMO pieces.
+     */
+    static boolean wornSlotRecorded(EsmObject obj, int slot) {
+        return obj != null && slot >= 0 && ("ARMO".equals(obj.rec) || "CLOT".equals(obj.rec));
+    }
+
     private static void cacheNpcGear(NpcActor actor, EsmFile.LoadedCell cell, ResolvedInventory inv) {
         Map<Integer, ItemUnit> armor = new HashMap<>();
         // Itemized inventory for AI ratings (aicombataction.cpp:162-249
@@ -8691,7 +8936,7 @@ public final class NpcMannequin {
                 actor.rangedWeaponObj = obj;
                 actor.rangedWeaponUnit = entry;
             }
-            if ("ARMO".equals(obj.rec) && slot >= 0 && !armor.containsKey(slot)) {
+            if (wornSlotRecorded(obj, slot) && !armor.containsKey(slot)) {
                 armor.put(slot, entry);
             }
         }
@@ -10335,6 +10580,31 @@ public final class NpcMannequin {
         float capR = 48f * Math.max(actor.sx, actor.sy);
         float capLoY = actor.tesPos[2] - 8f * actor.sz;
         float capHiY = actor.tesPos[2] + 190f * actor.sz;
+        boolean downed = actor.dead
+            || (actor.stats != null && actor.stats.getKnockedDown());
+        if (downed) {
+            // Lying body: cover the horizontal span from the feet
+            // along the fall line instead of the standing column, so
+            // rays aimed at the torso or head still pick the corpse.
+            float cx = actor.tesPos[0] + (float) Math.sin(actor.yaw) * 45f * actor.sz;
+            float cz = -actor.tesPos[1] - (float) Math.cos(actor.yaw) * 45f * actor.sz;
+            float lieR = 115f * Math.max(actor.sx, actor.sy);
+            capLoY = actor.tesPos[2] - 8f * actor.sz;
+            capHiY = actor.tesPos[2] + 56f * actor.sz;
+            if (box.isValid()) {
+                box.min.x = Math.max(box.min.x, cx - lieR);
+                box.max.x = Math.min(box.max.x, cx + lieR);
+                box.min.y = Math.max(box.min.y, capLoY);
+                box.max.y = Math.min(box.max.y, capHiY);
+                box.min.z = Math.max(box.min.z, cz - lieR);
+                box.max.z = Math.min(box.max.z, cz + lieR);
+            }
+            if (!box.isValid()) {
+                box.set(new Vector3(cx - lieR, capLoY, cz - lieR),
+                    new Vector3(cx + lieR, capHiY, cz + lieR));
+            }
+            return;
+        }
         if (box.isValid()) {
             box.min.x = Math.max(box.min.x, actor.tesPos[0] - capR);
             box.max.x = Math.min(box.max.x, actor.tesPos[0] + capR);
@@ -10584,6 +10854,18 @@ public final class NpcMannequin {
             return null;
         }
         SceneNode attach = boneNodes.get(effBone.toLowerCase(Locale.ROOT));
+        if (attach == null) {
+            // Rigid part files (mod upper-arm meshes) carry no skin;
+            // the PART_BONE filter names the geom, not the skeleton
+            // node ("Right Upper Arm" vs node "Bip01 R UpperArm"), so
+            // the direct lookup missed and the part never attached.
+            for (Map.Entry<String, SceneNode> e : boneNodes.entrySet()) {
+                if (NifSceneBuilder.boneNameMatchesFilter(e.getKey(), effBone)) {
+                    attach = e.getValue();
+                    break;
+                }
+            }
+        }
         if (attach == null) {
             return null;
         }

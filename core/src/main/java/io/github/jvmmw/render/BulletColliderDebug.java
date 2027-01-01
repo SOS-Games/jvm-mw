@@ -122,6 +122,7 @@ public final class BulletColliderDebug {
         if (pnd.mesh == null || pnd.mesh.isEmpty() || pnd.node == null) {
             return;
         }
+        BulletWorld.refreshWorld(pnd.node);
         world.set(pnd.node.world);
         float[] src = pnd.mesh.tris;
         for (int i = 0; i + 8 < src.length; i += 9) {

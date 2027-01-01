@@ -15,6 +15,7 @@ import io.github.sosgames.engine.ui.Divider;
 import io.github.sosgames.engine.ui.UiScale;
 
 import io.github.jvmmw.esm.ItemModel.ItemStack;
+import io.github.jvmmw.esm.ItemTooltipText;
 import io.github.jvmmw.esm.ItemSortFilter;
 
 import com.badlogic.gdx.Gdx;
@@ -112,6 +113,7 @@ public final class ContainerWindow extends UiScreen {
     private boolean hasDivider;
     private final ItemSortFilter sortFilter = new ItemSortFilter();
     private final CountDialog countDialog;
+    private final ItemTooltip itemTooltip;
     private final DragAndDrop dragAndDrop;
     // Border-resize adoption (WindowChrome.resizeListener), mirroring
     // CharacterScreen/SpellListScreen: hover maps zones via
@@ -213,7 +215,23 @@ public final class ContainerWindow extends UiScreen {
             public void onItemDragEnd(int index, float stageX, float stageY) {
                 endItemDrag(stageX, stageY);
             }
+
+            @Override
+            public void onItemHovered(int index, float stageX, float stageY) {
+                showItemTooltip(index, stageX, stageY);
+            }
+
+            @Override
+            public void onItemHoverMoved(float stageX, float stageY) {
+                itemTooltip.trackMouse((int) stageX, (int) stageY);
+            }
+
+            @Override
+            public void onItemHoverEnd() {
+                itemTooltip.clear();
+            }
         });
+        itemTooltip = new ItemTooltip(skin, background);
         countDialog = new CountDialog(skin, background, divider);
         countDialog.setListener(new CountDialog.Listener() {
             @Override
@@ -276,6 +294,7 @@ public final class ContainerWindow extends UiScreen {
         body.add(buttons).align(Align.center);
         window.pack();
         ((Group) root()).addActor(window);
+        ((Group) root()).addActor(itemTooltip);
         attachResizeAndHover();
     }
 
@@ -691,6 +710,7 @@ public final class ContainerWindow extends UiScreen {
     // dragItem path but positions the ghost at the pointer instead of
     // leaving it at the layer origin until the next click.
     private void startItemDrag(int index, float stageX, float stageY) {
+        itemTooltip.clear();
         if (index < 0 || index >= displayed.size()) {
             return;
         }
@@ -813,6 +833,36 @@ public final class ContainerWindow extends UiScreen {
             refreshView();
             updateNextFrame = false;
         }
+        if (!root().isVisible()) {
+            itemTooltip.clear();
+        } else {
+            itemTooltip.onFrame(dt);
+        }
+    }
+
+    private void showItemTooltip(int index, float stageX, float stageY) {
+        if (index < 0 || index >= displayed.size()) {
+            return;
+        }
+        ItemStack stack = displayed.get(index);
+        if (stack == null || stack.obj == null) {
+            return;
+        }
+        com.badlogic.gdx.scenes.scene2d.Stage stage = root().getStage();
+        int viewW = stage != null ? (int) stage.getWidth() : (int) root().getWidth();
+        int viewH = stage != null ? (int) stage.getHeight() : (int) root().getHeight();
+        ItemTooltipText.BuildInputs inputs = new ItemTooltipText.BuildInputs(
+            stack.obj.icon == null ? "" : stack.obj.icon, "", null,
+            stack.enchantCharge, false, null, "", false, false,
+            stack.hasItemHealth, stack.itemHealth, 0, "", null,
+            stack.maxEnchantCharge, stack.enchantType);
+        itemTooltip.show(ItemTooltipText.buildText(stack.obj, stack.count, inputs),
+            true, (int) stageX, (int) stageY, viewW, viewH);
+    }
+
+    /** Forwards the GMST tag resolver to the item tooltip (#{key} tokens). */
+    public void setItemTagResolver(java.util.function.Function<String, String> resolver) {
+        itemTooltip.setTagResolver(resolver);
     }
 
     private static boolean shiftPressed() {

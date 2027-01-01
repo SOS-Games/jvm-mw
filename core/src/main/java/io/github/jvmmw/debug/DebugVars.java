@@ -835,7 +835,10 @@ public final class DebugVars {
         try {
             float value = Float.parseFloat(raw.trim());
             if (Float.isFinite(value)) {
-                exteriorViewDistance = Math.max(4096f, Math.min(163840f, value));
+                // Unified with the far ring: at most 5 cells out
+                // (EsmFile.FAR_RADIUS_CAP), so fog end, loaded far
+                // tiles, and this setting cannot disagree.
+                exteriorViewDistance = Math.max(4096f, Math.min(40960f, value));
             }
         } catch (RuntimeException ignored) {
             // Keep the current value.

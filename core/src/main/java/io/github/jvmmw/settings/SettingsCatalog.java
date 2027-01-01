@@ -65,7 +65,7 @@ public final class SettingsCatalog {
     public static SettingsCatalog slice1() {
         List<Entry> table = new ArrayList<>();
         // VIDEO (bound viewing distance uses the DebugVars writer
-        // clamp 4096..163840 downstream; divergence disclosed).
+        // clamp 4096..40960 = 5 cells, unified with the far ring).
         table.add(new Entry("Camera", "viewing distance", Kind.FLOAT, "7168.0",
                 SanitizerKind.MAX, 0, 0, SettingsScreen.Tab.VIDEO, "exteriorViewDistance"));
         // FOG (distant-fog mode; defaults files/settings-default.cfg @ f4bec41).

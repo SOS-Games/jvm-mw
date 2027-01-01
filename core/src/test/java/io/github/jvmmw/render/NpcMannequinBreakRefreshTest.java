@@ -76,6 +76,24 @@ class NpcMannequinBreakRefreshTest {
     }
 
     @Test
+    void wornSlotCacheIncludesClothing() {
+        // Corpse-loot sync matches taken pieces against the worn-slot
+        // cache; CLOT shirts and pants must sit there beside ARMO.
+        EsmObject shirt = new EsmObject();
+        shirt.id = "test shirt";
+        shirt.rec = "CLOT";
+        EsmObject greave = piece();
+        EsmObject sword = new EsmObject();
+        sword.id = "test sword";
+        sword.rec = "WEAP";
+        assertTrue(NpcMannequin.wornSlotRecorded(shirt, 3));
+        assertTrue(NpcMannequin.wornSlotRecorded(greave, 3));
+        assertFalse(NpcMannequin.wornSlotRecorded(sword, 3));
+        assertFalse(NpcMannequin.wornSlotRecorded(shirt, -1));
+        assertFalse(NpcMannequin.wornSlotRecorded(null, 3));
+    }
+
+    @Test
     void handFingerBoneKeysIdentifyBareHandSkins() {
         assertTrue(NpcMannequin.isHandFingerBoneKey("bip01 l hand"));
         assertTrue(NpcMannequin.isHandFingerBoneKey("bip01 r finger0"));

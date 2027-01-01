@@ -1188,7 +1188,37 @@ public final class BulletWorld {
         };
     }
 
+    /**
+     * Recompute {@code node.world} from its ancestors before a cook
+     * or debug snapshot reads it. Streaming places nodes and cooks
+     * bodies in the same pump window, before the render-prep
+     * updateWorld pass, so a fresh node's world can still be
+     * identity: baked-static bodies then freeze at the wrong pose
+     * (syncFollowers never reposes them) and the collider overlay
+     * snapshots stretched triangles.
+     */
+    static void refreshWorld(SceneNode node) {
+        if (node == null) {
+            return;
+        }
+        // Compose only this node's ancestor chain (no subtree walk:
+        // SceneNode.updateWorld recurses into every child, and the
+        // chain top is the root, so delegating to it per cook made
+        // loading quadratic in scene size).
+        java.util.List<SceneNode> chain = new java.util.ArrayList<>();
+        for (SceneNode n = node; n != null; n = n.parent) {
+            chain.add(n);
+        }
+        Matrix4 w = new Matrix4();
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            SceneNode n = chain.get(i);
+            n.world.set(w).mul(n.local);
+            w.set(n.world);
+        }
+    }
+
     private static Staged cookObjectMeshBody(CollisionMesh.Pending pnd) {
+        refreshWorld(pnd.node);
         float[] tris = pnd.mesh.tris;
         if (tris.length < 9) {
             return null;

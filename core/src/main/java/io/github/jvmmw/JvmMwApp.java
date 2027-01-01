@@ -1040,6 +1040,12 @@ public final class JvmMwApp extends ApplicationAdapter {
         Gdx.app.log("JVM-MW", thirdPerson ? "third person on" : "third person off");
     }
     private float camDist = 256f;
+
+
+    /** Armed on every load request; consumed by the first post-load
+     *  frame with no modal open, so the world owns the cursor at boot
+     *  (quickSquare/travel) without fighting a manual Esc uncatch. */
+    private boolean bootCatchPending;
     private final Vector3 tmpCamPos = new Vector3();
     private final Vector3 tmpHead = new Vector3();
 
@@ -1228,6 +1234,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     private boolean shotWalk;
     /** PrintScreen pressed: capture at the next render top (last presented frame). */
     private boolean screenshotRequested;
+    private String pendingScreenshotClipboard;
     private float shotWalkTesX;
     private float shotWalkTesY;
     private boolean shotWalkArrived;
@@ -1863,8 +1870,10 @@ public final class JvmMwApp extends ApplicationAdapter {
                     }
                     if (isLoading()) {
                         Gdx.input.setCursorCatched(false);
+                    } else if (Gdx.input.isCursorCatched()) {
+                        Gdx.input.setCursorCatched(false);
                     } else {
-                        Gdx.input.setCursorCatched(!Gdx.input.isCursorCatched());
+                        syncCatchCursor();
                     }
                     return true;
                 }
@@ -2050,7 +2059,11 @@ public final class JvmMwApp extends ApplicationAdapter {
                             if (scriptBook != null) {
                                 openWorldBook(scriptBook);
                             }
-                            return true;
+                            if (scriptOpened != null || scriptBook != null || pick.winner != 6) {
+                                return true;
+                            }
+                            // Script handled nothing for a corpse: fall
+                            // through to the standard corpse loot below.
                         }
                         if (looked != null && mwActivation != null
                                 && mwActivation.tryScriptedActivation(looked)) {
@@ -2063,7 +2076,9 @@ public final class JvmMwApp extends ApplicationAdapter {
                             if (scriptBook != null) {
                                 openWorldBook(scriptBook);
                             }
-                            return true;
+                            if (scriptOpened != null || scriptBook != null || pick.winner != 6) {
+                                return true;
+                            }
                         }
                         if (pick.winner == 6 && pick.corpsePlaced != null) {
                             openLootPane(pick.corpsePlaced);
@@ -2242,7 +2257,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 if (stage.hit(at.x, at.y, true) != null) {
                     return false;
                 }
-                Gdx.input.setCursorCatched(true);
+                syncCatchCursor();
                 return true;
             }
 
@@ -2266,22 +2281,54 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     public void setWindowFocused(boolean focused) {
         windowFocused = focused;
+        if (!focused) {
+            recordSavedLook();
+        }
         if (!focused && Gdx.input != null) {
             Gdx.input.setCursorCatched(false);
         } else if (focused) {
-            recatchCursorIfWorldLook();
+            // Defer warp+catch to the next rendered frame: GLFW can
+            // ignore a cursor warp issued inside the focus callback
+            // itself, leaving the entry-point delta to leak.
+            focusRegainedPending = true;
         }
     }
 
     /** Alt-tab and minimize release the pointer lock; regain it on return
      * when world mouse-look owns the cursor (no modal, not loading). */
-    private void recatchCursorIfWorldLook() {
+    private boolean focusRegainedPending;
+    /** Look direction recorded at every tab-out; restored exactly on
+     *  tab-in, refreshed each tab-out. */
+    private float savedLookYaw;
+    private float savedLookPitch;
+    private boolean hasSavedLook;
+
+    private void recordSavedLook() {
+        savedLookYaw = yaw;
+        savedLookPitch = pitch;
+        hasSavedLook = true;
+    }
+
+    private boolean recatchCursorIfWorldLook() {
         if (Gdx.input == null || stage == null || uiPreview || avatarPreview) {
-            return;
+            return false;
         }
         if ((uiStack != null && uiStack.modalOpen()) || isLoading()) {
-            return;
+            return false;
         }
+        syncCatchCursor();
+        return true;
+    }
+
+    /**
+     * Catch with a synced baseline: warp the cursor to the window
+     * center while still uncaptured, so the input layer's position
+     * baseline resets exactly there. Windows focus events tell us
+     * precisely when focus returns; syncing on that event discards
+     * all outside travel with no frame counting and no dead time.
+     */
+    private void syncCatchCursor() {
+        Gdx.input.setCursorPosition(Gdx.graphics.getWidth() / 2, Gdx.graphics.getHeight() / 2);
         Gdx.input.setCursorCatched(true);
     }
 
@@ -2300,6 +2347,7 @@ public final class JvmMwApp extends ApplicationAdapter {
     }
 
     private void requestLoad(String key, boolean keepAuto) {
+        bootCatchPending = true;
         cancelWalkLoad();
         cancelCellParse();
         doorArrival = false;
@@ -17745,6 +17793,7 @@ public final class JvmMwApp extends ApplicationAdapter {
         character.setSettingsStore(settingsStore);
         inventory.setSettingsStore(settingsStore);
         inventory.setItemTagResolver(key -> gmstString(key, key));
+        loot.setItemTagResolver(key -> gmstString(key, key));
         dialogue.setSettingsStore(settingsStore);
         dialogue.setItemDragActiveSupplier(dragAndDrop::isOnDragAndDrop);
         barter.setSettingsStore(settingsStore);
@@ -17932,7 +17981,7 @@ public final class JvmMwApp extends ApplicationAdapter {
                 public void onReturnGame() {
                     popService("mainmenu");
                     if (!chargenActive && !isLoading()) {
-                        Gdx.input.setCursorCatched(true);
+                        syncCatchCursor();
                     }
                 }
 
@@ -18531,6 +18580,21 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (screenshotRequested) {
             screenshotRequested = false;
             saveScreenshotPng();
+        }
+        if (pendingScreenshotClipboard != null) {
+            String text = pendingScreenshotClipboard;
+            pendingScreenshotClipboard = null;
+            try {
+                Gdx.app.getClipboard().setContents(text);
+            } catch (Exception e) {
+                Gdx.app.log("JVM-MW", "screenshot clipboard copy failed: " + e.getMessage());
+            }
+            try {
+                Toolkit.getDefaultToolkit().getSystemClipboard()
+                    .setContents(new StringSelection(text), null);
+            } catch (Exception e) {
+                Gdx.app.log("JVM-MW", "screenshot clipboard AWT copy failed: " + e.getMessage());
+            }
         }
         tickShot();
         maybeRecenterGrid();
@@ -19200,12 +19264,18 @@ public final class JvmMwApp extends ApplicationAdapter {
             upright.getPixels().put(flipped);
             String stamp = java.time.LocalDateTime.now()
                 .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
-            com.badlogic.gdx.files.FileHandle out = Gdx.files.local("screenshots/screenshot-" + stamp + ".png");
+            String fileName = "screenshot-" + stamp + ".png";
+            com.badlogic.gdx.files.FileHandle out = Gdx.files.local("screenshots/" + fileName);
             out.parent().mkdirs();
             com.badlogic.gdx.graphics.PixmapIO.writePNG(out, upright);
             upright.dispose();
             pm.dispose();
             Gdx.app.log("JVM-MW", "screenshot -> " + out.path());
+            // Filename only, applied next frame (pendingScreenshotClipboard):
+            // setting it on the key frame races the OS screen-capture
+            // clipboard entry, which left the paste holding the image
+            // (and a full path) instead of just the name.
+            pendingScreenshotClipboard = fileName;
         } catch (Exception e) {
             Gdx.app.error("JVM-MW", "screenshot fail", e);
         }
@@ -19347,7 +19417,28 @@ public final class JvmMwApp extends ApplicationAdapter {
         if (!modal) {
             stage.setKeyboardFocus(null);
         }
-        if (!modal && Gdx.input.isCursorCatched() && windowFocused && !isLoading()) {
+        // A catch/restore frame skips the look delta below: the entry
+        // delta can still hold outside-window travel from before the
+        // warp lands, and applying it after a restore visibly jumps
+        // the view for one frame before the next restore fixes it.
+        boolean skipLookDelta = false;
+        if (bootCatchPending && !modal && windowFocused && !isLoading() && !shotMode) {
+            bootCatchPending = false;
+            if (recatchCursorIfWorldLook()) {
+                skipLookDelta = true;
+            }
+        }
+        if (focusRegainedPending && windowFocused && !shotMode) {
+            skipLookDelta = true;
+            if (hasSavedLook) {
+                yaw = savedLookYaw;
+                pitch = savedLookPitch;
+            }
+            if (recatchCursorIfWorldLook()) {
+                focusRegainedPending = false;
+            }
+        }
+        if (!skipLookDelta && !modal && Gdx.input.isCursorCatched() && windowFocused && !isLoading()) {
             yaw -= Gdx.input.getDeltaX() * 0.4f / 3f;
             pitch = Math.max(-89f, Math.min(89f, pitch - Gdx.input.getDeltaY() * 0.4f));
         }
@@ -19684,6 +19775,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void pause() {
+        recordSavedLook();
         if (Gdx.input != null) {
             Gdx.input.setCursorCatched(false);
         }
@@ -19691,7 +19783,7 @@ public final class JvmMwApp extends ApplicationAdapter {
 
     @Override
     public void resume() {
-        recatchCursorIfWorldLook();
+        focusRegainedPending = true;
     }
 
     @Override
